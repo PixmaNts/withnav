@@ -243,5 +243,5 @@ and replace the date window with the verified native cursor.
   nothing here claims remote exactly-once delivery.
 - The mail body is kept in `work.db` and in the analysis session's history, with no retention
   policy yet.
-- One mailbox and one daily routine. The invoice runtime is not yet connected to mail admission
-  or periodic execution. Telegram owner instructions are queued but not yet acted on.
+- One mailbox and one daily routine. Admitted mail reaches authorized invoice workflows in the
+  periodic pass. Telegram owner instructions are queued but not yet acted on.

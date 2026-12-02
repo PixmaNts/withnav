@@ -143,8 +143,8 @@ configured.
 
 ## Workflow runtime status
 
-The crate contains a local invoice-runtime building block, but the HTTP commands above do not
-start or periodically resume it. Existing workflow reads return stored records only. There are no
-HTTP routes for drafting, testing, granting, or activating definitions. Authenticated answers to
+The periodic pass connects admitted mail to authorized invoice workflows and resumes their
+continuations. Existing workflow reads return stored records only. There are no HTTP routes here
+for drafting, testing, granting, or activating definitions. Authenticated answers to
 workflow-owned decisions resolve their local effects; observe the resulting events or re-read the
 work item. The draft inspector's structural check is not a scenario replay or an authorization grant.

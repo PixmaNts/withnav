@@ -6,11 +6,10 @@
 //! from reaching another's sessions: when the Coordinator's conversation runs, nothing of Budget's
 //! composition is loaded into it, and the reverse. The harness has no per-session composition.
 //!
-//! Only the composition is per persona. The services share the model client cache and read the
-//! same configuration and data folders: `config.json` (model assignments, `mcp` servers, of
-//! which every service starts its own copy and which no persona's ceiling lets it call), the
-//! permission rules and skill validations of `data/withnav.db`, secrets and memory. There is no
-//! per-persona MCP configuration.
+//! Per persona: the composition and the MCP servers (`persona_mcp`, from
+//! `config/persona-mcp.json`; `config.json`'s `mcp` is never started). Shared: the model
+//! client cache, `config.json`, the permission rules and skill validations of
+//! `data/withnav.db`, secrets and memory.
 //!
 //! The owner's words enter a persona session only as [`OwnerText`], which the crate builds after
 //! authenticating the channel (the HTTP API's bearer or paired cookie, the Telegram owner and
@@ -26,7 +25,7 @@ use withnav_harness::agent::definitions::{AgentDefinition, AgentId, Agents};
 use withnav_harness::agent::host::HostComposition;
 use withnav_harness::error::ServerError;
 use withnav_harness::provider::openai::ClientCache;
-use withnav_harness::session::{NoHooks, Service, SessionConfig, SessionId};
+use withnav_harness::session::{Service, SessionConfig, SessionId};
 
 use crate::dirs::AssistantDirs;
 use crate::host::{HostError, PermissionAsk, answer_and_wait, send_and_wait};
@@ -95,12 +94,8 @@ impl PersonaHost {
                 history_db: root.join(format!("{}.db", persona.id())),
                 ..dirs.session_config()
             };
-            let service = Service::with_composition(
-                config,
-                Arc::new(NoHooks),
-                service_composition(persona),
-                Arc::clone(&cache),
-            )?;
+            let service =
+                crate::persona_mcp::start_service(config, Some(persona), Arc::clone(&cache))?;
             services.insert(persona.id(), (persona, service));
         }
         Ok(Self {
@@ -338,7 +333,7 @@ fn validate_coordinator_skills(
 /// alias has the persona's own prompt; the contract and the tool ceiling belong to the service,
 /// so nothing of another persona or of the mail assistant comes with it. Sessions are always
 /// created as the persona's agent.
-fn service_composition(persona: Persona) -> Arc<HostComposition> {
+pub(crate) fn service_composition(persona: Persona) -> Arc<HostComposition> {
     let mut host = (*persona.composition()).clone();
     if let Some(agents) = &host.agents {
         let own = agents

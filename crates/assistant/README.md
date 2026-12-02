@@ -220,12 +220,12 @@ checkout would offer the Coordinator another skill. Budget, Ops and Shopper have
 see no skill.
 
 What is per persona and what is not: the harness gives one service one composition (contract,
-tool ceiling, agent roster) for all its sessions, so each persona is its own service; there is
-no per-session composition. Everything else the services read is shared: `config.json` (model
-assignments and any `mcp` servers), `data/withnav.db` (permission rules and skill validations),
-secrets and memory under `data/`. There is no per-persona MCP configuration: each service
-starts its own copy of every server `config.json` declares, and no persona's ceiling admits an
-MCP tool, so none of them can call one. Each keeps one conversation, continued across restarts. A persona uses the model
+tool ceiling, agent roster) and one MCP manager for all its sessions, so each persona is its own
+service; there is no per-session composition. A persona service starts only the MCP servers
+`config/persona-mcp.json` declares for it (today the Shopper's `searxng`, offering only
+`searxng_web_search`), never `config.json`'s `mcp`. The rest is shared: `config.json` (model
+assignments, `default_agent`, which each roster names as an alias of the persona's own agent),
+`data/withnav.db` (permission rules and skill validations), secrets and memory under `data/`. Each keeps one conversation, continued across restarts. A persona uses the model
 `config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
 `assistant` agent's; `--model` overrides both.
 
@@ -236,7 +236,7 @@ and the completion commit together. A crash after the model answered and before 
 asks the model again on restart; only one answer is ever kept. A Telegram send whose outcome is
 unknown is recorded as ambiguous and not repeated, so a reply can be missing, never doubled.
 
-A tool call that needs the owner's permission (an unvalidated skill, later an MCP search) is
+A tool call that needs the owner's permission (an unvalidated skill, a Shopper search) is
 asked as one decision, `Allow once` or `Deny`, in the web app and the persona's topic; the same
 conversation resumes on the answer. A restart before the answer withdraws the question and tells
 the owner nothing ran.

@@ -78,7 +78,12 @@ pub fn start_service(
     persona: Option<Persona>,
     cache: Arc<ClientCache>,
 ) -> Result<Service, HostError> {
-    let mut host = persona.map_or_else(profile::composition, Persona::composition);
+    // A persona's roster also names the default agent of the shared config.json, which every
+    // service checks before starting a session; see `persona_host::service_composition`.
+    let mut host = persona.map_or_else(
+        profile::composition,
+        crate::persona_host::service_composition,
+    );
     let scope = if persona == Some(Persona::Shopper) {
         let (scope, configured) = shopper_scope(&config.config_dir)?;
         if configured {

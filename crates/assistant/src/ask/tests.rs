@@ -920,3 +920,90 @@ mod held {
         );
     }
 }
+
+// Given the Shopper with its scoped search server and no permission rule
+// When the owner asks it to search
+// Then the search call is held as one owner question, nothing reaches the server before the
+//   answer, and "Allow once" runs that one search in the same conversation
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shopper_search_waits_for_the_owner_then_runs_once() {
+    const SEARCH: &str = "mcp__searxng__searxng_web_search";
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_string_contains("\"role\":\"tool\""))
+        .respond_with(says("Found it."))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let call = json!({"choices": [{"index": 0, "finish_reason": "tool_calls",
+        "delta": {"tool_calls": [{"index": 0, "id": "s1", "function": {
+            "name": SEARCH, "arguments": json!({"text":"mcp-probe-result"}).to_string()}}]}}]});
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!("data: {call}\n\ndata: [DONE]\n\n"),
+            "text/event-stream",
+        ))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let home = Home::new(&server);
+    let tools = home.dirs.data_dir.join("tools.json");
+    std::fs::write(&tools, json!(["searxng_web_search"]).to_string()).unwrap();
+    std::fs::write(
+        home.dirs.config_dir.join("persona-mcp.json"),
+        json!({"shopper": {"searxng": {
+            "command": ["python3", concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/mcp_server.py")],
+            "env": {"TOOLS_FILE": tools}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let mut conversations = Conversations::open(&home.db()).unwrap();
+    conversations
+        .admit(Persona::Shopper, &web("s"), "Find a bike under 500 EUR", 1)
+        .unwrap();
+    let (host, dispatcher) = home.dispatcher();
+    host.service(Persona::Shopper).unwrap().wait_for_mcp().await;
+    assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+    let thread = conversations.thread(Persona::Shopper).unwrap();
+    let question = thread[1].decision_id.clone().expect("held as a question");
+    let asked = DomainStore::open(&home.db())
+        .unwrap()
+        .decision(&question)
+        .unwrap()
+        .unwrap();
+    assert_eq!(asked.persona_id, "shopper");
+    assert!(asked.title.contains(SEARCH), "{}", asked.title);
+    assert_eq!(chat_requests(&server).await.len(), 1);
+    assert!(
+        !chat_requests(&server).await[0]
+            .to_string()
+            .contains("\"role\":\"tool\"")
+    );
+
+    DomainStore::open(&home.db())
+        .unwrap()
+        .answer_decision(&question, ALLOW_ONCE, "web", 2)
+        .unwrap();
+    assert_eq!(dispatcher.run_once().await.unwrap(), 1);
+    host.close().await;
+    let last = conversations
+        .thread(Persona::Shopper)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(last.text, "Found it.");
+    let requests = chat_requests(&server).await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(tool_names(&requests[0]), [SEARCH]);
+    let result = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(result["role"], "tool");
+    // The fixture server answers a search with its arguments: the call reached it.
+    assert_eq!(result["content"], "{\"text\": \"mcp-probe-result\"}");
+}

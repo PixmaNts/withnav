@@ -13,7 +13,8 @@ Stack: React + TypeScript on Vite, Tailwind CSS v4, shadcn/ui in its Base UI fla
 ```sh
 npm ci
 npm run dev        # http://localhost:5183, mock data and the development bar
-npm run build      # typecheck, then dist/ (embedded by the assistant binary)
+npm run build      # typecheck, then dist/
+npm run build:embed  # the dist/ committed for the assistant binary to embed: same, with the development bar
 npm run typecheck
 npm test           # vitest
 ```
@@ -50,3 +51,11 @@ keep (the mock's tests in `src/api/mock/server.test.ts` pin each rule):
 
 `dev` (simulated outside events, data switch) is optional and absent from the real API; the
 development bar only renders when it exists and the build is a dev build (or `VITE_DEVTOOLS=1`).
+
+## The committed `dist/`
+
+`dist/` is committed, like `webui/dist`, so the `assistant` binary can embed it with
+`include_dir!` without a Node toolchain. Until the HTTP API exists the app runs on the mock, so the
+committed build keeps the development bar (`npm run build:embed`) to make it usable as a demo.
+Rebuild it with `npm run build:embed` and commit it with the change; switch to `npm run build` once
+`client.ts` talks to the real API.

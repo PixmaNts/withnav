@@ -99,10 +99,13 @@ Telegram health includes `status`, `last_poll_at`, `retry_at`, `failed_deliverie
 `retry_at` means no scheduled retry; null means no state was recorded. Poll status, gap, and
 retry are global to the database and cannot be attributed to the currently configured owner or
 group (`poll_scope: "unattributed"`). Delivery counts and history are scoped to the configured
-owner and group; without that configuration counts are null and history empty. Repair targets are
-included only when linked to a delivery of that owner and group. Unmapped-persona and route-change
-repairs have no owner attribution and are omitted (`unattributed_repairs_omitted: true`); consult
-local CLI health for a complete repair list. No chat IDs are returned. Routes reflect in-memory
+owner and group; without that configuration counts are null and history empty. Delivery repair
+targets are included only when linked to a delivery of that owner and group. Unmapped personas
+are computed afresh from pending decisions and fired reminders for open items; route changes are
+computed from those same records and the current owner/group's queued, unsent intent. The reads
+share a read-only SQLite snapshot. Historical repair rows without owner attribution are omitted
+(`unattributed_repairs_omitted: true`); consult local CLI health for a complete historical list.
+No chat IDs are returned. Routes reflect in-memory
 configuration, including the coordinator's General topic, not delivery history.
 
 History lists **recorded delivery intents**, not confirmed sends, using the recorded topic and

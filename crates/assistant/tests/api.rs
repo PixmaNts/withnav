@@ -237,6 +237,192 @@ async fn telegram_disabled_and_database_failure_are_distinct() {
     );
 }
 
+#[tokio::test]
+async fn telegram_health_recomputes_unmapped_and_changed_routes_from_current_records() {
+    use assistant::gateway::telegram::{TelegramConfig, TelegramGateway};
+    use std::collections::BTreeMap;
+
+    let (dir, _) = setup();
+    let path = dir.path().join("work.db");
+    let mut config = TelegramConfig {
+        owner_id: 1,
+        group_id: -2,
+        topics: BTreeMap::new(),
+    };
+    drop(TelegramGateway::open(&path, config.clone(), None).unwrap());
+    let mut store = DomainStore::open(&path).unwrap();
+    store
+        .insert_reminder(
+            &Reminder {
+                id: "r".into(),
+                item_id: "bill".into(),
+                due_at: 1,
+                status: ReminderStatus::Pending,
+                message: "private reminder".into(),
+                fired_at: None,
+            },
+            1,
+        )
+        .unwrap();
+    store.fire_due(2).unwrap();
+    drop(store);
+    let read = |config: TelegramConfig| {
+        router(
+            ApiState::new(path.clone(), TOKEN.into())
+                .unwrap()
+                .with_telegram(Some(config), true),
+        )
+    };
+    let initial = json_body(
+        read(config.clone())
+            .oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        initial["health"]["repair_needed"],
+        json!([{"kind":"unmapped_persona","topic_id":null,"persona_id":"budget"}])
+    );
+    assert!(initial["history"].as_array().unwrap().is_empty());
+    assert!(!initial.to_string().contains("private reminder"));
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO telegram_outbox(key,owner,chat,topic,text,state) VALUES('notification:reminder:r',1,-2,42,'private','queued');
+        INSERT INTO telegram_outbox(key,owner,chat,topic,text,decision,state) VALUES('decision:d',2,-2,43,'private','d','queued');
+        INSERT INTO telegram_repairs(key,kind,chat,topic,persona) VALUES('old-unmapped','unmapped_persona',-2,NULL,'foreign');").unwrap();
+    drop(db);
+    config.topics.insert(99, "budget".into());
+    let remapped = json_body(
+        read(config.clone())
+            .oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        remapped["health"]["repair_needed"],
+        json!([{"kind":"route_changed","topic_id":42,"persona_id":"budget"}])
+    );
+    assert_eq!(remapped["history"][0]["topic_id"], 42);
+    assert_eq!(remapped["health"]["unattributed_repairs_omitted"], true);
+    assert!(!remapped.to_string().contains("foreign"));
+    assert!(!remapped.to_string().contains("chat_id"));
+
+    let mut other = config.clone();
+    other.group_id = -3;
+    let other_group = json_body(
+        read(other)
+            .oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(other_group["health"]["repair_needed"], json!([]));
+    let mut other = config.clone();
+    other.owner_id = 2;
+    let other_owner = json_body(
+        read(other)
+            .oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        other_owner["health"]["repair_needed"],
+        json!([{"kind":"route_changed","topic_id":43,"persona_id":"budget"}])
+    );
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE telegram_outbox SET message=12 WHERE key='notification:reminder:r'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let sent = json_body(
+        read(config.clone())
+            .oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(sent["health"]["repair_needed"], json!([]));
+    let mut store = DomainStore::open(&path).unwrap();
+    store.answer_decision("d", "yes", "web", 3).unwrap();
+    drop(store);
+    let mut unmapped = config.clone();
+    unmapped.topics.clear();
+    let reminder_only = json_body(
+        read(unmapped)
+            .oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        reminder_only["health"]["repair_needed"],
+        json!([{"kind":"unmapped_persona","topic_id":null,"persona_id":"budget"}])
+    );
+    let mut store = DomainStore::open(&path).unwrap();
+    store.complete_item("bill", "paid", 4).unwrap();
+    drop(store);
+    config.topics.clear();
+    let closed = json_body(
+        read(config)
+            .oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(closed["health"]["repair_needed"], json!([]));
+}
+
+#[tokio::test]
+async fn telegram_current_reminder_health_works_before_worker_schema_exists() {
+    use assistant::gateway::telegram::TelegramConfig;
+    let (dir, _) = setup();
+    let path = dir.path().join("work.db");
+    let mut store = DomainStore::open(&path).unwrap();
+    store.answer_decision("d", "yes", "web", 1).unwrap();
+    store
+        .insert_reminder(
+            &Reminder {
+                id: "r".into(),
+                item_id: "bill".into(),
+                due_at: 1,
+                status: ReminderStatus::Pending,
+                message: "private".into(),
+                fired_at: None,
+            },
+            1,
+        )
+        .unwrap();
+    store.fire_due(2).unwrap();
+    drop(store);
+    let config = TelegramConfig {
+        owner_id: 1,
+        group_id: -2,
+        topics: Default::default(),
+    };
+    let app = router(
+        ApiState::new(path, TOKEN.into())
+            .unwrap()
+            .with_telegram(Some(config), true),
+    );
+    let result = json_body(
+        app.oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        result["health"]["repair_needed"],
+        json!([{"kind":"unmapped_persona","topic_id":null,"persona_id":"budget"}])
+    );
+    assert!(result["health"]["failed_deliveries"].is_null());
+}
+
 #[test]
 fn invalid_bearer_never_opens_telegram_worker() {
     use assistant::gateway::telegram::{TelegramConfig, TelegramGateway};

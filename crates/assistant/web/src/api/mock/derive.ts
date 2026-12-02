@@ -596,7 +596,7 @@ export function workflowEdit(s: State, id: string): WorkflowEdit | null {
         from_version: curV, to_version: nextV, file: "workflows/childcare-invoices.toml",
         diff: [L(" ", "[[step]]  # 4 · schedule"), L(" ", "kind  = \"reminder\""), L("-", "at    = \"due - 2d 18:00\""), e.choice === "all" ? L("+", "at    = \"due - 4d 18:00\"") : L("+", "at    = { after_school = \"due - 4d 18:00\", other = \"due - 2d 18:00\" }"), L(" ", "topic = \"budget\"")],
         tests, effect: s.paid ? "none open; the next invoice will use it." : "after-school care · November — reminder moves from Tue 8 Dec to Sun 6 Dec.",
-        permission_delta: [], grant_label: null,
+        permission_delta: [], grant_label: null, irreversible: false,
       };
     } else {
       const del = e.choice === "delete";
@@ -614,6 +614,7 @@ export function workflowEdit(s: State, id: string): WorkflowEdit | null {
         effect: "no mail is touched now; it applies from the next receipt.",
         permission_delta: [del ? "mail.delete · Family mailbox · Régie only" : "mail.trash · Family mailbox · Régie only · recoverable 30 days"],
         grant_label: del ? "Allow Budget to permanently delete Régie confirmation mail" : "Allow Budget to move Régie confirmation mail to Trash",
+        irreversible: del,
       };
     }
   }

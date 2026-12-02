@@ -275,6 +275,8 @@ export interface WorkflowEdit {
     /** Non-empty: activation needs an explicit grant. */
     permission_delta: string[];
     grant_label: string | null;
+    /** The change can't be undone once it acts (a permanent delete): confirm before granting. */
+    irreversible: boolean;
   } | null;
   done: { title: string; text: string } | null;
 }

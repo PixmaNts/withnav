@@ -33,6 +33,7 @@ use crate::domain::{
     self, Decision, DecisionStatus, DomainStore, Error, Persona as PersonaRecord, WorkItem,
 };
 use crate::gateway::telegram::{self, ReplyTarget, TelegramGateway};
+use crate::host::PermissionAsk;
 use crate::persona_host::{OwnerText, PersonaHost};
 use crate::personas::{DECISION_MARKER, Persona};
 
@@ -152,11 +153,16 @@ impl Conversations {
             "CREATE TABLE IF NOT EXISTS assistant_ask_dispatch (
                 key TEXT PRIMARY KEY, persona TEXT NOT NULL, owner_message TEXT NOT NULL,
                 text TEXT NOT NULL, via TEXT NOT NULL, target TEXT,
-                state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','done','failed')),
+                state TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (state IN ('pending','waiting','done','failed')),
                 attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL, reply_message TEXT);
              CREATE INDEX IF NOT EXISTS assistant_ask_dispatch_due
                 ON assistant_ask_dispatch(state, next_at);
+             CREATE TABLE IF NOT EXISTS assistant_ask_permission (
+                decision_id TEXT PRIMARY KEY, dispatch_key TEXT NOT NULL, session_id TEXT NOT NULL,
+                ask TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','settled')));
              CREATE TABLE IF NOT EXISTS assistant_persona_session (
                 persona TEXT PRIMARY KEY, session_id TEXT NOT NULL);",
         )?;
@@ -228,11 +234,12 @@ impl Conversations {
         domain::list(self.store.connection(), MESSAGE, Some(persona.id()))
     }
 
-    /// The owner messages to `persona` still waiting for an answer.
+    /// The owner messages to `persona` still waiting for an answer, including those held on a
+    /// permission question.
     pub fn awaiting(&self, persona: Persona) -> Result<Vec<String>, Error> {
         let mut stmt = self.store.connection().prepare(
             "SELECT owner_message FROM assistant_ask_dispatch
-             WHERE persona=? AND state='pending' ORDER BY created_at, key",
+             WHERE persona=? AND state IN ('pending','waiting') ORDER BY created_at, key",
         )?;
         let rows = stmt.query_map([persona.id()], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -304,26 +311,8 @@ impl Conversations {
         answer: &str,
         now: i64,
     ) -> Result<Option<Message>, Error> {
-        let (visible, action) = split_decision(answer);
-        self.store.transact(|tx| {
-            let mut reply = reply_to(dispatch, visible.clone(), false, now);
-            if !claim(tx, dispatch, "done", &reply.id)? {
-                return Ok(None);
-            }
-            let mut telegram_text = visible.clone();
-            if let Some(action) = &action {
-                let id = ask_owner(tx, dispatch, action, now)?;
-                reply.decision_id = Some(id);
-                telegram_text.push_str(&format!(
-                    "\n\nI have not done this. Decide in the web app or in this persona's topic: {action}"
-                ));
-            }
-            domain::insert(tx, MESSAGE, &reply.id, Some(&reply.thread), &reply, now)?;
-            if let Some(target) = dispatch.target {
-                telegram::enqueue_reply_in(tx, &format!("ask:{}", dispatch.key), target, &telegram_text)?;
-            }
-            Ok(Some(reply))
-        })
+        self.store
+            .transact(|tx| answer_in(tx, dispatch, answer, now))
     }
 
     /// Counts a failed attempt. After [`MAX_ATTEMPTS`] the owner is told, once, that no answer
@@ -363,6 +352,201 @@ impl Conversations {
         })
     }
 
+    /// Records that `dispatch`'s turn stopped on the permission request `ask` in `session`:
+    /// one notice in the conversation, one pending decision for the owner (`Allow once`,
+    /// `Deny`) and the same notice in the Telegram topic, in one transaction. The dispatch
+    /// waits until the decision is answered; nothing runs before. Returns `None` when the
+    /// dispatch was already settled.
+    pub fn hold(
+        &mut self,
+        dispatch: &Dispatch,
+        session: SessionId,
+        ask: &PermissionAsk,
+        now: i64,
+    ) -> Result<Option<Message>, Error> {
+        let name = display_name(dispatch.persona);
+        let reason: String = ask.reason.chars().take(300).collect();
+        let title = format!("Let {name} use {}?", ask.tool);
+        let text = format!(
+            "{name} needs your permission before it continues: {reason}. Nothing has run. Answer the question in Needs you or in this topic."
+        );
+        self.store.transact(|tx| {
+            let moved = tx.execute(
+                "UPDATE assistant_ask_dispatch SET state='waiting' WHERE key=? AND state IN ('pending','waiting')",
+                [&dispatch.key],
+            )?;
+            if moved != 1 {
+                return Ok(None);
+            }
+            let decision_id = format!("ask-permission-{}", ask.request_id);
+            if domain::get::<Decision>(tx, "decision", &decision_id)?.is_some() {
+                return Ok(None);
+            }
+            ask_question(
+                tx,
+                dispatch,
+                Question {
+                    item_id: format!("ask-permission-item-{}", ask.request_id),
+                    decision_id: decision_id.clone(),
+                    kind: "permission",
+                    title: &title,
+                    why: format!("{name} stopped before a tool call and waits for your answer."),
+                    context: reason.clone(),
+                    options: [ALLOW_ONCE, DENY],
+                },
+                now,
+            )?;
+            tx.execute(
+                "INSERT INTO assistant_ask_permission(decision_id,dispatch_key,session_id,ask) VALUES (?,?,?,?)",
+                params![decision_id, dispatch.key, session.to_string(), serde_json::to_string(ask)?],
+            )?;
+            let mut notice = reply_to(dispatch, text.clone(), false, now);
+            notice.decision_id = Some(decision_id);
+            domain::insert(tx, MESSAGE, &notice.id, Some(&notice.thread), &notice, now)?;
+            if let Some(target) = dispatch.target {
+                telegram::enqueue_reply_in(
+                    tx,
+                    &format!("ask:{}:permission:{}", dispatch.key, ask.request_id),
+                    target,
+                    &text,
+                )?;
+            }
+            Ok(Some(notice))
+        })
+    }
+
+    /// Open permission questions and the owner's answer to each, `None` while unanswered.
+    pub fn held(&self) -> Result<Vec<(HeldCall, Option<String>)>, Error> {
+        let conn = self.store.connection();
+        let rows: Vec<(String, String, String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT decision_id,dispatch_key,session_id,ask FROM assistant_ask_permission
+                 WHERE state='open' ORDER BY rowid",
+            )?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut out = Vec::new();
+        for (decision_id, key, session, ask) in rows {
+            let dispatch = self.dispatch(&key)?;
+            let session = session
+                .parse()
+                .map_err(|_| Error::Invalid("stored session id".into()))?;
+            let decision = domain::get_required::<Decision>(conn, "decision", &decision_id)?.0;
+            let answer = match decision.status {
+                DecisionStatus::Answered => decision.answer,
+                _ => None,
+            };
+            out.push((
+                HeldCall {
+                    decision_id,
+                    dispatch,
+                    session,
+                    ask: serde_json::from_str(&ask)?,
+                },
+                answer,
+            ));
+        }
+        Ok(out)
+    }
+
+    fn dispatch(&self, key: &str) -> Result<Dispatch, Error> {
+        let row = self.store.connection().query_row(
+            "SELECT key,persona,owner_message,text,via,target,attempts FROM assistant_ask_dispatch WHERE key=?",
+            [key],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, u32>(6)?,
+                ))
+            },
+        )?;
+        let (key, persona, owner_message, text, via, target, attempts) = row;
+        Ok(Dispatch {
+            key,
+            persona: Persona::conversational(&persona)
+                .ok_or_else(|| Error::Invalid(format!("unknown persona {persona}")))?,
+            owner_message,
+            text,
+            via,
+            target: target.map(|t| serde_json::from_str(&t)).transpose()?,
+            attempts,
+        })
+    }
+
+    /// Marks the permission question settled and closes its item. Call in the transaction
+    /// that records what became of the held call.
+    fn settle_held(tx: &Transaction<'_>, held: &HeldCall, now: i64) -> Result<bool, Error> {
+        if tx.execute(
+            "UPDATE assistant_ask_permission SET state='settled' WHERE decision_id=? AND state='open'",
+            [&held.decision_id],
+        )? != 1
+        {
+            return Ok(false);
+        }
+        let item = format!("ask-permission-item-{}", held.ask.request_id);
+        if domain::get::<WorkItem>(tx, "item", &item)?.is_some_and(|(i, _)| !i.is_closed()) {
+            domain::complete_item_in(tx, &item, "done", now)?;
+        }
+        Ok(true)
+    }
+
+    /// Records the end of a held call whose resumed turn did not answer (the session was
+    /// stopped, the request is no longer waited on, or the turn failed): a pending question is
+    /// withdrawn with `reason`, and the owner's message gets `notice` as its answer, once.
+    pub fn expire_held(
+        &mut self,
+        held: &HeldCall,
+        reason: &str,
+        notice: &str,
+        now: i64,
+    ) -> Result<Option<Message>, Error> {
+        self.store.transact(|tx| {
+            if !Self::settle_held(tx, held, now)? {
+                return Ok(None);
+            }
+            if domain::get::<Decision>(tx, "decision", &held.decision_id)?
+                .is_some_and(|(d, _)| d.status == DecisionStatus::Pending)
+            {
+                domain::withdraw_decision_in(tx, &held.decision_id, reason, now)?;
+            }
+            let reply = reply_to(&held.dispatch, notice.into(), true, now);
+            if !claim(tx, &held.dispatch, "failed", &reply.id)? {
+                return Ok(None);
+            }
+            domain::insert(tx, MESSAGE, &reply.id, Some(&reply.thread), &reply, now)?;
+            if let Some(target) = held.dispatch.target {
+                telegram::enqueue_reply_in(
+                    tx,
+                    &format!("ask:{}", held.dispatch.key),
+                    target,
+                    notice,
+                )?;
+            }
+            Ok(Some(reply))
+        })
+    }
+
+    /// Records the resumed turn's answer to a held call, once, like [`Self::answer`].
+    pub fn answer_held(
+        &mut self,
+        held: &HeldCall,
+        answer: &str,
+        now: i64,
+    ) -> Result<Option<Message>, Error> {
+        self.store.transact(|tx| {
+            if !Self::settle_held(tx, held, now)? {
+                return Ok(None);
+            }
+            answer_in(tx, &held.dispatch, answer, now)
+        })
+    }
+
     /// Tells the owner, once per inbox entry, why a Telegram message was not read.
     fn refuse(&mut self, sequence: i64, target: ReplyTarget, why: &str) -> Result<(), Error> {
         self.store.transact(|tx| {
@@ -370,6 +554,33 @@ impl Conversations {
             Ok(())
         })
     }
+}
+
+/// Records `answer` to `dispatch` in `tx`, once; see [`Conversations::answer`].
+fn answer_in(
+    tx: &Transaction<'_>,
+    dispatch: &Dispatch,
+    answer: &str,
+    now: i64,
+) -> Result<Option<Message>, Error> {
+    let (visible, action) = split_decision(answer);
+    let mut reply = reply_to(dispatch, visible.clone(), false, now);
+    if !claim(tx, dispatch, "done", &reply.id)? {
+        return Ok(None);
+    }
+    let mut telegram_text = visible;
+    if let Some(action) = &action {
+        let id = ask_owner(tx, dispatch, action, now)?;
+        reply.decision_id = Some(id);
+        telegram_text.push_str(&format!(
+            "\n\nI have not done this. Decide in the web app or in this persona's topic: {action}"
+        ));
+    }
+    domain::insert(tx, MESSAGE, &reply.id, Some(&reply.thread), &reply, now)?;
+    if let Some(target) = dispatch.target {
+        telegram::enqueue_reply_in(tx, &format!("ask:{}", dispatch.key), target, &telegram_text)?;
+    }
+    Ok(Some(reply))
 }
 
 fn reply_to(dispatch: &Dispatch, text: String, failed: bool, now: i64) -> Message {
@@ -395,7 +606,8 @@ fn claim(
     reply: &str,
 ) -> Result<bool, Error> {
     Ok(tx.execute(
-        "UPDATE assistant_ask_dispatch SET state=?, reply_message=? WHERE key=? AND state='pending'",
+        "UPDATE assistant_ask_dispatch SET state=?, reply_message=?
+         WHERE key=? AND state IN ('pending','waiting')",
         params![state, reply, dispatch.key],
     )? == 1)
 }
@@ -433,53 +645,62 @@ pub fn split_decision(answer: &str) -> (String, Option<String>) {
     }
 }
 
-/// Records a blocked action as one open item and one pending decision of the asking persona,
-/// both keyed by the dispatch so a replay cannot ask twice. Answering it records the answer only.
-fn ask_owner(
+/// One question for the owner, attached to its own open item of the asking persona.
+struct Question<'a> {
+    item_id: String,
+    decision_id: String,
+    kind: &'a str,
+    title: &'a str,
+    why: String,
+    context: String,
+    options: [&'a str; 2],
+}
+
+fn ensure_persona(tx: &Transaction<'_>, persona: Persona, now: i64) -> Result<(), Error> {
+    if domain::get::<PersonaRecord>(tx, "persona", persona.id())?.is_some() {
+        return Ok(());
+    }
+    domain::insert(
+        tx,
+        "persona",
+        persona.id(),
+        None,
+        &PersonaRecord {
+            id: persona.id().into(),
+            name: display_name(persona).into(),
+            role: persona.policy().contract.into(),
+            topic: if persona == Persona::Coordinator {
+                "General".into()
+            } else {
+                display_name(persona).into()
+            },
+            may: vec![],
+            asks_first: vec!["Any action outside the conversation".into()],
+        },
+        now,
+    )
+}
+
+fn ask_question(
     tx: &Transaction<'_>,
     dispatch: &Dispatch,
-    action: &str,
+    question: Question<'_>,
     now: i64,
 ) -> Result<String, Error> {
     let persona = dispatch.persona;
-    if domain::get::<PersonaRecord>(tx, "persona", persona.id())?.is_none() {
-        domain::insert(
-            tx,
-            "persona",
-            persona.id(),
-            None,
-            &PersonaRecord {
-                id: persona.id().into(),
-                name: display_name(persona).into(),
-                role: persona.policy().contract.into(),
-                topic: if persona == Persona::Coordinator {
-                    "General".into()
-                } else {
-                    display_name(persona).into()
-                },
-                may: vec![],
-                asks_first: vec!["Any action outside the conversation".into()],
-            },
-            now,
-        )?;
-    }
+    ensure_persona(tx, persona, now)?;
     let request: String = dispatch.text.chars().take(500).collect();
-    let item_id = format!("ask-item-{}", dispatch.key);
-    let decision_id = format!("ask-decision-{}", dispatch.key);
     domain::insert_item_in(
         tx,
         &WorkItem {
-            id: item_id.clone(),
-            title: action.into(),
-            kind: Some("request".into()),
+            id: question.item_id.clone(),
+            title: question.title.into(),
+            kind: Some(question.kind.into()),
             status: "open".into(),
             persona_id: persona.id().into(),
             next_actor: "owner".into(),
             waiting_for: "Your decision".into(),
-            why: format!(
-                "{} may not do this itself. Approving records your decision; nothing is done automatically.",
-                display_name(persona)
-            ),
+            why: question.why,
             due_at: None,
             facts: json!({"request": request, "message_id": dispatch.owner_message, "channel": dispatch.via}),
             workflow_id: None,
@@ -490,14 +711,14 @@ fn ask_owner(
     domain::insert_decision_in(
         tx,
         &Decision {
-            id: decision_id.clone(),
-            item_id,
+            id: question.decision_id.clone(),
+            item_id: question.item_id,
             persona_id: persona.id().into(),
             kind: "approval".into(),
-            title: action.into(),
-            context: format!("You asked: {request}"),
+            title: question.title.into(),
+            context: question.context,
             evidence_refs: vec![],
-            options: vec!["Approve".into(), "Not now".into()],
+            options: question.options.iter().map(|o| (*o).to_owned()).collect(),
             status: DecisionStatus::Pending,
             answer: None,
             answered_via: None,
@@ -507,7 +728,49 @@ fn ask_owner(
         },
         now,
     )?;
-    Ok(decision_id)
+    Ok(question.decision_id)
+}
+
+/// Records a blocked action as one open item and one pending decision of the asking persona,
+/// both keyed by the dispatch so a replay cannot ask twice. Answering it records the answer only.
+fn ask_owner(
+    tx: &Transaction<'_>,
+    dispatch: &Dispatch,
+    action: &str,
+    now: i64,
+) -> Result<String, Error> {
+    let request: String = dispatch.text.chars().take(500).collect();
+    ask_question(
+        tx,
+        dispatch,
+        Question {
+            item_id: format!("ask-item-{}", dispatch.key),
+            decision_id: format!("ask-decision-{}", dispatch.key),
+            kind: "request",
+            title: action,
+            why: format!(
+                "{} may not do this itself. Approving records your decision; nothing is done automatically.",
+                display_name(dispatch.persona)
+            ),
+            context: format!("You asked: {request}"),
+            options: ["Approve", "Not now"],
+        },
+        now,
+    )
+}
+
+/// The answer that lets a held tool call run, once.
+pub const ALLOW_ONCE: &str = "Allow once";
+/// The answer that refuses it; the persona reads the refusal and answers without it.
+pub const DENY: &str = "Deny";
+
+/// A permission question waiting for the owner, with the session that waits on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldCall {
+    pub decision_id: String,
+    pub dispatch: Dispatch,
+    pub session: SessionId,
+    pub ask: PermissionAsk,
 }
 
 /// Admits the gateway's queued owner instructions to their personas, acknowledging each only
@@ -572,7 +835,21 @@ impl Dispatcher {
         if lock.try_lock().is_err() {
             return Ok(None);
         }
-        Conversations::open(db)?;
+        // A held call waits inside a session of the process that ran it. This process has no
+        // live session yet, so every question still open is moot: withdraw it rather than
+        // leave a button whose answer could not reach anything.
+        let mut conversations = Conversations::open(db)?;
+        for (held, _) in conversations.held()? {
+            conversations.expire_held(
+                &held,
+                "The assistant restarted before you answered; nothing was run.",
+                &format!(
+                    "{} was waiting for your permission when the assistant restarted. Nothing was run; ask again if you still want it.",
+                    display_name(held.dispatch.persona)
+                ),
+                now_ms(),
+            )?;
+        }
         Ok(Some(Self {
             _lock: lock,
             db: db.to_path_buf(),
@@ -581,11 +858,21 @@ impl Dispatcher {
         }))
     }
 
-    /// Answers every dispatch due now. Returns how many were answered or given up.
+    /// Resumes the held calls the owner answered, then answers every dispatch due now. A
+    /// persona with a call still held keeps its new messages queued: a message sent into a
+    /// session waiting on a permission would move it past that request. Returns how many owner
+    /// messages were answered or given up.
     pub async fn run_once(&self) -> anyhow::Result<usize> {
-        let mut settled = 0;
+        let mut settled = self.resume_answered().await?;
+        let held = Conversations::open(&self.db)?.held()?;
         let due = Conversations::open(&self.db)?.due(now_ms(), 20)?;
         for dispatch in due {
+            if held
+                .iter()
+                .any(|(h, _)| h.dispatch.persona == dispatch.persona)
+            {
+                continue;
+            }
             let session = Conversations::open(&self.db)?.session(dispatch.persona)?;
             let text = OwnerText::authenticated(dispatch.text.clone());
             let result = self
@@ -596,7 +883,11 @@ impl Dispatcher {
             let recorded = match result {
                 Ok(reply) => {
                     conversations.set_session(dispatch.persona, reply.session_id)?;
-                    if reply.outcome == "done" && !reply.text.trim().is_empty() {
+                    if let Some(ask) = &reply.permission {
+                        conversations.hold(&dispatch, reply.session_id, ask, now_ms())?;
+                        // The owner message is not settled yet: it waits for the answer.
+                        None
+                    } else if reply.outcome == "done" && !reply.text.trim().is_empty() {
                         conversations.answer(&dispatch, &reply.text, now_ms())?
                     } else {
                         tracing::warn!(outcome = %reply.outcome, "persona turn ended without an answer");
@@ -606,6 +897,67 @@ impl Dispatcher {
                 Err(error) => {
                     tracing::warn!(%error, "persona turn failed");
                     conversations.attempt_failed(&dispatch, now_ms())?
+                }
+            };
+            settled += usize::from(recorded.is_some());
+        }
+        Ok(settled)
+    }
+
+    /// Gives the owner's answers to the held calls and records what the resumed turns said.
+    async fn resume_answered(&self) -> anyhow::Result<usize> {
+        let mut settled = 0;
+        for (held, answer) in Conversations::open(&self.db)?.held()? {
+            let Some(answer) = answer else { continue };
+            let allow = answer == ALLOW_ONCE;
+            let result = self
+                .host
+                .answer_permission(
+                    held.dispatch.persona,
+                    held.session,
+                    &held.ask,
+                    allow,
+                    self.timeout,
+                )
+                .await;
+            let mut conversations = Conversations::open(&self.db)?;
+            let name = display_name(held.dispatch.persona);
+            let recorded = match result {
+                Ok(reply) if reply.permission.is_some() => {
+                    // The resumed turn stopped on another call: one more question, same message.
+                    let next = reply.permission.as_ref().expect("checked");
+                    let moved = conversations
+                        .store
+                        .transact(|tx| Conversations::settle_held(tx, &held, now_ms()))?;
+                    if moved {
+                        conversations.hold(&held.dispatch, held.session, next, now_ms())?;
+                    }
+                    None
+                }
+                Ok(reply) if reply.outcome == "done" && !reply.text.trim().is_empty() => {
+                    conversations.answer_held(&held, &reply.text, now_ms())?
+                }
+                Ok(reply) => {
+                    tracing::warn!(outcome = %reply.outcome, "resumed persona turn ended without an answer");
+                    conversations.expire_held(
+                        &held,
+                        "The resumed turn ended without an answer.",
+                        &format!("{name} could not finish after your answer. Ask again later."),
+                        now_ms(),
+                    )?
+                }
+                Err(error) => {
+                    // The answer may not have reached the session (stopped, or waiting on
+                    // another request) or the turn failed after it: never answer it twice.
+                    tracing::warn!(%error, "held call could not be resumed");
+                    conversations.expire_held(
+                        &held,
+                        "This request is no longer waiting.",
+                        &format!(
+                            "{name} could not continue after your answer: the request was no longer waiting. Ask again if you still want it."
+                        ),
+                        now_ms(),
+                    )?
                 }
             };
             settled += usize::from(recorded.is_some());

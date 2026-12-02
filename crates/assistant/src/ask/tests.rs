@@ -441,7 +441,7 @@ async fn the_ceiling_hides_and_refuses_a_discoverable_skill_for_another_persona(
         .create_session_as(workspace, None, false, Some("budget"))
         .await
         .unwrap();
-    let (outcome, text) = crate::host::send_and_wait(
+    let end = crate::host::send_and_wait(
         budget,
         id,
         "user:http",
@@ -451,7 +451,10 @@ async fn the_ceiling_hides_and_refuses_a_discoverable_skill_for_another_persona(
     .await
     .unwrap();
     host.close().await;
-    assert_eq!((outcome.as_str(), text.as_str()), ("done", "refused"));
+    assert_eq!(
+        (end.outcome.as_str(), end.text.as_str()),
+        ("done", "refused")
+    );
     let requests = chat_requests(&server).await;
     assert_eq!(requests.len(), 2);
     for request in &requests {
@@ -698,5 +701,222 @@ mod http {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = call(&app, post(json!({"text":"  "}), true)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
+mod held {
+    use super::*;
+    use withnav_harness::permission::store::PermissionStore;
+
+    /// A home whose shipped skill validation the owner revoked, so the Coordinator's skill
+    /// call stops on a permission request.
+    async fn revoked(server: &MockServer) -> Home {
+        let home = Home::new(server);
+        let (host, dispatcher) = home.dispatcher();
+        drop(dispatcher);
+        host.close().await;
+        let store = PermissionStore::open(&home.dirs.data_dir).unwrap();
+        let id = store.list_validations().unwrap()[0].id;
+        assert!(store.revoke_validation(id).unwrap());
+        home
+    }
+
+    async fn scripted() -> MockServer {
+        let server = MockServer::start().await;
+        for (priority, needle, answer) in [
+            (1, SKILL_BODY, "Which event starts it?"),
+            (
+                2,
+                "The owner declined this.",
+                "Understood, without the skill.",
+            ),
+        ] {
+            Mock::given(method("POST"))
+                .and(body_string_contains(needle))
+                .respond_with(says(answer))
+                .with_priority(priority)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .respond_with(calls_skill("workflow-authoring"))
+            .with_priority(3)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn decision(home: &Home, id: &str) -> Decision {
+        DomainStore::open(&home.db())
+            .unwrap()
+            .decision(id)
+            .unwrap()
+            .unwrap()
+    }
+
+    // Given a Coordinator turn that stops on a permission request
+    // When the owner answers "Allow once" (a later message to the Coordinator waits meanwhile)
+    // Then the owner first sees one notice and one pending question, nothing runs before the
+    //   answer, and afterwards the same session resumes, the call runs once, the answer is
+    //   recorded once, the question's item closes and the queued message is answered next
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_permission_request_is_asked_once_and_resumes_on_allow() {
+        let server = scripted().await;
+        let home = revoked(&server).await;
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        conversations
+            .admit(Persona::Coordinator, &web("c"), "Set up a bill workflow", 1)
+            .unwrap();
+        let (host, dispatcher) = home.dispatcher();
+        assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+        let thread = conversations.thread(Persona::Coordinator).unwrap();
+        assert_eq!(thread.len(), 2);
+        let question = thread[1].decision_id.clone().unwrap();
+        assert!(
+            thread[1].text.contains("needs your permission"),
+            "{}",
+            thread[1].text
+        );
+        let pending = decision(&home, &question);
+        assert_eq!(pending.status, DecisionStatus::Pending);
+        assert_eq!(pending.options, [ALLOW_ONCE, DENY]);
+        assert_eq!(pending.persona_id, "coordinator");
+
+        conversations
+            .admit(Persona::Coordinator, &web("c2"), "And another thing", 2)
+            .unwrap();
+        // Unanswered: nothing resumes, the new message waits behind the held call.
+        assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+        assert_eq!(chat_requests(&server).await.len(), 1);
+
+        DomainStore::open(&home.db())
+            .unwrap()
+            .answer_decision(&question, ALLOW_ONCE, "web", 3)
+            .unwrap();
+        assert_eq!(dispatcher.run_once().await.unwrap(), 2);
+        assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+        host.close().await;
+
+        let thread = conversations.thread(Persona::Coordinator).unwrap();
+        let replies = |to: &str| -> Vec<&str> {
+            thread
+                .iter()
+                .filter(|m| {
+                    m.reply_to.as_deref() == Some(to)
+                        && m.decision_id.as_deref() != Some(question.as_str())
+                })
+                .map(|m| m.text.as_str())
+                .collect()
+        };
+        // One answer per owner message: the held one after the answer, the queued one next.
+        assert_eq!(replies(&thread[0].id), ["Which event starts it?"]);
+        assert_eq!(replies(&thread[2].id).len(), 1, "{thread:?}");
+        let store = DomainStore::open(&home.db()).unwrap();
+        let item = store
+            .item(&format!(
+                "ask-permission-item-{}",
+                &question["ask-permission-".len()..]
+            ))
+            .unwrap()
+            .unwrap();
+        assert!(item.is_closed());
+        assert!(
+            conversations
+                .awaiting(Persona::Coordinator)
+                .unwrap()
+                .is_empty()
+        );
+        // The skill text reached the model only after the answer, in the same session.
+        let requests = chat_requests(&server).await;
+        assert!(!requests[0].to_string().contains(SKILL_BODY));
+        assert!(requests[1].to_string().contains(SKILL_BODY));
+        assert!(requests[1].to_string().contains("Set up a bill workflow"));
+    }
+
+    // Given a held call
+    // When the owner answers "Deny"
+    // Then the call never runs and the persona answers from the refusal
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deny_refuses_the_call_and_the_persona_answers_without_it() {
+        let server = scripted().await;
+        let home = revoked(&server).await;
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        conversations
+            .admit(Persona::Coordinator, &web("c"), "Set up a bill workflow", 1)
+            .unwrap();
+        let (host, dispatcher) = home.dispatcher();
+        dispatcher.run_once().await.unwrap();
+        let question = conversations.thread(Persona::Coordinator).unwrap()[1]
+            .decision_id
+            .clone()
+            .unwrap();
+        DomainStore::open(&home.db())
+            .unwrap()
+            .answer_decision(&question, DENY, "telegram", 3)
+            .unwrap();
+        assert_eq!(dispatcher.run_once().await.unwrap(), 1);
+        host.close().await;
+        let last = conversations
+            .thread(Persona::Coordinator)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(last.text, "Understood, without the skill.");
+        assert!(
+            chat_requests(&server)
+                .await
+                .iter()
+                .all(|r| !r.to_string().contains(SKILL_BODY))
+        );
+    }
+
+    // Given a held call and a restart before the owner answers
+    // When the next process opens its dispatcher
+    // Then the question is withdrawn with its reason (no dead button) and the owner is told,
+    //   once, that nothing ran
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restart_withdraws_an_unanswered_permission_question() {
+        let server = scripted().await;
+        let home = revoked(&server).await;
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        conversations
+            .admit(Persona::Coordinator, &web("c"), "Set up a bill workflow", 1)
+            .unwrap();
+        let (host, dispatcher) = home.dispatcher();
+        dispatcher.run_once().await.unwrap();
+        let question = conversations.thread(Persona::Coordinator).unwrap()[1]
+            .decision_id
+            .clone()
+            .unwrap();
+        drop(dispatcher);
+        host.close().await;
+        drop(host);
+
+        let (host, dispatcher) = home.dispatcher();
+        assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+        drop(dispatcher);
+        host.close().await;
+        drop(host);
+        let (host, _again) = home.dispatcher();
+        host.close().await;
+
+        let withdrawn = decision(&home, &question);
+        assert_eq!(withdrawn.status, DecisionStatus::Withdrawn);
+        assert!(withdrawn.withdrawn_reason.unwrap().contains("restarted"));
+        let thread = conversations.thread(Persona::Coordinator).unwrap();
+        assert_eq!(thread.iter().filter(|m| m.failed).count(), 1);
+        assert!(thread.last().unwrap().text.contains("Nothing was run"));
+        assert!(
+            conversations
+                .awaiting(Persona::Coordinator)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            DomainStore::open(&home.db())
+                .unwrap()
+                .answer_decision(&question, ALLOW_ONCE, "web", 9)
+                .is_err()
+        );
     }
 }

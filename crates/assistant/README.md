@@ -236,6 +236,11 @@ and the completion commit together. A crash after the model answered and before 
 asks the model again on restart; only one answer is ever kept. A Telegram send whose outcome is
 unknown is recorded as ambiguous and not repeated, so a reply can be missing, never doubled.
 
+A tool call that needs the owner's permission (an unvalidated skill, later an MCP search) is
+asked as one decision, `Allow once` or `Deny`, in the web app and the persona's topic; the same
+conversation resumes on the answer. A restart before the answer withdraws the question and tells
+the owner nothing ran.
+
 A persona never performs an action: when one is needed, its answer ends with one decision for
 the owner, shown with the other decisions on the web and in the persona's topic. Approving it
 records the decision; the owner does the action.

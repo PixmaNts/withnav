@@ -58,15 +58,37 @@ pub struct Reply {
     pub text: String,
 }
 
+/// A permission request a turn stopped on: the session waits for the owner's answer.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PermissionAsk {
+    pub request_id: String,
+    /// The tool the call needs, and the harness's one-line account of what it would do.
+    pub tool: String,
+    pub reason: String,
+    /// Binds the answer to this call and this turn: an answer for another one is stale.
+    pub call_digest: Option<String>,
+    pub turn_id: Option<String>,
+}
+
+/// How a turn ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEnd {
+    /// `done`, `error`, `yielded`, ...
+    pub outcome: String,
+    /// The text of the model's last response in the turn.
+    pub text: String,
+    /// Set when the turn stopped on a permission request of its own session.
+    pub permission: Option<PermissionAsk>,
+}
+
 /// Sends `prompt` into the live session `id` under `source` and waits for the turn to end.
-/// Returns how the turn ended and the text of the model's last response in it.
 pub(crate) async fn send_and_wait(
     service: &Service,
     id: SessionId,
     source: &str,
     prompt: &str,
     timeout: Duration,
-) -> Result<(String, String), HostError> {
+) -> Result<TurnEnd, HostError> {
     // Subscribe before sending: the turn's events are read live, after the replay.
     let mut subscription = service.subscribe(id, None).await?;
     service
@@ -82,8 +104,50 @@ pub(crate) async fn send_and_wait(
             created_at: std::time::SystemTime::now(),
         })
         .await?;
-    let mut live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+    let live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+    wait_turn(live, timeout).await
+}
+
+/// Answers the permission request `ask` of session `id` and waits for the resumed turn to end.
+/// The session must still be live and waiting on that very request; otherwise the harness
+/// answers [`withnav_harness::error::ServerError::PermissionStale`] or `ResumeRequired`.
+pub(crate) async fn answer_and_wait(
+    service: &Service,
+    id: SessionId,
+    ask: &PermissionAsk,
+    decision: withnav_harness::agent::permissions::PermissionDecision,
+    timeout: Duration,
+) -> Result<TurnEnd, HostError> {
+    let parse = |value: &str| {
+        value
+            .parse::<ulid::Ulid>()
+            .map_err(|_| withnav_harness::error::ServerError::PermissionStale)
+    };
+    let request = parse(&ask.request_id)?;
+    let turn = ask.turn_id.as_deref().map(parse).transpose()?;
+    let mut subscription = service.subscribe(id, None).await?;
+    let live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+    let answered = service
+        .answer_permission_bound(
+            id,
+            request,
+            withnav_harness::session::CaptainAnswer::Decide(decision),
+            ask.call_digest.clone(),
+            turn,
+        )
+        .await?;
+    if answered != withnav_harness::session::AnswerOutcome::Accepted {
+        return Err(withnav_harness::error::ServerError::PermissionStale.into());
+    }
+    wait_turn(live, timeout).await
+}
+
+async fn wait_turn(
+    mut live: tokio::sync::mpsc::Receiver<withnav_harness::bus::event::EventEnvelope>,
+    timeout: Duration,
+) -> Result<TurnEnd, HostError> {
     let mut text = String::new();
+    let mut permission = None;
     let wait = async {
         while let Some(event) = live.recv().await {
             match event.kind.as_str() {
@@ -93,6 +157,16 @@ pub(crate) async fn send_and_wait(
                     {
                         text = said.to_owned();
                     }
+                }
+                "permission.requested" if event.payload["child_session_id"].is_null() => {
+                    let field = |name: &str| event.payload[name].as_str().map(str::to_owned);
+                    permission = field("request_id").map(|request_id| PermissionAsk {
+                        request_id,
+                        tool: field("tool").unwrap_or_default(),
+                        reason: field("reason").unwrap_or_default(),
+                        call_digest: field("call_digest"),
+                        turn_id: field("turn_id"),
+                    });
                 }
                 "turn.end" => {
                     return Ok(event.payload["outcome"]
@@ -108,7 +182,14 @@ pub(crate) async fn send_and_wait(
     let outcome = tokio::time::timeout(timeout, wait)
         .await
         .map_err(|_| HostError::Timeout(timeout))??;
-    Ok((outcome, text))
+    if outcome != "yielded" {
+        permission = None;
+    }
+    Ok(TurnEnd {
+        outcome,
+        text,
+        permission,
+    })
 }
 
 /// A running assistant: the shared session service over its own directories.
@@ -212,11 +293,11 @@ impl Assistant {
             .service
             .create_session_as(&self.dirs.workspace, model, false, Some(profile::AGENT))
             .await?;
-        let (outcome, text) = send_and_wait(&self.service, id, source, prompt, timeout).await?;
+        let end = send_and_wait(&self.service, id, source, prompt, timeout).await?;
         Ok(Reply {
             session_id: id,
-            outcome,
-            text,
+            outcome: end.outcome,
+            text: end.text,
         })
     }
 

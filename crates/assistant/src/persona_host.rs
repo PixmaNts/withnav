@@ -29,7 +29,7 @@ use withnav_harness::provider::openai::ClientCache;
 use withnav_harness::session::{NoHooks, Service, SessionConfig, SessionId};
 
 use crate::dirs::AssistantDirs;
-use crate::host::{HostError, send_and_wait};
+use crate::host::{HostError, PermissionAsk, answer_and_wait, send_and_wait};
 use crate::personas::{CONVERSATIONAL, Persona};
 
 /// The harness source the owner's authenticated words carry. The harness knows no Telegram
@@ -57,6 +57,8 @@ pub struct PersonaReply {
     pub session_id: SessionId,
     pub outcome: String,
     pub text: String,
+    /// Set when the turn stopped on a permission request: the session waits for the owner.
+    pub permission: Option<PermissionAsk>,
 }
 
 /// The four conversational personas, each with its own running session service.
@@ -157,12 +159,45 @@ impl PersonaHost {
                     .await?
             }
         };
-        let (outcome, text) =
-            send_and_wait(service, id, OWNER_SOURCE, text.as_str(), timeout).await?;
+        let end = send_and_wait(service, id, OWNER_SOURCE, text.as_str(), timeout).await?;
         Ok(PersonaReply {
             session_id: id,
-            outcome,
-            text,
+            outcome: end.outcome,
+            text: end.text,
+            permission: end.permission,
+        })
+    }
+
+    /// Gives the owner's answer to the permission request `ask` that `persona`'s session
+    /// `session` stopped on, and waits for the resumed turn. `allow` runs that one call once;
+    /// otherwise the call is refused and the model reads the refusal. A session that was
+    /// stopped since (a restart) or that waits on another request refuses the answer as stale.
+    pub async fn answer_permission(
+        &self,
+        persona: Persona,
+        session: SessionId,
+        ask: &PermissionAsk,
+        allow: bool,
+        timeout: Duration,
+    ) -> Result<PersonaReply, HostError> {
+        use withnav_harness::agent::permissions::PermissionDecision;
+        let (_, service) = self
+            .services
+            .get(persona.id())
+            .ok_or(HostError::StreamEnded)?;
+        let decision = if allow {
+            PermissionDecision::AllowOnce
+        } else {
+            PermissionDecision::Reject {
+                message: Some("The owner declined this.".into()),
+            }
+        };
+        let end = answer_and_wait(service, session, ask, decision, timeout).await?;
+        Ok(PersonaReply {
+            session_id: session,
+            outcome: end.outcome,
+            text: end.text,
+            permission: end.permission,
         })
     }
 

@@ -104,6 +104,17 @@ ID of one pending `approval` decision (options `Approve`, `Not now`) attached to
 `request` item whose next actor is the owner. Answering it records the answer only; nothing is
 performed.
 
+When a persona's turn stops on a tool call that needs the owner's permission, its message gets
+a notice (`author: "persona"`, `decision_id` set) instead of an answer, and one pending
+`approval` decision with options `Allow once` and `Deny`, attached to an open `permission`
+item, shown with the other decisions and in the persona's Telegram topic. Answer it with
+`POST /v1/decisions/{id}/answer`. `Allow once` runs that one call in the same conversation and
+the persona's answer follows; `Deny` refuses it and the persona answers without it. Either way
+the item closes. Until then the owner message stays in `awaiting` and that persona's later
+messages wait. A restart before the answer withdraws the decision (`withdrawn_reason` says so)
+and answers the message with a `failed: true` notice; nothing ran. A call whose answer was
+given but whose result could not be recorded is not run again.
+
 ```text
 Message {id, thread, author: "owner" | "persona", persona_id, via: "web" | "telegram", text, reply_to?, decision_id?, failed: boolean, at}
 ```

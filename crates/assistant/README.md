@@ -37,13 +37,15 @@ not a sandbox (a bind mount, a hard link or a symlink created after the check is
 ```json
 {
   "mailbox": { "name": "fixture", "dir": "/absolute/path/to/mailbox" },
-  "digest": { "at": "07:30", "utc_offset": "+01:00" },
+  "digest": { "at": "07:30", "time_zone": "Europe/Paris" },
   "outbox": "/absolute/path/to/outbox"
 }
 ```
 
-`outbox` is optional (default `data/outbox`). The time zone is a fixed UTC offset: no time-zone
-database is read, so daylight saving time needs the offset edited.
+`outbox` is optional (default `data/outbox`). Use an IANA `time_zone` to follow daylight saving
+time. The legacy `utc_offset` remains accepted instead, but never alongside `time_zone`.
+For a spring gap the requested time moves forward by the size of the gap; for a fall fold the
+earlier occurrence is used. Only the current local day's digest is composed after downtime.
 
 The mailbox of this version is **synthetic**: a folder of `*.json` files, one message each,
 which the assistant reads and never changes:
@@ -235,5 +237,5 @@ and replace the date window with the verified native cursor.
   nothing here claims remote exactly-once delivery.
 - The mail body is kept in `work.db` and in the analysis session's history, with no retention
   policy yet.
-- One mailbox, one daily routine and a fixed UTC offset. Workflows are records only: there is no
-  execution engine. Telegram owner instructions are queued but not yet acted on.
+- One mailbox and one daily routine. The invoice runtime is not yet connected to mail admission
+  or periodic execution. Telegram owner instructions are queued but not yet acted on.

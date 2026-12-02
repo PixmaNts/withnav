@@ -52,8 +52,25 @@ pub struct TickReport {
 
 /// The local day of `now` and whether its digest time has passed.
 pub fn schedule(settings: &Settings, now: OffsetDateTime) -> (String, bool) {
-    let local = now.to_offset(settings.utc_offset);
-    (local.date().to_string(), local.time() >= settings.digest_at)
+    let timestamp = jiff::Timestamp::new(
+        now.unix_timestamp(),
+        i32::try_from(now.nanosecond()).expect("nanoseconds fit"),
+    )
+    .expect("system date fits Jiff's supported range");
+    let local = settings.time_zone.to_datetime(timestamp);
+    let civil = local.date().at(
+        settings.digest_at.hour() as i8,
+        settings.digest_at.minute() as i8,
+        0,
+        0,
+    );
+    // Compatible chooses the earlier occurrence of a fold and moves a gap forward by its size.
+    let due = settings
+        .time_zone
+        .to_ambiguous_timestamp(civil)
+        .compatible()
+        .expect("valid local date in configured zone");
+    (local.date().to_string(), timestamp >= due)
 }
 
 /// One pass of the routine at `now`.
@@ -262,7 +279,7 @@ mod tests {
             mailbox_dir: "/m".into(),
             thunderbird: None,
             digest_at: time::Time::from_hms(7, 30, 0).unwrap(),
-            utc_offset: time::UtcOffset::from_hms(1, 0, 0).unwrap(),
+            time_zone: jiff::tz::TimeZone::fixed(jiff::tz::offset(1)),
             outbox: "/o".into(),
             telegram: None,
         };
@@ -279,6 +296,37 @@ mod tests {
             schedule(&settings, datetime!(2026-12-01 23:30 UTC)),
             ("2026-12-02".into(), false)
         );
+    }
+
+    #[test]
+    fn paris_gap_moves_forward_and_fold_fires_at_earlier_occurrence() {
+        let settings = Settings {
+            mailbox_name: "f".into(),
+            mailbox_dir: "/m".into(),
+            thunderbird: None,
+            digest_at: time::Time::from_hms(2, 30, 0).unwrap(),
+            time_zone: jiff::tz::TimeZone::get("Europe/Paris").unwrap(),
+            outbox: "/o".into(),
+            telegram: None,
+        };
+        // March 29: 02:30 does not exist; compatible shifts it to 03:30 CEST.
+        assert_eq!(
+            schedule(&settings, datetime!(2026-03-29 01:29 UTC)),
+            ("2026-03-29".into(), false)
+        );
+        assert_eq!(
+            schedule(&settings, datetime!(2026-03-29 01:30 UTC)),
+            ("2026-03-29".into(), true)
+        );
+        // October 25: the first 02:30 is at 00:30 UTC; the second is 01:30 UTC.
+        for (now, expected) in [
+            (datetime!(2026-10-25 00:29 UTC), false),
+            (datetime!(2026-10-25 00:30 UTC), true),
+            (datetime!(2026-10-25 01:00 UTC), true),
+            (datetime!(2026-10-25 01:30 UTC), true),
+        ] {
+            assert_eq!(schedule(&settings, now), ("2026-10-25".into(), expected));
+        }
     }
 
     #[test]

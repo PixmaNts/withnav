@@ -96,11 +96,23 @@ reminder key prevents duplicate intents after restart. An uncertain Telegram sen
 ambiguous and is not retried automatically; firing is not proof of delivery.
 Telegram health includes `status`, `last_poll_at`, `retry_at`, `failed_deliveries`,
 `ambiguous_sends` and `repair_needed`. Telegram health times are Unix **seconds**, and zero
-`retry_at` means no scheduled retry. Routes reflect in-memory configuration, not delivery history.
-History uses the recorded topic, delivery state, and current canonical decision status and answer
-surface when available. `recorded_at` is null because delivery times are not recorded; insertion
-order is not proof of send time. No message text, callback tokens or credentials are exposed.
-Conversations are not available through this API.
+`retry_at` means no scheduled retry; null means no state was recorded. Poll status, gap, and
+retry are global to the database and cannot be attributed to the currently configured owner or
+group (`poll_scope: "unattributed"`). Delivery counts and history are scoped to the configured
+owner and group; without that configuration counts are null and history empty. Repair targets are
+included only when linked to a delivery of that owner and group. Unmapped-persona and route-change
+repairs have no owner attribution and are omitted (`unattributed_repairs_omitted: true`); consult
+local CLI health for a complete repair list. No chat IDs are returned. Routes reflect in-memory
+configuration, including the coordinator's General topic, not delivery history.
+
+History lists **recorded delivery intents**, not confirmed sends, using the recorded topic and
+current canonical decision status and answer surface when available. `done_outcome` is `sent`
+when a `done` intent has a recorded Telegram message ID, otherwise `retired`; other states carry
+null. `recorded_at` is null because delivery times are not recorded; insertion order is not proof
+of send time. Persona comes from the canonical decision or reminder's item, or the coordinator
+for digest intents; other notifications have unknown persona. No message text, message IDs,
+callback tokens, credentials or raw mail are exposed. Conversations are not available through
+this API.
 
 ## JSON types
 

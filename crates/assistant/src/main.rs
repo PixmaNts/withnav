@@ -365,12 +365,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             let token = std::env::var("ASSISTANT_TOKEN")
                 .map_err(|_| anyhow::anyhow!("ASSISTANT_TOKEN must be set before serving"))?;
+            let state = assistant::api::ApiState::new(assistant.dirs().work_db(), token)
+                .map_err(anyhow::Error::msg)?;
             let settings = Settings::load(assistant.dirs())?;
             let mut store = WorkStore::open(&assistant.dirs().work_db())?;
             let mut telegram = telegram_worker(assistant.dirs(), &settings)?;
-            let state = assistant::api::ApiState::new(assistant.dirs().work_db(), token)
-                .map_err(anyhow::Error::msg)?
-                .with_telegram(settings.telegram.clone(), telegram.is_some());
+            let state = state.with_telegram(settings.telegram.clone(), telegram.is_some());
             let listener = tokio::net::TcpListener::bind(listen).await?;
             let addr = listener.local_addr()?;
             eprintln!("assistant HTTP listening on {addr}");

@@ -107,11 +107,13 @@ export function TeamScreen() {
             {api.telegram ? (channel.isError ? <Empty>Could not load Telegram status.</Empty> : channel.data ? <>
               <div className="border-t border-border px-3 py-[9px] text-[12.5px]">
                 {channel.data.enabled ? `Status: ${channel.data.health.status}` : "Telegram disabled"} · Last poll: {channel.data.health.last_poll_at == null ? "unknown" : fmtTime(new Date(channel.data.health.last_poll_at * 1000).toISOString(), clock)} · Retry: {channel.data.health.retry_at ? fmtTime(new Date(channel.data.health.retry_at * 1000).toISOString(), clock) : "none"}
-                <br />Failed: {channel.data.health.failed_deliveries} · Ambiguous: {channel.data.health.ambiguous_sends}
+                <br />Polling state is not tied to the current destination. Gap: {channel.data.health.gap_at == null ? "none recorded" : fmtTime(new Date(channel.data.health.gap_at * 1000).toISOString(), clock)}
+                <br />Failed: {channel.data.health.failed_deliveries ?? "unknown"} · Ambiguous: {channel.data.health.ambiguous_sends ?? "unknown"}
                 {channel.data.health.error && <div>{channel.data.health.error}</div>}
                 {channel.data.health.repair_needed.map((r, i) => <div key={i}>Repair needed: {r.kind}{r.topic_id != null ? ` · topic ${r.topic_id}` : ""}{r.persona_id ? ` · ${r.persona_id}` : ""}</div>)}
+                {channel.data.health.unattributed_repairs_omitted && <div>Repairs without owner attribution are not shown.</div>}
               </div>
-              {channel.data.routes.length ? channel.data.routes.map(r => <div key={r.topic_id} className="border-t border-border px-3 py-[9px] text-[12.5px]">Topic {r.topic_id} · {r.persona_id}</div>) : <Empty>No configured topics.</Empty>}
+              {channel.data.routes.length ? channel.data.routes.map(r => <div key={r.topic_id} className="border-t border-border px-3 py-[9px] text-[12.5px]">{r.topic_id === 1 ? "General" : `Topic ${r.topic_id}`} · {r.persona_id}</div>) : <Empty>No configured topics.</Empty>}
             </> : <Empty>Loading Telegram status…</Empty>) : routes &&
               (routes.length ? (
                 routes.map((r) => (
@@ -136,10 +138,10 @@ export function TeamScreen() {
         {/* Right: what went where, and what each conversation created */}
         <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-[18px]">
           <section>
-            <SectionLabel>Recently routed</SectionLabel>
+            <SectionLabel>{api.telegram ? "Recorded delivery intents" : "Recently routed"}</SectionLabel>
             {api.telegram ? (channel.isError ? <Empty>Could not load routing history.</Empty> : channel.data ? (channel.data.history.length ? channel.data.history.map(r => <div key={r.id} className="border-t border-border py-2 text-[12.5px] leading-[1.45]">
-              <div>{r.recorded_at == null ? "Time unknown" : fmtTime(new Date(r.recorded_at * 1000).toISOString(), clock)} · {r.persona_id ?? "Persona unknown"} → topic {r.topic_id}</div>
-              <div>{r.decision_id ? "Decision" : "Delivery"} · {r.delivery_state}{r.decision_status ? ` · ${r.decision_status}` : ""}{r.answered_via ? ` via ${r.answered_via}` : ""}</div>
+              <div>{r.recorded_at == null ? "Time unknown" : fmtTime(new Date(r.recorded_at * 1000).toISOString(), clock)} · {r.persona_id ?? "Persona unknown"} → {r.topic_id === 1 ? "General" : `topic ${r.topic_id}`}</div>
+              <div>{r.kind === "decision" ? "Decision" : "Notification"} · {r.delivery_state}{r.done_outcome ? ` (${r.done_outcome})` : ""}{r.decision_status ? ` · ${r.decision_status}` : ""}{r.answered_via ? ` via ${r.answered_via}` : ""}</div>
             </div>) : <Empty>No recorded delivery intents.</Empty>) : <Empty>Loading routing history…</Empty>) : routed &&
               (routed.length ? (
                 <>

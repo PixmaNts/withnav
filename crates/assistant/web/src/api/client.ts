@@ -91,9 +91,9 @@ export interface AssistantApi {
 
 export interface TelegramChannel {
   enabled: boolean;
-  health: { status: string; error: string | null; last_poll_at: number | null; retry_at: number; ambiguous_sends: number; failed_deliveries: number; repair_needed: { kind: string; topic_id: number | null; persona_id: string | null }[] };
+  health: { status: string; error: string | null; last_poll_at: number | null; gap_at: number | null; retry_at: number | null; poll_scope: "unattributed"; ambiguous_sends: number | null; failed_deliveries: number | null; unattributed_repairs_omitted: boolean; repair_needed: { kind: string; topic_id: number | null; persona_id: string | null }[] };
   routes: { topic_id: number; persona_id: string }[];
-  history: { id: number; topic_id: number; delivery_state: string; decision_id: string | null; decision_status: string | null; answered_via: string | null; persona_id: string | null; recorded_at: number | null }[];
+  history: { id: number; topic_id: number; delivery_state: string; done_outcome: "sent" | "retired" | null; kind: "decision" | "notification"; decision_status: string | null; answered_via: string | null; persona_id: string | null; recorded_at: number | null }[];
 }
 
 // `npm run dev` and the tests run on the mock; a build, or `VITE_API=http`, talks to the server.

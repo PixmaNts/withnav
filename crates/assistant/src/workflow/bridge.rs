@@ -109,6 +109,7 @@ pub(super) trait Extractor {
 struct LocalAdapter {
     dirs: AssistantDirs,
     model: Option<String>,
+    time_zone: jiff::tz::TimeZone,
     adapter: Option<LocalExtraction>,
 }
 
@@ -120,9 +121,10 @@ impl Extractor for LocalAdapter {
         timeout: Duration,
     ) -> Result<Self::Output, LocalExtractionError> {
         if self.adapter.is_none() {
-            self.adapter = Some(LocalExtraction::start_with_model(
+            self.adapter = Some(LocalExtraction::start_with_zone(
                 self.dirs.clone(),
                 self.model.as_deref(),
+                self.time_zone.clone(),
             )?);
         }
         self.adapter
@@ -137,12 +139,14 @@ pub async fn run(
     dirs: &AssistantDirs,
     store: &WorkStore,
     now: time::OffsetDateTime,
+    time_zone: &jiff::tz::TimeZone,
     model: Option<&str>,
     timeout: Duration,
 ) -> Result<BridgeReport, Box<dyn std::error::Error + Send + Sync>> {
     let mut adapter = LocalAdapter {
         dirs: dirs.clone(),
         model: model.map(str::to_owned),
+        time_zone: time_zone.clone(),
         adapter: None,
     };
     let millis = i64::try_from(now.unix_timestamp_nanos() / 1_000_000)?;

@@ -128,9 +128,16 @@ pub async fn tick(
     }
 
     // Workflow processing uses admitted mail, not digest analysis status.
-    report.workflow = crate::workflow::bridge::run(assistant.dirs(), store, now, model, timeout)
-        .await
-        .map_err(|error| RoutineError::Workflow(error.to_string()))?;
+    report.workflow = crate::workflow::bridge::run(
+        assistant.dirs(),
+        store,
+        now,
+        &settings.time_zone,
+        model,
+        timeout,
+    )
+    .await
+    .map_err(|error| RoutineError::Workflow(error.to_string()))?;
 
     // 2. Analyse: each mail once, as an external observation, with no tool.
     for pending in store.pending()? {

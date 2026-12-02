@@ -169,6 +169,13 @@ assistant --home $H status
 The key comes from the variable `api_key_env` names (any value for a local server that checks
 none); check that no cloud key is set in the environment the binary runs in.
 
+Invoice extraction accepts an explicit UTC timestamp or a date-only deadline. A date-only
+deadline is interpreted at local midnight in the configured `digest.time_zone` (or the legacy
+fixed offset). If midnight is skipped or repeated, the earlier occurrence is selected and a
+gap moves forward by its size. Reminder leads are elapsed durations, not calendar days. Date
+normalization is model output: an unknown year must not be invented, and malformed dates are
+rejected rather than scheduled.
+
 ## Use it from a browser
 
 With `assistant serve` running, run `assistant pair` on the server (use the same `--home`, if

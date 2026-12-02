@@ -83,6 +83,12 @@ Answering a workflow-owned decision also resolves its permitted local effect ato
 decisions only record the answer. Neither kind pays a bill or repairs a service; use the separate
 completion command when the owner marks an item done.
 
+An authenticated `paid` message in Budget's Telegram topic or web Ask records the owner's
+statement for the sole open tracked Budget bill, using the same completion command and reminder
+cancellation as the web. Multiple open tracked bills create one Budget decision; its answer
+selects the bill. The shortcut accepts only the exact word `paid` and never executes a payment.
+The payment reply currently does not expose the completion undo token.
+
 ## Ask and persona conversations
 
 Each conversational persona (`coordinator`, `budget`, `ops`, `shopper`) has one conversation. The

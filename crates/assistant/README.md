@@ -205,6 +205,12 @@ gap moves forward by its size. Reminder leads are elapsed durations, not calenda
 normalization is model output: an unknown year must not be invented, and malformed dates are
 rejected rather than scheduled.
 
+The invoice classification uses fixed Instinct score thresholds: below 0.2 is recorded as
+not a bill, 0.2–below 0.8 asks the owner, and 0.8 or above proposes a bill. These scores are
+not calibrated probabilities. When classification and extraction disagree, the mail remains
+pending; an unavailable Instinct is retried rather than treated as a negative. A review with
+missing extracted details cannot create a bill automatically.
+
 ## Use it from a browser
 
 With `assistant serve` running, run `assistant pair` on the server (use the same `--home`, if
@@ -247,7 +253,7 @@ for the remote-access and cookie rules.
 
 4. Set `ASSISTANT_TELEGRAM_BOT_TOKEN` in the assistant service's environment and start `serve`.
    `tick` performs one non-blocking poll. No token or no Telegram configuration disables the
-    gateway; `health` and `status` report `disabled`.
+   gateway; `health` and `status` report `disabled`.
 
 The optional top-level `telegram_api_base` in `assistant.json` can point to a numeric-loopback
 HTTP Bot API server, for example `http://127.0.0.1:9000`. Omit it for Telegram's official API.
@@ -258,7 +264,9 @@ The first valid answer on the web or Telegram wins; a resolved or withdrawn card
 place. Accepted owner text is an authenticated instruction: General goes to the Coordinator
 (the same conversation as the web app's Ask), a mapped topic to its persona, and the answer is
 queued for the same topic. A message in an unmapped topic, or longer than 8000 characters, gets
-a short notice instead. See [Personas](#personas). Telegram retains
+   a short notice instead. The exact owner message `paid` in Budget (or web Ask) marks the
+   one open tracked Budget bill paid; when more than one is open, Budget asks which bill.
+   This records the owner's statement and does not make a payment. See [Personas](#personas). Telegram retains
 updates for at most 24 hours; `gap_at` warns when a long interruption may have lost updates.
 Delivery retries definite failures; an uncertain send is recorded as ambiguous and is not
 automatically resent. Fired reminders are reconciled to their item's mapped persona topic using
@@ -368,7 +376,8 @@ and replace the date window with the verified native cursor.
   policy yet.
 - One mailbox and one daily digest routine. The invoice workflow engine is
   deliberately fixed: it does not execute arbitrary workflow steps or pay a bill.
-- A web Ask message is not mirrored to Telegram General, nor a Telegram reply quoted against the
+- The `paid` shortcut recognizes only that exact English word, not arbitrary payment instructions.
+  A web Ask message is not mirrored to Telegram General, nor a Telegram reply quoted against the
   owner's message.
 
 ## Editing an invoice workflow

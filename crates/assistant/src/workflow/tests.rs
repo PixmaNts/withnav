@@ -429,7 +429,7 @@ impl instinct_flow::DecisionClient for DecisionScript {
 }
 
 #[tokio::test]
-async fn negative_or_unavailable_invoice_decision_leaves_mail_unchecked() {
+async fn negative_invoice_is_activity_and_unavailable_is_retryable() {
     for result in [Ok(0.1), Err(instinct_flow::DecisionError::ProviderError)] {
         let f = Fixture::full();
         let store = admit_bridge_mail(&f, "m");
@@ -449,7 +449,15 @@ async fn negative_or_unavailable_invoice_decision_leaves_mail_unchecked() {
         .await
         .unwrap();
         assert_eq!(report.observed, 0);
-        assert!(report.failures.iter().any(|f| f.contains("unchecked")));
+        if result.is_ok() {
+            assert!(report.failures.is_empty());
+            assert!(matches!(
+                f.runtime().observed(&mail("m")).unwrap().unwrap().outcome,
+                Outcome::Ignored
+            ));
+        } else {
+            assert!(report.failures.iter().any(|f| f.contains("unchecked")));
+        }
         assert_eq!(
             store.report().unwrap()["workflow_mail"][0]["status"],
             if result.is_ok() { "done" } else { "pending" }
@@ -473,11 +481,215 @@ async fn unrelated_negative_is_visible_and_not_retried_as_a_successful_classific
     )
     .await
     .unwrap();
-    assert!(report.failures.iter().any(|f| f.contains("needs review")));
+    assert!(report.failures.is_empty());
     let observed = f.runtime().observed(&mail("m")).unwrap().unwrap();
-    assert!(matches!(observed.outcome, Outcome::Unchecked { .. }));
+    assert!(matches!(observed.outcome, Outcome::Ignored));
     assert!(store.workflow_pending(WF, 1).unwrap().is_empty());
     assert!(f.store().items().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn uncertain_invoice_creates_one_owner_decision_and_yes_tracks_once() {
+    let f = Fixture::full();
+    let store = admit_bridge_mail(&f, "m");
+    for _ in 0..2 {
+        super::bridge::run_with_client(
+            &f.path,
+            &store,
+            T0,
+            std::time::Duration::from_secs(2),
+            &mut InvoiceWithDueExtractor,
+            &DecisionScript(Ok(0.5)),
+        )
+        .await
+        .unwrap();
+    }
+    let decisions = f.store().decisions().unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].persona_id, "budget");
+    assert_eq!(decisions[0].status, DecisionStatus::Pending);
+    let decision_id = decisions[0].id.clone();
+    let mut rt = f.runtime();
+    let answered = rt
+        .answer(&decision_id, "Yes, track it", &owner("web"))
+        .unwrap();
+    assert!(answered.first_answer);
+    assert!(matches!(answered.resolution, Resolution::Applied { .. }));
+    assert!(
+        !rt.answer(&decision_id, "Yes, track it", &owner("telegram"))
+            .unwrap()
+            .first_answer
+    );
+    let bills: Vec<_> = f
+        .store()
+        .items()
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.kind.as_deref() == Some("bill"))
+        .collect();
+    assert_eq!(bills.len(), 1);
+    assert_eq!(f.store().detail(&bills[0].id).unwrap().reminders.len(), 1);
+}
+
+#[test]
+fn uncertain_reissued_invoice_hands_off_to_conflict_decision() {
+    let f = Fixture::full();
+    f.script("original", invoice("School", 8250, "FAC", None));
+    f.runtime().observe(&mail("original")).unwrap();
+    let facts = InvoiceFacts {
+        payee: "School".into(),
+        amount_minor: 9000,
+        currency: "EUR".into(),
+        reference: "FAC".into(),
+        due_at: None,
+    };
+    let mut runtime = f.runtime();
+    let Outcome::InvoiceReview { decision_id } = runtime
+        .record_classification_review(&mail("reissue"), Some(facts))
+        .unwrap()
+        .outcome
+    else {
+        panic!("review expected")
+    };
+    let answer = runtime
+        .answer(&decision_id, "Yes, track it", &owner("web"))
+        .unwrap();
+    assert!(answer.first_answer);
+    let pending: Vec<_> = f
+        .store()
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.status == DecisionStatus::Pending)
+        .collect();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].title.contains("different details"));
+}
+
+#[tokio::test]
+async fn legacy_unchecked_is_reclassified_after_provider_recovers() {
+    let f = Fixture::full();
+    let store = admit_bridge_mail(&f, "m");
+    f.runtime()
+        .record_unchecked(&mail("m"), "old failure", true)
+        .unwrap();
+    let pending = store.workflow_pending(WF, 1).unwrap();
+    store
+        .workflow_result(WF, &pending[0], crate::store::WorkflowMailResult::Done)
+        .unwrap();
+    drop(store);
+    let store = crate::store::WorkStore::open(&f.path).unwrap();
+    let report = super::bridge::run_with_client(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(2),
+        &mut InvoiceWithDueExtractor,
+        &DecisionScript(Ok(0.99)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.observed, 1);
+    assert_eq!(f.store().items().unwrap().len(), 1);
+    assert!(store.workflow_pending(WF, 1).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn uncertain_confirmation_refuses_changed_authority_without_consuming_answer() {
+    let f = Fixture::full();
+    let store = admit_bridge_mail(&f, "m");
+    super::bridge::run_with_client(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(2),
+        &mut InvoiceWithDueExtractor,
+        &DecisionScript(Ok(0.5)),
+    )
+    .await
+    .unwrap();
+    let id = f.store().decisions().unwrap()[0].id.clone();
+    set_mandate(
+        &mut f.store(),
+        &owner("web"),
+        &StandingMandate::none("budget"),
+        T0 + 1,
+    )
+    .unwrap();
+    assert!(
+        f.runtime()
+            .answer(&id, "Yes, track it", &owner("web"))
+            .is_err()
+    );
+    assert_eq!(
+        f.store().decision(&id).unwrap().unwrap().status,
+        DecisionStatus::Pending
+    );
+    assert!(
+        f.store()
+            .items()
+            .unwrap()
+            .iter()
+            .all(|item| item.kind.as_deref() != Some("bill"))
+    );
+}
+
+#[test]
+fn stale_unchecked_generation_cannot_remove_a_replacement() {
+    let f = Fixture::full();
+    let _store = admit_bridge_mail(&f, "m");
+    let mut rt = f.runtime();
+    rt.record_unchecked(&mail("m"), "failure", true).unwrap();
+    let old = rt.unchecked_generation(&mail("m")).unwrap().unwrap();
+    assert!(rt.retry_unchecked(&mail("m"), "failure", &old).unwrap());
+    rt.record_unchecked(&mail("m"), "failure", true).unwrap();
+    assert!(!rt.retry_unchecked(&mail("m"), "failure", &old).unwrap());
+    assert!(matches!(
+        rt.observed(&mail("m")).unwrap().unwrap().outcome,
+        Outcome::Unchecked { .. }
+    ));
+}
+
+#[test]
+fn terminal_result_without_observation_keeps_reopened_mail_pending() {
+    let f = Fixture::full();
+    let store = admit_bridge_mail(&f, "m");
+    let mut rt = f.runtime();
+    rt.record_unchecked(&mail("m"), "old", true).unwrap();
+    let pending = store.workflow_pending(WF, 1).unwrap().pop().unwrap();
+    store
+        .workflow_result(WF, &pending, crate::store::WorkflowMailResult::Done)
+        .unwrap();
+    let generation = rt.unchecked_generation(&mail("m")).unwrap().unwrap();
+    assert!(rt.retry_unchecked(&mail("m"), "old", &generation).unwrap());
+    store
+        .workflow_result(WF, &pending, crate::store::WorkflowMailResult::Done)
+        .unwrap();
+    assert_eq!(store.workflow_pending(WF, 1).unwrap().len(), 1);
+    assert_eq!(
+        store.report().unwrap()["workflow_mail"][0]["status"],
+        "pending"
+    );
+}
+
+#[test]
+fn resume_preserves_active_completion_undo_then_reconciles_after_expiry() {
+    let f = Fixture::full();
+    f.script("m", invoice("School", 8250, "FAC", Some(T0 + 10 * DAY)));
+    let (_, item) = tracked(&f.runtime().observe(&mail("m")).unwrap().outcome);
+    let token = f.store().complete_item(&item, "paid", T0).unwrap();
+    f.advance(1000);
+    assert!(f.runtime().resume().unwrap().reconciled_runs.is_empty());
+    assert!(matches!(
+        f.runtime().mark_paid(&item, &owner("web")).unwrap(),
+        Transition::AlreadyClosed { .. }
+    ));
+    f.store().undo(&token.id, T0 + 1000).unwrap();
+    assert_eq!(f.store().item(&item).unwrap().unwrap().status, "open");
+    let later = f.store().complete_item(&item, "paid", T0 + 2000).unwrap();
+    f.advance(13_000);
+    assert_eq!(f.runtime().resume().unwrap().reconciled_runs.len(), 1);
+    assert!(f.store().undo(&later.id, T0 + 13_000).is_err());
 }
 
 #[tokio::test]
@@ -591,7 +803,7 @@ async fn receipt_proposal_does_not_authorize_attachment_and_failure_is_unchecked
             if answer.is_ok() {
                 assert!(matches!(
                     observed.unwrap().outcome,
-                    Outcome::Unchecked { .. }
+                    Outcome::ReceiptNeedsReview { .. }
                 ));
             } else {
                 assert!(observed.is_none());
@@ -1716,6 +1928,7 @@ fn closing_through_the_domain_api_is_reconciled_on_resume() {
     f.script("m", invoice("School", 8250, "FAC", Some(T0 + 10 * DAY)));
     let (run_id, item_id) = tracked(&f.runtime().observe(&mail("m")).unwrap().outcome);
     f.store().complete_item(&item_id, "paid", T0).unwrap();
+    f.advance(10_000);
     let report = f.runtime().resume().unwrap();
     assert_eq!(report.reconciled_runs, vec![run_id.clone()]);
     assert_eq!(run(&f.store(), &run_id).status, "completed");
@@ -2062,6 +2275,7 @@ fn resume_finishes_an_already_terminal_run_and_isolates_failures() {
         .unwrap();
     let seq = store.latest_sequence().unwrap();
 
+    f.advance(10_000);
     let report = rt.resume().unwrap();
     assert_eq!(report.reconciled_runs, vec![run_a.clone(), run_b.clone()]);
     assert_eq!(report.failed.len(), 1);
@@ -2315,6 +2529,7 @@ fn damaged_records_are_isolated_and_healthy_runs_commit() {
         r#"{"workflow_id":"other-workflow","decision_id":7}"#,
     );
 
+    f.advance(10_000);
     let report = rt.resume().unwrap();
     assert_eq!(report.reconciled_runs, vec![run_a.clone()]);
     let mut failed: Vec<_> = report.failed.iter().map(|(id, _)| id.as_str()).collect();

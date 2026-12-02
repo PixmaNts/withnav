@@ -303,19 +303,35 @@ pub(super) async fn run_with_client<E: Extractor>(
             let mail = UntrustedMail::from_mail(&pending.source, &pending.mail);
             match runtime.observed(&mail) {
                 Ok(Some(observed)) => {
-                    if let Outcome::Blocked { refusal } = &observed.outcome {
-                        report.failures.push(format!(
-                            "workflow {} mail {}/{}: {refusal}",
-                            workflow.id, mail.source, mail.message_id
-                        ));
-                    }
-                    let result = if matches!(observed.outcome, Outcome::Blocked { .. }) {
-                        WorkflowMailResult::Blocked
+                    if let Outcome::Unchecked { ref reason } = observed.outcome {
+                        let Some(generation) = runtime.unchecked_generation(&mail)? else {
+                            continue;
+                        };
+                        if !runtime.retry_unchecked(&mail, reason, &generation)? {
+                            continue;
+                        }
+                        // A reopened legacy observation stays pending until a new observation
+                        // commits; another worker may have changed its delivery state meanwhile.
+                        store.workflow_result(
+                            &workflow.id,
+                            &pending,
+                            WorkflowMailResult::Unavailable,
+                        )?;
                     } else {
-                        WorkflowMailResult::Done
-                    };
-                    store.workflow_result(&workflow.id, &pending, result)?;
-                    continue;
+                        if let Outcome::Blocked { refusal } = &observed.outcome {
+                            report.failures.push(format!(
+                                "workflow {} mail {}/{}: {refusal}",
+                                workflow.id, mail.source, mail.message_id
+                            ));
+                        }
+                        let result = if matches!(observed.outcome, Outcome::Blocked { .. }) {
+                            WorkflowMailResult::Blocked
+                        } else {
+                            WorkflowMailResult::Done
+                        };
+                        store.workflow_result(&workflow.id, &pending, result)?;
+                        continue;
+                    }
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -403,7 +419,44 @@ pub(super) async fn run_with_client<E: Extractor>(
                         {
                             Ok(())
                         }
-                        Ok(_) => Err((false, "invoice classification needs review")),
+                        Ok(DecisionProposal::NoInvoiceProposal) => {
+                            let observed = runtime.record_negative(&mail)?;
+                            if !matches!(observed.outcome, Outcome::Blocked { .. }) {
+                                store.workflow_result(
+                                    &workflow.id,
+                                    &pending,
+                                    WorkflowMailResult::Done,
+                                )?;
+                            }
+                            continue;
+                        }
+                        Ok(DecisionProposal::InvoiceUncertain) => {
+                            let invoice = match &extraction {
+                                Extraction::Invoice(facts) => Some(facts.clone()),
+                                _ => None,
+                            };
+                            let observed = runtime.record_classification_review(&mail, invoice)?;
+                            if matches!(observed.outcome, Outcome::Blocked { .. }) {
+                                report.failures.push(format!(
+                                    "workflow {} cannot ask about uncertain classification",
+                                    workflow.id
+                                ));
+                            } else {
+                                store.workflow_result(
+                                    &workflow.id,
+                                    &pending,
+                                    WorkflowMailResult::Done,
+                                )?;
+                                if !observed.duplicate {
+                                    report.observed += 1;
+                                }
+                            }
+                            continue;
+                        }
+                        Ok(DecisionProposal::Invoice) => {
+                            Err((true, "invoice extraction and classification disagree"))
+                        }
+                        Ok(_) => Err((true, "invalid invoice classification")),
                         Err(_) => Err((true, "invoice classification unavailable")),
                     }
                 }
@@ -443,7 +496,7 @@ pub(super) async fn run_with_client<E: Extractor>(
                         WorkflowMailResult::DecisionUnavailable,
                     )?;
                 } else {
-                    let observed = runtime.record_unchecked(&mail, reason)?;
+                    let observed = runtime.record_unchecked(&mail, reason, false)?;
                     if !matches!(observed.outcome, Outcome::Blocked { .. }) {
                         store.workflow_result(&workflow.id, &pending, WorkflowMailResult::Done)?;
                     }

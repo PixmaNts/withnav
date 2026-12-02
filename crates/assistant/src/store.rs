@@ -367,7 +367,12 @@ impl WorkStore {
             "SELECT m.source, m.message_id, m.received_at, m.sender, m.subject, m.body
              FROM mail m LEFT JOIN workflow_mail w ON w.workflow_id = ?1
                 AND w.source = m.source AND w.message_id = m.message_id
-             WHERE w.status IS NULL OR w.status = 'pending' OR (w.status = 'failed' AND EXISTS (
+             WHERE w.status IS NULL OR w.status = 'pending' OR EXISTS (
+                 SELECT 1 FROM assistant_domain_entities o WHERE o.kind = 'workflow_observation'
+                 AND json_extract(o.body, '$.workflow_id') = ?1
+                 AND json_extract(o.body, '$.source') = m.source
+                 AND json_extract(o.body, '$.message_id') = m.message_id
+                 AND json_extract(o.body, '$.outcome.outcome') = 'unchecked') OR (w.status = 'failed' AND EXISTS (
                  SELECT 1 FROM assistant_domain_entities o WHERE o.kind = 'workflow_observation'
                  AND json_extract(o.body, '$.workflow_id') = ?1
                  AND json_extract(o.body, '$.source') = m.source
@@ -433,7 +438,13 @@ impl WorkStore {
                 WorkflowMailResult::Done
             }
         } else {
-            result
+            // Completion is justified only by a committed observation. A concurrent legacy
+            // retry may have removed the observation after another worker read it.
+            if matches!(result, WorkflowMailResult::Done) {
+                WorkflowMailResult::Unavailable
+            } else {
+                result
+            }
         };
         let (status, attempts, error) = match result {
             WorkflowMailResult::Done => ("done", 0, None),
@@ -450,7 +461,8 @@ impl WorkStore {
             "INSERT INTO workflow_mail (workflow_id, source, message_id, status, attempts, last_error)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (workflow_id, source, message_id) DO UPDATE SET
-                status = CASE WHEN excluded.status = 'done' THEN 'done'
+                 status = CASE WHEN excluded.status = 'pending' AND workflow_mail.status = 'done' THEN 'pending'
+                     WHEN excluded.status = 'done' THEN 'done'
                     WHEN workflow_mail.status != 'pending' THEN workflow_mail.status
                     WHEN excluded.status = 'failed' THEN 'failed'
                     WHEN workflow_mail.attempts + excluded.attempts >= ?7 THEN 'failed' ELSE 'pending' END,

@@ -25,9 +25,8 @@ use super::model::{
 use crate::domain::{
     self, Decision, DecisionStatus, DomainStore, Evidence, Handoff, Persona, Reminder,
     ReminderStatus, WorkItem, Workflow, WorkflowRun, WorkflowVersion, add_evidence_in,
-    answer_decision_in, complete_item_in, get, get_required, insert, insert_decision_in,
-    insert_item_in, insert_reminder_in, insert_run_in, list, timeline, update, update_run_in,
-    withdraw_decision_in,
+    answer_decision_in, get, get_required, insert, insert_decision_in, insert_item_in,
+    insert_reminder_in, insert_run_in, list, timeline, update, update_run_in, withdraw_decision_in,
 };
 
 pub(super) const OBSERVATION_KIND: &str = "workflow_observation";
@@ -152,6 +151,14 @@ pub enum Outcome {
     Unchecked {
         reason: String,
     },
+    /// A receipt decision completed without enough evidence to attach automatically.
+    ReceiptNeedsReview {
+        reason: String,
+    },
+    /// The owner was asked to classify an uncertain invoice observation.
+    InvoiceReview {
+        decision_id: String,
+    },
     Blocked {
         refusal: Refusal,
     },
@@ -240,6 +247,8 @@ struct ObservationRecord {
     message_id: String,
     outcome: Outcome,
     at: i64,
+    #[serde(default)]
+    generation: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +299,33 @@ enum PendingAction {
         reference: String,
         choices: Vec<Choice>,
     },
+    ChoosePaidItem {
+        choices: Vec<PaidChoice>,
+    },
+    ReviewInvoice {
+        review_item_id: String,
+        version: i64,
+        persona_id: String,
+        source: String,
+        message_id: String,
+        received_at: i64,
+        invoice: Option<InvoiceFacts>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PaidChoice {
+    option: String,
+    item_id: String,
+    workflow_id: String,
+}
+
+/// Result of an authenticated owner's unqualified payment statement.
+pub(crate) enum PaidInstruction {
+    Paid(String),
+    Question(String),
+    NoBills,
+    Refused(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -364,10 +400,59 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
         }))
     }
 
+    /// Attach a stable generation to a legacy observation that predates generation tracking.
+    pub(crate) fn unchecked_generation(&mut self, mail: &UntrustedMail) -> Result<Option<String>> {
+        let key = observation_key(&self.workflow_id, mail);
+        let now = self.clock.now();
+        self.store.transact(|tx| {
+            let Some((mut record, rev)) = get::<ObservationRecord>(tx, OBSERVATION_KIND, &key)?
+            else {
+                return Ok(None);
+            };
+            if !matches!(record.outcome, Outcome::Unchecked { .. }) {
+                return Ok(None);
+            }
+            if let Some(generation) = record.generation {
+                return Ok(Some(generation));
+            }
+            let generation = new_id();
+            record.generation = Some(generation.clone());
+            update(
+                tx,
+                OBSERVATION_KIND,
+                &key,
+                rev,
+                &record,
+                "workflow_observation.retry_prepared",
+                now,
+            )?;
+            Ok(Some(generation))
+        })
+    }
+
+    /// Reopen legacy unchecked observations for one fresh classification attempt. Concurrent
+    /// workers serialize here; the subsequent observation transaction still deduplicates effects.
+    pub(crate) fn retry_unchecked(
+        &mut self,
+        mail: &UntrustedMail,
+        reason: &str,
+        generation: &str,
+    ) -> Result<bool> {
+        let key = observation_key(&self.workflow_id, mail);
+        self.store.transact(|tx| {
+            let Some((record, rev)) = get::<ObservationRecord>(tx, OBSERVATION_KIND, &key)? else { return Ok(false); };
+            if !matches!(record.outcome, Outcome::Unchecked { reason: ref stored } if stored == reason) || record.generation.as_deref() != Some(generation) { return Ok(false); }
+            tx.execute("DELETE FROM assistant_domain_entities WHERE kind=?1 AND id=?2 AND revision=?3", rusqlite::params![OBSERVATION_KIND, key, rev])?;
+            tx.execute("UPDATE workflow_mail SET status='pending', attempts=0, last_error=NULL WHERE workflow_id=?1 AND source=?2 AND message_id=?3", rusqlite::params![self.workflow_id, mail.source, mail.message_id])?;
+            Ok(true)
+        })
+    }
+
     pub(crate) fn record_unchecked(
         &mut self,
         mail: &UntrustedMail,
         reason: &str,
+        retry_legacy: bool,
     ) -> Result<Observed> {
         mail.validate_identity()
             .map_err(WorkflowError::InvalidObservation)?;
@@ -387,8 +472,14 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                     outcome: Outcome::Blocked { refusal },
                 });
             }
-            let outcome = Outcome::Unchecked {
-                reason: reason.into(),
+            let outcome = if retry_legacy {
+                Outcome::Unchecked {
+                    reason: reason.into(),
+                }
+            } else {
+                Outcome::ReceiptNeedsReview {
+                    reason: reason.into(),
+                }
             };
             timeline(
                 tx,
@@ -404,6 +495,110 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                 message_id: mail.message_id.clone(),
                 outcome: outcome.clone(),
                 at: now,
+                generation: Some(new_id()),
+            };
+            insert(tx, OBSERVATION_KIND, &key, None, &record, now)?;
+            Ok(Observed {
+                duplicate: false,
+                outcome,
+            })
+        })
+    }
+
+    pub(crate) fn record_classification_review(
+        &mut self,
+        mail: &UntrustedMail,
+        invoice: Option<InvoiceFacts>,
+    ) -> Result<Observed> {
+        mail.validate_identity()
+            .map_err(WorkflowError::InvalidObservation)?;
+        let key = observation_key(&self.workflow_id, mail);
+        let wf = self.workflow_id.clone();
+        let now = self.clock.now();
+        self.store.transact(|tx| {
+            if let Some((record, _)) = get::<ObservationRecord>(tx, OBSERVATION_KIND, &key)? {
+                return Ok(Observed { duplicate: true, outcome: record.outcome });
+            }
+            let admission = match admit_current(tx, &wf)? {
+                Ok(admission) => admission,
+                Err(refusal) => return Ok(Observed { duplicate: false, outcome: Outcome::Blocked { refusal } }),
+            };
+            for effect in [Effect::CreateItem, Effect::AskOwner] {
+                if let Err(denial) = admission.authority.permits(effect) {
+                    return Ok(Observed { duplicate: false, outcome: blocked(denial) });
+                }
+            }
+            let item_id = new_id();
+            let item = WorkItem { id: item_id.clone(), title: "Review possible invoice".into(),
+                kind: Some("invoice_review".into()), status: "open".into(),
+                persona_id: admission.persona_id.clone(), next_actor: "owner".into(),
+                waiting_for: "Invoice classification".into(),
+                why: "The invoice classification was uncertain.".into(), due_at: None,
+                facts: json!({"mail": mail.evidence_reference()}), workflow_id: Some(wf.clone()), created_at: now };
+            insert_item_in(tx, &item, now)?;
+            let decision_id = new_id();
+            let context = match &invoice {
+                Some(facts) => format!("{} · {} · reference {}", facts.payee, display_amount(facts.amount_minor, &facts.currency), facts.reference),
+                None => "The extraction did not provide bill details. The mail remains available for review.".into(),
+            };
+            let mut options = vec!["No, ignore it".into()];
+            if invoice.is_some() { options.insert(0, "Yes, track it".into()); }
+            let decision = Decision { id: decision_id.clone(), item_id: item_id.clone(), persona_id: admission.persona_id.clone(),
+                kind: "question".into(), title: "Is this a bill?".into(), context, evidence_refs: vec![],
+                options, status: DecisionStatus::Pending,
+                answer: None, answered_via: None, answered_at: None, withdrawn_reason: None,
+                withdrawn_at: None, closed_at: None, created_at: now };
+            insert_decision_in(tx, &decision, now)?;
+            let pending = PendingDecision { decision_id: decision_id.clone(), workflow_id: wf.clone(),
+                action: PendingAction::ReviewInvoice { review_item_id: item_id.clone(), version: admission.version,
+                    persona_id: admission.persona_id, source: mail.source.clone(), message_id: mail.message_id.clone(),
+                    received_at: mail.received_at, invoice }, resolution: None };
+            insert(tx, PENDING_KIND, &decision_id, Some(&item_id), &pending, now)?;
+            let outcome = Outcome::InvoiceReview { decision_id };
+            let record = ObservationRecord { workflow_id: wf, source: mail.source.clone(), message_id: mail.message_id.clone(), outcome: outcome.clone(), at: now, generation: Some(new_id()) };
+            insert(tx, OBSERVATION_KIND, &key, None, &record, now)?;
+            Ok(Observed { duplicate: false, outcome })
+        })
+    }
+
+    pub(crate) fn record_negative(&mut self, mail: &UntrustedMail) -> Result<Observed> {
+        mail.validate_identity()
+            .map_err(WorkflowError::InvalidObservation)?;
+        let key = observation_key(&self.workflow_id, mail);
+        let wf = self.workflow_id.clone();
+        let now = self.clock.now();
+        self.store.transact(|tx| {
+            if let Some((record, _)) = get::<ObservationRecord>(tx, OBSERVATION_KIND, &key)? {
+                return Ok(Observed {
+                    duplicate: true,
+                    outcome: record.outcome,
+                });
+            }
+            if let Err(refusal) = admit_mail(tx, &wf)? {
+                return Ok(Observed {
+                    duplicate: false,
+                    outcome: Outcome::Blocked { refusal },
+                });
+            }
+            timeline(
+                tx,
+                None,
+                None,
+                &format!(
+                    "Mail {} was classified as not a bill",
+                    mail.evidence_reference()
+                ),
+                true,
+                now,
+            )?;
+            let outcome = Outcome::Ignored;
+            let record = ObservationRecord {
+                workflow_id: wf,
+                source: mail.source.clone(),
+                message_id: mail.message_id.clone(),
+                outcome: outcome.clone(),
+                at: now,
+                generation: Some(new_id()),
             };
             insert(tx, OBSERVATION_KIND, &key, None, &record, now)?;
             Ok(Observed {
@@ -514,6 +709,7 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                 message_id: mail.message_id.clone(),
                 outcome: outcome.clone(),
                 at: now,
+                generation: Some(new_id()),
             };
             insert(tx, OBSERVATION_KIND, &key, None, &record, now)?;
             Ok(Observed {
@@ -545,7 +741,9 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                 return Ok(closed);
             }
             if item.is_closed() {
-                finish_run(tx, &cont, "closed_elsewhere", now)?;
+                if !undo_live(tx, item_id, now)? {
+                    finish_run(tx, &cont, "closed_elsewhere", now)?;
+                }
                 return Ok(closed);
             }
             let admission = match admit_version(tx, &wf, cont.version, &cont.persona_id)? {
@@ -559,7 +757,7 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                 .iter()
                 .filter(|r| r.status == ReminderStatus::Pending)
                 .count();
-            complete_item_in(tx, item_id, "paid", now)?;
+            domain::complete_item_in(tx, item_id, "paid", now)?;
             let handoff = Handoff {
                 id: new_id(),
                 item_id: item_id.into(),
@@ -677,6 +875,9 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                     }
                     let (item, _): (WorkItem, _) = get_required(tx, "item", &cont.item_id)?;
                     if item.is_closed() {
+                        if undo_live(tx, &cont.item_id, now)? {
+                            return Ok(false);
+                        }
                         finish_run(tx, &cont, "closed_elsewhere", now)?;
                     }
                     Ok(item.is_closed())
@@ -748,6 +949,10 @@ fn isolated<T>(
 
 fn new_id() -> String {
     ulid::Ulid::generate().to_string()
+}
+
+fn undo_live(tx: &Transaction<'_>, item_id: &str, now: i64) -> Result<bool> {
+    Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM assistant_domain_undo WHERE kind='item' AND entity_id=?1 AND used=0 AND expires_at>?2)", rusqlite::params![item_id, now], |row| row.get(0))?)
 }
 
 /// Length-prefixed so no choice of source or id can collide with another pair.
@@ -829,6 +1034,147 @@ fn admit_version(
     }))
 }
 
+/// Interpret only a bare owner statement, never model output or mail, under the write lock
+/// that admitted it. Candidate identities are fixed into the resulting decision.
+pub(crate) fn paid_instruction_in(
+    tx: &Transaction<'_>,
+    owner: &OwnerGrant,
+    key: &str,
+    now: i64,
+) -> Result<PaidInstruction> {
+    let mut candidates = Vec::new();
+    for workflow in list::<Workflow>(tx, "workflow", None)? {
+        if workflow.persona_id != "budget" {
+            continue;
+        }
+        for (item, cont) in managed_items(tx, &workflow.id)? {
+            if item.persona_id == "budget"
+                && item.kind.as_deref() == Some("bill")
+                && !item.is_closed()
+                && cont.wait == Wait::Paid
+            {
+                candidates.push((item, cont));
+            }
+        }
+    }
+    candidates.sort_by(|(a, _), (b, _)| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    if candidates.is_empty() {
+        return Ok(PaidInstruction::NoBills);
+    }
+    if candidates.len() == 1 {
+        let (item, cont) = &candidates[0];
+        return match record_owner_paid_in(tx, &cont.workflow_id, &item.id, owner, now)? {
+            Ok(()) => Ok(PaidInstruction::Paid(item.title.clone())),
+            Err(refusal) => Ok(PaidInstruction::Refused(refusal.to_string())),
+        };
+    }
+    // Asking is itself a delegated effect; all candidates must permit it.
+    for (_, cont) in &candidates {
+        let admission = match admit_version(tx, &cont.workflow_id, cont.version, &cont.persona_id)?
+        {
+            Ok(admission) => admission,
+            Err(refusal) => return Ok(PaidInstruction::Refused(refusal.to_string())),
+        };
+        if let Err(denial) = admission.authority.permits(Effect::AskOwner) {
+            return Ok(PaidInstruction::Refused(
+                Refusal::NotAuthorized { denial }.to_string(),
+            ));
+        }
+    }
+    let mut choices: Vec<PaidChoice> = Vec::new();
+    for (item, cont) in &candidates {
+        let base = format!(
+            "{} ({})",
+            item.title,
+            fact(item, "reference").unwrap_or("no reference")
+        );
+        let mut option = base.clone();
+        let mut n = 2;
+        while choices.iter().any(|choice| choice.option == option) || option == NONE_OF_THESE {
+            option = format!("{base} #{n}");
+            n += 1;
+        }
+        choices.push(PaidChoice {
+            option,
+            item_id: item.id.clone(),
+            workflow_id: cont.workflow_id.clone(),
+        });
+    }
+    let id = format!("paid-decision-{key}");
+    let (anchor, cont) = &candidates[0];
+    let mut options: Vec<String> = choices.iter().map(|choice| choice.option.clone()).collect();
+    options.push(NONE_OF_THESE.into());
+    let decision = Decision {
+        id: id.clone(),
+        item_id: anchor.id.clone(),
+        persona_id: "budget".into(),
+        kind: "question".into(),
+        title: "Which bill did you pay?".into(),
+        context: "You said paid, but more than one bill is open. Nothing has been marked paid."
+            .into(),
+        evidence_refs: vec![],
+        options,
+        status: DecisionStatus::Pending,
+        answer: None,
+        answered_via: None,
+        answered_at: None,
+        withdrawn_reason: None,
+        withdrawn_at: None,
+        closed_at: None,
+        created_at: now,
+    };
+    insert_decision_in(tx, &decision, now)?;
+    let pending = PendingDecision {
+        decision_id: id.clone(),
+        workflow_id: cont.workflow_id.clone(),
+        action: PendingAction::ChoosePaidItem { choices },
+        resolution: None,
+    };
+    insert(tx, PENDING_KIND, &id, Some(&anchor.id), &pending, now)?;
+    Ok(PaidInstruction::Question(id))
+}
+
+fn record_owner_paid_in(
+    tx: &Transaction<'_>,
+    wf: &str,
+    item_id: &str,
+    owner: &OwnerGrant,
+    now: i64,
+) -> Result<std::result::Result<(), Refusal>> {
+    let Some((cont, _)) = continuation_for_item(tx, wf, item_id)? else {
+        return Ok(Err(Refusal::NotManaged {
+            item_id: item_id.into(),
+        }));
+    };
+    let (item, _): (WorkItem, _) = get_required(tx, "item", item_id)?;
+    if item.is_closed() || cont.wait != Wait::Paid {
+        return Err(domain::Error::Stale("bill is already closed".into()).into());
+    }
+    if item.kind.as_deref() != Some("bill")
+        || item.persona_id != "budget"
+        || cont.persona_id != "budget"
+    {
+        return Err(domain::Error::Stale("bill no longer belongs to Budget".into()).into());
+    }
+    let admission = match admit_version(tx, wf, cont.version, &cont.persona_id)? {
+        Ok(admission) => admission,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    if let Err(denial) = admission.authority.permits(Effect::RecordPayment) {
+        return Ok(Err(Refusal::NotAuthorized { denial }));
+    }
+    let handoff = Handoff {
+        id: new_id(),
+        item_id: item_id.into(),
+        actor: "owner".into(),
+        description: format!("Marked paid via {}", owner.via()),
+        at: now,
+    };
+    insert(tx, "handoff", &handoff.id, Some(item_id), &handoff, now)?;
+    domain::complete_item_command_in(tx, item_id, "paid", now)?;
+    Ok(Ok(()))
+}
+
 fn blocked(denial: Denial) -> Outcome {
     Outcome::Blocked {
         refusal: Refusal::NotAuthorized { denial },
@@ -842,6 +1188,17 @@ fn on_invoice(
     facts: &InvoiceFacts,
     now: i64,
 ) -> Result<Outcome> {
+    on_invoice_with_version(tx, wf, mail, facts, now, None)
+}
+
+fn on_invoice_with_version(
+    tx: &Transaction<'_>,
+    wf: &str,
+    mail: &UntrustedMail,
+    facts: &InvoiceFacts,
+    now: i64,
+    pinned: Option<(i64, &str)>,
+) -> Result<Outcome> {
     // An invoice for a tracked bill (same payee and reference) belongs to that bill's pinned run,
     // whatever the workflow's current version is; it never creates a second bill.
     if let Some((item, cont)) = managed_items(tx, wf)?.into_iter().find(|(item, _)| {
@@ -850,7 +1207,11 @@ fn on_invoice(
     }) {
         return reissued_invoice(tx, wf, mail, facts, &item, &cont, now);
     }
-    let admission = match admit_current(tx, wf)? {
+    let admission = match if let Some((version, persona)) = pinned {
+        admit_version(tx, wf, version, persona)?
+    } else {
+        admit_current(tx, wf)?
+    } {
         Ok(a) => a,
         Err(refusal) => return Ok(Outcome::Blocked { refusal }),
     };
@@ -1131,7 +1492,8 @@ fn on_receipt(
     now: i64,
 ) -> Result<Outcome> {
     let mut managed = managed_items(tx, wf)?;
-    managed.sort_by(|(a, _), (b, _)| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    // `managed_items` is in insertion order, so equal timestamps keep the older bill first.
+    managed.sort_by_key(|(item, _)| item.created_at);
     let shares_reference = |item: &WorkItem| {
         facts
             .reference
@@ -1490,6 +1852,94 @@ fn resolve(
         DecisionStatus::Answered => {
             let answer = decision.answer.as_deref().unwrap_or_default();
             match &pending.action {
+                PendingAction::ReviewInvoice {
+                    review_item_id,
+                    version,
+                    persona_id,
+                    source,
+                    message_id,
+                    received_at,
+                    invoice,
+                } => {
+                    let admission = admit_version(tx, &pending.workflow_id, *version, persona_id)?;
+                    if let Err(refusal) = admission {
+                        return Err(domain::Error::Stale(format!(
+                            "invoice review can no longer be applied: {refusal}"
+                        ))
+                        .into());
+                    } else if answer == "No, ignore it" {
+                        domain::complete_item_in(tx, review_item_id, "done", now)?;
+                        Resolution::Declined
+                    } else if let Some(invoice) = invoice {
+                        let mail = UntrustedMail {
+                            source: source.clone(),
+                            message_id: message_id.clone(),
+                            received_at: *received_at,
+                            sender: String::new(),
+                            subject: String::new(),
+                            body: String::new(),
+                        };
+                        match on_invoice_with_version(
+                            tx,
+                            &pending.workflow_id,
+                            &mail,
+                            invoice,
+                            now,
+                            Some((*version, persona_id)),
+                        )? {
+                            Outcome::Blocked { refusal } => {
+                                return Err(domain::Error::Stale(format!(
+                                    "invoice review can no longer be applied: {refusal}"
+                                ))
+                                .into());
+                            }
+                            Outcome::InvoiceTracked {
+                                item_id,
+                                evidence_id,
+                                reminder_id,
+                                ..
+                            } => {
+                                domain::complete_item_in(tx, review_item_id, "done", now)?;
+                                Resolution::Applied {
+                                    item_id,
+                                    evidence_id,
+                                    reminder_id,
+                                    skipped: vec![],
+                                }
+                            }
+                            Outcome::InvoiceRepeated {
+                                item_id,
+                                evidence_id,
+                            } => {
+                                domain::complete_item_in(tx, review_item_id, "done", now)?;
+                                Resolution::Applied {
+                                    item_id,
+                                    evidence_id: Some(evidence_id),
+                                    reminder_id: None,
+                                    skipped: vec![],
+                                }
+                            }
+                            Outcome::InvoiceConflict {
+                                item_id,
+                                decision_id: Some(_),
+                                ..
+                            } => {
+                                domain::complete_item_in(tx, review_item_id, "done", now)?;
+                                Resolution::Applied { item_id, evidence_id: None, reminder_id: None, skipped: vec!["Invoice differs from the existing bill; a separate decision is pending".into()] }
+                            }
+                            _ => {
+                                return Err(domain::Error::Stale(
+                                    "invoice candidate changed while awaiting review".into(),
+                                )
+                                .into());
+                            }
+                        }
+                    } else {
+                        return Err(
+                            domain::Error::Invalid("invoice details are missing".into()).into()
+                        );
+                    }
+                }
                 PendingAction::InvoiceConflict {
                     item_id,
                     evidence,
@@ -1595,6 +2045,34 @@ fn resolve(
                         }
                     }
                 },
+                PendingAction::ChoosePaidItem { choices } => {
+                    match choices.iter().find(|choice| choice.option == answer) {
+                        None => Resolution::Declined,
+                        Some(choice) => {
+                            let via = decision.answered_via.as_deref().unwrap_or_default();
+                            let owner = OwnerGrant::authenticated(via).ok_or_else(|| {
+                                domain::Error::Invalid("invalid authenticated surface".into())
+                            })?;
+                            match record_owner_paid_in(
+                                tx,
+                                &choice.workflow_id,
+                                &choice.item_id,
+                                &owner,
+                                now,
+                            )? {
+                                Ok(()) => Resolution::Applied {
+                                    item_id: choice.item_id.clone(),
+                                    evidence_id: None,
+                                    reminder_id: None,
+                                    skipped: Vec::new(),
+                                },
+                                Err(refusal) => {
+                                    return Err(domain::Error::Invalid(refusal.to_string()).into());
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     };

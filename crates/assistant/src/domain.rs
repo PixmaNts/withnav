@@ -552,10 +552,7 @@ impl DomainStore {
 
     /// Completes an item or hides a suggestion, returning a single-use ten-second undo token.
     pub fn complete_item(&mut self, id: &str, status: &str, now: i64) -> Result<UndoToken> {
-        self.transact(|tx| {
-            let (before, revision) = complete_item_in(tx, id, status, now)?;
-            make_undo(tx, "item", id, revision, &before, now)
-        })
+        self.transact(|tx| complete_item_command_in(tx, id, status, now))
     }
     pub fn hide_suggestion(&mut self, id: &str, now: i64) -> Result<UndoToken> {
         let mut token = None;
@@ -1242,4 +1239,14 @@ pub(crate) fn complete_item_in(
         now,
     )?;
     Ok((before, rev + 1))
+}
+
+pub(crate) fn complete_item_command_in(
+    tx: &Transaction<'_>,
+    id: &str,
+    status: &str,
+    now: i64,
+) -> Result<UndoToken> {
+    let (before, revision) = complete_item_in(tx, id, status, now)?;
+    make_undo(tx, "item", id, revision, &before, now)
 }

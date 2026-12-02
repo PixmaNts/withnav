@@ -240,6 +240,36 @@ impl Conversations {
                 params![key, persona.id(), message.id, text, channel.via(), target, now],
             )?;
             domain::insert(tx, MESSAGE, &message.id, Some(persona.id()), &message, now)?;
+            if text.eq_ignore_ascii_case("paid")
+                && (persona == Persona::Budget
+                    || (persona == Persona::Coordinator && matches!(channel, Channel::Web { .. })))
+            {
+                let owner = crate::workflow::OwnerGrant::authenticated(channel.via())
+                    .ok_or_else(|| Error::Invalid("invalid authenticated surface".into()))?;
+                let result = crate::workflow::runtime::paid_instruction_in(tx, &owner, &key, now)
+                    .map_err(|error| match error {
+                        crate::workflow::WorkflowError::Domain(error) => error,
+                        other => Error::Invalid(other.to_string()),
+                    })?;
+                use crate::workflow::runtime::PaidInstruction;
+                let (reply_text, decision_id) = match result {
+                    PaidInstruction::Paid(title) => (format!("Marked {title} as paid."), None),
+                    PaidInstruction::Question(id) => ("Which bill did you pay? Choose in Needs you or in the Budget topic.".into(), Some(id)),
+                    PaidInstruction::NoBills => ("There are no open tracked Budget bills to mark paid.".into(), None),
+                    PaidInstruction::Refused(reason) => (format!("I could not mark a bill paid: {reason}. Nothing was changed."), None),
+                };
+                let reply = Message {
+                    id: ulid::Ulid::generate().to_string(), thread: persona.id().into(),
+                    author: Author::Persona, persona_id: "budget".into(), via: channel.via().into(),
+                    text: reply_text.clone(), reply_to: Some(message.id.clone()), decision_id,
+                    failed: false, at: now,
+                };
+                tx.execute("UPDATE assistant_ask_dispatch SET state='done', reply_message=? WHERE key=?", params![reply.id, key])?;
+                domain::insert(tx, MESSAGE, &reply.id, Some(persona.id()), &reply, now)?;
+                if let Channel::Telegram { target, .. } = channel {
+                    telegram::enqueue_reply_in(tx, &format!("ask:{key}"), *target, &reply_text)?;
+                }
+            }
             Ok(Admitted { message, new: true })
         })
     }

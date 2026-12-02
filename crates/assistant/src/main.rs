@@ -366,6 +366,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let mut telegram = telegram_worker(assistant.dirs(), &settings)?;
             let now = now.unwrap_or_else(OffsetDateTime::now_utc);
             let mailbox = mail_source(&settings);
+            // Admit an already-waiting owner update before claiming a due reminder.
+            if let Some(worker) = &mut telegram {
+                worker.poll_updates(now).await?;
+                admit_instructions(worker, &assistant.dirs().work_db(), now, None);
+            }
+            if let Err(error) = dispatch_once(&assistant, &analysis).await {
+                eprintln!("error: persona dispatch: {error}");
+            }
             let report = pass(
                 &assistant,
                 &mut store,

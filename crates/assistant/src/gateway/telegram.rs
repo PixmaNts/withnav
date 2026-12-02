@@ -1157,6 +1157,14 @@ impl TelegramGateway {
         self.poll(elapsed_since(now, started), timeout_secs.min(25))
             .await
     }
+
+    /// Receive available updates without delivering queued notifications first.
+    pub async fn poll_updates(&mut self, now: OffsetDateTime) -> Result<()> {
+        if self.bot.is_some() {
+            self.poll(now.unix_timestamp(), 0).await?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

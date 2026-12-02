@@ -3,7 +3,8 @@ import { ListBulletsIcon, PaperPlaneTiltIcon } from "@phosphor-icons/react";
 import type { AskMessage, Decision } from "@/api/types";
 import { useAsk, useAskThread, useClock, useDecisions } from "@/api/queries";
 import { useArrivals } from "@/components/motion";
-import { PageTitle } from "@/components/Page";
+import { NotConnected, PageTitle } from "@/components/Page";
+import { api } from "@/api/client";
 import { Who } from "@/components/Who";
 import { Button } from "@/components/ui/button";
 import { fmtTime } from "@/lib/format";
@@ -92,6 +93,9 @@ export function AskScreen() {
         )}
       </div>
 
+      {!api.features.ask ? (
+        <NotConnected>This assistant doesn’t take questions on the web yet. Ask in Telegram › General; what it creates shows up in Today and Work.</NotConnected>
+      ) : (
       <form onSubmit={submit} className="flex min-w-0 items-center gap-2 rounded-lg border border-border bg-card py-1.5 pl-3 pr-1.5 focus-within:border-[var(--ac)]">
         <input
           type="text"
@@ -108,6 +112,7 @@ export function AskScreen() {
           <span className="max-sm:hidden">Send</span>
         </Button>
       </form>
+      )}
     </div>
   );
 }

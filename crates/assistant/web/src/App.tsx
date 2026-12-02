@@ -73,7 +73,7 @@ export function App() {
       <InstantContext.Provider value={instant}>
         <TooltipProvider delay={300}>
           <div className="flex h-dvh flex-col overflow-hidden">
-            {hasDevTools() && (import.meta.env.DEV || import.meta.env.VITE_DEVTOOLS === "1") && <DevBar onDatasetSwitch={goInstant} />}
+            {__ASSISTANT_MOCK__ && hasDevTools() && <DevBar onDatasetSwitch={goInstant} />}
             <div className={phone ? "flex min-h-0 flex-1 flex-col" : "grid min-h-0 flex-1 grid-cols-[212px_minmax(0,1fr)]"}>
               {phone ? <PhoneHeader /> : <Sidebar />}
               <main ref={main} className={phone ? "scrolly min-h-0 flex-1 overflow-auto px-3.5 pt-4 pb-7" : "scrolly min-h-0 min-w-0 overflow-auto px-7 pt-[22px] pb-12"}>

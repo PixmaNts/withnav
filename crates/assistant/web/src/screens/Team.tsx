@@ -2,7 +2,8 @@ import { CheckIcon, PaperPlaneTiltIcon, QuestionIcon } from "@phosphor-icons/rea
 import type { Conversation, Persona } from "@/api/types";
 import { useClock, useConversations, usePersonas, useRouted, useRoutes } from "@/api/queries";
 import { Chip, SectionLabel } from "@/components/Chip";
-import { PageTitle } from "@/components/Page";
+import { NotConnected, PageTitle } from "@/components/Page";
+import { api } from "@/api/client";
 import { PERSONA, Who } from "@/components/Who";
 import { fmtTime } from "@/lib/format";
 import { navigate } from "@/lib/router";
@@ -129,6 +130,7 @@ export function TeamScreen() {
         <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-[18px]">
           <section>
             <SectionLabel>Recently routed</SectionLabel>
+            {!api.features.channels && <NotConnected className="mb-2">Telegram routing history isn’t reported to the web yet.</NotConnected>}
             {routed &&
               (routed.length ? (
                 <>
@@ -152,6 +154,7 @@ export function TeamScreen() {
 
           <section>
             <SectionLabel>Conversations</SectionLabel>
+            {!api.features.channels && <NotConnected className="mb-2">Conversations from Telegram and Ask aren’t reported to the web yet.</NotConnected>}
             {convs &&
               (convs.length ? (
                 <div className="border-t border-border">

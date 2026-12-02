@@ -28,3 +28,12 @@ export function BackLink() {
     </div>
   );
 }
+
+/** Marks a part of a screen the connected assistant can't serve yet, instead of faking it. */
+export function NotConnected({ children, className }: { children: React.ReactNode; className?: string }) {
+  return (
+    <div role="note" className={cn("rounded-lg border border-dashed border-border px-3.5 py-3 text-[12.5px] leading-normal text-muted-foreground", className)}>
+      <span className="font-semibold text-foreground">Not connected yet.</span> {children}
+    </div>
+  );
+}

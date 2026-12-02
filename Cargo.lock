@@ -177,6 +177,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "include_dir",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4595,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "withnav"
-version = "0.9.0"
+version = "0.8.4"
 dependencies = [
  "anyhow",
  "axum",

@@ -1,11 +1,12 @@
 import NumberFlow from "@number-flow/react";
-import { CaretLeftIcon, ChatTextIcon, FlowArrowIcon, ListBulletsIcon, SunIcon, UsersIcon, type Icon as PIcon } from "@phosphor-icons/react";
+import { CaretLeftIcon, ChatTextIcon, FlowArrowIcon, ListBulletsIcon, SignOutIcon, SunIcon, UsersIcon, type Icon as PIcon } from "@phosphor-icons/react";
 import { useDecisions, useSources, useWorkflows } from "@/api/queries";
 import { navigate, navScreen, useRoute, type Screen } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { SectionLabel } from "./Chip";
 import { useWorkflow } from "@/api/queries";
+import { api } from "@/api/client";
 
 const NAV: { id: Screen; label: string; short: string; icon: PIcon }[] = [
   { id: "today", label: "Today", short: "Today", icon: SunIcon },
@@ -105,6 +106,12 @@ export function Sidebar() {
           <ChatTextIcon size={14} aria-hidden />
           Ask the Coordinator
         </button>
+        {api.session && (
+          <Button variant="ghost" size="compact" className="mt-2 w-full justify-start text-muted-foreground" onClick={() => void api.session!.logout()}>
+            <SignOutIcon size={14} aria-hidden />
+            Sign out this browser
+          </Button>
+        )}
       </div>
     </nav>
   );

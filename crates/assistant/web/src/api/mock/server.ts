@@ -52,6 +52,7 @@ export function createMockApi(initial?: Partial<{ state: S.State; dataset: Datas
   };
 
   const api: AssistantApi = {
+    features: { ask: true, workflowEdit: true, channels: true },
     clock: () => out({ now: stamp(state.day, state.tick), time_zone: TIME_ZONE }),
     today: () => {
       const sum = D.todaySummary(state, items());

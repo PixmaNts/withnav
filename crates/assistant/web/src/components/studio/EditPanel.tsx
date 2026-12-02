@@ -11,6 +11,8 @@ import {
   AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
+import { NotConnected } from "@/components/Page";
+import { api } from "@/api/client";
 
 type Proposal = NonNullable<WorkflowEdit["proposal"]>;
 
@@ -52,7 +54,10 @@ export function EditPanel({ workflowId }: { workflowId: string }) {
         <p className="mt-[3px] mb-0 text-[12px] leading-[1.45] text-muted-foreground">Nothing changes until you activate. You see the diff and the test results first.</p>
       </div>
 
-      <div className="flex flex-col gap-2.5 px-3.5 py-3">
+      {!api.features.workflowEdit && (
+        <NotConnected className="m-3.5">Changing a workflow with the Coordinator isn’t available on this assistant yet. The workflow above is what runs.</NotConnected>
+      )}
+      <div className={cn("flex flex-col gap-2.5 px-3.5 py-3", !api.features.workflowEdit && "hidden")}>
         {showChips && sug && (
           <>
             <div className="text-[12px] text-muted-foreground">{sug.lead}</div>

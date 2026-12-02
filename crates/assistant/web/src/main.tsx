@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@/theme/ThemeProvider";
 import { App } from "./App";
+import { SessionGate } from "@/components/SessionGate";
 import "./index.css";
 
 const queryClient = new QueryClient({
@@ -13,7 +14,9 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <App />
+        <SessionGate>
+          <App />
+        </SessionGate>
       </ThemeProvider>
     </QueryClientProvider>
   </StrictMode>,

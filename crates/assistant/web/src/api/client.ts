@@ -2,14 +2,37 @@ import type {
   Activity, AskMessage, Clock, Conversation, Dataset, Decision, DecisionGraph, EditSuggestions, Persona,
   Route, Routed, Run, SimEvent, SimState, Source, Suggestion, TodaySummary, WorkItem, Workflow, WorkflowEdit,
 } from "./types";
-import { createMockApi } from "./mock/server";
+import { createHttpApi } from "./http";
+
+/** What this assistant can do; a screen whose feature is off shows its fallback instead. */
+export interface Features {
+  /** The Ask conversation with the Coordinator. */
+  ask: boolean;
+  /** Changing a workflow with the Coordinator: clarify, diff, tests, activate. */
+  workflowEdit: boolean;
+  /** Telegram routing history and conversations on the Team screen. */
+  channels: boolean;
+}
+
+/** This browser's sign-in to the assistant server. Absent on the mock, which needs none. */
+export interface SessionApi {
+  check(): Promise<"paired" | "unpaired">;
+  /** Exchanges a single-use pairing code (or the whole pairing link) for a session cookie. */
+  pair(code: string): Promise<void>;
+  logout(): Promise<void>;
+  /** Called when the server stops accepting this browser (expired or revoked session). */
+  onUnauthorized(listener: () => void): () => void;
+}
 
 /**
  * Everything the screens can ask of the assistant. Screens never call it directly: they go
- * through the hooks of ./queries.ts, so swapping the mock for the HTTP API of `crates/assistant`
- * changes this module only.
+ * through the hooks of ./queries.ts; ./http.ts implements it over the server, ./mock over the
+ * demo household.
  */
 export interface AssistantApi {
+  features: Features;
+  session?: SessionApi;
+
   clock(): Promise<Clock>;
   today(): Promise<TodaySummary>;
 
@@ -51,8 +74,11 @@ export interface AssistantApi {
   askThread(): Promise<AskMessage[]>;
   ask(text: string): Promise<AskMessage[]>;
 
-  /** Called whenever shared state changes, whoever changed it (the SSE stream of the real API). */
-  subscribe(listener: () => void): () => void;
+  /**
+   * Called whenever shared state changes, whoever changed it. The server's event stream passes
+   * the change kinds it saw, so only the affected queries refetch; no kinds means "anything".
+   */
+  subscribe(listener: (kinds?: string[]) => void): () => void;
 
   /** Development controls of the mock: outside events and the data switch. Absent on the real API. */
   dev?: {
@@ -62,4 +88,6 @@ export interface AssistantApi {
   };
 }
 
-export const api: AssistantApi = createMockApi();
+// `npm run dev` and the tests run on the mock; a build, or `VITE_API=http`, talks to the server.
+// The flag is a build-time constant, so a production bundle carries no mock data.
+export const api: AssistantApi = __ASSISTANT_MOCK__ ? (await import("./mock/server")).createMockApi() : createHttpApi();

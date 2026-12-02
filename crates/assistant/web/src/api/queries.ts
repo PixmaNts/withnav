@@ -31,11 +31,51 @@ export const keys = {
 
 export const invalidateAll = (qc: QueryClient) => qc.invalidateQueries();
 
+// Which queries a server change kind can affect, by the first segment of the kind. Items feed the
+// "your move" cards and persona counts as well as Work; every write also adds a timeline entry.
+const ITEM: string[] = ["today", "decisions", "work-items", "work-item", "personas", "activities"];
+const AFFECTS: Record<string, string[]> = {
+  item: ITEM,
+  evidence: ["work-item", "decisions"],
+  handoff: ["work-item"],
+  reminder: ["work-item", "work-items"],
+  undo: ITEM,
+  decision: ["today", "decisions", "work-item"],
+  suggestion: ["today", "suggestions", "work-item", "work-items"],
+  activity: ["activities", "work-item", "work-items"],
+  source: ["today", "sources", "workflows"],
+  persona: ["personas", "routes", "workflows"],
+  workflow: ["workflows", "workflow", "runs", "graph", "workflow-edit", "edit-suggestions", "personas"],
+  workflow_version: ["workflows", "workflow", "workflow-edit"],
+  run: ["workflows", "workflow", "runs", "work-item"],
+};
+
+/** The query roots a burst of change kinds touches; null means "refetch everything". */
+export function affectedRoots(kinds: string[] | undefined): Set<string> | null {
+  if (!kinds) return null;
+  const roots = new Set<string>();
+  for (const kind of kinds) {
+    const hit = AFFECTS[kind.split(".")[0] ?? ""];
+    if (!hit) return null;
+    hit.forEach((r) => roots.add(r));
+  }
+  return roots;
+}
+
 /** Keeps every query in step with changes made elsewhere (another surface, a simulated event). */
 export function useLiveUpdates() {
   const qc = useQueryClient();
-  useEffect(() => api.subscribe(() => void invalidateAll(qc)), [qc]);
+  useEffect(
+    () =>
+      api.subscribe((kinds) => {
+        const roots = affectedRoots(kinds);
+        void (roots ? qc.invalidateQueries({ predicate: (q) => roots.has(String(q.queryKey[0])) }) : invalidateAll(qc));
+      }),
+    [qc],
+  );
 }
+
+export const features = () => api.features;
 
 export const useClock = () => useQuery({ queryKey: keys.clock, queryFn: api.clock });
 export const useToday = () => useQuery({ queryKey: keys.today, queryFn: api.today });

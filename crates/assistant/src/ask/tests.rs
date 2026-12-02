@@ -1,0 +1,545 @@
+use super::*;
+use crate::dirs::AssistantDirs;
+use crate::gateway::telegram::TelegramConfig;
+use serde_json::Value;
+use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const COORDINATOR: &str = "Coordinate the owner's requests";
+const BUDGET: &str = "Help the owner reason about budgets";
+
+struct Home {
+    _root: tempfile::TempDir,
+    dirs: AssistantDirs,
+}
+
+impl Home {
+    /// A fresh assistant home whose only model is the scripted `server`.
+    fn new(server: &MockServer) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        dirs.create().unwrap();
+        std::fs::write(
+            dirs.models_path(),
+            json!({
+                "providers": {"mock": {
+                    "base_url": format!("{}/v1", server.uri()),
+                    "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET",
+                    "headers": {},
+                    "connect_timeout_ms": 2000,
+                    "request_timeout_ms": 20000
+                }},
+                "models": {"mock/mock-model": {
+                    "provider": "mock", "model": "mock-model",
+                    "reasoning_history": "preserve", "context_window": 128000,
+                    "supports_tools": true
+                }}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dirs.config_dir.join("config.json"),
+            json!({"default_agent": "assistant",
+                   "agents": {"assistant": {"model": "mock/mock-model"}}})
+            .to_string(),
+        )
+        .unwrap();
+        withnav_harness::provider::auth::set_key(&dirs.config_dir, "mock", "test-key").unwrap();
+        Self { _root: root, dirs }
+    }
+
+    fn db(&self) -> PathBuf {
+        self.dirs.work_db()
+    }
+
+    /// Starts the four persona services and the dispatcher, as a fresh process would.
+    fn dispatcher(&self) -> (Arc<PersonaHost>, Dispatcher) {
+        let host = Arc::new(PersonaHost::start(&self.dirs, None).unwrap());
+        let dispatcher = Dispatcher::open(&self.db(), host.clone(), Duration::from_secs(20))
+            .unwrap()
+            .expect("no other dispatcher");
+        (host, dispatcher)
+    }
+}
+
+fn says(text: &str) -> ResponseTemplate {
+    let chunk = json!({"choices": [{"index": 0, "finish_reason": "stop",
+        "delta": {"content": text}}]});
+    ResponseTemplate::new(200).set_body_raw(
+        format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+        "text/event-stream",
+    )
+}
+
+/// The scripted model: the answer depends on whose contract opens the request.
+async fn model(coordinator: &str, budget: &str) -> MockServer {
+    let server = MockServer::start().await;
+    for (contract, answer) in [(COORDINATOR, coordinator), (BUDGET, budget)] {
+        Mock::given(method("POST"))
+            .and(body_string_contains(contract))
+            .respond_with(says(answer))
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+async fn chat_requests(server: &MockServer) -> Vec<Value> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect()
+}
+
+fn no_tools(request: &Value) -> bool {
+    request
+        .get("tools")
+        .is_none_or(|t| t.as_array().is_none_or(Vec::is_empty))
+}
+
+fn web(id: &str) -> Channel {
+    Channel::Web {
+        client_id: Some(id.into()),
+    }
+}
+
+// Given a web Ask message posted twice with the same client id
+// When the dispatcher answers it, then a new process starts over the same home
+// Then the owner message and the answer exist once, and the model was asked once
+#[tokio::test(flavor = "multi_thread")]
+async fn a_web_message_is_admitted_and_answered_once_across_a_restart() {
+    let server = model("Coordinator here.", "unused").await;
+    let home = Home::new(&server);
+    let mut conversations = Conversations::open(&home.db()).unwrap();
+    let first = conversations
+        .admit(
+            Persona::Coordinator,
+            &web("c1"),
+            "What is due this week?",
+            1,
+        )
+        .unwrap();
+    let again = conversations
+        .admit(
+            Persona::Coordinator,
+            &web("c1"),
+            "What is due this week?",
+            2,
+        )
+        .unwrap();
+    assert!(first.new && !again.new);
+    assert_eq!(first.message, again.message);
+    assert_eq!(
+        conversations.awaiting(Persona::Coordinator).unwrap(),
+        std::slice::from_ref(&first.message.id)
+    );
+
+    let (host, dispatcher) = home.dispatcher();
+    assert_eq!(dispatcher.run_once().await.unwrap(), 1);
+    drop(dispatcher);
+    host.close().await;
+    drop(host);
+
+    let (host, dispatcher) = home.dispatcher();
+    assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+    host.close().await;
+
+    let thread = conversations.thread(Persona::Coordinator).unwrap();
+    assert_eq!(thread.len(), 2, "{thread:?}");
+    assert_eq!(thread[1].author, Author::Persona);
+    assert_eq!(thread[1].text, "Coordinator here.");
+    assert_eq!(
+        thread[1].reply_to.as_deref(),
+        Some(first.message.id.as_str())
+    );
+    assert!(
+        conversations
+            .awaiting(Persona::Coordinator)
+            .unwrap()
+            .is_empty()
+    );
+    let requests = chat_requests(&server).await;
+    assert_eq!(requests.len(), 1);
+    assert!(no_tools(&requests[0]));
+    let created = DomainStore::open(&home.db())
+        .unwrap()
+        .after(0)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "message.created")
+        .count();
+    assert_eq!(created, 2);
+}
+
+fn update(id: i64, topic: Option<i64>, message_id: i64, text: &str) -> Value {
+    let mut msg = json!({"from":{"id":7,"is_bot":false},"chat":{"id":-1001,"type":"supergroup"},
+        "message_id":message_id,"date":1,"text":text});
+    if let Some(topic) = topic {
+        msg["message_thread_id"] = json!(topic);
+    }
+    json!({"update_id": id, "message": msg})
+}
+
+async fn telegram_reply(server: &MockServer, endpoint: &str, result: Value) {
+    Mock::given(method("POST"))
+        .and(path(format!("/bot123:fake/{endpoint}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok":true,"result":result})))
+        .mount(server)
+        .await;
+}
+
+// Given an owner message in Telegram General, one in the Budget topic and one on the web
+// When the gateway's inbox is admitted (twice, as after a crash before acknowledgement) and the
+//   dispatcher answers
+// Then General and the web share the Coordinator's conversation, Budget answers in its own
+//   service with its own contract, and each Telegram answer goes back to its topic, once
+#[tokio::test(flavor = "multi_thread")]
+async fn telegram_topics_reach_their_persona_and_answers_return_to_the_same_topic() {
+    let server = model("Coordinator here.", "Budget here.").await;
+    let home = Home::new(&server);
+    let telegram = MockServer::start().await;
+    telegram_reply(
+        &telegram,
+        "getUpdates",
+        json!([
+            update(1, None, 11, "hello from General"),
+            update(2, Some(9), 12, "how much left?")
+        ]),
+    )
+    .await;
+    telegram_reply(&telegram, "sendMessage", json!({"message_id": 100})).await;
+    let config = TelegramConfig {
+        owner_id: 7,
+        group_id: -1001,
+        topics: [(9, "budget".into())].into(),
+    };
+    let mut gateway =
+        TelegramGateway::open_at(&home.db(), config, Some("123:fake"), &telegram.uri()).unwrap();
+    let at = time::OffsetDateTime::from_unix_timestamp(1000).unwrap();
+    gateway.step(at, 0).await.unwrap();
+    let pending = gateway.instructions(10).unwrap();
+    assert_eq!(pending.len(), 2);
+
+    // A crash between admission and acknowledgement replays the same inbox entries.
+    let mut conversations = Conversations::open(&home.db()).unwrap();
+    for (sequence, instruction) in &pending {
+        let persona = Persona::conversational(&instruction.persona_id).unwrap();
+        let channel = Channel::Telegram {
+            sequence: *sequence,
+            target: ReplyTarget::from(instruction),
+        };
+        assert!(
+            conversations
+                .admit(persona, &channel, &instruction.text, 5)
+                .unwrap()
+                .new
+        );
+    }
+    assert_eq!(admit_telegram(&gateway, &home.db(), 6).unwrap(), 0);
+    assert!(gateway.instructions(10).unwrap().is_empty());
+    conversations
+        .admit(Persona::Coordinator, &web("w1"), "and from the web", 7)
+        .unwrap();
+
+    let (host, dispatcher) = home.dispatcher();
+    assert_eq!(dispatcher.run_once().await.unwrap(), 3);
+    host.close().await;
+
+    let general = conversations.thread(Persona::Coordinator).unwrap();
+    let vias: Vec<_> = general.iter().map(|m| (m.author, m.via.as_str())).collect();
+    assert_eq!(
+        vias,
+        [
+            (Author::Owner, "telegram"),
+            (Author::Owner, "web"),
+            (Author::Persona, "telegram"),
+            (Author::Persona, "web"),
+        ]
+    );
+    let budget = conversations.thread(Persona::Budget).unwrap();
+    assert_eq!(budget.len(), 2);
+    assert_eq!(budget[1].text, "Budget here.");
+
+    // Each persona's request carries only its own contract and no tool.
+    let requests = chat_requests(&server).await;
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        let body = request.to_string();
+        assert!(no_tools(request));
+        assert!(
+            body.contains(COORDINATOR) != body.contains(BUDGET),
+            "{body}"
+        );
+    }
+    // Both Coordinator turns ran in one conversation: the second request carries the first.
+    let second = requests
+        .iter()
+        .filter(|r| r.to_string().contains(COORDINATOR))
+        .nth(1)
+        .unwrap()
+        .to_string();
+    assert!(second.contains("hello from General") && second.contains("Coordinator here."));
+
+    // The answers leave in their own topics; the web message has no Telegram reply.
+    gateway.step(at, 0).await.unwrap();
+    gateway.step(at, 0).await.unwrap();
+    let sent: Vec<Value> = telegram
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path().ends_with("/sendMessage"))
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let general_reply = sent
+        .iter()
+        .find(|b| b["text"] == "Coordinator here.")
+        .unwrap();
+    assert!(general_reply.get("message_thread_id").is_none());
+    let budget_reply = sent.iter().find(|b| b["text"] == "Budget here.").unwrap();
+    assert_eq!(budget_reply["message_thread_id"], 9);
+}
+
+// Given a persona whose answer ends with a blocked action
+// When the answer is recorded, and recorded again as after a replay
+// Then one pending decision and one open item exist for the owner, nothing else changed, and
+//   the visible answer has no protocol line
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_action_becomes_one_decision_and_is_never_performed() {
+    let server = model(
+        "I cannot pay bills.\nNEEDS_DECISION: Pay the 42 EUR power bill",
+        "unused",
+    )
+    .await;
+    let home = Home::new(&server);
+    let mut conversations = Conversations::open(&home.db()).unwrap();
+    conversations
+        .admit(Persona::Coordinator, &web("pay"), "Pay the power bill", 1)
+        .unwrap();
+    let dispatch = conversations.due(i64::MAX, 10).unwrap().remove(0);
+    let (host, dispatcher) = home.dispatcher();
+    assert_eq!(dispatcher.run_once().await.unwrap(), 1);
+    host.close().await;
+    assert_eq!(
+        conversations
+            .answer(&dispatch, "NEEDS_DECISION: something else", 3)
+            .unwrap(),
+        None
+    );
+
+    let reply = conversations
+        .thread(Persona::Coordinator)
+        .unwrap()
+        .remove(1);
+    assert_eq!(reply.text, "I cannot pay bills.");
+    let store = DomainStore::open(&home.db()).unwrap();
+    let decisions = store.decisions().unwrap();
+    assert_eq!(decisions.len(), 1);
+    let decision = &decisions[0];
+    assert_eq!(reply.decision_id.as_deref(), Some(decision.id.as_str()));
+    assert_eq!(decision.status, DecisionStatus::Pending);
+    assert_eq!(decision.persona_id, "coordinator");
+    assert_eq!(decision.title, "Pay the 42 EUR power bill");
+    assert_eq!(decision.options, ["Approve", "Not now"]);
+    let items = store.items().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].next_actor, "owner");
+    assert!(!items[0].is_closed());
+}
+
+// Given a dispatch whose persona never answers
+// When it fails MAX_ATTEMPTS times
+// Then it waits between attempts, and the owner gets one failure notice in the same topic
+#[test]
+fn a_message_without_an_answer_ends_with_one_notice() {
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("work.db");
+    // The gateway owns the outbox table a Telegram answer is queued in.
+    drop(TelegramGateway::open(&db, TelegramConfig::default(), None).unwrap());
+    let mut conversations = Conversations::open(&db).unwrap();
+    let target = ReplyTarget {
+        owner_id: 7,
+        chat_id: -1001,
+        topic_id: 9,
+    };
+    conversations
+        .admit(
+            Persona::Budget,
+            &Channel::Telegram {
+                sequence: 4,
+                target,
+            },
+            "how much left?",
+            1,
+        )
+        .unwrap();
+    let mut now = 10;
+    for attempt in 1..MAX_ATTEMPTS {
+        let dispatch = conversations.due(now, 10).unwrap().remove(0);
+        assert_eq!(conversations.attempt_failed(&dispatch, now).unwrap(), None);
+        assert!(
+            conversations.due(now, 10).unwrap().is_empty(),
+            "attempt {attempt} waits"
+        );
+        now += 10 * 60_000;
+    }
+    let dispatch = conversations.due(now, 10).unwrap().remove(0);
+    let notice = conversations
+        .attempt_failed(&dispatch, now)
+        .unwrap()
+        .unwrap();
+    assert!(notice.failed);
+    assert_eq!(conversations.attempt_failed(&dispatch, now).unwrap(), None);
+    assert!(conversations.due(i64::MAX, 10).unwrap().is_empty());
+    let queued: Vec<(i64, String)> = {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT topic,text FROM telegram_outbox")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].0, 9);
+    assert!(queued[0].1.starts_with("Budget could not answer"));
+}
+
+#[test]
+fn only_a_trailing_marker_line_raises_a_decision() {
+    assert_eq!(split_decision("Hello."), ("Hello.".into(), None));
+    assert_eq!(
+        split_decision("Sure.\nNEEDS_DECISION:  Order the bike  \n"),
+        ("Sure.".into(), Some("Order the bike".into()))
+    );
+    assert_eq!(
+        split_decision("NEEDS_DECISION: Delete the mail"),
+        (
+            "This needs your decision: Delete the mail".into(),
+            Some("Delete the mail".into())
+        )
+    );
+    let quoted = "You wrote NEEDS_DECISION: x\nI will not.";
+    assert_eq!(split_decision(quoted), (quoted.into(), None));
+    assert_eq!(
+        split_decision("Text\nNEEDS_DECISION:"),
+        ("Text\nNEEDS_DECISION:".into(), None)
+    );
+}
+
+#[test]
+fn a_bad_client_id_or_text_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let mut conversations = Conversations::open(&root.path().join("work.db")).unwrap();
+    for (channel, text) in [
+        (web("has space"), "hi"),
+        (web(""), "hi"),
+        (web("ok"), "   "),
+        (web("ok2"), &"x".repeat(MAX_TEXT + 1)),
+    ] {
+        assert!(matches!(
+            conversations.admit(Persona::Coordinator, &channel, text, 1),
+            Err(Error::Invalid(_))
+        ));
+    }
+    assert!(
+        conversations
+            .thread(Persona::Coordinator)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+mod http {
+    use super::*;
+    use crate::api::{ApiState, router};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+    async fn call(app: &axum::Router, request: Request<Body>) -> (StatusCode, Value) {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    fn post(body: Value, auth: bool) -> Request<Body> {
+        let mut request = Request::post("/v1/ask").header(header::CONTENT_TYPE, "application/json");
+        if auth {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+        }
+        request.body(Body::from(body.to_string())).unwrap()
+    }
+
+    // Given the HTTP API with an Ask wakeup
+    // When the owner posts the same message twice, and a stranger posts one
+    // Then one owner message is queued in the Coordinator's thread, the dispatcher is woken
+    //   once, and the stranger is refused
+    #[tokio::test]
+    async fn ask_admits_the_owners_message_once_and_wakes_the_dispatcher() {
+        let root = tempfile::tempdir().unwrap();
+        let db = root.path().join("work.db");
+        let wake = Arc::new(tokio::sync::Notify::new());
+        let app = router(
+            ApiState::new(db.clone(), TOKEN.into())
+                .unwrap()
+                .with_ask_wakeup(wake.clone()),
+        );
+        let (status, _) = call(&app, post(json!({"text":"hi"}), false)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let body = json!({"text":"What is due?","client_id":"c-1"});
+        let (status, first) = call(&app, post(body.clone(), true)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        tokio::time::timeout(Duration::from_secs(1), wake.notified())
+            .await
+            .expect("woken");
+        let (status, again) = call(&app, post(body, true)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(first["message"], again["message"]);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), wake.notified())
+                .await
+                .is_err(),
+            "a duplicate does not wake the dispatcher"
+        );
+        let (status, thread) = call(
+            &app,
+            Request::get("/v1/ask")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(thread["thread"], "coordinator");
+        assert_eq!(thread["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(thread["messages"][0]["author"], "owner");
+        assert_eq!(thread["messages"][0]["via"], "web");
+        assert_eq!(thread["awaiting"], json!([first["message"]["id"]]));
+        let (status, _) = call(
+            &app,
+            Request::get("/v1/threads/mail-extraction")
+                .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _) = call(&app, post(json!({"text":"  "}), true)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}

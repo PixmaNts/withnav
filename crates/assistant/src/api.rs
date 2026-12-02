@@ -19,9 +19,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    ask::{Channel, Conversations},
     auth,
     domain::{DomainStore, Error, WorkCounts},
     pairing::{PairingStore, SESSION_TTL},
+    personas::Persona,
     workflow::WorkflowError,
 };
 
@@ -30,6 +32,8 @@ pub struct ApiState {
     db: PathBuf,
     browser_db: PathBuf,
     token: Arc<str>,
+    /// Woken when an owner message is admitted, so the persona dispatcher answers it now.
+    ask_wakeup: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl ApiState {
@@ -39,7 +43,14 @@ impl ApiState {
             browser_db: db.with_file_name("browser.db"),
             db,
             token: token.into(),
+            ask_wakeup: None,
         })
+    }
+
+    /// Wakes `wakeup` after each admitted Ask message.
+    pub fn with_ask_wakeup(mut self, wakeup: Arc<tokio::sync::Notify>) -> Self {
+        self.ask_wakeup = Some(wakeup);
+        self
     }
 
     fn open(&self) -> Result<DomainStore, Error> {
@@ -64,6 +75,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/events", get(events))
         .route("/v1/decisions", get(decisions))
         .route("/v1/suggestions", get(suggestions))
+        .route("/v1/ask", get(ask_thread).post(ask_send))
+        .route("/v1/threads/{persona}", get(persona_thread))
         .route("/v1/session", get(session))
         .route("/v1/logout", post(logout))
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
@@ -397,6 +410,59 @@ async fn team(State(state): State<ApiState>) -> ApiResult {
 }
 async fn sources(State(state): State<ApiState>) -> ApiResult {
     Ok(Json(json!({"sources":state.open()?.health()?})))
+}
+
+fn thread_of(state: &ApiState, persona: Persona) -> Result<Value, ApiError> {
+    let conversations = Conversations::open(&state.db)?;
+    Ok(json!({
+        "thread": persona.id(),
+        "messages": conversations.thread(persona)?,
+        "awaiting": conversations.awaiting(persona)?,
+    }))
+}
+
+async fn ask_thread(State(state): State<ApiState>) -> ApiResult {
+    Ok(Json(thread_of(&state, Persona::Coordinator)?))
+}
+
+async fn persona_thread(State(state): State<ApiState>, Path(persona): Path<String>) -> ApiResult {
+    let persona = Persona::conversational(&persona).ok_or_else(|| Error::NotFound {
+        kind: "thread".into(),
+        id: persona.clone(),
+    })?;
+    Ok(Json(thread_of(&state, persona)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskBody {
+    text: String,
+    #[serde(default)]
+    client_id: Option<String>,
+}
+
+async fn ask_send(
+    State(state): State<ApiState>,
+    Json(body): Json<AskBody>,
+) -> Result<Response, ApiError> {
+    // Bearer or paired-cookie authentication is checked by the route middleware: this is the
+    // owner's own word.
+    let admitted = Conversations::open(&state.db)?.admit(
+        Persona::Coordinator,
+        &Channel::Web {
+            client_id: body.client_id,
+        },
+        &body.text,
+        now(),
+    )?;
+    if admitted.new
+        && let Some(wakeup) = &state.ask_wakeup
+    {
+        wakeup.notify_one();
+    }
+    let mut thread = thread_of(&state, Persona::Coordinator)?;
+    thread["message"] = json!(admitted.message);
+    Ok((StatusCode::ACCEPTED, Json(thread)).into_response())
 }
 
 async fn events(

@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
+use assistant::ask::Dispatcher;
 use assistant::gateway::telegram::{self, TelegramGateway, TelegramHealth};
 use assistant::mail::{FixtureSource, MailError, MailSource, ThunderbirdSource};
+use assistant::persona_host::PersonaHost;
 use assistant::routine::{self, TickReport};
 use assistant::settings::Settings;
 use assistant::store::WorkStore;
@@ -202,13 +204,62 @@ async fn telegram_pass(
     worker.step(now, timeout).await
 }
 
-async fn poll_telegram(mut worker: TelegramGateway, settings: Settings) {
+/// Hands the gateway's authenticated owner instructions to their personas' queue.
+fn admit_instructions(
+    worker: &TelegramGateway,
+    work_db: &std::path::Path,
+    now: OffsetDateTime,
+    wake: Option<&tokio::sync::Notify>,
+) {
+    let millis = i64::try_from(now.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX);
+    match assistant::ask::admit_telegram(worker, work_db, millis) {
+        Ok(admitted) if admitted > 0 => {
+            if let Some(wake) = wake {
+                wake.notify_one();
+            }
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "Telegram instruction admission failed"),
+    }
+}
+
+/// Answers the queued owner messages once, if another process is not already dispatching.
+async fn dispatch_once(assistant: &Assistant, analysis: &Analysis) -> anyhow::Result<()> {
+    let db = assistant.dirs().work_db();
+    let now = i64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)?;
+    if assistant::ask::Conversations::open(&db)?
+        .due(now, 1)?
+        .is_empty()
+    {
+        return Ok(());
+    }
+    let personas = std::sync::Arc::new(PersonaHost::start(
+        assistant.dirs(),
+        analysis.model.clone(),
+    )?);
+    if let Some(dispatcher) = Dispatcher::open(
+        &db,
+        personas.clone(),
+        Duration::from_secs(analysis.timeout_secs),
+    )? {
+        dispatcher.run_once().await?;
+    }
+    personas.close().await;
+    Ok(())
+}
+
+async fn poll_telegram(
+    mut worker: TelegramGateway,
+    settings: Settings,
+    work_db: PathBuf,
+    wake: std::sync::Arc<tokio::sync::Notify>,
+) {
     loop {
-        if let Err(error) =
-            telegram_pass(&mut worker, &settings, OffsetDateTime::now_utc(), 25).await
-        {
+        let now = OffsetDateTime::now_utc();
+        if let Err(error) = telegram_pass(&mut worker, &settings, now, 25).await {
             tracing::warn!(%error, "Telegram pass failed");
         }
+        admit_instructions(&worker, &work_db, now, Some(&wake));
         let delay = worker.health().map_or(5, |health| {
             health
                 .retry_at
@@ -339,6 +390,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             if let Some(worker) = &mut telegram {
                 telegram_pass(worker, &settings, now, 0).await?;
+                admit_instructions(worker, &assistant.dirs().work_db(), now, None);
+            }
+            if let Err(error) = dispatch_once(&assistant, &analysis).await {
+                eprintln!("error: persona dispatch: {error}");
             }
             match report {
                 Ok(report) => {
@@ -365,8 +420,24 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             let token = std::env::var("ASSISTANT_TOKEN")
                 .map_err(|_| anyhow::anyhow!("ASSISTANT_TOKEN must be set before serving"))?;
+            let wake = std::sync::Arc::new(tokio::sync::Notify::new());
             let state = assistant::api::ApiState::new(assistant.dirs().work_db(), token)
-                .map_err(anyhow::Error::msg)?;
+                .map_err(anyhow::Error::msg)?
+                .with_ask_wakeup(wake.clone());
+            let personas = std::sync::Arc::new(PersonaHost::start(
+                assistant.dirs(),
+                analysis.model.clone(),
+            )?);
+            let dispatcher = Dispatcher::open(
+                &assistant.dirs().work_db(),
+                personas.clone(),
+                Duration::from_secs(analysis.timeout_secs),
+            )?;
+            if dispatcher.is_none() {
+                eprintln!("another assistant process answers queued messages for this home");
+            }
+            let dispatch_task =
+                dispatcher.map(|dispatcher| tokio::spawn(dispatcher.run(wake.clone())));
             let settings = Settings::load(assistant.dirs())?;
             let mut store = WorkStore::open(&assistant.dirs().work_db())?;
             let mut telegram = telegram_worker(assistant.dirs(), &settings)?;
@@ -381,9 +452,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 );
             let mut done = 0u64;
             let telegram_task = if ticks.is_none() {
-                telegram
-                    .take()
-                    .map(|worker| tokio::spawn(poll_telegram(worker, settings.clone())))
+                telegram.take().map(|worker| {
+                    tokio::spawn(poll_telegram(
+                        worker,
+                        settings.clone(),
+                        assistant.dirs().work_db(),
+                        wake.clone(),
+                    ))
+                })
             } else {
                 None
             };
@@ -413,6 +489,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     {
                         tracing::warn!(%error, "Telegram pass failed");
                     }
+                    if let Some(worker) = &telegram {
+                        admit_instructions(
+                            worker,
+                            &assistant.dirs().work_db(),
+                            OffsetDateTime::now_utc(),
+                            Some(&wake),
+                        );
+                    }
                     done += 1;
                     if ticks.is_some_and(|ticks| done >= ticks) {
                         break;
@@ -434,6 +518,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 task.abort();
                 let _ = task.await;
             }
+            if let Some(task) = dispatch_task {
+                task.abort();
+                let _ = task.await;
+            }
+            personas.close().await;
             result?;
             ExitCode::SUCCESS
         }

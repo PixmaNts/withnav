@@ -1,0 +1,631 @@
+//! Conversations with the personas: the owner's messages from the web app (Ask) and from
+//! Telegram, each persona's answer, and the durable queue between them.
+//!
+//! One conversation per persona. The Coordinator's is shared by the web app's Ask and Telegram's
+//! General topic; Budget's, Ops' and Shopper's by their own topics.
+//!
+//! Delivery to a persona is exactly once in its effects, across restarts:
+//!
+//! 1. **Admission.** An owner message and its dispatch row commit in one transaction keyed by
+//!    the channel's identity of the message (the Telegram inbox sequence, or the web client's
+//!    id). Admitting the same message again changes nothing, so the Telegram inbox entry is
+//!    acknowledged only after this commit and a replay after a crash is harmless.
+//! 2. **Answer.** The persona's answer, the single decision a blocked action becomes, the
+//!    Telegram reply for the same topic and the dispatch's completion commit in one
+//!    transaction, guarded by the dispatch still being pending.
+//!
+//! The model turn in between is not transactional: a crash after the model answered and before
+//! step 2 committed runs the turn again on restart, so the model can be asked twice, but only
+//! one answer is ever recorded and queued. The Telegram send itself is at most once: a send whose
+//! outcome is unknown is reported as ambiguous by the gateway and not repeated.
+
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use withnav_harness::session::SessionId;
+
+use crate::domain::{
+    self, Decision, DecisionStatus, DomainStore, Error, Persona as PersonaRecord, WorkItem,
+};
+use crate::gateway::telegram::{self, ReplyTarget, TelegramGateway};
+use crate::persona_host::{OwnerText, PersonaHost};
+use crate::personas::{DECISION_MARKER, Persona};
+
+/// The entity kind of a conversation message in `work.db`; its event is `message.created`.
+pub const MESSAGE: &str = "message";
+/// The longest owner message accepted, in characters.
+pub const MAX_TEXT: usize = 8000;
+/// Model attempts per owner message before it is answered with a failure notice.
+pub const MAX_ATTEMPTS: u32 = 3;
+/// The first retry delay, doubled after each failed attempt.
+const RETRY_MS: i64 = 30_000;
+
+/// Who wrote a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Author {
+    Owner,
+    Persona,
+}
+
+/// One message of a persona's conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    /// The persona whose conversation this is: `coordinator`, `budget`, `ops` or `shopper`.
+    pub thread: String,
+    pub author: Author,
+    /// The persona that answered, or the persona the owner wrote to.
+    pub persona_id: String,
+    /// The channel the owner's message came from (`web` or `telegram`); an answer carries its
+    /// question's.
+    pub via: String,
+    pub text: String,
+    /// The owner message an answer answers.
+    pub reply_to: Option<String>,
+    /// The decision a blocked action became, asked of the owner instead of performed.
+    pub decision_id: Option<String>,
+    /// The persona could not answer: the text is a notice, not a model answer.
+    pub failed: bool,
+    pub at: i64,
+}
+
+/// Where an owner message came from, with its identity on that channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Channel {
+    /// The authenticated web API. `client_id` makes a retried POST idempotent.
+    Web { client_id: Option<String> },
+    /// An authenticated owner instruction from the Telegram gateway's inbox.
+    Telegram { sequence: i64, target: ReplyTarget },
+}
+
+impl Channel {
+    fn via(&self) -> &'static str {
+        match self {
+            Self::Web { .. } => "web",
+            Self::Telegram { .. } => "telegram",
+        }
+    }
+
+    fn key(&self) -> Result<String, Error> {
+        match self {
+            Self::Web {
+                client_id: Some(id),
+            } => {
+                if id.is_empty()
+                    || id.len() > 64
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    return Err(Error::Invalid(
+                        "client_id must be 1-64 letters, digits, '-' or '_'".into(),
+                    ));
+                }
+                Ok(format!("web-{id}"))
+            }
+            Self::Web { client_id: None } => Ok(format!("web-{}", ulid::Ulid::generate())),
+            Self::Telegram { sequence, .. } => Ok(format!("telegram-{sequence}")),
+        }
+    }
+}
+
+/// An owner message awaiting its persona's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dispatch {
+    pub key: String,
+    pub persona: Persona,
+    pub owner_message: String,
+    pub text: String,
+    pub via: String,
+    pub target: Option<ReplyTarget>,
+    pub attempts: u32,
+}
+
+/// The result of admitting an owner message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admitted {
+    pub message: Message,
+    /// `false` when this channel identity was admitted before: nothing changed.
+    pub new: bool,
+}
+
+/// The conversations and their dispatch queue, in `work.db`.
+pub struct Conversations {
+    store: DomainStore,
+}
+
+fn now_ms() -> i64 {
+    i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
+        .unwrap_or(i64::MAX)
+}
+
+impl Conversations {
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        let store = DomainStore::open(path)?;
+        store.connection().execute_batch(
+            "CREATE TABLE IF NOT EXISTS assistant_ask_dispatch (
+                key TEXT PRIMARY KEY, persona TEXT NOT NULL, owner_message TEXT NOT NULL,
+                text TEXT NOT NULL, via TEXT NOT NULL, target TEXT,
+                state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','done','failed')),
+                attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL, reply_message TEXT);
+             CREATE INDEX IF NOT EXISTS assistant_ask_dispatch_due
+                ON assistant_ask_dispatch(state, next_at);
+             CREATE TABLE IF NOT EXISTS assistant_persona_session (
+                persona TEXT PRIMARY KEY, session_id TEXT NOT NULL);",
+        )?;
+        Ok(Self { store })
+    }
+
+    /// Records the owner's `text` to `persona` and queues it for an answer, once per channel
+    /// identity. The caller has authenticated the channel.
+    pub fn admit(
+        &mut self,
+        persona: Persona,
+        channel: &Channel,
+        text: &str,
+        now: i64,
+    ) -> Result<Admitted, Error> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Error::Invalid("text cannot be empty".into()));
+        }
+        if text.chars().count() > MAX_TEXT {
+            return Err(Error::Invalid(format!(
+                "text is longer than {MAX_TEXT} characters"
+            )));
+        }
+        let key = channel.key()?;
+        let target = match channel {
+            Channel::Telegram { target, .. } => Some(serde_json::to_string(target)?),
+            Channel::Web { .. } => None,
+        };
+        self.store.transact(|tx| {
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT owner_message FROM assistant_ask_dispatch WHERE key=?",
+                    [&key],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = existing {
+                let (message, _) = domain::get_required::<Message>(tx, MESSAGE, &id)?;
+                return Ok(Admitted {
+                    message,
+                    new: false,
+                });
+            }
+            let message = Message {
+                id: ulid::Ulid::generate().to_string(),
+                thread: persona.id().into(),
+                author: Author::Owner,
+                persona_id: persona.id().into(),
+                via: channel.via().into(),
+                text: text.into(),
+                reply_to: None,
+                decision_id: None,
+                failed: false,
+                at: now,
+            };
+            tx.execute(
+                "INSERT INTO assistant_ask_dispatch(key,persona,owner_message,text,via,target,created_at)
+                 VALUES (?,?,?,?,?,?,?)",
+                params![key, persona.id(), message.id, text, channel.via(), target, now],
+            )?;
+            domain::insert(tx, MESSAGE, &message.id, Some(persona.id()), &message, now)?;
+            Ok(Admitted { message, new: true })
+        })
+    }
+
+    /// `persona`'s conversation, oldest first.
+    pub fn thread(&self, persona: Persona) -> Result<Vec<Message>, Error> {
+        domain::list(self.store.connection(), MESSAGE, Some(persona.id()))
+    }
+
+    /// The owner messages to `persona` still waiting for an answer.
+    pub fn awaiting(&self, persona: Persona) -> Result<Vec<String>, Error> {
+        let mut stmt = self.store.connection().prepare(
+            "SELECT owner_message FROM assistant_ask_dispatch
+             WHERE persona=? AND state='pending' ORDER BY created_at, key",
+        )?;
+        let rows = stmt.query_map([persona.id()], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Dispatches due at `now`, oldest first.
+    pub fn due(&self, now: i64, limit: u32) -> Result<Vec<Dispatch>, Error> {
+        let mut stmt = self.store.connection().prepare(
+            "SELECT key,persona,owner_message,text,via,target,attempts FROM assistant_ask_dispatch
+             WHERE state='pending' AND next_at<=? ORDER BY created_at, key LIMIT ?",
+        )?;
+        let rows = stmt.query_map(params![now, limit], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, u32>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (key, persona, owner_message, text, via, target, attempts) = row?;
+            let persona = Persona::conversational(&persona)
+                .ok_or_else(|| Error::Invalid(format!("unknown persona {persona}")))?;
+            out.push(Dispatch {
+                key,
+                persona,
+                owner_message,
+                text,
+                via,
+                target: target.map(|t| serde_json::from_str(&t)).transpose()?,
+                attempts,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn session(&self, persona: Persona) -> Result<Option<SessionId>, Error> {
+        let id: Option<String> = self
+            .store
+            .connection()
+            .query_row(
+                "SELECT session_id FROM assistant_persona_session WHERE persona=?",
+                [persona.id()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(id.and_then(|id| id.parse().ok()))
+    }
+
+    pub fn set_session(&self, persona: Persona, id: SessionId) -> Result<(), Error> {
+        self.store.connection().execute(
+            "INSERT INTO assistant_persona_session VALUES (?1,?2)
+             ON CONFLICT(persona) DO UPDATE SET session_id=?2",
+            params![persona.id(), id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Records `answer` to `dispatch`, once. A trailing decision line becomes one pending
+    /// decision for the owner; nothing is performed. Returns `None` when the dispatch was
+    /// already answered.
+    pub fn answer(
+        &mut self,
+        dispatch: &Dispatch,
+        answer: &str,
+        now: i64,
+    ) -> Result<Option<Message>, Error> {
+        let (visible, action) = split_decision(answer);
+        self.store.transact(|tx| {
+            let mut reply = reply_to(dispatch, visible.clone(), false, now);
+            if !claim(tx, dispatch, "done", &reply.id)? {
+                return Ok(None);
+            }
+            let mut telegram_text = visible.clone();
+            if let Some(action) = &action {
+                let id = ask_owner(tx, dispatch, action, now)?;
+                reply.decision_id = Some(id);
+                telegram_text.push_str(&format!(
+                    "\n\nI have not done this. Decide in the web app or in this persona's topic: {action}"
+                ));
+            }
+            domain::insert(tx, MESSAGE, &reply.id, Some(&reply.thread), &reply, now)?;
+            if let Some(target) = dispatch.target {
+                telegram::enqueue_reply_in(tx, &format!("ask:{}", dispatch.key), target, &telegram_text)?;
+            }
+            Ok(Some(reply))
+        })
+    }
+
+    /// Counts a failed attempt. After [`MAX_ATTEMPTS`] the owner is told, once, that no answer
+    /// came. Returns that notice when it was recorded.
+    pub fn attempt_failed(
+        &mut self,
+        dispatch: &Dispatch,
+        now: i64,
+    ) -> Result<Option<Message>, Error> {
+        let attempts = dispatch.attempts.saturating_add(1);
+        if attempts < MAX_ATTEMPTS {
+            let delay = RETRY_MS.saturating_mul(1 << attempts.min(10));
+            self.store.connection().execute(
+                "UPDATE assistant_ask_dispatch SET attempts=?, next_at=? WHERE key=? AND state='pending'",
+                params![attempts, now.saturating_add(delay), dispatch.key],
+            )?;
+            return Ok(None);
+        }
+        let text = format!(
+            "{} could not answer this message: no model answer after {MAX_ATTEMPTS} attempts. Nothing was done; ask again later.",
+            display_name(dispatch.persona)
+        );
+        self.store.transact(|tx| {
+            let reply = reply_to(dispatch, text.clone(), true, now);
+            if !claim(tx, dispatch, "failed", &reply.id)? {
+                return Ok(None);
+            }
+            tx.execute(
+                "UPDATE assistant_ask_dispatch SET attempts=? WHERE key=?",
+                params![attempts, dispatch.key],
+            )?;
+            domain::insert(tx, MESSAGE, &reply.id, Some(&reply.thread), &reply, now)?;
+            if let Some(target) = dispatch.target {
+                telegram::enqueue_reply_in(tx, &format!("ask:{}", dispatch.key), target, &text)?;
+            }
+            Ok(Some(reply))
+        })
+    }
+
+    /// Tells the owner, once per inbox entry, why a Telegram message was not read.
+    fn refuse(&mut self, sequence: i64, target: ReplyTarget, why: &str) -> Result<(), Error> {
+        self.store.transact(|tx| {
+            telegram::enqueue_reply_in(tx, &format!("ask-refused:{sequence}"), target, why)?;
+            Ok(())
+        })
+    }
+}
+
+fn reply_to(dispatch: &Dispatch, text: String, failed: bool, now: i64) -> Message {
+    Message {
+        id: ulid::Ulid::generate().to_string(),
+        thread: dispatch.persona.id().into(),
+        author: Author::Persona,
+        persona_id: dispatch.persona.id().into(),
+        via: dispatch.via.clone(),
+        text,
+        reply_to: Some(dispatch.owner_message.clone()),
+        decision_id: None,
+        failed,
+        at: now,
+    }
+}
+
+/// Moves `dispatch` from pending to `state`; `false` when another writer already did.
+fn claim(
+    tx: &Transaction<'_>,
+    dispatch: &Dispatch,
+    state: &str,
+    reply: &str,
+) -> Result<bool, Error> {
+    Ok(tx.execute(
+        "UPDATE assistant_ask_dispatch SET state=?, reply_message=? WHERE key=? AND state='pending'",
+        params![state, reply, dispatch.key],
+    )? == 1)
+}
+
+fn display_name(persona: Persona) -> &'static str {
+    match persona {
+        Persona::Coordinator => "Coordinator",
+        Persona::Budget => "Budget",
+        Persona::Ops => "Ops",
+        Persona::Shopper => "Shopper",
+        Persona::Extraction => "Mail extraction",
+    }
+}
+
+/// Splits a trailing [`DECISION_MARKER`] line from a persona's answer. Only the last nonempty
+/// line counts, so the owner's own words quoted earlier cannot raise a decision.
+pub fn split_decision(answer: &str) -> (String, Option<String>) {
+    let trimmed = answer.trim_end();
+    let (body, last) = match trimmed.rfind('\n') {
+        Some(at) => (&trimmed[..at], trimmed[at + 1..].trim()),
+        None => ("", trimmed.trim()),
+    };
+    match last.strip_prefix(DECISION_MARKER).map(str::trim) {
+        Some(action) if !action.is_empty() => {
+            let action: String = action.chars().take(200).collect();
+            let body = body.trim();
+            let body = if body.is_empty() {
+                format!("This needs your decision: {action}")
+            } else {
+                body.to_owned()
+            };
+            (body, Some(action))
+        }
+        _ => (answer.trim().to_owned(), None),
+    }
+}
+
+/// Records a blocked action as one open item and one pending decision of the asking persona,
+/// both keyed by the dispatch so a replay cannot ask twice. Answering it records the answer only.
+fn ask_owner(
+    tx: &Transaction<'_>,
+    dispatch: &Dispatch,
+    action: &str,
+    now: i64,
+) -> Result<String, Error> {
+    let persona = dispatch.persona;
+    if domain::get::<PersonaRecord>(tx, "persona", persona.id())?.is_none() {
+        domain::insert(
+            tx,
+            "persona",
+            persona.id(),
+            None,
+            &PersonaRecord {
+                id: persona.id().into(),
+                name: display_name(persona).into(),
+                role: persona.policy().contract.into(),
+                topic: if persona == Persona::Coordinator {
+                    "General".into()
+                } else {
+                    display_name(persona).into()
+                },
+                may: vec![],
+                asks_first: vec!["Any action outside the conversation".into()],
+            },
+            now,
+        )?;
+    }
+    let request: String = dispatch.text.chars().take(500).collect();
+    let item_id = format!("ask-item-{}", dispatch.key);
+    let decision_id = format!("ask-decision-{}", dispatch.key);
+    domain::insert_item_in(
+        tx,
+        &WorkItem {
+            id: item_id.clone(),
+            title: action.into(),
+            kind: Some("request".into()),
+            status: "open".into(),
+            persona_id: persona.id().into(),
+            next_actor: "owner".into(),
+            waiting_for: "Your decision".into(),
+            why: format!(
+                "{} may not do this itself. Approving records your decision; nothing is done automatically.",
+                display_name(persona)
+            ),
+            due_at: None,
+            facts: json!({"request": request, "message_id": dispatch.owner_message, "channel": dispatch.via}),
+            workflow_id: None,
+            created_at: now,
+        },
+        now,
+    )?;
+    domain::insert_decision_in(
+        tx,
+        &Decision {
+            id: decision_id.clone(),
+            item_id,
+            persona_id: persona.id().into(),
+            kind: "approval".into(),
+            title: action.into(),
+            context: format!("You asked: {request}"),
+            evidence_refs: vec![],
+            options: vec!["Approve".into(), "Not now".into()],
+            status: DecisionStatus::Pending,
+            answer: None,
+            answered_via: None,
+            answered_at: None,
+            withdrawn_reason: None,
+            created_at: now,
+        },
+        now,
+    )?;
+    Ok(decision_id)
+}
+
+/// Admits the gateway's queued owner instructions to their personas, acknowledging each only
+/// after its admission committed. Returns how many were newly admitted.
+pub fn admit_telegram(gateway: &TelegramGateway, db: &Path, now: i64) -> anyhow::Result<usize> {
+    let mut conversations = Conversations::open(db)?;
+    let mut admitted = 0;
+    for (sequence, instruction) in gateway.instructions(50)? {
+        let target = ReplyTarget::from(&instruction);
+        match Persona::conversational(&instruction.persona_id) {
+            Some(persona) => {
+                let channel = Channel::Telegram { sequence, target };
+                match conversations.admit(persona, &channel, &instruction.text, now) {
+                    Ok(result) => admitted += usize::from(result.new),
+                    // Too long or blank: tell the owner rather than dropping it silently.
+                    Err(Error::Invalid(_)) => conversations.refuse(
+                        sequence,
+                        target,
+                        "This message was not read: it is empty or longer than 8000 characters.",
+                    )?,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            None => {
+                tracing::warn!(
+                    "Telegram instruction from a topic without a conversational persona"
+                );
+                conversations.refuse(
+                    sequence,
+                    target,
+                    "This topic is not mapped to a persona, so nobody read this message. Write in General or in a persona's topic.",
+                )?;
+            }
+        }
+        gateway.acknowledge_instruction(sequence)?;
+    }
+    Ok(admitted)
+}
+
+/// Answers queued owner messages, one at a time. One per `work.db`, across processes.
+pub struct Dispatcher {
+    _lock: File,
+    db: PathBuf,
+    host: Arc<PersonaHost>,
+    timeout: Duration,
+}
+
+impl Dispatcher {
+    /// `None` when another process already dispatches for this database.
+    pub fn open(
+        db: &Path,
+        host: Arc<PersonaHost>,
+        timeout: Duration,
+    ) -> anyhow::Result<Option<Self>> {
+        let mut lock_path = db.as_os_str().to_os_string();
+        lock_path.push(".ask.lock");
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(PathBuf::from(lock_path))?;
+        if lock.try_lock().is_err() {
+            return Ok(None);
+        }
+        Conversations::open(db)?;
+        Ok(Some(Self {
+            _lock: lock,
+            db: db.to_path_buf(),
+            host,
+            timeout,
+        }))
+    }
+
+    /// Answers every dispatch due now. Returns how many were answered or given up.
+    pub async fn run_once(&self) -> anyhow::Result<usize> {
+        let mut settled = 0;
+        let due = Conversations::open(&self.db)?.due(now_ms(), 20)?;
+        for dispatch in due {
+            let session = Conversations::open(&self.db)?.session(dispatch.persona)?;
+            let text = OwnerText::authenticated(dispatch.text.clone());
+            let result = self
+                .host
+                .converse(dispatch.persona, session, &text, self.timeout)
+                .await;
+            let mut conversations = Conversations::open(&self.db)?;
+            let recorded = match result {
+                Ok(reply) => {
+                    conversations.set_session(dispatch.persona, reply.session_id)?;
+                    if reply.outcome == "done" && !reply.text.trim().is_empty() {
+                        conversations.answer(&dispatch, &reply.text, now_ms())?
+                    } else {
+                        tracing::warn!(outcome = %reply.outcome, "persona turn ended without an answer");
+                        conversations.attempt_failed(&dispatch, now_ms())?
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "persona turn failed");
+                    conversations.attempt_failed(&dispatch, now_ms())?
+                }
+            };
+            settled += usize::from(recorded.is_some());
+        }
+        Ok(settled)
+    }
+
+    /// Answers due dispatches until the task is dropped: when woken, and at least every second.
+    pub async fn run(self, wake: Arc<tokio::sync::Notify>) {
+        loop {
+            if let Err(error) = self.run_once().await {
+                tracing::warn!(%error, "dispatch pass failed");
+            }
+            tokio::select! {
+                () = wake.notified() => {}
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

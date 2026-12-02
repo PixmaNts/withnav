@@ -1,6 +1,6 @@
 import { CheckIcon, PaperPlaneTiltIcon, QuestionIcon } from "@phosphor-icons/react";
 import type { Conversation, Persona } from "@/api/types";
-import { useClock, useConversations, usePersonas, useRouted, useRoutes } from "@/api/queries";
+import { useClock, useConversations, usePersonas, useRouted, useRoutes, useTelegram } from "@/api/queries";
 import { Chip, SectionLabel } from "@/components/Chip";
 import { NotConnected, PageTitle } from "@/components/Page";
 import { api } from "@/api/client";
@@ -25,11 +25,11 @@ function PersonaCard({ p }: { p: Persona }) {
   return (
     <div className="ui-card flex min-w-0 flex-col gap-2 p-3.5">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="size-2.5 flex-none rounded-[3px]" style={{ background: PERSONA[p.id].color }} />
+        <span className="size-2.5 flex-none rounded-[3px]" style={{ background: PERSONA[p.id]?.color ?? "var(--mu)" }} />
         <span className="min-w-0 text-[14px] font-semibold [overflow-wrap:anywhere]">{p.name}</span>
         <Chip className="ml-auto whitespace-normal">
           <PaperPlaneTiltIcon size={11} aria-hidden="true" className="flex-none" />
-          <span className="min-w-0 [overflow-wrap:anywhere]">Telegram › {p.topic}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">Profile topic: {p.topic}</span>
         </Chip>
       </div>
       <div className="text-[12.5px] leading-[1.45]">{p.role}</div>
@@ -80,6 +80,7 @@ export function TeamScreen() {
   const { data: routed } = useRouted();
   const { data: convs } = useConversations();
   const { data: clock } = useClock();
+  const channel = useTelegram();
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -102,8 +103,16 @@ export function TeamScreen() {
             ))}
 
           <div className="ui-card overflow-hidden">
-            <SectionLabel className="px-3 py-2.5">Telegram group “Home” · topics</SectionLabel>
-            {routes &&
+            <SectionLabel className="px-3 py-2.5">Telegram · topics</SectionLabel>
+            {api.telegram ? (channel.isError ? <Empty>Could not load Telegram status.</Empty> : channel.data ? <>
+              <div className="border-t border-border px-3 py-[9px] text-[12.5px]">
+                {channel.data.enabled ? `Status: ${channel.data.health.status}` : "Telegram disabled"} · Last poll: {channel.data.health.last_poll_at == null ? "unknown" : fmtTime(new Date(channel.data.health.last_poll_at * 1000).toISOString(), clock)} · Retry: {channel.data.health.retry_at ? fmtTime(new Date(channel.data.health.retry_at * 1000).toISOString(), clock) : "none"}
+                <br />Failed: {channel.data.health.failed_deliveries} · Ambiguous: {channel.data.health.ambiguous_sends}
+                {channel.data.health.error && <div>{channel.data.health.error}</div>}
+                {channel.data.health.repair_needed.map((r, i) => <div key={i}>Repair needed: {r.kind}{r.topic_id != null ? ` · topic ${r.topic_id}` : ""}{r.persona_id ? ` · ${r.persona_id}` : ""}</div>)}
+              </div>
+              {channel.data.routes.length ? channel.data.routes.map(r => <div key={r.topic_id} className="border-t border-border px-3 py-[9px] text-[12.5px]">Topic {r.topic_id} · {r.persona_id}</div>) : <Empty>No configured topics.</Empty>}
+            </> : <Empty>Loading Telegram status…</Empty>) : routes &&
               (routes.length ? (
                 routes.map((r) => (
                   <div key={r.topic} className="flex flex-wrap items-baseline gap-x-3 gap-y-2 border-t border-border px-3 py-[9px]">
@@ -120,9 +129,7 @@ export function TeamScreen() {
           </div>
 
           <div className="rounded-lg border border-border bg-panel px-3.5 py-3 text-[12.5px] leading-normal">
-            <span className="font-semibold">Routing rule.</span> A proactive question goes to the topic of the persona that owns the work, and only
-            there; General gets the morning digest and what you ask there. Whatever surface you answer on, the question closes everywhere and the
-            other surface shows how it was answered.
+            <span className="font-semibold">Routing rule.</span> A proactive question goes to the configured topic of the persona that owns the work. Delivery and decision resolution are reported separately.
           </div>
         </div>
 
@@ -130,8 +137,10 @@ export function TeamScreen() {
         <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-[18px]">
           <section>
             <SectionLabel>Recently routed</SectionLabel>
-            {!api.features.channels && <NotConnected className="mb-2">Telegram routing history isn’t reported to the web yet.</NotConnected>}
-            {routed &&
+            {api.telegram ? (channel.isError ? <Empty>Could not load routing history.</Empty> : channel.data ? (channel.data.history.length ? channel.data.history.map(r => <div key={r.id} className="border-t border-border py-2 text-[12.5px] leading-[1.45]">
+              <div>{r.recorded_at == null ? "Time unknown" : fmtTime(new Date(r.recorded_at * 1000).toISOString(), clock)} · {r.persona_id ?? "Persona unknown"} → topic {r.topic_id}</div>
+              <div>{r.decision_id ? "Decision" : "Delivery"} · {r.delivery_state}{r.decision_status ? ` · ${r.decision_status}` : ""}{r.answered_via ? ` via ${r.answered_via}` : ""}</div>
+            </div>) : <Empty>No recorded delivery intents.</Empty>) : <Empty>Loading routing history…</Empty>) : routed &&
               (routed.length ? (
                 <>
                   {routed.map((r) => (
@@ -154,8 +163,7 @@ export function TeamScreen() {
 
           <section>
             <SectionLabel>Conversations</SectionLabel>
-            {!api.features.channels && <NotConnected className="mb-2">Conversations from Telegram and Ask aren’t reported to the web yet.</NotConnected>}
-            {convs &&
+            {api.telegram ? <NotConnected className="mb-2">Conversations from Telegram and Ask aren’t reported to the web yet.</NotConnected> : convs &&
               (convs.length ? (
                 <div className="border-t border-border">
                   {convs.map((c) => (
@@ -174,9 +182,9 @@ export function TeamScreen() {
               ) : (
                 <Empty>No conversations yet. What you ask in Telegram or here shows up with what it created.</Empty>
               ))}
-            <div className="mt-1.5 text-[12px] leading-[1.45] text-muted-foreground">
+            {!api.telegram && <div className="mt-1.5 text-[12px] leading-[1.45] text-muted-foreground">
               Conversations link to work items and workflow versions. Deadlines and completed actions live there, never only in a chat.
-            </div>
+            </div>}
           </section>
         </div>
       </div>

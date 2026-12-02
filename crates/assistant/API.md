@@ -47,6 +47,7 @@ the cookie. Do not serve untrusted apps on that host name.
 | `GET /v1/workflows/{id}` | `{workflow: Workflow, versions: WorkflowVersion[], runs: WorkflowRun[]}` |
 | `GET /v1/team` | `{personas: Persona[], items: WorkItem[], workflows: Workflow[]}` |
 | `GET /v1/sources` | `{sources: SourceHealth[]}` |
+| `GET /v1/channels/telegram` | `{enabled, health, routes, history}`: configured topic IDs and persona IDs, Telegram health, and up to 100 most recently inserted delivery intents |
 | `GET /v1/decisions` | `{decisions: Decision[]}` across all statuses |
 | `GET /v1/suggestions` | `{suggestions: Suggestion[]}` across all statuses |
 
@@ -93,8 +94,13 @@ Kinds are `persona.created`, `item.created`, `item.updated`, `item.completed`, `
 outbox for the item's mapped persona topic; an overdue reminder is labelled late. A stable
 reminder key prevents duplicate intents after restart. An uncertain Telegram send remains
 ambiguous and is not retried automatically; firing is not proof of delivery.
-Telegram CLI health also reports `repair_needed` entries for unmapped personas and targets
-rejected as deleted or inaccessible. This health is not yet available through the HTTP API.
+Telegram health includes `status`, `last_poll_at`, `retry_at`, `failed_deliveries`,
+`ambiguous_sends` and `repair_needed`. Telegram health times are Unix **seconds**, and zero
+`retry_at` means no scheduled retry. Routes reflect in-memory configuration, not delivery history.
+History uses the recorded topic, delivery state, and current canonical decision status and answer
+surface when available. `recorded_at` is null because delivery times are not recorded; insertion
+order is not proof of send time. No message text, callback tokens or credentials are exposed.
+Conversations are not available through this API.
 
 ## JSON types
 

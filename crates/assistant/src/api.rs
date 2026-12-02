@@ -28,6 +28,8 @@ pub struct ApiState {
     db: PathBuf,
     browser_db: PathBuf,
     token: Arc<str>,
+    telegram: Option<crate::gateway::telegram::TelegramConfig>,
+    telegram_enabled: bool,
 }
 
 impl ApiState {
@@ -37,7 +39,19 @@ impl ApiState {
             browser_db: db.with_file_name("browser.db"),
             db,
             token: token.into(),
+            telegram: None,
+            telegram_enabled: false,
         })
+    }
+
+    pub fn with_telegram(
+        mut self,
+        config: Option<crate::gateway::telegram::TelegramConfig>,
+        enabled: bool,
+    ) -> Self {
+        self.telegram = config;
+        self.telegram_enabled = enabled;
+        self
     }
 
     fn open(&self) -> Result<DomainStore, Error> {
@@ -58,6 +72,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/workflows/{id}", get(workflow_detail))
         .route("/v1/team", get(team))
         .route("/v1/sources", get(sources))
+        .route("/v1/channels/telegram", get(telegram_channel))
         .route("/v1/events", get(events))
         .route("/v1/decisions", get(decisions))
         .route("/v1/suggestions", get(suggestions))
@@ -366,6 +381,16 @@ async fn team(State(state): State<ApiState>) -> ApiResult {
 }
 async fn sources(State(state): State<ApiState>) -> ApiResult {
     Ok(Json(json!({"sources":state.open()?.health()?})))
+}
+
+async fn telegram_channel(State(state): State<ApiState>) -> Result<Json<Value>, BrowserError> {
+    tokio::task::spawn_blocking(move || {
+        crate::channels::telegram(&state.db, state.telegram.as_ref(), state.telegram_enabled)
+    })
+    .await
+    .map_err(|_| BrowserError)?
+    .map(Json)
+    .map_err(|_| BrowserError)
 }
 
 async fn events(

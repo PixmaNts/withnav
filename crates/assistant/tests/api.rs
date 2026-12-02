@@ -88,6 +88,119 @@ async fn json_body(response: axum::response::Response) -> Value {
 }
 
 #[tokio::test]
+async fn telegram_projection_is_authenticated_read_only_and_uses_recorded_topic() {
+    use assistant::gateway::telegram::TelegramConfig;
+    use std::collections::BTreeMap;
+
+    let (dir, _) = setup();
+    let path = dir.path().join("work.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE telegram_state(singleton INTEGER PRIMARY KEY, status TEXT, last_poll INTEGER, gap_at INTEGER, retry_at INTEGER);
+        INSERT INTO telegram_state VALUES(1,'rate_limited',100,NULL,200);
+        CREATE TABLE telegram_inbox(instruction TEXT, consumed INTEGER);
+        CREATE TABLE telegram_outbox(key TEXT PRIMARY KEY, topic INTEGER, state TEXT, decision TEXT, text TEXT);
+        INSERT INTO telegram_outbox VALUES('secret-key',42,'sending','d','PRIVATE MESSAGE');
+        INSERT INTO telegram_outbox VALUES('failed-key',43,'failed',NULL,'SECRET');
+        INSERT INTO telegram_outbox VALUES('ambiguous-key',44,'ambiguous',NULL,'SECRET');
+        CREATE TABLE telegram_repairs(kind TEXT, chat INTEGER, topic INTEGER, persona TEXT);
+        INSERT INTO telegram_repairs VALUES('topic_missing',1,42,'budget');").unwrap();
+    drop(db);
+    let mut store = DomainStore::open(&path).unwrap();
+    store.answer_decision("d", "yes", "web", 123).unwrap();
+    drop(store);
+    let config = TelegramConfig {
+        owner_id: 1,
+        group_id: 2,
+        topics: BTreeMap::from([(99, "budget".into())]),
+    };
+    let app = router(
+        ApiState::new(path.clone(), TOKEN.into())
+            .unwrap()
+            .with_telegram(Some(config), true),
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(request("GET", "/v1/channels/telegram", json!(null), false))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = app
+        .oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+        .await
+        .unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let result = json_body(response).await;
+    assert_eq!(result["health"]["last_poll_at"], 100);
+    assert_eq!(result["health"]["retry_at"], 200);
+    assert_eq!(result["health"]["failed_deliveries"], 1);
+    assert_eq!(result["health"]["ambiguous_sends"], 1);
+    assert_eq!(result["health"]["repair_needed"][0]["topic_id"], 42);
+    assert_eq!(result["routes"][0]["topic_id"], 99);
+    assert_eq!(result["history"][2]["topic_id"], 42);
+    assert_eq!(result["history"][2]["decision_status"], "answered");
+    assert_eq!(result["history"][2]["answered_via"], "web");
+    assert!(result["history"][2]["recorded_at"].is_null());
+    assert!(!result.to_string().contains("PRIVATE MESSAGE"));
+    assert!(!result.to_string().contains("secret-key"));
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT state FROM telegram_outbox WHERE decision='d'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "sending"
+    );
+    for i in 0..105 {
+        db.execute(
+            "INSERT INTO telegram_outbox VALUES(?1,?2,'queued',NULL,'SECRET')",
+            rusqlite::params![format!("delivery-{i}"), i],
+        )
+        .unwrap();
+    }
+    drop(db);
+    let app = router(
+        ApiState::new(path, TOKEN.into())
+            .unwrap()
+            .with_telegram(None, true),
+    );
+    let bounded = json_body(
+        app.oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(bounded["history"].as_array().unwrap().len(), 100);
+}
+
+#[tokio::test]
+async fn telegram_disabled_and_database_failure_are_distinct() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing.db");
+    let app = router(ApiState::new(path.clone(), TOKEN.into()).unwrap());
+    let result = json_body(
+        app.oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(result["health"]["status"], "disabled");
+    assert!(!path.exists());
+    std::fs::write(&path, b"not sqlite").unwrap();
+    let app = router(ApiState::new(path, TOKEN.into()).unwrap());
+    assert_eq!(
+        app.oneshot(request("GET", "/v1/channels/telegram", json!(null), true))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+}
+
+#[tokio::test]
 async fn authentication_queries_commands_and_restart() {
     let (dir, app) = setup();
     assert_eq!(

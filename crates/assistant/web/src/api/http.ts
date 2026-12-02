@@ -532,7 +532,7 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     });
   }
 
-  const features: Features = { ask: false, workflowEdit: false, channels: false };
+  const features: Features = { ask: false, workflowEdit: false, channels: true };
 
   const api: AssistantApi = {
     features,
@@ -670,7 +670,7 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
       const items = [...c.items.values()];
       const wfs = [...c.workflows.values()];
       return [...c.personas.values()].map((p) => ({
-        id: personaId(p.id),
+        id: (isPersona(p.id) ? personaId(p.id) : p.id) as PersonaId,
         name: p.name,
         topic: p.topic,
         role: p.role,
@@ -686,6 +686,7 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     },
     routed: async () => [],
     conversations: async () => [],
+    telegram: async () => request("/v1/channels/telegram"),
     askThread: async () => [],
     ask: async () => {
       throw new NotAvailable("Ask");

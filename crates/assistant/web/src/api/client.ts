@@ -10,7 +10,7 @@ export interface Features {
   ask: boolean;
   /** Changing a workflow with the Coordinator: clarify, diff, tests, activate. */
   workflowEdit: boolean;
-  /** Telegram routing history and conversations on the Team screen. */
+  /** Telegram routing history on the Team screen. */
   channels: boolean;
 }
 
@@ -71,6 +71,7 @@ export interface AssistantApi {
   routes(): Promise<Route[]>;
   routed(): Promise<Routed[]>;
   conversations(): Promise<Conversation[]>;
+  telegram?(): Promise<TelegramChannel>;
   askThread(): Promise<AskMessage[]>;
   ask(text: string): Promise<AskMessage[]>;
 
@@ -86,6 +87,13 @@ export interface AssistantApi {
     simulate(event: SimEvent): Promise<{ narration: string }>;
     setDataset(dataset: Dataset): Promise<void>;
   };
+}
+
+export interface TelegramChannel {
+  enabled: boolean;
+  health: { status: string; error: string | null; last_poll_at: number | null; retry_at: number; ambiguous_sends: number; failed_deliveries: number; repair_needed: { kind: string; topic_id: number | null; persona_id: string | null }[] };
+  routes: { topic_id: number; persona_id: string }[];
+  history: { id: number; topic_id: number; delivery_state: string; decision_id: string | null; decision_status: string | null; answered_via: string | null; persona_id: string | null; recorded_at: number | null }[];
 }
 
 // `npm run dev` and the tests run on the mock; a build, or `VITE_API=http`, talks to the server.

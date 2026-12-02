@@ -222,7 +222,8 @@ impl ThunderbirdSource {
         let scoped_folder_found = account.is_some()
             && folders.iter().any(|f| {
                 f.account_id == self.config.account_id && f.path == self.config.folder_path
-            });
+            })
+            && self.folder_count().await.is_ok();
         let imap = account.is_some_and(|a| a.kind == "imap");
         let paginated_search_verified =
             if scoped_folder_found && Self::check_tools(&inventory, &[ReadTool::Search]).is_ok() {
@@ -326,16 +327,14 @@ impl ThunderbirdSource {
         let folders: Vec<Folder> = self
             .call(
                 ReadTool::Folders,
-                json!({
-                    "accountId": self.config.account_id, "folderPath": self.config.folder_path
-                }),
+                json!({"folderPath": self.config.folder_path}),
             )
             .await?;
-        let mut exact = folders.iter().filter(|folder| {
-            folder.account_id == self.config.account_id && folder.path == self.config.folder_path
-        });
+        let mut exact = folders
+            .iter()
+            .filter(|folder| folder.path == self.config.folder_path);
         let folder = exact.next().ok_or(MailError::Scope)?;
-        if exact.next().is_some() {
+        if exact.next().is_some() || folder.account_id != self.config.account_id {
             return Err(MailError::Scope);
         }
         folder.total_messages.ok_or(MailError::Count)
@@ -430,6 +429,7 @@ impl ThunderbirdSource {
             .ok_or(MailError::Count)?;
         let from = start.format(&Rfc3339).map_err(|_| MailError::Count)?;
         let through = now.format(&Rfc3339).map_err(|_| MailError::Count)?;
+        self.folder_count().await?;
         let refreshed = self.refresh().await?;
         if self.folder_count().await? != refreshed
             || self.count(None, None, imap).await? != refreshed

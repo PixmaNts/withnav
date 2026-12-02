@@ -160,6 +160,27 @@ export interface WireUndo {
   expires_at: number;
 }
 
+/** One message of a persona conversation (`GET /v1/ask`, `GET /v1/threads/{persona}`). */
+export interface WireMessage {
+  id: string;
+  thread: string;
+  author: "owner" | "persona";
+  persona_id: string;
+  via: "web" | "telegram";
+  text: string;
+  reply_to: string | null;
+  decision_id: string | null;
+  failed: boolean;
+  at: number;
+}
+
+export interface WireThread {
+  thread: string;
+  messages: WireMessage[];
+  /** Owner message IDs still waiting for an answer. */
+  awaiting: string[];
+}
+
 /** One frame of `GET /v1/events`. */
 export interface WireEvent {
   seq: number;

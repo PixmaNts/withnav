@@ -7,12 +7,12 @@ import { fmtDay, fmtTime } from "@/lib/format";
 import type { AssistantApi, Features, SessionApi } from "./client";
 import { openEventStream } from "./events";
 import type {
-  Activity, Actor, Clock, Decision, DecisionGraph, DecisionKind, DomainBlock, EditSuggestions, EvidenceRef, IconName, ItemAction, Persona, PersonaId,
+  Activity, Actor, AskMessage, Clock, Decision, DecisionGraph, DecisionKind, DomainBlock, EditSuggestions, EvidenceRef, IconName, ItemAction, Persona, PersonaId,
   Route, Run, Source, Suggestion, Surface, TodaySummary, WorkGroup, WorkItem, Workflow, WorkflowEdit, WorkflowStep,
 } from "./types";
 import type {
-  WireActivity, WireDecision, WireDetail, WireEvidence, WireItem, WirePersona, WireRun, WireSourceHealth, WireSuggestion,
-  WireToday, WireUndo, WireWorkflow, WireWorkflowVersion,
+  WireActivity, WireDecision, WireDetail, WireEvidence, WireItem, WireMessage, WirePersona, WireRun, WireSourceHealth,
+  WireSuggestion, WireThread, WireToday, WireUndo, WireWorkflow, WireWorkflowVersion,
 } from "./wire";
 
 // ---------- transport ----------
@@ -92,6 +92,21 @@ function actor(who: string | null | undefined): Actor {
   if (isPersona(who)) return { kind: "persona", id: personaId(who) };
   return { kind: "outside", label: who };
 }
+
+/** A message of the Coordinator's conversation as the Ask screen draws it. */
+export function askMessage(m: WireMessage): AskMessage {
+  const out: AskMessage = {
+    id: m.id,
+    actor: m.author === "owner" ? { kind: "owner" } : { kind: "persona", id: personaId(m.persona_id) },
+    at: iso(m.at),
+    text: m.text,
+  };
+  if (m.decision_id) out.tail = "Nothing was done: it waits for your decision in Needs you.";
+  return out;
+}
+
+/** A client id for one sent message, so a retried POST is not a second message. */
+const clientId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9_-]/g, "");
 
 const ITEM_ICON: Record<string, IconName> = { bill: "receipt", invoice: "receipt", incident: "server", watch: "tag", appointment: "calendar", form: "doc", renewal: "shield" };
 const FACTS_TITLE: Record<string, string> = { bill: "Bill", invoice: "Bill", incident: "Incident", watch: "Watch", appointment: "Appointment", form: "Form" };
@@ -535,7 +550,7 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     });
   }
 
-  const features: Features = { ask: false, workflowEdit: true, channels: false };
+  const features: Features = { ask: true, workflowEdit: true, channels: false };
 
   const api: AssistantApi = {
     features,
@@ -679,10 +694,9 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     },
     routed: async () => [],
     conversations: async () => [],
-    askThread: async () => [],
-    ask: async () => {
-      throw new NotAvailable("Ask");
-    },
+    askThread: async () => (await request<WireThread>("/v1/ask")).messages.map(askMessage),
+    ask: async (text) =>
+      (await request<WireThread>("/v1/ask", { method: "POST", body: { text, client_id: clientId() } })).messages.map(askMessage),
 
     subscribe: (listener) => {
       listeners.add(listener);

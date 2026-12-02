@@ -52,6 +52,7 @@ const AFFECTS: Record<string, string[]> = {
   workflow_mandate: ["workflows", "workflow", "personas"],
   workflow_version_grant: ["workflows", "workflow", "workflow-edit"],
   run: ["workflows", "workflow", "runs", "graph", "work-item"],
+  message: ["ask"],
 };
 
 /** The query roots a burst of change kinds touches; null means "refetch everything". */

@@ -208,7 +208,11 @@ for the remote-access and cookie rules.
 
 4. Set `ASSISTANT_TELEGRAM_BOT_TOKEN` in the assistant service's environment and start `serve`.
    `tick` performs one non-blocking poll. No token or no Telegram configuration disables the
-   gateway; `health` and `status` report `disabled`.
+    gateway; `health` and `status` report `disabled`.
+
+The optional top-level `telegram_api_base` in `assistant.json` can point to a numeric-loopback
+HTTP Bot API server, for example `http://127.0.0.1:9000`. Omit it for Telegram's official API.
+Tokens are sent to that endpoint: use only a local server you trust.
 
 Decisions go only to their mapped persona's topic, with General reserved for the Coordinator.
 The first valid answer on the web or Telegram wins; a resolved or withdrawn card is edited in

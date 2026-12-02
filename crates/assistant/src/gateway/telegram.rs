@@ -399,12 +399,27 @@ impl TelegramGateway {
         Self::open_at(path, config, token, BOT_API)
     }
 
-    pub(crate) fn open_at(
+    pub fn open_at(
         path: &Path,
         config: TelegramConfig,
         token: Option<&str>,
         base: &str,
     ) -> Result<Self> {
+        let url = reqwest::Url::parse(base)?;
+        let loopback = url
+            .host_str()
+            .and_then(|s| s.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
+            .is_some_and(|ip| ip.is_loopback());
+        ensure!(
+            base == BOT_API
+                || (url.scheme() == "http"
+                    && loopback
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()),
+            "Telegram API base must be the official endpoint or numeric loopback HTTP"
+        );
         let bot = token
             .filter(|t| !t.is_empty())
             .map(|t| Bot::new(t, base))

@@ -165,11 +165,15 @@ fn telegram_worker(
     let Some(token) = telegram::token_from_env()? else {
         return Ok(None);
     };
-    Ok(Some(TelegramGateway::open(
-        &dirs.work_db(),
-        config.clone(),
-        Some(&token),
-    )?))
+    Ok(Some(match &settings.telegram_api_base {
+        Some(base) => TelegramGateway::open_at(
+            &dirs.work_db(),
+            config.clone(),
+            Some(&token),
+            base.trim_end_matches('/'),
+        )?,
+        None => TelegramGateway::open(&dirs.work_db(), config.clone(), Some(&token))?,
+    }))
 }
 
 fn telegram_health(

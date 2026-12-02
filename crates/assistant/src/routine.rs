@@ -299,6 +299,7 @@ mod tests {
             time_zone: jiff::tz::TimeZone::fixed(jiff::tz::offset(1)),
             outbox: "/o".into(),
             telegram: None,
+            telegram_api_base: None,
         };
         assert_eq!(
             schedule(&settings, datetime!(2026-12-01 06:29 UTC)).unwrap(),
@@ -325,6 +326,7 @@ mod tests {
             time_zone: jiff::tz::TimeZone::get("Europe/Paris").unwrap(),
             outbox: "/o".into(),
             telegram: None,
+            telegram_api_base: None,
         };
         // March 29: 02:30 does not exist; compatible shifts it to 03:30 CEST.
         assert_eq!(

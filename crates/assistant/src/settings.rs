@@ -47,6 +47,7 @@ struct Raw {
     #[serde(default)]
     outbox: Option<PathBuf>,
     telegram: Option<TelegramConfig>,
+    telegram_api_base: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -80,6 +81,8 @@ pub struct Settings {
     /// Where the local delivery adapter writes digests.
     pub outbox: PathBuf,
     pub telegram: Option<TelegramConfig>,
+    /// Optional numeric loopback Bot API endpoint, useful with a local Bot API server.
+    pub telegram_api_base: Option<String>,
 }
 
 impl Settings {
@@ -125,6 +128,23 @@ impl Settings {
         if !outbox.is_absolute() {
             return Err(invalid("outbox must be an absolute path".into()));
         }
+        if let Some(base) = &raw.telegram_api_base {
+            let parsed = reqwest::Url::parse(base)
+                .map_err(|_| invalid("invalid telegram_api_base".into()))?;
+            let is_loopback = parsed
+                .host_str()
+                .and_then(|s| s.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
+                .is_some_and(|ip| ip.is_loopback());
+            if parsed.scheme() != "http"
+                || !is_loopback
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+            {
+                return Err(invalid("telegram_api_base must be a numeric loopback HTTP URL without credentials, query or fragment".into()));
+            }
+        }
         let time_zone = match (raw.digest.time_zone, raw.digest.utc_offset) {
             (Some(name), None) => jiff::tz::TimeZone::get(&name)
                 .map_err(|_| invalid(format!("unknown digest.time_zone '{name}'")))?,
@@ -154,6 +174,7 @@ impl Settings {
             time_zone,
             outbox,
             telegram: raw.telegram,
+            telegram_api_base: raw.telegram_api_base,
         })
     }
 }
@@ -206,6 +227,11 @@ mod tests {
         );
         assert_eq!(ok.outbox, data.join("outbox"));
         assert!(ok.telegram.is_none());
+        let local = Settings::parse(path, r#"{"mailbox":{"name":"fixture","dir":"/m"},"digest":{"at":"07:30","time_zone":"UTC"},"telegram_api_base":"http://127.0.0.1:9000"}"#, data).unwrap();
+        assert_eq!(
+            local.telegram_api_base.as_deref(),
+            Some("http://127.0.0.1:9000")
+        );
         let configured = Settings::parse(
             path,
             r#"{"mailbox":{"name":"fixture","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+00:00"},"telegram":{"owner_id":7,"group_id":-1001,"topics":{"9":"budget"}}}"#,
@@ -224,6 +250,8 @@ mod tests {
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","time_zone":"Europe/Paris","utc_offset":"+01:00"}}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"x":1}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"telegram":{"owner_id":7,"group_id":-1001,"token":"not-allowed"}}"#,
+            r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"telegram_api_base":"https://example.com"}"#,
+            r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"telegram_api_base":"http://user@127.0.0.1"}"#,
         ] {
             assert!(Settings::parse(path, bad, data).is_err(), "{bad}");
         }

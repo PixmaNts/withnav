@@ -286,6 +286,47 @@ async fn queued_reminder_is_not_sent_after_item_is_completed() {
 }
 
 #[tokio::test]
+async fn owner_paid_text_is_queued_and_does_not_complete_bill_or_cancel_reminder() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("work.db");
+    let mut domain = DomainStore::open(&db).unwrap();
+    domain.insert_persona(&serde_json::from_value(json!({"id":"budget","name":"Budget","role":"budget","topic":"Budget","may":[],"asks_first":[]})).unwrap(), 1).unwrap();
+    domain.insert_item(&serde_json::from_value(json!({"id":"bill","title":"Invoice","status":"open","persona_id":"budget","next_actor":"owner","waiting_for":"Payment","why":"Invoice","facts":{},"created_at":1})).unwrap(), 1).unwrap();
+    domain.insert_reminder(&serde_json::from_value(json!({"id":"reminder","item_id":"bill","due_at":1001000,"status":"pending","message":"Invoice due","fired_at":null})).unwrap(), 1).unwrap();
+
+    let server = MockServer::start().await;
+    let mut paid = message(7, -1001, Some(9));
+    paid["text"] = json!("paid");
+    reply(
+        &server,
+        "getUpdates",
+        json!([{"update_id":1,"message":paid}]),
+    )
+    .await;
+    reply(&server, "sendMessage", json!({"message_id":17})).await;
+    let mut gateway = open(&db, &server);
+    gateway.step(now(1000), 0).await.unwrap();
+    assert_eq!(gateway.instructions(10).unwrap()[0].1.text, "paid");
+    assert_eq!(domain.item("bill").unwrap().unwrap().status, "open");
+    assert_eq!(domain.fire_due(1001000).unwrap().len(), 1);
+    gateway.reconcile(None).unwrap();
+    gateway.step(now(1001), 0).await.unwrap();
+    let sends = server.received_requests().await.unwrap();
+    let send = sends
+        .iter()
+        .find(|r| r.url.path().ends_with("/sendMessage"))
+        .unwrap()
+        .body_json::<Value>()
+        .unwrap();
+    assert_eq!(send["message_thread_id"], 9);
+    assert!(send["text"].as_str().unwrap().contains("Invoice due"));
+    drop(gateway);
+    let gateway = open(&db, &server);
+    assert_eq!(gateway.instructions(10).unwrap().len(), 1);
+    assert_eq!(domain.item("bill").unwrap().unwrap().status, "open");
+}
+
+#[tokio::test]
 async fn missing_reminder_topic_is_visible_until_mapping_is_repaired() {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("work.db");

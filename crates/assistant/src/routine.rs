@@ -30,6 +30,8 @@ pub enum RoutineError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("digest schedule is outside the supported time range")]
+    TimeRange,
 }
 
 /// What one pass did.
@@ -51,12 +53,12 @@ pub struct TickReport {
 }
 
 /// The local day of `now` and whether its digest time has passed.
-pub fn schedule(settings: &Settings, now: OffsetDateTime) -> (String, bool) {
+pub fn schedule(settings: &Settings, now: OffsetDateTime) -> Result<(String, bool), RoutineError> {
     let timestamp = jiff::Timestamp::new(
         now.unix_timestamp(),
         i32::try_from(now.nanosecond()).expect("nanoseconds fit"),
     )
-    .expect("system date fits Jiff's supported range");
+    .map_err(|_| RoutineError::TimeRange)?;
     let local = settings.time_zone.to_datetime(timestamp);
     let civil = local.date().at(
         settings.digest_at.hour() as i8,
@@ -69,8 +71,8 @@ pub fn schedule(settings: &Settings, now: OffsetDateTime) -> (String, bool) {
         .time_zone
         .to_ambiguous_timestamp(civil)
         .compatible()
-        .expect("valid local date in configured zone");
-    (local.date().to_string(), timestamp >= due)
+        .map_err(|_| RoutineError::TimeRange)?;
+    Ok((local.date().to_string(), timestamp >= due))
 }
 
 /// One pass of the routine at `now`.
@@ -160,7 +162,7 @@ pub async fn tick(
     }
 
     // 3. Compose the day's digest once it is due.
-    let (day, due) = schedule(settings, now);
+    let (day, due) = schedule(settings, now)?;
     report.local_day = day.clone();
     report.digest_due = due;
     if due {
@@ -284,16 +286,16 @@ mod tests {
             telegram: None,
         };
         assert_eq!(
-            schedule(&settings, datetime!(2026-12-01 06:29 UTC)),
+            schedule(&settings, datetime!(2026-12-01 06:29 UTC)).unwrap(),
             ("2026-12-01".into(), false)
         );
         assert_eq!(
-            schedule(&settings, datetime!(2026-12-01 06:30 UTC)),
+            schedule(&settings, datetime!(2026-12-01 06:30 UTC)).unwrap(),
             ("2026-12-01".into(), true)
         );
         // 23:30 UTC is already the next local day.
         assert_eq!(
-            schedule(&settings, datetime!(2026-12-01 23:30 UTC)),
+            schedule(&settings, datetime!(2026-12-01 23:30 UTC)).unwrap(),
             ("2026-12-02".into(), false)
         );
     }
@@ -311,11 +313,11 @@ mod tests {
         };
         // March 29: 02:30 does not exist; compatible shifts it to 03:30 CEST.
         assert_eq!(
-            schedule(&settings, datetime!(2026-03-29 01:29 UTC)),
+            schedule(&settings, datetime!(2026-03-29 01:29 UTC)).unwrap(),
             ("2026-03-29".into(), false)
         );
         assert_eq!(
-            schedule(&settings, datetime!(2026-03-29 01:30 UTC)),
+            schedule(&settings, datetime!(2026-03-29 01:30 UTC)).unwrap(),
             ("2026-03-29".into(), true)
         );
         // October 25: the first 02:30 is at 00:30 UTC; the second is 01:30 UTC.
@@ -325,8 +327,15 @@ mod tests {
             (datetime!(2026-10-25 01:00 UTC), true),
             (datetime!(2026-10-25 01:30 UTC), true),
         ] {
-            assert_eq!(schedule(&settings, now), ("2026-10-25".into(), expected));
+            assert_eq!(
+                schedule(&settings, now).unwrap(),
+                ("2026-10-25".into(), expected)
+            );
         }
+        assert!(matches!(
+            schedule(&settings, datetime!(-9999-01-01 00:00 UTC)),
+            Err(RoutineError::TimeRange)
+        ));
     }
 
     #[test]

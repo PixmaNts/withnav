@@ -197,7 +197,7 @@ async fn telegram_pass(
     now: OffsetDateTime,
     timeout: u64,
 ) -> anyhow::Result<()> {
-    let (day, due) = routine::schedule(settings, now);
+    let (day, due) = routine::schedule(settings, now)?;
     worker.reconcile(due.then_some((routine::DAILY, day.as_str())))?;
     worker.step(now, timeout).await
 }

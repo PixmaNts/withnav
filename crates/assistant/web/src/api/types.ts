@@ -147,7 +147,7 @@ export interface Decision {
   asked_at: string;
   state: "open" | "answered" | "withdrawn";
   answer: { option_id: string; label: string; via: Surface; at: string } | null;
-  withdrawn: { reason: string; at: string } | null;
+  withdrawn: { reason: string; at: string | null } | null;
   /** What the answer did, written by the asker: the acknowledgement line under the answer. */
   outcome: { text: string; sub: string; tone: "ok" | "muted" } | null;
   /** The answer can still be taken back (e.g. "Marked paid · Undo"). */

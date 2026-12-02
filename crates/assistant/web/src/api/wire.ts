@@ -57,6 +57,8 @@ export interface WireDecision {
   answered_via: string | null;
   answered_at: number | null;
   withdrawn_reason: string | null;
+  withdrawn_at: number | null;
+  closed_at: number | null;
   created_at: number;
 }
 
@@ -67,6 +69,7 @@ export interface WireSuggestion {
   context: string;
   expires_at: number;
   status: "active" | "hidden" | "expired";
+  closed_at: number | null;
   created_at: number;
 }
 

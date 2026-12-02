@@ -310,14 +310,14 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
       asked_at: iso(w.created_at),
       state: w.status === "pending" ? "open" : w.status,
       answer: answered ? { option_id: w.answer!, label: w.answer!, via, at: iso(w.answered_at ?? w.created_at) } : null,
-      withdrawn: w.status === "withdrawn" ? { reason: w.withdrawn_reason ?? "No longer needed", at: iso(w.created_at) } : null,
+      withdrawn: w.status === "withdrawn" ? { reason: w.withdrawn_reason ?? "No longer needed", at: w.withdrawn_at == null ? null : iso(w.withdrawn_at) } : null,
       outcome: answered
         ? { text: `Answered${via === "telegram" ? " in Telegram" : ""}: ${w.answer}`, sub: "Recorded once; every open screen shows the same answer.", tone: "ok" }
         : w.status === "withdrawn"
           ? { text: "Withdrawn", sub: w.withdrawn_reason ?? "No longer needed.", tone: "muted" }
           : null,
       undoable: false,
-      closed_at: answered ? iso(w.answered_at ?? w.created_at) : null,
+      closed_at: w.closed_at == null ? null : iso(w.closed_at),
       related_item_ids: [],
     };
   }
@@ -365,9 +365,8 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
   }
 
   async function allDecisions(): Promise<Decision[]> {
-    const [c, { decisions }] = await Promise.all([ctx(), request<{ decisions: WireDecision[] }>("/v1/decisions")]);
-    const cutoff = now() - 7 * 86_400_000;
-    const shown = decisions.filter((d) => d.status === "pending" || (d.answered_at ?? d.created_at) >= cutoff);
+    const [c, { decisions }] = await Promise.all([ctx(), request<{ decisions: WireDecision[] }>("/v1/decisions?window=recent")]);
+    const shown = decisions;
     const ev = await evidenceFor(shown.map((d) => d.item_id));
     const asked = new Set(decisions.filter((d) => d.status === "pending").map((d) => d.item_id));
     const moves = [...c.items.values()].filter((it) => !asked.has(it.id)).map((it) => yourMove(c, it)).filter((d): d is Decision => !!d);
@@ -412,9 +411,8 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
   }
 
   async function allSuggestions(): Promise<Suggestion[]> {
-    const [c, { suggestions }] = await Promise.all([ctx(), request<{ suggestions: WireSuggestion[] }>("/v1/suggestions")]);
-    const cutoff = now() - 3 * 86_400_000;
-    return suggestions.filter((s) => suggestionState(s) === "active" || Math.max(s.created_at, s.expires_at) >= cutoff).map((s) => suggestion(c, s));
+    const [c, { suggestions }] = await Promise.all([ctx(), request<{ suggestions: WireSuggestion[] }>("/v1/suggestions?window=recent")]);
+    return suggestions.map((s) => suggestion(c, s));
   }
 
   // ----- sources -----

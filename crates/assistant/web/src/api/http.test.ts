@@ -23,7 +23,7 @@ const item = (over: Partial<WireItem>): WireItem => ({
 const decision = (over: Partial<WireDecision>): WireDecision => ({
   id: "d", item_id: "incident", persona_id: "ops", kind: "approval", title: "Approve the repair?", context: "Ctx",
   evidence_refs: ["diagnostics"], options: ["Approve", "Not now"], status: "pending", answer: null, answered_via: null,
-  answered_at: null, withdrawn_reason: null, created_at: NOW - 2 * H, ...over,
+  answered_at: null, withdrawn_reason: null, withdrawn_at: null, closed_at: null, created_at: NOW - 2 * H, ...over,
 });
 
 function household() {
@@ -35,11 +35,11 @@ function household() {
   ];
   const decisions: WireDecision[] = [
     decision({ id: "repair" }),
-    decision({ id: "old", item_id: "bill", persona_id: "budget", kind: "question", status: "answered", answer: "Review", answered_via: "telegram", answered_at: NOW - H }),
-    decision({ id: "moot", status: "withdrawn", withdrawn_reason: "Recovered on its own" }),
+    decision({ id: "old", item_id: "bill", persona_id: "budget", kind: "question", status: "answered", answer: "Review", answered_via: "telegram", answered_at: NOW - H, closed_at: NOW - H }),
+    decision({ id: "moot", status: "withdrawn", withdrawn_reason: "Recovered on its own", withdrawn_at: NOW - H, closed_at: NOW - H }),
   ];
   const suggestions: WireSuggestion[] = [
-    { id: "offer", item_id: "watch", title: "Bike under target", context: "The watch continues.", expires_at: NOW + 72 * H, status: "active", created_at: NOW },
+    { id: "offer", item_id: "watch", title: "Bike under target", context: "The watch continues.", expires_at: NOW + 72 * H, status: "active", closed_at: null, created_at: NOW },
   ];
   const health: WireSourceHealth[] = [
     { source: "family-mailbox", status: "unchecked", checked_at: "2026-12-01T09:00:00Z", last_ok_at: "2026-11-30T18:04:00Z", error: "Fixture source unavailable" },
@@ -64,8 +64,8 @@ function server(state = household(), override: (method: string, path: string) =>
     const m = /^\/v1\/work\/([^/?]+)(\/complete)?$/.exec(path);
     if (method === "GET" && path === "/v1/today") return { body: today };
     if (method === "GET" && path === "/v1/team") return { body: { personas, items: state.items, workflows: [{ id: "bills", name: "Track bills", persona_id: "budget", status: "active", current_version: 1, problem: null }] } };
-    if (method === "GET" && path === "/v1/decisions") return { body: { decisions: state.decisions } };
-    if (method === "GET" && path === "/v1/suggestions") return { body: { suggestions: state.suggestions } };
+    if (method === "GET" && (path === "/v1/decisions" || path === "/v1/decisions?window=recent")) return { body: { decisions: state.decisions } };
+    if (method === "GET" && (path === "/v1/suggestions" || path === "/v1/suggestions?window=recent")) return { body: { suggestions: state.suggestions } };
     if (method === "GET" && path === "/v1/sources") return { body: { sources: state.health } };
     if (method === "GET" && path.startsWith("/v1/work?")) return { body: { items: state.items, counts: {} } };
     if (method === "GET" && m && !m[2]) {
@@ -115,6 +115,19 @@ describe("HttpApi reads", () => {
     const moot = ds.find((d) => d.id === "moot")!;
     expect(moot.state).toBe("withdrawn");
     expect(moot.withdrawn?.reason).toBe("Recovered on its own");
+    expect(moot.withdrawn?.at).toBe(new Date(NOW - H).toISOString());
+    expect(moot.closed_at).toBe(new Date(NOW - H).toISOString());
+  });
+
+  it("requests recent history from the server and preserves missing withdrawal times", async () => {
+    const s = server();
+    s.state.decisions.find((d) => d.id === "moot")!.withdrawn_at = null;
+    const { api } = make(s);
+    const moot = (await api.decisions()).find((d) => d.id === "moot")!;
+    expect(moot.withdrawn?.at).toBeNull();
+    await api.suggestions();
+    expect(s.calls.map((c) => c.path)).toContain("/v1/decisions?window=recent");
+    expect(s.calls.map((c) => c.path)).toContain("/v1/suggestions?window=recent");
   });
 
   it("offers an owner's open item with no question as one your-move card", async () => {

@@ -56,6 +56,59 @@ pub struct Reply {
     pub text: String,
 }
 
+/// Sends `prompt` into the live session `id` under `source` and waits for the turn to end.
+/// Returns how the turn ended and the text of the model's last response in it.
+pub(crate) async fn send_and_wait(
+    service: &Service,
+    id: SessionId,
+    source: &str,
+    prompt: &str,
+    timeout: Duration,
+) -> Result<(String, String), HostError> {
+    // Subscribe before sending: the turn's events are read live, after the replay.
+    let mut subscription = service.subscribe(id, None).await?;
+    service
+        .send(Command {
+            command_id: ulid::Ulid::generate(),
+            session_id: id,
+            source_actor_id: source.into(),
+            target_actor_id: ROOT_ACTOR_ID.into(),
+            mode: DeliveryMode::NextTurn,
+            content: vec![ContentBlock::Text {
+                text: prompt.to_owned(),
+            }],
+            created_at: std::time::SystemTime::now(),
+        })
+        .await?;
+    let mut live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+    let mut text = String::new();
+    let wait = async {
+        while let Some(event) = live.recv().await {
+            match event.kind.as_str() {
+                "llm.response" => {
+                    if let Some(said) = event.payload["message"]["text"].as_str()
+                        && !said.is_empty()
+                    {
+                        text = said.to_owned();
+                    }
+                }
+                "turn.end" => {
+                    return Ok(event.payload["outcome"]
+                        .as_str()
+                        .unwrap_or("unknown")
+                        .to_owned());
+                }
+                _ => {}
+            }
+        }
+        Err(HostError::StreamEnded)
+    };
+    let outcome = tokio::time::timeout(timeout, wait)
+        .await
+        .map_err(|_| HostError::Timeout(timeout))??;
+    Ok((outcome, text))
+}
+
 /// A running assistant: the shared session service over its own directories.
 pub struct Assistant {
     dirs: AssistantDirs,
@@ -157,47 +210,7 @@ impl Assistant {
             .service
             .create_session_as(&self.dirs.workspace, model, false, Some(profile::AGENT))
             .await?;
-        // Subscribe before sending: the turn's events are read live, after the replay.
-        let mut subscription = self.service.subscribe(id, None).await?;
-        self.service
-            .send(Command {
-                command_id: ulid::Ulid::generate(),
-                session_id: id,
-                source_actor_id: source.into(),
-                target_actor_id: ROOT_ACTOR_ID.into(),
-                mode: DeliveryMode::NextTurn,
-                content: vec![ContentBlock::Text {
-                    text: prompt.to_owned(),
-                }],
-                created_at: std::time::SystemTime::now(),
-            })
-            .await?;
-        let mut live = subscription.live.take().ok_or(HostError::StreamEnded)?;
-        let mut text = String::new();
-        let wait = async {
-            while let Some(event) = live.recv().await {
-                match event.kind.as_str() {
-                    "llm.response" => {
-                        if let Some(said) = event.payload["message"]["text"].as_str()
-                            && !said.is_empty()
-                        {
-                            text = said.to_owned();
-                        }
-                    }
-                    "turn.end" => {
-                        return Ok(event.payload["outcome"]
-                            .as_str()
-                            .unwrap_or("unknown")
-                            .to_owned());
-                    }
-                    _ => {}
-                }
-            }
-            Err(HostError::StreamEnded)
-        };
-        let outcome = tokio::time::timeout(timeout, wait)
-            .await
-            .map_err(|_| HostError::Timeout(timeout))??;
+        let (outcome, text) = send_and_wait(&self.service, id, source, prompt, timeout).await?;
         Ok(Reply {
             session_id: id,
             outcome,

@@ -5,6 +5,8 @@
 //! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
+//! - [`persona_host`]: the Coordinator, Budget, Ops and Shopper, each in its own session
+//!   service.
 //! - [`settings`], [`mailbox`], [`facts`], [`store`], [`routine`]: the daily mail digest, from
 //!   a read-only mailbox to a locally delivered digest, with its state in its own work store.
 
@@ -20,6 +22,7 @@ pub mod host;
 pub mod mail;
 pub mod mailbox;
 pub mod pairing;
+pub mod persona_host;
 pub mod persona_mcp;
 pub mod personas;
 pub mod profile;

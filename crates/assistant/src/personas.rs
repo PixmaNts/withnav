@@ -1,7 +1,9 @@
 //! Bounded persona policy descriptions for the assistant host.
 //!
-//! These compositions are policy inputs, not connected runtimes. In particular, extraction is
-//! deliberately tool-less: external mail must be reduced to data before any effect-capable work.
+//! Each conversational persona's composition is run by its own session service
+//! ([`crate::persona_host`]), so one persona's contract and tool ceiling never apply to another's
+//! sessions. Extraction is deliberately tool-less: external mail must be reduced to data before
+//! any effect-capable work.
 
 use std::sync::Arc;
 
@@ -113,7 +115,38 @@ impl PersonaPolicy {
     }
 }
 
+/// How a conversational persona reports an action it may not take. Every persona of this
+/// version is tool-less, so any effect beyond answering needs the owner: the runtime turns this
+/// one line into a single decision for the owner and never performs the action.
+pub const DECISION_PROTOCOL: &str = "You cannot act outside this conversation: you have no tool. \
+If the owner's request needs an action (paying, ordering, sending, deleting, changing a service \
+or an account), say what you would do, never claim it is done, and end your answer with exactly \
+one line `NEEDS_DECISION: <the action, in one short sentence>`. Otherwise do not write that line.";
+
+/// The prefix of the line that carries a blocked action, see [`DECISION_PROTOCOL`].
+pub const DECISION_MARKER: &str = "NEEDS_DECISION:";
+
+/// The personas the owner talks to, in roster order.
+pub const CONVERSATIONAL: [Persona; 4] = [
+    Persona::Coordinator,
+    Persona::Budget,
+    Persona::Ops,
+    Persona::Shopper,
+];
+
 impl Persona {
+    /// The conversational persona whose agent and domain id is `id`. Mail extraction is never a
+    /// conversation partner.
+    pub fn conversational(id: &str) -> Option<Self> {
+        CONVERSATIONAL
+            .into_iter()
+            .find(|p| p.policy().agent_id == id)
+    }
+
+    pub fn id(self) -> &'static str {
+        self.policy().agent_id
+    }
+
     pub fn policy(self) -> &'static PersonaPolicy {
         PERSONAS
             .iter()
@@ -123,11 +156,16 @@ impl Persona {
 
     pub fn composition(self) -> Arc<HostComposition> {
         let policy = self.policy();
+        let prompt = if self == Persona::Extraction {
+            policy.contract.to_owned()
+        } else {
+            DECISION_PROTOCOL.to_owned()
+        };
         let agents = Agents::from_definitions([AgentDefinition {
             id: AgentId::parse(policy.agent_id).expect("static agent id is valid"),
             description: policy.contract.into(),
             mode: AgentMode::Primary,
-            prompt: policy.contract.into(),
+            prompt,
             model: None,
             tools: Default::default(),
             access: AgentAccess::Full,

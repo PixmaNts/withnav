@@ -325,6 +325,40 @@ async fn missing_reminder_topic_is_visible_until_mapping_is_repaired() {
 }
 
 #[tokio::test]
+async fn remapped_pending_reminder_is_visible_and_never_rerouted_silently() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("work.db");
+    let mut domain = DomainStore::open(&db).unwrap();
+    domain.insert_persona(&serde_json::from_value(json!({"id":"budget","name":"Budget","role":"budget","topic":"Budget","may":[],"asks_first":[]})).unwrap(),1).unwrap();
+    domain.insert_item(&serde_json::from_value(json!({"id":"bill","title":"Invoice","status":"open","persona_id":"budget","next_actor":"owner","waiting_for":"Payment","why":"Invoice","facts":{},"created_at":1})).unwrap(),1).unwrap();
+    domain.insert_reminder(&serde_json::from_value(json!({"id":"reminder","item_id":"bill","due_at":1000000,"status":"pending","message":"Invoice due","fired_at":null})).unwrap(),1).unwrap();
+    domain.fire_due(1000000).unwrap();
+    let server = MockServer::start().await;
+    reply(&server, "getUpdates", json!([])).await;
+    let mut gateway = open(&db, &server);
+    gateway.reconcile(None).unwrap();
+    drop(gateway);
+    let mut changed = config();
+    changed.topics = [(10, "budget".into())].into();
+    let mut gateway =
+        TelegramGateway::open_at(&db, changed, Some("123:fake"), &server.uri()).unwrap();
+    gateway.reconcile(None).unwrap();
+    let health = gateway.health().unwrap();
+    assert_eq!(health.repair_needed.len(), 1);
+    assert_eq!(health.repair_needed[0].kind, "route_changed");
+    assert_eq!(health.repair_needed[0].topic_id, Some(9));
+    gateway.step(now(1001), 0).await.unwrap();
+    assert!(
+        !server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path().ends_with("/sendMessage"))
+    );
+}
+
+#[tokio::test]
 async fn rejected_topic_and_dead_chat_are_distinct_repairs_without_general_fallback() {
     for (description, expected) in [
         ("Bad Request: message thread not found", "dead_topic"),

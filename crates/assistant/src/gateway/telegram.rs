@@ -482,10 +482,17 @@ impl TelegramGateway {
         }
         let domain = DomainStore::open(&self.path)?;
         let mut unmapped = std::collections::BTreeSet::new();
+        let mut mismatched = std::collections::BTreeSet::new();
         for decision in domain.decisions()? {
             if decision.status == DecisionStatus::Pending {
-                if self.topic_for(&decision.persona_id).is_some() {
+                if let Some(topic) = self.topic_for(&decision.persona_id) {
                     self.enqueue_decision(&decision)?;
+                    self.check_pending_route(
+                        &format!("decision:{}", decision.id),
+                        topic,
+                        &decision.persona_id,
+                        &mut mismatched,
+                    )?;
                 } else {
                     unmapped.insert(decision.persona_id);
                 }
@@ -515,14 +522,23 @@ impl TelegramGateway {
                 &item.persona_id,
                 &text,
             )?;
+            self.check_pending_route(
+                &format!("notification:reminder:{}", reminder.id),
+                self.topic_for(&item.persona_id).expect("mapping checked"),
+                &item.persona_id,
+                &mut mismatched,
+            )?;
         }
         let tx = self.db.transaction()?;
         tx.execute(
-            "DELETE FROM telegram_repairs WHERE kind='unmapped_persona'",
+            "DELETE FROM telegram_repairs WHERE kind IN ('unmapped_persona','route_changed')",
             [],
         )?;
         for persona in unmapped {
             tx.execute("INSERT INTO telegram_repairs(key,kind,chat,persona) VALUES(?,'unmapped_persona',?,?)", params![format!("unmapped:{persona}"), self.config.group_id, persona])?;
+        }
+        for (persona, old_topic) in mismatched {
+            tx.execute("INSERT INTO telegram_repairs(key,kind,chat,topic,persona) VALUES(?,'route_changed',?,?,?)", params![format!("route_changed:{persona}:{old_topic}"), self.config.group_id, old_topic, persona])?;
         }
         tx.commit()?;
         if let Some((routine, day)) = due_digest {
@@ -547,6 +563,20 @@ impl TelegramGateway {
                     &text,
                 )?;
             }
+        }
+        Ok(())
+    }
+
+    fn check_pending_route(
+        &self,
+        key: &str,
+        topic: i64,
+        persona: &str,
+        mismatched: &mut std::collections::BTreeSet<(String, i64)>,
+    ) -> Result<()> {
+        let old: Option<i64> = self.db.query_row("SELECT topic FROM telegram_outbox WHERE key=? AND chat=? AND state='queued' AND message IS NULL", params![key,self.config.group_id], |r| r.get(0)).optional()?;
+        if let Some(old) = old.filter(|old| *old != topic) {
+            mismatched.insert((persona.to_owned(), old));
         }
         Ok(())
     }

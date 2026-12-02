@@ -2,7 +2,7 @@
 use super::AppState;
 use crate::flows::{
     runtime::ContextSnapshot,
-    store::{Content, FlowStore, Location, StoreError, validate},
+    store::{Content, FlowStore, Location, StoreError, validate_with},
 };
 use axum::{
     Json, Router,
@@ -231,9 +231,9 @@ async fn handle(
     };
     let ok = |v| Ok((StatusCode::OK, v));
     match (method.as_str(), tail) {
-        ("GET", "catalogue") => ok(
-            serde_json::to_value(crate::flows::catalogue::catalogue()).map_err(|_| invalid())?
-        ),
+        ("GET", "catalogue") => {
+            ok(serde_json::to_value(&store.profile().catalogue).map_err(|_| invalid())?)
+        }
         ("GET", "") => {
             let flows = blocking({
                 let store = store.clone();
@@ -256,7 +256,10 @@ async fn handle(
             )?;
             Ok((StatusCode::CREATED, json!(document)))
         }
-        ("POST", "validate") => ok(json!(validate(parse::<Content>(data["content"].clone())?))),
+        ("POST", "validate") => ok(json!(validate_with(
+            &store.profile().catalogue,
+            parse::<Content>(data["content"].clone())?
+        ))),
         ("POST", "reload") => {
             let flows = blocking({
                 let store = store.clone();
@@ -297,6 +300,7 @@ async fn handle(
             let cancel = CancellationToken::new();
             let mut context = ContextSnapshot {
                 workspace: Some(workspace.clone()),
+                files: store.profile().files.clone(),
                 ..Default::default()
             };
             if let Some(id) = data["session_id"].as_str() {
@@ -406,12 +410,18 @@ fn source(store: &FlowStore, source: &Value) -> Result<CompiledDefinition, Store
         if d.revision != required(saved, "revision")? {
             return Err(StoreError::reason("stale"));
         }
-        validate(Content::Toml {
-            toml: d.toml,
-            templates: d.templates,
-        })
+        validate_with(
+            &store.profile().catalogue,
+            Content::Toml {
+                toml: d.toml,
+                templates: d.templates,
+            },
+        )
     } else {
-        validate(parse(source["content"].clone())?)
+        validate_with(
+            &store.profile().catalogue,
+            parse(source["content"].clone())?,
+        )
     };
     if !v.valid {
         return Err(StoreError {
@@ -422,7 +432,7 @@ fn source(store: &FlowStore, source: &Value) -> Result<CompiledDefinition, Store
     v.definition
         .ok_or_else(invalid)?
         .validate(
-            &crate::flows::catalogue::catalogue(),
+            &store.profile().catalogue,
             &Capabilities { images: false },
             &v.templates,
         )

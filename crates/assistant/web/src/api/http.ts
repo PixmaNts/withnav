@@ -7,8 +7,8 @@ import { fmtDay, fmtTime } from "@/lib/format";
 import type { AssistantApi, Features, SessionApi } from "./client";
 import { openEventStream } from "./events";
 import type {
-  Activity, Actor, Clock, Decision, DecisionKind, DomainBlock, EvidenceRef, IconName, ItemAction, Persona, PersonaId,
-  Route, Run, Source, Suggestion, Surface, TodaySummary, WorkGroup, WorkItem, Workflow, WorkflowStep,
+  Activity, Actor, Clock, Decision, DecisionGraph, DecisionKind, DomainBlock, EditSuggestions, EvidenceRef, IconName, ItemAction, Persona, PersonaId,
+  Route, Run, Source, Suggestion, Surface, TodaySummary, WorkGroup, WorkItem, Workflow, WorkflowEdit, WorkflowStep,
 } from "./types";
 import type {
   WireActivity, WireDecision, WireDetail, WireEvidence, WireItem, WirePersona, WireRun, WireSourceHealth, WireSuggestion,
@@ -460,7 +460,9 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     };
   }
 
-  function workflow(c: Ctx, w: WireWorkflow, versions: WireWorkflowVersion[], runs: WireRun[]): Workflow {
+  type Studio = { trigger: string; allowed: string[]; never: string[]; steps: WorkflowStep[]; has_graph: boolean };
+
+  function workflow(c: Ctx, w: WireWorkflow, versions: WireWorkflowVersion[], runs: WireRun[], studio?: Studio | null): Workflow {
     const current = versions.find((v) => v.version === w.current_version) ?? null;
     const def = (current?.definition ?? null) as { trigger?: unknown } | null;
     const state: Workflow["state"] = w.status === "draft" || w.status === "paused" || w.status === "failing" ? w.status : w.problem ? "failing" : "active";
@@ -471,21 +473,24 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
       persona: personaId(w.persona_id),
       state,
       version: w.current_version ? `v${w.current_version}` : "draft",
-      trigger: typeof def?.trigger === "string" ? cap(def.trigger) : "No trigger yet",
+      trigger: studio?.trigger ?? (typeof def?.trigger === "string" ? cap(def.trigger) : "No trigger yet"),
       last_run: last ? `${fmtTime(iso(last.started_at), c.clock)} · ${last.status}` : w.problem ? w.problem : "Not run yet",
       file: `workflows/${w.id}.toml`,
       permissions: {
-        may: [...(current?.permissions ?? []).map((text) => ({ text })), ...(current && !current.granted ? current.permission_delta.map((text) => ({ text, new: true })) : [])],
-        never: [],
+        may: studio ? studio.allowed.map((text) => ({ text })) : [...(current?.permissions ?? []).map((text) => ({ text })), ...(current && !current.granted ? current.permission_delta.map((text) => ({ text, new: true })) : [])],
+        never: studio?.never ?? [],
       },
-      steps: steps(current?.definition),
-      has_graph: false,
-      no_graph_text: "This workflow has no decision flow yet.",
+      steps: studio?.steps ?? steps(current?.definition),
+      has_graph: studio?.has_graph ?? false,
+      no_graph_text: studio?.has_graph ? null : "This workflow has no decision flow yet.",
     };
   }
 
   const workflowDetail = (id: string) =>
-    request<{ workflow: WireWorkflow; versions: WireWorkflowVersion[]; runs: WireRun[] }>(`/v1/workflows/${encodeURIComponent(id)}`);
+    request<{ workflow: WireWorkflow; versions: WireWorkflowVersion[]; runs: WireRun[]; studio?: Studio | null }>(`/v1/workflows/${encodeURIComponent(id)}`);
+
+  const editPath = (id: string) => `/v1/workflows/${encodeURIComponent(id)}/edit`;
+  const editCommand = (id: string, action: string) => `/v1/workflow-edits/${encodeURIComponent(id)}/${action}`;
 
   // ----- live updates -----
 
@@ -532,7 +537,7 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     });
   }
 
-  const features: Features = { ask: false, workflowEdit: false, channels: false };
+  const features: Features = { ask: false, workflowEdit: true, channels: false };
 
   const api: AssistantApi = {
     features,
@@ -636,34 +641,24 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     workflows: async () => {
       const [c, { workflows }] = await Promise.all([ctx(), request<{ workflows: WireWorkflow[] }>("/v1/workflows")]);
       const details = await Promise.all(workflows.map((w) => workflowDetail(w.id)));
-      return details.map((d) => workflow(c, d.workflow, d.versions, d.runs));
+      return details.map((d) => workflow(c, d.workflow, d.versions, d.runs, d.studio));
     },
     workflow: async (id) => {
       const [c, d] = await Promise.all([ctx(), workflowDetail(id)]);
-      return workflow(c, d.workflow, d.versions, d.runs);
+      return workflow(c, d.workflow, d.versions, d.runs, d.studio);
     },
     runs: async (id) => {
       const [c, d] = await Promise.all([ctx(), workflowDetail(id)]);
       return [...d.runs].sort((a, b) => b.started_at - a.started_at).map((r) => run(c, r));
     },
-    decisionGraph: async () => null,
-    editSuggestions: async () => ({ lead: "Changing a workflow with the Coordinator isn’t connected to this assistant yet.", items: [] }),
-    workflowEdit: async () => null,
-    startEdit: async () => {
-      throw new NotAvailable("workflow edits");
-    },
-    answerEdit: async () => {
-      throw new NotAvailable("workflow edits");
-    },
-    activateEdit: async () => {
-      throw new NotAvailable("workflow edits");
-    },
-    revertEdit: async () => {
-      throw new NotAvailable("workflow edits");
-    },
-    discardEdit: async () => {
-      throw new NotAvailable("workflow edits");
-    },
+    decisionGraph: (id) => request<DecisionGraph | null>(`/v1/workflows/${encodeURIComponent(id)}/graph`),
+    editSuggestions: (id) => request<EditSuggestions>(`${editPath(id)}-suggestions`),
+    workflowEdit: (id) => request<WorkflowEdit | null>(editPath(id)),
+    startEdit: (id, text) => request<WorkflowEdit>(editPath(id), { method: "POST", body: { request: text } }),
+    answerEdit: (id, optionId) => request<WorkflowEdit>(editCommand(id, "clarify"), { method: "POST", body: { option_id: optionId } }),
+    activateEdit: (id, grant) => request<WorkflowEdit>(editCommand(id, "activate"), { method: "POST", body: { grant } }),
+    revertEdit: (id) => request<WorkflowEdit>(editCommand(id, "revert"), { method: "POST" }),
+    discardEdit: (id) => request<void>(editCommand(id, "discard"), { method: "POST" }),
 
     personas: async (): Promise<Persona[]> => {
       const c = await ctx();

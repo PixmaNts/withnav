@@ -93,7 +93,7 @@ function server(state = household(), override: (method: string, path: string) =>
     const method = init?.method ?? "GET";
     calls.push({ method, path, headers: (init?.headers ?? {}) as Record<string, string>, body: init?.body ? JSON.parse(String(init.body)) : undefined, credentials: init?.credentials });
     const r = route(method, path);
-    return new Response(r.status === 204 ? null : JSON.stringify(r.body ?? {}), { status: r.status ?? 200, headers: { "Content-Type": "application/json" } });
+    return new Response(r.status === 204 ? null : JSON.stringify(r.body === undefined ? {} : r.body), { status: r.status ?? 200, headers: { "Content-Type": "application/json" } });
   });
   return { fetch: fetch as unknown as typeof globalThis.fetch, calls, state };
 }
@@ -198,10 +198,32 @@ describe("HttpApi commands", () => {
 
   it("keeps screens whose endpoints don't exist yet on an explicit fallback", async () => {
     const { api } = make();
-    expect(api.features).toEqual({ ask: false, workflowEdit: false, channels: false });
+    expect(api.features).toMatchObject({ workflowEdit: true });
     expect(api.dev).toBeUndefined();
     await expect(api.ask("hi")).rejects.toThrow(/not available/);
+  });
+
+  it("sends edit commands against one immutable review id with an explicit grant", async () => {
+    const reviewed = { id: "edit id", workflow_id: "bills", phase: "review" };
+    const s = server(undefined, (method, path) => {
+      if (path === "/v1/workflows/bills/edit") return { body: method === "GET" ? null : reviewed };
+      if (path.endsWith("/discard")) return { status: 204 };
+      if (path.startsWith("/v1/workflow-edits/")) return { body: reviewed };
+    });
+    const { api } = make(s);
     expect(await api.workflowEdit("bills")).toBeNull();
+    await api.startEdit("bills", "remind-before-4");
+    await api.answerEdit(reviewed.id, "new-invoices");
+    await api.activateEdit(reviewed.id, true);
+    await api.revertEdit(reviewed.id);
+    await api.discardEdit(reviewed.id);
+    const writes = s.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.path)).toEqual([
+      "/v1/workflows/bills/edit", "/v1/workflow-edits/edit%20id/clarify", "/v1/workflow-edits/edit%20id/activate",
+      "/v1/workflow-edits/edit%20id/revert", "/v1/workflow-edits/edit%20id/discard",
+    ]);
+    expect(writes[2]?.body).toEqual({ grant: true });
+    expect(writes.every((c) => c.headers[CSRF_HEADER] === "1")).toBe(true);
   });
 });
 

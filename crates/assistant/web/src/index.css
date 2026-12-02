@@ -1,0 +1,307 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource/bricolage-grotesque/500.css";
+@import "@fontsource/bricolage-grotesque/600.css";
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Every hover style lives behind a mouse: no sticky hover after a tap on a phone. Tailwind's own
+   `hover:` only checks `(hover: hover)`, which some touch devices report. */
+@custom-variant hover {
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+
+/* WithNav tokens (docs/design/README.md) are set on :root by src/theme/theme.ts; the shadcn
+   variables below read them, so every copied component follows the theme of the moment. */
+:root {
+  --background: var(--bg);
+  --foreground: var(--tx);
+  --card: var(--sf);
+  --card-foreground: var(--tx);
+  --popover: var(--sf);
+  --popover-foreground: var(--tx);
+  --primary: var(--ac);
+  --primary-foreground: var(--acfg);
+  --secondary: var(--pn);
+  --secondary-foreground: var(--tx);
+  --muted: var(--pn);
+  --muted-foreground: var(--mu);
+  --accent: var(--tint);
+  --accent-foreground: var(--tx);
+  --destructive: var(--rd);
+  --border: var(--bd);
+  --input: var(--bd);
+  --ring: var(--ac);
+  --radius: 8px;
+  --sidebar: var(--pn);
+  --sidebar-foreground: var(--tx);
+  --sidebar-primary: var(--ac);
+  --sidebar-primary-foreground: var(--acfg);
+  --sidebar-accent: var(--tint);
+  --sidebar-accent-foreground: var(--tx);
+  --sidebar-border: var(--bd);
+  --sidebar-ring: var(--ac);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-io: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+@theme inline {
+  --font-sans: "IBM Plex Sans", system-ui, sans-serif;
+  --font-heading: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  /* Status colours, reserved: accent text (needs you, selected), orange (couldn't check, new
+     permission), red (failing), green (done, passed), blue (links, triggers). */
+  --color-at: var(--at);
+  --color-ok: var(--gr);
+  --color-warn: var(--or);
+  --color-info: var(--bl);
+  --color-bad: var(--rd);
+  --color-pu: var(--pu);
+  --color-tint: var(--tint);
+  --color-panel: var(--pn);
+
+  /* Persona marks only. */
+  --color-persona-coord: var(--nav);
+  --color-persona-budget: var(--lux);
+  --color-persona-ops: var(--vig);
+  --color-persona-shop: var(--car);
+
+  --radius-sm: 6px;
+  --radius-md: 6px;
+  --radius-lg: var(--radius);
+  --radius-xl: 10px;
+  --radius-2xl: 14px;
+  --radius-pill: 10px;
+
+  --shadow-card: 0 1px 2px var(--shadow-s);
+  --shadow-float: 0 8px 24px var(--shadow);
+}
+
+/* Mobile baseline. */
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+input,
+textarea,
+select {
+  font-size: 16px;
+}
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
+}
+button,
+[role="button"] {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    margin: 0;
+    font-size: 13px;
+    overflow-wrap: break-word;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ac);
+    outline-offset: 2px;
+  }
+  a {
+    color: var(--bl);
+    cursor: pointer;
+    text-decoration: none;
+  }
+  p {
+    text-wrap: pretty;
+  }
+}
+
+@utility num {
+  font-variant-numeric: tabular-nums;
+}
+@utility disp {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+@utility prose-pretty {
+  text-wrap: pretty;
+}
+@utility scrolly {
+  overscroll-behavior: contain;
+}
+
+@layer components {
+  /* Section label: small caps line with an optional aside on the right. */
+  .lbl {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    font-size: 11px;
+    color: var(--mu);
+    font-weight: 500;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+  .lbl .aside {
+    margin-left: auto;
+    text-transform: none;
+    letter-spacing: 0;
+    font-weight: 400;
+    font-size: 11.5px;
+  }
+  .ui-card {
+    background: var(--sf);
+    border: 1px solid var(--bd);
+    border-radius: 8px;
+    box-shadow: 0 1px 2px var(--shadow-s);
+  }
+  /* A row that is a button: list rows in Work, team, workflows. */
+  .rowb {
+    display: flex;
+    align-items: center;
+    gap: 10px 12px;
+    padding: 10px 12px;
+    border: 0;
+    border-top: 1px solid var(--bd);
+    background: transparent;
+    width: 100%;
+    text-align: left;
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--tx);
+    transition: background-color 120ms ease;
+  }
+  .rowb:first-child {
+    border-top: 0;
+  }
+  .rowb:active {
+    background: color-mix(in srgb, var(--tx) 7%, transparent);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .rowb:hover {
+      background: color-mix(in srgb, var(--tx) 4%, transparent);
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+  }
+  .kv {
+    display: grid;
+    grid-template-columns: 118px minmax(0, 1fr);
+    gap: 7px 14px;
+    font-size: 13px;
+    line-height: 1.45;
+    margin: 0;
+  }
+  .kv dt {
+    color: var(--mu);
+    margin: 0;
+  }
+  .kv dd {
+    margin: 0;
+    min-width: 0;
+  }
+  @media (max-width: 480px) {
+    .kv {
+      grid-template-columns: 96px minmax(0, 1fr);
+    }
+  }
+}
+
+/* Arrivals: one element, a short rise, then still. Only elements that arrive while the owner
+   looks get the class; a revisited screen never replays it. */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.rise-in {
+  animation: rise 240ms var(--ease-out) both;
+}
+@keyframes flash {
+  from {
+    background-color: color-mix(in srgb, var(--ac) 24%, transparent);
+  }
+}
+.flash {
+  animation: flash 1400ms ease-out both;
+  border-radius: 6px;
+}
+
+/* Reduced motion keeps opacity only. */
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rise-in {
+    animation: fade 150ms ease both;
+  }
+  .press:active {
+    scale: none !important;
+    transform: none !important;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.35);
+  border-radius: 4px;
+}

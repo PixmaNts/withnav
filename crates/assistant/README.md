@@ -62,6 +62,10 @@ One pass (`assistant tick`) does, in order:
 1. **Read** the messages after the stored cursor. The new mail, the advanced cursor and the
    source's health are written in one transaction. If the folder or any file cannot be read,
    nothing is admitted and the source is recorded as **not checked**.
+   Admitted mail is also processed separately by each active, authorized invoice workflow.
+   Its extraction requires a numeric loopback HTTP model and never falls back to a cloud model;
+   the workflow records each observation and its effects together. A loopback server could
+   still forward data elsewhere, so its deployment must prevent that.
 2. **Analyse** each new mail in its own session, sent as an external observation
    (`observation:mail`), never as the owner's message, with the configured model and no tool.
    The answer must be one JSON record (`category`, a one-line `summary`, `action_needed`,
@@ -94,9 +98,9 @@ assistant telegram-whoami
 - `status` prints the work store: each source's health and cursor, mail by status, digests and
   where they were delivered. It also shows Telegram health and queued instructions.
 
-The model is the one `config.json` assigns to the `assistant` agent, or `--model`. There is no
-fallback model: point `models.json` at a local OpenAI-compatible endpoint to keep mail on the
-machine.
+The model is the one `config.json` assigns to the `assistant` agent, or `--model`. Invoice
+extraction requires a loopback endpoint; the separate digest analysis does not enforce that
+restriction. Point its model at a local endpoint to keep its mail analysis on the machine.
 
 ### Demonstration
 

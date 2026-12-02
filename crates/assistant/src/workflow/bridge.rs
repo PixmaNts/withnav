@@ -487,8 +487,8 @@ pub(super) async fn run_with_client<E: Extractor>(
                         {
                             Ok(())
                         }
-                        Ok(_) => Err("invoice classification needs review"),
-                        Err(_) => Err("invoice classification unavailable"),
+                        Ok(_) => Err((false, "invoice classification needs review")),
+                        Err(_) => Err((true, "invoice classification unavailable")),
                     }
                 }
                 Extraction::Receipt(receipt) => {
@@ -508,18 +508,29 @@ pub(super) async fn run_with_client<E: Extractor>(
                         .await
                         {
                             Ok(DecisionProposal::ReceiptMatch) => Ok(()),
-                            Ok(_) => Err("receipt match needs review"),
-                            Err(_) => Err("receipt matching unavailable"),
+                            Ok(_) => Err((false, "receipt match needs review")),
+                            Err(_) => Err((true, "receipt matching unavailable")),
                         }
                     } else {
                         Ok(())
                     }
                 }
             };
-            if let Err(reason) = decision {
-                let observed = runtime.record_unchecked(&mail, reason)?;
-                if !matches!(observed.outcome, Outcome::Blocked { .. }) {
-                    store.workflow_result(&workflow.id, &pending, WorkflowMailResult::Done)?;
+            if let Err((unavailable, reason)) = decision {
+                // Every engine failure is retryable, including timeout, bad provider answers,
+                // cancellation and incomplete evidence. Only a completed negative is terminal.
+                // workflow_result rechecks a concurrent committed observation under its write lock.
+                if unavailable {
+                    store.workflow_result(
+                        &workflow.id,
+                        &pending,
+                        WorkflowMailResult::DecisionUnavailable,
+                    )?;
+                } else {
+                    let observed = runtime.record_unchecked(&mail, reason)?;
+                    if !matches!(observed.outcome, Outcome::Blocked { .. }) {
+                        store.workflow_result(&workflow.id, &pending, WorkflowMailResult::Done)?;
+                    }
                 }
                 report.failures.push(format!(
                     "workflow {} mail {}/{}: unchecked: {reason}",

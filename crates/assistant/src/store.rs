@@ -440,6 +440,11 @@ impl WorkStore {
             WorkflowMailResult::Blocked => ("failed", 0, Some("workflow refused the observation")),
             WorkflowMailResult::Invalid => ("pending", 1, Some("invalid extraction")),
             WorkflowMailResult::Unavailable => ("pending", 0, Some("local extraction unavailable")),
+            WorkflowMailResult::DecisionUnavailable => (
+                "pending",
+                0,
+                Some("instinct decision unavailable; unchecked"),
+            ),
         };
         tx.execute(
             "INSERT INTO workflow_mail (workflow_id, source, message_id, status, attempts, last_error)
@@ -712,6 +717,7 @@ pub(crate) enum WorkflowMailResult {
     Blocked,
     Invalid,
     Unavailable,
+    DecisionUnavailable,
 }
 
 fn timestamp_millis(at: OffsetDateTime) -> i64 {

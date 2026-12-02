@@ -227,13 +227,23 @@ for the remote-access and cookie rules.
    ID; it maps to the Coordinator. Treat these IDs as private.
 3. Add the following to `config/assistant.json`, alongside `mailbox` and `digest`:
 
-   ```json
-   "telegram": {
+    ```json
+    "telegram": {
      "owner_id": 123456,
      "group_id": -1001234567890,
      "topics": { "42": "budget", "43": "ops", "44": "shopper" }
-   }
-   ```
+    }
+    ```
+
+    This is a property of the enclosing JSON object, for example:
+
+    ```json
+    {
+      "mailbox": {"name":"family", "thunderbird":{"account_id":"ACCOUNT_ID", "folder_path":"FOLDER_PATH", "mcp":{"type":"http", "url":"http://HOST:PORT/mcp"}}},
+      "digest": {"at":"07:30", "time_zone":"Europe/Paris"},
+      "telegram": {"owner_id":123456, "group_id":-1001234567890, "topics":{"42":"budget", "43":"ops", "44":"shopper"}}
+    }
+    ```
 
 4. Set `ASSISTANT_TELEGRAM_BOT_TOKEN` in the assistant service's environment and start `serve`.
    `tick` performs one non-blocking poll. No token or no Telegram configuration disables the

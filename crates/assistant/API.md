@@ -1,15 +1,40 @@
 # Assistant HTTP API
 
-The assistant owns `data/work.db`; this API is independent of the WithNav chat API. All `/v1/*`
-routes require `Authorization: Bearer <token>`. `ASSISTANT_TOKEN` must be set to at least 32
-visible ASCII characters before starting `assistant --home <dir> serve`. Treat it as a secret;
-generate it with a cryptographic random source, never place it in a URL, and use a private
-network or TLS-terminating authenticated proxy for remote access. The default listener is
-`127.0.0.1:8711`; `--listen <address:port>` selects another interface. There is no pairing or
-TLS in this API. Static assets are public but contain no data.
+The assistant owns `data/work.db`; this API is independent of the WithNav chat API. Except for
+pairing exchange, `/v1/*` routes require a valid browser session or `Authorization: Bearer <token>`.
+`ASSISTANT_TOKEN` must still be set to at least 32 visible ASCII characters before `serve`. Generate
+it with a cryptographic random source; never put it in a URL or give it to the browser. Static
+assets are public but contain no data.
 
 Times are UTC Unix **milliseconds** unless specified otherwise. Fields with `?` are nullable.
 IDs are opaque strings. JSON shown below is the complete top-level shape; nested types follow.
+
+## Browser sessions
+
+Run `assistant --home <dir> pair` on the server and open the printed `/#pair=<code>` link in the
+browser. The fragment is not sent in the URL request. The page exchanges it once and removes it
+from the address bar. Codes expire in five minutes; sessions expire in 30 days. Only hashes are
+stored in the sibling `browser.db`.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `POST /v1/pair/exchange` | Public; JSON `{code: string}`. Returns `204` with `Set-Cookie: assistant_session=<secret>; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`. |
+| `GET /v1/session` | Returns `{via: "bearer"}` or `{via: "cookie", expires_at: number}`. |
+| `POST /v1/logout` | Returns `204`. Revokes the cookie session and clears it with `Max-Age=0`; bearer logout is a no-op. |
+
+Pairing exchange and authenticated responses use `Cache-Control: no-store`. If exchange has an
+`Origin` header, it must equal `http://<Host>` or `https://<Host>` using the request's `Host` header.
+Cookie authentication additionally requires `X-Assistant-Request: 1` for every method other than
+`GET` and `HEAD`, with the same Origin rule. Valid bearer credentials take precedence and do not
+require these CSRF checks. Run `assistant --home <dir> pair --revoke-all` to remove every browser
+session and pending pairing code.
+
+The listener defaults to `127.0.0.1:8711`. To use it from a phone, bind only to the server's
+Tailscale address with `--listen <tailscale-ip>:8711` and pass that base URL to `pair --url`.
+Never bind to `0.0.0.0` on an untrusted network. There is no in-process TLS: Tailscale (WireGuard)
+encrypts the path, and the cookie is not `Secure`. A TLS-terminating proxy must preserve
+`Host` and `Origin`. Cookies are not port-scoped, so other apps on the same host name can receive
+the cookie. Do not serve untrusted apps on that host name.
 
 ## Reads
 
@@ -22,6 +47,8 @@ IDs are opaque strings. JSON shown below is the complete top-level shape; nested
 | `GET /v1/workflows/{id}` | `{workflow: Workflow, versions: WorkflowVersion[], runs: WorkflowRun[]}` |
 | `GET /v1/team` | `{personas: Persona[], items: WorkItem[], workflows: Workflow[]}` |
 | `GET /v1/sources` | `{sources: SourceHealth[]}` |
+| `GET /v1/decisions` | `{decisions: Decision[]}` across all statuses |
+| `GET /v1/suggestions` | `{suggestions: Suggestion[]}` across all statuses |
 
 `today.health` includes both healthy and unchecked sources: distinguish them by `status`, never
 interpret `unchecked` as an empty source. Today’s `activities` includes routine entries; clients
@@ -46,9 +73,8 @@ or repair a service. Use the separate completion command when the owner marks an
 
 ## Live updates
 
-`GET /v1/events` returns `text/event-stream` using the same bearer authentication. Native browser
-`EventSource` cannot attach an Authorization header: use authenticated `fetch` streaming and a
-client-side SSE decoder. Each frame carries the durable sequence in `id`, the change kind in
+`GET /v1/events` returns `text/event-stream` with either authentication method. Same-origin browser
+`EventSource` uses the session cookie automatically. Each frame carries the durable sequence in `id`, the change kind in
 `event`, and JSON `data`: `{seq, kind, entity_id, at, data}`. On reconnect send the last received
 sequence in `Last-Event-ID`; replay is exclusive, ordered and crosses server restarts. With no
 header the entire history is replayed; a sequence ahead of the log is rejected with `400 invalid`.
@@ -89,7 +115,8 @@ are closed; other nonempty statuses are open. `next_actor: "owner"` places an op
 
 ## Errors
 
-Domain errors are JSON `{error: code}`: `401 unauthorized`, `400 invalid`, `404 not_found`,
+Domain errors are JSON `{error: code}`: `401 unauthorized`, `403 forbidden` (CSRF/Origin check),
+`403 invalid_code` (unknown, used or expired code), `400 invalid`, `404 not_found`,
 `409 stale`, `409 undo_expired`, `500 internal`. Axum may return a plain-text `400`, `415`,
 `422` or `405` for malformed HTTP, content type, JSON or method before domain handling.
 Unknown `/v1` routes return `404`, never the application page. Authentication is not a sandbox.

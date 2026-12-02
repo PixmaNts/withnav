@@ -3,9 +3,9 @@
 use std::{collections::VecDeque, convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{
         IntoResponse, Response,
@@ -19,11 +19,13 @@ use serde_json::{Value, json};
 use crate::{
     auth,
     domain::{DomainStore, Error, WorkCounts},
+    pairing::{PairingStore, SESSION_TTL},
 };
 
 #[derive(Clone)]
 pub struct ApiState {
     db: PathBuf,
+    browser_db: PathBuf,
     token: Arc<str>,
 }
 
@@ -31,6 +33,7 @@ impl ApiState {
     pub fn new(db: PathBuf, token: String) -> Result<Self, &'static str> {
         auth::validate_token(&token)?;
         Ok(Self {
+            browser_db: db.with_file_name("browser.db"),
             db,
             token: token.into(),
         })
@@ -55,28 +58,147 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/team", get(team))
         .route("/v1/sources", get(sources))
         .route("/v1/events", get(events))
+        .route("/v1/decisions", get(decisions))
+        .route("/v1/suggestions", get(suggestions))
+        .route("/v1/session", get(session))
+        .route("/v1/logout", post(logout))
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
-    api.fallback(crate::assets::serve).with_state(state)
+    let public = Router::new().route("/v1/pair/exchange", post(exchange));
+    api.merge(public)
+        .fallback(crate::assets::serve)
+        .with_state(state)
+}
+
+#[derive(Clone, Copy)]
+enum Authenticated {
+    Bearer,
+    Cookie { expires_at: i64 },
 }
 
 async fn authenticate(
     State(state): State<ApiState>,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    if !auth::authorized(request.headers(), &state.token) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error":"unauthorized"})),
-        )
-            .into_response();
-    }
-    let mut response = next.run(request).await;
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-store"),
-    );
+    let headers = request.headers();
+    let via = if auth::authorized(headers, &state.token) {
+        Authenticated::Bearer
+    } else if let Some(secret) = auth::session_cookie(headers) {
+        let secret = secret.to_owned();
+        let expires_at = match browser_operation(state.browser_db, move |store| {
+            store.session_expiry(&secret, now())
+        })
+        .await
+        {
+            Ok(Some(expires_at)) => expires_at,
+            Ok(None) => return error_response(StatusCode::UNAUTHORIZED, "unauthorized"),
+            Err(error) => return error.into_response(),
+        };
+        if !matches!(*request.method(), Method::GET | Method::HEAD)
+            && (headers
+                .get("x-assistant-request")
+                .is_none_or(|value| value != "1")
+                || !auth::origin_allowed(headers))
+        {
+            return error_response(StatusCode::FORBIDDEN, "forbidden");
+        }
+        Authenticated::Cookie { expires_at }
+    } else {
+        return error_response(StatusCode::UNAUTHORIZED, "unauthorized");
+    };
+    request.extensions_mut().insert(via);
+    no_store(next.run(request).await)
+}
+
+fn no_store(mut response: Response) -> Response {
     response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn error_response(status: StatusCode, code: &'static str) -> Response {
+    no_store((status, Json(json!({"error":code}))).into_response())
+}
+
+struct BrowserError;
+
+impl IntoResponse for BrowserError {
+    fn into_response(self) -> Response {
+        error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal")
+    }
+}
+
+async fn browser_operation<T: Send + 'static>(
+    path: PathBuf,
+    operation: impl FnOnce(&mut PairingStore) -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, BrowserError> {
+    match tokio::task::spawn_blocking(move || operation(&mut PairingStore::open(&path)?)).await {
+        Ok(Ok(value)) => Ok(value),
+        _ => {
+            tracing::error!("assistant browser credential operation failed");
+            Err(BrowserError)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PairCode {
+    code: String,
+}
+
+async fn exchange(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Json(body): Json<PairCode>,
+) -> Result<Response, BrowserError> {
+    if !auth::origin_allowed(&headers) {
+        return Ok(error_response(StatusCode::FORBIDDEN, "forbidden"));
+    }
+    let session = browser_operation(state.browser_db, move |store| {
+        store.exchange(&body.code, now())
+    })
+    .await?;
+    Ok(match session {
+        Some((secret, _)) => cookie_response(&secret, SESSION_TTL / 1000),
+        None => error_response(StatusCode::FORBIDDEN, "invalid_code"),
+    })
+}
+
+fn cookie_response(secret: &str, max_age: i64) -> Response {
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    let mut cookie = HeaderValue::from_str(&format!(
+        "{}={secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}",
+        auth::SESSION_COOKIE,
+    ))
+    .expect("session secret is hex");
+    cookie.set_sensitive(true);
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    no_store(response)
+}
+
+async fn session(Extension(via): Extension<Authenticated>) -> Json<Value> {
+    Json(match via {
+        Authenticated::Bearer => json!({"via":"bearer"}),
+        Authenticated::Cookie { expires_at } => json!({"via":"cookie", "expires_at":expires_at}),
+    })
+}
+
+async fn logout(
+    State(state): State<ApiState>,
+    Extension(via): Extension<Authenticated>,
+    headers: HeaderMap,
+) -> Result<Response, BrowserError> {
+    match via {
+        Authenticated::Bearer => Ok(StatusCode::NO_CONTENT.into_response()),
+        Authenticated::Cookie { .. } => {
+            let secret = auth::session_cookie(&headers)
+                .expect("cookie authenticated")
+                .to_owned();
+            browser_operation(state.browser_db, move |store| store.revoke(&secret)).await?;
+            Ok(cookie_response("", 0))
+        }
+    }
 }
 
 struct ApiError(Error);
@@ -110,6 +232,14 @@ fn now() -> i64 {
 
 async fn today(State(state): State<ApiState>) -> ApiResult {
     Ok(Json(json!(state.open()?.today(now())?)))
+}
+
+async fn decisions(State(state): State<ApiState>) -> ApiResult {
+    Ok(Json(json!({"decisions":state.open()?.decisions()?})))
+}
+
+async fn suggestions(State(state): State<ApiState>) -> ApiResult {
+    Ok(Json(json!({"suggestions":state.open()?.suggestions()?})))
 }
 
 #[derive(Default, Deserialize)]

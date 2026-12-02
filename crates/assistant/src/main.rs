@@ -25,6 +25,18 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Mint a single-use browser pairing code or sign out every browser.
+    Pair {
+        #[arg(long, default_value = "http://127.0.0.1:8711")]
+        url: String,
+        #[arg(long, conflicts_with = "url")]
+        revoke_all: bool,
+    },
+    #[command(hide = true)]
+    Fixture {
+        #[command(subcommand)]
+        command: FixtureCommand,
+    },
     /// Populate a fresh isolated --home with local demonstration data.
     Seed {
         #[arg(value_enum)]
@@ -76,6 +88,11 @@ enum SeedDataset {
     Empty,
 }
 
+#[derive(Debug, Subcommand)]
+enum FixtureCommand {
+    LateReceipt { item_id: String },
+}
+
 /// How mail is analysed.
 #[derive(Debug, clap::Args)]
 struct Analysis {
@@ -122,6 +139,33 @@ fn dirs(home: Option<PathBuf>) -> anyhow::Result<AssistantDirs> {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    if let Commands::Pair { url, revoke_all } = &cli.command {
+        let db = dirs(cli.home)?.work_db();
+        anyhow::ensure!(db.is_file(), "run seed or serve first");
+        let mut store = assistant::pairing::PairingStore::open(&db.with_file_name("browser.db"))?;
+        if *revoke_all {
+            let (sessions, _) = store.clear()?;
+            println!("revoked {sessions} browser sessions");
+        } else {
+            let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+            let code = store.mint_code(i64::try_from(now)?)?;
+            println!("open {}/#pair={code}", url.trim_end_matches('/'));
+            println!("code {code} (single use, expires in 5 minutes)");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Commands::Fixture {
+        command: FixtureCommand::LateReceipt { item_id },
+    } = &cli.command
+    {
+        let home = cli
+            .home
+            .ok_or_else(|| anyhow::anyhow!("fixture requires an explicit --home"))?;
+        let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+        let id = assistant::seed::late_receipt(&dirs(Some(home))?, item_id, i64::try_from(now)?)?;
+        println!("{}", serde_json::json!({"evidence_id":id}));
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Commands::Seed { dataset } = cli.command {
         let home = cli
             .home
@@ -202,7 +246,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let settings = Settings::load(assistant.dirs())?;
             let mut store = WorkStore::open(&assistant.dirs().work_db())?;
             let listener = tokio::net::TcpListener::bind(listen).await?;
-            eprintln!("assistant HTTP listening on {}", listener.local_addr()?);
+            let addr = listener.local_addr()?;
+            eprintln!("assistant HTTP listening on {addr}");
+            eprintln!("pair a browser: assistant pair --url http://{addr}");
             let mut api =
                 tokio::spawn(
                     async move { axum::serve(listener, assistant::api::router(state)).await },
@@ -246,7 +292,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             ExitCode::SUCCESS
         }
-        Commands::Seed { .. } => unreachable!("seed is handled before the assistant starts"),
+        Commands::Seed { .. } | Commands::Pair { .. } | Commands::Fixture { .. } => {
+            unreachable!("local commands are handled before the assistant starts")
+        }
     };
     assistant.close().await;
     Ok(code)

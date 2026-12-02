@@ -137,6 +137,17 @@ assistant --home $H status
 The key comes from the variable `api_key_env` names (any value for a local server that checks
 none); check that no cloud key is set in the environment the binary runs in.
 
+## Use it from a browser
+
+With `assistant serve` running, run `assistant pair` on the server (use the same `--home`, if
+set). Open the printed link within five minutes. It works once and signs the browser in without
+giving it `ASSISTANT_TOKEN`. Use `assistant pair --revoke-all` to sign every browser out.
+
+For a phone, bind `serve --listen <tailscale-ip>:8711` and run
+`assistant pair --url http://<tailscale-ip>:8711`. Do not expose the HTTP listener on an untrusted
+network or share its host name with untrusted apps. See [Browser sessions](API.md#browser-sessions)
+for the remote-access and cookie rules.
+
 ## Limits of this version
 
 - The mailbox is a fixture folder. A real mailbox adapter (IMAP poller or Thunderbird) and its

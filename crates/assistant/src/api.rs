@@ -258,12 +258,38 @@ async fn today(State(state): State<ApiState>) -> ApiResult {
     Ok(Json(json!(state.open()?.today(now())?)))
 }
 
-async fn decisions(State(state): State<ApiState>) -> ApiResult {
-    Ok(Json(json!({"decisions":state.open()?.decisions()?})))
+#[derive(Default, Deserialize)]
+struct WindowQuery {
+    window: Option<String>,
 }
 
-async fn suggestions(State(state): State<ApiState>) -> ApiResult {
-    Ok(Json(json!({"suggestions":state.open()?.suggestions()?})))
+/// `true` for `?window=recent`, `false` for none or `?window=all`.
+fn recent(query: &WindowQuery) -> Result<bool, ApiError> {
+    match query.window.as_deref() {
+        None | Some("all") => Ok(false),
+        Some("recent") => Ok(true),
+        Some(_) => Err(Error::Invalid("window must be all or recent".into()).into()),
+    }
+}
+
+async fn decisions(State(state): State<ApiState>, Query(query): Query<WindowQuery>) -> ApiResult {
+    let store = state.open()?;
+    let decisions = if recent(&query)? {
+        store.recent_decisions(now())?
+    } else {
+        store.decisions()?
+    };
+    Ok(Json(json!({"decisions":decisions})))
+}
+
+async fn suggestions(State(state): State<ApiState>, Query(query): Query<WindowQuery>) -> ApiResult {
+    let store = state.open()?;
+    let suggestions = if recent(&query)? {
+        store.recent_suggestions(now())?
+    } else {
+        store.suggestions()?
+    };
+    Ok(Json(json!({"suggestions":suggestions})))
 }
 
 #[derive(Default, Deserialize)]

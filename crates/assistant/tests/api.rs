@@ -64,6 +64,8 @@ fn setup() -> (tempfile::TempDir, axum::Router) {
                 answered_via: None,
                 answered_at: None,
                 withdrawn_reason: None,
+                withdrawn_at: None,
+                closed_at: None,
                 created_at: 1,
             },
             1,
@@ -321,4 +323,55 @@ async fn sse_replays_more_than_one_batch() {
         let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
         assert!(text.contains(&format!("id: {seq}\n")), "{text}");
     }
+}
+
+#[tokio::test]
+async fn recent_window_keeps_open_records_and_drops_old_closed_ones() {
+    let (dir, app) = setup();
+    let mut store = DomainStore::open(&dir.path().join("work.db")).unwrap();
+    // Withdrawn in 1970: far outside any recent window, still in the full list.
+    let old = store.withdraw_decision("d", "Moot", 2).unwrap();
+    assert_eq!((old.withdrawn_at, old.closed_at), (Some(2), Some(2)));
+    store
+        .insert_suggestion(
+            &Suggestion {
+                id: "old-offer".into(),
+                item_id: "bill".into(),
+                title: "Offer".into(),
+                context: String::new(),
+                expires_at: 10,
+                status: SuggestionStatus::Active,
+                closed_at: None,
+                created_at: 1,
+            },
+            1,
+        )
+        .unwrap();
+    store.fire_due(20).unwrap();
+    let list = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            app.oneshot(request("GET", uri, json!(null), true))
+                .await
+                .unwrap()
+        }
+    };
+    let all = json_body(list("/v1/decisions").await).await;
+    assert_eq!(all["decisions"][0]["withdrawn_at"], 2);
+    assert_eq!(all["decisions"][0]["closed_at"], 2);
+    assert_eq!(json_body(list("/v1/decisions?window=all").await).await, all);
+    let recent = json_body(list("/v1/decisions?window=recent").await).await;
+    assert_eq!(recent["decisions"], json!([]));
+    let all = json_body(list("/v1/suggestions").await).await;
+    assert_eq!(all["suggestions"][0]["closed_at"], 10);
+    let recent = json_body(list("/v1/suggestions?window=recent").await).await;
+    assert_eq!(recent["suggestions"], json!([]));
+    assert_eq!(
+        list("/v1/decisions?window=week").await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        list("/v1/suggestions?window=week").await.status(),
+        StatusCode::BAD_REQUEST
+    );
 }

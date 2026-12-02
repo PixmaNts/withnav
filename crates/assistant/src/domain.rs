@@ -100,6 +100,13 @@ pub struct Decision {
     pub answered_via: Option<String>,
     pub answered_at: Option<i64>,
     pub withdrawn_reason: Option<String>,
+    /// When the decision was withdrawn; absent in records written before it was stored, where
+    /// reads take it from the durable `decision.withdrawn` event.
+    #[serde(default)]
+    pub withdrawn_at: Option<i64>,
+    /// When the decision stopped being pending: `answered_at` or `withdrawn_at`.
+    #[serde(default)]
+    pub closed_at: Option<i64>,
     pub created_at: i64,
 }
 
@@ -119,6 +126,9 @@ pub struct Suggestion {
     pub context: String,
     pub expires_at: i64,
     pub status: SuggestionStatus,
+    /// When the suggestion left Today: `expires_at` once expired, the hide time once hidden.
+    #[serde(default)]
+    pub closed_at: Option<i64>,
     pub created_at: i64,
 }
 
@@ -377,7 +387,10 @@ impl DomainStore {
         self.transact(|tx| withdraw_decision_in(tx, id, reason, now))
     }
     pub fn insert_suggestion(&mut self, value: &Suggestion, now: i64) -> Result<()> {
-        if value.status != SuggestionStatus::Active || value.expires_at <= now {
+        if value.status != SuggestionStatus::Active
+            || value.closed_at.is_some()
+            || value.expires_at <= now
+        {
             return Err(Error::Invalid(
                 "suggestion must be active and unexpired".into(),
             ));
@@ -546,6 +559,7 @@ impl DomainStore {
             }
             let before = serde_json::to_string(&s)?;
             s.status = SuggestionStatus::Hidden;
+            s.closed_at = Some(now);
             update(tx, "suggestion", id, rev, &s, "suggestion.hidden", now)?;
             timeline(
                 tx,
@@ -601,6 +615,8 @@ impl DomainStore {
                 if s.status == SuggestionStatus::Active && s.expires_at <= now {
                     let (_, rev): (Suggestion, _) = get_required(tx, "suggestion", &s.id)?;
                     s.status = SuggestionStatus::Expired;
+                    // It stopped being offered at its deadline, whenever this pass observed it.
+                    s.closed_at = Some(s.expires_at);
                     update(tx, "suggestion", &s.id, rev, &s, "suggestion.expired", now)?;
                     timeline(
                         tx,
@@ -651,10 +667,39 @@ impl DomainStore {
         list(&self.conn, "item", None)
     }
     pub fn decisions(&self) -> Result<Vec<Decision>> {
-        list(&self.conn, "decision", None)
+        closed_decisions(&self.conn, list(&self.conn, "decision", None)?)
     }
     pub fn suggestions(&self) -> Result<Vec<Suggestion>> {
-        list(&self.conn, "suggestion", None)
+        closed_suggestions(&self.conn, list(&self.conn, "suggestion", None)?)
+    }
+    /// Pending decisions and those closed within [`DECISION_HISTORY_MS`] of `now`.
+    pub fn recent_decisions(&self, now: i64) -> Result<Vec<Decision>> {
+        let cutoff = now.saturating_sub(DECISION_HISTORY_MS);
+        Ok(self
+            .decisions()?
+            .into_iter()
+            .filter(|d| {
+                d.status == DecisionStatus::Pending || d.closed_at.is_some_and(|at| at >= cutoff)
+            })
+            .collect())
+    }
+    /// Offered suggestions and those that left Today within [`SUGGESTION_HISTORY_MS`] of `now`.
+    /// An active suggestion past its deadline that no pass has expired yet counts as closed at
+    /// its deadline.
+    pub fn recent_suggestions(&self, now: i64) -> Result<Vec<Suggestion>> {
+        let cutoff = now.saturating_sub(SUGGESTION_HISTORY_MS);
+        Ok(self
+            .suggestions()?
+            .into_iter()
+            .filter(|s| {
+                let closed_at = match s.status {
+                    SuggestionStatus::Active if s.expires_at > now => return true,
+                    SuggestionStatus::Active => Some(s.expires_at),
+                    _ => s.closed_at,
+                };
+                closed_at.is_some_and(|at| at >= cutoff)
+            })
+            .collect())
     }
     pub fn activities(&self) -> Result<Vec<Activity>> {
         list(&self.conn, "activity", None)
@@ -675,7 +720,9 @@ impl DomainStore {
         Ok(get::<WorkItem>(&self.conn, "item", id)?.map(|(v, _)| v))
     }
     pub fn decision(&self, id: &str) -> Result<Option<Decision>> {
-        Ok(get::<Decision>(&self.conn, "decision", id)?.map(|(v, _)| v))
+        get::<Decision>(&self.conn, "decision", id)?
+            .map(|(v, _)| closed_decision(&self.conn, v))
+            .transpose()
     }
     pub fn detail(&self, id: &str) -> Result<ItemDetail> {
         let (item, _): (WorkItem, _) = get_required(&self.conn, "item", id)?;
@@ -683,8 +730,8 @@ impl DomainStore {
             item,
             evidence: list(&self.conn, "evidence", Some(id))?,
             handoffs: list(&self.conn, "handoff", Some(id))?,
-            decisions: list(&self.conn, "decision", Some(id))?,
-            suggestions: list(&self.conn, "suggestion", Some(id))?,
+            decisions: closed_decisions(&self.conn, list(&self.conn, "decision", Some(id))?)?,
+            suggestions: closed_suggestions(&self.conn, list(&self.conn, "suggestion", Some(id))?)?,
             reminders: list(&self.conn, "reminder", Some(id))?,
         })
     }
@@ -783,6 +830,62 @@ impl DomainStore {
             |r| r.get(0),
         )?)
     }
+}
+
+/// How long an answered or withdrawn decision stays in the recent window.
+pub const DECISION_HISTORY_MS: i64 = 7 * 86_400_000;
+/// How long a hidden or expired suggestion stays in the recent window.
+pub const SUGGESTION_HISTORY_MS: i64 = 3 * 86_400_000;
+
+/// Recorded time of the last transition of this kind, in durable event order.
+fn last_event_at(conn: &Connection, kind: &str, id: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT at FROM assistant_domain_events WHERE kind=?1 AND entity_id=?2 ORDER BY seq DESC LIMIT 1",
+            params![kind, id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+// Records written before closing times were stored carry none; their transition events, kept
+// in the same transaction as the change, hold the true time. Reads fill it without rewriting
+// the record, so older binaries still read the same bodies.
+fn closed_decision(conn: &Connection, mut d: Decision) -> Result<Decision> {
+    match d.status {
+        DecisionStatus::Pending => {}
+        DecisionStatus::Answered => {
+            d.closed_at = d.closed_at.or(d.answered_at);
+        }
+        DecisionStatus::Withdrawn => {
+            if d.withdrawn_at.is_none() {
+                d.withdrawn_at = last_event_at(conn, "decision.withdrawn", &d.id)?;
+            }
+            d.closed_at = d.closed_at.or(d.withdrawn_at);
+        }
+    }
+    Ok(d)
+}
+fn closed_decisions(conn: &Connection, values: Vec<Decision>) -> Result<Vec<Decision>> {
+    values
+        .into_iter()
+        .map(|d| closed_decision(conn, d))
+        .collect()
+}
+fn closed_suggestions(conn: &Connection, values: Vec<Suggestion>) -> Result<Vec<Suggestion>> {
+    values
+        .into_iter()
+        .map(|mut s| {
+            if s.closed_at.is_none() {
+                s.closed_at = match s.status {
+                    SuggestionStatus::Active => None,
+                    SuggestionStatus::Expired => Some(s.expires_at),
+                    SuggestionStatus::Hidden => last_event_at(conn, "suggestion.hidden", &s.id)?,
+                };
+            }
+            Ok(s)
+        })
+        .collect()
 }
 
 fn nonempty(value: &str, name: &str) -> Result<()> {
@@ -966,6 +1069,8 @@ pub(crate) fn insert_decision_in(tx: &Transaction<'_>, value: &Decision, now: i6
         || value.answered_at.is_some()
         || value.answered_via.is_some()
         || value.withdrawn_reason.is_some()
+        || value.withdrawn_at.is_some()
+        || value.closed_at.is_some()
         || value.options.is_empty()
         || value.options.iter().any(|o| o.trim().is_empty())
     {
@@ -1005,6 +1110,7 @@ pub(crate) fn answer_decision_in(
     d.answer = Some(answer.into());
     d.answered_via = Some(via.into());
     d.answered_at = Some(now);
+    d.closed_at = Some(now);
     update(tx, "decision", id, rev, &d, "decision.answered", now)?;
     timeline(
         tx,
@@ -1030,6 +1136,8 @@ pub(crate) fn withdraw_decision_in(
     }
     d.status = DecisionStatus::Withdrawn;
     d.withdrawn_reason = Some(reason.into());
+    d.withdrawn_at = Some(now);
+    d.closed_at = Some(now);
     update(tx, "decision", id, rev, &d, "decision.withdrawn", now)?;
     timeline(
         tx,

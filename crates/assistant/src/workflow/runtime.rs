@@ -921,6 +921,8 @@ fn reissued_invoice(
             answered_via: None,
             answered_at: None,
             withdrawn_reason: None,
+            withdrawn_at: None,
+            closed_at: None,
             created_at: now,
         };
         insert_decision_in(tx, &decision, now)?;
@@ -1171,6 +1173,8 @@ fn ask_receipt(
         answered_via: None,
         answered_at: None,
         withdrawn_reason: None,
+        withdrawn_at: None,
+        closed_at: None,
         created_at: now,
     };
     insert_decision_in(tx, &decision, now)?;
@@ -1248,6 +1252,8 @@ fn ask_approval(
         answered_via: None,
         answered_at: None,
         withdrawn_reason: None,
+        withdrawn_at: None,
+        closed_at: None,
         created_at: now,
     };
     insert_decision_in(tx, &decision, now)?;

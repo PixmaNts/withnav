@@ -47,12 +47,19 @@ the cookie. Do not serve untrusted apps on that host name.
 | `GET /v1/workflows/{id}` | `{workflow: Workflow, versions: WorkflowVersion[], runs: WorkflowRun[]}` |
 | `GET /v1/team` | `{personas: Persona[], items: WorkItem[], workflows: Workflow[]}` |
 | `GET /v1/sources` | `{sources: SourceHealth[]}` |
-| `GET /v1/decisions` | `{decisions: Decision[]}` across all statuses |
-| `GET /v1/suggestions` | `{suggestions: Suggestion[]}` across all statuses |
+| `GET /v1/decisions?window=all\|recent` | `{decisions: Decision[]}`; default `all` |
+| `GET /v1/suggestions?window=all\|recent` | `{suggestions: Suggestion[]}`; default `all` |
 
 `today.health` includes both healthy and unchecked sources: distinguish them by `status`, never
 interpret `unchecked` as an empty source. Today’s `activities` includes routine entries; clients
 may hide them using `routine`. `done_recently` contains up to four items.
+
+`window=recent` includes pending decisions and decisions closed in the last seven days, and
+unexpired active suggestions plus suggestions closed in the last three days. These are rolling
+24-hour days in server time, with inclusive cutoffs. An active suggestion past its deadline
+counts against the three-day window at `expires_at`, even if the periodic pass has not yet
+recorded its transition to `expired`. Reads do not advance state or emit events. `window=all`
+and work item details retain the full history, including closed records with no known close time.
 
 ## Commands
 
@@ -98,8 +105,8 @@ Persona {id, name, role, topic, may: string[], asks_first: string[]}
 WorkItem {id, title, kind?, status, persona_id, next_actor, waiting_for, why, due_at?, facts: JSON, workflow_id?, created_at}
 Evidence {id, item_id, kind, label, reference, at}
 Handoff {id, item_id, actor, description, at}
-Decision {id, item_id, persona_id, kind, title, context, evidence_refs: string[], options: string[], status, answer?, answered_via?, answered_at?, withdrawn_reason?, created_at}
-Suggestion {id, item_id, title, context, expires_at, status, created_at}
+Decision {id, item_id, persona_id, kind, title, context, evidence_refs: string[], options: string[], status, answer?, answered_via?, answered_at?, withdrawn_reason?, withdrawn_at?, closed_at?, created_at}
+Suggestion {id, item_id, title, context, expires_at, status, closed_at?, created_at}
 Activity {id, item_id?, persona_id?, description, routine: boolean, at}
 Workflow {id, name, persona_id, status, current_version?, problem?}
 WorkflowVersion {id, workflow_id, version, definition: JSON, definition_text?, diff, test_cases: JSON, permission_delta: string[], permissions?: string[], granted: boolean, created_at}
@@ -113,6 +120,13 @@ SourceHealth {source, status, checked_at, last_ok_at?, error?}
 `hidden` or `expired`; reminders are `pending`, `fired` or `cancelled`. Item `done` and `paid`
 are closed; other nonempty statuses are open. `next_actor: "owner"` places an open item in
 `needs_you`. Decision `evidence_refs` contain evidence IDs from the linked item detail.
+
+A decision's `closed_at` is its `answered_at` or `withdrawn_at`. A hidden suggestion closes when
+hidden; an expired suggestion closes at `expires_at`, which can precede the `suggestion.expired`
+event's `at` if the periodic pass ran late. Open records have `closed_at: null`. For older
+records, reads recover missing timestamps from the answer, deadline, or durable transition
+event as appropriate. If no timestamp is known, it stays null; it is not replaced by creation
+time. Historical event payloads are replayed unchanged and may lack the new fields.
 
 ## Errors
 

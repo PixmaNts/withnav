@@ -44,7 +44,7 @@ the cookie. Do not serve untrusted apps on that host name.
 | `GET /v1/work?status=open\|done\|all` | `{items: WorkItem[], counts: {open: number, done: number, all: number}}`; default `open`, counts and list derived from the same snapshot |
 | `GET /v1/work/{id}` | `{item: WorkItem, evidence: Evidence[], handoffs: Handoff[], decisions: Decision[], suggestions: Suggestion[], reminders: Reminder[]}` |
 | `GET /v1/workflows` | `{workflows: Workflow[]}` |
-| `GET /v1/workflows/{id}` | `{workflow: Workflow, versions: WorkflowVersion[], runs: WorkflowRun[]}` |
+| `GET /v1/workflows/{id}` | `{workflow: Workflow, versions: WorkflowVersion[], runs: WorkflowRun[], studio: {trigger, allowed: string[], never: string[], steps, has_graph} \| null}`; `allowed` is the current grant intersected with the persona mandate |
 | `GET /v1/team` | `{personas: Persona[], items: WorkItem[], workflows: Workflow[]}` |
 | `GET /v1/sources` | `{sources: SourceHealth[]}` |
 | `GET /v1/decisions?window=all\|recent` | `{decisions: Decision[]}`; default `all` |
@@ -150,10 +150,38 @@ opens a real mailbox or calls a model. A pass can later change fixture source he
 local digest activity; no Telegram, autonomous workflow dispatch or notification delivery is
 configured.
 
-## Workflow runtime status
+## Invoice workflow authoring
 
-The crate contains a local invoice-runtime building block, but the HTTP commands above do not
-start or periodically resume it. Existing workflow reads return stored records only. There are no
-HTTP routes for drafting, testing, granting, or activating definitions. Authenticated answers to
-workflow-owned decisions resolve their local effects; observe the resulting events or re-read the
-work item. The draft inspector's structural check is not a scenario replay or an authorization grant.
+These routes use the same owner authentication and browser CSRF checks as the rest of `/v1`.
+`WorkflowEdit`, `EditSuggestions` and `DecisionGraph` use the shapes in `web/src/api/types.ts`.
+
+| Endpoint | Body | Result |
+| --- | --- | --- |
+| `GET /v1/workflows/{id}/edit` | — | Latest visible `WorkflowEdit`, or `null` |
+| `GET /v1/workflows/{id}/edit-suggestions` | — | `EditSuggestions`; empty for unsupported workflows |
+| `GET /v1/workflows/{id}/graph` | — | Fixed invoice `DecisionGraph` with recorded observation samples, or `null` |
+| `POST /v1/workflows/{id}/edit` | `{request: string}` | `WorkflowEdit` in `clarify`; unsupported requests offer no choice and create no executable draft |
+| `POST /v1/workflow-edits/{id}/clarify` | `{option_id: "new-invoices"}` | Immutable review with TOML diff, permission delta and sandbox results |
+| `POST /v1/workflow-edits/{id}/activate` | `{grant: boolean}` | `WorkflowEdit` in `active`; requires `grant: true` when the displayed delta is nonempty |
+| `POST /v1/workflow-edits/{id}/revert` | empty | `WorkflowEdit` in `reverted`; restores the previous version for new admissions |
+| `POST /v1/workflow-edits/{id}/discard` | empty | `204`; closes the edit without reverting or changing the active definition |
+
+Only an already selected, active `invoice-tracking` schema 1 version can be edited. Browser
+requests follow a bounded grammar: suggestion IDs `remind-before-N`, `Remind me N days before the
+due date` or `Remind me N days earlier` (singular `day` for 1; proposed lead 0–60 days).
+This does not modify existing reminders, pinned runs or the standing mandate. An unsupported
+step (including touching mail or executing a payment) is refused. Legacy records are not converted.
+
+The server stores the draft, diff and test results in `work.db` before activation. Replays run the
+invoice engine in disposable in-memory SQLite with scripted extraction and sandbox-only authority.
+Up to five runtime-owned invoice runs use the original item-created facts, comparing old and new
+timing; no historical input means fixture checks only. This is not replay of raw mail, model calls
+or production authority. Graph samples represent real stored routing outcomes, not proof of replay.
+
+Activation rechecks the base version, reviewed permission delta and results, then atomically writes
+the new immutable version, an exact owner-attributed version grant, and the active pointer. A base
+version without an exact prior grant contributes no authorized permissions to the comparison.
+Activation cannot grant a persona mandate. Revert preserves history and the grants of pinned runs;
+it does not unwind effects already performed. Closed or superseded review IDs cannot activate.
+SSE additionally emits `workflow_edit.created`, `.reviewed`, `.activated`, `.reverted`, `.closed`,
+`workflow.reverted` and `workflow_version_grant.created`.

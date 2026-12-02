@@ -255,5 +255,21 @@ and replace the date window with the verified native cursor.
   nothing here claims remote exactly-once delivery.
 - The mail body is kept in `work.db` and in the analysis session's history, with no retention
   policy yet.
-- One mailbox, one daily routine and a fixed UTC offset. Workflows are records only: there is no
-  execution engine. Telegram owner instructions are queued but not yet acted on.
+- One mailbox, one daily digest routine and a fixed UTC offset. The invoice workflow engine is
+  deliberately fixed: it does not execute arbitrary workflow steps or pay a bill.
+  Telegram owner instructions are queued but not yet acted on.
+
+## Editing an invoice workflow
+
+In Studio, open an active invoice workflow and try “Remind me two days earlier”. Confirm that
+it applies to new invoices, inspect the TOML diff and replay results, then activate. Existing
+bills and reminders are not rescheduled. Revert restores the previous version for future runs;
+it does not undo effects or change the version of any existing run. A draft that adds local
+permissions requires an explicit owner grant and can never change the persona's standing mandate.
+Legacy preview-only workflow records are not editable.
+
+The web authoring assistant recognises only invoice reminder timing requests, not general natural
+language workflows. A host can separately register `workflow::edit_tools::draft_tool` in a trusted
+owner-authoring conversation, bound to a specific workflow. That tool records a draft for owner
+review; it cannot activate, grant permissions, or revert. Do not expose it to mail extraction or
+any other session processing external observations. See [Invoice workflow authoring](API.md#invoice-workflow-authoring).

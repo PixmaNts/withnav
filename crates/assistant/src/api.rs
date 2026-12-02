@@ -1,5 +1,7 @@
 //! The assistant's authenticated HTTP API. Durable events are replayed directly from work.db.
 
+mod workflow_edit;
+
 use std::{collections::VecDeque, convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
@@ -56,6 +58,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/undo/{id}", post(undo))
         .route("/v1/workflows", get(workflows))
         .route("/v1/workflows/{id}", get(workflow_detail))
+        .merge(workflow_edit::routes())
         .route("/v1/team", get(team))
         .route("/v1/sources", get(sources))
         .route("/v1/events", get(events))
@@ -380,8 +383,10 @@ async fn workflow_detail(State(state): State<ApiState>, Path(id): Path<String>) 
             kind: "workflow".into(),
             id: id.clone(),
         })?;
+    let versions = store.workflow_versions(&id)?;
+    let studio = crate::workflow::studio::summary(store.connection(), &workflow, &versions)?;
     Ok(Json(
-        json!({"workflow":workflow,"versions":store.workflow_versions(&id)?,"runs":store.runs(&id)?}),
+        json!({"workflow":workflow,"versions":versions,"runs":store.runs(&id)?,"studio":studio}),
     ))
 }
 async fn team(State(state): State<ApiState>) -> ApiResult {

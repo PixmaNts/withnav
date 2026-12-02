@@ -1,8 +1,8 @@
 # assistant
 
 The personal assistant: a second product on the WithNav session harness (`withnav-harness`),
-with its own executable, configuration, data and session composition. Its model has no tool:
-it answers in text.
+with its own executable, configuration, data and session composition. Mail analysis and the
+default CLI session are tool-less; Shopper can optionally use public search.
 
 The assistant keeps work items, decisions, suggestions, reminders and workflow history in a
 local SQLite store, and serves an authenticated HTTP API for the web app. The fixture-mail
@@ -20,6 +20,7 @@ Linux).
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the `assistant` agent's model, the provider keys. The assistant's own, never WithNav's. |
 | `config/assistant.json` | The routine: mailbox, digest time, outbox. |
+| `config/persona-mcp.json` | Optional, owner-managed Shopper search connection. |
 | `data/assistant.db` | Conversation history: one session per analysed mail. |
 | `data/work.db` | The work store: admitted mail and its facts, source cursors and health, digests and their delivery. |
 | `data/outbox/` (default) | Delivered digests, `daily-<YYYY-MM-DD>.md`. |
@@ -29,6 +30,27 @@ WithNav's, compared both as written and after resolving symlinks in the existing
 path. A path containing `..`, or whose existing part cannot be resolved, is refused as
 ambiguous. New directories are created `0700`. This keeps the two products' files apart; it is
 not a sandbox (a bind mount, a hard link or a symlink created after the check is not detected).
+
+## Shopper search
+
+Opt in by creating `config/persona-mcp.json` in the assistant's config directory. Point it at
+your own trusted SearXNG MCP adapter (not the SearXNG `/search` HTTP API):
+
+```json
+{"shopper":{"searxng":{"type":"http","url":"http://127.0.0.1:8080/mcp"}}}
+```
+
+The same declaration accepts the harness's stdio `command` array instead of the HTTP transport.
+The file is read at startup; remove it or set `enabled` to `false` and restart to disable the
+connection. Invalid declarations are rejected. The assistant's persona and mail-analysis
+session services never load the legacy `config.json` `mcp` map. The Thunderbird mailbox
+adapter is configured separately and does not give the model a mail tool.
+
+Only Shopper can call `searxng_web_search`, exactly as named by the adapter. No other tool,
+resource, MCP App or prompt is opened by this connection. The harness still checks ordinary
+call permissions; registering this server is not blanket approval to use it. Search terms
+are sent to the configured adapter. Use only a trusted endpoint or executable; a stdio MCP
+program runs with the assistant user's privileges, not in an OS sandbox.
 
 ## The daily digest
 
@@ -177,13 +199,60 @@ for the remote-access and cookie rules.
 
 Decisions go only to their mapped persona's topic, with General reserved for the Coordinator.
 The first valid answer on the web or Telegram wins; a resolved or withdrawn card is edited in
-place. The gateway saves accepted owner text as an authenticated instruction, **but does not
-yet dispatch it to a persona**. The queued count is visible in CLI health. Telegram retains
+place. Accepted owner text is an authenticated instruction: General goes to the Coordinator
+(the same conversation as the web app's Ask), a mapped topic to its persona, and the answer is
+queued for the same topic. A message in an unmapped topic, or longer than 8000 characters, gets
+a short notice instead. See [Personas](#personas). Telegram retains
 updates for at most 24 hours; `gap_at` warns when a long interruption may have lost updates.
 Delivery retries definite failures; an uncertain send is recorded as ambiguous and is not
 automatically resent. Fired reminders are reconciled to their item's mapped persona topic using
 a stable key, including after a restart between firing and enqueueing. An overdue reminder is
 labelled late. There is no exactly-once guarantee or automatic ambiguous-send repair.
+
+## Personas
+
+The Coordinator, Budget, Ops and Shopper each run in their own session service, over their own
+conversation database `data/personas/<persona>.db`, with their own contract and tool ceiling.
+The Coordinator can use `skill`, which loads instructions and changes nothing: its
+working folder `data/personas/coordinator` holds the `workflow-authoring` skill embedded in the
+binary, rewritten at each start and validated for that exact content (`assistant` records the
+validation in `data/withnav.db`; revoking it keeps it revoked). The start is refused if that
+folder holds anything more, or if `skills.paths` in `config.json` or a surrounding git
+checkout would offer the Coordinator another skill. Budget, Ops and Shopper see no skill.
+Shopper can also use the optional search tool described above; Budget and Ops have no tools.
+
+What is per persona and what is not: the harness gives one service one composition (contract,
+tool ceiling, agent roster) and one MCP manager for all its sessions, so each persona is its own
+service; there is no per-session composition. A persona service starts only the MCP servers
+`config/persona-mcp.json` declares for it (today the Shopper's `searxng`, offering only
+`searxng_web_search`), never `config.json`'s `mcp`. The rest is shared: `config.json` (model
+assignments, `default_agent`, which each roster names as an alias of the persona's own agent),
+`data/withnav.db` (permission rules and skill validations), secrets and memory under `data/`. Each keeps one conversation, continued across restarts. A persona uses the model
+`config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
+`assistant` agent's; `--model` overrides both.
+
+`serve` answers queued owner messages as they arrive; `tick` answers the due ones once. A
+permission question can only wait while `serve` runs: its session lives in that process. A
+`tick` that raises one withdraws it before exiting and tells the owner the call did not run; a
+`tick` with nothing due still settles what a stopped `serve` left, unless a `serve` is running. One
+process per home answers them (`data/work.db.ask.lock`). An owner message is admitted and
+answered once: admission is keyed by its channel identity, and the answer, its Telegram reply
+and the completion commit together. Tool calls are not exactly once: a turn runs outside any
+transaction. A durable mark is written before each turn and before each permission answer is
+passed on. After a crash, a turn of a persona with no tool a rerun could repeat (today: none
+but the MCP-enabled Shopper; the Coordinator's skill loader changes nothing) is asked again;
+any other is not rerun, and the owner is told whether the call ran, did not, or is unknown. A Telegram send whose outcome is
+unknown is recorded as ambiguous and not repeated, so a reply can be missing, never doubled.
+
+A tool call that needs the owner's permission (an unvalidated skill, a Shopper search) is
+asked as one decision, `Allow once` or `Deny`, in the web app and the persona's topic; the same
+conversation resumes on the answer, and that persona's other messages wait meanwhile. A restart
+withdraws an unanswered question; see [API.md](API.md#ask-and-persona-conversations) for what the
+owner is told in each case.
+
+When an action outside a persona's tools is needed, it can raise a decision for the owner, shown
+with the other decisions on the web and in the persona's topic. Approving that decision records it;
+the owner does the action. A permitted Shopper search can run after the harness authorizes it.
 
 ## Thunderbird capability probe
 
@@ -235,5 +304,22 @@ and replace the date window with the verified native cursor.
   nothing here claims remote exactly-once delivery.
 - The mail body is kept in `work.db` and in the analysis session's history, with no retention
   policy yet.
-- One mailbox, one daily routine and a fixed UTC offset. Workflows are records only: there is no
-  execution engine. Telegram owner instructions are queued but not yet acted on.
+- One mailbox, one daily digest routine and a fixed UTC offset. The invoice workflow engine is
+  deliberately fixed: it does not execute arbitrary workflow steps or pay a bill.
+- A web Ask message is not mirrored to Telegram General, nor a Telegram reply quoted against the
+  owner's message.
+
+## Editing an invoice workflow
+
+In Studio, open an active invoice workflow and try “Remind me two days earlier”. Confirm that
+it applies to new invoices, inspect the TOML diff and replay results, then activate. Existing
+bills and reminders are not rescheduled. Revert restores the previous version for future runs;
+it does not undo effects or change the version of any existing run. A draft that adds local
+permissions requires an explicit owner grant and can never change the persona's standing mandate.
+Legacy preview-only workflow records are not editable.
+
+The web authoring assistant recognises only invoice reminder timing requests, not general natural
+language workflows. A host can separately register `workflow::edit_tools::draft_tool` in a trusted
+owner-authoring conversation, bound to a specific workflow. That tool records a draft for owner
+review; it cannot activate, grant permissions, or revert. Do not expose it to mail extraction or
+any other session processing external observations. See [Invoice workflow authoring](API.md#invoice-workflow-authoring).

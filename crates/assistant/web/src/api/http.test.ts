@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, CSRF_HEADER, createHttpApi, facts, localClock } from "./http";
 import { affectedRoots } from "./queries";
-import type { WireDecision, WireItem, WirePersona, WireSourceHealth, WireSuggestion, WireToday } from "./wire";
+import type { WireDecision, WireItem, WireMessage, WirePersona, WireSourceHealth, WireSuggestion, WireToday } from "./wire";
 
 // A recorded server: the JSON of crates/assistant/API.md for a small household, answered by a
 // fake fetch that also keeps every request it saw.
@@ -23,7 +23,7 @@ const item = (over: Partial<WireItem>): WireItem => ({
 const decision = (over: Partial<WireDecision>): WireDecision => ({
   id: "d", item_id: "incident", persona_id: "ops", kind: "approval", title: "Approve the repair?", context: "Ctx",
   evidence_refs: ["diagnostics"], options: ["Approve", "Not now"], status: "pending", answer: null, answered_via: null,
-  answered_at: null, withdrawn_reason: null, created_at: NOW - 2 * H, ...over,
+  answered_at: null, withdrawn_reason: null, withdrawn_at: null, closed_at: null, created_at: NOW - 2 * H, ...over,
 });
 
 function household() {
@@ -35,11 +35,11 @@ function household() {
   ];
   const decisions: WireDecision[] = [
     decision({ id: "repair" }),
-    decision({ id: "old", item_id: "bill", persona_id: "budget", kind: "question", status: "answered", answer: "Review", answered_via: "telegram", answered_at: NOW - H }),
-    decision({ id: "moot", status: "withdrawn", withdrawn_reason: "Recovered on its own" }),
+    decision({ id: "old", item_id: "bill", persona_id: "budget", kind: "question", status: "answered", answer: "Review", answered_via: "telegram", answered_at: NOW - H, closed_at: NOW - H }),
+    decision({ id: "moot", status: "withdrawn", withdrawn_reason: "Recovered on its own", withdrawn_at: NOW - H, closed_at: NOW - H }),
   ];
   const suggestions: WireSuggestion[] = [
-    { id: "offer", item_id: "watch", title: "Bike under target", context: "The watch continues.", expires_at: NOW + 72 * H, status: "active", created_at: NOW },
+    { id: "offer", item_id: "watch", title: "Bike under target", context: "The watch continues.", expires_at: NOW + 72 * H, status: "active", closed_at: null, created_at: NOW },
   ];
   const health: WireSourceHealth[] = [
     { source: "family-mailbox", status: "unchecked", checked_at: "2026-12-01T09:00:00Z", last_ok_at: "2026-11-30T18:04:00Z", error: "Fixture source unavailable" },
@@ -52,6 +52,10 @@ type Reply = { status?: number; body?: unknown };
 
 function server(state = household(), override: (method: string, path: string) => Reply | undefined = () => undefined) {
   const calls: { method: string; path: string; headers: Record<string, string>; body: unknown; credentials?: RequestCredentials }[] = [];
+  const ask: WireMessage[] = [
+    { id: "m1", thread: "coordinator", author: "owner", persona_id: "coordinator", via: "telegram", text: "Pay the bill", reply_to: null, decision_id: null, failed: false, at: NOW - H },
+    { id: "m2", thread: "coordinator", author: "persona", persona_id: "coordinator", via: "telegram", text: "I cannot pay it.", reply_to: "m1", decision_id: "ask-decision-telegram-1", failed: false, at: NOW - H },
+  ];
   const route = (method: string, path: string): Reply => {
     const o = override(method, path);
     if (o) return o;
@@ -64,8 +68,8 @@ function server(state = household(), override: (method: string, path: string) =>
     const m = /^\/v1\/work\/([^/?]+)(\/complete)?$/.exec(path);
     if (method === "GET" && path === "/v1/today") return { body: today };
     if (method === "GET" && path === "/v1/team") return { body: { personas, items: state.items, workflows: [{ id: "bills", name: "Track bills", persona_id: "budget", status: "active", current_version: 1, problem: null }] } };
-    if (method === "GET" && path === "/v1/decisions") return { body: { decisions: state.decisions } };
-    if (method === "GET" && path === "/v1/suggestions") return { body: { suggestions: state.suggestions } };
+    if (method === "GET" && (path === "/v1/decisions" || path === "/v1/decisions?window=recent")) return { body: { decisions: state.decisions } };
+    if (method === "GET" && (path === "/v1/suggestions" || path === "/v1/suggestions?window=recent")) return { body: { suggestions: state.suggestions } };
     if (method === "GET" && path === "/v1/sources") return { body: { sources: state.health } };
     if (method === "GET" && path.startsWith("/v1/work?")) return { body: { items: state.items, counts: {} } };
     if (method === "GET" && m && !m[2]) {
@@ -86,6 +90,7 @@ function server(state = household(), override: (method: string, path: string) =>
     const a = /^\/v1\/decisions\/([^/]+)\/answer$/.exec(path);
     if (method === "POST" && a) return { body: state.decisions.find((d) => d.id === a[1]) };
     if (method === "POST" && path === "/v1/pair/exchange") return { status: 204 };
+    if (path === "/v1/ask") return { status: method === "POST" ? 202 : 200, body: { thread: "coordinator", messages: ask, awaiting: [] } };
     return { status: 404, body: { error: "not_found" } };
   };
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -93,7 +98,7 @@ function server(state = household(), override: (method: string, path: string) =>
     const method = init?.method ?? "GET";
     calls.push({ method, path, headers: (init?.headers ?? {}) as Record<string, string>, body: init?.body ? JSON.parse(String(init.body)) : undefined, credentials: init?.credentials });
     const r = route(method, path);
-    return new Response(r.status === 204 ? null : JSON.stringify(r.body ?? {}), { status: r.status ?? 200, headers: { "Content-Type": "application/json" } });
+    return new Response(r.status === 204 ? null : JSON.stringify(r.body === undefined ? {} : r.body), { status: r.status ?? 200, headers: { "Content-Type": "application/json" } });
   });
   return { fetch: fetch as unknown as typeof globalThis.fetch, calls, state };
 }
@@ -115,6 +120,19 @@ describe("HttpApi reads", () => {
     const moot = ds.find((d) => d.id === "moot")!;
     expect(moot.state).toBe("withdrawn");
     expect(moot.withdrawn?.reason).toBe("Recovered on its own");
+    expect(moot.withdrawn?.at).toBe(new Date(NOW - H).toISOString());
+    expect(moot.closed_at).toBe(new Date(NOW - H).toISOString());
+  });
+
+  it("requests recent history from the server and preserves missing withdrawal times", async () => {
+    const s = server();
+    s.state.decisions.find((d) => d.id === "moot")!.withdrawn_at = null;
+    const { api } = make(s);
+    const moot = (await api.decisions()).find((d) => d.id === "moot")!;
+    expect(moot.withdrawn?.at).toBeNull();
+    await api.suggestions();
+    expect(s.calls.map((c) => c.path)).toContain("/v1/decisions?window=recent");
+    expect(s.calls.map((c) => c.path)).toContain("/v1/suggestions?window=recent");
   });
 
   it("offers an owner's open item with no question as one your-move card", async () => {
@@ -198,10 +216,44 @@ describe("HttpApi commands", () => {
 
   it("keeps screens whose endpoints don't exist yet on an explicit fallback", async () => {
     const { api } = make();
-    expect(api.features).toEqual({ ask: false, workflowEdit: false, channels: false });
+    expect(api.features).toEqual({ ask: true, workflowEdit: true, channels: false });
     expect(api.dev).toBeUndefined();
-    await expect(api.ask("hi")).rejects.toThrow(/not available/);
+  });
+
+  it("sends edit commands against one immutable review id with an explicit grant", async () => {
+    const reviewed = { id: "edit id", workflow_id: "bills", phase: "review" };
+    const s = server(undefined, (method, path) => {
+      if (path === "/v1/workflows/bills/edit") return { body: method === "GET" ? null : reviewed };
+      if (path.endsWith("/discard")) return { status: 204 };
+      if (path.startsWith("/v1/workflow-edits/")) return { body: reviewed };
+    });
+    const { api } = make(s);
     expect(await api.workflowEdit("bills")).toBeNull();
+    await api.startEdit("bills", "remind-before-4");
+    await api.answerEdit(reviewed.id, "new-invoices");
+    await api.activateEdit(reviewed.id, true);
+    await api.revertEdit(reviewed.id);
+    await api.discardEdit(reviewed.id);
+    const writes = s.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => c.path)).toEqual([
+      "/v1/workflows/bills/edit", "/v1/workflow-edits/edit%20id/clarify", "/v1/workflow-edits/edit%20id/activate",
+      "/v1/workflow-edits/edit%20id/revert", "/v1/workflow-edits/edit%20id/discard",
+    ]);
+    expect(writes[2]?.body).toEqual({ grant: true });
+    expect(writes.every((c) => c.headers[CSRF_HEADER] === "1")).toBe(true);
+  });
+
+  it("reads the Coordinator's conversation and sends a message with a client id", async () => {
+    const s = server();
+    const { api } = make(s);
+    const thread = await api.askThread();
+    expect(thread.map((m) => m.actor)).toEqual([{ kind: "owner" }, { kind: "persona", id: "coord" }]);
+    expect(thread[1]!.tail).toMatch(/Nothing was done/);
+    expect(thread[0]!.tail).toBeUndefined();
+    await api.ask("What is due?");
+    const sent = s.calls.find((c) => c.method === "POST" && c.path === "/v1/ask")!;
+    expect(sent.body).toMatchObject({ text: "What is due?" });
+    expect((sent.body as { client_id: string }).client_id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
   });
 });
 
@@ -209,6 +261,7 @@ describe("live update routing", () => {
   it("refetches only the queries a change kind touches; an unknown kind refetches everything", () => {
     expect([...affectedRoots(["decision.answered"])!]).toEqual(["today", "decisions", "work-item"]);
     expect(affectedRoots(["source.changed"])!.has("sources")).toBe(true);
+    expect([...affectedRoots(["message.created"])!]).toEqual(["ask"]);
     expect(affectedRoots(["something.new"])).toBeNull();
     expect(affectedRoots(undefined)).toBeNull();
   });

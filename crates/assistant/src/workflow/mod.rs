@@ -25,9 +25,12 @@
 pub(crate) mod api;
 pub mod authoring;
 pub mod definition;
+pub(crate) mod edit;
+pub mod edit_tools;
 pub mod mandate;
 pub mod model;
 pub mod runtime;
+pub(crate) mod studio;
 
 #[cfg(test)]
 mod tests;

@@ -7,12 +7,12 @@ import { fmtDay, fmtTime } from "@/lib/format";
 import type { AssistantApi, Features, SessionApi } from "./client";
 import { openEventStream } from "./events";
 import type {
-  Activity, Actor, Clock, Decision, DecisionKind, DomainBlock, EvidenceRef, IconName, ItemAction, Persona, PersonaId,
-  Route, Run, Source, Suggestion, Surface, TodaySummary, WorkGroup, WorkItem, Workflow, WorkflowStep,
+  Activity, Actor, AskMessage, Clock, Decision, DecisionGraph, DecisionKind, DomainBlock, EditSuggestions, EvidenceRef, IconName, ItemAction, Persona, PersonaId,
+  Route, Run, Source, Suggestion, Surface, TodaySummary, WorkGroup, WorkItem, Workflow, WorkflowEdit, WorkflowStep,
 } from "./types";
 import type {
-  WireActivity, WireDecision, WireDetail, WireEvidence, WireItem, WirePersona, WireRun, WireSourceHealth, WireSuggestion,
-  WireToday, WireUndo, WireWorkflow, WireWorkflowVersion,
+  WireActivity, WireDecision, WireDetail, WireEvidence, WireItem, WireMessage, WirePersona, WireRun, WireSourceHealth,
+  WireSuggestion, WireThread, WireToday, WireUndo, WireWorkflow, WireWorkflowVersion,
 } from "./wire";
 
 // ---------- transport ----------
@@ -92,6 +92,21 @@ function actor(who: string | null | undefined): Actor {
   if (isPersona(who)) return { kind: "persona", id: personaId(who) };
   return { kind: "outside", label: who };
 }
+
+/** A message of the Coordinator's conversation as the Ask screen draws it. */
+export function askMessage(m: WireMessage): AskMessage {
+  const out: AskMessage = {
+    id: m.id,
+    actor: m.author === "owner" ? { kind: "owner" } : { kind: "persona", id: personaId(m.persona_id) },
+    at: iso(m.at),
+    text: m.text,
+  };
+  if (m.decision_id) out.tail = "Nothing was done: it waits for your decision in Needs you.";
+  return out;
+}
+
+/** A client id for one sent message, so a retried POST is not a second message. */
+const clientId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9_-]/g, "");
 
 const ITEM_ICON: Record<string, IconName> = { bill: "receipt", invoice: "receipt", incident: "server", watch: "tag", appointment: "calendar", form: "doc", renewal: "shield" };
 const FACTS_TITLE: Record<string, string> = { bill: "Bill", invoice: "Bill", incident: "Incident", watch: "Watch", appointment: "Appointment", form: "Form" };
@@ -310,14 +325,14 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
       asked_at: iso(w.created_at),
       state: w.status === "pending" ? "open" : w.status,
       answer: answered ? { option_id: w.answer!, label: w.answer!, via, at: iso(w.answered_at ?? w.created_at) } : null,
-      withdrawn: w.status === "withdrawn" ? { reason: w.withdrawn_reason ?? "No longer needed", at: iso(w.created_at) } : null,
+      withdrawn: w.status === "withdrawn" ? { reason: w.withdrawn_reason ?? "No longer needed", at: w.withdrawn_at == null ? null : iso(w.withdrawn_at) } : null,
       outcome: answered
         ? { text: `Answered${via === "telegram" ? " in Telegram" : ""}: ${w.answer}`, sub: "Recorded once; every open screen shows the same answer.", tone: "ok" }
         : w.status === "withdrawn"
           ? { text: "Withdrawn", sub: w.withdrawn_reason ?? "No longer needed.", tone: "muted" }
           : null,
       undoable: false,
-      closed_at: answered ? iso(w.answered_at ?? w.created_at) : null,
+      closed_at: w.closed_at == null ? null : iso(w.closed_at),
       related_item_ids: [],
     };
   }
@@ -365,9 +380,8 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
   }
 
   async function allDecisions(): Promise<Decision[]> {
-    const [c, { decisions }] = await Promise.all([ctx(), request<{ decisions: WireDecision[] }>("/v1/decisions")]);
-    const cutoff = now() - 7 * 86_400_000;
-    const shown = decisions.filter((d) => d.status === "pending" || (d.answered_at ?? d.created_at) >= cutoff);
+    const [c, { decisions }] = await Promise.all([ctx(), request<{ decisions: WireDecision[] }>("/v1/decisions?window=recent")]);
+    const shown = decisions;
     const ev = await evidenceFor(shown.map((d) => d.item_id));
     const asked = new Set(decisions.filter((d) => d.status === "pending").map((d) => d.item_id));
     const moves = [...c.items.values()].filter((it) => !asked.has(it.id)).map((it) => yourMove(c, it)).filter((d): d is Decision => !!d);
@@ -412,9 +426,8 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
   }
 
   async function allSuggestions(): Promise<Suggestion[]> {
-    const [c, { suggestions }] = await Promise.all([ctx(), request<{ suggestions: WireSuggestion[] }>("/v1/suggestions")]);
-    const cutoff = now() - 3 * 86_400_000;
-    return suggestions.filter((s) => suggestionState(s) === "active" || Math.max(s.created_at, s.expires_at) >= cutoff).map((s) => suggestion(c, s));
+    const [c, { suggestions }] = await Promise.all([ctx(), request<{ suggestions: WireSuggestion[] }>("/v1/suggestions?window=recent")]);
+    return suggestions.map((s) => suggestion(c, s));
   }
 
   // ----- sources -----
@@ -460,7 +473,9 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     };
   }
 
-  function workflow(c: Ctx, w: WireWorkflow, versions: WireWorkflowVersion[], runs: WireRun[]): Workflow {
+  type Studio = { trigger: string; allowed: string[]; never: string[]; steps: WorkflowStep[]; has_graph: boolean };
+
+  function workflow(c: Ctx, w: WireWorkflow, versions: WireWorkflowVersion[], runs: WireRun[], studio?: Studio | null): Workflow {
     const current = versions.find((v) => v.version === w.current_version) ?? null;
     const def = (current?.definition ?? null) as { trigger?: unknown } | null;
     const state: Workflow["state"] = w.status === "draft" || w.status === "paused" || w.status === "failing" ? w.status : w.problem ? "failing" : "active";
@@ -471,21 +486,24 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
       persona: personaId(w.persona_id),
       state,
       version: w.current_version ? `v${w.current_version}` : "draft",
-      trigger: typeof def?.trigger === "string" ? cap(def.trigger) : "No trigger yet",
+      trigger: studio?.trigger ?? (typeof def?.trigger === "string" ? cap(def.trigger) : "No trigger yet"),
       last_run: last ? `${fmtTime(iso(last.started_at), c.clock)} · ${last.status}` : w.problem ? w.problem : "Not run yet",
       file: `workflows/${w.id}.toml`,
       permissions: {
-        may: [...(current?.permissions ?? []).map((text) => ({ text })), ...(current && !current.granted ? current.permission_delta.map((text) => ({ text, new: true })) : [])],
-        never: [],
+        may: studio ? studio.allowed.map((text) => ({ text })) : [...(current?.permissions ?? []).map((text) => ({ text })), ...(current && !current.granted ? current.permission_delta.map((text) => ({ text, new: true })) : [])],
+        never: studio?.never ?? [],
       },
-      steps: steps(current?.definition),
-      has_graph: false,
-      no_graph_text: "This workflow has no decision flow yet.",
+      steps: studio?.steps ?? steps(current?.definition),
+      has_graph: studio?.has_graph ?? false,
+      no_graph_text: studio?.has_graph ? null : "This workflow has no decision flow yet.",
     };
   }
 
   const workflowDetail = (id: string) =>
-    request<{ workflow: WireWorkflow; versions: WireWorkflowVersion[]; runs: WireRun[] }>(`/v1/workflows/${encodeURIComponent(id)}`);
+    request<{ workflow: WireWorkflow; versions: WireWorkflowVersion[]; runs: WireRun[]; studio?: Studio | null }>(`/v1/workflows/${encodeURIComponent(id)}`);
+
+  const editPath = (id: string) => `/v1/workflows/${encodeURIComponent(id)}/edit`;
+  const editCommand = (id: string, action: string) => `/v1/workflow-edits/${encodeURIComponent(id)}/${action}`;
 
   // ----- live updates -----
 
@@ -532,7 +550,7 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     });
   }
 
-  const features: Features = { ask: false, workflowEdit: false, channels: false };
+  const features: Features = { ask: true, workflowEdit: true, channels: false };
 
   const api: AssistantApi = {
     features,
@@ -636,34 +654,24 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     workflows: async () => {
       const [c, { workflows }] = await Promise.all([ctx(), request<{ workflows: WireWorkflow[] }>("/v1/workflows")]);
       const details = await Promise.all(workflows.map((w) => workflowDetail(w.id)));
-      return details.map((d) => workflow(c, d.workflow, d.versions, d.runs));
+      return details.map((d) => workflow(c, d.workflow, d.versions, d.runs, d.studio));
     },
     workflow: async (id) => {
       const [c, d] = await Promise.all([ctx(), workflowDetail(id)]);
-      return workflow(c, d.workflow, d.versions, d.runs);
+      return workflow(c, d.workflow, d.versions, d.runs, d.studio);
     },
     runs: async (id) => {
       const [c, d] = await Promise.all([ctx(), workflowDetail(id)]);
       return [...d.runs].sort((a, b) => b.started_at - a.started_at).map((r) => run(c, r));
     },
-    decisionGraph: async () => null,
-    editSuggestions: async () => ({ lead: "Changing a workflow with the Coordinator isn’t connected to this assistant yet.", items: [] }),
-    workflowEdit: async () => null,
-    startEdit: async () => {
-      throw new NotAvailable("workflow edits");
-    },
-    answerEdit: async () => {
-      throw new NotAvailable("workflow edits");
-    },
-    activateEdit: async () => {
-      throw new NotAvailable("workflow edits");
-    },
-    revertEdit: async () => {
-      throw new NotAvailable("workflow edits");
-    },
-    discardEdit: async () => {
-      throw new NotAvailable("workflow edits");
-    },
+    decisionGraph: (id) => request<DecisionGraph | null>(`/v1/workflows/${encodeURIComponent(id)}/graph`),
+    editSuggestions: (id) => request<EditSuggestions>(`${editPath(id)}-suggestions`),
+    workflowEdit: (id) => request<WorkflowEdit | null>(editPath(id)),
+    startEdit: (id, text) => request<WorkflowEdit>(editPath(id), { method: "POST", body: { request: text } }),
+    answerEdit: (id, optionId) => request<WorkflowEdit>(editCommand(id, "clarify"), { method: "POST", body: { option_id: optionId } }),
+    activateEdit: (id, grant) => request<WorkflowEdit>(editCommand(id, "activate"), { method: "POST", body: { grant } }),
+    revertEdit: (id) => request<WorkflowEdit>(editCommand(id, "revert"), { method: "POST" }),
+    discardEdit: (id) => request<void>(editCommand(id, "discard"), { method: "POST" }),
 
     personas: async (): Promise<Persona[]> => {
       const c = await ctx();
@@ -686,10 +694,9 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     },
     routed: async () => [],
     conversations: async () => [],
-    askThread: async () => [],
-    ask: async () => {
-      throw new NotAvailable("Ask");
-    },
+    askThread: async () => (await request<WireThread>("/v1/ask")).messages.map(askMessage),
+    ask: async (text) =>
+      (await request<WireThread>("/v1/ask", { method: "POST", body: { text, client_id: clientId() } })).messages.map(askMessage),
 
     subscribe: (listener) => {
       listeners.add(listener);

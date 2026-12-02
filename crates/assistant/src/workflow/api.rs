@@ -258,6 +258,8 @@ mod tests {
                     answered_via: None,
                     answered_at: None,
                     withdrawn_reason: None,
+                    withdrawn_at: None,
+                    closed_at: None,
                     created_at: now,
                 },
                 now,

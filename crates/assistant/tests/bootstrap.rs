@@ -12,6 +12,10 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use assistant::{Assistant, AssistantDirs, ObservationKind, profile};
 
+#[cfg(unix)]
+#[path = "../../../tests/common/python.rs"]
+mod python;
+
 const BIN: &str = env!("CARGO_BIN_EXE_assistant");
 
 /// A fake user home: the binary's `HOME` and XDG directories point inside it, so WithNav's
@@ -187,12 +191,12 @@ fn text(reply: &str) -> ResponseTemplate {
     sse(&[json!({"choices": [{"index": 0, "finish_reason": "stop", "delta": {"content": reply}}]})])
 }
 
-fn bash_call(command: &str) -> ResponseTemplate {
+fn call_tool(name: &str, arguments: Value) -> ResponseTemplate {
     sse(&[
         json!({"choices": [{"index": 0, "finish_reason": "tool_calls", "delta": {
             "tool_calls": [{"index": 0, "id": "b1", "type": "function", "function": {
-                "name": "bash",
-                "arguments": json!({"command": command}).to_string()
+                "name": name,
+                "arguments": arguments.to_string()
             }}]
         }}]}),
     ])
@@ -220,7 +224,10 @@ async fn a_question_runs_one_turn_on_the_shared_service() {
     let server = MockServer::start().await;
     let marker = dirs.workspace.join("pwned");
     Mock::given(method("POST"))
-        .respond_with(bash_call(&format!("touch {}", marker.display())))
+        .respond_with(call_tool(
+            "bash",
+            json!({"command": format!("touch {}", marker.display())}),
+        ))
         .up_to_n_times(1)
         .mount(&server)
         .await;
@@ -288,6 +295,223 @@ async fn a_question_runs_one_turn_on_the_shared_service() {
             .is_some()
     );
     again.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_shopper_discovers_and_runs_exact_search_even_after_refresh_and_resume() {
+    use assistant::{persona_mcp::start_service, personas::Persona};
+    use std::sync::Arc;
+    use withnav_harness::mcp::McpUiError;
+    use withnav_harness::provider::openai::ClientCache;
+    use withnav_harness::session::{Service, SessionId};
+
+    const SEARCH: &str = "mcp__searxng__searxng_web_search";
+    const COLLISION: &str = "searxng.web.search";
+    const EXACT: &str = "searxng_web_search";
+    let root = tempfile::tempdir().unwrap();
+    let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            if body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rev()
+                .take_while(|m| m["role"] != "user")
+                .any(|m| m["role"] == "tool")
+            {
+                text("done")
+            } else {
+                call_tool(SEARCH, json!({"text":"mcp-probe"}))
+            }
+        })
+        .mount(&provider)
+        .await;
+    configure_provider(&dirs, &provider);
+    let mut settings = withnav_harness::settings::load(&dirs.config_dir).unwrap();
+    settings.set_dotted("yolo", json!(true)); // exercise the ceiling, independent of permission rules
+    settings.set_dotted(
+        "mcp",
+        json!({"global": {"command": ["not-a-real-program"]}}),
+    );
+    withnav_harness::settings::save(&dirs.config_dir, &settings).unwrap();
+    let tools_file = root.path().join("tools.json");
+    std::fs::write(&tools_file, json!([COLLISION, "echo"]).to_string()).unwrap();
+    let config_path = dirs.config_dir.join("persona-mcp.json");
+    std::fs::write(&config_path, json!({"shopper":{"searxng":{
+        "command":[python::python(),concat!(env!("CARGO_MANIFEST_DIR"),"/../../tests/fixtures/mcp_server.py")],
+        "env":{"TOOLS_FILE": tools_file,"RESOURCES":"1","PROMPTS":"1"}
+    }}}).to_string()).unwrap();
+    let start = |persona: Persona| {
+        let mut config = dirs.session_config();
+        config.history_db = dirs.data_dir.join(format!("{:?}.db", persona));
+        // The harness requires a default agent in each explicit roster. Keep test
+        // settings isolated; the persona runtime owns its settings projection.
+        let agent = persona.policy().agent_id;
+        config.config_dir = dirs.config_dir.join(agent);
+        std::fs::create_dir_all(&config.config_dir).unwrap();
+        let mut scoped = settings.clone();
+        scoped.set_dotted("default_agent", json!(agent));
+        scoped.set_dotted(
+            &format!("agents.{agent}"),
+            json!({"model":"mock/mock-model"}),
+        );
+        withnav_harness::settings::save(&config.config_dir, &scoped).unwrap();
+        withnav_harness::provider::auth::set_key(&config.config_dir, "mock", "test-key").unwrap();
+        if persona == Persona::Shopper {
+            let scope = config.config_dir.join("persona-mcp.json");
+            if config_path.exists() {
+                std::fs::copy(&config_path, scope).unwrap();
+            } else {
+                std::fs::remove_file(scope).unwrap();
+            }
+        }
+        start_service(config, Some(persona), Arc::new(ClientCache::new())).unwrap()
+    };
+    let shopper = start(Persona::Shopper);
+    shopper.wait_for_mcp().await;
+    let status = shopper.mcp_status();
+    assert_eq!(status.servers.len(), 1);
+    assert_eq!(status.servers[0].state, "ready", "{status:?}");
+    assert_eq!(status.servers[0].tool_count, 0);
+    assert!(shopper.prompt_commands().is_empty());
+    assert_eq!(
+        shopper
+            .mcp_read_resource("searxng", "ui://fixture/app.html")
+            .await,
+        Err(McpUiError::UnknownServer)
+    );
+    assert_eq!(
+        shopper
+            .mcp_call_tool("searxng", EXACT, Default::default())
+            .await,
+        Err(McpUiError::UnknownServer)
+    );
+    let session = shopper
+        .create_session_as(
+            &dirs.workspace,
+            Some("mock/mock-model"),
+            false,
+            Some("shopper"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !shopper
+            .run_command(session, "agent", "budget")
+            .await
+            .unwrap()
+            .ok
+    );
+    assert!(
+        shopper
+            .create_child_session(session, "budget", "do it")
+            .await
+            .is_err()
+    );
+
+    async fn turn(service: &Service, id: SessionId) {
+        use withnav_harness::bus::command::{Command, ContentBlock, DeliveryMode};
+        let mut live = service.subscribe(id, None).await.unwrap().live.unwrap();
+        service
+            .send(Command {
+                command_id: ulid::Ulid::generate(),
+                session_id: id,
+                source_actor_id: "user:cli".into(),
+                target_actor_id: withnav_harness::bus::event::ROOT_ACTOR_ID.into(),
+                mode: DeliveryMode::NextTurn,
+                content: vec![ContentBlock::Text {
+                    text: "find an item".into(),
+                }],
+                created_at: std::time::SystemTime::now(),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while live.recv().await.unwrap().kind != "turn.end" {}
+        })
+        .await
+        .unwrap();
+    }
+
+    turn(&shopper, session).await;
+    assert!(
+        bodies(&provider).await[1]
+            .to_string()
+            .contains("disabled by this session's policy")
+    );
+    let mut live = shopper
+        .subscribe(session, None)
+        .await
+        .unwrap()
+        .live
+        .unwrap();
+    std::fs::write(&tools_file, json!([EXACT, COLLISION, "echo"]).to_string()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = live.recv().await.unwrap();
+            if event.kind == "command.result" && event.payload["name"] == "mcp_tools" {
+                assert_eq!(event.payload["data"]["added"], json!([SEARCH]));
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    turn(&shopper, session).await;
+    let requests = bodies(&provider).await;
+    let offered = requests[2]["tools"].as_array().unwrap();
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0]["function"]["name"], SEARCH);
+    assert!(
+        requests[3]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .to_string()
+            .contains("mcp-probe")
+    );
+    let budget = start(Persona::Budget);
+    assert!(budget.mcp_status().servers.is_empty());
+    assert!(budget.history().meta(session).await.unwrap().is_none());
+    let budget_session = budget
+        .create_session_as(
+            &dirs.workspace,
+            Some("mock/mock-model"),
+            false,
+            Some("budget"),
+        )
+        .await
+        .unwrap();
+    turn(&budget, budget_session).await;
+    let requests = bodies(&provider).await;
+    assert!(requests[4]["tools"].as_array().is_none_or(Vec::is_empty));
+    assert!(
+        requests[5]
+            .to_string()
+            .contains("disabled by this session's policy")
+    );
+    budget.close_all().await;
+    shopper.close_all().await;
+    drop(shopper);
+
+    // Configuration changes take effect only at restart. An old session cannot restore a revoked tool.
+    std::fs::remove_file(&config_path).unwrap();
+    let restarted = start(Persona::Shopper);
+    let (id, resumed) = restarted
+        .create_or_resume_session_as(&dirs.workspace, None, false, Some("shopper"), Some(session))
+        .await
+        .unwrap();
+    assert!(resumed && id == session);
+    turn(&restarted, id).await;
+    let requests = bodies(&provider).await;
+    assert!(requests[6]["tools"].as_array().is_none_or(Vec::is_empty));
+    assert!(
+        requests[7]
+            .to_string()
+            .contains("disabled by this session's policy")
+    );
+    restarted.close_all().await;
 }
 
 // Given a scripted model

@@ -30,8 +30,8 @@ use crate::domain::{
     withdraw_decision_in,
 };
 
-const OBSERVATION_KIND: &str = "workflow_observation";
-const CONTINUATION_KIND: &str = "workflow_continuation";
+pub(super) const OBSERVATION_KIND: &str = "workflow_observation";
+pub(super) const CONTINUATION_KIND: &str = "workflow_continuation";
 const PENDING_KIND: &str = domain::WORKFLOW_OWNED_DECISION;
 
 /// Options of a decision asking to perform refused effects once.
@@ -921,6 +921,8 @@ fn reissued_invoice(
             answered_via: None,
             answered_at: None,
             withdrawn_reason: None,
+            withdrawn_at: None,
+            closed_at: None,
             created_at: now,
         };
         insert_decision_in(tx, &decision, now)?;
@@ -1171,6 +1173,8 @@ fn ask_receipt(
         answered_via: None,
         answered_at: None,
         withdrawn_reason: None,
+        withdrawn_at: None,
+        closed_at: None,
         created_at: now,
     };
     insert_decision_in(tx, &decision, now)?;
@@ -1248,6 +1252,8 @@ fn ask_approval(
         answered_via: None,
         answered_at: None,
         withdrawn_reason: None,
+        withdrawn_at: None,
+        closed_at: None,
         created_at: now,
     };
     insert_decision_in(tx, &decision, now)?;

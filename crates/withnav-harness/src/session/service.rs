@@ -666,6 +666,27 @@ impl Service {
         host: Arc<crate::agent::host::HostComposition>,
         client_cache: Arc<crate::provider::openai::ClientCache>,
     ) -> Result<Self, ServerError> {
+        Self::start_composed(config, hooks, host, client_cache, None)
+    }
+
+    /// Uses an explicit tool-only MCP scope instead of `config.json`'s MCP servers.
+    pub fn with_composition_and_mcp(
+        config: SessionConfig,
+        hooks: Arc<dyn SessionHooks>,
+        host: Arc<crate::agent::host::HostComposition>,
+        client_cache: Arc<crate::provider::openai::ClientCache>,
+        scope: crate::mcp::config::ToolScope,
+    ) -> Result<Self, ServerError> {
+        Self::start_composed(config, hooks, host, client_cache, Some(scope))
+    }
+
+    fn start_composed(
+        config: SessionConfig,
+        hooks: Arc<dyn SessionHooks>,
+        host: Arc<crate::agent::host::HostComposition>,
+        client_cache: Arc<crate::provider::openai::ClientCache>,
+        scope: Option<crate::mcp::config::ToolScope>,
+    ) -> Result<Self, ServerError> {
         // No fallback: a conversation that cannot be saved is not served.
         let mut history =
             super::store::HistoryStore::open(&config.history_db).map_err(ServerError::History)?;
@@ -687,9 +708,12 @@ impl Service {
             .active_child_counts()
             .map_err(ServerError::History)?;
         let catalog = crate::provider::catalog::ModelCatalog::new(Some(config.data_dir.clone()));
-        let mcp = crate::mcp::McpManager::start(
-            &crate::settings::load(&config.config_dir).unwrap_or_default(),
-        );
+        let mcp = match scope {
+            Some(scope) => crate::mcp::McpManager::start_tool_scope(scope),
+            None => crate::mcp::McpManager::start(
+                &crate::settings::load(&config.config_dir).unwrap_or_default(),
+            ),
+        };
         let sessions = Arc::new(Mutex::new(HashMap::new()));
         let mcp_bridge = Arc::new(super::mcp::McpBridge::start(&mcp, &sessions));
         let secrets = Arc::new(crate::secrets::SecretStore::open(&config.data_dir));

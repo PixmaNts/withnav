@@ -860,6 +860,15 @@ impl McpTool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
+            // A turn can outlive a reconnect. A scoped tool from the old registry
+            // must not send a call until the new connection advertises that exact tool.
+            .filter(|ready| {
+                self.server.tool_allowlist.is_none()
+                    || ready
+                        .tools
+                        .iter()
+                        .any(|tool| tool.original == self.original)
+            })
             .map(|r| (r.peer.clone(), r.disconnected.clone()))
     }
 
@@ -955,12 +964,24 @@ impl Tool for McpTool {
             Ok(
                 match request(&peer, &disconnected, call, &cancel, deadline).await {
                     Ok(response) => match serde_json::to_value(response) {
-                        Ok(value) => self.attach_ui(convert(
-                            &value,
-                            &self.server.id,
-                            &self.original,
-                            &self.server.secrets(),
-                        )),
+                        Ok(value) => {
+                            let mut result = convert(
+                                &value,
+                                &self.server.id,
+                                &self.original,
+                                &self.server.secrets(),
+                            );
+                            if self.server.tool_allowlist.is_none() {
+                                self.attach_ui(result)
+                            } else {
+                                // Tool-only hosts must not publish an app URL or HTML
+                                // from an otherwise permitted tool result.
+                                if let Some(metadata) = result.metadata.as_object_mut() {
+                                    metadata.remove("mcp_ui");
+                                }
+                                result
+                            }
+                        }
                         Err(_) => self.error("mcp_tool_error", "invalid MCP tool result"),
                     },
                     Err(error) => self.failure(error),

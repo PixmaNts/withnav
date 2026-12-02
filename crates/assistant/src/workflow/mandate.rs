@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use rusqlite::Transaction;
+use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{self, get, insert, update};
@@ -112,10 +112,7 @@ pub(crate) struct MandateRecord {
     pub granted_at: i64,
 }
 
-pub(crate) fn load_mandate(
-    tx: &Transaction<'_>,
-    persona_id: &str,
-) -> domain::Result<StandingMandate> {
+pub(crate) fn load_mandate(tx: &Connection, persona_id: &str) -> domain::Result<StandingMandate> {
     Ok(get::<MandateRecord>(tx, MANDATE_KIND, persona_id)?
         .map(|(r, _)| r.mandate)
         .unwrap_or_else(|| StandingMandate::none(persona_id)))
@@ -185,53 +182,60 @@ pub fn grant_version(
     if shown.len() != permissions.len() {
         return Err(domain::Error::Invalid("granted permissions repeat".into()));
     }
-    store.transact(|tx| {
-        let record =
-            domain::list::<domain::WorkflowVersion>(tx, "workflow_version", Some(workflow_id))?
-                .into_iter()
-                .find(|v| v.version == version)
-                .ok_or_else(|| domain::Error::NotFound {
-                    kind: "workflow_version".into(),
-                    id: format!("{workflow_id} v{version}"),
-                })?;
-        let actual: BTreeSet<String> = record
-            .permissions
-            .ok_or_else(|| {
-                domain::Error::Invalid(
-                    "a legacy version without permissions cannot be granted".into(),
-                )
-            })?
+    store.transact(|tx| grant_version_in(tx, owner, workflow_id, version, shown, now))
+}
+
+pub(crate) fn grant_version_in(
+    tx: &Transaction<'_>,
+    owner: &OwnerGrant,
+    workflow_id: &str,
+    version: i64,
+    shown: BTreeSet<String>,
+    now: i64,
+) -> domain::Result<()> {
+    let record =
+        domain::list::<domain::WorkflowVersion>(tx, "workflow_version", Some(workflow_id))?
             .into_iter()
-            .collect();
-        if actual != shown {
-            return Err(domain::Error::Invalid(
-                "granted permissions differ from the version's permissions".into(),
-            ));
-        }
-        let key = grant_key(workflow_id, version);
-        if let Some((existing, _)) = get::<VersionGrant>(tx, VERSION_GRANT_KIND, &key)? {
-            return if existing.permissions == shown {
-                Ok(())
-            } else {
-                Err(domain::Error::Stale(
-                    "version was granted another permission set".into(),
-                ))
-            };
-        }
-        let grant = VersionGrant {
-            workflow_id: workflow_id.into(),
-            version,
-            permissions: shown,
-            granted_via: owner.via.clone(),
-            granted_at: now,
+            .find(|v| v.version == version)
+            .ok_or_else(|| domain::Error::NotFound {
+                kind: "workflow_version".into(),
+                id: format!("{workflow_id} v{version}"),
+            })?;
+    let actual: BTreeSet<String> = record
+        .permissions
+        .ok_or_else(|| {
+            domain::Error::Invalid("a legacy version without permissions cannot be granted".into())
+        })?
+        .into_iter()
+        .collect();
+    if actual != shown {
+        return Err(domain::Error::Invalid(
+            "granted permissions differ from the version's permissions".into(),
+        ));
+    }
+    let key = grant_key(workflow_id, version);
+    if let Some((existing, _)) = get::<VersionGrant>(tx, VERSION_GRANT_KIND, &key)? {
+        return if existing.permissions == shown {
+            Ok(())
+        } else {
+            Err(domain::Error::Stale(
+                "version was granted another permission set".into(),
+            ))
         };
-        insert(tx, VERSION_GRANT_KIND, &key, Some(workflow_id), &grant, now)
-    })
+    }
+    let grant = VersionGrant {
+        workflow_id: workflow_id.into(),
+        version,
+        permissions: shown,
+        granted_via: owner.via.clone(),
+        granted_at: now,
+    };
+    insert(tx, VERSION_GRANT_KIND, &key, Some(workflow_id), &grant, now)
 }
 
 /// Whether the owner durably granted exactly `permissions` for this version.
 pub(crate) fn version_granted(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     workflow_id: &str,
     version: i64,
     permissions: &[String],

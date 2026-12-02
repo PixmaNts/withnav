@@ -1,10 +1,51 @@
 //! Global stdio and Streamable HTTP configuration; resolved environment values never enter
 //! settings.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use reqwest::header::{HeaderName, HeaderValue};
 use serde::Deserialize;
 use serde_json::Value;
+
+pub(super) type ToolAllowlists = BTreeMap<String, Arc<BTreeSet<String>>>;
+pub(super) type ServerDeclaration = (String, Result<ServerConfig, String>);
+
+/// Trusted host policy plus explicit server declarations. No legacy/global config is merged.
+#[derive(Default)]
+pub struct ToolScope {
+    servers: Vec<ServerDeclaration>,
+    allowlists: ToolAllowlists,
+}
+
+impl ToolScope {
+    /// Validates all declarations before any server is started. Each configured server must
+    /// be present in the host's policy and may offer only its exact original names.
+    pub fn parse(value: &Value, allowed: &[(&str, &[&str])]) -> Result<Self, String> {
+        if !value.is_object() {
+            return Err("persona MCP servers must be an object".into());
+        }
+        let mut scope = Self::default();
+        for (id, config) in parse(Some(value)) {
+            let Some((_, names)) = allowed.iter().find(|(server, _)| *server == id) else {
+                return Err("MCP server is not allowed for this host".into());
+            };
+            if names.is_empty() {
+                return Err(format!("{id}: no tools allowed"));
+            }
+            let config = config.map_err(|error| format!("{id}: {error}"))?;
+            scope.allowlists.insert(
+                id.clone(),
+                Arc::new(names.iter().map(|name| (*name).to_owned()).collect()),
+            );
+            scope.servers.push((id, Ok(config)));
+        }
+        Ok(scope)
+    }
+
+    pub(super) fn into_parts(self) -> (Vec<ServerDeclaration>, ToolAllowlists) {
+        (self.servers, self.allowlists)
+    }
+}
 
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]

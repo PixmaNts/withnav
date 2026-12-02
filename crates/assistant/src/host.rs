@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use withnav_harness::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav_harness::bus::event::ROOT_ACTOR_ID;
 use withnav_harness::provider::openai::ClientCache;
-use withnav_harness::session::{NoHooks, Service, SessionId};
+use withnav_harness::session::{Service, SessionId};
 
 use crate::dirs::AssistantDirs;
 use crate::profile;
@@ -21,11 +21,18 @@ pub enum HostError {
     #[error(transparent)]
     Dirs(#[from] crate::dirs::DirsError),
     #[error(transparent)]
+    PersonaMcp(#[from] crate::persona_mcp::ConfigError),
+    #[error(transparent)]
     Service(#[from] withnav_harness::error::ServerError),
     #[error("no answer within {0:?}")]
     Timeout(Duration),
     #[error("the session's event stream ended before the turn did")]
     StreamEnded,
+    #[error("persona skills: {0}")]
+    Skills(String),
+    /// The turn was never started: nothing was sent to the session, so no tool ran.
+    #[error("the turn did not start: {0}")]
+    NotStarted(#[source] Box<HostError>),
 }
 
 /// Where an external observation comes from. Each kind is its own source identity, distinct
@@ -54,6 +61,168 @@ pub struct Reply {
     pub text: String,
 }
 
+/// A permission request a turn stopped on: the session waits for the owner's answer.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PermissionAsk {
+    pub request_id: String,
+    /// The tool the call needs, and the harness's one-line account of what it would do.
+    pub tool: String,
+    pub reason: String,
+    /// Binds the answer to this call and this turn: an answer for another one is stale.
+    pub call_digest: Option<String>,
+    pub turn_id: Option<String>,
+}
+
+/// How a turn ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEnd {
+    /// `done`, `error`, `yielded`, ...
+    pub outcome: String,
+    /// The text of the model's last response in the turn.
+    pub text: String,
+    /// Set when the turn stopped on a permission request of its own session.
+    pub permission: Option<PermissionAsk>,
+    /// The tools whose calls the turn started (`tool.pre_call`), in order; a held call is not
+    /// among them.
+    pub tools_started: Vec<String>,
+}
+
+fn not_started(error: impl Into<HostError>) -> HostError {
+    HostError::NotStarted(Box::new(error.into()))
+}
+
+/// Sends `prompt` into the live session `id` under `source` and waits for the turn to end.
+pub(crate) async fn send_and_wait(
+    service: &Service,
+    id: SessionId,
+    source: &str,
+    prompt: &str,
+    timeout: Duration,
+) -> Result<TurnEnd, HostError> {
+    // Subscribe before sending: the turn's events are read live, after the replay.
+    let mut subscription = service.subscribe(id, None).await.map_err(not_started)?;
+    service
+        .send(Command {
+            command_id: ulid::Ulid::generate(),
+            session_id: id,
+            source_actor_id: source.into(),
+            target_actor_id: ROOT_ACTOR_ID.into(),
+            mode: DeliveryMode::NextTurn,
+            content: vec![ContentBlock::Text {
+                text: prompt.to_owned(),
+            }],
+            created_at: std::time::SystemTime::now(),
+        })
+        .await
+        .map_err(not_started)?;
+    let live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+    wait_turn(live, timeout).await
+}
+
+/// Answers the permission request `ask` of session `id` and waits for the resumed turn to end.
+/// The session must still be live and waiting on that very request; otherwise the harness
+/// answers [`withnav_harness::error::ServerError::PermissionStale`] or `ResumeRequired`.
+pub(crate) async fn answer_and_wait(
+    service: &Service,
+    id: SessionId,
+    ask: &PermissionAsk,
+    decision: withnav_harness::agent::permissions::PermissionDecision,
+    timeout: Duration,
+) -> Result<TurnEnd, HostError> {
+    let parse = |value: &str| {
+        value
+            .parse::<ulid::Ulid>()
+            .map_err(|_| withnav_harness::error::ServerError::PermissionStale)
+    };
+    let request = parse(&ask.request_id).map_err(not_started)?;
+    let turn = ask
+        .turn_id
+        .as_deref()
+        .map(parse)
+        .transpose()
+        .map_err(not_started)?;
+    let mut subscription = service.subscribe(id, None).await.map_err(not_started)?;
+    let live = subscription
+        .live
+        .take()
+        .ok_or_else(|| not_started(HostError::StreamEnded))?;
+    // Refused (stale, stopped, held): the session never took the answer, so the call did not
+    // run. Accepted, or already started by a parallel review: the call runs.
+    let answered = service
+        .answer_permission_bound(
+            id,
+            request,
+            withnav_harness::session::CaptainAnswer::Decide(decision),
+            ask.call_digest.clone(),
+            turn,
+        )
+        .await
+        .map_err(not_started)?;
+    if answered == withnav_harness::session::AnswerOutcome::Held {
+        return Err(not_started(
+            withnav_harness::error::ServerError::PermissionStale,
+        ));
+    }
+    wait_turn(live, timeout).await
+}
+
+async fn wait_turn(
+    mut live: tokio::sync::mpsc::Receiver<withnav_harness::bus::event::EventEnvelope>,
+    timeout: Duration,
+) -> Result<TurnEnd, HostError> {
+    let mut text = String::new();
+    let mut permission = None;
+    let mut tools_started = Vec::new();
+    let wait = async {
+        while let Some(event) = live.recv().await {
+            match event.kind.as_str() {
+                "llm.response" => {
+                    if let Some(said) = event.payload["message"]["text"].as_str()
+                        && !said.is_empty()
+                    {
+                        text = said.to_owned();
+                    }
+                }
+                "tool.pre_call" => {
+                    if let Some(name) = event.payload["name"].as_str() {
+                        tools_started.push(name.to_owned());
+                    }
+                }
+                "permission.requested" if event.payload["child_session_id"].is_null() => {
+                    let field = |name: &str| event.payload[name].as_str().map(str::to_owned);
+                    permission = field("request_id").map(|request_id| PermissionAsk {
+                        request_id,
+                        tool: field("tool").unwrap_or_default(),
+                        reason: field("reason").unwrap_or_default(),
+                        call_digest: field("call_digest"),
+                        turn_id: field("turn_id"),
+                    });
+                }
+                "turn.end" => {
+                    return Ok(event.payload["outcome"]
+                        .as_str()
+                        .unwrap_or("unknown")
+                        .to_owned());
+                }
+                _ => {}
+            }
+        }
+        Err(HostError::StreamEnded)
+    };
+    let outcome = tokio::time::timeout(timeout, wait)
+        .await
+        .map_err(|_| HostError::Timeout(timeout))??;
+    if outcome != "yielded" {
+        permission = None;
+    }
+    Ok(TurnEnd {
+        outcome,
+        text,
+        permission,
+        tools_started,
+    })
+}
+
 /// A running assistant: the shared session service over its own directories.
 pub struct Assistant {
     dirs: AssistantDirs,
@@ -77,10 +246,9 @@ impl Assistant {
     #[doc(hidden)]
     pub fn start_unchecked(dirs: AssistantDirs) -> Result<Self, HostError> {
         dirs.create()?;
-        let service = Service::with_composition(
+        let service = crate::persona_mcp::start_service(
             dirs.session_config(),
-            Arc::new(NoHooks),
-            profile::composition(),
+            None,
             Arc::new(ClientCache::new()),
         )?;
         Ok(Self { dirs, service })
@@ -156,51 +324,11 @@ impl Assistant {
             .service
             .create_session_as(&self.dirs.workspace, model, false, Some(profile::AGENT))
             .await?;
-        // Subscribe before sending: the turn's events are read live, after the replay.
-        let mut subscription = self.service.subscribe(id, None).await?;
-        self.service
-            .send(Command {
-                command_id: ulid::Ulid::generate(),
-                session_id: id,
-                source_actor_id: source.into(),
-                target_actor_id: ROOT_ACTOR_ID.into(),
-                mode: DeliveryMode::NextTurn,
-                content: vec![ContentBlock::Text {
-                    text: prompt.to_owned(),
-                }],
-                created_at: std::time::SystemTime::now(),
-            })
-            .await?;
-        let mut live = subscription.live.take().ok_or(HostError::StreamEnded)?;
-        let mut text = String::new();
-        let wait = async {
-            while let Some(event) = live.recv().await {
-                match event.kind.as_str() {
-                    "llm.response" => {
-                        if let Some(said) = event.payload["message"]["text"].as_str()
-                            && !said.is_empty()
-                        {
-                            text = said.to_owned();
-                        }
-                    }
-                    "turn.end" => {
-                        return Ok(event.payload["outcome"]
-                            .as_str()
-                            .unwrap_or("unknown")
-                            .to_owned());
-                    }
-                    _ => {}
-                }
-            }
-            Err(HostError::StreamEnded)
-        };
-        let outcome = tokio::time::timeout(timeout, wait)
-            .await
-            .map_err(|_| HostError::Timeout(timeout))??;
+        let end = send_and_wait(&self.service, id, source, prompt, timeout).await?;
         Ok(Reply {
             session_id: id,
-            outcome,
-            text,
+            outcome: end.outcome,
+            text: end.text,
         })
     }
 

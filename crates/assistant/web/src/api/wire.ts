@@ -57,6 +57,8 @@ export interface WireDecision {
   answered_via: string | null;
   answered_at: number | null;
   withdrawn_reason: string | null;
+  withdrawn_at: number | null;
+  closed_at: number | null;
   created_at: number;
 }
 
@@ -67,6 +69,7 @@ export interface WireSuggestion {
   context: string;
   expires_at: number;
   status: "active" | "hidden" | "expired";
+  closed_at: number | null;
   created_at: number;
 }
 
@@ -155,6 +158,27 @@ export interface WireDetail {
 export interface WireUndo {
   id: string;
   expires_at: number;
+}
+
+/** One message of a persona conversation (`GET /v1/ask`, `GET /v1/threads/{persona}`). */
+export interface WireMessage {
+  id: string;
+  thread: string;
+  author: "owner" | "persona";
+  persona_id: string;
+  via: "web" | "telegram";
+  text: string;
+  reply_to: string | null;
+  decision_id: string | null;
+  failed: boolean;
+  at: number;
+}
+
+export interface WireThread {
+  thread: string;
+  messages: WireMessage[];
+  /** Owner message IDs still waiting for an answer. */
+  awaiting: string[];
 }
 
 /** One frame of `GET /v1/events`. */

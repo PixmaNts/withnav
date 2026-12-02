@@ -51,6 +51,8 @@ fn decision(id: &str) -> Decision {
         answered_via: None,
         answered_at: None,
         withdrawn_reason: None,
+        withdrawn_at: None,
+        closed_at: None,
         created_at: 0,
     }
 }
@@ -183,6 +185,7 @@ fn expiration_and_timers_are_once_only_and_keep_watch() {
         context: "Price".into(),
         expires_at: 100,
         status: SuggestionStatus::Active,
+        closed_at: None,
         created_at: 0,
     };
     s.insert_suggestion(&offer, 1).unwrap();
@@ -230,6 +233,7 @@ fn expired_or_stale_undo_never_restores_a_suggestion_or_due_reminder() {
         context: "Price".into(),
         expires_at: 50,
         status: SuggestionStatus::Active,
+        closed_at: None,
         created_at: 0,
     };
     s.insert_suggestion(&suggestion, 1).unwrap();
@@ -564,4 +568,174 @@ fn legacy_version_with_unknown_permissions_requires_grant_for_full_set() {
     v.permission_delta.push("read".into());
     v.granted = true;
     s.activate_workflow_version(&v, 3).unwrap();
+}
+
+fn offer(id: &str, expires_at: i64) -> Suggestion {
+    Suggestion {
+        id: id.into(),
+        item_id: "bill".into(),
+        title: "Offer".into(),
+        context: "Price".into(),
+        expires_at,
+        status: SuggestionStatus::Active,
+        closed_at: None,
+        created_at: 0,
+    }
+}
+
+#[test]
+fn closing_times_survive_restart_and_bound_the_recent_window() {
+    const DAY: i64 = 86_400_000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.db");
+    let mut s = DomainStore::open(&path).unwrap();
+    setup(&mut s);
+    let mut stored = decision("stored");
+    stored.closed_at = Some(1);
+    assert!(matches!(
+        s.insert_decision(&stored, 1),
+        Err(Error::Invalid(_))
+    ));
+    let mut closed = offer("closed", 10 * DAY);
+    closed.closed_at = Some(1);
+    assert!(matches!(
+        s.insert_suggestion(&closed, 1),
+        Err(Error::Invalid(_))
+    ));
+    for id in ["answered", "withdrawn", "pending"] {
+        s.insert_decision(&decision(id), 1).unwrap();
+    }
+    s.answer_decision("answered", "yes", "web", 2 * DAY)
+        .unwrap();
+    let withdrawn = s.withdraw_decision("withdrawn", "Moot", 3 * DAY).unwrap();
+    assert_eq!(withdrawn.withdrawn_at, Some(3 * DAY));
+    assert_eq!(withdrawn.closed_at, Some(3 * DAY));
+    s.insert_suggestion(&offer("hidden", 10 * DAY), 1).unwrap();
+    s.insert_suggestion(&offer("expired", 4 * DAY), 1).unwrap();
+    s.insert_suggestion(&offer("late", 5 * DAY), 1).unwrap();
+    s.insert_suggestion(&offer("active", 20 * DAY), 1).unwrap();
+    s.hide_suggestion("hidden", 2 * DAY).unwrap();
+    // The pass runs after the deadline; the record keeps the deadline as its closing time.
+    s.fire_due(4 * DAY + 5).unwrap();
+    drop(s);
+
+    let s = DomainStore::open(&path).unwrap();
+    let answered = s.decision("answered").unwrap().unwrap();
+    assert_eq!(answered.closed_at, Some(2 * DAY));
+    assert_eq!(answered.withdrawn_at, None);
+    let suggestions = s.suggestions().unwrap();
+    let closed_at = |id: &str| suggestions.iter().find(|x| x.id == id).unwrap().closed_at;
+    assert_eq!(closed_at("hidden"), Some(2 * DAY));
+    assert_eq!(closed_at("expired"), Some(4 * DAY));
+    assert_eq!(closed_at("active"), None);
+    for (kind, at, closed_at) in [
+        ("decision.answered", 2 * DAY, 2 * DAY),
+        ("decision.withdrawn", 3 * DAY, 3 * DAY),
+        ("suggestion.expired", 4 * DAY + 5, 4 * DAY),
+    ] {
+        let event = s
+            .after(0)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == kind)
+            .unwrap();
+        assert_eq!(event.at, at);
+        assert_eq!(event.data["closed_at"], closed_at);
+    }
+
+    let decisions = |now| -> Vec<String> {
+        s.recent_decisions(now)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.id)
+            .collect()
+    };
+    assert_eq!(decisions(9 * DAY), ["answered", "withdrawn", "pending"]);
+    assert_eq!(decisions(9 * DAY + 1), ["withdrawn", "pending"]);
+    assert_eq!(decisions(10 * DAY + 1), ["pending"]);
+    let suggestions = |now| -> Vec<String> {
+        s.recent_suggestions(now)
+            .unwrap()
+            .into_iter()
+            .map(|x| x.id)
+            .collect()
+    };
+    // "late" is past its deadline but not yet expired by a pass: it closed at its deadline.
+    assert_eq!(
+        suggestions(5 * DAY),
+        ["hidden", "expired", "late", "active"]
+    );
+    assert_eq!(suggestions(7 * DAY + 1), ["late", "active"]);
+    assert_eq!(suggestions(8 * DAY + 1), ["active"]);
+    // Nothing leaves the full lists.
+    assert_eq!(s.decisions().unwrap().len(), 3);
+    assert_eq!(s.suggestions().unwrap().len(), 4);
+}
+
+#[test]
+fn records_without_closing_times_read_them_from_their_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.db");
+    let mut s = DomainStore::open(&path).unwrap();
+    setup(&mut s);
+    s.insert_decision(&decision("withdrawn"), 1).unwrap();
+    s.insert_decision(&decision("answered"), 1).unwrap();
+    s.withdraw_decision("withdrawn", "Moot", 7).unwrap();
+    s.answer_decision("answered", "no", "telegram", 8).unwrap();
+    s.insert_suggestion(&offer("hidden", 1_000), 1).unwrap();
+    s.insert_suggestion(&offer("expired", 50), 1).unwrap();
+    let token = s.hide_suggestion("hidden", 3).unwrap();
+    s.undo(&token.id, 4).unwrap();
+    s.hide_suggestion("hidden", 9).unwrap();
+    s.fire_due(60).unwrap();
+    let events = s.latest_sequence().unwrap();
+    drop(s);
+    // Bodies as written before the closing times were stored.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE assistant_domain_entities SET body=json_remove(body,'$.withdrawn_at','$.closed_at')
+         WHERE kind IN ('decision','suggestion')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let s = DomainStore::open(&path).unwrap();
+    let withdrawn = s.decision("withdrawn").unwrap().unwrap();
+    assert_eq!(
+        (withdrawn.withdrawn_at, withdrawn.closed_at),
+        (Some(7), Some(7))
+    );
+    let answered = s.decision("answered").unwrap().unwrap();
+    assert_eq!((answered.withdrawn_at, answered.closed_at), (None, Some(8)));
+    let detail = s.detail("bill").unwrap();
+    let closed_at = |id: &str| {
+        detail
+            .suggestions
+            .iter()
+            .find(|x| x.id == id)
+            .unwrap()
+            .closed_at
+    };
+    assert_eq!(closed_at("hidden"), Some(9));
+    assert_eq!(closed_at("expired"), Some(50));
+    assert_eq!(
+        detail
+            .decisions
+            .iter()
+            .filter(|d| d.closed_at.is_some())
+            .count(),
+        2
+    );
+    // Reading never rewrites records or adds events.
+    assert_eq!(s.latest_sequence().unwrap(), events);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let filled: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM assistant_domain_entities WHERE json_extract(body,'$.closed_at') IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(filled, 0);
 }

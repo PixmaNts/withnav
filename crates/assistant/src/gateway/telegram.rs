@@ -189,7 +189,7 @@ struct Delivery {
     attempts: u32,
 }
 
-fn bounded_text(text: &str, max: usize) -> String {
+pub(crate) fn bounded_text(text: &str, max: usize) -> String {
     let mut remaining = max;
     text.chars()
         .take_while(|c| match remaining.checked_sub(c.len_utf16()) {
@@ -277,6 +277,54 @@ impl Bot {
     }
 }
 
+/// Where a persona's answer to an owner instruction goes: the chat and topic the instruction
+/// came from, for the owner who wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyTarget {
+    pub owner_id: i64,
+    pub chat_id: i64,
+    pub topic_id: i64,
+}
+
+impl From<&OwnerInstruction> for ReplyTarget {
+    fn from(value: &OwnerInstruction) -> Self {
+        Self {
+            owner_id: value.owner_id,
+            chat_id: value.chat_id,
+            topic_id: value.topic_id,
+        }
+    }
+}
+
+/// Queues `text` once per `key` for `target`'s topic, inside the caller's transaction on the
+/// gateway's database, so the answer and its delivery record commit together. The worker sends
+/// it like any notification: a send whose outcome is unknown is recorded as ambiguous and never
+/// resent, so the owner may, rarely, see it zero times after a crash, never twice.
+pub(crate) fn enqueue_reply_in(
+    conn: &Connection,
+    key: &str,
+    target: ReplyTarget,
+    text: &str,
+) -> rusqlite::Result<()> {
+    let mut body = bounded_text(text.trim(), 4000);
+    if body.is_empty() {
+        body = "(empty answer)".into();
+    } else if body.len() < text.trim().len() {
+        body.push_str("\n\n[Shortened; the full answer is in the web app.]");
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO telegram_outbox(key,owner,chat,topic,text) VALUES(?,?,?,?,?)",
+        params![
+            format!("notification:{key}"),
+            target.owner_id,
+            target.chat_id,
+            target.topic_id,
+            body
+        ],
+    )?;
+    Ok(())
+}
+
 /// Open only one worker per database, including across processes. Local state is in work.db.
 pub struct TelegramGateway {
     _lock: File,
@@ -291,7 +339,7 @@ impl TelegramGateway {
         Self::open_at(path, config, token, BOT_API)
     }
 
-    fn open_at(
+    pub(crate) fn open_at(
         path: &Path,
         config: TelegramConfig,
         token: Option<&str>,

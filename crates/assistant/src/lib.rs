@@ -5,10 +5,13 @@
 //! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
+//! - [`persona_host`], [`ask`]: the Coordinator, Budget, Ops and Shopper, each in its own session
+//!   service, answering the owner from the web app's Ask and from Telegram.
 //! - [`settings`], [`mailbox`], [`facts`], [`store`], [`routine`]: the daily mail digest, from
 //!   a read-only mailbox to a locally delivered digest, with its state in its own work store.
 
 pub mod api;
+pub mod ask;
 pub mod assets;
 pub mod auth;
 pub mod decision_flows;
@@ -20,6 +23,8 @@ pub mod host;
 pub mod mail;
 pub mod mailbox;
 pub mod pairing;
+pub mod persona_host;
+pub mod persona_mcp;
 pub mod personas;
 pub mod profile;
 pub mod routine;

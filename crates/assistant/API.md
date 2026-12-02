@@ -44,15 +44,22 @@ the cookie. Do not serve untrusted apps on that host name.
 | `GET /v1/work?status=open\|done\|all` | `{items: WorkItem[], counts: {open: number, done: number, all: number}}`; default `open`, counts and list derived from the same snapshot |
 | `GET /v1/work/{id}` | `{item: WorkItem, evidence: Evidence[], handoffs: Handoff[], decisions: Decision[], suggestions: Suggestion[], reminders: Reminder[]}` |
 | `GET /v1/workflows` | `{workflows: Workflow[]}` |
-| `GET /v1/workflows/{id}` | `{workflow: Workflow, versions: WorkflowVersion[], runs: WorkflowRun[]}` |
+| `GET /v1/workflows/{id}` | `{workflow: Workflow, versions: WorkflowVersion[], runs: WorkflowRun[], studio: {trigger, allowed: string[], never: string[], steps, has_graph} \| null}`; `allowed` is the current grant intersected with the persona mandate |
 | `GET /v1/team` | `{personas: Persona[], items: WorkItem[], workflows: Workflow[]}` |
 | `GET /v1/sources` | `{sources: SourceHealth[]}` |
-| `GET /v1/decisions` | `{decisions: Decision[]}` across all statuses |
-| `GET /v1/suggestions` | `{suggestions: Suggestion[]}` across all statuses |
+| `GET /v1/decisions?window=all\|recent` | `{decisions: Decision[]}`; default `all` |
+| `GET /v1/suggestions?window=all\|recent` | `{suggestions: Suggestion[]}`; default `all` |
 
 `today.health` includes both healthy and unchecked sources: distinguish them by `status`, never
 interpret `unchecked` as an empty source. Today’s `activities` includes routine entries; clients
 may hide them using `routine`. `done_recently` contains up to four items.
+
+`window=recent` includes pending decisions and decisions closed in the last seven days, and
+unexpired active suggestions plus suggestions closed in the last three days. These are rolling
+24-hour days in server time, with inclusive cutoffs. An active suggestion past its deadline
+counts against the three-day window at `expires_at`, even if the periodic pass has not yet
+recorded its transition to `expired`. Reads do not advance state or emit events. `window=all`
+and work item details retain the full history, including closed records with no known close time.
 
 ## Commands
 
@@ -72,6 +79,58 @@ Answering a workflow-owned decision also resolves its permitted local effect ato
 decisions only record the answer. Neither kind pays a bill or repairs a service; use the separate
 completion command when the owner marks an item done.
 
+## Ask and persona conversations
+
+Each conversational persona (`coordinator`, `budget`, `ops`, `shopper`) has one conversation. The
+web app's Ask and Telegram's General topic share the Coordinator's; a Telegram topic shares its
+mapped persona's.
+
+| Endpoint | Body | Response |
+| --- | --- | --- |
+| `GET /v1/ask` | none | `{thread: "coordinator", messages: Message[], awaiting: string[]}` |
+| `POST /v1/ask` | `{text: string, client_id?: string}` | `202` with the `GET` shape plus `message: Message`, the owner message |
+| `GET /v1/threads/{persona}` | none | The same shape for any conversational persona; `404 not_found` otherwise |
+
+`text` is trimmed, must be nonempty and at most 8000 characters (`400 invalid`). `client_id`
+(1–64 ASCII letters, digits, `-` or `_`) makes a retried POST idempotent: the same id returns
+the message first admitted and queues nothing new. Without it every POST is a new message.
+
+`POST` only queues the message; the answer arrives later as a `message.created` event (re-read
+`GET /v1/ask`). `awaiting` lists the owner message IDs still waiting for an answer. A persona
+whose model fails three times answers with a notice (`failed: true`) instead. No persona has a
+tool that acts (the Coordinator may only load its workflow-authoring instructions): when a
+request needs an action it may not take, its answer carries `decision_id`, the
+ID of one pending `approval` decision (options `Approve`, `Not now`) attached to a new open
+`request` item whose next actor is the owner. Answering it records the answer only; nothing is
+performed.
+
+When a persona's turn stops on a tool call that needs the owner's permission, its message gets
+a notice (`author: "persona"`, `decision_id` set) instead of an answer, and one pending
+`approval` decision with options `Allow once` and `Deny`, attached to an open `permission`
+item, shown with the other decisions and in the persona's Telegram topic. Answer it with
+`POST /v1/decisions/{id}/answer`. `Allow once` runs that one call in the same conversation and
+the persona's answer follows; `Deny` refuses it and the persona answers without it. Either way
+the item closes. Until then the owner message stays in `awaiting` and that persona's later
+messages wait, even those already due in the same pass.
+
+A restart (or a turn whose end is not seen) never reruns a turn that may have called a tool with
+effects; the message is answered with a `failed: true` notice instead:
+
+| When the process stopped | The decision | The notice says |
+| --- | --- | --- |
+| Question unanswered | withdrawn, with `withdrawn_reason` | the call was not run |
+| A one-pass run (`assistant tick`) ended | withdrawn, with `withdrawn_reason` | the call was not run; questions wait only under `serve` |
+| Answered, not yet passed to the persona | stays answered | the call was not run |
+| Answered and being passed to the persona | stays answered | whether the call ran is unknown |
+| A turn of a persona with an effectful tool in flight | none | whether a tool ran is unknown |
+
+A turn of a persona without such a tool is asked again, and one that never reached the persona
+is retried. Each notice names the tools the turn is known to have used.
+
+```text
+Message {id, thread, author: "owner" | "persona", persona_id, via: "web" | "telegram", text, reply_to?, decision_id?, failed: boolean, at}
+```
+
 ## Live updates
 
 `GET /v1/events` returns `text/event-stream` with either authentication method. Same-origin browser
@@ -89,10 +148,10 @@ Kinds are `persona.created`, `item.created`, `item.updated`, `item.completed`, `
 `suggestion.undone`, `activity.created`, `workflow.created`, `workflow.updated`,
 `workflow_version.created`, `workflow.activated`, `run.created`, `run.updated`,
 `reminder.created`, `reminder.cancelled`, `reminder.restored`, `reminder.fired`,
-`undo.created`, and `source.changed`. The Telegram worker reconciles fired reminders into its
-outbox for the item's mapped persona topic; an overdue reminder is labelled late. A stable
-reminder key prevents duplicate intents after restart. An uncertain Telegram send remains
-ambiguous and is not retried automatically; firing is not proof of delivery.
+`undo.created`, `source.changed`, and `message.created`. The Telegram worker reconciles fired
+reminders into its outbox for the item's mapped persona topic; an overdue reminder is labelled
+late. A stable reminder key prevents duplicate intents after restart. An uncertain Telegram send
+remains ambiguous and is not retried automatically; firing is not proof of delivery.
 
 ## JSON types
 
@@ -101,8 +160,8 @@ Persona {id, name, role, topic, may: string[], asks_first: string[]}
 WorkItem {id, title, kind?, status, persona_id, next_actor, waiting_for, why, due_at?, facts: JSON, workflow_id?, created_at}
 Evidence {id, item_id, kind, label, reference, at}
 Handoff {id, item_id, actor, description, at}
-Decision {id, item_id, persona_id, kind, title, context, evidence_refs: string[], options: string[], status, answer?, answered_via?, answered_at?, withdrawn_reason?, created_at}
-Suggestion {id, item_id, title, context, expires_at, status, created_at}
+Decision {id, item_id, persona_id, kind, title, context, evidence_refs: string[], options: string[], status, answer?, answered_via?, answered_at?, withdrawn_reason?, withdrawn_at?, closed_at?, created_at}
+Suggestion {id, item_id, title, context, expires_at, status, closed_at?, created_at}
 Activity {id, item_id?, persona_id?, description, routine: boolean, at}
 Workflow {id, name, persona_id, status, current_version?, problem?}
 WorkflowVersion {id, workflow_id, version, definition: JSON, definition_text?, diff, test_cases: JSON, permission_delta: string[], permissions?: string[], granted: boolean, created_at}
@@ -116,6 +175,13 @@ SourceHealth {source, status, checked_at, last_ok_at?, error?}
 `hidden` or `expired`; reminders are `pending`, `fired` or `cancelled`. Item `done` and `paid`
 are closed; other nonempty statuses are open. `next_actor: "owner"` places an open item in
 `needs_you`. Decision `evidence_refs` contain evidence IDs from the linked item detail.
+
+A decision's `closed_at` is its `answered_at` or `withdrawn_at`. A hidden suggestion closes when
+hidden; an expired suggestion closes at `expires_at`, which can precede the `suggestion.expired`
+event's `at` if the periodic pass ran late. Open records have `closed_at: null`. For older
+records, reads recover missing timestamps from the answer, deadline, or durable transition
+event as appropriate. If no timestamp is known, it stays null; it is not replaced by creation
+time. Historical event payloads are replayed unchanged and may lack the new fields.
 
 ## Errors
 
@@ -139,10 +205,38 @@ opens a real mailbox or calls a model. A pass can later change fixture source he
 local digest activity; no Telegram, autonomous workflow dispatch or notification delivery is
 configured.
 
-## Workflow runtime status
+## Invoice workflow authoring
 
-The crate contains a local invoice-runtime building block, but the HTTP commands above do not
-start or periodically resume it. Existing workflow reads return stored records only. There are no
-HTTP routes for drafting, testing, granting, or activating definitions. Authenticated answers to
-workflow-owned decisions resolve their local effects; observe the resulting events or re-read the
-work item. The draft inspector's structural check is not a scenario replay or an authorization grant.
+These routes use the same owner authentication and browser CSRF checks as the rest of `/v1`.
+`WorkflowEdit`, `EditSuggestions` and `DecisionGraph` use the shapes in `web/src/api/types.ts`.
+
+| Endpoint | Body | Result |
+| --- | --- | --- |
+| `GET /v1/workflows/{id}/edit` | — | Latest visible `WorkflowEdit`, or `null` |
+| `GET /v1/workflows/{id}/edit-suggestions` | — | `EditSuggestions`; empty for unsupported workflows |
+| `GET /v1/workflows/{id}/graph` | — | Fixed invoice `DecisionGraph` with recorded observation samples, or `null` |
+| `POST /v1/workflows/{id}/edit` | `{request: string}` | `WorkflowEdit` in `clarify`; unsupported requests offer no choice and create no executable draft |
+| `POST /v1/workflow-edits/{id}/clarify` | `{option_id: "new-invoices"}` | Immutable review with TOML diff, permission delta and sandbox results |
+| `POST /v1/workflow-edits/{id}/activate` | `{grant: boolean}` | `WorkflowEdit` in `active`; requires `grant: true` when the displayed delta is nonempty |
+| `POST /v1/workflow-edits/{id}/revert` | empty | `WorkflowEdit` in `reverted`; restores the previous version for new admissions |
+| `POST /v1/workflow-edits/{id}/discard` | empty | `204`; closes the edit without reverting or changing the active definition |
+
+Only an already selected, active `invoice-tracking` schema 1 version can be edited. Browser
+requests follow a bounded grammar: suggestion IDs `remind-before-N`, `Remind me N days before the
+due date` or `Remind me N days earlier` (singular `day` for 1; proposed lead 0–60 days).
+This does not modify existing reminders, pinned runs or the standing mandate. An unsupported
+step (including touching mail or executing a payment) is refused. Legacy records are not converted.
+
+The server stores the draft, diff and test results in `work.db` before activation. Replays run the
+invoice engine in disposable in-memory SQLite with scripted extraction and sandbox-only authority.
+Up to five runtime-owned invoice runs use the original item-created facts, comparing old and new
+timing; no historical input means fixture checks only. This is not replay of raw mail, model calls
+or production authority. Graph samples represent real stored routing outcomes, not proof of replay.
+
+Activation rechecks the base version, reviewed permission delta and results, then atomically writes
+the new immutable version, an exact owner-attributed version grant, and the active pointer. A base
+version without an exact prior grant contributes no authorized permissions to the comparison.
+Activation cannot grant a persona mandate. Revert preserves history and the grants of pinned runs;
+it does not unwind effects already performed. Closed or superseded review IDs cannot activate.
+SSE additionally emits `workflow_edit.created`, `.reviewed`, `.activated`, `.reverted`, `.closed`,
+`workflow.reverted` and `workflow_version_grant.created`.

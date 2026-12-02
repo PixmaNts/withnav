@@ -6,14 +6,18 @@ Board: ExcaliDash "WithNav Assistant" (owner's working diagram).
 This document specifies the engine behind the personal assistant (`crates/assistant`): how
 outside events, workflows, personas, tools, rights and storage fit together so that any life-admin
 domain (bills, calendar, reminders, watches, homelab, journaling...) is added as configuration and
-reviewed code at the right trust level, not as new engine Rust. It is a specification, not an
-implementation plan. It replaces the invoice-only runtime described at the top of
-`crates/assistant/src/workflow/mod.rs`, and supersedes parts of the vocabulary in
-[ASSISTANT.md](../design/ASSISTANT.md) (see [Vocabulary changes](#vocabulary-changes)).
+reviewed code at the right trust level, not as new engine code. It states **what the product
+needs**; how to build it (languages, database, sandbox, API formats, crate layout) is the job of
+the technical specification ([section 12](#12-technical-specification-workstreams)). Technologies
+already studied are listed as leads, not decisions, in [Annex A](#annex-a-technical-leads-not-decided).
+
+It replaces the invoice-only runtime described at the top of `crates/assistant/src/workflow/mod.rs`,
+and supersedes parts of the vocabulary in [ASSISTANT.md](../design/ASSISTANT.md) (see
+[Vocabulary changes](#vocabulary-changes)).
 
 Product principles carried over: assist, don't replace; reduce mental load; no nagging; one
 question is answered once on any surface; suggestions expire silently; ask when ambiguous; a
-one-off approval is rechecked against current state. One owner, self-hosted, SQLite.
+one-off approval is rechecked against current state. One owner, self-hosted.
 
 ## 1. Overview
 
@@ -25,15 +29,15 @@ flowchart LR
         clock[Clock]
         ext["N2 source"]
     end
-    adapt["N1 adapter<br/>(Monty)"]
+    adapt["N1 adapter<br/>(sandbox)"]
     debunk{"Injection<br/>filter"}
     env["Event envelope<br/>admitted once"]
     route["Routing<br/>(subscriptions)"]
-    wf["Workflows"]
-    guard["Guard (Rust)<br/>+ outbox"]
+    wf["Workflows<br/>(quick tool calls)"]
+    guard["Guard<br/>(core)"]
     act["Actuators<br/>mail, Telegram, tools"]
-    kanban[("Kanban")]
-    disp["Dispatcher<br/>(Rust)"]
+    kanban[("Kanban<br/>tasks, waiting")]
+    disp["Dispatcher<br/>(deterministic)"]
     personas["Personas"]
     coord["Coordinator"]
     owner(("Owner"))
@@ -42,7 +46,7 @@ flowchart LR
     debunk -- clean --> env --> route --> wf
     debunk -- suspect --> review["Rejected,<br/>owner review"]
     wf --> guard --> act
-    wf -- "creates task" --> kanban --> disp --> personas
+    wf -- "creates / updates task" --> kanban --> disp --> personas
     personas -- "call (execute right)" --> wf
     personas --> guard
     owner <-- "web app, General" --> coord
@@ -51,20 +55,22 @@ flowchart LR
 ```
 
 - **Inputs** produce events. Every input is the same API.
-- **Workflows** are tools composed of tools. They start on an event or when a persona calls them.
+- **Workflows** are tools composed of tools. They start on an event or when a persona calls them,
+  and they answer quickly, like a tool call.
+- **The kanban** is the shared task board between the owner and the personas. It holds everything
+  that lasts (an invoice waiting for its receipt) and is the single background mechanism that
+  wakes a persona.
 - **Personas** are agents with a role, tools, skills, an environment and memory.
-- **The guard** (core Rust) checks every effect. **Actuators** are the tools that act.
-- **The kanban** is the shared task board between the owner and the personas, and the single
-  background mechanism that wakes a persona.
+- **The guard** (core code) checks every effect. **Actuators** are the tools that act.
 
-## 2. Two independent axes
+## 2. Actions, code levels and duration
 
-**Action type** (what kind of step):
+### 2.1 Action types
 
 | Type | Meaning |
 | --- | --- |
 | Programmed | if/else, loops, mapping: deterministic |
-| Decision | a decision model (Jev via InstinctFlow) gives a short bounded answer |
+| Decision | a small decision model gives a short bounded answer |
 | LLM call | a fixed prompt, no persona; may use a small, specific toolset declared by the workflow, with a limited number of turns and an explicit budget |
 | Agent | a persona works with its tools and skills |
 
@@ -72,17 +78,29 @@ An LLM call differs from an agent by what it carries, not by having tools: an LL
 persona, memory or skills, and its tools, turn limit and budget are fixed in the workflow
 definition; an agent brings the persona's identity, memory and toolset.
 
-**Code level** (how much power code has, and how much trust it needs):
+### 2.2 Code levels
 
-| Level | What | Runs | Written by / activated by |
+How much power code has, and how much trust it needs:
+
+| Level | What | Requirements | Written by / activated by |
 | --- | --- | --- | --- |
-| N0 | Expressions: conditions, filters | engine, pure, no access | coordinator, on owner request |
-| N1 | Sandboxed Python for data shaping: format, (de)serialize, adapt, combine | **Monty** (Python subset interpreter in Rust): no network, no files, no env, resource limits | coordinator, on owner request |
-| N2 | Extensions written against the WithNav API: declare an input, declare a tool | CPython in an isolated process; network only to declared domains | coordinator, on owner request; **created only in the web app**; run-time calls reviewed by the decision model |
-| N3 | Core Rust: engine, guard, storage | in process | the developers, reviewed and tested |
+| N0 | Expressions: conditions, filters | pure: no access to anything but its inputs | coordinator, on owner request |
+| N1 | Data-shaping code: format, (de)serialize, adapt, combine | sandboxed: no network, no files, no environment; fast start; bounded time, memory and output | coordinator, on owner request |
+| N2 | Extensions written against the WithNav API: declare an input, declare a tool | isolated process: no access outside its folder, network only to declared domains; every effect through the guard | coordinator, on owner request; **created only in the web app**; run-time commands reviewed by the decision model |
+| N3 | Core engine: guard, storage, dispatcher | in the engine | the developers, reviewed and tested |
 
-N2 carries the highest risk. If Monty proves too limited for N1, the fallback is CPython in a
-subprocess with no network and no files.
+N2 carries the highest risk.
+
+**N1 limits.** Defaults: 1 s of computation, 64 MB of memory, 1 MB of output, adjustable per node
+within a global ceiling. On overrun the node fails without retry, the workflow takes its failure
+branch, and the failure shows in the run history.
+
+### 2.3 Duration
+
+**A workflow is a tool call: it answers quickly.** Target: a few minutes of execution at most
+(about 3 minutes, configurable). The only pause allowed is an authorization request, at most one
+hour (6.3). Anything that lasts longer (waiting for an invoice's receipt, a deadline in two weeks)
+is a **kanban task**, not a running workflow (4.4).
 
 ## 3. Inputs and events
 
@@ -114,7 +132,7 @@ source is never read as "nothing new". Source health is separate from events.
 
 ### 3.4 Injection filter on mail
 
-Mail goes through a decision flow ("debunk") that detects prompt-injection attempts. **A suspected
+Mail goes through a decision model ("debunk") that detects prompt-injection attempts. **A suspected
 mail is rejected**: no workflow runs on it, and the owner reviews it later in the web app. If the
 decision model is too strict, a second filter (an LLM call with no tools) may be added.
 
@@ -122,6 +140,13 @@ decision model is too strict, a second filter (an LLM call with no tools) may be
 
 - A **clock** input emits scheduled events (cron-like).
 - Workflows have a **schedule an event at a date** action. A reminder is a scheduled event.
+- **Catch-up after downtime**: by default, all missed occurrences of one scheduled event produce a
+  **single** run when the assistant comes back (the 08:00 digest missed while the host was off from
+  06:00 to 10:00 runs once at 10:00). Each scheduled event may choose "catch up every occurrence" or
+  "skip" instead.
+- **Time zone**: Europe/Paris by default, configurable in settings. Schedules are in local time;
+  daylight-saving changes are handled (a 02:30 event on a day where 02:30 does not exist runs at
+  03:00).
 
 ### 3.6 Owner messages
 
@@ -134,7 +159,7 @@ needed (free text needs an LLM to be shaped). The "Telegram" input is for extern
 ### 4.1 A workflow is a tool
 
 A workflow is a tool composed of tools: if/else, loops, decision, LLM call, agent, N1 transform,
-actuators, and calls to other workflows. It is started:
+actuators, kanban task updates and calls to other workflows. It is started:
 
 - **by an event** from an input it is subscribed to; or
 - **by a persona** holding the execute right.
@@ -178,59 +203,108 @@ A definition is a **graph of nodes** stored as data. Node types:
 | --- | --- |
 | condition / branch | N0 expression |
 | loop | bounded iteration over a list |
-| transform | N1 Monty code |
+| transform | N1 code |
 | decide | decision model, bounded answer, explicit "unsure" outcome |
 | llm | LLM call with a fixed prompt, a declared output schema and optionally a bounded toolset: specific tools declared in the node, max turns, budget (tokens or cost, time) |
-| agent | a persona with a goal, the workflow's declared tools and a budget |
+| agent | a persona with a goal, the tools declared in this node and a budget |
 | tool | call an actuator or an N2 tool |
-| call workflow | call another workflow, wait for its outputs |
-| wait | wait for an event: kind, N0 condition on its fields, max delay |
+| call workflow | call another workflow, get its outputs |
+| task | create, update or close a kanban task (including tasks in "waiting") |
 | schedule | emit an event at a date |
-| ask authorization | Telegram validation: context, request, up to 4 options |
+| ask authorization | authorization request: context, request, up to 4 options; pauses the run, at most one hour |
 | output | write a declared output |
 
-The concrete syntax (YAML, TOML, a DSL) is decided at implementation time. The coordinator writes
-definitions during the conversation with the owner.
+The concrete syntax is decided in the technical specification. The coordinator writes definitions
+during the conversation with the owner.
 
-### 4.3 Declarations
+### 4.3 Declarations and outputs
 
 Each workflow declares: its linked inputs, its **output schema**, the actuators it uses, its
 sensitivity and, for each model step, the model to use. **Sensitivity is decided by the owner at
 creation**, and the model choice follows from it.
 
-### 4.4 Waiting
+How an output schema evolves:
 
-- A wait names the awaited event kind, an N0 condition on its fields (e.g. reference = the
-  invoice's) and a maximum delay. It considers only events admitted **after the trigger of its own
-  run**, including those admitted before the wait node itself was reached, so a matching event is
-  never missed and an older one (last month's receipt) never matches. When several events match a
-  condition that names no precise identifier, the run asks the owner.
-- Waits survive restarts: the engine persists them with the run.
-- A persona that calls a workflow waits for it like an agent waits for an answer: there is no
-  artificial timeout. Stuck runs are the watchdog's job (6.4).
+- **Adding an optional field** is always allowed.
+- **Removing, renaming or retyping a field** is a breaking change: its authorization request lists
+  the workflows and personas that read this output.
+- Past outputs keep the schema version they were written with.
+- The **latest output** is the one whose triggering event is the most recent, not the one that
+  finished last.
 
-### 4.5 Fan-out
+### 4.4 Long waits live in the kanban
+
+A workflow never waits for an outside event. A follow-up that lasts is a kanban task in the
+**waiting** state (6.1), describing what it waits for. A workflow started by the awaited event looks
+for the matching waiting task and updates it.
+
+Example (owner, 2026-12-02), simplified:
+
+1. An invoice mail arrives → workflow **New invoice** creates a task "EDF invoice, €82, due 15/01",
+   assigned to the owner, state **waiting** (for the payment receipt).
+2. Weeks later a receipt mail arrives → workflow **Receipt** looks through the waiting invoice
+   tasks, finds the matching one, records "receipt received on <date>, mail <id>" and moves the
+   task to **done**.
+
+When several waiting tasks match and nothing identifies one precisely (reference, amount), the
+workflow asks the owner instead of guessing.
+
+```mermaid
+sequenceDiagram
+    participant M as Mail input
+    participant N as Workflow New invoice
+    participant K as Kanban
+    participant R as Workflow Receipt
+
+    M->>N: invoice mail
+    N->>K: task "EDF invoice" (waiting: receipt)
+    Note over K: days or weeks
+    M->>R: receipt mail
+    R->>K: search waiting invoice tasks
+    K-->>R: matching task
+    R->>K: record receipt, state done
+```
+
+A persona that calls a workflow waits for its result, as an agent waits for a tool result. A
+workflow that exceeds its execution limit is a stuck run for the watchdog (6.4).
+
+### 4.5 Restart
+
+When the assistant restarts in the middle of a run:
+
+- The result of each node is saved before the next node starts.
+- A node interrupted **before** anything left the assistant (no message sent, no outside call) is
+  run again.
+- A node interrupted **after** an outside effect started gets the "unknown outcome" treatment
+  (6.5): never resent automatically.
+- A finished LLM call or decision is not called again: its saved result is reused.
+- An interrupted **agent** (in a workflow or on a kanban task) restarts automatically in a new
+  session **only if it had produced no effect yet**. Otherwise its task becomes **blocked:
+  interrupted** and the coordinator decides (6.4). The new session receives the list of effects
+  already done; the cut-off LLM conversation is not resumed.
+
+### 4.6 Fan-out
 
 An event that matches several workflows runs all of them, independently. Each consumes the event
-once; one's failure does not block the others.
+once; one's failure does not block the others. If two workflows both send a message for the same
+event, two messages go out; this is accepted (to revisit if it happens in practice).
 
-### 4.6 Modification
+### 4.7 Modification
 
 **A workflow can be modified only when no instance of it is running.** The coordinator has a tool
 to **disable a workflow and wait for its runs to end**: a disabled workflow starts no new run, the
-running ones finish, then it can be modified and re-enabled. Cancelling waiting runs instead is
-proposed only with the owner's agreement. There is no running on several versions at once.
-Recommendation: a workflow that would wait for weeks (e.g. an invoice waiting for its receipt)
-keeps that follow-up in a kanban task closed by a separate workflow, so its runs stay short.
+running ones finish (within the duration limits of 2.3), then it can be modified and re-enabled.
+Cancelling running instances instead is proposed only with the owner's agreement. There is no
+running on several versions at once.
 
-### 4.7 Writes
+### 4.8 Writes
 
 A workflow does what its definition says, including writes with external effects (a workflow built
 to send a mail sends it): its purpose was reviewed when it was created. The fixed floor (7.4)
 always applies. Where the owner wants a checkpoint, the definition uses an **ask authorization**
 node. Payments are a special case, not designed yet.
 
-### 4.8 Validation
+### 4.9 Validation
 
 How a new workflow is validated before activation is chosen per workflow. The typical option is a
 simulation on recent real events of its inputs, with fake actuators: "here is what it would have
@@ -252,10 +326,10 @@ done".
   incident tools** (notify the owner, disable a workflow and wait for its runs to end, cancel a
   run, pause a persona, relaunch an agent, or call a workflow such as "restart service X"). Any
   structural fix goes back to the owner.
-- **Dispatcher**: **deterministic Rust code**, not a model. Triggered by kanban changes, it
-  delivers each task to its assignee after checking the assignee's rights; a task without an
-  assignee, or whose assignee lacks the rights, goes to the coordinator. It holds no rights of its
-  own and cannot be prompted.
+- **Dispatcher**: **deterministic code, not a model**. Triggered by kanban changes, it delivers
+  each task to its assignee after checking the assignee's rights; a task without an assignee, or
+  whose assignee lacks the rights, goes to the coordinator. It holds no rights of its own and
+  cannot be prompted.
 
 The system starts with these two personas only. All others are created with the coordinator.
 
@@ -264,7 +338,7 @@ The system starts with these two personas only. All others are created with the 
 A persona has a role, a configurable toolset (inputs granted to it, base tools such as read,
 write, grep, fetch, edit, MCP servers, workflows), a set of skills, and an environment. Tools are
 granted case by case, like any right (a structural change with its card); `fetch` or an MCP server
-is not given by default and gets no special treatment beyond that:
+is not given by default and gets no special treatment beyond that. Its environment:
 
 - a **private folder**: no read or write outside it;
 - a **private key-value store**;
@@ -274,8 +348,14 @@ is not given by default and gets no special treatment beyond that:
 A persona is woken by a kanban task (from a workflow, the dispatcher or the owner) or by the
 owner's message in its topic. **Each task runs in its own session, and the conversation with the
 owner in the topic is a separate session**: a persona waiting on a workflow is never muted.
-Coherence across sessions comes from the persona's memory, not from one endless session. A persona never modifies a workflow: asked to, it creates a kanban
-task for the coordinator, who answers in General.
+Coherence across sessions comes from the persona's memory, not from one endless session. A persona
+never modifies a workflow: asked to, it creates a kanban task for the coordinator, who answers in
+General.
+
+**Daily budget.** Each persona has a daily budget in model cost and a maximum number of tasks per
+hour, set in settings. When it is exceeded, the persona is paused and the coordinator tells the
+owner. This catches runaway behaviour of any origin (a loop of tasks between personas, a bug)
+without tracking task chains; finer limits can come later if usage shows the need.
 
 ### 5.3 Telegram topics
 
@@ -288,14 +368,53 @@ that persona; General goes to the coordinator.
 
 One board shared by the owner and the personas. The owner sees it in the web app, adds tasks for a
 persona, and personas can assign tasks to the owner ("pay EDF, €82", with the mail as evidence). A
-task records creator, assignee, status, data, result and evidence. **The kanban task is the
+task records creator, assignee, state, data, result and evidence. **The kanban task is the
 follow-up item**: there is no separate work item type.
 
-Task types include **suggestion**: assigned to the owner, with an expiry date, disappearing
-silently at expiry; the daily digest lists the open ones.
+Task states and who moves them:
 
-Loop limits: a maximum sub-task depth, a budget per chain, and no reassignment back to the sender
-without going through the owner.
+| From → to | Who |
+| --- | --- |
+| to do → running | the dispatcher only, when it delivers the task |
+| running → done / failure / blocked / waiting | the assignee |
+| waiting → done / running | a workflow or persona that receives what the task waits for |
+| blocked → running | automatic when the recorded reason clears (an answer, another task done) |
+| failure → to do | the owner or the coordinator (relaunch) |
+| any → cancelled | the owner or the task's creator |
+| any → any | the owner |
+
+- **Waiting**: the task waits for something outside the assistant's control and that is expected
+  (a receipt, a date). Nothing is wrong.
+- **Blocked**: something prevents progress and someone must act (an unanswered question, an
+  interruption). It always carries a reason.
+
+```mermaid
+stateDiagram-v2
+    [*] --> ToDo: created
+    ToDo --> Running: dispatcher delivers
+    Running --> Done
+    Running --> Failure
+    Running --> Blocked: reason recorded
+    Running --> Waiting: expected outside event
+    Waiting --> Done: awaited event handled
+    Waiting --> Running: needs more work
+    Blocked --> Running: reason cleared
+    Failure --> ToDo: owner or coordinator relaunches
+    ToDo --> Cancelled
+    Running --> Cancelled
+    Waiting --> Cancelled
+    Blocked --> Cancelled
+    Done --> [*]
+    Cancelled --> [*]
+```
+
+**No double processing.** When the dispatcher delivers a task it takes a lock with an expiry, which
+the working session renews while it works. If the lock expires (the session crashed or hangs), the
+task becomes **blocked: interrupted**, not "to do" again, because it may already have produced
+effects; the coordinator is woken (4.5, 6.4).
+
+**Suggestions** are tasks of type suggestion: assigned to the owner, with an expiry date, cancelled
+silently at expiry; the daily digest lists the open ones.
 
 ### 6.2 Waking
 
@@ -310,23 +429,27 @@ flowchart LR
     other["Another persona"] -- "task" --> kanban
     watchdog["Watchdog"] -- "incident task" --> kanban
     ownerweb(("Owner")) -- "task" --> kanban
-    kanban --> disp["Dispatcher (Rust)<br/>checks assignee rights"]
+    kanban --> disp["Dispatcher (deterministic)<br/>checks assignee rights"]
     disp -- "rights OK" --> session["New persona session<br/>(one per task)"]
     disp -- "no assignee / no rights" --> coord["Coordinator"]
     owner(("Owner")) -- "topic message<br/>(direct, separate session)" --> chat["Persona conversation"]
     session -. "shared memory" .- chat
 ```
 
-### 6.3 Authorization requests
+### 6.3 Authorization requests ("cards")
 
-A primitive available to workflows and personas: a Telegram message with context, the request and
-up to 4 options, answered once on any surface (Telegram or web app). **Every structural change
-(workflow, persona, input, right, secret, N2 code) goes through an authorization request showing
-the exact change**; a free-text "yes" in a chat is never enough (defence against injected
-instructions).
+A **card** is an authorization request: a message (Telegram, mirrored in the web app) with the
+context, the request and up to 4 option buttons. It is answered once, on either surface.
 
-**No answer within one hour counts as a refusal**, not a permanent one: the request can be asked
-again later. The definition says what the run does on refusal; by default, no effect.
+- **Every structural change** (workflow, persona, input, right, secret, N2 code) goes through a
+  card showing the exact change. A free-text "yes" in a chat is never enough (defence against
+  injected instructions).
+- **A card is bound to the exact change it shows.** Example: the card shows "workflow Invoices:
+  adds a mail to the accountant"; before the owner answers, the draft gains a second recipient. The
+  owner's "Yes" must not approve a version they did not see, so the old card is withdrawn and a new
+  one is sent. A "Yes" applies once.
+- **No answer within one hour counts as a refusal**, not a permanent one: the request can be asked
+  again later. The definition says what the run does on refusal; by default, no effect.
 
 ```mermaid
 stateDiagram-v2
@@ -334,7 +457,7 @@ stateDiagram-v2
     Pending --> Approved: owner picks an option
     Pending --> Refused: owner refuses
     Pending --> Expired: no answer within 1 h
-    Pending --> Withdrawn: run cancelled
+    Pending --> Withdrawn: run cancelled or change edited
     Expired --> Refused: treated as refusal
     Approved --> [*]: change or effect applied once
     Refused --> [*]: refusal branch (default no effect), may be asked again later
@@ -343,11 +466,12 @@ stateDiagram-v2
 
 ### 6.4 Watchdog
 
-A stuck run wakes the **coordinator** through a kanban task. It judges with its incident tools
-only (5.1): cancel the run, relaunch the agent or not, pause a persona, and above all tell the
-owner on Telegram. If the owner does not answer quickly, things wait. A workflow that blocks several times becomes **invalid**; personas can then only stack
-tasks for it in the kanban until the coordinator and the owner repair it. The coordinator's
-behaviour on incidents is defined by skills.
+A stuck run (over its execution limit) or an interrupted task wakes the **coordinator** through a
+kanban task. It judges with its incident tools only (5.1): cancel the run, relaunch the agent or
+not, pause a persona, and above all tell the owner on Telegram. If the owner does not answer
+quickly, things wait. A workflow that blocks several times becomes **invalid**; personas can then
+only stack tasks for it in the kanban until the coordinator and the owner repair it. The
+coordinator's behaviour on incidents is defined by skills.
 
 ### 6.5 Unknown outcomes
 
@@ -393,6 +517,11 @@ outputs. Otherwise a model could bypass the workflow and read raw data directly.
 age. The **journal** (meals, mood, prices) is a workflow's output history, kept as long as the
 workflow declares.
 
+**Whose rights act.** A workflow acts with **its own rights**, those the owner validated when it
+was created, whether an event or a persona started it; the persona only needs the execute right.
+When a persona calls a tool directly, it acts with its own rights. An agent node inside a workflow
+can use only the tools declared in that node.
+
 Temporary rights expire at a date or at the end of a given task, chosen when granted; never
 silently extended.
 
@@ -400,31 +529,32 @@ silently extended.
 
 An effect passes only if:
 
-1. the caller holds the right on the tool or workflow;
-2. the running workflow version declares that actuator;
+1. the actor holds the right on the tool or workflow (inside a workflow: the workflow's own
+   rights; outside: the persona's rights);
+2. inside a workflow, the workflow declares that actuator;
 3. none of these rights is revoked;
 4. the fixed floor is respected;
 
-all checked **at the moment of the effect**, against current state. Effects go through an outbox:
-sent, failed or unknown.
+all checked **at the moment of the effect**, against current state. Each effect ends as sent,
+failed or unknown.
 
 ```mermaid
 flowchart TD
-    effect["Effect requested"] --> r1{"Caller holds the right?"}
+    effect["Effect requested"] --> r1{"Actor holds the right?<br/>(workflow or persona)"}
     r1 -- no --> deny["Refused"]
-    r1 -- yes --> r2{"Running version<br/>declares the actuator?"}
+    r1 -- yes --> r2{"Inside a workflow:<br/>actuator declared?"}
     r2 -- no --> deny
     r2 -- yes --> r3{"Any right revoked?"}
     r3 -- yes --> deny
     r3 -- no --> r4{"Fixed floor respected?"}
     r4 -- no --> deny
-    r4 -- yes --> outbox["Outbox intent"]
-    outbox --> sent["Sent"]
-    outbox --> failed["Failed"]
-    outbox --> unknown["Unknown:<br/>never resent,<br/>owner told once"]
+    r4 -- yes --> send["Effect recorded, then sent"]
+    send --> sent["Sent"]
+    send --> failed["Failed"]
+    send --> unknown["Unknown:<br/>never resent,<br/>owner told once"]
 ```
 
-Tools must be **idempotent by end state**: if two workflows end with "delete the original mail",
+Deletions are **idempotent by end state**: if two workflows end with "delete the original mail",
 the second delete reports success ("already deleted"), not an error.
 
 ### 7.4 Fixed floor
@@ -444,12 +574,16 @@ provided tools; open network from an N2 extension except to its declared domains
 - **Scope**: one persona, one workflow or one connector; never global.
 - **Lifetime**: a date, the end of a task, or permanent. The coordinator warns once before a
   provider-side expiry (e.g. an OAuth token).
+- **Vault key**: kept outside the database. If it is missing at startup, the assistant starts
+  anyway, everything that needs a secret is paused and the owner is told. If it is lost, the
+  secrets are lost and the owner enters them again; there is no recovery key (it would be a second
+  way in). A database backup without the key reveals no secret.
 
 ## 8. N2 extensions
 
 An extension is a manifest (declared inputs and tools, network domains, secret names, data schemas),
-Python code and tests on fake data, written against the WithNav extension API. The coordinator
-writes it on the owner's request.
+code and tests on fake data, written against the WithNav extension API. The coordinator writes it
+on the owner's request.
 
 - **Creation and update happen only in the web app**, on a page that shows the declarations, the
   diff from the previous version and the test results. Creating an extension includes setting up
@@ -461,8 +595,8 @@ writes it on the owner's request.
   permission flow, against three rules: is it read-only, is it reversible, is it consistent with
   the goal of the run. A call that fails a rule is escalated to the owner as an authorization
   request instead of running.
-
-It runs in an isolated process; every effect it requests passes the guard.
+- It runs in an isolated process; every effect it requests passes the guard. **N2 stays disabled
+  until its isolation is verified on the target host.**
 
 ```mermaid
 flowchart TD
@@ -475,56 +609,56 @@ flowchart TD
     invoke --> wfcard{"Workflow declares<br/>an authorization?"}
     wfcard -- yes --> tg["Telegram card"] --> review
     wfcard -- no --> review{"Decision model:<br/>read-only? reversible?<br/>consistent with goal?"}
-    review -- "passes" --> guard["Guard (Rust)"] --> run["Command runs<br/>in isolated process"]
+    review -- "passes" --> guard["Guard"] --> run["Command runs<br/>in isolated process"]
     review -- "fails a rule" --> esc["Escalated to owner<br/>(authorization request)"]
 ```
 
 ## 9. Storage
 
-SQLite, one database for the engine.
+What the engine must keep (the storage technology is chosen in the technical specification):
 
 | Store | Holds |
 | --- | --- |
 | Events | admitted events (once per source and id); rejected suspects for review |
-| Kanban | tasks (follow-up items), suggestions with expiry |
-| Workflow outputs | outputs with dates: latest = current fact, history = journal |
+| Kanban | tasks (follow-up items, including waiting ones), suggestions with expiry |
+| Workflow outputs | outputs with dates and schema version: latest = current fact, history = journal |
 | Scheduled events | clock and reminders |
 | Private spaces | per persona or workflow: folder, key-value, memory |
 | Definitions | workflows, personas, inputs, N2 extensions |
-| Runs and history | runs, waits, traces |
+| Runs and history | runs, saved node results, traces |
 | Rights and secrets | links, grants, expiries, revocations; encrypted secret vault |
-| Outbox | effects: sent, failed, unknown |
+| Effects | each outside effect and its outcome: sent, failed, unknown |
 
 Retention: event contents and run traces are kept 30 days; after that only the evidence reference
 remains. Workflows marked sensitive at creation may set shorter retention or keep no contents.
 
 **Mail is never copied into the assistant.** Mails stay in the mailbox, reachable through the mail
-connector (MCP); an event keeps only the mail's reference and the extracted fields. Deleting mail
-is expected to be a main activity, so a reference may stop resolving: workflows rely on extracted
+connector; an event keeps only the mail's reference and the extracted fields. Deleting mail is
+expected to be a main activity, so a reference may stop resolving: workflows rely on extracted
 fields and outputs, never on re-reading an old mail.
 
 ## 10. Surfaces
 
 ### 10.1 Telegram
 
-Topics per persona, General for the coordinator, authorization requests with buttons. A digest
-(starting point: a scheduled coordinator workflow, e.g. every morning) summarizes activity and open
-suggestions. Quiet hours (e.g. 22:00–08:00): only authorization requests marked urgent go out.
-This may later move to a dedicated persona.
+Topics per persona, General for the coordinator, cards with buttons. A digest (starting point: a
+scheduled coordinator workflow, e.g. every morning) summarizes activity and open suggestions. Quiet
+hours (e.g. 22:00–08:00): only cards marked urgent go out. This may later move to a dedicated
+persona.
 
 ### 10.2 Web app
 
 1. Direct conversation with the coordinator.
 2. Kanban.
-3. Workflows: graph, rights, simulations, run history (path, decisions, outputs, effects, waits).
-4. Personas: tools, rights, memory.
+3. Workflows: graph, rights, simulations, run history (path, decisions, outputs, effects).
+4. Personas: tools, rights, memory, budget.
 5. Inputs and their health.
 6. Secret entry pages and N2 extension creation pages (declarations, diff, tests, authorizations).
 7. Mails rejected by the injection filter, for review.
-8. Settings for the deployer (models, providers, API keys, appearance...).
+8. Settings for the deployer (models, providers, API keys, budgets, time zone, appearance...).
 
-Later (after the first version): a workflow may ship its **own web UI** (JS or Wasm), so the
-interface grows without designing everything upfront.
+Later (after the first version): a workflow may ship its **own web UI**, so the interface grows
+without designing everything upfront.
 
 ## 11. User stories
 
@@ -545,7 +679,7 @@ interface grows without designing everything upfront.
 8. As the owner, I want a suspicious mail to be set aside for my review instead of processed, so
    that a malicious message cannot drive my assistant.
 9. As the owner, I want to add a task for a persona in the kanban and see the tasks personas assign
-   to me, so that we share one to-do board.
+   to me, including those waiting for something, so that we share one to-do board.
 10. As the owner, I want a morning digest with what happened and the suggestions still open, and
     silence at night except for urgent questions, so that the assistant reduces my mental load.
 11. As the owner, I want to be told once, with context, when something is stuck or when a send may
@@ -558,38 +692,30 @@ interface grows without designing everything upfront.
 14. As the owner, I want to see each run of a workflow (path, decisions, effects), so that I can
     understand and fix what it did.
 15. As the person responsible for the deployment, I need a settings page (models and providers per
-    role, API keys, decision model, quiet hours, appearance, Telegram bot and topics, data
-    retention), so that I can run the assistant without editing files or restarting it by hand.
+    role, API keys, decision model, budgets, quiet hours, time zone, appearance, Telegram bot and
+    topics, data retention), so that I can run the assistant without editing files or restarting it
+    by hand.
 
-## 12. To specify before implementing
+## 12. Technical specification workstreams
 
-Raised by the 2026-12-02 reviews; technical contracts, not owner decisions:
+The next phase answers **how**. Each workstream is decided on the product needs above, not on a
+preferred technology; each produces its own diagrams, documents and, where a choice is made, an
+ADR.
 
-- **Run persistence**: what a run saves (current node, variables, loop index, completed model and
-  tool results, child run), commit order against the outbox intent, and how an agent node resumes
-  after a restart without redoing tool calls already made.
-- **Kanban task states**: statuses, who may make each transition, delivery lease and
-  acknowledgement (a crash must not wake a persona twice), result schema, and a causal chain id
-  plus remaining budget carried across events, tasks and workflow calls so loops through several
-  personas are caught.
-- **Authorization request binding**: bound to the exact change (hash of the definition and its
-  actuator list), consumed once, invalidated when its run is cancelled or its preconditions change.
-- **Guard callers**: how the rule applies to an event-started workflow (no persona), a nested call
-  and a persona's direct tool use.
-- **Duplicate sends**: end-state idempotency covers deletions, not sends; two workflows sending the
-  same message are two intents. Define a shared business key where duplicates must be suppressed.
-- **Output schemas**: how a schema evolves without breaking callers and output history; which run
-  is "latest" when runs finish out of order.
-- **Monty limits**: time, memory, output size, clock and randomness, failure behaviour.
-- **N2 isolation**: the mechanism (process, filesystem, network allow-list) verified on the target
-  host; N2 stays disabled until it is. Reuse the existing MCP stdio client and tool scopes as the
-  transport.
-- **Secret vault key**: where the key lives (outside the database), behaviour when it is missing at
-  boot, rotation, backup.
-- **Clock catch-up** after downtime and the time zone rule.
-- Existing code to reuse: owner grants and exact-set version grants (`workflow/mandate.rs`), edit
-  replay (`workflow/edit/replay.rs`), pairing for one-time links, persona hosts and the bus's
-  next-turn delivery.
+| Workstream | Questions | Product needs that judge the answer |
+| --- | --- | --- |
+| Data and storage | database, schema of each store (9), migrations, backups | one host, restart-safe (4.5), retention (9), no secret readable without the vault key (7.5) |
+| Run execution | how a run saves node results, resumes and records effects | 2.3, 4.5, 6.5; never resend an effect of unknown outcome |
+| Kanban and dispatcher | task model, locks, delivery, budgets | 6.1, 6.2, 5.2 daily budget |
+| Definitions | syntax of workflow, persona and extension definitions; validation; simulation | readable by the owner (story 2), diffable for cards (6.3), 4.9 |
+| N0 / N1 code | expression language; sandbox for data-shaping code (JS, Python, Wasm...) | 2.2 requirements and N1 limits; code the coordinator can write reliably |
+| N2 extensions | extension API, language, transport, process isolation, network allow-list | 2.2, 7.4, 8; verifiable on the target host |
+| Rights and guard | how rights, grants and revocations are stored and checked | 7.1–7.3, checked at the moment of each effect |
+| Secrets | vault, encryption, key custody | 7.5 |
+| APIs and formats | input API, web app API, extension API: JSON Schema, protobuf, gRPC... | one input API (3.1), versioned event kinds (3.2) |
+| Software architecture | crates and boundaries, reuse of the shared WithNav harness | WithNav behaviour unchanged; N2 outside the engine process |
+| Surfaces | Telegram cards and topics, web app screens, settings | 6.3, 10 |
+| Tests, proofs, contracts | what is tested how, which properties are proven, which contracts each boundary guarantees | every decision of this document has a check |
 
 ## 13. Out of scope (for now)
 
@@ -605,10 +731,35 @@ Relative to [ASSISTANT.md](../design/ASSISTANT.md):
 | Earlier term | Now |
 | --- | --- |
 | Work item | kanban task |
-| Decision | authorization request (or a question) |
+| Decision | authorization request ("card") or a question |
 | Reminder | scheduled event |
 | Watch | a workflow on the clock input plus its configuration |
+| Long-running workflow waiting for an event | kanban task in "waiting" plus a workflow on the awaited event |
 | Current fact | latest dated workflow output |
 | Journal entry | workflow output history |
 | Persona mandate | rights on workflows, tools and inputs |
-| Coordinator (did both talking and dispatching) | Coordinator (conversation) + Dispatcher (internal) |
+| Coordinator (did both talking and dispatching) | Coordinator (conversation) + Dispatcher (deterministic) |
+
+## Annex A: technical leads, not decided
+
+Studied during the product phase; inputs to the technical specification, not choices. Studies:
+`.scratch/personal-assistant/engine-prior-art.md`, `code-executor-research.md`,
+`engine-review-*.md`, `spec-review-*.md` (local, not versioned).
+
+- **N1 sandbox**: Monty (a Python subset interpreter written in Rust: no file, network or
+  environment access unless the host grants it; fast start; resource limits) was the owner's
+  preferred lead; CPython in a subprocess without network or files is the studied fallback; JS
+  engines and Wasm runtimes were also surveyed.
+- **N2 extensions**: CPython in a confined process; transport through the harness's existing MCP
+  client (it already starts tool servers as child processes and scopes which tools a persona may
+  use); Wasm components as an alternative. The harness gives child processes an empty environment
+  and their own process group, which is not an isolation boundary by itself.
+- **Storage**: SQLite, as the current assistant uses.
+- **Decision model**: Jev through InstinctFlow, as WithNav's permission flow uses.
+- **Core**: Rust, the language of the current codebase.
+- **Existing code worth reusing**: the current invoice runtime's owner grants (only an authenticated
+  owner action can approve) and exact version grants (an approval covers one exact set of
+  definitions); its edit replay (runs a candidate definition on recorded facts in an isolated
+  database); browser pairing (base for one-time secret links); persona hosts (one service per
+  persona); the harness bus's delivery of a message as the next turn of a session (base for
+  delivering a workflow result to a waiting persona).

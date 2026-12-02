@@ -3456,7 +3456,9 @@ impl Service {
         }));
         // A new workspace entry loads its flows and reads their validations
         // from the permission database: built on the blocking pool.
-        let runtime = {
+        let runtime = if self.preparation_snapshot.is_some() {
+            None
+        } else {
             let (host, workspace) = (self.flows.clone(), workspace.clone());
             tokio::task::spawn_blocking(move || host.runtime(&workspace))
                 .await
@@ -3498,7 +3500,7 @@ impl Service {
         );
         let skills = actor.skills.clone();
         // Installed before the runtime starts, so the first question already finds it.
-        if child_parent.is_none() {
+        if child_parent.is_none() && self.preparation_snapshot.is_none() {
             self.install_permission_review(
                 &status,
                 &sequencer,
@@ -3541,7 +3543,7 @@ impl Service {
         let sender = SessionSender::new(session_id, handle.clone());
         super::flows::settled(handle.clone(), session_id.to_string()).await;
         // Children never hold a goal, so only a root gets the completion-check watcher.
-        if child_parent.is_none() {
+        if child_parent.is_none() && self.preparation_snapshot.is_none() {
             self.watch_goal_checks(&handle, session_id).await;
         }
         let cancel = handle.session_cancel.clone();

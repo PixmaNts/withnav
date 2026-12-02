@@ -52,6 +52,8 @@ pub struct Reply {
     pub outcome: String,
     /// The text of the model's last response in the turn.
     pub text: String,
+    /// Provider finish reason for the final response, if reported.
+    pub finish_reason: Option<String>,
 }
 
 /// A running assistant: the shared session service over its own directories.
@@ -179,59 +181,108 @@ pub(crate) async fn run_turn(
     model: Option<&str>,
     timeout: Duration,
 ) -> Result<Reply, HostError> {
-    let id = service
-        .create_session_as(&dirs.workspace, model, false, Some(agent))
-        .await?;
-    // Subscribe before sending: the turn's events are read live, after the replay.
-    let mut subscription = service.subscribe(id, None).await?;
-    service
-        .send(Command {
-            command_id: ulid::Ulid::generate(),
-            session_id: id,
-            source_actor_id: source.into(),
-            target_actor_id: ROOT_ACTOR_ID.into(),
-            mode: DeliveryMode::NextTurn,
-            content: vec![ContentBlock::Text {
-                text: prompt.to_owned(),
-            }],
-            created_at: std::time::SystemTime::now(),
-        })
-        .await?;
-    let mut live = subscription.live.take().ok_or(HostError::StreamEnded)?;
-    let mut text = String::new();
-    let wait = async {
-        while let Some(event) = live.recv().await {
-            match event.kind.as_str() {
-                "llm.response" => {
-                    if let Some(said) = event.payload["message"]["text"].as_str()
-                        && !said.is_empty()
-                    {
-                        text = said.to_owned();
+    let deadline = tokio::time::Instant::now() + timeout;
+    // Keep creation running after the deadline so its eventual session can be closed; dropping
+    // create_session mid-publication could strand an actor without its session id.
+    let svc = service.clone();
+    let workspace = dirs.workspace.clone();
+    let agent = agent.to_owned();
+    let model = model.map(str::to_owned);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let created = svc
+            .create_session_as(&workspace, model.as_deref(), false, Some(&agent))
+            .await
+            .map(|id| PendingSession {
+                service: svc,
+                id,
+                armed: true,
+            });
+        let _ = tx.send(created);
+    });
+    let mut pending = tokio::time::timeout_at(deadline, rx)
+        .await
+        .map_err(|_| HostError::Timeout(timeout))?
+        .map_err(|_| HostError::StreamEnded)??;
+    let id = pending.id;
+    let result = tokio::time::timeout_at(deadline, async {
+        // Subscribe before sending: the turn's events are read live, after the replay.
+        let mut subscription = service.subscribe(id, None).await?;
+        service
+            .send(Command {
+                command_id: ulid::Ulid::generate(),
+                session_id: id,
+                source_actor_id: source.into(),
+                target_actor_id: ROOT_ACTOR_ID.into(),
+                mode: DeliveryMode::NextTurn,
+                content: vec![ContentBlock::Text {
+                    text: prompt.to_owned(),
+                }],
+                created_at: std::time::SystemTime::now(),
+            })
+            .await?;
+        let mut live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+        let mut text = String::new();
+        let mut finish_reason = None;
+        let wait = async {
+            while let Some(event) = live.recv().await {
+                match event.kind.as_str() {
+                    "llm.response" => {
+                        text = event.payload["message"]["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        finish_reason = event.payload["finish_reason"].as_str().map(str::to_owned);
                     }
+                    "turn.end" => {
+                        return Ok(event.payload["outcome"]
+                            .as_str()
+                            .unwrap_or("unknown")
+                            .to_owned());
+                    }
+                    _ => {}
                 }
-                "turn.end" => {
-                    return Ok(event.payload["outcome"]
-                        .as_str()
-                        .unwrap_or("unknown")
-                        .to_owned());
-                }
-                _ => {}
             }
-        }
-        Err(HostError::StreamEnded)
-    };
-    let outcome = match tokio::time::timeout(timeout, wait).await {
-        Ok(result) => result?,
-        Err(_) => {
-            let _ = service.close_session(id).await;
-            return Err(HostError::Timeout(timeout));
-        }
-    };
-    Ok(Reply {
-        session_id: id,
-        outcome,
-        text,
+            Err(HostError::StreamEnded)
+        };
+        let outcome = wait.await?;
+        Ok(Reply {
+            session_id: id,
+            outcome,
+            text,
+            finish_reason,
+        })
     })
+    .await;
+    match result {
+        Ok(Ok(reply)) => {
+            pending.armed = false;
+            Ok(reply)
+        }
+        result => match result {
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(HostError::Timeout(timeout)),
+            _ => unreachable!(),
+        },
+    }
+}
+
+struct PendingSession {
+    service: Service,
+    id: SessionId,
+    armed: bool,
+}
+
+impl Drop for PendingSession {
+    fn drop(&mut self) {
+        if self.armed {
+            let service = self.service.clone();
+            let id = self.id;
+            tokio::spawn(async move {
+                let _ = service.close_session(id).await;
+            });
+        }
+    }
 }
 
 #[cfg(test)]

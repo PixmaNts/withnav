@@ -605,6 +605,9 @@ pub struct ClientCache {
 }
 
 impl ClientCache {
+    pub(crate) fn is_pinned(&self) -> bool {
+        self.pinned_endpoint.is_some()
+    }
     pub fn new() -> Self {
         Self::default()
     }

@@ -96,10 +96,26 @@ async fn chat_requests(server: &MockServer) -> Vec<Value> {
         .collect()
 }
 
-fn no_tools(request: &Value) -> bool {
+fn tool_names(request: &Value) -> Vec<String> {
     request
         .get("tools")
-        .is_none_or(|t| t.as_array().is_none_or(Vec::is_empty))
+        .and_then(Value::as_array)
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn no_tools(request: &Value) -> bool {
+    tool_names(request).is_empty()
+}
+
+/// The Coordinator's only tool: loading a skill.
+fn only_skill(request: &Value) -> bool {
+    tool_names(request) == ["skill"]
 }
 
 fn web(id: &str) -> Channel {
@@ -165,7 +181,7 @@ async fn a_web_message_is_admitted_and_answered_once_across_a_restart() {
     );
     let requests = chat_requests(&server).await;
     assert_eq!(requests.len(), 1);
-    assert!(no_tools(&requests[0]));
+    assert!(only_skill(&requests[0]));
     let created = DomainStore::open(&home.db())
         .unwrap()
         .after(0)
@@ -265,16 +281,21 @@ async fn telegram_topics_reach_their_persona_and_answers_return_to_the_same_topi
     assert_eq!(budget.len(), 2);
     assert_eq!(budget[1].text, "Budget here.");
 
-    // Each persona's request carries only its own contract and no tool.
+    // Each persona's request carries only its own contract; only the Coordinator's offers a
+    // tool, the skill loader, and the skill catalog.
     let requests = chat_requests(&server).await;
     assert_eq!(requests.len(), 3);
     for request in &requests {
         let body = request.to_string();
-        assert!(no_tools(request));
         assert!(
             body.contains(COORDINATOR) != body.contains(BUDGET),
             "{body}"
         );
+        if body.contains(COORDINATOR) {
+            assert!(only_skill(request) && body.contains("workflow-authoring"));
+        } else {
+            assert!(no_tools(request) && !body.contains("workflow-authoring"));
+        }
     }
     // Both Coordinator turns ran in one conversation: the second request carries the first.
     let second = requests
@@ -304,6 +325,82 @@ async fn telegram_topics_reach_their_persona_and_answers_return_to_the_same_topi
     assert!(general_reply.get("message_thread_id").is_none());
     let budget_reply = sent.iter().find(|b| b["text"] == "Budget here.").unwrap();
     assert_eq!(budget_reply["message_thread_id"], 9);
+}
+
+const SKILL_BODY: &str = "Help the owner specify a recurring process";
+
+fn calls_skill(name: &str) -> ResponseTemplate {
+    let chunk = json!({"choices": [{"index": 0, "finish_reason": "tool_calls",
+        "delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": {
+            "name": "skill", "arguments": json!({"name": name}).to_string()}}]}}]});
+    ResponseTemplate::new(200).set_body_raw(
+        format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+        "text/event-stream",
+    )
+}
+
+// Given the Coordinator and Budget, and a model that asks for the workflow-authoring skill
+// When the owner asks each of them to set up a workflow
+// Then the Coordinator loads the skill and answers with it in context, while Budget's request
+//   offers no skill tool and no catalog, and its call for the skill is refused
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_coordinator_loads_the_workflow_authoring_skill() {
+    let server = MockServer::start().await;
+    // Once the skill's text is in the conversation, answer; before, ask for the skill.
+    Mock::given(method("POST"))
+        .and(body_string_contains(SKILL_BODY))
+        .respond_with(says("Which event starts it?"))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_string_contains("\"role\":\"tool\""))
+        .respond_with(says("I cannot load that."))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(calls_skill("workflow-authoring"))
+        .with_priority(3)
+        .mount(&server)
+        .await;
+    let home = Home::new(&server);
+    let mut conversations = Conversations::open(&home.db()).unwrap();
+    conversations
+        .admit(Persona::Coordinator, &web("c"), "Set up a bill workflow", 1)
+        .unwrap();
+    conversations
+        .admit(Persona::Budget, &web("b"), "Set up a bill workflow", 2)
+        .unwrap();
+    let (host, dispatcher) = home.dispatcher();
+    assert_eq!(dispatcher.run_once().await.unwrap(), 2);
+    host.close().await;
+
+    let coordinator = conversations.thread(Persona::Coordinator).unwrap();
+    assert_eq!(coordinator[1].text, "Which event starts it?");
+    let requests = chat_requests(&server).await;
+    let (mine, budget): (Vec<_>, Vec<_>) = requests
+        .iter()
+        .partition(|r| r.to_string().contains(COORDINATOR));
+    assert!(mine.iter().all(|r| only_skill(r)));
+    assert!(
+        mine[0].to_string().contains("Skills are reusable"),
+        "catalog offered"
+    );
+    assert!(mine[0].to_string().contains("workflow-authoring"));
+    assert!(mine.last().unwrap().to_string().contains(SKILL_BODY));
+    for request in &budget {
+        let body = request.to_string();
+        assert!(no_tools(request), "{body}");
+        // The model's own call names the skill; nothing of the skill reaches Budget.
+        assert!(
+            !body.contains(SKILL_BODY) && !body.contains("Skills are reusable"),
+            "{body}"
+        );
+    }
+    let budget_thread = conversations.thread(Persona::Budget).unwrap();
+    assert_eq!(budget_thread.len(), 2);
+    assert_ne!(budget_thread[1].text, "Which event starts it?");
 }
 
 // Given a persona whose answer ends with a blocked action

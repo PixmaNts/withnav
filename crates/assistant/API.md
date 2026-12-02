@@ -97,8 +97,9 @@ the message first admitted and queues nothing new. Without it every POST is a ne
 
 `POST` only queues the message; the answer arrives later as a `message.created` event (re-read
 `GET /v1/ask`). `awaiting` lists the owner message IDs still waiting for an answer. A persona
-whose model fails three times answers with a notice (`failed: true`) instead. A persona has no
-tool: when a request needs an action it may not take, its answer carries `decision_id`, the
+whose model fails three times answers with a notice (`failed: true`) instead. No persona has a
+tool that acts (the Coordinator may only load its workflow-authoring instructions): when a
+request needs an action it may not take, its answer carries `decision_id`, the
 ID of one pending `approval` decision (options `Approve`, `Not now`) attached to a new open
 `request` item whose next actor is the owner. Answering it records the answer only; nothing is
 performed.

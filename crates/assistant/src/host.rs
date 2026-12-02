@@ -28,6 +28,8 @@ pub enum HostError {
     Timeout(Duration),
     #[error("the session's event stream ended before the turn did")]
     StreamEnded,
+    #[error("persona skills: {0}")]
+    Skills(String),
 }
 
 /// Where an external observation comes from. Each kind is its own source identity, distinct

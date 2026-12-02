@@ -59,7 +59,9 @@ pub struct PersonaPolicy {
     pub tools: &'static [&'static str],
 }
 
-const COORDINATOR_TOOLS: &[&str] = &[];
+/// The Coordinator may load its instruction skills (workflow authoring). Loading a skill only
+/// returns text; no other persona may load one.
+const COORDINATOR_TOOLS: &[&str] = &["skill"];
 const BUDGET_TOOLS: &[&str] = &[];
 const OPS_TOOLS: &[&str] = &[];
 const SHOPPER_TOOLS: &[&str] = &[];
@@ -118,7 +120,7 @@ impl PersonaPolicy {
 /// How a conversational persona reports an action it may not take. Every persona of this
 /// version is tool-less, so any effect beyond answering needs the owner: the runtime turns this
 /// one line into a single decision for the owner and never performs the action.
-pub const DECISION_PROTOCOL: &str = "You cannot act outside this conversation: you have no tool. \
+pub const DECISION_PROTOCOL: &str = "You cannot act outside this conversation: no tool of yours changes anything. \
 If the owner's request needs an action (paying, ordering, sending, deleting, changing a service \
 or an account), say what you would do, never claim it is done, and end your answer with exactly \
 one line `NEEDS_DECISION: <the action, in one short sentence>`. Otherwise do not write that line.";
@@ -220,8 +222,14 @@ mod tests {
             let agents = host.agents.as_ref().unwrap();
             assert!(agents.get(policy.agent_id).is_some());
             assert_eq!(host.contract.as_ref(), policy.contract);
-            assert!(policy.tools.is_empty(), "no tools are wired by this module");
-            assert!(matches!(host.tools, ToolCeiling::Only(ref names) if names.is_empty()));
+            let expected: &[&str] = if persona == Persona::Coordinator {
+                &["skill"]
+            } else {
+                &[]
+            };
+            assert_eq!(policy.tools, expected, "{persona:?}");
+            assert_eq!(host.tools, ToolCeiling::only(expected.iter().copied()));
+            assert_eq!(host.permits("skill"), persona == Persona::Coordinator);
             for name in ["write", "edit", "bash", "request_secret", "mcp__mail__send"] {
                 assert!(
                     !host.permits(name),

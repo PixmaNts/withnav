@@ -56,6 +56,8 @@ pub struct PersonaReply {
 /// The four conversational personas, each with its own running session service.
 pub struct PersonaHost {
     dirs: AssistantDirs,
+    /// The Coordinator's own working folder, the only one holding skills.
+    coordinator_workspace: PathBuf,
     services: BTreeMap<&'static str, (Persona, Service)>,
     model: Option<String>,
 }
@@ -77,6 +79,7 @@ impl PersonaHost {
                 path: root.clone(),
                 source,
             })?;
+        let coordinator_workspace = install_coordinator_skills(dirs, &root)?;
         let cache = Arc::new(ClientCache::new());
         let mut services = BTreeMap::new();
         for persona in CONVERSATIONAL {
@@ -94,6 +97,7 @@ impl PersonaHost {
         }
         Ok(Self {
             dirs: dirs.clone(),
+            coordinator_workspace,
             services,
             model,
         })
@@ -126,7 +130,7 @@ impl PersonaHost {
             .get(persona.id())
             .ok_or(HostError::StreamEnded)?;
         let model = self.model.clone();
-        let workspace = &self.dirs.workspace;
+        let workspace = self.workspace(persona);
         let agent = Some(persona.id());
         let id = match session {
             Some(id) => match service
@@ -156,12 +160,134 @@ impl PersonaHost {
         })
     }
 
+    /// The folder `persona`'s sessions work in. The Coordinator's holds its skills; the others
+    /// share the assistant's workspace, which holds none.
+    pub fn workspace(&self, persona: Persona) -> &std::path::Path {
+        if persona == Persona::Coordinator {
+            &self.coordinator_workspace
+        } else {
+            &self.dirs.workspace
+        }
+    }
+
     /// Stops every persona's sessions.
     pub async fn close(&self) {
         for (_, service) in self.services.values() {
             service.close_all().await;
         }
     }
+}
+
+/// The skills the Coordinator loads, by id, with their text. Embedded in the binary and written
+/// out at every start, so an upgrade replaces them and a local edit does not survive.
+pub const COORDINATOR_SKILLS: [(&str, &str); 1] = [(
+    "workflow-authoring",
+    include_str!("../assets/skills/workflow-authoring/SKILL.md"),
+)];
+
+/// Writes [`COORDINATOR_SKILLS`] under `<root>/coordinator/.agents/skills` and checks that the
+/// harness's skill discovery, run as for a Coordinator session, finds exactly them. Anything
+/// else (a `skills.paths` entry in `config.json`, a home inside a git checkout with its own
+/// skills) refuses the start rather than offering the Coordinator instructions nobody vetted.
+/// Returns the Coordinator's workspace.
+fn install_coordinator_skills(
+    dirs: &AssistantDirs,
+    root: &std::path::Path,
+) -> Result<PathBuf, HostError> {
+    let workspace = root.join("coordinator");
+    let skills = workspace.join(".agents").join("skills");
+    let io = |path: &std::path::Path, error: std::io::Error| {
+        HostError::Skills(format!("cannot write {}: {error}", path.display()))
+    };
+    for (id, text) in COORDINATOR_SKILLS {
+        let dir = skills.join(id);
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&dir).map_err(|e| io(&dir, e))?;
+        let path = dir.join("SKILL.md");
+        let staged = dir.join(".SKILL.md.new");
+        std::fs::write(&staged, text).map_err(|e| io(&staged, e))?;
+        std::fs::rename(&staged, &path).map_err(|e| io(&path, e))?;
+    }
+    let settings = withnav_harness::settings::load(&dirs.config_dir)
+        .map_err(|e| HostError::Skills(format!("cannot read config.json: {e}")))?;
+    let found = withnav_harness::agent::skills::Skills::load(
+        &dirs.session_config().rules_roots,
+        &workspace,
+        &settings,
+    );
+    let mut names: Vec<_> = found.listed().iter().map(|s| s.name.clone()).collect();
+    names.sort();
+    let mut expected: Vec<_> = COORDINATOR_SKILLS
+        .iter()
+        .map(|(id, _)| id.to_string())
+        .collect();
+    expected.sort();
+    if names != expected || found.len() != expected.len() {
+        return Err(HostError::Skills(format!(
+            "the Coordinator would see skills {names:?}, expected {expected:?}; remove skills.paths \
+             from config.json and keep the assistant's home outside a git checkout"
+        )));
+    }
+    validate_coordinator_skills(dirs, &found)?;
+    Ok(workspace)
+}
+
+/// The digest the harness gives a skill directory holding only `SKILL.md` with `text`: the
+/// same framing as its skill snapshot (length-prefixed relative path, then length-prefixed
+/// bytes, per file in path order).
+fn shipped_digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let path = "SKILL.md";
+    hasher.update((path.len() as u64).to_be_bytes());
+    hasher.update(path.as_bytes());
+    hasher.update((text.len() as u64).to_be_bytes());
+    hasher.update(text.as_bytes());
+    format!("sha256:{}", hex::encode(hasher.finalize()))
+}
+
+/// Records the owner's validation of each shipped Coordinator skill, bound to its location and
+/// to the digest of the exact bytes embedded in this binary. Installing the binary is the
+/// owner's approval of what it ships; a directory holding anything more than the shipped file
+/// has another digest and refuses the start, so the validation never covers foreign content.
+/// A validation of the same content the owner revoked stays revoked: the Coordinator is then
+/// refused the skill rather than re-approved behind the owner's back.
+fn validate_coordinator_skills(
+    dirs: &AssistantDirs,
+    found: &withnav_harness::agent::skills::Skills,
+) -> Result<(), HostError> {
+    use withnav_harness::permission::store::PermissionStore;
+    use withnav_harness::permission::validation::ValidationKind;
+    let failed = |e: withnav_harness::permission::store::Error| {
+        HostError::Skills(format!("skill validation: {e}"))
+    };
+    let store = PermissionStore::open(&dirs.data_dir).map_err(failed)?;
+    let existing = store.list_validations().map_err(failed)?;
+    for (id, text) in COORDINATOR_SKILLS {
+        let snapshot = found.snapshot(id).map_err(HostError::Skills)?;
+        let shipped = shipped_digest(text);
+        if snapshot.hash != shipped {
+            return Err(HostError::Skills(format!(
+                "{} holds more than the shipped skill {id}; remove the extra files",
+                snapshot.location
+            )));
+        }
+        let revoked = existing.iter().any(|v| {
+            v.kind == ValidationKind::Skill
+                && v.location == snapshot.location
+                && v.content_sha256 == shipped
+                && v.revoked_at.is_some()
+        });
+        if !revoked {
+            store
+                .validate(ValidationKind::Skill, id, &snapshot.location, &shipped)
+                .map_err(failed)?;
+        }
+    }
+    Ok(())
 }
 
 /// `persona`'s composition, with the configured default agent ([`crate::profile::AGENT`]) as a
@@ -190,6 +316,7 @@ fn service_composition(persona: Persona) -> Arc<HostComposition> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn each_service_composition_is_its_personas_alone() {
@@ -207,6 +334,112 @@ mod tests {
                 assert!(agents.get(other.id()).is_none());
             }
         }
+    }
+
+    fn home() -> (tempfile::TempDir, AssistantDirs) {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        dirs.create().unwrap();
+        (root, dirs)
+    }
+
+    fn validations(
+        dirs: &AssistantDirs,
+    ) -> Vec<withnav_harness::permission::validation::Validation> {
+        withnav_harness::permission::store::PermissionStore::open(&dirs.data_dir)
+            .unwrap()
+            .list_validations()
+            .unwrap()
+    }
+
+    // Given a fresh home
+    // When the persona host starts twice
+    // Then only the Coordinator's workspace holds the shipped skill, validated once for its
+    //   exact content, and the shared workspace holds none
+    #[tokio::test]
+    async fn the_shipped_skill_is_installed_and_validated_for_the_coordinator_only() {
+        let (_root, dirs) = home();
+        for _ in 0..2 {
+            let host = PersonaHost::start(&dirs, None).unwrap();
+            host.close().await;
+        }
+        let host = PersonaHost::start(&dirs, None).unwrap();
+        let settings = withnav_harness::settings::load(&dirs.config_dir).unwrap();
+        let roots = dirs.session_config().rules_roots;
+        for persona in CONVERSATIONAL {
+            let found = withnav_harness::agent::skills::Skills::load(
+                &roots,
+                host.workspace(persona),
+                &settings,
+            );
+            assert_eq!(
+                found.is_empty(),
+                persona != Persona::Coordinator,
+                "{persona:?}"
+            );
+        }
+        host.close().await;
+        let all = validations(&dirs);
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all[0].name, "workflow-authoring");
+        assert_eq!(
+            all[0].content_sha256,
+            shipped_digest(COORDINATOR_SKILLS[0].1)
+        );
+    }
+
+    // Given a file added next to the shipped skill, or a configured skills path
+    // When the persona host starts
+    // Then it refuses, and validates nothing
+    #[tokio::test]
+    async fn foreign_skill_content_refuses_the_start() {
+        let (_root, dirs) = home();
+        PersonaHost::start(&dirs, None).unwrap().close().await;
+        let extra = dirs
+            .data_dir
+            .join("personas/coordinator/.agents/skills/workflow-authoring/extra.md");
+        std::fs::write(&extra, "do something else").unwrap();
+        assert!(matches!(
+            PersonaHost::start(&dirs, None),
+            Err(HostError::Skills(_))
+        ));
+        std::fs::remove_file(&extra).unwrap();
+
+        let (_root, dirs) = home();
+        let other = dirs.data_dir.join("other-skills/rogue");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(
+            other.join("SKILL.md"),
+            "---\nname: rogue\ndescription: Not shipped.\n---\nDo things.",
+        )
+        .unwrap();
+        std::fs::write(
+            dirs.config_dir.join("config.json"),
+            json!({"skills": {"paths": [other.parent().unwrap()]}}).to_string(),
+        )
+        .unwrap();
+        assert!(matches!(
+            PersonaHost::start(&dirs, None),
+            Err(HostError::Skills(why)) if why.contains("rogue")
+        ));
+        assert!(validations(&dirs).is_empty());
+    }
+
+    // Given the owner revoked the shipped skill's validation
+    // When the persona host starts again
+    // Then the validation stays revoked
+    #[tokio::test]
+    async fn a_revoked_validation_is_not_renewed() {
+        let (_root, dirs) = home();
+        PersonaHost::start(&dirs, None).unwrap().close().await;
+        let store =
+            withnav_harness::permission::store::PermissionStore::open(&dirs.data_dir).unwrap();
+        let id = validations(&dirs)[0].id;
+        assert!(store.revoke_validation(id).unwrap());
+        PersonaHost::start(&dirs, None).unwrap().close().await;
+        let all = validations(&dirs);
+        assert_eq!(all.len(), 1);
+        assert!(all[0].revoked_at.is_some());
     }
 
     #[test]

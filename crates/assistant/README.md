@@ -210,8 +210,14 @@ automatically resent. There is no exactly-once guarantee or automatic ambiguous-
 ## Personas
 
 The Coordinator, Budget, Ops and Shopper each run in their own session service, over their own
-conversation database `data/personas/<persona>.db`, with their own contract and an empty tool
-ceiling. Each keeps one conversation, continued across restarts. A persona uses the model
+conversation database `data/personas/<persona>.db`, with their own contract and tool ceiling.
+Only the Coordinator holds a tool, `skill`, which loads instructions and changes nothing: its
+working folder `data/personas/coordinator` holds the `workflow-authoring` skill embedded in the
+binary, rewritten at each start and validated for that exact content (`assistant` records the
+validation in `data/withnav.db`; revoking it keeps it revoked). The start is refused if that
+folder holds anything more, or if `skills.paths` in `config.json` or a surrounding git
+checkout would offer the Coordinator another skill. Budget, Ops and Shopper have no tool and
+see no skill. Each keeps one conversation, continued across restarts. A persona uses the model
 `config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
 `assistant` agent's; `--model` overrides both.
 

@@ -404,7 +404,9 @@ impl TelegramGateway {
             CREATE TABLE IF NOT EXISTS telegram_tokens (
                 token TEXT PRIMARY KEY, key TEXT NOT NULL, choice TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS telegram_repairs (
-                key TEXT PRIMARY KEY, kind TEXT NOT NULL, chat INTEGER, topic INTEGER, persona TEXT);")?;
+                key TEXT PRIMARY KEY, kind TEXT NOT NULL, chat INTEGER, topic INTEGER, persona TEXT);
+            CREATE TABLE IF NOT EXISTS telegram_repair_deliveries (
+                repair_key TEXT NOT NULL, delivery_key TEXT NOT NULL, PRIMARY KEY(repair_key,delivery_key));")?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS telegram_bot (id TEXT PRIMARY KEY, singleton INTEGER UNIQUE CHECK(singleton=1));")?;
         if let Some((id, _)) = token.and_then(|t| t.split_once(':')) {
             ensure!(
@@ -434,6 +436,43 @@ impl TelegramGateway {
 
     pub fn health(&self) -> Result<TelegramHealth> {
         TelegramHealth::from_db(Some(&self.db), self.bot.is_some())
+    }
+
+    /// Retry only sends Telegram definitely rejected for an inaccessible destination. The caller
+    /// must have repaired the destination first. Ambiguous sends are never included.
+    pub fn retry_repaired_target(&mut self, chat: i64, topic: Option<i64>) -> Result<usize> {
+        ensure!(
+            chat == self.config.group_id,
+            "Telegram chat no longer matches configuration"
+        );
+        let (kind, key) = if let Some(topic) = topic {
+            ensure!(
+                topic == 1 || self.config.topics.contains_key(&topic),
+                "Telegram topic no longer matches configuration"
+            );
+            ("dead_topic", format!("dead_topic:{chat}:{topic}"))
+        } else {
+            ("dead_chat", format!("dead_chat:{chat}:0"))
+        };
+        let tx = self.db.transaction()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM telegram_repairs WHERE key=?)",
+            [&key],
+            |r| r.get(0),
+        )?;
+        ensure!(exists, "Telegram target does not need repair");
+        let changed = if kind == "dead_topic" {
+            tx.execute("UPDATE telegram_outbox SET state=CASE WHEN message IS NULL THEN 'queued' ELSE 'sent' END, retry_at=0 WHERE state='failed' AND chat=? AND topic=? AND key IN (SELECT delivery_key FROM telegram_repair_deliveries WHERE repair_key=?)", params![chat,topic,&key])?
+        } else {
+            tx.execute("UPDATE telegram_outbox SET state=CASE WHEN message IS NULL THEN 'queued' ELSE 'sent' END, retry_at=0 WHERE state='failed' AND chat=? AND key IN (SELECT delivery_key FROM telegram_repair_deliveries WHERE repair_key=?)", params![chat,&key])?
+        };
+        tx.execute(
+            "DELETE FROM telegram_repair_deliveries WHERE repair_key=?",
+            [&key],
+        )?;
+        tx.execute("DELETE FROM telegram_repairs WHERE key=?", [&key])?;
+        tx.commit()?;
+        Ok(changed)
     }
 
     /// Reconcile durable decisions, fired reminders and today's digest into delivery intents.
@@ -741,10 +780,9 @@ impl TelegramGateway {
                         continue;
                     }
                     Some(item) if self.topic_for(&item.persona_id) == Some(row.topic) => {}
-                    _ => {
-                        self.finish(&row.key, "failed", None, row.attempts, 0)?;
-                        continue;
-                    }
+                    // Leave a definite unsent row queued until its original mapping returns.
+                    // Moving it to a different topic could expose a message in the wrong place.
+                    _ => continue,
                 }
             }
             let mut body = json!({"chat_id":row.chat,"link_preview_options":{"is_disabled":true}});
@@ -764,7 +802,6 @@ impl TelegramGateway {
                         continue;
                     }
                     if self.topic_for(&decision.persona_id) != Some(row.topic) {
-                        self.finish(&row.key, "failed", None, row.attempts, 0)?;
                         continue;
                     }
                     let mut stmt = self.db.prepare(
@@ -852,6 +889,7 @@ impl TelegramGateway {
                     let key = format!("{kind}:{}:{}", row.chat, topic.unwrap_or_default());
                     let tx = self.db.transaction()?;
                     tx.execute("INSERT OR IGNORE INTO telegram_repairs(key,kind,chat,topic) VALUES(?,?,?,?)", params![key,kind,row.chat,topic])?;
+                    tx.execute("INSERT OR IGNORE INTO telegram_repair_deliveries(repair_key,delivery_key) VALUES(?,?)", params![key,row.key])?;
                     tx.execute("UPDATE telegram_outbox SET state='failed',message=?,attempts=?,retry_at=0 WHERE key=?", params![row.message,row.attempts,row.key])?;
                     tx.commit()?;
                 }

@@ -372,6 +372,42 @@ async fn rejected_topic_and_dead_chat_are_distinct_repairs_without_general_fallb
 }
 
 #[tokio::test]
+async fn explicitly_repaired_topic_retries_only_definite_rejections() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("work.db");
+    let server = MockServer::start().await;
+    Mock::given(path("/bot123:fake/sendMessage"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"ok":false,"error_code":400,"description":"Bad Request: message thread not found"})))
+        .mount(&server).await;
+    reply(&server, "getUpdates", json!([])).await;
+    let mut gateway = open(&db, &server);
+    gateway
+        .enqueue_notification("bill", "budget", "Invoice")
+        .unwrap();
+    gateway.step(now(1000), 0).await.unwrap();
+    gateway.db.execute("INSERT INTO telegram_outbox(key,owner,chat,topic,text,state) VALUES('ambiguous',7,-1001,9,'already uncertain','ambiguous')", []).unwrap();
+    drop(gateway);
+    server.reset().await;
+    reply(&server, "sendMessage", json!({"message_id":17})).await;
+    reply(&server, "getUpdates", json!([])).await;
+    let mut gateway = open(&db, &server);
+    assert_eq!(gateway.retry_repaired_target(-1001, Some(9)).unwrap(), 1);
+    assert!(gateway.health().unwrap().repair_needed.is_empty());
+    gateway.step(now(1001), 0).await.unwrap();
+    assert_eq!(gateway.health().unwrap().ambiguous_sends, 1);
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().ends_with("/sendMessage"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn long_decision_says_details_were_shortened_on_send_and_edit() {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("work.db");

@@ -25,6 +25,8 @@ pub const DAILY: &str = "daily";
 pub enum RoutineError {
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("workflow bridge: {0}")]
+    Workflow(String),
     #[error("cannot deliver to {path}: {source}")]
     Deliver {
         path: PathBuf,
@@ -47,6 +49,7 @@ pub struct TickReport {
     pub admitted: usize,
     pub analysed: usize,
     pub analysis_failures: Vec<String>,
+    pub workflow: crate::workflow::bridge::BridgeReport,
     pub digest_due: bool,
     pub digest_composed: bool,
     pub delivered: Vec<String>,
@@ -123,6 +126,11 @@ pub async fn tick(
             report.source_error = Some(error);
         }
     }
+
+    // Workflow processing uses admitted mail, not digest analysis status.
+    report.workflow = crate::workflow::bridge::run(assistant.dirs(), store, timeout)
+        .await
+        .map_err(|error| RoutineError::Workflow(error.to_string()))?;
 
     // 2. Analyse: each mail once, as an external observation, with no tool.
     for pending in store.pending()? {

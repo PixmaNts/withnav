@@ -26,6 +26,7 @@
 
 pub(crate) mod api;
 pub mod authoring;
+pub mod bridge;
 pub mod definition;
 pub mod extraction;
 pub mod mandate;

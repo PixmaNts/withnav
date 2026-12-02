@@ -336,9 +336,40 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
         &mut self.store
     }
 
+    /// Read the committed observation before starting an expensive asynchronous extraction.
+    pub(crate) fn observed(&self, mail: &UntrustedMail) -> Result<Option<Observed>> {
+        mail.validate_identity()
+            .map_err(WorkflowError::InvalidObservation)?;
+        Ok(get::<ObservationRecord>(
+            self.store.connection(),
+            OBSERVATION_KIND,
+            &observation_key(&self.workflow_id, mail),
+        )?
+        .map(|(record, _)| Observed {
+            duplicate: true,
+            outcome: record.outcome,
+        }))
+    }
+
+    /// Check current admission before handing untrusted mail to the model.
+    pub(crate) fn admission(&mut self) -> Result<std::result::Result<(), Refusal>> {
+        let wf = self.workflow_id.clone();
+        self.store
+            .transact(|tx| Ok(admit_current(tx, &wf)?.map(|_| ())))
+    }
+
     /// Observes one mail. A mail already observed by this workflow returns its recorded outcome
     /// without calling the extraction port. Extraction errors record nothing.
     pub fn observe(&mut self, mail: &UntrustedMail) -> Result<Observed> {
+        self.observe_inner(mail, false)
+    }
+
+    /// The bridge rechecks current authorization in the same transaction as all effects.
+    pub(crate) fn observe_authorized(&mut self, mail: &UntrustedMail) -> Result<Observed> {
+        self.observe_inner(mail, true)
+    }
+
+    fn observe_inner(&mut self, mail: &UntrustedMail, require_current: bool) -> Result<Observed> {
         mail.validate_identity()
             .map_err(WorkflowError::InvalidObservation)?;
         let key = observation_key(&self.workflow_id, mail);
@@ -365,6 +396,12 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                 return Ok(Observed {
                     duplicate: true,
                     outcome: record.outcome,
+                });
+            }
+            if require_current && let Err(refusal) = admit_current(tx, &wf)? {
+                return Ok(Observed {
+                    duplicate: false,
+                    outcome: Outcome::Blocked { refusal },
                 });
             }
             let outcome = match &extraction {

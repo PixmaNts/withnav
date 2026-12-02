@@ -152,62 +152,86 @@ impl Assistant {
         model: Option<&str>,
         timeout: Duration,
     ) -> Result<Reply, HostError> {
-        let id = self
-            .service
-            .create_session_as(&self.dirs.workspace, model, false, Some(profile::AGENT))
-            .await?;
-        // Subscribe before sending: the turn's events are read live, after the replay.
-        let mut subscription = self.service.subscribe(id, None).await?;
-        self.service
-            .send(Command {
-                command_id: ulid::Ulid::generate(),
-                session_id: id,
-                source_actor_id: source.into(),
-                target_actor_id: ROOT_ACTOR_ID.into(),
-                mode: DeliveryMode::NextTurn,
-                content: vec![ContentBlock::Text {
-                    text: prompt.to_owned(),
-                }],
-                created_at: std::time::SystemTime::now(),
-            })
-            .await?;
-        let mut live = subscription.live.take().ok_or(HostError::StreamEnded)?;
-        let mut text = String::new();
-        let wait = async {
-            while let Some(event) = live.recv().await {
-                match event.kind.as_str() {
-                    "llm.response" => {
-                        if let Some(said) = event.payload["message"]["text"].as_str()
-                            && !said.is_empty()
-                        {
-                            text = said.to_owned();
-                        }
-                    }
-                    "turn.end" => {
-                        return Ok(event.payload["outcome"]
-                            .as_str()
-                            .unwrap_or("unknown")
-                            .to_owned());
-                    }
-                    _ => {}
-                }
-            }
-            Err(HostError::StreamEnded)
-        };
-        let outcome = tokio::time::timeout(timeout, wait)
-            .await
-            .map_err(|_| HostError::Timeout(timeout))??;
-        Ok(Reply {
-            session_id: id,
-            outcome,
-            text,
-        })
+        run_turn(
+            &self.service,
+            &self.dirs,
+            profile::AGENT,
+            source,
+            prompt,
+            model,
+            timeout,
+        )
+        .await
     }
 
     /// Stops every session and the MCP servers.
     pub async fn close(&self) {
         self.service.close_all().await;
     }
+}
+
+pub(crate) async fn run_turn(
+    service: &Service,
+    dirs: &AssistantDirs,
+    agent: &str,
+    source: &str,
+    prompt: &str,
+    model: Option<&str>,
+    timeout: Duration,
+) -> Result<Reply, HostError> {
+    let id = service
+        .create_session_as(&dirs.workspace, model, false, Some(agent))
+        .await?;
+    // Subscribe before sending: the turn's events are read live, after the replay.
+    let mut subscription = service.subscribe(id, None).await?;
+    service
+        .send(Command {
+            command_id: ulid::Ulid::generate(),
+            session_id: id,
+            source_actor_id: source.into(),
+            target_actor_id: ROOT_ACTOR_ID.into(),
+            mode: DeliveryMode::NextTurn,
+            content: vec![ContentBlock::Text {
+                text: prompt.to_owned(),
+            }],
+            created_at: std::time::SystemTime::now(),
+        })
+        .await?;
+    let mut live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+    let mut text = String::new();
+    let wait = async {
+        while let Some(event) = live.recv().await {
+            match event.kind.as_str() {
+                "llm.response" => {
+                    if let Some(said) = event.payload["message"]["text"].as_str()
+                        && !said.is_empty()
+                    {
+                        text = said.to_owned();
+                    }
+                }
+                "turn.end" => {
+                    return Ok(event.payload["outcome"]
+                        .as_str()
+                        .unwrap_or("unknown")
+                        .to_owned());
+                }
+                _ => {}
+            }
+        }
+        Err(HostError::StreamEnded)
+    };
+    let outcome = match tokio::time::timeout(timeout, wait).await {
+        Ok(result) => result?,
+        Err(_) => {
+            let _ = service.close_session(id).await;
+            return Err(HostError::Timeout(timeout));
+        }
+    };
+    Ok(Reply {
+        session_id: id,
+        outcome,
+        text,
+    })
 }
 
 #[cfg(test)]

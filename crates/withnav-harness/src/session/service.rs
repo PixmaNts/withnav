@@ -384,6 +384,7 @@ pub struct Service {
     pub(crate) child_operations: Arc<Mutex<HashMap<SessionId, CancellationToken>>>,
     catalog: crate::provider::catalog::ModelCatalog,
     pub client_cache: Arc<crate::provider::openai::ClientCache>,
+    preparation_snapshot: Option<Arc<resolve::PreparationConfig>>,
     /// The shadow goal checks of every root session: the one running, the recent starts.
     pub(super) goal_checks: Arc<super::goal_check::GoalChecks>,
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
@@ -666,6 +667,35 @@ impl Service {
         host: Arc<crate::agent::host::HostComposition>,
         client_cache: Arc<crate::provider::openai::ClientCache>,
     ) -> Result<Self, ServerError> {
+        Self::with_composition_inner(config, hooks, host, client_cache, None)
+    }
+
+    /// Construct an isolated service from a fixed settings and catalog snapshot. This service
+    /// never starts MCP servers from the live settings file. The caller owns transport policy.
+    pub fn with_pinned_composition(
+        config: SessionConfig,
+        hooks: Arc<dyn SessionHooks>,
+        host: Arc<crate::agent::host::HostComposition>,
+        client_cache: Arc<crate::provider::openai::ClientCache>,
+        settings: crate::settings::Settings,
+        catalog: crate::provider::config::ModelsConfig,
+    ) -> Result<Self, ServerError> {
+        let path = config.models_path.clone().unwrap_or_default();
+        let snapshot = resolve::PreparationConfig {
+            settings,
+            catalog,
+            path,
+        };
+        Self::with_composition_inner(config, hooks, host, client_cache, Some(snapshot))
+    }
+
+    fn with_composition_inner(
+        config: SessionConfig,
+        hooks: Arc<dyn SessionHooks>,
+        host: Arc<crate::agent::host::HostComposition>,
+        client_cache: Arc<crate::provider::openai::ClientCache>,
+        snapshot: Option<resolve::PreparationConfig>,
+    ) -> Result<Self, ServerError> {
         // No fallback: a conversation that cannot be saved is not served.
         let mut history =
             super::store::HistoryStore::open(&config.history_db).map_err(ServerError::History)?;
@@ -687,9 +717,12 @@ impl Service {
             .active_child_counts()
             .map_err(ServerError::History)?;
         let catalog = crate::provider::catalog::ModelCatalog::new(Some(config.data_dir.clone()));
-        let mcp = crate::mcp::McpManager::start(
-            &crate::settings::load(&config.config_dir).unwrap_or_default(),
-        );
+        let mcp_settings = if snapshot.is_some() {
+            crate::settings::Settings::default()
+        } else {
+            crate::settings::load(&config.config_dir).unwrap_or_default()
+        };
+        let mcp = crate::mcp::McpManager::start(&mcp_settings);
         let sessions = Arc::new(Mutex::new(HashMap::new()));
         let mcp_bridge = Arc::new(super::mcp::McpBridge::start(&mcp, &sessions));
         let secrets = Arc::new(crate::secrets::SecretStore::open(&config.data_dir));
@@ -720,6 +753,7 @@ impl Service {
             child_operations: Arc::default(),
             catalog,
             client_cache,
+            preparation_snapshot: snapshot.map(Arc::new),
             goal_checks: Arc::default(),
             permission_reviews: Arc::default(),
             #[cfg(test)]
@@ -2822,13 +2856,15 @@ impl Service {
                 session_id: session_id.to_string(),
             }) as crate::agent::images::SharedLoader
         });
-        actor.compaction_decision = compaction_decision(
-            self.config.models_path.as_deref(),
-            &workspace,
-            &self.config,
-            session_id,
-            self.client_cache.clone(),
-        );
+        if self.preparation_snapshot.is_none() {
+            actor.compaction_decision = compaction_decision(
+                self.config.models_path.as_deref(),
+                &workspace,
+                &self.config,
+                session_id,
+                self.client_cache.clone(),
+            );
+        }
         actor.compaction_catalog = Some(self.catalog.clone());
         actor.yolo = execution.yolo;
         // The review reads the file once per session. A word it does not know turns the review
@@ -2895,11 +2931,13 @@ impl Service {
         if let Some((_, _, captain_task, _, _, _)) = &child_policy {
             actor.captain_task = captain_task.clone();
         }
-        if let Ok((models, _)) = crate::provider::config::load_models(
-            self.config.models_path.as_deref(),
-            &workspace,
-            &self.config.config_dir,
-        ) {
+        if self.preparation_snapshot.is_none()
+            && let Ok((models, _)) = crate::provider::config::load_models(
+                self.config.models_path.as_deref(),
+                &workspace,
+                &self.config.config_dir,
+            )
+        {
             let settings = crate::settings::load(&self.config.config_dir)
                 .map_err(|e| ServerError::History(e.to_string()))?;
             actor.compaction_chunk_tokens = settings
@@ -3096,7 +3134,7 @@ impl Service {
         {
             emitter = emitter.with_permission_mirror(session_id, parent_id, parent.sequencer);
         }
-        let root_watchdog = if child_parent.is_none() {
+        let root_watchdog = if child_parent.is_none() && self.preparation_snapshot.is_none() {
             Some(self.prepare_root_watchdog(&workspace, session_id)?)
         } else {
             None

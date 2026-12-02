@@ -93,6 +93,8 @@ Kinds are `persona.created`, `item.created`, `item.updated`, `item.completed`, `
 outbox for the item's mapped persona topic; an overdue reminder is labelled late. A stable
 reminder key prevents duplicate intents after restart. An uncertain Telegram send remains
 ambiguous and is not retried automatically; firing is not proof of delivery.
+Telegram CLI health also reports `repair_needed` entries for unmapped personas and targets
+rejected as deleted or inaccessible. This health is not yet available through the HTTP API.
 
 ## JSON types
 

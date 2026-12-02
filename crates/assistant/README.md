@@ -185,7 +185,10 @@ updates for at most 24 hours; `gap_at` warns when a long interruption may have l
 Delivery retries definite failures; an uncertain send is recorded as ambiguous and is not
 automatically resent. Fired reminders are reconciled to their item's mapped persona topic using
 a stable key, including after a restart between firing and enqueueing. An overdue reminder is
-labelled late. There is no exactly-once guarantee or automatic ambiguous-send repair.
+labelled late. Health reports unmapped personas and Telegram-rejected chats or topics as
+repair-needed; it does not reroute them to General. Decision messages that exceed Telegram's
+limit say they are shortened and point to the full details in the web app. There is no
+exactly-once guarantee or automatic ambiguous-send repair.
 
 ## Thunderbird capability probe
 

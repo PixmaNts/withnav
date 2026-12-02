@@ -189,6 +189,9 @@ labelled late. Health reports unmapped personas and Telegram-rejected chats or t
 repair-needed; it does not reroute them to General. Decision messages that exceed Telegram's
 limit say they are shortened and point to the full details in the web app. There is no
 exactly-once guarantee or automatic ambiguous-send repair.
+Rejected chat/topic deliveries stay failed until a caller confirms repair and invokes the
+`retry_repaired_target` gateway method; no CLI or web repair action is available yet. Old
+repair entries do not clear automatically when a target is changed.
 
 ## Thunderbird capability probe
 

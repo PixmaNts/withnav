@@ -6,6 +6,9 @@ pairing exchange, `/v1/*` routes require a valid browser session or `Authorizati
 it with a cryptographic random source; never put it in a URL or give it to the browser. Static
 assets are public but contain no data.
 
+Host setup for the local chat and Instinct models, Thunderbird MCP, Telegram bot and topics,
+listener, and browser pairing is in the [assistant README](README.md).
+
 Times are UTC Unix **milliseconds** unless specified otherwise. Fields with `?` are nullable.
 IDs are opaque strings. JSON shown below is the complete top-level shape; nested types follow.
 

@@ -4,6 +4,7 @@
 //! environment, not by a command-line argument or URL.
 
 use axum::http::{HeaderMap, header};
+use subtle::ConstantTimeEq;
 
 pub(crate) const SESSION_COOKIE: &str = "assistant_session";
 
@@ -57,11 +58,7 @@ pub fn authorized(headers: &HeaderMap, expected: &str) -> bool {
     if provided.len() != expected.len() {
         return false;
     }
-    let difference = provided
-        .bytes()
-        .zip(expected.bytes())
-        .fold(0u8, |difference, (a, b)| difference | (a ^ b));
-    std::hint::black_box(difference) == 0
+    bool::from(provided.as_bytes().ct_eq(expected.as_bytes()))
 }
 
 #[cfg(test)]
@@ -76,6 +73,11 @@ mod tests {
         assert!(validate_token("short").is_err());
         assert!(validate_token("1234567890123456789012345678901\n").is_err());
         let mut headers = HeaderMap::new();
+        assert!(!authorized(&headers, token));
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer 12345678901234567890123456789013"),
+        );
         assert!(!authorized(&headers, token));
         headers.insert(
             header::AUTHORIZATION,

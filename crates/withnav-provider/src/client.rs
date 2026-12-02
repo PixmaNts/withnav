@@ -13,7 +13,7 @@ use crate::error::ProviderError;
 use crate::opaque::{OpaqueItem, Producer, retain_for};
 use crate::openai::{ChatMessage, ChatRequest, ClientCache};
 use crate::reasoning_details;
-use crate::{AssistantMessage, StreamDelta, extract_error_message, start_and_consume_turn};
+use crate::{AssistantMessage, StreamDelta, extract_error_message};
 
 /// The largest model list accepted.
 const MAX_CATALOG_BYTES: usize = 2_000_000;
@@ -26,6 +26,7 @@ pub struct ModelClient {
     headers: Vec<(String, String)>,
     api_key: String,
     http: reqwest::Client,
+    stream_limit: Option<usize>,
 }
 
 impl std::fmt::Debug for ModelClient {
@@ -54,6 +55,7 @@ impl ModelClient {
                 .collect(),
             api_key,
             http: cache.get(provider_name, provider)?,
+            stream_limit: cache.is_pinned().then_some(64 * 1024),
         })
     }
 
@@ -210,7 +212,7 @@ impl ModelClient {
                 .send(),
         )
         .await??;
-        start_and_consume_turn(response, cancel, on_delta)
+        crate::start_and_consume_turn_bounded(response, cancel, on_delta, self.stream_limit)
             .await
             .map_err(|error| scrub_echoed_reasoning(error, &request))
     }

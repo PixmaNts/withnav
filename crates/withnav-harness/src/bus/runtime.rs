@@ -2684,6 +2684,9 @@ fn bounded(message: &str, cap: usize) -> String {
 /// Coarse typed error-code vocabulary for `turn.end{error}` payloads.
 fn error_code(err: &AgentError) -> String {
     match err {
+        AgentError::Provider(crate::provider::error::ProviderError::StreamLimitExceeded) => {
+            "provider_stream_limit".to_string()
+        }
         AgentError::Provider(_) => "provider".to_string(),
         AgentError::Tool(_) => "tool".to_string(),
         AgentError::Config(_) => "config".to_string(),

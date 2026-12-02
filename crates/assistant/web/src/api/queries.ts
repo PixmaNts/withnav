@@ -25,6 +25,7 @@ export const keys = {
   routes: ["routes"] as const,
   routed: ["routed"] as const,
   conversations: ["conversations"] as const,
+  telegram: ["telegram"] as const,
   ask: ["ask"] as const,
   dev: ["dev"] as const,
 };
@@ -40,7 +41,7 @@ const AFFECTS: Record<string, string[]> = {
   handoff: ["work-item"],
   reminder: ["work-item", "work-items"],
   undo: ITEM,
-  decision: ["today", "decisions", "work-item"],
+  decision: ["today", "decisions", "work-item", "telegram"],
   suggestion: ["today", "suggestions", "work-item", "work-items"],
   activity: ["activities", "work-item", "work-items"],
   source: ["today", "sources", "workflows"],
@@ -106,6 +107,7 @@ export const usePersonas = () => useQuery({ queryKey: keys.personas, queryFn: ap
 export const useRoutes = () => useQuery({ queryKey: keys.routes, queryFn: api.routes });
 export const useRouted = () => useQuery({ queryKey: keys.routed, queryFn: api.routed });
 export const useConversations = () => useQuery({ queryKey: keys.conversations, queryFn: api.conversations });
+export const useTelegram = () => useQuery({ queryKey: keys.telegram, queryFn: () => api.telegram!(), enabled: !!api.telegram, refetchInterval: 30_000 });
 export const useAskThread = () => useQuery({ queryKey: keys.ask, queryFn: api.askThread });
 
 /** A mutation that refreshes every query once it settles. */

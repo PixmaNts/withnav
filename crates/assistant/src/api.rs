@@ -34,6 +34,8 @@ pub struct ApiState {
     token: Arc<str>,
     /// Woken when an owner message is admitted, so the persona dispatcher answers it now.
     ask_wakeup: Option<Arc<tokio::sync::Notify>>,
+    telegram: Option<crate::gateway::telegram::TelegramConfig>,
+    telegram_enabled: bool,
 }
 
 impl ApiState {
@@ -44,12 +46,24 @@ impl ApiState {
             db,
             token: token.into(),
             ask_wakeup: None,
+            telegram: None,
+            telegram_enabled: false,
         })
     }
 
     /// Wakes `wakeup` after each admitted Ask message.
     pub fn with_ask_wakeup(mut self, wakeup: Arc<tokio::sync::Notify>) -> Self {
         self.ask_wakeup = Some(wakeup);
+        self
+    }
+
+    pub fn with_telegram(
+        mut self,
+        config: Option<crate::gateway::telegram::TelegramConfig>,
+        enabled: bool,
+    ) -> Self {
+        self.telegram = config;
+        self.telegram_enabled = enabled;
         self
     }
 
@@ -72,6 +86,7 @@ pub fn router(state: ApiState) -> Router {
         .merge(workflow_edit::routes())
         .route("/v1/team", get(team))
         .route("/v1/sources", get(sources))
+        .route("/v1/channels/telegram", get(telegram_channel))
         .route("/v1/events", get(events))
         .route("/v1/decisions", get(decisions))
         .route("/v1/suggestions", get(suggestions))
@@ -463,6 +478,16 @@ async fn ask_send(
     let mut thread = thread_of(&state, Persona::Coordinator)?;
     thread["message"] = json!(admitted.message);
     Ok((StatusCode::ACCEPTED, Json(thread)).into_response())
+}
+
+async fn telegram_channel(State(state): State<ApiState>) -> Result<Json<Value>, BrowserError> {
+    tokio::task::spawn_blocking(move || {
+        crate::channels::telegram(&state.db, state.telegram.as_ref(), state.telegram_enabled)
+    })
+    .await
+    .map_err(|_| BrowserError)?
+    .map(Json)
+    .map_err(|_| BrowserError)
 }
 
 async fn events(

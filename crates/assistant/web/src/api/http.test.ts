@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, CSRF_HEADER, createHttpApi, facts, localClock } from "./http";
 import { affectedRoots } from "./queries";
+import { fmtDay } from "@/lib/format";
 import type { WireDecision, WireItem, WireMessage, WirePersona, WireSourceHealth, WireSuggestion, WireToday } from "./wire";
 
 // A recorded server: the JSON of crates/assistant/API.md for a small household, answered by a
@@ -106,6 +107,15 @@ function server(state = household(), override: (method: string, path: string) =>
 const make = (s = server()) => ({ s, api: createHttpApi({ fetch: s.fetch, now: () => NOW }) });
 
 describe("HttpApi reads", () => {
+  it("reads actual Telegram channel state and keeps conversations unavailable", async () => {
+    const channel = { enabled: true, health: { status: "ok", last_poll_at: 100 }, routes: [{ topic_id: 99, persona_id: "custom" }], history: [{ id: 1, topic_id: 42, persona_id: "custom", recorded_at: null, delivery_state: "sent", decision_status: "answered", answered_via: "web" }] };
+    const { api, s } = make(server(household(), (_method, path) => path === "/v1/channels/telegram" ? { body: channel } : undefined));
+    expect(await api.telegram!()).toEqual(channel);
+    expect(await api.conversations()).toEqual([]);
+    expect(s.calls.at(-1)?.path).toBe("/v1/channels/telegram");
+    const failed = make(server(household(), (_method, path) => path === "/v1/channels/telegram" ? { status: 500 } : undefined));
+    await expect(failed.api.telegram!()).rejects.toBeInstanceOf(ApiError);
+  });
   it("maps decision records: status, answer via/at in ISO, withdrawn reason, evidence labels", async () => {
     const { api } = make();
     const ds = await api.decisions();
@@ -171,6 +181,47 @@ describe("HttpApi reads", () => {
       { key: "Shops", value: "A, B" },
     ]);
   });
+
+  it("converts only known two-decimal currencies and keeps legacy amounts in major units", () => {
+    const clock = localClock();
+    for (const currency of ["AUD", "CAD", "CHF", "DKK", "EUR", "GBP", "NOK", "SEK", "USD"]) {
+      const expected = currency === "EUR" ? "€82.50" : currency === "GBP" ? "£82.50" : currency === "USD" ? "$82.50" : `82.50 ${currency}`;
+      expect(facts({ amount_minor: 8250, currency }, clock)).toEqual([{ key: "Amount", value: expected }]);
+    }
+    for (const currency of ["JPY", "KWD", "BHD", "TND", "XYZ"]) {
+      expect(facts({ amount_minor: 8250, currency }, clock)).toEqual([{ key: "Amount", value: `8250 minor units ${currency}` }]);
+    }
+    expect(facts({ amount: 82.5, currency: "EUR" }, clock)).toEqual([{ key: "Amount", value: "€82.50" }]);
+  });
+
+  it("uses an invoice's civil due date consistently instead of shifting its UTC instant", async () => {
+    const s = server();
+    const bill = s.state.items[0]!;
+    bill.due_at = Date.UTC(2026, 11, 3, 23);
+    bill.facts = { amount_minor: 8250, currency: "EUR", due_at: bill.due_at, due_date: "2026-12-04" };
+    const { api } = make(s);
+    const listed = (await api.workItems()).find((i) => i.id === "bill")!;
+    const detail = await api.workItem("bill");
+    const move = (await api.decisions()).find((d) => d.id === "move:bill")!;
+    expect(listed.when_label).toBe("Fri 4 Dec");
+    expect(listed.status).toBe("Your move · due Fri 4 Dec");
+    expect(detail.when_label).toBe("Fri 4 Dec");
+    expect(detail.facts).toEqual([{ key: "Amount", value: "€82.50" }, { key: "Due", value: "Fri 4 Dec" }]);
+    expect(move.when_label).toBe("due Fri 4 Dec");
+  });
+
+  it("falls back to the timestamp for missing or invalid civil dates", async () => {
+    const s = server();
+    const bill = s.state.items[0]!;
+    bill.due_at = Date.UTC(2026, 11, 3, 23);
+    const expected = fmtDay(new Date(bill.due_at).toISOString(), localClock());
+    const { api } = make(s);
+    for (const due_date of [undefined, "2026-02-30"]) {
+      bill.facts = { due_date };
+      expect((await api.workItem("bill")).when_label).toBe(expected);
+      expect((await api.decisions()).find((d) => d.id === "move:bill")!.when_label).toBe(`due ${expected}`);
+    }
+  });
 });
 
 describe("HttpApi commands", () => {
@@ -216,7 +267,7 @@ describe("HttpApi commands", () => {
 
   it("keeps screens whose endpoints don't exist yet on an explicit fallback", async () => {
     const { api } = make();
-    expect(api.features).toEqual({ ask: true, workflowEdit: true, channels: false });
+    expect(api.features).toEqual({ ask: true, workflowEdit: true, channels: true });
     expect(api.dev).toBeUndefined();
   });
 
@@ -259,7 +310,7 @@ describe("HttpApi commands", () => {
 
 describe("live update routing", () => {
   it("refetches only the queries a change kind touches; an unknown kind refetches everything", () => {
-    expect([...affectedRoots(["decision.answered"])!]).toEqual(["today", "decisions", "work-item"]);
+    expect([...affectedRoots(["decision.answered"])!]).toEqual(["today", "decisions", "work-item", "telegram"]);
     expect(affectedRoots(["source.changed"])!.has("sources")).toBe(true);
     expect([...affectedRoots(["message.created"])!]).toEqual(["ask"]);
     expect(affectedRoots(["something.new"])).toBeNull();

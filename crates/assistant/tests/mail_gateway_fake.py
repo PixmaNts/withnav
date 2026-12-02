@@ -49,8 +49,19 @@ for line in sys.stdin:
             assert args == {}
             payload = [{"id": "fake-account", "type": "imap"}, {"id": "other-account", "type": "imap"}]
         elif name == "listFolders":
-            assert args in ({}, {"accountId": "fake-account", "folderPath": folder})
-            payload = [{"accountId": "fake-account", "path": folder, "totalMessages": old + recent}, {"accountId": "other-account", "path": "fake://other"}]
+            assert args in ({}, {"folderPath": folder})
+            good = {"accountId": "fake-account", "path": folder, "totalMessages": old + recent}
+            wrong = {"accountId": "other-account", "path": folder, "totalMessages": old + recent}
+            if not args:
+                payload = [good, {"accountId": "other-account", "path": "fake://other"}]
+            elif mode == "wrong-account":
+                payload = [wrong]
+            elif mode == "duplicate-scope":
+                payload = [good, wrong]
+            elif mode == "missing-scope":
+                payload = []
+            else:
+                payload = [good]
         elif name == "refreshFolder":
             payload = {"success": True, "status": "loaded", "folderPath": folder,
                        "updateConfirmed": mode != "unconfirmed", "totalAfter": old + recent}

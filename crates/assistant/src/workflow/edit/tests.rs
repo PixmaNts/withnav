@@ -159,6 +159,8 @@ fn draft_survives_restart_replays_real_input_and_leaves_old_reminders_pinned() {
                 currency: "EUR".into(),
                 reference: mail.message_id.clone(),
                 due_at: Some(10 * DAY),
+
+                due_date: None,
             }))
         }
     }

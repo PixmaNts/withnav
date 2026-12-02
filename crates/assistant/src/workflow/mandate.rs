@@ -126,26 +126,33 @@ pub fn set_mandate(
     mandate: &StandingMandate,
     now: i64,
 ) -> domain::Result<()> {
-    store.transact(|tx| {
-        domain::require(tx, "persona", &mandate.persona_id)?;
-        let record = MandateRecord {
-            mandate: mandate.clone(),
-            granted_via: owner.via.clone(),
-            granted_at: now,
-        };
-        match get::<MandateRecord>(tx, MANDATE_KIND, &mandate.persona_id)? {
-            Some((_, rev)) => update(
-                tx,
-                MANDATE_KIND,
-                &mandate.persona_id,
-                rev,
-                &record,
-                "workflow_mandate.updated",
-                now,
-            ),
-            None => insert(tx, MANDATE_KIND, &mandate.persona_id, None, &record, now),
-        }
-    })
+    store.transact(|tx| set_mandate_in(tx, owner, mandate, now))
+}
+
+pub(crate) fn set_mandate_in(
+    tx: &Transaction<'_>,
+    owner: &OwnerGrant,
+    mandate: &StandingMandate,
+    now: i64,
+) -> domain::Result<()> {
+    domain::require(tx, "persona", &mandate.persona_id)?;
+    let record = MandateRecord {
+        mandate: mandate.clone(),
+        granted_via: owner.via.clone(),
+        granted_at: now,
+    };
+    match get::<MandateRecord>(tx, MANDATE_KIND, &mandate.persona_id)? {
+        Some((_, rev)) => update(
+            tx,
+            MANDATE_KIND,
+            &mandate.persona_id,
+            rev,
+            &record,
+            "workflow_mandate.updated",
+            now,
+        ),
+        None => insert(tx, MANDATE_KIND, &mandate.persona_id, None, &record, now),
+    }
 }
 
 pub(crate) const VERSION_GRANT_KIND: &str = "workflow_version_grant";

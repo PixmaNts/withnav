@@ -6,6 +6,9 @@ pairing exchange, `/v1/*` routes require a valid browser session or `Authorizati
 it with a cryptographic random source; never put it in a URL or give it to the browser. Static
 assets are public but contain no data.
 
+Host setup for the local chat and Instinct models, Thunderbird MCP, Telegram bot and topics,
+listener, and browser pairing is in the [assistant README](README.md).
+
 Times are UTC Unix **milliseconds** unless specified otherwise. Fields with `?` are nullable.
 IDs are opaque strings. JSON shown below is the complete top-level shape; nested types follow.
 
@@ -47,6 +50,7 @@ the cookie. Do not serve untrusted apps on that host name.
 | `GET /v1/workflows/{id}` | `{workflow: Workflow, versions: WorkflowVersion[], runs: WorkflowRun[], studio: {trigger, allowed: string[], never: string[], steps, has_graph} \| null}`; `allowed` is the current grant intersected with the persona mandate |
 | `GET /v1/team` | `{personas: Persona[], items: WorkItem[], workflows: Workflow[]}` |
 | `GET /v1/sources` | `{sources: SourceHealth[]}` |
+| `GET /v1/channels/telegram` | `{enabled, health, routes, history}`: configured topic IDs and persona IDs, Telegram health, and up to 100 most recently inserted delivery intents |
 | `GET /v1/decisions?window=all\|recent` | `{decisions: Decision[]}`; default `all` |
 | `GET /v1/suggestions?window=all\|recent` | `{suggestions: Suggestion[]}`; default `all` |
 
@@ -78,6 +82,12 @@ closes its watch. Later evidence can be added to a completed item without reopen
 Answering a workflow-owned decision also resolves its permitted local effect atomically. Other
 decisions only record the answer. Neither kind pays a bill or repairs a service; use the separate
 completion command when the owner marks an item done.
+
+An authenticated `paid` message in Budget's Telegram topic or web Ask records the owner's
+statement for the sole open tracked Budget bill, using the same completion command and reminder
+cancellation as the web. Multiple open tracked bills create one Budget decision; its answer
+selects the bill. The shortcut accepts only the exact word `paid` and never executes a payment.
+The payment reply currently does not expose the completion undo token.
 
 ## Ask and persona conversations
 
@@ -152,6 +162,27 @@ Kinds are `persona.created`, `item.created`, `item.updated`, `item.completed`, `
 reminders into its outbox for the item's mapped persona topic; an overdue reminder is labelled
 late. A stable reminder key prevents duplicate intents after restart. An uncertain Telegram send
 remains ambiguous and is not retried automatically; firing is not proof of delivery.
+Telegram health includes `status`, `last_poll_at`, `retry_at`, `failed_deliveries`,
+`ambiguous_sends` and `repair_needed`. Telegram health times are Unix **seconds**, and zero
+`retry_at` means no scheduled retry; null means no state was recorded. Poll status, gap, and
+retry are global to the database and cannot be attributed to the currently configured owner or
+group (`poll_scope: "unattributed"`). Delivery counts and history are scoped to the configured
+owner and group; without that configuration counts are null and history empty. Delivery repair
+targets are included only when linked to a delivery of that owner and group. Unmapped personas
+are computed afresh from pending decisions and fired reminders for open items; route changes are
+computed from those same records and the current owner/group's queued, unsent intent. The reads
+share a read-only SQLite snapshot. Historical repair rows without owner attribution are omitted
+(`unattributed_repairs_omitted: true`); consult local CLI health for a complete historical list.
+No chat IDs are returned. Routes reflect in-memory
+configuration, including the coordinator's General topic, not delivery history.
+
+History lists **recorded delivery intents**, not confirmed sends, using the recorded topic and
+current canonical decision status and answer surface when available. `done_outcome` is `sent`
+when a `done` intent has a recorded Telegram message ID, otherwise `retired`; other states carry
+null. `recorded_at` is null because delivery times are not recorded; insertion order is not proof
+of send time. Persona comes from the canonical decision or reminder's item, or the coordinator
+for digest intents; other notifications have unknown persona. No message text, message IDs,
+callback tokens, credentials or raw mail are exposed. Persona conversations are available through the thread endpoints.
 
 ## JSON types
 
@@ -210,6 +241,13 @@ configured.
 These routes use the same owner authentication and browser CSRF checks as the rest of `/v1`.
 `WorkflowEdit`, `EditSuggestions` and `DecisionGraph` use the shapes in `web/src/api/types.ts`.
 
+`GET /v1/workflows/invoice-setup` returns the fixed setup proposal, its separate version
+permissions and Budget standing mandate, and the mail scope. To activate it, the authenticated
+owner sends `POST /v1/workflows/invoice-setup` with exactly the returned `proposal`,
+`version_permissions` and `standing_mandate`. Both grants are recorded atomically with version 1
+and its active pointer. The workflow may process previously admitted mail as well as future mail.
+Setup refuses an existing invoice workflow or Budget mandate rather than silently overwriting it.
+
 | Endpoint | Body | Result |
 | --- | --- | --- |
 | `GET /v1/workflows/{id}/edit` | — | Latest visible `WorkflowEdit`, or `null` |
@@ -240,3 +278,5 @@ Activation cannot grant a persona mandate. Revert preserves history and the gran
 it does not unwind effects already performed. Closed or superseded review IDs cannot activate.
 SSE additionally emits `workflow_edit.created`, `.reviewed`, `.activated`, `.reverted`, `.closed`,
 `workflow.reverted` and `workflow_version_grant.created`.
+
+The periodic pass connects admitted mail to authorized invoice workflows and resumes their continuations.

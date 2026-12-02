@@ -59,13 +59,15 @@ program runs with the assistant user's privileges, not in an OS sandbox.
 ```json
 {
   "mailbox": { "name": "fixture", "dir": "/absolute/path/to/mailbox" },
-  "digest": { "at": "07:30", "utc_offset": "+01:00" },
+  "digest": { "at": "07:30", "time_zone": "Europe/Paris" },
   "outbox": "/absolute/path/to/outbox"
 }
 ```
 
-`outbox` is optional (default `data/outbox`). The time zone is a fixed UTC offset: no time-zone
-database is read, so daylight saving time needs the offset edited.
+`outbox` is optional (default `data/outbox`). Use an IANA `time_zone` to follow daylight saving
+time. The legacy `utc_offset` remains accepted instead, but never alongside `time_zone`.
+For a spring gap the requested time moves forward by the size of the gap; for a fall fold the
+earlier occurrence is used. Only the current local day's digest is composed after downtime.
 
 The mailbox of this version is **synthetic**: a folder of `*.json` files, one message each,
 which the assistant reads and never changes:
@@ -82,6 +84,10 @@ One pass (`assistant tick`) does, in order:
 1. **Read** the messages after the stored cursor. The new mail, the advanced cursor and the
    source's health are written in one transaction. If the folder or any file cannot be read,
    nothing is admitted and the source is recorded as **not checked**.
+   Admitted mail is also processed separately by each active, authorized invoice workflow.
+   Its extraction requires a numeric loopback HTTP model and never falls back to a cloud model;
+   the workflow records each observation and its effects together. A loopback server could
+   still forward data elsewhere, so its deployment must prevent that.
 2. **Analyse** each new mail in its own session, sent as an external observation
    (`observation:mail`), never as the owner's message, with the configured model and no tool.
    The answer must be one JSON record (`category`, a one-line `summary`, `action_needed`,
@@ -114,9 +120,38 @@ assistant telegram-whoami
 - `status` prints the work store: each source's health and cursor, mail by status, digests and
   where they were delivered. It also shows Telegram health and queued instructions.
 
-The model is the one `config.json` assigns to the `assistant` agent, or `--model`. There is no
-fallback model: point `models.json` at a local OpenAI-compatible endpoint to keep mail on the
-machine.
+The model is the one `config.json` assigns to the `assistant` agent, or `--model`. Invoice
+extraction requires a loopback endpoint; the separate digest analysis does not enforce that
+restriction. Point its model at a local endpoint to keep its mail analysis on the machine.
+
+For invoice tracking, configure both a local chat model and a local SystemOne-compatible
+Instinct endpoint in the assistant's own `config/models.json`:
+
+```json
+{
+  "providers": {
+    "local": {"base_url": "http://127.0.0.1:8080/v1", "api_key_env": "ASSISTANT_LOCAL_KEY"},
+    "instinct": {"base_url": "http://127.0.0.1:8081/v1", "api_key_env": "ASSISTANT_INSTINCT_KEY"}
+  },
+  "models": {
+    "local/chat": {"provider": "local", "model": "chat", "context_window": 32768, "supports_tools": true},
+    "instinct/judge": {"provider": "instinct", "model": "judge", "api": "systemone"}
+  }
+}
+```
+
+Assign them in `config/config.json`:
+
+```json
+{"default_agent":"assistant", "agents":{"assistant":{"model":"local/chat"}},
+ "layers":{"instinct":"instinct/judge"}}
+```
+
+Set both named environment variables for the service to the keys expected by the local servers
+(if they require no key, use a non-secret placeholder). Instinct is called at
+`http://127.0.0.1:8081/v1/systemone`; it is not an OpenAI chat-completions endpoint. Invoice
+extraction and Instinct require numeric loopback HTTP endpoints, no custom headers, and no
+fallback. A local forwarding proxy can still send mail elsewhere; operate trusted services.
 
 ### Demonstration
 
@@ -163,6 +198,19 @@ assistant --home $H status
 The key comes from the variable `api_key_env` names (any value for a local server that checks
 none); check that no cloud key is set in the environment the binary runs in.
 
+Invoice extraction accepts an explicit UTC timestamp or a date-only deadline. A date-only
+deadline is interpreted at local midnight in the configured `digest.time_zone` (or the legacy
+fixed offset). If midnight is skipped or repeated, the earlier occurrence is selected and a
+gap moves forward by its size. Reminder leads are elapsed durations, not calendar days. Date
+normalization is model output: an unknown year must not be invented, and malformed dates are
+rejected rather than scheduled.
+
+The invoice classification uses fixed Instinct score thresholds: below 0.2 is recorded as
+not a bill, 0.2–below 0.8 asks the owner, and 0.8 or above proposes a bill. These scores are
+not calibrated probabilities. When classification and extraction disagree, the mail remains
+pending; an unavailable Instinct is retried rather than treated as a negative. A review with
+missing extracted details cannot create a bill automatically.
+
 ## Use it from a browser
 
 With `assistant serve` running, run `assistant pair` on the server (use the same `--home`, if
@@ -185,29 +233,55 @@ for the remote-access and cookie rules.
    ID; it maps to the Coordinator. Treat these IDs as private.
 3. Add the following to `config/assistant.json`, alongside `mailbox` and `digest`:
 
-   ```json
-   "telegram": {
+    ```json
+    "telegram": {
      "owner_id": 123456,
      "group_id": -1001234567890,
      "topics": { "42": "budget", "43": "ops", "44": "shopper" }
-   }
-   ```
+    }
+    ```
+
+    This is a property of the enclosing JSON object, for example:
+
+    ```json
+    {
+      "mailbox": {"name":"family", "thunderbird":{"account_id":"ACCOUNT_ID", "folder_path":"FOLDER_PATH", "mcp":{"type":"http", "url":"http://HOST:PORT/mcp"}}},
+      "digest": {"at":"07:30", "time_zone":"Europe/Paris"},
+      "telegram": {"owner_id":123456, "group_id":-1001234567890, "topics":{"42":"budget", "43":"ops", "44":"shopper"}}
+    }
+    ```
 
 4. Set `ASSISTANT_TELEGRAM_BOT_TOKEN` in the assistant service's environment and start `serve`.
    `tick` performs one non-blocking poll. No token or no Telegram configuration disables the
    gateway; `health` and `status` report `disabled`.
+
+The optional top-level `telegram_api_base` in `assistant.json` can point to a numeric-loopback
+HTTP Bot API server, for example `http://127.0.0.1:9000`. Omit it for Telegram's official API.
+Tokens are sent to that endpoint: use only a local server you trust.
 
 Decisions go only to their mapped persona's topic, with General reserved for the Coordinator.
 The first valid answer on the web or Telegram wins; a resolved or withdrawn card is edited in
 place. Accepted owner text is an authenticated instruction: General goes to the Coordinator
 (the same conversation as the web app's Ask), a mapped topic to its persona, and the answer is
 queued for the same topic. A message in an unmapped topic, or longer than 8000 characters, gets
-a short notice instead. See [Personas](#personas). Telegram retains
+a short notice instead. The exact owner message `paid` in Budget (or web Ask) marks the
+one open tracked Budget bill paid; when more than one is open, Budget asks which bill.
+This records the owner's statement and does not make a payment. See [Personas](#personas). Telegram retains
 updates for at most 24 hours; `gap_at` warns when a long interruption may have lost updates.
 Delivery retries definite failures; an uncertain send is recorded as ambiguous and is not
 automatically resent. Fired reminders are reconciled to their item's mapped persona topic using
 a stable key, including after a restart between firing and enqueueing. An overdue reminder is
-labelled late. There is no exactly-once guarantee or automatic ambiguous-send repair.
+labelled late. Health reports unmapped personas and Telegram-rejected chats or topics as
+repair-needed; it does not reroute them to General. Decision messages that exceed Telegram's
+limit say they are shortened and point to the full details in the web app. There is no
+exactly-once guarantee or automatic ambiguous-send repair.
+Before delivering queued notifications the worker attempts to drain and admit pending Telegram
+updates. If that check fails, is rate-limited or exceeds its bounded pass, delivery waits until
+the next successful check. A payment arriving after the check or after a send starts can still race
+the reminder; Telegram does not provide an atomic transaction with the local work store.
+Rejected chat/topic deliveries stay failed until a caller confirms repair and invokes the
+`retry_repaired_target` gateway method; no CLI or web repair action is available yet. Old
+repair entries do not clear automatically when a target is changed.
 
 ## Personas
 
@@ -304,12 +378,19 @@ and replace the date window with the verified native cursor.
   nothing here claims remote exactly-once delivery.
 - The mail body is kept in `work.db` and in the analysis session's history, with no retention
   policy yet.
-- One mailbox, one daily digest routine and a fixed UTC offset. The invoice workflow engine is
+- One mailbox and one daily digest routine. The invoice workflow engine is
   deliberately fixed: it does not execute arbitrary workflow steps or pay a bill.
-- A web Ask message is not mirrored to Telegram General, nor a Telegram reply quoted against the
+- The `paid` shortcut recognizes only that exact English word, not arbitrary payment instructions.
+  A web Ask message is not mirrored to Telegram General, nor a Telegram reply quoted against the
   owner's message.
 
 ## Editing an invoice workflow
+
+On a new home, initialize the fixed invoice workflow before editing it. An authenticated
+`GET /v1/workflows/invoice-setup` previews the exact version permissions and Budget's standing
+mandate; send the returned proposal and both permission lists in an authenticated `POST` to the
+same path to approve them. This also makes all previously admitted mail eligible for processing.
+See [Invoice workflow authoring](API.md#invoice-workflow-authoring). There is no setup screen yet.
 
 In Studio, open an active invoice workflow and try “Remind me two days earlier”. Confirm that
 it applies to new invoices, inspect the TOML diff and replay results, then activate. Existing

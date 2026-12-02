@@ -54,6 +54,21 @@ CREATE TABLE IF NOT EXISTS mail_departure (
     message_id TEXT NOT NULL,
     PRIMARY KEY (source, message_id)
 );
+CREATE TABLE IF NOT EXISTS workflow_mail (
+    workflow_id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    PRIMARY KEY (workflow_id, source, message_id)
+);
+CREATE TABLE IF NOT EXISTS workflow_mail_order (
+    workflow_id TEXT NOT NULL, source TEXT NOT NULL, message_id TEXT NOT NULL,
+    sequence INTEGER NOT NULL, PRIMARY KEY (workflow_id, source, message_id)
+);
+CREATE TABLE IF NOT EXISTS workflow_mail_sequence (id INTEGER PRIMARY KEY CHECK(id = 1), value INTEGER NOT NULL);
+INSERT OR IGNORE INTO workflow_mail_sequence(id, value) VALUES (1, 0);
 CREATE TABLE IF NOT EXISTS mail_baseline (
     source TEXT NOT NULL,
     scope TEXT NOT NULL,
@@ -342,6 +357,132 @@ impl WorkStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// All admitted mail, independently of digest status, in bounded batches.
+    pub(crate) fn workflow_pending(
+        &self,
+        workflow_id: &str,
+        limit: usize,
+    ) -> Result<Vec<Pending>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT m.source, m.message_id, m.received_at, m.sender, m.subject, m.body
+             FROM mail m LEFT JOIN workflow_mail w ON w.workflow_id = ?1
+                AND w.source = m.source AND w.message_id = m.message_id
+             WHERE w.status IS NULL OR w.status = 'pending' OR EXISTS (
+                 SELECT 1 FROM assistant_domain_entities o WHERE o.kind = 'workflow_observation'
+                 AND json_extract(o.body, '$.workflow_id') = ?1
+                 AND json_extract(o.body, '$.source') = m.source
+                 AND json_extract(o.body, '$.message_id') = m.message_id
+                 AND json_extract(o.body, '$.outcome.outcome') = 'unchecked') OR (w.status = 'failed' AND EXISTS (
+                 SELECT 1 FROM assistant_domain_entities o WHERE o.kind = 'workflow_observation'
+                 AND json_extract(o.body, '$.workflow_id') = ?1
+                 AND json_extract(o.body, '$.source') = m.source
+                 AND json_extract(o.body, '$.message_id') = m.message_id
+                 AND json_extract(o.body, '$.outcome.outcome') != 'blocked'))
+             ORDER BY COALESCE((SELECT sequence FROM workflow_mail_order o WHERE o.workflow_id = ?1 AND o.source = m.source AND o.message_id = m.message_id), 0), m.received_at, m.source, m.message_id LIMIT ?2",
+        )?;
+        let rows = statement.query_map(
+            params![workflow_id, i64::try_from(limit).unwrap_or(i64::MAX)],
+            |r| {
+                let received: String = r.get(2)?;
+                let received_at = OffsetDateTime::parse(&received, &Rfc3339).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        2,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?;
+                Ok(Pending {
+                    source: r.get(0)?,
+                    mail: Mail {
+                        message_id: r.get(1)?,
+                        received_at,
+                        sender: r.get(3)?,
+                        subject: r.get(4)?,
+                        body: r.get(5)?,
+                    },
+                })
+            },
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub(crate) fn workflow_result(
+        &self,
+        workflow: &str,
+        pending: &Pending,
+        result: WorkflowMailResult,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE workflow_mail_sequence SET value = value + 1 WHERE id = 1",
+            [],
+        )?;
+        let mail = crate::workflow::UntrustedMail::from_mail(&pending.source, &pending.mail);
+        let key = crate::workflow::runtime::observation_key(workflow, &mail);
+        let observed: Option<String> = tx.query_row("SELECT body FROM assistant_domain_entities WHERE kind = 'workflow_observation' AND id = ?1", [&key], |r| r.get(0)).optional()?;
+        let result = if let Some(body) = observed {
+            let value: serde_json::Value = serde_json::from_str(&body).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            if value
+                .pointer("/outcome/outcome")
+                .and_then(serde_json::Value::as_str)
+                == Some("blocked")
+            {
+                WorkflowMailResult::Blocked
+            } else {
+                WorkflowMailResult::Done
+            }
+        } else {
+            // Completion is justified only by a committed observation. A concurrent legacy
+            // retry may have removed the observation after another worker read it.
+            if matches!(result, WorkflowMailResult::Done) {
+                WorkflowMailResult::Unavailable
+            } else {
+                result
+            }
+        };
+        let (status, attempts, error) = match result {
+            WorkflowMailResult::Done => ("done", 0, None),
+            WorkflowMailResult::Blocked => ("failed", 0, Some("workflow refused the observation")),
+            WorkflowMailResult::Invalid => ("pending", 1, Some("invalid extraction")),
+            WorkflowMailResult::Unavailable => ("pending", 0, Some("local extraction unavailable")),
+            WorkflowMailResult::DecisionUnavailable => (
+                "pending",
+                0,
+                Some("instinct decision unavailable; unchecked"),
+            ),
+        };
+        tx.execute(
+            "INSERT INTO workflow_mail (workflow_id, source, message_id, status, attempts, last_error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (workflow_id, source, message_id) DO UPDATE SET
+                 status = CASE WHEN excluded.status = 'pending' AND workflow_mail.status = 'done' THEN 'pending'
+                     WHEN excluded.status = 'done' THEN 'done'
+                    WHEN workflow_mail.status != 'pending' THEN workflow_mail.status
+                    WHEN excluded.status = 'failed' THEN 'failed'
+                    WHEN workflow_mail.attempts + excluded.attempts >= ?7 THEN 'failed' ELSE 'pending' END,
+                attempts = CASE WHEN workflow_mail.status = 'pending' THEN workflow_mail.attempts + excluded.attempts ELSE workflow_mail.attempts END,
+                last_error = CASE WHEN excluded.status = 'done' THEN NULL WHEN workflow_mail.status = 'pending' THEN excluded.last_error ELSE workflow_mail.last_error END",
+            params![workflow, pending.source, pending.mail.message_id, status, attempts, error, MAX_ATTEMPTS],
+        )?;
+        tx.execute("INSERT INTO workflow_mail_order(workflow_id, source, message_id, sequence) VALUES (?1, ?2, ?3, (SELECT value FROM workflow_mail_sequence WHERE id = 1)) ON CONFLICT(workflow_id, source, message_id) DO UPDATE SET sequence = excluded.sequence", params![workflow, pending.source, pending.mail.message_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn workflow_last_attempt(&self, workflow: &str) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(sequence), 0) FROM workflow_mail_order WHERE workflow_id = ?1",
+            [workflow],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn processed(
         &self,
         source: &str,
@@ -567,8 +708,28 @@ impl WorkStore {
                 digests.push(row?);
             }
         }
-        Ok(json!({"sources": sources, "mail": mail, "digests": digests}))
+        let workflow_mail = {
+            let mut statement = self.conn.prepare("SELECT workflow_id, status, COUNT(*) FROM workflow_mail GROUP BY workflow_id, status ORDER BY workflow_id, status")?;
+            let rows = statement.query_map([], |r| Ok(json!({"workflow_id":r.get::<_, String>(0)?, "status":r.get::<_, String>(1)?, "count":r.get::<_, i64>(2)?})))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let workflow_failures = {
+            let mut statement = self.conn.prepare("SELECT workflow_id, source, message_id, status, attempts, last_error FROM workflow_mail WHERE last_error IS NOT NULL ORDER BY workflow_id, source, message_id LIMIT 100")?;
+            let rows = statement.query_map([], |r| Ok(json!({"workflow_id":r.get::<_, String>(0)?, "source":r.get::<_, String>(1)?, "message_id":r.get::<_, String>(2)?, "status":r.get::<_, String>(3)?, "attempts":r.get::<_, i64>(4)?, "error":r.get::<_, String>(5)?})))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(
+            json!({"sources": sources, "mail": mail, "digests": digests, "workflow_mail": workflow_mail, "workflow_failures": workflow_failures}),
+        )
     }
+}
+
+pub(crate) enum WorkflowMailResult {
+    Done,
+    Blocked,
+    Invalid,
+    Unavailable,
+    DecisionUnavailable,
 }
 
 fn timestamp_millis(at: OffsetDateTime) -> i64 {

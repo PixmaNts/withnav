@@ -1,10 +1,14 @@
 //! Owner HTTP boundary for workflow authoring. Mounted inside the shared auth/CSRF layer.
 
 use super::*;
-use crate::workflow::{OwnerGrant, edit, studio};
+use crate::workflow::{OwnerGrant, edit, setup, studio};
 
 pub(super) fn routes() -> Router<ApiState> {
     Router::new()
+        .route(
+            "/v1/workflows/invoice-setup",
+            get(setup_review).post(setup_activate),
+        )
         .route("/v1/workflows/{id}/edit", get(current).post(start))
         .route("/v1/workflows/{id}/edit-suggestions", get(suggestions))
         .route("/v1/workflows/{id}/graph", get(graph))
@@ -12,6 +16,37 @@ pub(super) fn routes() -> Router<ApiState> {
         .route("/v1/workflow-edits/{id}/activate", post(activate))
         .route("/v1/workflow-edits/{id}/revert", post(revert))
         .route("/v1/workflow-edits/{id}/discard", post(discard))
+}
+
+async fn setup_review() -> Json<Value> {
+    Json(setup::review())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Setup {
+    proposal: String,
+    version_permissions: Vec<String>,
+    standing_mandate: Vec<String>,
+}
+
+async fn setup_activate(
+    State(state): State<ApiState>,
+    Extension(via): Extension<Authenticated>,
+    Json(body): Json<Setup>,
+) -> ApiResult {
+    let workflow = operate(state, move |db| {
+        setup::activate(
+            db,
+            &owner(via),
+            &body.proposal,
+            &body.version_permissions,
+            &body.standing_mandate,
+            now(),
+        )
+    })
+    .await?;
+    Ok(Json(json!({"workflow": workflow})))
 }
 
 fn owner(via: Authenticated) -> OwnerGrant {

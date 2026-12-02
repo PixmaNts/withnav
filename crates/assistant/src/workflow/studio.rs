@@ -174,8 +174,13 @@ pub(crate) fn graph(store: &DomainStore, id: &str) -> Result<Value> {
             }
             Outcome::ReceiptUnmatched => (1, "receipt", "Receipt", "No matching bill", None),
             Outcome::Ignored => (2, "ignore", "Unrelated", "No workflow effect", None),
-            // A blocked outcome alone doesn't establish which extraction branch was taken.
-            Outcome::Blocked { .. } => continue,
+            // Neither outcome establishes which extraction branch was taken.
+            Outcome::Blocked { .. }
+            | Outcome::Unchecked { .. }
+            | Outcome::InvoiceReview { .. }
+            | Outcome::ReceiptNeedsReview { .. } => {
+                continue;
+            }
         };
         samples.push(json!({"id":seq.to_string(),"label":format!("{kind} · {result}"),
             "taken":["mail:0>extract",format!("extract:{port}>{target}")],

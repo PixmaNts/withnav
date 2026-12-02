@@ -4,13 +4,12 @@
 //! ```json
 //! {
 //!   "mailbox": { "name": "fixture", "dir": "/abs/path/to/messages" },
-//!   "digest": { "at": "07:30", "utc_offset": "+01:00" },
+//!   "digest": { "at": "07:30", "time_zone": "Europe/Paris" },
 //!   "outbox": "/abs/path/to/outbox"
 //! }
 //! ```
 //!
-//! The time zone is a fixed UTC offset: no time-zone database is read, so a change to or from
-//! daylight saving time needs the offset edited.
+//! A named IANA time zone follows daylight saving time. Legacy fixed offsets remain supported.
 
 use std::path::{Path, PathBuf};
 
@@ -48,6 +47,7 @@ struct Raw {
     #[serde(default)]
     outbox: Option<PathBuf>,
     telegram: Option<TelegramConfig>,
+    telegram_api_base: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,7 +62,8 @@ struct RawMailbox {
 #[serde(deny_unknown_fields)]
 struct RawDigest {
     at: String,
-    utc_offset: String,
+    utc_offset: Option<String>,
+    time_zone: Option<String>,
 }
 
 /// The read, validated settings.
@@ -75,11 +76,13 @@ pub struct Settings {
     pub thunderbird: Option<ThunderbirdConfig>,
     /// The local time of day the digest becomes due.
     pub digest_at: Time,
-    /// The owner's offset from UTC, which decides the local day and time.
-    pub utc_offset: UtcOffset,
+    /// The zone used to decide the local day and the scheduled instant.
+    pub time_zone: jiff::tz::TimeZone,
     /// Where the local delivery adapter writes digests.
     pub outbox: PathBuf,
     pub telegram: Option<TelegramConfig>,
+    /// Optional numeric loopback Bot API endpoint, useful with a local Bot API server.
+    pub telegram_api_base: Option<String>,
 }
 
 impl Settings {
@@ -125,20 +128,53 @@ impl Settings {
         if !outbox.is_absolute() {
             return Err(invalid("outbox must be an absolute path".into()));
         }
+        if let Some(base) = &raw.telegram_api_base {
+            let parsed = reqwest::Url::parse(base)
+                .map_err(|_| invalid("invalid telegram_api_base".into()))?;
+            let is_loopback = parsed
+                .host_str()
+                .and_then(|s| s.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
+                .is_some_and(|ip| ip.is_loopback());
+            if parsed.scheme() != "http"
+                || !is_loopback
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+            {
+                return Err(invalid("telegram_api_base must be a numeric loopback HTTP URL without credentials, query or fragment".into()));
+            }
+        }
+        let time_zone = match (raw.digest.time_zone, raw.digest.utc_offset) {
+            (Some(name), None) => jiff::tz::TimeZone::get(&name)
+                .map_err(|_| invalid(format!("unknown digest.time_zone '{name}'")))?,
+            (None, Some(offset)) => {
+                let parsed = parse_offset(&offset).ok_or_else(|| {
+                    invalid(format!(
+                        "digest.utc_offset '{offset}' is not +HH:MM or -HH:MM"
+                    ))
+                })?;
+                jiff::tz::TimeZone::fixed(
+                    jiff::tz::Offset::from_seconds(parsed.whole_seconds())
+                        .map_err(|_| invalid("digest.utc_offset is out of range".into()))?,
+                )
+            }
+            _ => {
+                return Err(invalid(
+                    "digest requires exactly one of time_zone or utc_offset".into(),
+                ));
+            }
+        };
         Ok(Self {
             mailbox_name: name.to_owned(),
             mailbox_dir,
             thunderbird,
             digest_at: parse_time(&raw.digest.at)
                 .ok_or_else(|| invalid(format!("digest.at '{}' is not HH:MM", raw.digest.at)))?,
-            utc_offset: parse_offset(&raw.digest.utc_offset).ok_or_else(|| {
-                invalid(format!(
-                    "digest.utc_offset '{}' is not +HH:MM or -HH:MM",
-                    raw.digest.utc_offset
-                ))
-            })?,
+            time_zone,
             outbox,
             telegram: raw.telegram,
+            telegram_api_base: raw.telegram_api_base,
         })
     }
 }
@@ -181,9 +217,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok.digest_at, Time::from_hms(7, 30, 0).unwrap());
-        assert_eq!(ok.utc_offset, UtcOffset::from_hms(-5, -30, 0).unwrap());
+        assert_eq!(
+            ok.time_zone,
+            jiff::tz::TimeZone::fixed(
+                jiff::tz::offset(-5)
+                    .checked_sub(jiff::SignedDuration::from_mins(30))
+                    .unwrap()
+            )
+        );
         assert_eq!(ok.outbox, data.join("outbox"));
         assert!(ok.telegram.is_none());
+        let local = Settings::parse(path, r#"{"mailbox":{"name":"fixture","dir":"/m"},"digest":{"at":"07:30","time_zone":"UTC"},"telegram_api_base":"http://127.0.0.1:9000"}"#, data).unwrap();
+        assert_eq!(
+            local.telegram_api_base.as_deref(),
+            Some("http://127.0.0.1:9000")
+        );
         let configured = Settings::parse(
             path,
             r#"{"mailbox":{"name":"fixture","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+00:00"},"telegram":{"owner_id":7,"group_id":-1001,"topics":{"9":"budget"}}}"#,
@@ -198,8 +246,12 @@ mod tests {
             r#"{"mailbox":{"name":"f","dir":"m"},"digest":{"at":"07:30","utc_offset":"+01:00"}}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"7:30","utc_offset":"+01:00"}}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"01:00"}}"#,
+            r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","time_zone":"Not/AZone"}}"#,
+            r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","time_zone":"Europe/Paris","utc_offset":"+01:00"}}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"x":1}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"telegram":{"owner_id":7,"group_id":-1001,"token":"not-allowed"}}"#,
+            r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"telegram_api_base":"https://example.com"}"#,
+            r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"telegram_api_base":"http://user@127.0.0.1"}"#,
         ] {
             assert!(Settings::parse(path, bad, data).is_err(), "{bad}");
         }

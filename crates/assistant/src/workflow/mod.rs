@@ -6,6 +6,7 @@
 //! definition, step or permission is refused, never approximated.
 //!
 //! - [`model`]: the typed mail observation, the extraction port and the clock.
+//! - [`extraction`]: an async local model adapter that prepares a synchronous extraction port.
 //! - [`mandate`]: effects, standing mandates and the authority a run acts under.
 //! - [`definition`]: the one workflow definition this runtime accepts.
 //! - [`runtime`]: admission, deduplication, continuation and owner answers.
@@ -20,16 +21,20 @@
 //! - A run is pinned to the workflow version it was admitted under; activating a later version
 //!   changes neither its steps nor its grant.
 //! - Each effect needs both the persona's typed standing mandate and the pinned version's grant.
-//! - Nothing here pays, sends, deletes or calls an outside service.
+//! - The runtime never pays, sends or deletes; the separate extraction adapter contacts only its
+//!   configured loopback endpoint, whose operator must ensure it does not forward mail elsewhere.
 
 pub(crate) mod api;
 pub mod authoring;
+pub mod bridge;
 pub mod definition;
 pub(crate) mod edit;
 pub mod edit_tools;
+pub mod extraction;
 pub mod mandate;
 pub mod model;
 pub mod runtime;
+pub(crate) mod setup;
 pub(crate) mod studio;
 
 #[cfg(test)]

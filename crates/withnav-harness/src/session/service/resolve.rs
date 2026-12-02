@@ -134,6 +134,7 @@ pub(crate) struct Offer {
     pub known: bool,
 }
 
+#[derive(Debug, Clone)]
 pub(super) struct PreparationConfig {
     pub settings: crate::settings::Settings,
     pub catalog: crate::provider::config::ModelsConfig,
@@ -152,6 +153,9 @@ impl Service {
         &self,
         workspace: &Path,
     ) -> Result<PreparationConfig, ServerError> {
+        if let Some(snapshot) = &self.preparation_snapshot {
+            return Ok(snapshot.as_ref().clone());
+        }
         let settings = crate::settings::load(&self.config.config_dir)
             .map_err(|e| ServerError::History(e.to_string()))?;
         let (catalog, path) = load_models(

@@ -286,6 +286,234 @@ async fn queued_reminder_is_not_sent_after_item_is_completed() {
 }
 
 #[tokio::test]
+async fn owner_paid_text_is_queued_and_does_not_complete_bill_or_cancel_reminder() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("work.db");
+    let mut domain = DomainStore::open(&db).unwrap();
+    domain.insert_persona(&serde_json::from_value(json!({"id":"budget","name":"Budget","role":"budget","topic":"Budget","may":[],"asks_first":[]})).unwrap(), 1).unwrap();
+    domain.insert_item(&serde_json::from_value(json!({"id":"bill","title":"Invoice","status":"open","persona_id":"budget","next_actor":"owner","waiting_for":"Payment","why":"Invoice","facts":{},"created_at":1})).unwrap(), 1).unwrap();
+    domain.insert_reminder(&serde_json::from_value(json!({"id":"reminder","item_id":"bill","due_at":1001000,"status":"pending","message":"Invoice due","fired_at":null})).unwrap(), 1).unwrap();
+
+    let server = MockServer::start().await;
+    let mut paid = message(7, -1001, Some(9));
+    paid["text"] = json!("paid");
+    reply(
+        &server,
+        "getUpdates",
+        json!([{"update_id":1,"message":paid}]),
+    )
+    .await;
+    reply(&server, "sendMessage", json!({"message_id":17})).await;
+    let mut gateway = open(&db, &server);
+    gateway.step(now(1000), 0).await.unwrap();
+    assert_eq!(gateway.instructions(10).unwrap()[0].1.text, "paid");
+    assert_eq!(domain.item("bill").unwrap().unwrap().status, "open");
+    assert_eq!(domain.fire_due(1001000).unwrap().len(), 1);
+    gateway.reconcile(None).unwrap();
+    gateway.step(now(1001), 0).await.unwrap();
+    let sends = server.received_requests().await.unwrap();
+    let send = sends
+        .iter()
+        .find(|r| r.url.path().ends_with("/sendMessage"))
+        .unwrap()
+        .body_json::<Value>()
+        .unwrap();
+    assert_eq!(send["message_thread_id"], 9);
+    assert!(send["text"].as_str().unwrap().contains("Invoice due"));
+    drop(gateway);
+    let gateway = open(&db, &server);
+    assert_eq!(gateway.instructions(10).unwrap().len(), 1);
+    assert_eq!(domain.item("bill").unwrap().unwrap().status, "open");
+}
+
+#[tokio::test]
+async fn missing_reminder_topic_is_visible_until_mapping_is_repaired() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("work.db");
+    let mut domain = DomainStore::open(&db).unwrap();
+    domain.insert_persona(&serde_json::from_value(json!({"id":"budget","name":"Budget","role":"budget","topic":"Budget","may":[],"asks_first":[]})).unwrap(), 1).unwrap();
+    domain.insert_item(&serde_json::from_value(json!({"id":"bill","title":"Invoice","status":"open","persona_id":"budget","next_actor":"owner","waiting_for":"Payment","why":"Invoice","facts":{},"created_at":1})).unwrap(), 1).unwrap();
+    domain.insert_reminder(&serde_json::from_value(json!({"id":"reminder","item_id":"bill","due_at":1000000,"status":"pending","message":"Invoice due","fired_at":null})).unwrap(), 1).unwrap();
+    domain.fire_due(1000000).unwrap();
+    let server = MockServer::start().await;
+    let mut unmapped = config();
+    unmapped.topics.clear();
+    let mut gateway =
+        TelegramGateway::open_at(&db, unmapped, Some("123:fake"), &server.uri()).unwrap();
+    gateway.reconcile(None).unwrap();
+    let health = TelegramHealth::read(&db, true).unwrap();
+    assert_eq!(health.repair_needed.len(), 1);
+    assert_eq!(health.repair_needed[0].kind, "unmapped_persona");
+    assert_eq!(
+        health.repair_needed[0].persona_id.as_deref(),
+        Some("budget")
+    );
+    drop(gateway);
+    let mut gateway = open(&db, &server);
+    gateway.reconcile(None).unwrap();
+    assert!(gateway.health().unwrap().repair_needed.is_empty());
+    assert_eq!(
+        gateway
+            .db
+            .query_row(
+                "SELECT count(*) FROM telegram_outbox WHERE topic=9",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn remapped_pending_reminder_is_visible_and_never_rerouted_silently() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("work.db");
+    let mut domain = DomainStore::open(&db).unwrap();
+    domain.insert_persona(&serde_json::from_value(json!({"id":"budget","name":"Budget","role":"budget","topic":"Budget","may":[],"asks_first":[]})).unwrap(),1).unwrap();
+    domain.insert_item(&serde_json::from_value(json!({"id":"bill","title":"Invoice","status":"open","persona_id":"budget","next_actor":"owner","waiting_for":"Payment","why":"Invoice","facts":{},"created_at":1})).unwrap(),1).unwrap();
+    domain.insert_reminder(&serde_json::from_value(json!({"id":"reminder","item_id":"bill","due_at":1000000,"status":"pending","message":"Invoice due","fired_at":null})).unwrap(),1).unwrap();
+    domain.fire_due(1000000).unwrap();
+    let server = MockServer::start().await;
+    reply(&server, "getUpdates", json!([])).await;
+    let mut gateway = open(&db, &server);
+    gateway.reconcile(None).unwrap();
+    drop(gateway);
+    let mut changed = config();
+    changed.topics = [(10, "budget".into())].into();
+    let mut gateway =
+        TelegramGateway::open_at(&db, changed, Some("123:fake"), &server.uri()).unwrap();
+    gateway.reconcile(None).unwrap();
+    let health = gateway.health().unwrap();
+    assert_eq!(health.repair_needed.len(), 1);
+    assert_eq!(health.repair_needed[0].kind, "route_changed");
+    assert_eq!(health.repair_needed[0].topic_id, Some(9));
+    gateway.step(now(1001), 0).await.unwrap();
+    assert!(
+        !server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path().ends_with("/sendMessage"))
+    );
+}
+
+#[tokio::test]
+async fn rejected_topic_and_dead_chat_are_distinct_repairs_without_general_fallback() {
+    for (description, expected) in [
+        ("Bad Request: message thread not found", "dead_topic"),
+        (
+            "Forbidden: bot was kicked from the supergroup chat",
+            "dead_chat",
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("work.db");
+        let server = MockServer::start().await;
+        Mock::given(path("/bot123:fake/sendMessage"))
+            .respond_with(
+                ResponseTemplate::new(400)
+                    .set_body_json(json!({"ok":false,"error_code":400,"description":description})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        reply(&server, "getUpdates", json!([])).await;
+        let mut gateway = open(&db, &server);
+        gateway
+            .enqueue_notification("bill", "budget", "Invoice")
+            .unwrap();
+        gateway.step(now(1000), 0).await.unwrap();
+        let health = gateway.health().unwrap();
+        assert_eq!(health.failed_deliveries, 1);
+        assert_eq!(health.repair_needed.len(), 1);
+        assert_eq!(health.repair_needed[0].kind, expected);
+        assert_eq!(
+            health.repair_needed[0].topic_id,
+            (expected == "dead_topic").then_some(9)
+        );
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.url.path().ends_with("/sendMessage"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn explicitly_repaired_topic_retries_only_definite_rejections() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("work.db");
+    let server = MockServer::start().await;
+    Mock::given(path("/bot123:fake/sendMessage"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"ok":false,"error_code":400,"description":"Bad Request: message thread not found"})))
+        .mount(&server).await;
+    reply(&server, "getUpdates", json!([])).await;
+    let mut gateway = open(&db, &server);
+    gateway
+        .enqueue_notification("bill", "budget", "Invoice")
+        .unwrap();
+    gateway.step(now(1000), 0).await.unwrap();
+    gateway.db.execute("INSERT INTO telegram_outbox(key,owner,chat,topic,text,state) VALUES('ambiguous',7,-1001,9,'already uncertain','ambiguous')", []).unwrap();
+    drop(gateway);
+    server.reset().await;
+    reply(&server, "sendMessage", json!({"message_id":17})).await;
+    reply(&server, "getUpdates", json!([])).await;
+    let mut gateway = open(&db, &server);
+    assert_eq!(gateway.retry_repaired_target(-1001, Some(9)).unwrap(), 1);
+    assert!(gateway.health().unwrap().repair_needed.is_empty());
+    gateway.step(now(1001), 0).await.unwrap();
+    assert_eq!(gateway.health().unwrap().ambiguous_sends, 1);
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().ends_with("/sendMessage"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn long_decision_says_details_were_shortened_on_send_and_edit() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("work.db");
+    let mut domain = DomainStore::open(&db).unwrap();
+    domain.insert_persona(&serde_json::from_value(json!({"id":"budget","name":"Budget","role":"budget","topic":"Budget","may":[],"asks_first":[]})).unwrap(), 1).unwrap();
+    domain.insert_item(&serde_json::from_value(json!({"id":"bill","title":"Invoice","status":"open","persona_id":"budget","next_actor":"owner","waiting_for":"Decision","why":"Invoice","facts":{},"created_at":1})).unwrap(), 1).unwrap();
+    let decision: Decision = serde_json::from_value(json!({"id":"long","item_id":"bill","persona_id":"budget","kind":"choice","title":"Invoice?","context":"😀".repeat(3000),"options":["Yes","No"],"status":"pending","created_at":1})).unwrap();
+    domain.insert_decision(&decision, 1).unwrap();
+    let server = MockServer::start().await;
+    reply(&server, "getUpdates", json!([])).await;
+    reply(&server, "sendMessage", json!({"message_id":17})).await;
+    reply(&server, "editMessageText", json!(true)).await;
+    let mut gateway = open(&db, &server);
+    gateway.enqueue_decision(&decision).unwrap();
+    gateway.step(now(1000), 0).await.unwrap();
+    domain
+        .answer_decision("long", "Yes", "web", 1000001)
+        .unwrap();
+    gateway.step(now(1001), 0).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    for request in requests.iter().filter(|r| {
+        r.url.path().ends_with("/sendMessage") || r.url.path().ends_with("/editMessageText")
+    }) {
+        let body = request.body_json::<Value>().unwrap();
+        let text = body["text"].as_str().unwrap();
+        assert!(text.contains("Shortened; full details in the web app."));
+        assert!(text.encode_utf16().count() <= 4096);
+    }
+}
+
+#[tokio::test]
 async fn canonical_web_answer_wins_and_removes_buttons() {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("work.db");

@@ -51,12 +51,24 @@ pub(crate) fn answer_decision(
     answer: &str,
     now: i64,
 ) -> Result<Value, WorkflowError> {
+    answer_decision_via(db, id, answer, VIA, now)
+}
+
+/// The caller must authenticate the owner and the answer's channel before calling.
+pub(crate) fn answer_decision_via(
+    db: &Path,
+    id: &str,
+    answer: &str,
+    via: &str,
+    now: i64,
+) -> Result<Value, WorkflowError> {
     let mut store = DomainStore::open(db)?;
     let Some(workflow_id) = owning_workflow(&store, id)? else {
         // A record created after this read is still refused inside the domain's transaction.
-        return Ok(json!(store.answer_decision(id, answer, VIA, now)?));
+        return Ok(json!(store.answer_decision(id, answer, via, now)?));
     };
-    let owner = OwnerGrant::authenticated(VIA).expect("the web surface name is valid");
+    let owner = OwnerGrant::authenticated(via)
+        .ok_or_else(|| domain::Error::Invalid("invalid authenticated surface".into()))?;
     let mut runtime = InvoiceRuntime::new(store, &workflow_id, At(now), NoExtraction);
     let answered = runtime.answer(id, answer, &owner)?;
     if !answered.first_answer {
@@ -118,6 +130,8 @@ mod tests {
                 currency: "EUR".into(),
                 reference: "FAC".into(),
                 due_at: Some(self.0 + 10 * DAY),
+
+                due_date: None,
             }))
         }
     }
@@ -343,6 +357,27 @@ mod tests {
         assert_eq!(decision.answer.as_deref(), Some(APPROVE_ONCE));
     }
 
+    #[test]
+    fn authenticated_telegram_answer_applies_workflow_effect_once() {
+        let (_dir, path, _item_id, decision_id) = workflow_decision();
+        let now = wall_clock();
+        let answer =
+            answer_decision_via(&path, &decision_id, APPROVE_ONCE, "telegram", now).unwrap();
+        assert_eq!(answer["answered_via"], "telegram");
+        assert_eq!(
+            DomainStore::open(&path).unwrap().reminders().unwrap().len(),
+            1
+        );
+        assert!(matches!(
+            answer_decision_via(&path, &decision_id, APPROVE_ONCE, "telegram", now + 1),
+            Err(WorkflowError::Domain(domain::Error::Stale(_)))
+        ));
+        assert_eq!(
+            DomainStore::open(&path).unwrap().reminders().unwrap().len(),
+            1
+        );
+    }
+
     #[tokio::test]
     async fn regular_decisions_still_answer_through_the_domain_store() {
         let dir = TempDir::new().unwrap();
@@ -405,5 +440,270 @@ mod tests {
             body: String::new(),
         };
         assert!(NoExtraction.extract(&mail).is_err());
+    }
+
+    struct OtherInvoice;
+    impl ExtractionPort for OtherInvoice {
+        fn extract(&self, _: &UntrustedMail) -> Result<Extraction, ExtractionError> {
+            Ok(Extraction::Invoice(InvoiceFacts {
+                payee: "Electricity".into(),
+                amount_minor: 1000,
+                currency: "EUR".into(),
+                reference: "ELEC".into(),
+                due_at: None,
+
+                due_date: None,
+            }))
+        }
+    }
+
+    fn second_bill(path: &Path, now: i64) -> String {
+        let mut runtime = InvoiceRuntime::open(path, WF, At(now), OtherInvoice).unwrap();
+        let mail = UntrustedMail {
+            source: "fixture".into(),
+            message_id: "other".into(),
+            received_at: now,
+            sender: String::new(),
+            subject: String::new(),
+            body: String::new(),
+        };
+        match runtime.observe(&mail).unwrap().outcome {
+            Outcome::InvoiceTracked { item_id, .. } => item_id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn owner_paid_direct_is_atomic_idempotent_and_cancels_reminders() {
+        use crate::ask::{Channel, Conversations};
+        use crate::personas::Persona as Thread;
+        let (_dir, path, item_id, _) = workflow_decision();
+        let now = wall_clock();
+        let mut store = DomainStore::open(&path).unwrap();
+        store
+            .insert_reminder(
+                &crate::domain::Reminder {
+                    id: "r".into(),
+                    item_id: item_id.clone(),
+                    due_at: now + 50_000,
+                    status: crate::domain::ReminderStatus::Pending,
+                    message: "due".into(),
+                    fired_at: None,
+                },
+                now,
+            )
+            .unwrap();
+        drop(store);
+        let channel = Channel::Web {
+            client_id: Some("paid-once".into()),
+        };
+        let mut chat = Conversations::open(&path).unwrap();
+        assert!(
+            chat.admit(Thread::Coordinator, &channel, "paid", now)
+                .unwrap()
+                .new
+        );
+        drop(chat);
+        let mut chat = Conversations::open(&path).unwrap();
+        assert!(
+            !chat
+                .admit(Thread::Coordinator, &channel, "paid", now + 1)
+                .unwrap()
+                .new
+        );
+        assert_eq!(chat.thread(Thread::Coordinator).unwrap().len(), 2);
+        let store = DomainStore::open(&path).unwrap();
+        assert_eq!(store.item(&item_id).unwrap().unwrap().status, "paid");
+        assert_eq!(
+            store.reminders().unwrap()[0].status,
+            crate::domain::ReminderStatus::Cancelled
+        );
+        let events = store.after(0).unwrap();
+        let handoff = events
+            .iter()
+            .find(|e| e.kind == "handoff.created")
+            .expect("handoff event");
+        assert_eq!(handoff.data["actor"].as_str(), Some("owner"));
+        let token = events
+            .iter()
+            .find(|e| e.kind == "undo.created")
+            .unwrap()
+            .entity_id
+            .clone();
+        drop(store);
+        let mut store = DomainStore::open(&path).unwrap();
+        store.undo(&token, now + 1).unwrap();
+        assert_eq!(store.item(&item_id).unwrap().unwrap().status, "open");
+        assert_eq!(
+            store.reminders().unwrap()[0].status,
+            crate::domain::ReminderStatus::Pending
+        );
+        assert_eq!(
+            store
+                .after(0)
+                .unwrap()
+                .iter()
+                .filter(|e| e.kind == "item.completed")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn ambiguous_owner_paid_choice_applies_once_across_surfaces() {
+        use crate::ask::{Channel, Conversations};
+        use crate::personas::Persona as Thread;
+        let (_dir, path, first, _) = workflow_decision();
+        let now = wall_clock();
+        let second = second_bill(&path, now);
+        let channel = Channel::Web {
+            client_id: Some("ambiguous".into()),
+        };
+        let mut chat = Conversations::open(&path).unwrap();
+        chat.admit(Thread::Coordinator, &channel, "paid", now)
+            .unwrap();
+        let reply = chat.thread(Thread::Coordinator).unwrap().pop().unwrap();
+        let id = reply.decision_id.unwrap();
+        drop(chat);
+        let store = DomainStore::open(&path).unwrap();
+        let decision = store.decision(&id).unwrap().unwrap();
+        assert_eq!(decision.persona_id, "budget");
+        assert_eq!(store.item(&first).unwrap().unwrap().status, "open");
+        assert_eq!(store.item(&second).unwrap().unwrap().status, "open");
+        let choice = decision
+            .options
+            .iter()
+            .find(|o| o.contains("ELEC"))
+            .unwrap();
+        assert!(store.connection().is_autocommit());
+        drop(store);
+        answer_decision_via(&path, &id, choice, "telegram", now + 1).unwrap();
+        assert!(matches!(
+            answer_decision_via(&path, &id, choice, "web", now + 2),
+            Err(WorkflowError::Domain(domain::Error::Stale(_)))
+        ));
+        let store = DomainStore::open(&path).unwrap();
+        assert_eq!(store.item(&first).unwrap().unwrap().status, "open");
+        assert_eq!(store.item(&second).unwrap().unwrap().status, "paid");
+        let handoff = store
+            .after(0)
+            .unwrap()
+            .into_iter()
+            .find(|e| e.kind == "handoff.created")
+            .expect("handoff event");
+        assert_eq!(
+            handoff.data["description"].as_str(),
+            Some("Marked paid via telegram")
+        );
+    }
+
+    #[test]
+    fn owner_paid_obeys_mandate_and_other_personas_do_not_interpret_it() {
+        use crate::ask::{Channel, Conversations};
+        use crate::personas::Persona as Thread;
+        let (_dir, path, item, _) = workflow_decision();
+        let now = wall_clock();
+        let mut store = DomainStore::open(&path).unwrap();
+        set_mandate(
+            &mut store,
+            &owner(),
+            &StandingMandate {
+                persona_id: "budget".into(),
+                effects: [Effect::AskOwner].into_iter().collect(),
+            },
+            now,
+        )
+        .unwrap();
+        let mut chat = Conversations::open(&path).unwrap();
+        chat.admit(
+            Thread::Coordinator,
+            &Channel::Web {
+                client_id: Some("denied".into()),
+            },
+            "paid",
+            now,
+        )
+        .unwrap();
+        assert!(
+            chat.thread(Thread::Coordinator).unwrap()[1]
+                .text
+                .contains("not authorised")
+        );
+        assert_eq!(
+            DomainStore::open(&path)
+                .unwrap()
+                .item(&item)
+                .unwrap()
+                .unwrap()
+                .status,
+            "open"
+        );
+        chat.admit(
+            Thread::Ops,
+            &Channel::Web {
+                client_id: Some("ops".into()),
+            },
+            "paid",
+            now,
+        )
+        .unwrap();
+        assert_eq!(chat.awaiting(Thread::Ops).unwrap().len(), 1);
+        assert_eq!(
+            DomainStore::open(&path)
+                .unwrap()
+                .item(&item)
+                .unwrap()
+                .unwrap()
+                .status,
+            "open"
+        );
+    }
+
+    #[test]
+    fn telegram_budget_paid_is_replayed_once_and_sends_to_same_topic() {
+        use crate::ask::{Channel, Conversations};
+        use crate::gateway::telegram::ReplyTarget;
+        use crate::personas::Persona as Thread;
+        let (_dir, path, item, _) = workflow_decision();
+        let now = wall_clock();
+        let target = ReplyTarget {
+            owner_id: 7,
+            chat_id: -1001,
+            topic_id: 9,
+        };
+        // This table is normally created by the authenticated Telegram gateway.
+        DomainStore::open(&path).unwrap().connection().execute_batch(
+            "CREATE TABLE telegram_outbox(key TEXT PRIMARY KEY, owner INTEGER, chat INTEGER, topic INTEGER, text TEXT, state TEXT DEFAULT 'queued', decision TEXT, message INTEGER, attempts INTEGER DEFAULT 0, retry_at INTEGER DEFAULT 0);"
+        ).unwrap();
+        let channel = Channel::Telegram {
+            sequence: 5,
+            target,
+        };
+        let mut chat = Conversations::open(&path).unwrap();
+        assert!(
+            chat.admit(Thread::Budget, &channel, "paid", now)
+                .unwrap()
+                .new
+        );
+        drop(chat);
+        let mut chat = Conversations::open(&path).unwrap();
+        assert!(
+            !chat
+                .admit(Thread::Budget, &channel, "paid", now + 1)
+                .unwrap()
+                .new
+        );
+        assert_eq!(chat.thread(Thread::Budget).unwrap().len(), 2);
+        let store = DomainStore::open(&path).unwrap();
+        assert_eq!(store.item(&item).unwrap().unwrap().status, "paid");
+        let (count, topic): (i64, i64) = store
+            .connection()
+            .query_row(
+                "SELECT COUNT(*), MAX(topic) FROM telegram_outbox",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((count, topic), (1, 9));
     }
 }

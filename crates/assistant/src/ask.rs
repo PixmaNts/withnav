@@ -240,6 +240,36 @@ impl Conversations {
                 params![key, persona.id(), message.id, text, channel.via(), target, now],
             )?;
             domain::insert(tx, MESSAGE, &message.id, Some(persona.id()), &message, now)?;
+            if text.eq_ignore_ascii_case("paid")
+                && (persona == Persona::Budget
+                    || (persona == Persona::Coordinator && matches!(channel, Channel::Web { .. })))
+            {
+                let owner = crate::workflow::OwnerGrant::authenticated(channel.via())
+                    .ok_or_else(|| Error::Invalid("invalid authenticated surface".into()))?;
+                let result = crate::workflow::runtime::paid_instruction_in(tx, &owner, &key, now)
+                    .map_err(|error| match error {
+                        crate::workflow::WorkflowError::Domain(error) => error,
+                        other => Error::Invalid(other.to_string()),
+                    })?;
+                use crate::workflow::runtime::PaidInstruction;
+                let (reply_text, decision_id) = match result {
+                    PaidInstruction::Paid(title) => (format!("Marked {title} as paid."), None),
+                    PaidInstruction::Question(id) => ("Which bill did you pay? Choose in Needs you or in the Budget topic.".into(), Some(id)),
+                    PaidInstruction::NoBills => ("There are no open tracked Budget bills to mark paid.".into(), None),
+                    PaidInstruction::Refused(reason) => (format!("I could not mark a bill paid: {reason}. Nothing was changed."), None),
+                };
+                let reply = Message {
+                    id: ulid::Ulid::generate().to_string(), thread: persona.id().into(),
+                    author: Author::Persona, persona_id: "budget".into(), via: channel.via().into(),
+                    text: reply_text.clone(), reply_to: Some(message.id.clone()), decision_id,
+                    failed: false, at: now,
+                };
+                tx.execute("UPDATE assistant_ask_dispatch SET state='done', reply_message=? WHERE key=?", params![reply.id, key])?;
+                domain::insert(tx, MESSAGE, &reply.id, Some(persona.id()), &reply, now)?;
+                if let Channel::Telegram { target, .. } = channel {
+                    telegram::enqueue_reply_in(tx, &format!("ask:{key}"), *target, &reply_text)?;
+                }
+            }
             Ok(Admitted { message, new: true })
         })
     }
@@ -767,7 +797,11 @@ struct Question<'a> {
     options: [&'a str; 2],
 }
 
-fn ensure_persona(tx: &Transaction<'_>, persona: Persona, now: i64) -> Result<(), Error> {
+pub(crate) fn ensure_persona(
+    tx: &Transaction<'_>,
+    persona: Persona,
+    now: i64,
+) -> Result<(), Error> {
     if domain::get::<PersonaRecord>(tx, "persona", persona.id())?.is_some() {
         return Ok(());
     }
@@ -907,34 +941,40 @@ pub fn effectful(tools: &[String]) -> Vec<String> {
 pub fn admit_telegram(gateway: &TelegramGateway, db: &Path, now: i64) -> anyhow::Result<usize> {
     let mut conversations = Conversations::open(db)?;
     let mut admitted = 0;
-    for (sequence, instruction) in gateway.instructions(50)? {
-        let target = ReplyTarget::from(&instruction);
-        match Persona::conversational(&instruction.persona_id) {
-            Some(persona) => {
-                let channel = Channel::Telegram { sequence, target };
-                match conversations.admit(persona, &channel, &instruction.text, now) {
-                    Ok(result) => admitted += usize::from(result.new),
-                    // Too long or blank: tell the owner rather than dropping it silently.
-                    Err(Error::Invalid(_)) => conversations.refuse(
+    loop {
+        let instructions = gateway.instructions(50)?;
+        if instructions.is_empty() {
+            break;
+        }
+        for (sequence, instruction) in instructions {
+            let target = ReplyTarget::from(&instruction);
+            match Persona::conversational(&instruction.persona_id) {
+                Some(persona) => {
+                    let channel = Channel::Telegram { sequence, target };
+                    match conversations.admit(persona, &channel, &instruction.text, now) {
+                        Ok(result) => admitted += usize::from(result.new),
+                        // Too long or blank: tell the owner rather than dropping it silently.
+                        Err(Error::Invalid(_)) => conversations.refuse(
+                            sequence,
+                            target,
+                            "This message was not read: it is empty or longer than 8000 characters.",
+                        )?,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                None => {
+                    tracing::warn!(
+                        "Telegram instruction from a topic without a conversational persona"
+                    );
+                    conversations.refuse(
                         sequence,
                         target,
-                        "This message was not read: it is empty or longer than 8000 characters.",
-                    )?,
-                    Err(error) => return Err(error.into()),
+                        "This topic is not mapped to a persona, so nobody read this message. Write in General or in a persona's topic.",
+                    )?;
                 }
             }
-            None => {
-                tracing::warn!(
-                    "Telegram instruction from a topic without a conversational persona"
-                );
-                conversations.refuse(
-                    sequence,
-                    target,
-                    "This topic is not mapped to a persona, so nobody read this message. Write in General or in a persona's topic.",
-                )?;
-            }
+            gateway.acknowledge_instruction(sequence)?;
         }
-        gateway.acknowledge_instruction(sequence)?;
     }
     Ok(admitted)
 }

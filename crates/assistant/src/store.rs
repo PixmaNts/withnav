@@ -1,0 +1,451 @@
+//! The assistant's work store: a SQLite database in its data directory, apart from the
+//! conversation history, holding what must survive a restart: admitted mail and its analysed
+//! facts, each source's cursor and health, and the daily digests with their delivery state.
+//!
+//! Admission is one transaction: the new mail, the advanced cursor and the source's health are
+//! written together, so a crash leaves either all of it or none, and re-reading a source after
+//! a lost cursor admits nothing twice (the source and message id are the key). A digest is keyed
+//! by routine and local day, so a day gets at most one.
+
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use crate::facts::MailFacts;
+use crate::mailbox::Mail;
+
+/// The work store, in the data directory.
+pub const WORK_DB: &str = "work.db";
+
+/// Analyses tried on one mail before it is reported as unreadable.
+pub const MAX_ATTEMPTS: i64 = 3;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS mail (
+    source TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    admitted_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'processed', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    category TEXT,
+    summary TEXT,
+    action_needed INTEGER,
+    due TEXT,
+    session_id TEXT,
+    processed_at TEXT,
+    digest_day TEXT,
+    PRIMARY KEY (source, message_id)
+);
+CREATE TABLE IF NOT EXISTS cursor (
+    source TEXT PRIMARY KEY,
+    position TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS source_health (
+    source TEXT PRIMARY KEY,
+    status TEXT NOT NULL CHECK (status IN ('ok', 'unchecked')),
+    checked_at TEXT NOT NULL,
+    last_ok_at TEXT,
+    error TEXT
+);
+CREATE TABLE IF NOT EXISTS digest (
+    routine TEXT NOT NULL,
+    day TEXT NOT NULL,
+    composed_at TEXT NOT NULL,
+    body TEXT NOT NULL,
+    delivered_at TEXT,
+    delivery_ref TEXT,
+    PRIMARY KEY (routine, day)
+);
+";
+
+#[derive(Debug, thiserror::Error)]
+#[error("work store: {0}")]
+pub struct StoreError(#[from] rusqlite::Error);
+
+fn stamp(at: OffsetDateTime) -> String {
+    at.to_offset(time::UtcOffset::UTC)
+        .format(&Rfc3339)
+        .unwrap_or_default()
+}
+
+/// A mail waiting for its analysis.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    pub source: String,
+    pub mail: Mail,
+}
+
+/// A source's last read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Health {
+    pub ok: bool,
+    pub checked_at: String,
+    pub last_ok_at: Option<String>,
+    pub error: Option<String>,
+}
+
+/// A mail line of a digest.
+#[derive(Debug, Clone)]
+pub struct DigestLine {
+    pub subject: String,
+    pub sender: String,
+    /// `None` when the analysis failed [`MAX_ATTEMPTS`] times.
+    pub facts: Option<(String, String, bool, Option<String>)>,
+}
+
+/// A digest not yet delivered.
+#[derive(Debug, Clone)]
+pub struct Undelivered {
+    pub routine: String,
+    pub day: String,
+    pub body: String,
+}
+
+pub struct WorkStore {
+    conn: Connection,
+}
+
+impl WorkStore {
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn })
+    }
+
+    pub fn cursor(&self, source: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT position FROM cursor WHERE source = ?1",
+                [source],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Admits `mails` read from `source`, advances its cursor and records it as checked, in one
+    /// transaction. Returns how many were new.
+    pub fn admit(
+        &mut self,
+        source: &str,
+        mails: &[Mail],
+        now: OffsetDateTime,
+    ) -> Result<usize, StoreError> {
+        let now = stamp(now);
+        let tx = self.conn.transaction()?;
+        let mut admitted = 0;
+        for mail in mails {
+            admitted += tx.execute(
+                "INSERT OR IGNORE INTO mail
+                 (source, message_id, received_at, sender, subject, body, admitted_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    source,
+                    mail.message_id,
+                    stamp(mail.received_at),
+                    mail.sender,
+                    mail.subject,
+                    mail.body,
+                    now
+                ],
+            )?;
+        }
+        if let Some(last) = mails.iter().map(Mail::position).max() {
+            // Never move a cursor backwards, whatever order a re-read returns.
+            tx.execute(
+                "INSERT INTO cursor (source, position, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (source) DO UPDATE SET position = excluded.position,
+                     updated_at = excluded.updated_at
+                 WHERE excluded.position > cursor.position",
+                params![source, last, now],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO source_health (source, status, checked_at, last_ok_at, error)
+             VALUES (?1, 'ok', ?2, ?2, NULL)
+             ON CONFLICT (source) DO UPDATE SET status = 'ok', checked_at = ?2,
+                 last_ok_at = ?2, error = NULL",
+            params![source, now],
+        )?;
+        tx.commit()?;
+        Ok(admitted)
+    }
+
+    /// Records that `source` could not be read: it is unchecked, not empty.
+    pub fn source_failed(
+        &self,
+        source: &str,
+        error: &str,
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO source_health (source, status, checked_at, last_ok_at, error)
+             VALUES (?1, 'unchecked', ?2, NULL, ?3)
+             ON CONFLICT (source) DO UPDATE SET status = 'unchecked', checked_at = ?2,
+                 error = ?3",
+            params![source, stamp(now), error],
+        )?;
+        Ok(())
+    }
+
+    pub fn health(&self, source: &str) -> Result<Option<Health>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT status, checked_at, last_ok_at, error FROM source_health WHERE source = ?1",
+                [source],
+                |r| {
+                    Ok(Health {
+                        ok: r.get::<_, String>(0)? == "ok",
+                        checked_at: r.get(1)?,
+                        last_ok_at: r.get(2)?,
+                        error: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Mail still to analyse, oldest first.
+    pub fn pending(&self) -> Result<Vec<Pending>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT source, message_id, received_at, sender, subject, body FROM mail
+             WHERE status = 'new' ORDER BY received_at, message_id",
+        )?;
+        let rows = statement.query_map([], |r| {
+            let received: String = r.get(2)?;
+            Ok(Pending {
+                source: r.get(0)?,
+                mail: Mail {
+                    message_id: r.get(1)?,
+                    received_at: OffsetDateTime::parse(&received, &Rfc3339)
+                        .unwrap_or(OffsetDateTime::UNIX_EPOCH),
+                    sender: r.get(3)?,
+                    subject: r.get(4)?,
+                    body: r.get(5)?,
+                },
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn processed(
+        &self,
+        source: &str,
+        message_id: &str,
+        facts: &MailFacts,
+        session_id: &str,
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE mail SET status = 'processed', attempts = attempts + 1, last_error = NULL,
+                 category = ?3, summary = ?4, action_needed = ?5, due = ?6, session_id = ?7,
+                 processed_at = ?8
+             WHERE source = ?1 AND message_id = ?2 AND status = 'new'",
+            params![
+                source,
+                message_id,
+                facts.category.as_str(),
+                facts.summary,
+                facts.action_needed,
+                facts.due.map(|d| d.to_string()),
+                session_id,
+                stamp(now)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Records a failed analysis; the mail is given up after [`MAX_ATTEMPTS`].
+    pub fn attempt_failed(
+        &self,
+        source: &str,
+        message_id: &str,
+        error: &str,
+    ) -> Result<bool, StoreError> {
+        self.conn.execute(
+            "UPDATE mail SET attempts = attempts + 1, last_error = ?3,
+                 status = CASE WHEN attempts + 1 >= ?4 THEN 'failed' ELSE 'new' END
+             WHERE source = ?1 AND message_id = ?2 AND status = 'new'",
+            params![source, message_id, error, MAX_ATTEMPTS],
+        )?;
+        let status: String = self.conn.query_row(
+            "SELECT status FROM mail WHERE source = ?1 AND message_id = ?2",
+            params![source, message_id],
+            |r| r.get(0),
+        )?;
+        Ok(status == "failed")
+    }
+
+    /// Records an error that does not count as an attempt (the model could not be reached).
+    pub fn note_error(
+        &self,
+        source: &str,
+        message_id: &str,
+        error: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE mail SET last_error = ?3 WHERE source = ?1 AND message_id = ?2",
+            params![source, message_id, error],
+        )?;
+        Ok(())
+    }
+
+    /// Composes the digest of `day` once: `compose` receives the analysed mail not yet in any
+    /// digest and the count still being analysed, and its text is stored with those mails
+    /// marked as digested, in one transaction. Returns `false` when the day already has one.
+    pub fn compose_digest(
+        &mut self,
+        routine: &str,
+        day: &str,
+        now: OffsetDateTime,
+        compose: impl FnOnce(&[DigestLine], usize) -> String,
+    ) -> Result<bool, StoreError> {
+        let tx = self.conn.transaction()?;
+        let exists = tx
+            .query_row(
+                "SELECT 1 FROM digest WHERE routine = ?1 AND day = ?2",
+                params![routine, day],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if exists {
+            return Ok(false);
+        }
+        let lines = {
+            let mut statement = tx.prepare(
+                "SELECT subject, sender, status, category, summary, action_needed, due FROM mail
+                 WHERE digest_day IS NULL AND status IN ('processed', 'failed')
+                 ORDER BY received_at, message_id",
+            )?;
+            statement
+                .query_map([], |r| {
+                    let processed = r.get::<_, String>(2)? == "processed";
+                    Ok(DigestLine {
+                        subject: r.get(0)?,
+                        sender: r.get(1)?,
+                        facts: if processed {
+                            Some((r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+                        } else {
+                            None
+                        },
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let waiting: i64 =
+            tx.query_row("SELECT COUNT(*) FROM mail WHERE status = 'new'", [], |r| {
+                r.get(0)
+            })?;
+        let body = compose(&lines, usize::try_from(waiting).unwrap_or(0));
+        tx.execute(
+            "UPDATE mail SET digest_day = ?1
+             WHERE digest_day IS NULL AND status IN ('processed', 'failed')",
+            [day],
+        )?;
+        tx.execute(
+            "INSERT INTO digest (routine, day, composed_at, body) VALUES (?1, ?2, ?3, ?4)",
+            params![routine, day, stamp(now), body],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn undelivered(&self) -> Result<Vec<Undelivered>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT routine, day, body FROM digest WHERE delivered_at IS NULL ORDER BY day",
+        )?;
+        let rows = statement.query_map([], |r| {
+            Ok(Undelivered {
+                routine: r.get(0)?,
+                day: r.get(1)?,
+                body: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn delivered(
+        &self,
+        routine: &str,
+        day: &str,
+        reference: &str,
+        now: OffsetDateTime,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE digest SET delivered_at = ?3, delivery_ref = ?4
+             WHERE routine = ?1 AND day = ?2 AND delivered_at IS NULL",
+            params![routine, day, stamp(now), reference],
+        )?;
+        Ok(())
+    }
+
+    /// Everything the store holds, for `assistant status`.
+    pub fn report(&self) -> Result<Value, StoreError> {
+        let mut sources = Vec::new();
+        {
+            let mut statement = self.conn.prepare(
+                "SELECT h.source, h.status, h.checked_at, h.last_ok_at, h.error, c.position
+                 FROM source_health h LEFT JOIN cursor c ON c.source = h.source
+                 ORDER BY h.source",
+            )?;
+            let rows = statement.query_map([], |r| {
+                Ok(json!({
+                    "source": r.get::<_, String>(0)?,
+                    "status": r.get::<_, String>(1)?,
+                    "checked_at": r.get::<_, String>(2)?,
+                    "last_ok_at": r.get::<_, Option<String>>(3)?,
+                    "error": r.get::<_, Option<String>>(4)?,
+                    "cursor": r.get::<_, Option<String>>(5)?,
+                }))
+            })?;
+            for row in rows {
+                sources.push(row?);
+            }
+        }
+        let mut mail = serde_json::Map::new();
+        {
+            let mut statement = self
+                .conn
+                .prepare("SELECT status, COUNT(*) FROM mail GROUP BY status")?;
+            let rows =
+                statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (status, count) = row?;
+                mail.insert(status, count.into());
+            }
+        }
+        let mut digests = Vec::new();
+        {
+            let mut statement = self.conn.prepare(
+                "SELECT routine, day, composed_at, delivered_at, delivery_ref FROM digest
+                 ORDER BY day",
+            )?;
+            let rows = statement.query_map([], |r| {
+                Ok(json!({
+                    "routine": r.get::<_, String>(0)?,
+                    "day": r.get::<_, String>(1)?,
+                    "composed_at": r.get::<_, String>(2)?,
+                    "delivered_at": r.get::<_, Option<String>>(3)?,
+                    "delivery_ref": r.get::<_, Option<String>>(4)?,
+                }))
+            })?;
+            for row in rows {
+                digests.push(row?);
+            }
+        }
+        Ok(json!({"sources": sources, "mail": mail, "digests": digests}))
+    }
+}

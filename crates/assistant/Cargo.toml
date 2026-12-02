@@ -1,0 +1,38 @@
+[package]
+# A working name: the personal assistant product built on the WithNav harness, with its own
+# executable, configuration and data. The public name is decided once daily use settles it.
+name = "assistant"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Personal assistant on the WithNav session harness: its own sessions, data and tools, no editor"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "assistant"
+path = "src/lib.rs"
+
+[[bin]]
+name = "assistant"
+path = "src/main.rs"
+
+[dependencies]
+withnav-harness = { path = "../withnav-harness" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+serde.workspace = true
+serde_json.workspace = true
+# The same SQLite build as the harness's conversation history.
+rusqlite = { version = "0.42", features = ["bundled"] }
+time = { workspace = true, features = ["formatting", "parsing", "macros"] }
+ulid.workspace = true
+clap.workspace = true
+thiserror.workspace = true
+anyhow = "1.0.104"
+directories = "6.0"
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+tempfile = "3"
+wiremock = "0.6"

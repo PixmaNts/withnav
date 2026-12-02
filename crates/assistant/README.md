@@ -1,0 +1,148 @@
+# assistant
+
+The personal assistant: a second product on the WithNav session harness (`withnav-harness`),
+with its own executable, configuration, data and session composition. Its model has no tool:
+it answers in text.
+
+This first version runs one routine end to end: **mail arrives, the assistant analyses it, and
+a daily digest is delivered**, with the state of that work kept in a local SQLite store so a
+restart continues where it stopped.
+
+## What it keeps where
+
+`--home <dir>` (or `ASSISTANT_HOME`) puts everything under one folder; without it the user's
+directories are used (`~/.config/withnav-assistant`, `~/.local/share/withnav-assistant` on
+Linux).
+
+| Path | Holds |
+| --- | --- |
+| `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the `assistant` agent's model, the provider keys. The assistant's own, never WithNav's. |
+| `config/assistant.json` | The routine: mailbox, digest time, outbox. |
+| `data/assistant.db` | Conversation history: one session per analysed mail. |
+| `data/work.db` | The work store: admitted mail and its facts, source cursors and health, digests and their delivery. |
+| `data/outbox/` (default) | Delivered digests, `daily-<YYYY-MM-DD>.md`. |
+
+The assistant refuses to start when one of its directories equals, contains or is inside one of
+WithNav's, compared both as written and after resolving symlinks in the existing part of the
+path. A path containing `..`, or whose existing part cannot be resolved, is refused as
+ambiguous. New directories are created `0700`. This keeps the two products' files apart; it is
+not a sandbox (a bind mount, a hard link or a symlink created after the check is not detected).
+
+## The daily digest
+
+`config/assistant.json`:
+
+```json
+{
+  "mailbox": { "name": "fixture", "dir": "/absolute/path/to/mailbox" },
+  "digest": { "at": "07:30", "utc_offset": "+01:00" },
+  "outbox": "/absolute/path/to/outbox"
+}
+```
+
+`outbox` is optional (default `data/outbox`). The time zone is a fixed UTC offset: no time-zone
+database is read, so daylight saving time needs the offset edited.
+
+The mailbox of this version is **synthetic**: a folder of `*.json` files, one message each,
+which the assistant reads and never changes:
+
+```json
+{ "id": "m-0001", "received_at": "2026-12-01T06:40:00Z",
+  "from": "billing@example.test", "subject": "Your invoice", "body": "..." }
+```
+
+A new message must sort after the previous ones by `(received_at, id)`, as an IMAP UID grows.
+
+One pass (`assistant tick`) does, in order:
+
+1. **Read** the messages after the stored cursor. The new mail, the advanced cursor and the
+   source's health are written in one transaction. If the folder or any file cannot be read,
+   nothing is admitted and the source is recorded as **not checked**.
+2. **Analyse** each new mail in its own session, sent as an external observation
+   (`observation:mail`), never as the owner's message, with the configured model and no tool.
+   The answer must be one JSON record (`category`, a one-line `summary`, `action_needed`,
+   `due`); anything else is a failed attempt, and a mail is reported as not analysed after
+   three. A model that cannot be reached (none configured, provider down, timeout) does not use
+   up attempts: the mail waits for the next pass.
+3. **Compose** the local day's digest once its time has passed, at most once per day, from the
+   analysed mail not yet in a digest. A source that was not checked is said so, never shown as
+   "No new mail". Missed days after a downtime get no digest; their mail goes into the next one.
+4. **Deliver** every composed, undelivered digest to the outbox, then record the delivery.
+
+### Commands
+
+```sh
+assistant --home <dir> tick [--now 2026-12-01T08:05:00Z] [--model <alias>] [--timeout-secs 300]
+assistant --home <dir> serve [--interval-secs 60] [--ticks <n>] [--model <alias>]
+assistant --home <dir> status
+assistant --home <dir> health
+assistant --home <dir> ask "<question>"
+```
+
+- `tick` runs one pass and prints a JSON report. `--now` sets the clock of the pass, to replay
+  or demonstrate several days in a few seconds.
+- `serve` runs a pass at once and then every interval on the system clock, until Ctrl-C (or
+  `--ticks` passes). Run it under any service manager.
+- `status` prints the work store: each source's health and cursor, mail by status, digests and
+  where they were delivered.
+
+The model is the one `config.json` assigns to the `assistant` agent, or `--model`. There is no
+fallback model: point `models.json` at a local OpenAI-compatible endpoint to keep mail on the
+machine.
+
+### Demonstration
+
+Scripted, with no model and no network beyond localhost (each `tick` is a separate process,
+so every step is also a restart):
+
+```sh
+cargo test -p assistant --test digest
+```
+
+It runs two mails through a scripted model, then checks: one digest on the due day and none
+again the same day; a lost cursor re-reads the mailbox and admits or analyses nothing twice; a
+lost delivery record rewrites the same file, no second digest; a later mail goes into the next
+day's digest; an unreadable mailbox gives a digest saying "NOT CHECKED"; an unusable answer is
+retried three times, then reported; `serve` does the due work unattended.
+
+By hand, with a local OpenAI-compatible server on `http://127.0.0.1:8080/v1` serving a model
+named `local` (llama.cpp's `llama-server`, for one):
+
+```sh
+H=/tmp/assistant-demo
+mkdir -p $H/config $H/mailbox
+cat > $H/config/models.json <<'JSON'
+{"providers": {"local": {"base_url": "http://127.0.0.1:8080/v1", "api_key_env": "ASSISTANT_DEMO_NO_KEY",
+                         "headers": {}}},
+ "models": {"local/local": {"provider": "local", "model": "local", "context_window": 32768,
+                            "supports_tools": true}}}
+JSON
+echo '{"default_agent": "assistant", "agents": {"assistant": {"model": "local/local"}}}' \
+  > $H/config/config.json
+cat > $H/config/assistant.json <<JSON
+{"mailbox": {"name": "fixture", "dir": "$H/mailbox"},
+ "digest": {"at": "08:00", "utc_offset": "+00:00"}}
+JSON
+echo '{"id": "m-1", "received_at": "2026-12-01T06:40:00Z", "from": "billing@example.test",
+  "subject": "Invoice 42 EUR", "body": "Your power bill of 42 EUR is due on 2026-12-15."}' \
+  > $H/mailbox/m-1.json
+ASSISTANT_DEMO_NO_KEY=local assistant --home $H tick --now 2026-12-01T07:00:00Z  # analysed, not due
+ASSISTANT_DEMO_NO_KEY=local assistant --home $H tick --now 2026-12-01T08:05:00Z  # digest delivered
+cat $H/data/outbox/daily-2026-12-01.md
+assistant --home $H status
+```
+
+The key comes from the variable `api_key_env` names (any value for a local server that checks
+none); check that no cloud key is set in the environment the binary runs in.
+
+## Limits of this version
+
+- The mailbox is a fixture folder. A real mailbox adapter (IMAP poller or Thunderbird) and its
+  read-only capability probe come later, behind the same message shape.
+- Delivery is a local file, idempotent by file name: exactly-once for that file only. A remote
+  adapter (Telegram) must track ambiguous sends itself; nothing here claims remote
+  exactly-once.
+- The mail body is kept in `work.db` and in the analysis session's history, with no retention
+  policy yet.
+- One mailbox, one daily routine, a fixed UTC offset; no work items, decisions, reminders,
+  general workflows or dashboard.

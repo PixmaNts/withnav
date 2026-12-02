@@ -1,0 +1,21 @@
+//! The personal assistant: a second product on the WithNav session harness, with its own
+//! executable, directories and session composition, and no editor.
+//!
+//! - [`dirs`]: where it keeps its configuration and data, apart from WithNav's.
+//! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
+//! - [`host`]: the session service started over both, answering the owner or analysing an
+//!   external observation.
+//! - [`settings`], [`mailbox`], [`facts`], [`store`], [`routine`]: the daily mail digest, from
+//!   a read-only mailbox to a locally delivered digest, with its state in its own work store.
+
+pub mod dirs;
+pub mod facts;
+pub mod host;
+pub mod mailbox;
+pub mod profile;
+pub mod routine;
+pub mod settings;
+pub mod store;
+
+pub use dirs::AssistantDirs;
+pub use host::{Assistant, HostError, ObservationKind, Reply};

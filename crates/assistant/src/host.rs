@@ -1,0 +1,236 @@
+//! The assistant process: the shared session service started over the assistant's directories
+//! and composition, a health report, and one question answered in a session.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use withnav_harness::bus::command::{Command, ContentBlock, DeliveryMode};
+use withnav_harness::bus::event::ROOT_ACTOR_ID;
+use withnav_harness::provider::openai::ClientCache;
+use withnav_harness::session::{NoHooks, Service, SessionId};
+
+use crate::dirs::AssistantDirs;
+use crate::profile;
+
+/// The source the owner's own words carry: the terminal, as WithNav's `nav run`.
+const OWNER_SOURCE: &str = "user:cli";
+
+#[derive(Debug, thiserror::Error)]
+pub enum HostError {
+    #[error(transparent)]
+    Dirs(#[from] crate::dirs::DirsError),
+    #[error(transparent)]
+    Service(#[from] withnav_harness::error::ServerError),
+    #[error("no answer within {0:?}")]
+    Timeout(Duration),
+    #[error("the session's event stream ended before the turn did")]
+    StreamEnded,
+}
+
+/// Where an external observation comes from. Each kind is its own source identity, distinct
+/// from the owner's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObservationKind {
+    /// A mail read from one of the owner's mailboxes.
+    Mail,
+}
+
+impl ObservationKind {
+    pub fn source(self) -> &'static str {
+        match self {
+            Self::Mail => "observation:mail",
+        }
+    }
+}
+
+/// The answer to one question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub session_id: SessionId,
+    /// How the turn ended (`done`, `error`, `cancelled`, ...).
+    pub outcome: String,
+    /// The text of the model's last response in the turn.
+    pub text: String,
+}
+
+/// A running assistant: the shared session service over its own directories.
+pub struct Assistant {
+    dirs: AssistantDirs,
+    service: Service,
+}
+
+impl Assistant {
+    /// Creates the directories and starts the session service. Fails when a directory overlaps
+    /// WithNav's or the conversation database cannot be opened.
+    pub fn start(dirs: AssistantDirs) -> Result<Self, HostError> {
+        dirs.check_apart_from_withnav()?;
+        dirs.create()?;
+        // Again once the directories exist: creating them follows whatever the missing part of
+        // a path had become in between.
+        dirs.check_apart_from_withnav()?;
+        Self::start_unchecked(dirs)
+    }
+
+    /// [`Self::start`] without comparing against this machine's WithNav directories, for tests
+    /// that already run in a temporary home.
+    #[doc(hidden)]
+    pub fn start_unchecked(dirs: AssistantDirs) -> Result<Self, HostError> {
+        dirs.create()?;
+        let service = Service::with_composition(
+            dirs.session_config(),
+            Arc::new(NoHooks),
+            profile::composition(),
+            Arc::new(ClientCache::new()),
+        )?;
+        Ok(Self { dirs, service })
+    }
+
+    pub fn dirs(&self) -> &AssistantDirs {
+        &self.dirs
+    }
+
+    pub fn service(&self) -> &Service {
+        &self.service
+    }
+
+    /// What is running and where it keeps its data.
+    pub fn health(&self) -> Value {
+        let host = profile::composition();
+        let config = self.service.config();
+        json!({
+            "product": "assistant",
+            "version": env!("CARGO_PKG_VERSION"),
+            "status": "ok",
+            "config_dir": config.config_dir,
+            "data_dir": config.data_dir,
+            "history_db": config.history_db,
+            "workspace": self.dirs.workspace,
+            "models": {
+                "path": self.dirs.models_path(),
+                "present": self.dirs.models_path().is_file(),
+            },
+            "agents": host.agents.iter().flat_map(|a| a.all()).map(|a| a.id.to_string()).collect::<Vec<_>>(),
+            "tools": [],
+            "local_instructions": host.local_instructions,
+            "flows": {
+                "triggers": host.flows.catalogue.triggers.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
+                "builtins": (host.flows.builtins)().into_iter().map(|(d, _)| d.flow.name).collect::<Vec<_>>(),
+            },
+        })
+    }
+
+    /// Opens a session as the assistant agent, sends `prompt` as the owner and waits for the
+    /// turn to end. `model` overrides the one `config.json` assigns to the agent.
+    pub async fn ask(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Reply, HostError> {
+        self.turn(OWNER_SOURCE, prompt, model, timeout).await
+    }
+
+    /// Opens a session as the assistant agent and sends `text` as an external observation of
+    /// `kind`: the session records it under that source, which is never the owner's, so the
+    /// text carries no owner authority before or after a restart. The profile has no tool, so
+    /// the model can only answer in text.
+    pub async fn observe(
+        &self,
+        kind: ObservationKind,
+        text: &str,
+        model: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Reply, HostError> {
+        self.turn(kind.source(), text, model, timeout).await
+    }
+
+    async fn turn(
+        &self,
+        source: &str,
+        prompt: &str,
+        model: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Reply, HostError> {
+        let id = self
+            .service
+            .create_session_as(&self.dirs.workspace, model, false, Some(profile::AGENT))
+            .await?;
+        // Subscribe before sending: the turn's events are read live, after the replay.
+        let mut subscription = self.service.subscribe(id, None).await?;
+        self.service
+            .send(Command {
+                command_id: ulid::Ulid::generate(),
+                session_id: id,
+                source_actor_id: source.into(),
+                target_actor_id: ROOT_ACTOR_ID.into(),
+                mode: DeliveryMode::NextTurn,
+                content: vec![ContentBlock::Text {
+                    text: prompt.to_owned(),
+                }],
+                created_at: std::time::SystemTime::now(),
+            })
+            .await?;
+        let mut live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+        let mut text = String::new();
+        let wait = async {
+            while let Some(event) = live.recv().await {
+                match event.kind.as_str() {
+                    "llm.response" => {
+                        if let Some(said) = event.payload["message"]["text"].as_str()
+                            && !said.is_empty()
+                        {
+                            text = said.to_owned();
+                        }
+                    }
+                    "turn.end" => {
+                        return Ok(event.payload["outcome"]
+                            .as_str()
+                            .unwrap_or("unknown")
+                            .to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            Err(HostError::StreamEnded)
+        };
+        let outcome = tokio::time::timeout(timeout, wait)
+            .await
+            .map_err(|_| HostError::Timeout(timeout))??;
+        Ok(Reply {
+            session_id: id,
+            outcome,
+            text,
+        })
+    }
+
+    /// Stops every session and the MCP servers.
+    pub async fn close(&self) {
+        self.service.close_all().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_observation_is_never_the_owners_word() {
+        let command = |source: &str| Command {
+            command_id: ulid::Ulid::generate(),
+            session_id: ulid::Ulid::generate(),
+            source_actor_id: source.into(),
+            target_actor_id: ROOT_ACTOR_ID.into(),
+            mode: DeliveryMode::NextTurn,
+            content: vec![],
+            created_at: std::time::SystemTime::now(),
+        };
+        assert!(command(OWNER_SOURCE).from_captain());
+        let observed = command(ObservationKind::Mail.source());
+        assert!(!observed.from_captain());
+        assert_ne!(
+            observed.user_provenance(),
+            withnav_harness::provider::openai::UserProvenance::Captain
+        );
+    }
+}

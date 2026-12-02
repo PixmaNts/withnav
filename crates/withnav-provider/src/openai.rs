@@ -495,6 +495,8 @@ pub struct ChatChunk {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ChunkChoice {
     #[serde(default)]
+    pub index: usize,
+    #[serde(default)]
     pub delta: ChunkDelta,
     #[serde(default)]
     pub finish_reason: Option<String>,

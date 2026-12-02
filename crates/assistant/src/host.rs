@@ -54,6 +54,8 @@ pub struct Reply {
     pub text: String,
     /// Provider finish reason for the final response, if reported.
     pub finish_reason: Option<String>,
+    /// A stable error code when the turn failed.
+    pub error_code: Option<String>,
 }
 
 /// A running assistant: the shared session service over its own directories.
@@ -224,6 +226,7 @@ pub(crate) async fn run_turn(
         let mut live = subscription.live.take().ok_or(HostError::StreamEnded)?;
         let mut text = String::new();
         let mut finish_reason = None;
+        let mut error_code = None;
         let wait = async {
             while let Some(event) = live.recv().await {
                 match event.kind.as_str() {
@@ -235,6 +238,7 @@ pub(crate) async fn run_turn(
                         finish_reason = event.payload["finish_reason"].as_str().map(str::to_owned);
                     }
                     "turn.end" => {
+                        error_code = event.payload["error"]["code"].as_str().map(str::to_owned);
                         return Ok(event.payload["outcome"]
                             .as_str()
                             .unwrap_or("unknown")
@@ -251,6 +255,7 @@ pub(crate) async fn run_turn(
             outcome,
             text,
             finish_reason,
+            error_code,
         })
     })
     .await;

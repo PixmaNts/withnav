@@ -67,6 +67,9 @@ impl Accumulator {
             self.usage = Some(usage);
         }
         for choice in chunk.choices {
+            if choice.index != 0 {
+                continue;
+            }
             if let Some(reason) = choice.finish_reason {
                 self.finish_reason = Some(reason);
             }
@@ -197,7 +200,7 @@ where
                     Some(Ok(payload)) => {
                         bytes = bytes.saturating_add(payload.len());
                         if limit.is_some_and(|limit| bytes > limit) {
-                            return Err(ProviderError::MalformedResponse("model stream exceeds byte limit".into()));
+                            return Err(ProviderError::StreamLimitExceeded);
                         }
                         if payload == DONE_SENTINEL {
                             saw_done = true;
@@ -326,16 +329,24 @@ pub(crate) async fn start_and_consume_turn_bounded(
     }
 
     let mut total = 0usize;
+    let exceeded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = exceeded.clone();
     let bytes = response.bytes_stream().map(move |chunk| {
         let chunk = chunk.map_err(|e| std::io::Error::other(e.to_string()))?;
         total = total.saturating_add(chunk.len());
         if limit.is_some_and(|cap| total > cap) {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
             return Err(std::io::Error::other("model stream exceeds byte limit"));
         }
         Ok(chunk)
     });
     let events = sse::decode_events(Box::pin(bytes));
-    consume_turn_bounded(events, cancel, on_delta, limit).await
+    let result = consume_turn_bounded(events, cancel, on_delta, limit).await;
+    if exceeded.load(std::sync::atomic::Ordering::Relaxed) {
+        Err(ProviderError::StreamLimitExceeded)
+    } else {
+        result
+    }
 }
 
 /// Replaces the payload of every `data:<type>;base64,<run>` in `text` by `…[N chars]`.

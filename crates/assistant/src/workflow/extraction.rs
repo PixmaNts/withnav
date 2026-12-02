@@ -221,6 +221,11 @@ impl LocalExtraction {
         })?;
         if reply.outcome != "done" {
             self.close_session_later(reply.session_id);
+            if reply.error_code.as_deref() == Some("provider_stream_limit") {
+                return Err(LocalExtractionError::Invalid(
+                    "model stream exceeds byte limit".into(),
+                ));
+            }
             return Err(LocalExtractionError::Unavailable(
                 "model turn did not complete".into(),
             ));
@@ -241,8 +246,14 @@ impl LocalExtraction {
         })
     }
 
+    /// Begin teardown without waiting for an in-flight session admission, which can outlive the
+    /// per-extraction deadline. The service rejects new work as shutdown proceeds.
     pub async fn close(&self) {
-        self.service.close_all().await;
+        self.service.try_close(true);
+        let service = self.service.clone();
+        tokio::spawn(async move {
+            service.close_all().await;
+        });
     }
 
     fn close_session_later(&self, id: withnav_harness::session::SessionId) {
@@ -488,7 +499,27 @@ mod tests {
         let adapter = LocalExtraction::start(dirs).unwrap();
         assert!(matches!(
             adapter.extract(&mail(), Duration::from_secs(10)).await,
-            Err(LocalExtractionError::Unavailable(_))
+            Err(LocalExtractionError::Invalid(_))
+        ));
+        adapter.close().await;
+        let mut frames = String::new();
+        for _ in 0..1000 {
+            frames.push_str(&format!(
+                "data: {}\n\n",
+                json!({"choices":[{"index":0,"delta":{"content":"1234567890"}}]})
+            ));
+        }
+        frames.push_str("data: [DONE]\n\n");
+        let many = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(frames, "text/event-stream"))
+            .mount(&many)
+            .await;
+        let (_dir, dirs) = setup(&many);
+        let adapter = LocalExtraction::start(dirs).unwrap();
+        assert!(matches!(
+            adapter.extract(&mail(), Duration::from_secs(10)).await,
+            Err(LocalExtractionError::Invalid(_))
         ));
         adapter.close().await;
     }
@@ -539,14 +570,77 @@ mod tests {
             Err(LocalExtractionError::Unavailable(_))
         ));
         assert!(start.elapsed() < Duration::from_secs(1));
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while adapter.service.session_count() != 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), adapter.service.close_all())
+            .await
+            .unwrap();
+        assert_eq!(adapter.service.session_count(), 0);
         adapter.close().await;
+    }
+
+    #[tokio::test]
+    async fn unrelated_second_choice_cannot_override_the_first_finish_reason() {
+        let server = MockServer::start().await;
+        let chunk = json!({"choices":[
+            {"index":0,"finish_reason":"length","delta":{"content":r#"{"kind":"unrelated"}"#}},
+            {"index":1,"finish_reason":"stop","delta":{}}
+        ]});
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                "text/event-stream",
+            ))
+            .mount(&server)
+            .await;
+        let (_dir, dirs) = setup(&server);
+        let adapter = LocalExtraction::start(dirs).unwrap();
+        assert!(matches!(
+            adapter.extract(&mail(), Duration::from_secs(10)).await,
+            Err(LocalExtractionError::Invalid(_))
+        ));
+        adapter.close().await;
+    }
+
+    #[tokio::test]
+    async fn transport_failure_remains_unavailable() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let (_dir, dirs) = setup(&server);
+        let adapter = LocalExtraction::start(dirs).unwrap();
+        assert!(matches!(
+            adapter.extract(&mail(), Duration::from_secs(10)).await,
+            Err(LocalExtractionError::Unavailable(_))
+        ));
+        adapter.close().await;
+    }
+
+    #[tokio::test]
+    async fn close_returns_while_session_publication_is_stalled() {
+        let server = MockServer::start().await;
+        let (_dir, dirs) = setup(&server);
+        let adapter = Arc::new(LocalExtraction::start(dirs).unwrap());
+        let barrier = withnav_harness::session::ChildPreparationBarrier::default();
+        adapter.service.pause_root_publication(barrier.clone());
+        let worker = adapter.clone();
+        let task =
+            tokio::spawn(async move { worker.extract(&mail(), Duration::from_millis(100)).await });
+        tokio::time::timeout(Duration::from_secs(3), barrier.reached.notified())
+            .await
+            .unwrap();
+        assert!(matches!(
+            task.await.unwrap(),
+            Err(LocalExtractionError::Unavailable(_))
+        ));
+        tokio::time::timeout(Duration::from_millis(100), adapter.close())
+            .await
+            .unwrap();
+        barrier.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(3), adapter.service.close_all())
+            .await
+            .unwrap();
+        assert_eq!(adapter.service.session_count(), 0);
     }
 
     #[tokio::test]

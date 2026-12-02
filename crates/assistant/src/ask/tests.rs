@@ -403,6 +403,66 @@ async fn only_the_coordinator_loads_the_workflow_authoring_skill() {
     assert_ne!(budget_thread[1].text, "Which event starts it?");
 }
 
+// Given Budget's service and a session of Budget's opened, on purpose, in the Coordinator's
+//   folder, where the shipped skill is discoverable and validated
+// When the model calls the skill
+// Then Budget's request still offers no tool and no catalog, and the call is refused by
+//   Budget's tool ceiling (not for want of a skill), so the skill's text never reaches it
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ceiling_hides_and_refuses_a_discoverable_skill_for_another_persona() {
+    let server = MockServer::start().await;
+    for (priority, needle, answer) in [
+        (1, "disabled by this session's policy", "refused"),
+        (2, SKILL_BODY, "leaked"),
+    ] {
+        Mock::given(method("POST"))
+            .and(body_string_contains(needle))
+            .respond_with(says(answer))
+            .with_priority(priority)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .respond_with(calls_skill("workflow-authoring"))
+        .with_priority(3)
+        .mount(&server)
+        .await;
+    let home = Home::new(&server);
+    let host = PersonaHost::start(&home.dirs, None).unwrap();
+    let budget = host.service(Persona::Budget).unwrap();
+    let workspace = host.workspace(Persona::Coordinator);
+    let found = withnav_harness::agent::skills::Skills::load(
+        &home.dirs.session_config().rules_roots,
+        workspace,
+        &withnav_harness::settings::load(&home.dirs.config_dir).unwrap(),
+    );
+    assert_eq!(found.listed().len(), 1, "the skill is discoverable there");
+    let id = budget
+        .create_session_as(workspace, None, false, Some("budget"))
+        .await
+        .unwrap();
+    let (outcome, text) = crate::host::send_and_wait(
+        budget,
+        id,
+        "user:http",
+        "Set up a bill workflow",
+        Duration::from_secs(20),
+    )
+    .await
+    .unwrap();
+    host.close().await;
+    assert_eq!((outcome.as_str(), text.as_str()), ("done", "refused"));
+    let requests = chat_requests(&server).await;
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        let body = request.to_string();
+        assert!(body.contains(BUDGET) && !body.contains(COORDINATOR));
+        assert!(no_tools(request), "{body}");
+        assert!(!body.contains("Skills are reusable"), "no catalog: {body}");
+        assert!(!body.contains(SKILL_BODY), "{body}");
+    }
+}
+
 // Given a persona whose answer ends with a blocked action
 // When the answer is recorded, and recorded again as after a replay
 // Then one pending decision and one open item exist for the owner, nothing else changed, and

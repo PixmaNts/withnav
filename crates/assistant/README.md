@@ -217,7 +217,15 @@ binary, rewritten at each start and validated for that exact content (`assistant
 validation in `data/withnav.db`; revoking it keeps it revoked). The start is refused if that
 folder holds anything more, or if `skills.paths` in `config.json` or a surrounding git
 checkout would offer the Coordinator another skill. Budget, Ops and Shopper have no tool and
-see no skill. Each keeps one conversation, continued across restarts. A persona uses the model
+see no skill.
+
+What is per persona and what is not: the harness gives one service one composition (contract,
+tool ceiling, agent roster) for all its sessions, so each persona is its own service; there is
+no per-session composition. Everything else the services read is shared: `config.json` (model
+assignments and any `mcp` servers), `data/withnav.db` (permission rules and skill validations),
+secrets and memory under `data/`. There is no per-persona MCP configuration: each service
+starts its own copy of every server `config.json` declares, and no persona's ceiling admits an
+MCP tool, so none of them can call one. Each keeps one conversation, continued across restarts. A persona uses the model
 `config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
 `assistant` agent's; `--model` overrides both.
 

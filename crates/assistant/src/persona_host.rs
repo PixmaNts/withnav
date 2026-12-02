@@ -4,7 +4,13 @@
 //! A service applies one composition to every session it creates or resumes, children included,
 //! so keeping the personas in separate services is what stops one persona's contract or tools
 //! from reaching another's sessions: when the Coordinator's conversation runs, nothing of Budget's
-//! composition is loaded into it, and the reverse. The model client cache is the only shared part.
+//! composition is loaded into it, and the reverse. The harness has no per-session composition.
+//!
+//! Only the composition is per persona. The services share the model client cache and read the
+//! same configuration and data folders: `config.json` (model assignments, `mcp` servers, of
+//! which every service starts its own copy and which no persona's ceiling lets it call), the
+//! permission rules and skill validations of `data/withnav.db`, secrets and memory. There is no
+//! per-persona MCP configuration.
 //!
 //! The owner's words enter a persona session only as [`OwnerText`], which the crate builds after
 //! authenticating the channel (the HTTP API's bearer or paired cookie, the Telegram owner and

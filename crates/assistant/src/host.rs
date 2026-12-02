@@ -30,6 +30,9 @@ pub enum HostError {
     StreamEnded,
     #[error("persona skills: {0}")]
     Skills(String),
+    /// The turn was never started: nothing was sent to the session, so no tool ran.
+    #[error("the turn did not start: {0}")]
+    NotStarted(#[source] Box<HostError>),
 }
 
 /// Where an external observation comes from. Each kind is its own source identity, distinct
@@ -79,6 +82,13 @@ pub struct TurnEnd {
     pub text: String,
     /// Set when the turn stopped on a permission request of its own session.
     pub permission: Option<PermissionAsk>,
+    /// The tools whose calls the turn started (`tool.pre_call`), in order; a held call is not
+    /// among them.
+    pub tools_started: Vec<String>,
+}
+
+fn not_started(error: impl Into<HostError>) -> HostError {
+    HostError::NotStarted(Box::new(error.into()))
 }
 
 /// Sends `prompt` into the live session `id` under `source` and waits for the turn to end.
@@ -90,7 +100,7 @@ pub(crate) async fn send_and_wait(
     timeout: Duration,
 ) -> Result<TurnEnd, HostError> {
     // Subscribe before sending: the turn's events are read live, after the replay.
-    let mut subscription = service.subscribe(id, None).await?;
+    let mut subscription = service.subscribe(id, None).await.map_err(not_started)?;
     service
         .send(Command {
             command_id: ulid::Ulid::generate(),
@@ -103,7 +113,8 @@ pub(crate) async fn send_and_wait(
             }],
             created_at: std::time::SystemTime::now(),
         })
-        .await?;
+        .await
+        .map_err(not_started)?;
     let live = subscription.live.take().ok_or(HostError::StreamEnded)?;
     wait_turn(live, timeout).await
 }
@@ -123,10 +134,20 @@ pub(crate) async fn answer_and_wait(
             .parse::<ulid::Ulid>()
             .map_err(|_| withnav_harness::error::ServerError::PermissionStale)
     };
-    let request = parse(&ask.request_id)?;
-    let turn = ask.turn_id.as_deref().map(parse).transpose()?;
-    let mut subscription = service.subscribe(id, None).await?;
-    let live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+    let request = parse(&ask.request_id).map_err(not_started)?;
+    let turn = ask
+        .turn_id
+        .as_deref()
+        .map(parse)
+        .transpose()
+        .map_err(not_started)?;
+    let mut subscription = service.subscribe(id, None).await.map_err(not_started)?;
+    let live = subscription
+        .live
+        .take()
+        .ok_or_else(|| not_started(HostError::StreamEnded))?;
+    // Refused (stale, stopped, held): the session never took the answer, so the call did not
+    // run. Accepted, or already started by a parallel review: the call runs.
     let answered = service
         .answer_permission_bound(
             id,
@@ -135,9 +156,12 @@ pub(crate) async fn answer_and_wait(
             ask.call_digest.clone(),
             turn,
         )
-        .await?;
-    if answered != withnav_harness::session::AnswerOutcome::Accepted {
-        return Err(withnav_harness::error::ServerError::PermissionStale.into());
+        .await
+        .map_err(not_started)?;
+    if answered == withnav_harness::session::AnswerOutcome::Held {
+        return Err(not_started(
+            withnav_harness::error::ServerError::PermissionStale,
+        ));
     }
     wait_turn(live, timeout).await
 }
@@ -148,6 +172,7 @@ async fn wait_turn(
 ) -> Result<TurnEnd, HostError> {
     let mut text = String::new();
     let mut permission = None;
+    let mut tools_started = Vec::new();
     let wait = async {
         while let Some(event) = live.recv().await {
             match event.kind.as_str() {
@@ -156,6 +181,11 @@ async fn wait_turn(
                         && !said.is_empty()
                     {
                         text = said.to_owned();
+                    }
+                }
+                "tool.pre_call" => {
+                    if let Some(name) = event.payload["name"].as_str() {
+                        tools_started.push(name.to_owned());
                     }
                 }
                 "permission.requested" if event.payload["child_session_id"].is_null() => {
@@ -189,6 +219,7 @@ async fn wait_turn(
         outcome,
         text,
         permission,
+        tools_started,
     })
 }
 

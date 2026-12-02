@@ -232,14 +232,18 @@ assignments, `default_agent`, which each roster names as an alias of the persona
 `serve` answers queued owner messages as they arrive; `tick` answers the due ones once. One
 process per home answers them (`data/work.db.ask.lock`). An owner message is admitted and
 answered once: admission is keyed by its channel identity, and the answer, its Telegram reply
-and the completion commit together. A crash after the model answered and before that commit
-asks the model again on restart; only one answer is ever kept. A Telegram send whose outcome is
+and the completion commit together. Tool calls are not exactly once: a turn runs outside any
+transaction. A durable mark is written before each turn and before each permission answer is
+passed on. After a crash, a turn of a persona with no tool a rerun could repeat (today: none
+but the MCP-enabled Shopper; the Coordinator's skill loader changes nothing) is asked again;
+any other is not rerun, and the owner is told whether the call ran, did not, or is unknown. A Telegram send whose outcome is
 unknown is recorded as ambiguous and not repeated, so a reply can be missing, never doubled.
 
 A tool call that needs the owner's permission (an unvalidated skill, a Shopper search) is
 asked as one decision, `Allow once` or `Deny`, in the web app and the persona's topic; the same
-conversation resumes on the answer. A restart before the answer withdraws the question and tells
-the owner nothing ran.
+conversation resumes on the answer, and that persona's other messages wait meanwhile. A restart
+withdraws an unanswered question; see [API.md](API.md#ask-and-persona-conversations) for what the
+owner is told in each case.
 
 When an action outside a persona's tools is needed, it can raise a decision for the owner, shown
 with the other decisions on the web and in the persona's topic. Approving that decision records it;

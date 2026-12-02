@@ -111,9 +111,20 @@ item, shown with the other decisions and in the persona's Telegram topic. Answer
 `POST /v1/decisions/{id}/answer`. `Allow once` runs that one call in the same conversation and
 the persona's answer follows; `Deny` refuses it and the persona answers without it. Either way
 the item closes. Until then the owner message stays in `awaiting` and that persona's later
-messages wait. A restart before the answer withdraws the decision (`withdrawn_reason` says so)
-and answers the message with a `failed: true` notice; nothing ran. A call whose answer was
-given but whose result could not be recorded is not run again.
+messages wait, even those already due in the same pass.
+
+A restart (or a turn whose end is not seen) never reruns a turn that may have called a tool with
+effects; the message is answered with a `failed: true` notice instead:
+
+| When the process stopped | The decision | The notice says |
+| --- | --- | --- |
+| Question unanswered | withdrawn, with `withdrawn_reason` | the call was not run |
+| Answered, not yet passed to the persona | stays answered | the call was not run |
+| Answered and being passed to the persona | stays answered | whether the call ran is unknown |
+| A turn of a persona with an effectful tool in flight | none | whether a tool ran is unknown |
+
+A turn of a persona without such a tool is asked again, and one that never reached the persona
+is retried. Each notice names the tools the turn is known to have used.
 
 ```text
 Message {id, thread, author: "owner" | "persona", persona_id, via: "web" | "telegram", text, reply_to?, decision_id?, failed: boolean, at}

@@ -4,7 +4,9 @@
 //! One conversation per persona. The Coordinator's is shared by the web app's Ask and Telegram's
 //! General topic; Budget's, Ops' and Shopper's by their own topics.
 //!
-//! Delivery to a persona is exactly once in its effects, across restarts:
+//! Each owner message is recorded and answered at most once, across restarts. Tool calls are
+//! not exactly once: a turn is not a transaction, so the dispatcher never reruns one that may
+//! have called a tool with effects, and tells the owner when the outcome is unknown.
 //!
 //! 1. **Admission.** An owner message and its dispatch row commit in one transaction keyed by
 //!    the channel's identity of the message (the Telegram inbox sequence, or the web client's
@@ -14,10 +16,20 @@
 //!    Telegram reply for the same topic and the dispatch's completion commit in one
 //!    transaction, guarded by the dispatch still being pending.
 //!
-//! The model turn in between is not transactional: a crash after the model answered and before
-//! step 2 committed runs the turn again on restart, so the model can be asked twice, but only
-//! one answer is ever recorded and queued. The Telegram send itself is at most once: a send whose
-//! outcome is unknown is reported as ambiguous by the gateway and not repeated.
+//! Between the two, the turn runs outside any transaction, so a durable mark is committed before
+//! it is sent (with whether the persona holds a tool a rerun could repeat, see
+//! `PersonaHost::may_have_effects`), and likewise before an owner's permission answer is passed
+//! to a session. After a restart, or when a turn ends without its end being seen:
+//!
+//! - a turn that never reached its session is retried (nothing ran);
+//! - a turn of a persona without such a tool is asked again (only the model is asked twice);
+//! - a turn of a persona with one, or one that is known to have called such a tool, is ended
+//!   with a notice: what ran is unknown, or named, and nothing is rerun;
+//! - a held call whose answer was not yet passed on did not run, and the owner is told so; one
+//!   whose answer was being passed on may have run, and the owner is told its outcome is unknown.
+//!
+//! The Telegram send itself is at most once: a send whose outcome is unknown is reported as
+//! ambiguous by the gateway and not repeated.
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -33,6 +45,7 @@ use crate::domain::{
     self, Decision, DecisionStatus, DomainStore, Error, Persona as PersonaRecord, WorkItem,
 };
 use crate::gateway::telegram::{self, ReplyTarget, TelegramGateway};
+use crate::host::HostError;
 use crate::host::PermissionAsk;
 use crate::persona_host::{OwnerText, PersonaHost};
 use crate::personas::{DECISION_MARKER, Persona};
@@ -156,12 +169,14 @@ impl Conversations {
                 state TEXT NOT NULL DEFAULT 'pending'
                     CHECK (state IN ('pending','waiting','done','failed')),
                 attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL, reply_message TEXT);
+                created_at INTEGER NOT NULL, reply_message TEXT,
+                started INTEGER NOT NULL DEFAULT 0, effects INTEGER NOT NULL DEFAULT 0);
              CREATE INDEX IF NOT EXISTS assistant_ask_dispatch_due
                 ON assistant_ask_dispatch(state, next_at);
              CREATE TABLE IF NOT EXISTS assistant_ask_permission (
                 decision_id TEXT PRIMARY KEY, dispatch_key TEXT NOT NULL, session_id TEXT NOT NULL,
-                ask TEXT NOT NULL,
+                ask TEXT NOT NULL, tools_before TEXT NOT NULL DEFAULT '[]',
+                answering INTEGER NOT NULL DEFAULT 0,
                 state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','settled')));
              CREATE TABLE IF NOT EXISTS assistant_persona_session (
                 persona TEXT PRIMARY KEY, session_id TEXT NOT NULL);",
@@ -326,7 +341,7 @@ impl Conversations {
         if attempts < MAX_ATTEMPTS {
             let delay = RETRY_MS.saturating_mul(1 << attempts.min(10));
             self.store.connection().execute(
-                "UPDATE assistant_ask_dispatch SET attempts=?, next_at=? WHERE key=? AND state='pending'",
+                "UPDATE assistant_ask_dispatch SET attempts=?, next_at=?, started=0 WHERE key=? AND state='pending'",
                 params![attempts, now.saturating_add(delay), dispatch.key],
             )?;
             return Ok(None);
@@ -352,27 +367,104 @@ impl Conversations {
         })
     }
 
+    /// Durably marks `dispatch` as having a turn in flight, before the turn is sent.
+    /// `effects` says whether that turn can call a tool a rerun could repeat
+    /// ([`PersonaHost::may_have_effects`]). A process that finds the mark after a restart
+    /// cannot know whether such a call ran, so it never reruns the turn; see
+    /// [`Dispatcher::open`]. Returns `false` when the dispatch is no longer pending.
+    pub fn begin_turn(&self, dispatch: &Dispatch, effects: bool) -> Result<bool, Error> {
+        Ok(self.store.connection().execute(
+            "UPDATE assistant_ask_dispatch SET started=1, effects=? WHERE key=? AND state='pending'",
+            params![effects, dispatch.key],
+        )? == 1)
+    }
+
+    /// Ends `dispatch` with `notice` as its answer, once, without running anything again.
+    pub fn give_up(
+        &mut self,
+        dispatch: &Dispatch,
+        notice: &str,
+        now: i64,
+    ) -> Result<Option<Message>, Error> {
+        self.store.transact(|tx| {
+            let reply = reply_to(dispatch, notice.into(), true, now);
+            if !claim(tx, dispatch, "failed", &reply.id)? {
+                return Ok(None);
+            }
+            domain::insert(tx, MESSAGE, &reply.id, Some(&reply.thread), &reply, now)?;
+            if let Some(target) = dispatch.target {
+                telegram::enqueue_reply_in(tx, &format!("ask:{}", dispatch.key), target, notice)?;
+            }
+            Ok(Some(reply))
+        })
+    }
+
+    /// Dispatches whose turn was in flight when the process stopped, with their `effects` flag.
+    fn interrupted(&self) -> Result<Vec<(Dispatch, bool)>, Error> {
+        let keys: Vec<(String, bool)> = {
+            let mut stmt = self.store.connection().prepare(
+                "SELECT key,effects FROM assistant_ask_dispatch WHERE state='pending' AND started=1",
+            )?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        keys.into_iter()
+            .map(|(key, effects)| Ok((self.dispatch(&key)?, effects)))
+            .collect()
+    }
+
+    /// Lets `dispatch` run again: its interrupted turn could not have repeated an effect.
+    fn requeue(&self, dispatch: &Dispatch) -> Result<(), Error> {
+        self.store.connection().execute(
+            "UPDATE assistant_ask_dispatch SET started=0 WHERE key=? AND state='pending'",
+            [&dispatch.key],
+        )?;
+        Ok(())
+    }
+
+    /// Durably marks the owner's answer to `held` as being passed to its session, before it is.
+    /// After a restart the mark means the call may have run.
+    pub fn begin_answer(&self, held: &HeldCall) -> Result<bool, Error> {
+        Ok(self.store.connection().execute(
+            "UPDATE assistant_ask_permission SET answering=1 WHERE decision_id=? AND state='open'",
+            [&held.decision_id],
+        )? == 1)
+    }
+
     /// Records that `dispatch`'s turn stopped on the permission request `ask` in `session`:
     /// one notice in the conversation, one pending decision for the owner (`Allow once`,
     /// `Deny`) and the same notice in the Telegram topic, in one transaction. The dispatch
     /// waits until the decision is answered; nothing runs before. Returns `None` when the
     /// dispatch was already settled.
+    /// `tools_before` are the tools the turn had already started calling, so a restart can say
+    /// what may have run.
     pub fn hold(
         &mut self,
         dispatch: &Dispatch,
         session: SessionId,
         ask: &PermissionAsk,
+        tools_before: &[String],
         now: i64,
     ) -> Result<Option<Message>, Error> {
         let name = display_name(dispatch.persona);
         let reason: String = ask.reason.chars().take(300).collect();
         let title = format!("Let {name} use {}?", ask.tool);
+        let earlier = effectful(tools_before);
+        let ran = if earlier.is_empty() {
+            "Nothing has run.".to_owned()
+        } else {
+            format!(
+                "It already used {}; the call it asks about has not run.",
+                earlier.join(", ")
+            )
+        };
         let text = format!(
-            "{name} needs your permission before it continues: {reason}. Nothing has run. Answer the question in Needs you or in this topic."
+            "{name} needs your permission before it continues: {reason}. {ran} Answer the question in Needs you or in this topic."
         );
         self.store.transact(|tx| {
             let moved = tx.execute(
-                "UPDATE assistant_ask_dispatch SET state='waiting' WHERE key=? AND state IN ('pending','waiting')",
+                "UPDATE assistant_ask_dispatch SET state='waiting', started=0
+                 WHERE key=? AND state IN ('pending','waiting')",
                 [&dispatch.key],
             )?;
             if moved != 1 {
@@ -397,8 +489,15 @@ impl Conversations {
                 now,
             )?;
             tx.execute(
-                "INSERT INTO assistant_ask_permission(decision_id,dispatch_key,session_id,ask) VALUES (?,?,?,?)",
-                params![decision_id, dispatch.key, session.to_string(), serde_json::to_string(ask)?],
+                "INSERT INTO assistant_ask_permission(decision_id,dispatch_key,session_id,ask,tools_before)
+                 VALUES (?,?,?,?,?)",
+                params![
+                    decision_id,
+                    dispatch.key,
+                    session.to_string(),
+                    serde_json::to_string(ask)?,
+                    serde_json::to_string(tools_before)?
+                ],
             )?;
             let mut notice = reply_to(dispatch, text.clone(), false, now);
             notice.decision_id = Some(decision_id);
@@ -418,16 +517,26 @@ impl Conversations {
     /// Open permission questions and the owner's answer to each, `None` while unanswered.
     pub fn held(&self) -> Result<Vec<(HeldCall, Option<String>)>, Error> {
         let conn = self.store.connection();
-        let rows: Vec<(String, String, String, String)> = {
+        type Row = (String, String, String, String, String, bool);
+        let rows: Vec<Row> = {
             let mut stmt = conn.prepare(
-                "SELECT decision_id,dispatch_key,session_id,ask FROM assistant_ask_permission
-                 WHERE state='open' ORDER BY rowid",
+                "SELECT decision_id,dispatch_key,session_id,ask,tools_before,answering
+                 FROM assistant_ask_permission WHERE state='open' ORDER BY rowid",
             )?;
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<rusqlite::Result<_>>()?
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?
         };
         let mut out = Vec::new();
-        for (decision_id, key, session, ask) in rows {
+        for (decision_id, key, session, ask, tools_before, answering) in rows {
             let dispatch = self.dispatch(&key)?;
             let session = session
                 .parse()
@@ -443,6 +552,8 @@ impl Conversations {
                     dispatch,
                     session,
                     ask: serde_json::from_str(&ask)?,
+                    tools_before: serde_json::from_str(&tools_before)?,
+                    answering,
                 },
                 answer,
             ));
@@ -773,6 +884,22 @@ pub struct HeldCall {
     pub dispatch: Dispatch,
     pub session: SessionId,
     pub ask: PermissionAsk,
+    /// The tools the turn had started calling before it stopped on this request.
+    pub tools_before: Vec<String>,
+    /// The owner's answer was being passed to the session (see
+    /// [`Conversations::begin_answer`]): the call may have run.
+    pub answering: bool,
+}
+
+/// The tools of `tools` a rerun could repeat, in order, without repeats.
+pub fn effectful(tools: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tool in tools {
+        if !crate::persona_host::EFFECT_FREE_TOOLS.contains(&tool.as_str()) && !out.contains(tool) {
+            out.push(tool.clone());
+        }
+    }
+    out
 }
 
 /// Admits the gateway's queued owner instructions to their personas, acknowledging each only
@@ -821,7 +948,8 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    /// `None` when another process already dispatches for this database.
+    /// `None` when another process already dispatches for this database. Opening one first
+    /// settles what the previous process left in flight; see [`Self::recover`].
     pub fn open(
         db: &Path,
         host: Arc<PersonaHost>,
@@ -837,21 +965,7 @@ impl Dispatcher {
         if lock.try_lock().is_err() {
             return Ok(None);
         }
-        // A held call waits inside a session of the process that ran it. This process has no
-        // live session yet, so every question still open is moot: withdraw it rather than
-        // leave a button whose answer could not reach anything.
-        let mut conversations = Conversations::open(db)?;
-        for (held, _) in conversations.held()? {
-            conversations.expire_held(
-                &held,
-                "The assistant restarted before you answered; nothing was run.",
-                &format!(
-                    "{} was waiting for your permission when the assistant restarted. Nothing was run; ask again if you still want it.",
-                    display_name(held.dispatch.persona)
-                ),
-                now_ms(),
-            )?;
-        }
+        Self::recover(db, now_ms())?;
         Ok(Some(Self {
             _lock: lock,
             db: db.to_path_buf(),
@@ -860,41 +974,143 @@ impl Dispatcher {
         }))
     }
 
+    /// What a previous process left unfinished, settled without running anything again. A
+    /// session cannot outlive its process, so nothing that was waiting or running in one can
+    /// be continued:
+    ///
+    /// - a turn in flight of a persona without effectful tools is queued again (the model is
+    ///   asked again; nothing it could do is repeated);
+    /// - a turn in flight of a persona with one is ended with a notice that its outcome is
+    ///   unknown: a tool may have run, and a rerun could run it twice;
+    /// - a held call whose answer had not been passed on did not run: an unanswered question
+    ///   is withdrawn, an answered one keeps its answer, and the owner is told the call did not
+    ///   run (with any tool the turn used before asking);
+    /// - a held call whose answer was being passed on may have run: the owner is told its
+    ///   outcome is unknown.
+    fn recover(db: &Path, now: i64) -> anyhow::Result<()> {
+        let mut conversations = Conversations::open(db)?;
+        for (held, answer) in conversations.held()? {
+            let name = display_name(held.dispatch.persona);
+            let tool = &held.ask.tool;
+            let before = effectful(&held.tools_before);
+            let before = if before.is_empty() {
+                String::new()
+            } else {
+                format!(" Before asking, it had already used {}.", before.join(", "))
+            };
+            let notice = match (&answer, held.answering) {
+                (None, _) => format!(
+                    "{name} was waiting for your permission to use {tool} when the assistant restarted. That call was not run.{before} Ask again if you still want it."
+                ),
+                (Some(answer), false) => format!(
+                    "You answered \"{answer}\", but the assistant restarted before passing it on to {name}: the call to {tool} was not run.{before} Ask again if you still want it."
+                ),
+                (Some(answer), true) if answer.as_str() == DENY => format!(
+                    "You answered \"{answer}\": the call to {tool} was refused. The assistant stopped while {name} was continuing, so what it did after that is unknown. It was not repeated.{before}"
+                ),
+                (Some(answer), true) => format!(
+                    "You answered \"{answer}\". The assistant stopped while {name} was continuing, so whether the call to {tool} ran, and what came of it, is unknown. It was not repeated.{before}"
+                ),
+            };
+            conversations.expire_held(
+                &held,
+                "The assistant restarted before you answered; that call was not run.",
+                &notice,
+                now,
+            )?;
+        }
+        for (dispatch, effects) in conversations.interrupted()? {
+            if effects {
+                conversations.give_up(
+                    &dispatch,
+                    &format!(
+                        "{} was working on this when the assistant stopped. It may already have used a tool (a search, for example); whether it did is unknown, and it was not repeated. Ask again if you still want it.",
+                        display_name(dispatch.persona)
+                    ),
+                    now,
+                )?;
+            } else {
+                conversations.requeue(&dispatch)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Resumes the held calls the owner answered, then answers every dispatch due now. A
-    /// persona with a call still held keeps its new messages queued: a message sent into a
-    /// session waiting on a permission would move it past that request. Returns how many owner
-    /// messages were answered or given up.
+    /// persona with a call held, including one held earlier in this same pass, keeps its new
+    /// messages queued: a message sent into a session waiting on a permission would move it
+    /// past that request. Returns how many owner messages were answered or given up.
     pub async fn run_once(&self) -> anyhow::Result<usize> {
         let mut settled = self.resume_answered().await?;
-        let held = Conversations::open(&self.db)?.held()?;
+        let mut blocked: std::collections::BTreeSet<&'static str> = Conversations::open(&self.db)?
+            .held()?
+            .iter()
+            .map(|(h, _)| h.dispatch.persona.id())
+            .collect();
         let due = Conversations::open(&self.db)?.due(now_ms(), 20)?;
         for dispatch in due {
-            if held
-                .iter()
-                .any(|(h, _)| h.dispatch.persona == dispatch.persona)
-            {
+            if blocked.contains(dispatch.persona.id()) {
                 continue;
             }
-            let session = Conversations::open(&self.db)?.session(dispatch.persona)?;
+            let effects = self.host.may_have_effects(dispatch.persona);
+            let conversations = Conversations::open(&self.db)?;
+            if !conversations.begin_turn(&dispatch, effects)? {
+                continue;
+            }
+            let session = conversations.session(dispatch.persona)?;
             let text = OwnerText::authenticated(dispatch.text.clone());
             let result = self
                 .host
                 .converse(dispatch.persona, session, &text, self.timeout)
                 .await;
             let mut conversations = Conversations::open(&self.db)?;
+            let name = display_name(dispatch.persona);
             let recorded = match result {
+                Err(HostError::NotStarted(error)) => {
+                    // Nothing reached the session: asking again repeats nothing.
+                    tracing::warn!(%error, "persona turn did not start");
+                    conversations.attempt_failed(&dispatch, now_ms())?
+                }
                 Ok(reply) => {
                     conversations.set_session(dispatch.persona, reply.session_id)?;
+                    let used = effectful(&reply.tools_started);
                     if let Some(ask) = &reply.permission {
-                        conversations.hold(&dispatch, reply.session_id, ask, now_ms())?;
+                        blocked.insert(dispatch.persona.id());
+                        conversations.hold(
+                            &dispatch,
+                            reply.session_id,
+                            ask,
+                            &reply.tools_started,
+                            now_ms(),
+                        )?;
                         // The owner message is not settled yet: it waits for the answer.
                         None
                     } else if reply.outcome == "done" && !reply.text.trim().is_empty() {
                         conversations.answer(&dispatch, &reply.text, now_ms())?
-                    } else {
+                    } else if used.is_empty() {
                         tracing::warn!(outcome = %reply.outcome, "persona turn ended without an answer");
                         conversations.attempt_failed(&dispatch, now_ms())?
+                    } else {
+                        conversations.give_up(
+                            &dispatch,
+                            &format!(
+                                "{name} used {} but could not finish its answer. It was not repeated; ask again if you still want it.",
+                                used.join(", ")
+                            ),
+                            now_ms(),
+                        )?
                     }
+                }
+                Err(error) if effects => {
+                    // The turn was sent and its end was not seen: a tool may have run.
+                    tracing::warn!(%error, "persona turn failed after it started");
+                    conversations.give_up(
+                        &dispatch,
+                        &format!(
+                            "{name} did not finish this. Whether it used a tool before stopping is unknown; it was not repeated. Ask again if you still want it."
+                        ),
+                        now_ms(),
+                    )?
                 }
                 Err(error) => {
                     tracing::warn!(%error, "persona turn failed");
@@ -911,6 +1127,9 @@ impl Dispatcher {
         let mut settled = 0;
         for (held, answer) in Conversations::open(&self.db)?.held()? {
             let Some(answer) = answer else { continue };
+            if !Conversations::open(&self.db)?.begin_answer(&held)? {
+                continue;
+            }
             let allow = answer == ALLOW_ONCE;
             let result = self
                 .host
@@ -924,15 +1143,36 @@ impl Dispatcher {
                 .await;
             let mut conversations = Conversations::open(&self.db)?;
             let name = display_name(held.dispatch.persona);
+            let tool = &held.ask.tool;
+            let refused = "This request is no longer waiting.";
             let recorded = match result {
+                Err(HostError::NotStarted(error)) => {
+                    tracing::warn!(%error, "held call could not be resumed");
+                    conversations.expire_held(
+                        &held,
+                        refused,
+                        &format!(
+                            "{name} was no longer waiting for your answer, so the call to {tool} was not run. Ask again if you still want it."
+                        ),
+                        now_ms(),
+                    )?
+                }
                 Ok(reply) if reply.permission.is_some() => {
                     // The resumed turn stopped on another call: one more question, same message.
                     let next = reply.permission.as_ref().expect("checked");
+                    let mut before = held.tools_before.clone();
+                    before.extend(reply.tools_started.iter().cloned());
                     let moved = conversations
                         .store
                         .transact(|tx| Conversations::settle_held(tx, &held, now_ms()))?;
                     if moved {
-                        conversations.hold(&held.dispatch, held.session, next, now_ms())?;
+                        conversations.hold(
+                            &held.dispatch,
+                            held.session,
+                            next,
+                            &before,
+                            now_ms(),
+                        )?;
                     }
                     None
                 }
@@ -941,22 +1181,29 @@ impl Dispatcher {
                 }
                 Ok(reply) => {
                     tracing::warn!(outcome = %reply.outcome, "resumed persona turn ended without an answer");
+                    let used = effectful(&reply.tools_started);
+                    let used = if used.is_empty() {
+                        "It used no further tool.".to_owned()
+                    } else {
+                        format!("It used {}.", used.join(", "))
+                    };
                     conversations.expire_held(
                         &held,
-                        "The resumed turn ended without an answer.",
-                        &format!("{name} could not finish after your answer. Ask again later."),
+                        refused,
+                        &format!(
+                            "{name} could not finish after your answer. {used} Nothing was repeated; ask again if you still want it."
+                        ),
                         now_ms(),
                     )?
                 }
                 Err(error) => {
-                    // The answer may not have reached the session (stopped, or waiting on
-                    // another request) or the turn failed after it: never answer it twice.
-                    tracing::warn!(%error, "held call could not be resumed");
+                    // The session took the answer and its end was not seen: never answer twice.
+                    tracing::warn!(%error, "resumed persona turn failed");
                     conversations.expire_held(
                         &held,
-                        "This request is no longer waiting.",
+                        refused,
                         &format!(
-                            "{name} could not continue after your answer: the request was no longer waiting. Ask again if you still want it."
+                            "{name} did not finish after your answer. Whether the call to {tool} ran is unknown; it was not repeated."
                         ),
                         now_ms(),
                     )?

@@ -710,7 +710,7 @@ mod held {
 
     /// A home whose shipped skill validation the owner revoked, so the Coordinator's skill
     /// call stops on a permission request.
-    async fn revoked(server: &MockServer) -> Home {
+    pub(super) async fn revoked(server: &MockServer) -> Home {
         let home = Home::new(server);
         let (host, dispatcher) = home.dispatcher();
         drop(dispatcher);
@@ -721,7 +721,7 @@ mod held {
         home
     }
 
-    async fn scripted() -> MockServer {
+    pub(super) async fn scripted() -> MockServer {
         let server = MockServer::start().await;
         for (priority, needle, answer) in [
             (1, SKILL_BODY, "Which event starts it?"),
@@ -746,7 +746,7 @@ mod held {
         server
     }
 
-    fn decision(home: &Home, id: &str) -> Decision {
+    pub(super) fn decision(home: &Home, id: &str) -> Decision {
         DomainStore::open(&home.db())
             .unwrap()
             .decision(id)
@@ -905,7 +905,13 @@ mod held {
         assert!(withdrawn.withdrawn_reason.unwrap().contains("restarted"));
         let thread = conversations.thread(Persona::Coordinator).unwrap();
         assert_eq!(thread.iter().filter(|m| m.failed).count(), 1);
-        assert!(thread.last().unwrap().text.contains("Nothing was run"));
+        assert!(
+            thread
+                .last()
+                .unwrap()
+                .text
+                .contains("That call was not run")
+        );
         assert!(
             conversations
                 .awaiting(Persona::Coordinator)
@@ -1006,4 +1012,376 @@ async fn a_shopper_search_waits_for_the_owner_then_runs_once() {
     assert_eq!(result["role"], "tool");
     // The fixture server answers a search with its arguments: the call reached it.
     assert_eq!(result["content"], "{\"text\": \"mcp-probe-result\"}");
+}
+
+mod crash {
+    use super::held::{decision, revoked, scripted};
+    use super::*;
+    use crate::personas::CONVERSATIONAL;
+
+    fn sql(home: &Home, statement: &str) {
+        rusqlite::Connection::open(home.db())
+            .unwrap()
+            .execute_batch(statement)
+            .unwrap();
+    }
+
+    fn column(home: &Home, query: &str) -> i64 {
+        rusqlite::Connection::open(home.db())
+            .unwrap()
+            .query_row(query, [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Opens a dispatcher as a restarted process would: what the last one left is settled.
+    async fn restart(home: &Home) -> (Arc<PersonaHost>, Dispatcher) {
+        home.dispatcher()
+    }
+
+    fn question_of(conversations: &Conversations) -> String {
+        conversations
+            .thread(Persona::Coordinator)
+            .unwrap()
+            .into_iter()
+            .find_map(|m| m.decision_id)
+            .unwrap()
+    }
+
+    // Given two messages to the Coordinator due in the same pass, the first stopping on a
+    //   permission request
+    // When the pass runs
+    // Then the second is not sent into the waiting session: it stays queued, the question
+    //   stays pending, and after "Allow once" both are answered
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_due_behind_a_held_call_in_the_same_pass_waits() {
+        let server = scripted().await;
+        let home = revoked(&server).await;
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        let first = conversations
+            .admit(
+                Persona::Coordinator,
+                &web("first"),
+                "Set up a bill workflow",
+                1,
+            )
+            .unwrap();
+        let second = conversations
+            .admit(Persona::Coordinator, &web("second"), "And another thing", 2)
+            .unwrap();
+        assert_eq!(conversations.due(i64::MAX, 10).unwrap().len(), 2);
+        let (host, dispatcher) = home.dispatcher();
+        assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+        assert_eq!(chat_requests(&server).await.len(), 1);
+        let question = question_of(&conversations);
+        assert_eq!(decision(&home, &question).status, DecisionStatus::Pending);
+        let thread = conversations.thread(Persona::Coordinator).unwrap();
+        assert!(
+            thread
+                .iter()
+                .all(|m| m.reply_to.as_deref() != Some(second.message.id.as_str()))
+        );
+        assert_eq!(
+            conversations.awaiting(Persona::Coordinator).unwrap(),
+            [first.message.id.clone(), second.message.id.clone()]
+        );
+
+        DomainStore::open(&home.db())
+            .unwrap()
+            .answer_decision(&question, ALLOW_ONCE, "web", 3)
+            .unwrap();
+        assert_eq!(dispatcher.run_once().await.unwrap(), 2);
+        host.close().await;
+        assert!(
+            conversations
+                .awaiting(Persona::Coordinator)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    // Given a persona with no tool a rerun could repeat
+    // When its turn is in flight (marked durably before the model is asked) and the process
+    //   stops before the answer is recorded
+    // Then a restart queues it again and it is answered once
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_interrupted_turn_without_effects_is_asked_again() {
+        let server = MockServer::start().await;
+        let probe = Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+        let seen = probe.clone();
+        Mock::given(method("POST"))
+            .respond_with(move |_: &wiremock::Request| {
+                // The marker is committed before the turn reaches the model.
+                let db = seen.lock().unwrap().clone().unwrap();
+                let started: i64 = rusqlite::Connection::open(db)
+                    .unwrap()
+                    .query_row("SELECT started FROM assistant_ask_dispatch", [], |r| {
+                        r.get(0)
+                    })
+                    .unwrap();
+                says(&format!("started={started}"))
+            })
+            .mount(&server)
+            .await;
+        let home = Home::new(&server);
+        *probe.lock().unwrap() = Some(home.db());
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        conversations
+            .admit(Persona::Budget, &web("b"), "How much is left?", 1)
+            .unwrap();
+        let (host, dispatcher) = home.dispatcher();
+        assert!(!host.may_have_effects(Persona::Budget));
+        drop(dispatcher);
+        host.close().await;
+        // The crash window: marked in flight, no answer recorded.
+        sql(
+            &home,
+            "UPDATE assistant_ask_dispatch SET started=1, effects=0",
+        );
+
+        let (host, dispatcher) = restart(&home).await;
+        assert_eq!(
+            column(&home, "SELECT started FROM assistant_ask_dispatch"),
+            0
+        );
+        assert_eq!(dispatcher.run_once().await.unwrap(), 1);
+        host.close().await;
+        let thread = conversations.thread(Persona::Budget).unwrap();
+        assert_eq!(thread.len(), 2);
+        assert_eq!(thread[1].text, "started=1");
+        assert!(!thread[1].failed);
+    }
+
+    // Given a persona whose turn can call a tool with effects
+    // When the process stops while its turn is in flight
+    // Then a restart never reruns it: the owner is told its outcome is unknown, once
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_interrupted_turn_with_effects_is_reported_unknown_not_rerun() {
+        let server = model("unused", "unused").await;
+        let home = Home::new(&server);
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        conversations
+            .admit(Persona::Shopper, &web("s"), "Find a bike", 1)
+            .unwrap();
+        sql(
+            &home,
+            "UPDATE assistant_ask_dispatch SET started=1, effects=1",
+        );
+        let (host, dispatcher) = restart(&home).await;
+        assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+        drop(dispatcher);
+        host.close().await;
+        let (host, dispatcher) = restart(&home).await;
+        assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+        host.close().await;
+        let thread = conversations.thread(Persona::Shopper).unwrap();
+        assert_eq!(thread.len(), 2, "{thread:?}");
+        assert!(thread[1].failed);
+        assert!(
+            thread[1].text.contains("whether it did is unknown"),
+            "{}",
+            thread[1].text
+        );
+        assert!(chat_requests(&server).await.is_empty());
+        assert!(conversations.awaiting(Persona::Shopper).unwrap().is_empty());
+    }
+
+    // Given the owner answered a held call and the process stopped before passing it on
+    // When the next process starts
+    // Then the answer stands, the call is reported as not run, and nothing is resumed
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_not_yet_passed_on_is_reported_not_run() {
+        let server = scripted().await;
+        let home = revoked(&server).await;
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        conversations
+            .admit(Persona::Coordinator, &web("c"), "Set up a bill workflow", 1)
+            .unwrap();
+        let (host, dispatcher) = home.dispatcher();
+        dispatcher.run_once().await.unwrap();
+        drop(dispatcher);
+        host.close().await;
+        let question = question_of(&conversations);
+        DomainStore::open(&home.db())
+            .unwrap()
+            .answer_decision(&question, ALLOW_ONCE, "web", 2)
+            .unwrap();
+
+        let (host, _dispatcher) = restart(&home).await;
+        host.close().await;
+        let answered = decision(&home, &question);
+        assert_eq!(answered.status, DecisionStatus::Answered);
+        let last = conversations
+            .thread(Persona::Coordinator)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(last.failed);
+        assert!(last.text.contains("before passing it on"), "{}", last.text);
+        assert!(last.text.contains("was not run"), "{}", last.text);
+        assert_eq!(chat_requests(&server).await.len(), 1);
+    }
+
+    // Given the owner's answer was being passed to the session when the process stopped
+    // When the next process starts
+    // Then the owner is told the call's outcome is unknown and it is not repeated
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_answer_being_passed_on_is_reported_unknown() {
+        let server = scripted().await;
+        let home = revoked(&server).await;
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        conversations
+            .admit(Persona::Coordinator, &web("c"), "Set up a bill workflow", 1)
+            .unwrap();
+        let (host, dispatcher) = home.dispatcher();
+        dispatcher.run_once().await.unwrap();
+        drop(dispatcher);
+        host.close().await;
+        let question = question_of(&conversations);
+        DomainStore::open(&home.db())
+            .unwrap()
+            .answer_decision(&question, ALLOW_ONCE, "web", 2)
+            .unwrap();
+        // The crash window: marked as being passed on, its result not recorded.
+        sql(&home, "UPDATE assistant_ask_permission SET answering=1");
+
+        let (host, dispatcher) = restart(&home).await;
+        assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+        host.close().await;
+        assert_eq!(decision(&home, &question).status, DecisionStatus::Answered);
+        let last = conversations
+            .thread(Persona::Coordinator)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(last.failed);
+        assert!(last.text.contains("is unknown"), "{}", last.text);
+        assert!(last.text.contains("not repeated"), "{}", last.text);
+        assert_eq!(chat_requests(&server).await.len(), 1);
+    }
+
+    // Given a turn that cannot start (the model alias is unknown)
+    // When the dispatcher runs, even for a persona with effectful tools
+    // Then nothing reached a session, so the message is queued for a retry, not given up
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_turn_that_never_started_is_retried() {
+        let server = model("unused", "unused").await;
+        let home = Home::new(&server);
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        conversations
+            .admit(Persona::Budget, &web("b"), "How much is left?", 1)
+            .unwrap();
+        let host = Arc::new(PersonaHost::start(&home.dirs, Some("nope/nope".into())).unwrap());
+        let dispatcher = Dispatcher::open(&home.db(), host.clone(), Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+        host.close().await;
+        assert_eq!(
+            column(&home, "SELECT attempts FROM assistant_ask_dispatch"),
+            1
+        );
+        assert_eq!(
+            column(&home, "SELECT started FROM assistant_ask_dispatch"),
+            0
+        );
+        assert_eq!(conversations.thread(Persona::Budget).unwrap().len(), 1);
+        assert!(chat_requests(&server).await.is_empty());
+    }
+
+    // Which personas a rerun could repeat an effect for.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_persona_with_an_effectful_tool_or_server_counts_as_effectful() {
+        let server = model("unused", "unused").await;
+        let home = Home::new(&server);
+        let host = PersonaHost::start(&home.dirs, None).unwrap();
+        for persona in CONVERSATIONAL {
+            assert!(!host.may_have_effects(persona), "{persona:?}");
+        }
+        host.close().await;
+        std::fs::write(
+            home.dirs.config_dir.join("persona-mcp.json"),
+            json!({"shopper": {"searxng": {"command": ["python3",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/mcp_server.py")]}}})
+            .to_string(),
+        )
+        .unwrap();
+        let host = PersonaHost::start(&home.dirs, None).unwrap();
+        assert!(host.may_have_effects(Persona::Shopper));
+        for persona in [Persona::Coordinator, Persona::Budget, Persona::Ops] {
+            assert!(!host.may_have_effects(persona), "{persona:?}");
+        }
+        host.close().await;
+    }
+}
+
+// Given a Shopper search the owner allowed
+// When the search runs and the model then fails
+// Then the message is ended with a notice naming the search, and the turn is not rerun
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_used_an_effectful_tool_and_failed_is_not_rerun() {
+    const SEARCH: &str = "mcp__searxng__searxng_web_search";
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_string_contains("\"role\":\"tool\""))
+        .respond_with(
+            ResponseTemplate::new(400).set_body_json(json!({"error": {"message": "bad"}})),
+        )
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let call = json!({"choices": [{"index": 0, "finish_reason": "tool_calls",
+        "delta": {"tool_calls": [{"index": 0, "id": "s1", "function": {
+            "name": SEARCH, "arguments": json!({"text":"bike"}).to_string()}}]}}]});
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!("data: {call}\n\ndata: [DONE]\n\n"),
+            "text/event-stream",
+        ))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let home = Home::new(&server);
+    let tools = home.dirs.data_dir.join("tools.json");
+    std::fs::write(&tools, json!(["searxng_web_search"]).to_string()).unwrap();
+    std::fs::write(
+        home.dirs.config_dir.join("persona-mcp.json"),
+        json!({"shopper": {"searxng": {
+            "command": ["python3", concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/mcp_server.py")],
+            "env": {"TOOLS_FILE": tools}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let mut conversations = Conversations::open(&home.db()).unwrap();
+    conversations
+        .admit(Persona::Shopper, &web("s"), "Find a bike", 1)
+        .unwrap();
+    let (host, dispatcher) = home.dispatcher();
+    host.service(Persona::Shopper).unwrap().wait_for_mcp().await;
+    dispatcher.run_once().await.unwrap();
+    let question = conversations
+        .thread(Persona::Shopper)
+        .unwrap()
+        .into_iter()
+        .find_map(|m| m.decision_id)
+        .unwrap();
+    DomainStore::open(&home.db())
+        .unwrap()
+        .answer_decision(&question, ALLOW_ONCE, "web", 2)
+        .unwrap();
+    assert_eq!(dispatcher.run_once().await.unwrap(), 1);
+    let calls = chat_requests(&server).await.len();
+    assert_eq!(dispatcher.run_once().await.unwrap(), 0);
+    host.close().await;
+    assert_eq!(chat_requests(&server).await.len(), calls, "not rerun");
+    let last = conversations
+        .thread(Persona::Shopper)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert!(last.failed);
+    assert!(last.text.contains(SEARCH), "{}", last.text);
+    assert!(conversations.awaiting(Persona::Shopper).unwrap().is_empty());
 }

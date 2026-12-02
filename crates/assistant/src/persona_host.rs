@@ -58,6 +58,8 @@ pub struct PersonaReply {
     pub text: String,
     /// Set when the turn stopped on a permission request: the session waits for the owner.
     pub permission: Option<PermissionAsk>,
+    /// The tools the turn started calling; see [`crate::host::TurnEnd::tools_started`].
+    pub tools_started: Vec<String>,
 }
 
 /// The four conversational personas, each with its own running session service.
@@ -128,10 +130,7 @@ impl PersonaHost {
         text: &OwnerText,
         timeout: Duration,
     ) -> Result<PersonaReply, HostError> {
-        let (_, service) = self
-            .services
-            .get(persona.id())
-            .ok_or(HostError::StreamEnded)?;
+        let service = self.service_of(persona)?;
         let model = self.model.clone();
         let workspace = self.workspace(persona);
         let agent = Some(persona.id());
@@ -141,18 +140,16 @@ impl PersonaHost {
                 .await
             {
                 Ok((id, _)) => id,
-                Err(ServerError::SessionNotFound(_)) => {
-                    service
-                        .create_session_as(workspace, model.as_deref(), false, agent)
-                        .await?
-                }
-                Err(error) => return Err(error.into()),
-            },
-            None => {
-                service
+                Err(ServerError::SessionNotFound(_)) => service
                     .create_session_as(workspace, model.as_deref(), false, agent)
-                    .await?
-            }
+                    .await
+                    .map_err(|e| HostError::NotStarted(Box::new(e.into())))?,
+                Err(error) => return Err(HostError::NotStarted(Box::new(error.into()))),
+            },
+            None => service
+                .create_session_as(workspace, model.as_deref(), false, agent)
+                .await
+                .map_err(|e| HostError::NotStarted(Box::new(e.into())))?,
         };
         let end = send_and_wait(service, id, OWNER_SOURCE, text.as_str(), timeout).await?;
         Ok(PersonaReply {
@@ -160,6 +157,7 @@ impl PersonaHost {
             outcome: end.outcome,
             text: end.text,
             permission: end.permission,
+            tools_started: end.tools_started,
         })
     }
 
@@ -176,10 +174,7 @@ impl PersonaHost {
         timeout: Duration,
     ) -> Result<PersonaReply, HostError> {
         use withnav_harness::agent::permissions::PermissionDecision;
-        let (_, service) = self
-            .services
-            .get(persona.id())
-            .ok_or(HostError::StreamEnded)?;
+        let service = self.service_of(persona)?;
         let decision = if allow {
             PermissionDecision::AllowOnce
         } else {
@@ -193,7 +188,32 @@ impl PersonaHost {
             outcome: end.outcome,
             text: end.text,
             permission: end.permission,
+            tools_started: end.tools_started,
         })
+    }
+
+    fn service_of(&self, persona: Persona) -> Result<&Service, HostError> {
+        self.services
+            .get(persona.id())
+            .map(|(_, service)| service)
+            .ok_or_else(|| HostError::NotStarted(Box::new(HostError::StreamEnded)))
+    }
+
+    /// Whether a turn of `persona` can call a tool whose effect a rerun could repeat: any tool
+    /// of its ceiling other than [`EFFECT_FREE_TOOLS`], or any MCP server its service runs (the
+    /// tools an MCP scope adds to the ceiling are not visible from here, so a running server
+    /// counts). A persona without one can be asked again after a crash; one with one cannot.
+    pub fn may_have_effects(&self, persona: Persona) -> bool {
+        let ceiling = match &service_composition(persona).tools {
+            withnav_harness::agent::host::ToolCeiling::Unbounded => return true,
+            withnav_harness::agent::host::ToolCeiling::Only(names) => names.clone(),
+        };
+        ceiling
+            .iter()
+            .any(|t| !EFFECT_FREE_TOOLS.contains(&t.as_str()))
+            || self
+                .service(persona)
+                .is_none_or(|service| !service.mcp_status().servers.is_empty())
     }
 
     /// The folder `persona`'s sessions work in. The Coordinator's holds its skills; the others
@@ -213,6 +233,10 @@ impl PersonaHost {
         }
     }
 }
+
+/// Tools whose call changes nothing anywhere: `skill` returns instructions shipped in the binary.
+/// Running one again repeats no effect.
+pub const EFFECT_FREE_TOOLS: [&str; 1] = ["skill"];
 
 /// The skills the Coordinator loads, by id, with their text. Embedded in the binary and written
 /// out at every start, so an upgrade replaces them and a local edit does not survive.

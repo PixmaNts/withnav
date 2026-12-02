@@ -86,7 +86,14 @@ fn health_starts_the_service_in_its_own_home() {
     assert_eq!(report["agents"], json!([profile::AGENT]));
     assert_eq!(report["tools"], json!([]));
     assert_eq!(report["local_instructions"], false);
-    assert_eq!(report["flows"]["builtins"], json!(["permission-default"]));
+    assert_eq!(
+        report["flows"]["builtins"],
+        json!([
+            "permission-default",
+            "assistant-invoice-classification",
+            "assistant-receipt-matching"
+        ])
+    );
     let history = PathBuf::from(report["history_db"].as_str().unwrap());
     assert_eq!(history, home.join("data").join("assistant.db"));
     assert!(history.is_file());

@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Entity kind marking a decision as owned by a workflow runtime (`crate::workflow`).
+pub(crate) const WORKFLOW_OWNED_DECISION: &str = "workflow_pending_decision";
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("database: {0}")]
@@ -296,23 +299,30 @@ impl DomainStore {
         Ok(())
     }
 
+    /// Runs `f` in one immediate transaction, so another module of this crate can compose the
+    /// `*_in` operations below: every entity change and its domain event commit together.
+    pub(crate) fn transact<T, E: From<rusqlite::Error>>(
+        &mut self,
+        f: impl FnOnce(&Transaction<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = f(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
     pub fn insert_persona(&mut self, value: &Persona, now: i64) -> Result<()> {
         nonempty(&value.name, "name")?;
         self.write(|tx| insert(tx, "persona", &value.id, None, value, now))
     }
     pub fn insert_item(&mut self, value: &WorkItem, now: i64) -> Result<()> {
-        nonempty(&value.title, "title")?;
-        if value.is_closed() {
-            return Err(Error::Invalid("new item must be open".into()));
-        }
-        nonempty(&value.status, "status")?;
-        self.write(|tx| {
-            require(tx, "persona", &value.persona_id)?;
-            if let Some(id) = &value.workflow_id {
-                require(tx, "workflow", id)?;
-            }
-            insert(tx, "item", &value.id, None, value, now)
-        })
+        self.write(|tx| insert_item_in(tx, value, now))
     }
     /// Compare-and-swap an open item's fields. Closing uses `complete_item` instead.
     pub fn update_item(&mut self, expected: &WorkItem, value: &WorkItem, now: i64) -> Result<()> {
@@ -333,18 +343,7 @@ impl DomainStore {
         })
     }
     pub fn add_evidence(&mut self, value: &Evidence, now: i64) -> Result<()> {
-        self.write(|tx| {
-            require(tx, "item", &value.item_id)?;
-            insert(tx, "evidence", &value.id, Some(&value.item_id), value, now)?;
-            timeline(
-                tx,
-                Some(&value.item_id),
-                None,
-                "Evidence attached",
-                false,
-                now,
-            )
-        })
+        self.write(|tx| add_evidence_in(tx, value, now))
     }
     pub fn add_handoff(&mut self, value: &Handoff, now: i64) -> Result<()> {
         self.write(|tx| {
@@ -353,31 +352,7 @@ impl DomainStore {
         })
     }
     pub fn insert_decision(&mut self, value: &Decision, now: i64) -> Result<()> {
-        if value.status != DecisionStatus::Pending
-            || value.answer.is_some()
-            || value.answered_at.is_some()
-            || value.answered_via.is_some()
-            || value.withdrawn_reason.is_some()
-            || value.options.is_empty()
-            || value.options.iter().any(|o| o.trim().is_empty())
-        {
-            return Err(Error::Invalid(
-                "decision must be pending with nonempty options and no outcome".into(),
-            ));
-        }
-        self.write(|tx| {
-            require(tx, "item", &value.item_id)?;
-            require(tx, "persona", &value.persona_id)?;
-            for id in &value.evidence_refs {
-                let (evidence, _): (Evidence, _) = get_required(tx, "evidence", id)?;
-                if evidence.item_id != value.item_id {
-                    return Err(Error::Invalid(
-                        "decision evidence belongs to another item".into(),
-                    ));
-                }
-            }
-            insert(tx, "decision", &value.id, Some(&value.item_id), value, now)
-        })
+        self.write(|tx| insert_decision_in(tx, value, now))
     }
     pub fn answer_decision(
         &mut self,
@@ -386,57 +361,20 @@ impl DomainStore {
         via: &str,
         now: i64,
     ) -> Result<Decision> {
-        nonempty(via, "via")?;
-        let mut out = None;
-        self.write(|tx| {
-            let (mut d, rev): (Decision, i64) = get_required(tx, "decision", id)?;
-            if d.status != DecisionStatus::Pending {
-                return Err(Error::Stale(format!("decision is {:?}", d.status)));
+        self.transact(|tx| {
+            // A workflow-owned decision's answer has effects only the workflow runtime may apply,
+            // after authenticating the owner, in the same transaction as the answer. Answering it
+            // here would consume the decision with no proof of who answered.
+            if get::<Value>(tx, WORKFLOW_OWNED_DECISION, id)?.is_some() {
+                return Err(Error::Invalid(
+                    "decision belongs to a workflow; answer it through the workflow runtime".into(),
+                ));
             }
-            if !d.options.iter().any(|o| o == answer) {
-                return Err(Error::Invalid("answer is not an option".into()));
-            }
-            d.status = DecisionStatus::Answered;
-            d.answer = Some(answer.into());
-            d.answered_via = Some(via.into());
-            d.answered_at = Some(now);
-            update(tx, "decision", id, rev, &d, "decision.answered", now)?;
-            timeline(
-                tx,
-                Some(&d.item_id),
-                Some(&d.persona_id),
-                "Decision answered",
-                false,
-                now,
-            )?;
-            out = Some(d);
-            Ok(())
-        })?;
-        Ok(out.expect("transaction set decision"))
+            answer_decision_in(tx, id, answer, via, now)
+        })
     }
     pub fn withdraw_decision(&mut self, id: &str, reason: &str, now: i64) -> Result<Decision> {
-        nonempty(reason, "reason")?;
-        let mut out = None;
-        self.write(|tx| {
-            let (mut d, rev): (Decision, i64) = get_required(tx, "decision", id)?;
-            if d.status != DecisionStatus::Pending {
-                return Err(Error::Stale(format!("decision is {:?}", d.status)));
-            }
-            d.status = DecisionStatus::Withdrawn;
-            d.withdrawn_reason = Some(reason.into());
-            update(tx, "decision", id, rev, &d, "decision.withdrawn", now)?;
-            timeline(
-                tx,
-                Some(&d.item_id),
-                Some(&d.persona_id),
-                "Decision withdrawn",
-                false,
-                now,
-            )?;
-            out = Some(d);
-            Ok(())
-        })?;
-        Ok(out.expect("transaction set decision"))
+        self.transact(|tx| withdraw_decision_in(tx, id, reason, now))
     }
     pub fn insert_suggestion(&mut self, value: &Suggestion, now: i64) -> Result<()> {
         if value.status != SuggestionStatus::Active || value.expires_at <= now {
@@ -583,95 +521,21 @@ impl DomainStore {
         })
     }
     pub fn insert_run(&mut self, value: &WorkflowRun, now: i64) -> Result<()> {
-        self.write(|tx| {
-            require(tx, "workflow", &value.workflow_id)?;
-            let versions: Vec<WorkflowVersion> =
-                list_tx(tx, "workflow_version", Some(&value.workflow_id))?;
-            if !versions.iter().any(|v| v.version == value.version) {
-                return Err(Error::Invalid("unknown workflow version".into()));
-            }
-            validate_run_items(tx, value)?;
-            insert(tx, "run", &value.id, Some(&value.workflow_id), value, now)
-        })
+        self.write(|tx| insert_run_in(tx, value, now))
     }
     pub fn update_run(&mut self, value: &WorkflowRun, now: i64) -> Result<()> {
-        self.write(|tx| {
-            let (old, rev): (WorkflowRun, _) = get_required(tx, "run", &value.id)?;
-            if old.workflow_id != value.workflow_id
-                || old.version != value.version
-                || old.finished_at.is_some()
-            {
-                return Err(Error::Stale("run identity changed or run finished".into()));
-            }
-            if old.started_at != value.started_at
-                || old
-                    .created_item_id
-                    .as_ref()
-                    .is_some_and(|id| value.created_item_id.as_ref() != Some(id))
-            {
-                return Err(Error::Stale("run start or created item changed".into()));
-            }
-            validate_run_items(tx, value)?;
-            update(tx, "run", &value.id, rev, value, "run.updated", now)
-        })
+        self.write(|tx| update_run_in(tx, value, now))
     }
     pub fn insert_reminder(&mut self, value: &Reminder, now: i64) -> Result<()> {
-        if value.status != ReminderStatus::Pending || value.fired_at.is_some() {
-            return Err(Error::Invalid("new reminder must be pending".into()));
-        }
-        self.write(|tx| {
-            let (item, _): (WorkItem, _) = get_required(tx, "item", &value.item_id)?;
-            if item.is_closed() {
-                return Err(Error::Stale("item is closed".into()));
-            }
-            insert(tx, "reminder", &value.id, Some(&value.item_id), value, now)
-        })
+        self.write(|tx| insert_reminder_in(tx, value, now))
     }
 
     /// Completes an item or hides a suggestion, returning a single-use ten-second undo token.
     pub fn complete_item(&mut self, id: &str, status: &str, now: i64) -> Result<UndoToken> {
-        if !matches!(status, "done" | "paid") {
-            return Err(Error::Invalid("completion must be done or paid".into()));
-        }
-        let mut token = None;
-        self.write(|tx| {
-            let (mut item, rev): (WorkItem, _) = get_required(tx, "item", id)?;
-            if item.is_closed() {
-                return Err(Error::Stale("item is already closed".into()));
-            }
-            let mut cancelled = Vec::new();
-            for mut reminder in list_tx::<Reminder>(tx, "reminder", Some(id))? {
-                if reminder.status == ReminderStatus::Pending {
-                    let (_, reminder_rev): (Reminder, _) =
-                        get_required(tx, "reminder", &reminder.id)?;
-                    cancelled.push((reminder.clone(), reminder_rev + 1));
-                    reminder.status = ReminderStatus::Cancelled;
-                    update(
-                        tx,
-                        "reminder",
-                        &reminder.id,
-                        reminder_rev,
-                        &reminder,
-                        "reminder.cancelled",
-                        now,
-                    )?;
-                }
-            }
-            let before = serde_json::to_string(&json!({"item":item,"reminders":cancelled}))?;
-            item.status = status.into();
-            update(tx, "item", id, rev, &item, "item.completed", now)?;
-            timeline(
-                tx,
-                Some(id),
-                Some(&item.persona_id),
-                "Work item completed",
-                false,
-                now,
-            )?;
-            token = Some(make_undo(tx, "item", id, rev + 1, &before, now)?);
-            Ok(())
-        })?;
-        Ok(token.expect("transaction set undo"))
+        self.transact(|tx| {
+            let (before, revision) = complete_item_in(tx, id, status, now)?;
+            make_undo(tx, "item", id, revision, &before, now)
+        })
     }
     pub fn hide_suggestion(&mut self, id: &str, now: i64) -> Result<UndoToken> {
         let mut token = None;
@@ -937,11 +801,15 @@ fn validate_run_items(conn: &Connection, run: &WorkflowRun) -> Result<()> {
     }
     Ok(())
 }
-fn require(conn: &Connection, kind: &str, id: &str) -> Result<()> {
+pub(crate) fn require(conn: &Connection, kind: &str, id: &str) -> Result<()> {
     let _: (Value, _) = get_required(conn, kind, id)?;
     Ok(())
 }
-fn get<T: DeserializeOwned>(conn: &Connection, kind: &str, id: &str) -> Result<Option<(T, i64)>> {
+pub(crate) fn get<T: DeserializeOwned>(
+    conn: &Connection,
+    kind: &str,
+    id: &str,
+) -> Result<Option<(T, i64)>> {
     let row: Option<(String, i64)> = conn
         .query_row(
             "SELECT body,revision FROM assistant_domain_entities WHERE kind=?1 AND id=?2",
@@ -952,13 +820,17 @@ fn get<T: DeserializeOwned>(conn: &Connection, kind: &str, id: &str) -> Result<O
     row.map(|(body, rev)| Ok((serde_json::from_str(&body)?, rev)))
         .transpose()
 }
-fn get_required<T: DeserializeOwned>(conn: &Connection, kind: &str, id: &str) -> Result<(T, i64)> {
+pub(crate) fn get_required<T: DeserializeOwned>(
+    conn: &Connection,
+    kind: &str,
+    id: &str,
+) -> Result<(T, i64)> {
     get(conn, kind, id)?.ok_or_else(|| Error::NotFound {
         kind: kind.into(),
         id: id.into(),
     })
 }
-fn list<T: DeserializeOwned>(
+pub(crate) fn list<T: DeserializeOwned>(
     conn: &Connection,
     kind: &str,
     parent: Option<&str>,
@@ -986,7 +858,7 @@ fn event(tx: &Transaction<'_>, kind: &str, id: &str, at: i64, body: &str) -> Res
     Ok(())
 }
 
-fn timeline(
+pub(crate) fn timeline(
     tx: &Transaction<'_>,
     item_id: Option<&str>,
     persona_id: Option<&str>,
@@ -1004,7 +876,7 @@ fn timeline(
     };
     insert(tx, "activity", &activity.id, item_id, &activity, at)
 }
-fn insert<T: Serialize>(
+pub(crate) fn insert<T: Serialize>(
     tx: &Transaction<'_>,
     kind: &str,
     id: &str,
@@ -1020,7 +892,7 @@ fn insert<T: Serialize>(
     )?;
     event(tx, &format!("{kind}.created"), id, at, &body)
 }
-fn update<T: Serialize>(
+pub(crate) fn update<T: Serialize>(
     tx: &Transaction<'_>,
     kind: &str,
     id: &str,
@@ -1056,4 +928,203 @@ fn make_undo(
         &json!({"kind":kind,"entity_id":id,"expires_at":token.expires_at}).to_string(),
     )?;
     Ok(token)
+}
+
+// Transaction-scoped operations: the single implementation of each `DomainStore` method of the
+// same name, which runs it in its own transaction. The workflow runtime composes several in one
+// transaction so a transition and its events commit together.
+
+pub(crate) fn insert_item_in(tx: &Transaction<'_>, value: &WorkItem, now: i64) -> Result<()> {
+    nonempty(&value.title, "title")?;
+    if value.is_closed() {
+        return Err(Error::Invalid("new item must be open".into()));
+    }
+    nonempty(&value.status, "status")?;
+    require(tx, "persona", &value.persona_id)?;
+    if let Some(id) = &value.workflow_id {
+        require(tx, "workflow", id)?;
+    }
+    insert(tx, "item", &value.id, None, value, now)
+}
+
+pub(crate) fn add_evidence_in(tx: &Transaction<'_>, value: &Evidence, now: i64) -> Result<()> {
+    require(tx, "item", &value.item_id)?;
+    insert(tx, "evidence", &value.id, Some(&value.item_id), value, now)?;
+    timeline(
+        tx,
+        Some(&value.item_id),
+        None,
+        "Evidence attached",
+        false,
+        now,
+    )
+}
+
+pub(crate) fn insert_decision_in(tx: &Transaction<'_>, value: &Decision, now: i64) -> Result<()> {
+    if value.status != DecisionStatus::Pending
+        || value.answer.is_some()
+        || value.answered_at.is_some()
+        || value.answered_via.is_some()
+        || value.withdrawn_reason.is_some()
+        || value.options.is_empty()
+        || value.options.iter().any(|o| o.trim().is_empty())
+    {
+        return Err(Error::Invalid(
+            "decision must be pending with nonempty options and no outcome".into(),
+        ));
+    }
+    require(tx, "item", &value.item_id)?;
+    require(tx, "persona", &value.persona_id)?;
+    for id in &value.evidence_refs {
+        let (evidence, _): (Evidence, _) = get_required(tx, "evidence", id)?;
+        if evidence.item_id != value.item_id {
+            return Err(Error::Invalid(
+                "decision evidence belongs to another item".into(),
+            ));
+        }
+    }
+    insert(tx, "decision", &value.id, Some(&value.item_id), value, now)
+}
+
+pub(crate) fn answer_decision_in(
+    tx: &Transaction<'_>,
+    id: &str,
+    answer: &str,
+    via: &str,
+    now: i64,
+) -> Result<Decision> {
+    nonempty(via, "via")?;
+    let (mut d, rev): (Decision, i64) = get_required(tx, "decision", id)?;
+    if d.status != DecisionStatus::Pending {
+        return Err(Error::Stale(format!("decision is {:?}", d.status)));
+    }
+    if !d.options.iter().any(|o| o == answer) {
+        return Err(Error::Invalid("answer is not an option".into()));
+    }
+    d.status = DecisionStatus::Answered;
+    d.answer = Some(answer.into());
+    d.answered_via = Some(via.into());
+    d.answered_at = Some(now);
+    update(tx, "decision", id, rev, &d, "decision.answered", now)?;
+    timeline(
+        tx,
+        Some(&d.item_id),
+        Some(&d.persona_id),
+        "Decision answered",
+        false,
+        now,
+    )?;
+    Ok(d)
+}
+
+pub(crate) fn withdraw_decision_in(
+    tx: &Transaction<'_>,
+    id: &str,
+    reason: &str,
+    now: i64,
+) -> Result<Decision> {
+    nonempty(reason, "reason")?;
+    let (mut d, rev): (Decision, i64) = get_required(tx, "decision", id)?;
+    if d.status != DecisionStatus::Pending {
+        return Err(Error::Stale(format!("decision is {:?}", d.status)));
+    }
+    d.status = DecisionStatus::Withdrawn;
+    d.withdrawn_reason = Some(reason.into());
+    update(tx, "decision", id, rev, &d, "decision.withdrawn", now)?;
+    timeline(
+        tx,
+        Some(&d.item_id),
+        Some(&d.persona_id),
+        "Decision withdrawn",
+        false,
+        now,
+    )?;
+    Ok(d)
+}
+
+pub(crate) fn insert_run_in(tx: &Transaction<'_>, value: &WorkflowRun, now: i64) -> Result<()> {
+    require(tx, "workflow", &value.workflow_id)?;
+    let versions: Vec<WorkflowVersion> = list_tx(tx, "workflow_version", Some(&value.workflow_id))?;
+    if !versions.iter().any(|v| v.version == value.version) {
+        return Err(Error::Invalid("unknown workflow version".into()));
+    }
+    validate_run_items(tx, value)?;
+    insert(tx, "run", &value.id, Some(&value.workflow_id), value, now)
+}
+
+pub(crate) fn update_run_in(tx: &Transaction<'_>, value: &WorkflowRun, now: i64) -> Result<()> {
+    let (old, rev): (WorkflowRun, _) = get_required(tx, "run", &value.id)?;
+    if old.workflow_id != value.workflow_id
+        || old.version != value.version
+        || old.finished_at.is_some()
+    {
+        return Err(Error::Stale("run identity changed or run finished".into()));
+    }
+    if old.started_at != value.started_at
+        || old
+            .created_item_id
+            .as_ref()
+            .is_some_and(|id| value.created_item_id.as_ref() != Some(id))
+    {
+        return Err(Error::Stale("run start or created item changed".into()));
+    }
+    validate_run_items(tx, value)?;
+    update(tx, "run", &value.id, rev, value, "run.updated", now)
+}
+
+pub(crate) fn insert_reminder_in(tx: &Transaction<'_>, value: &Reminder, now: i64) -> Result<()> {
+    if value.status != ReminderStatus::Pending || value.fired_at.is_some() {
+        return Err(Error::Invalid("new reminder must be pending".into()));
+    }
+    let (item, _): (WorkItem, _) = get_required(tx, "item", &value.item_id)?;
+    if item.is_closed() {
+        return Err(Error::Stale("item is closed".into()));
+    }
+    insert(tx, "reminder", &value.id, Some(&value.item_id), value, now)
+}
+
+/// Closes an open item and cancels its pending reminders. Returns the undo snapshot and the
+/// item's new revision, for a caller that offers an undo.
+pub(crate) fn complete_item_in(
+    tx: &Transaction<'_>,
+    id: &str,
+    status: &str,
+    now: i64,
+) -> Result<(String, i64)> {
+    if !matches!(status, "done" | "paid") {
+        return Err(Error::Invalid("completion must be done or paid".into()));
+    }
+    let (mut item, rev): (WorkItem, _) = get_required(tx, "item", id)?;
+    if item.is_closed() {
+        return Err(Error::Stale("item is already closed".into()));
+    }
+    let mut cancelled = Vec::new();
+    for mut reminder in list_tx::<Reminder>(tx, "reminder", Some(id))? {
+        if reminder.status == ReminderStatus::Pending {
+            let (_, reminder_rev): (Reminder, _) = get_required(tx, "reminder", &reminder.id)?;
+            cancelled.push((reminder.clone(), reminder_rev + 1));
+            reminder.status = ReminderStatus::Cancelled;
+            update(
+                tx,
+                "reminder",
+                &reminder.id,
+                reminder_rev,
+                &reminder,
+                "reminder.cancelled",
+                now,
+            )?;
+        }
+    }
+    let before = serde_json::to_string(&json!({"item":item,"reminders":cancelled}))?;
+    item.status = status.into();
+    update(tx, "item", id, rev, &item, "item.completed", now)?;
+    timeline(
+        tx,
+        Some(id),
+        Some(&item.persona_id),
+        "Work item completed",
+        false,
+        now,
+    )?;
+    Ok((before, rev + 1))
 }

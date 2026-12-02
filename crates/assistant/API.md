@@ -41,8 +41,9 @@ connections; later answers return `409 stale` without changing it. Completion ca
 reminders. Undo is single-use for ten seconds and may also be refused if related state changed;
 it cannot restore an expired suggestion or an already-due reminder. Expiring a suggestion never
 closes its watch. Later evidence can be added to a completed item without reopening it.
-Answering a decision records the answer only: it does not execute a workflow, mark an item paid,
-or repair a service. Use the separate completion command when the owner marks an item done.
+Answering a workflow-owned decision also resolves its permitted local effect atomically. Other
+decisions only record the answer. Neither kind pays a bill or repairs a service; use the separate
+completion command when the owner marks an item done.
 
 ## Live updates
 
@@ -105,4 +106,13 @@ ASSISTANT_TOKEN=<secret-of-at-least-32-visible-characters> \
 
 The seed command refuses any nonempty home and configures an empty local fixture mailbox. It never
 opens a real mailbox or calls a model. A pass can later change fixture source health and add a
-local digest activity; no Telegram, workflow execution or notification delivery is configured.
+local digest activity; no Telegram, autonomous workflow dispatch or notification delivery is
+configured.
+
+## Workflow runtime status
+
+The crate contains a local invoice-runtime building block, but the HTTP commands above do not
+start or periodically resume it. Existing workflow reads return stored records only. There are no
+HTTP routes for drafting, testing, granting, or activating definitions. Authenticated answers to
+workflow-owned decisions resolve their local effects; observe the resulting events or re-read the
+work item. The draft inspector's structural check is not a scenario replay or an authorization grant.

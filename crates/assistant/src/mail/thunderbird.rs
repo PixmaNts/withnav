@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use time::{Duration, OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 use withnav_harness::{mcp::McpManager, settings::Settings, tools::Tool};
 
-use super::{History, Mail, MailError, MailSource};
+use super::{Baseline, Batch, History, Mail, MailError, MailSource};
 
 const SERVER: &str = "thunderbird";
 
@@ -358,11 +358,18 @@ impl ThunderbirdSource {
         result.total_after.ok_or(MailError::Count)
     }
 
-    async fn count(&self, window: Option<(&str, &str)>, imap: bool) -> Result<usize, MailError> {
+    async fn count(
+        &self,
+        start: Option<&str>,
+        end: Option<&str>,
+        imap: bool,
+    ) -> Result<usize, MailError> {
         let mut args = json!({"query": "", "folderPath": self.config.folder_path, "includeSubfolders": false,
             "searchBody": false, "dedupByMessageId": false, "countOnly": true});
-        if let Some((start, end)) = window {
+        if let Some(start) = start {
             args["startDate"] = json!(start);
+        }
+        if let Some(end) = end {
             args["endDate"] = json!(end);
         }
         let result: Count = self.call(ReadTool::Search, args).await?;
@@ -373,12 +380,20 @@ impl ThunderbirdSource {
         Ok(result.count)
     }
 
+    async fn older_count(&self, boundary: &str, imap: bool) -> Result<usize, MailError> {
+        // Thunderbird uses inclusive bounds. Subtract the exact-boundary count rather
+        // than subtracting a millisecond (which would leave a gap in microsecond dates).
+        let inclusive = self.count(None, Some(boundary), imap).await?;
+        let at_boundary = self.count(Some(boundary), Some(boundary), imap).await?;
+        inclusive.checked_sub(at_boundary).ok_or(MailError::Count)
+    }
+
     async fn poll(
         &self,
         cursor: Option<&str>,
         now: OffsetDateTime,
         history: &History,
-    ) -> Result<Vec<Mail>, MailError> {
+    ) -> Result<Batch, MailError> {
         Self::check_tools(
             &self.inventory().await?,
             &[
@@ -406,7 +421,7 @@ impl ThunderbirdSource {
         }
         // A failed pass cannot move the lower boundary; catch up from the last committed scan.
         let now = now.to_offset(UtcOffset::UTC);
-        let last = history.last_ok.unwrap_or(now).to_offset(UtcOffset::UTC);
+        let last = history.baseline.map_or(now, |baseline| baseline.checked_at);
         if last > now {
             return Err(MailError::Count);
         }
@@ -416,19 +431,31 @@ impl ThunderbirdSource {
         let from = start.format(&Rfc3339).map_err(|_| MailError::Count)?;
         let through = now.format(&Rfc3339).map_err(|_| MailError::Count)?;
         let refreshed = self.refresh().await?;
-        if self.folder_count().await? != refreshed || self.count(None, imap).await? != refreshed {
+        if self.folder_count().await? != refreshed
+            || self.count(None, None, imap).await? != refreshed
+        {
             return Err(MailError::Count);
         }
-        let window_count = self.count(Some((&from, &through)), imap).await?;
-        // Within the window, complete enumeration replaces old membership; previously admitted
-        // IDs absent there have left the observed window. Outside it no departures are known;
-        // never infer them from a net count. Unexplained differences fail closed.
-        let older = history
-            .admitted_dates
-            .iter()
-            .filter(|date| **date < start)
-            .count();
-        if older.checked_add(window_count) != Some(refreshed) || window_count > 1000 {
+        let window_count = self.count(Some(&from), Some(&through), imap).await?;
+        if window_count > 1000 {
+            return Err(MailError::WindowLimit);
+        }
+        let older = self.older_count(&from, imap).await?;
+        if let Some(previous) = history.baseline {
+            let aged = history
+                .admitted_dates
+                .iter()
+                .filter(|date| previous.start <= **date && **date < start)
+                .count();
+            let expected = previous
+                .older_count
+                .checked_add(aged)
+                .ok_or(MailError::Count)?;
+            if older > expected {
+                return Err(MailError::Backdated);
+            }
+        }
+        if older.checked_add(window_count) != Some(refreshed) {
             return Err(MailError::Count);
         }
         let mut seen = HashSet::new();
@@ -488,12 +515,40 @@ impl ThunderbirdSource {
             });
         }
         if self.folder_count().await? != refreshed
-            || self.count(None, imap).await? != refreshed
-            || self.count(Some((&from, &through)), imap).await? != window_count
+            || self.count(None, None, imap).await? != refreshed
+            || self.count(Some(&from), Some(&through), imap).await? != window_count
+            || self.older_count(&from, imap).await? != older
         {
             return Err(MailError::Count);
         }
-        Ok(mails)
+        Ok(Batch {
+            mails,
+            baseline: Some(Baseline {
+                start,
+                checked_at: now,
+                older_count: older,
+            }),
+        })
+    }
+
+    fn reconciliation_start(
+        &self,
+        now: OffsetDateTime,
+        history: &History,
+    ) -> Option<OffsetDateTime> {
+        let start = history
+            .baseline
+            .map_or(now, |baseline| baseline.checked_at)
+            .to_offset(UtcOffset::UTC)
+            .checked_sub(Duration::days(self.config.overlap_days.into()))?;
+        let start = start
+            .replace_nanosecond((start.nanosecond() / 1_000_000) * 1_000_000)
+            .ok()?;
+        Some(
+            history
+                .baseline
+                .map_or(start, |baseline| start.max(baseline.start)),
+        )
     }
 }
 
@@ -501,17 +556,7 @@ impl MailSource for ThunderbirdSource {
     fn reconciliation_scope(&self) -> Option<String> {
         Some(self.prefix())
     }
-    fn reconciliation_start(
-        &self,
-        now: OffsetDateTime,
-        history: &History,
-    ) -> Option<OffsetDateTime> {
-        history
-            .last_ok
-            .unwrap_or(now)
-            .to_offset(UtcOffset::UTC)
-            .checked_sub(Duration::days(self.config.overlap_days.into()))
-    }
+
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(ThunderbirdSource::shutdown(self))
     }
@@ -520,7 +565,7 @@ impl MailSource for ThunderbirdSource {
         cursor: Option<&'a str>,
         now: OffsetDateTime,
         history: &'a History,
-    ) -> BoxFuture<'a, Result<Vec<Mail>, MailError>> {
+    ) -> BoxFuture<'a, Result<Batch, MailError>> {
         Box::pin(async move {
             tokio::time::timeout(
                 std::time::Duration::from_secs(120),

@@ -78,10 +78,7 @@ pub async fn tick(
     let prefix = mailbox.ok().and_then(MailSource::reconciliation_scope);
     let history = if let Some(prefix) = &prefix {
         History {
-            last_ok: store
-                .health(source)?
-                .and_then(|health| health.last_ok_at)
-                .and_then(|stamp| OffsetDateTime::parse(&stamp, &Rfc3339).ok()),
+            baseline: store.mail_baseline(source, prefix)?,
             admitted_dates: store.scoped_mail_dates(source, prefix)?,
         }
     } else {
@@ -95,13 +92,9 @@ pub async fn tick(
         Err(error) => Err(error.to_string()),
     };
     match read {
-        Ok(mails) => {
-            let window = prefix.as_deref().zip(
-                mailbox
-                    .ok()
-                    .and_then(|mailbox| mailbox.reconciliation_start(now, &history)),
-            );
-            report.admitted = store.admit_with_window(source, &mails, now, window)?;
+        Ok(batch) => {
+            let window = prefix.as_deref().zip(batch.baseline);
+            report.admitted = store.admit_with_window(source, &batch.mails, now, window)?;
             report.source_status = "ok".into();
         }
         Err(error) => {

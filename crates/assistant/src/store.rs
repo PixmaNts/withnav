@@ -54,6 +54,14 @@ CREATE TABLE IF NOT EXISTS mail_departure (
     message_id TEXT NOT NULL,
     PRIMARY KEY (source, message_id)
 );
+CREATE TABLE IF NOT EXISTS mail_baseline (
+    source TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    boundary TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    older_count INTEGER NOT NULL CHECK (older_count >= 0),
+    PRIMARY KEY (source, scope)
+);
 CREATE TABLE IF NOT EXISTS source_health (
     source TEXT PRIMARY KEY,
     status TEXT NOT NULL CHECK (status IN ('ok', 'unchecked')),
@@ -161,19 +169,23 @@ impl WorkStore {
         source: &str,
         mails: &[Mail],
         now: OffsetDateTime,
-        window: Option<(&str, OffsetDateTime)>,
+        window: Option<(&str, crate::mail::Baseline)>,
     ) -> Result<usize, StoreError> {
         let end = now;
         let now = stamp(now);
         let tx = self.conn.transaction()?;
-        if let Some((prefix, start)) = window {
+        if let Some((prefix, baseline)) = window {
+            tx.execute("INSERT INTO mail_baseline (source, scope, boundary, checked_at, older_count)
+                VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (source, scope) DO UPDATE SET
+                boundary = excluded.boundary, checked_at = excluded.checked_at, older_count = excluded.older_count",
+                params![source, prefix, stamp(baseline.start), stamp(baseline.checked_at), i64::try_from(baseline.older_count).map_err(|_| rusqlite::Error::InvalidQuery)?])?;
             // Mark the previous window membership departed, then restore every observed ID.
             // Julian-day comparison avoids textual ordering differences between RFC3339 fractions.
             tx.execute(
                 "INSERT OR IGNORE INTO mail_departure SELECT source, message_id FROM mail
                 WHERE source = ?1 AND substr(message_id, 1, length(?2)) = ?2
                 AND julianday(received_at) BETWEEN julianday(?3) AND julianday(?4)",
-                params![source, prefix, stamp(start), stamp(end)],
+                params![source, prefix, stamp(baseline.start), stamp(end)],
             )?;
             for mail in mails {
                 tx.execute(
@@ -288,6 +300,23 @@ impl WorkStore {
             })
         })?;
         Ok(dates.collect::<Result<_, _>>()?)
+    }
+
+    pub fn mail_baseline(
+        &self,
+        source: &str,
+        scope: &str,
+    ) -> Result<Option<crate::mail::Baseline>, StoreError> {
+        Ok(self.conn.query_row("SELECT boundary, checked_at, older_count FROM mail_baseline WHERE source = ?1 AND scope = ?2",
+            params![source, scope], |row| {
+                let parse = |column| {
+                    let value: String = row.get(column)?;
+                    OffsetDateTime::parse(&value, &Rfc3339).map_err(|error| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error)))
+                };
+                let count = row.get::<_, i64>(2)?;
+                let older_count = usize::try_from(count).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(2, count))?;
+                Ok(crate::mail::Baseline { start: parse(0)?, checked_at: parse(1)?, older_count })
+            }).optional()?)
     }
 
     /// Mail still to analyse, oldest first.

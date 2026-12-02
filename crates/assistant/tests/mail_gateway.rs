@@ -61,14 +61,19 @@ async fn reconciliation_rejects_bad_counts_and_paginates_across_restart() {
     let prefix = source.reconciliation_scope().unwrap();
     let history = mail::History::default();
     let batch = source.read(None, now, &history).await.unwrap();
-    assert_eq!(batch.len(), 51);
-    assert!(batch[0].message_id.ends_with(":rfc:id00@example.test"));
-    assert!(batch[1].message_id.ends_with(":tb:id01"));
-    let start = source.reconciliation_start(now, &history).unwrap();
+    assert_eq!(batch.mails.len(), 51);
+    assert!(
+        batch.mails[0]
+            .message_id
+            .ends_with(":rfc:id00@example.test")
+    );
+    assert!(batch.mails[1].message_id.ends_with(":tb:id01"));
+    let baseline = batch.baseline.unwrap();
+    assert_eq!(baseline.older_count, 0);
     let mut store = assistant::store::WorkStore::open(&db).unwrap();
     assert_eq!(
         store
-            .admit_with_window("fake", &batch, now, Some((&prefix, start)))
+            .admit_with_window("fake", &batch.mails, now, Some((&prefix, baseline)))
             .unwrap(),
         51
     );
@@ -76,12 +81,15 @@ async fn reconciliation_rejects_bad_counts_and_paginates_across_restart() {
     let mut store = assistant::store::WorkStore::open(&db).unwrap();
     let cursor = store.cursor("fake").unwrap().unwrap();
     let history = mail::History {
-        last_ok: Some(now),
+        baseline: store.mail_baseline("fake", &prefix).unwrap(),
         admitted_dates: store.scoped_mail_dates("fake", &prefix).unwrap(),
     };
     let later = datetime!(2026-12-06 12:00 UTC);
     let aged = mail::History {
-        last_ok: Some(later),
+        baseline: Some(mail::Baseline {
+            checked_at: later,
+            ..baseline
+        }),
         admitted_dates: history.admitted_dates.clone(),
     };
     assert!(
@@ -89,13 +97,18 @@ async fn reconciliation_rejects_bad_counts_and_paginates_across_restart() {
             .read(Some(&cursor), later, &aged)
             .await
             .unwrap()
+            .mails
             .is_empty()
     );
     assert_eq!(
         store
             .admit(
                 "fake",
-                &source.read(Some(&cursor), now, &history).await.unwrap(),
+                &source
+                    .read(Some(&cursor), now, &history)
+                    .await
+                    .unwrap()
+                    .mails,
                 now
             )
             .unwrap(),
@@ -125,12 +138,102 @@ async fn reconciliation_rejects_bad_counts_and_paginates_across_restart() {
     }
     let source = ThunderbirdSource::start(config("gone", &dir.path().join("gone"))).unwrap();
     let batch = source.read(Some(&cursor), now, &history).await.unwrap();
-    assert!(batch.is_empty());
+    assert!(batch.mails.is_empty());
     store
-        .admit_with_window("fake", &batch, now, Some((&prefix, start)))
+        .admit_with_window(
+            "fake",
+            &batch.mails,
+            now,
+            Some((&prefix, batch.baseline.unwrap())),
+        )
         .unwrap();
     assert!(store.scoped_mail_dates("fake", &prefix).unwrap().is_empty());
     source.shutdown().await;
+}
+
+#[tokio::test]
+async fn enrolls_large_folder_then_persists_deletions_and_detects_backdated_growth() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("work.db");
+    let now = datetime!(2026-12-02 12:00 UTC);
+    let mut store = assistant::store::WorkStore::open(&db).unwrap();
+    let initial = ThunderbirdSource::start(config("large", &dir.path().join("large"))).unwrap();
+    let prefix = initial.reconciliation_scope().unwrap();
+    let batch = initial
+        .read(None, now, &mail::History::default())
+        .await
+        .unwrap();
+    let baseline = batch.baseline.unwrap();
+    assert_eq!(baseline.older_count, 5000);
+    assert_eq!(
+        store
+            .admit_with_window("fake", &batch.mails, now, Some((&prefix, baseline)))
+            .unwrap(),
+        51
+    );
+    assert!(store.health("fake").unwrap().unwrap().ok);
+    initial.shutdown().await;
+    drop(store);
+    let mut store = assistant::store::WorkStore::open(&db).unwrap();
+    assert_eq!(
+        store.mail_baseline("fake", &prefix).unwrap(),
+        Some(baseline)
+    );
+    assert!(
+        store
+            .mail_baseline("fake", "other-folder")
+            .unwrap()
+            .is_none()
+    );
+    let cursor = store.cursor("fake").unwrap().unwrap();
+    let history = |store: &assistant::store::WorkStore| mail::History {
+        baseline: store.mail_baseline("fake", &prefix).unwrap(),
+        admitted_dates: store.scoped_mail_dates("fake", &prefix).unwrap(),
+    };
+    let next = datetime!(2026-12-02 13:00 UTC);
+    let deleted =
+        ThunderbirdSource::start(config("deleted-old", &dir.path().join("deleted"))).unwrap();
+    let batch = deleted
+        .read(Some(&cursor), next, &history(&store))
+        .await
+        .unwrap();
+    let reduced = batch.baseline.unwrap();
+    assert_eq!(reduced.older_count, 4999);
+    assert_eq!(
+        store
+            .admit_with_window("fake", &batch.mails, next, Some((&prefix, reduced)))
+            .unwrap(),
+        0
+    );
+    assert!(store.health("fake").unwrap().unwrap().ok);
+    deleted.shutdown().await;
+    let next = datetime!(2026-12-02 14:00 UTC);
+    // One admitted message sits on the first boundary and ages out now. A genuine
+    // backdated arrival in addition to that known rollover must still be rejected.
+    for (mode, expected_backdated) in [("deleted-old", false), ("backdated", true)] {
+        let reader = ThunderbirdSource::start(config(mode, &dir.path().join(mode))).unwrap();
+        let result = reader.read(Some(&cursor), next, &history(&store)).await;
+        if expected_backdated {
+            let error = result.unwrap_err();
+            assert!(matches!(error, MailError::Backdated));
+            store
+                .source_failed("fake", &error.to_string(), next)
+                .unwrap();
+            assert!(!store.health("fake").unwrap().unwrap().ok);
+            assert_eq!(store.mail_baseline("fake", &prefix).unwrap(), Some(reduced));
+        } else {
+            let batch = result.unwrap();
+            assert_eq!(batch.mails.len(), 50);
+            assert_eq!(batch.baseline.unwrap().older_count, 5000);
+        }
+        reader.shutdown().await;
+    }
+    let capped = ThunderbirdSource::start(config("too-many", &dir.path().join("capped"))).unwrap();
+    assert!(matches!(
+        capped.read(None, now, &mail::History::default()).await,
+        Err(MailError::WindowLimit)
+    ));
+    capped.shutdown().await;
 }
 
 #[tokio::test]
@@ -143,6 +246,7 @@ async fn fixture_preserves_the_existing_reader() {
             .read(None, now, &Default::default())
             .await
             .unwrap()
+            .mails
             .is_empty()
     );
     std::fs::write(dir.path().join("bad.json"), "not JSON").unwrap();

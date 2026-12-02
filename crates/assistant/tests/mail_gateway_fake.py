@@ -1,6 +1,7 @@
 """Local stdio-only Thunderbird MCP fake. Never connects to a mailbox."""
 import json
 import sys
+from datetime import datetime
 
 mode, log = sys.argv[1:]
 folder = "fake://inbox"
@@ -18,10 +19,13 @@ if mode == "missing":
 
 def header(i):
     identifier = f"id{i:02}@example.test" if i % 2 == 0 else f"id{i:02}"
-    return {"id": identifier, "folderPath": folder, "date": "2026-12-02T11:30:00Z",
+    return {"id": identifier, "folderPath": folder, "date": "2026-11-29T12:00:00Z" if i == 0 else "2026-12-02T11:30:00Z",
             "author": "fake@example.test", "subject": "Synthetic"}
 
-
+old = {"large": 5000, "deleted-old": 4999, "backdated": 5001}.get(mode, 0)
+recent = 0 if mode in ("empty", "gone") else 51
+if mode == "too-many":
+    recent = 1001
 for line in sys.stdin:
     request = json.loads(line)
     if "id" not in request:
@@ -46,23 +50,28 @@ for line in sys.stdin:
             payload = [{"id": "fake-account", "type": "imap"}, {"id": "other-account", "type": "imap"}]
         elif name == "listFolders":
             assert args in ({}, {"accountId": "fake-account", "folderPath": folder})
-            payload = [{"accountId": "fake-account", "path": folder, "totalMessages": 0 if mode in ("empty", "gone") else 51}, {"accountId": "other-account", "path": "fake://other"}]
+            payload = [{"accountId": "fake-account", "path": folder, "totalMessages": old + recent}, {"accountId": "other-account", "path": "fake://other"}]
         elif name == "refreshFolder":
             payload = {"success": True, "status": "loaded", "folderPath": folder,
-                       "updateConfirmed": mode != "unconfirmed", "totalAfter": 0 if mode in ("empty", "gone") else 51}
+                       "updateConfirmed": mode != "unconfirmed", "totalAfter": old + recent}
         elif name == "getMessage":
             assert not (args["rawSource"] or args["saveAttachments"] or args["includeInlineImages"])
+            assert args["messageId"].startswith("id")
             payload = {"id": args["messageId"], "body": "fixture body"}
         elif name == "searchMessages":
             assert args["folderPath"] == folder and args["query"] == ""
             assert args["includeSubfolders"] is False and args["searchBody"] is False
             assert args["dedupByMessageId"] is False
             offset, limit = args.get("offset", 0), args.get("maxResults", 50)
-            messages = [] if mode in ("empty", "gone") else [header(i) for i in range(51)]
-            if mode == "unknown-old" and "startDate" in args:
+            start = datetime.fromisoformat(args["startDate"]) if "startDate" in args else None
+            end = datetime.fromisoformat(args["endDate"]) if "endDate" in args else None
+            def in_range(date):
+                date = datetime.fromisoformat(date)
+                return (start is None or start <= date) and (end is None or date <= end)
+            messages = [header(i) for i in range(recent)]
+            if mode == "unknown-old" and start is not None:
                 messages.pop()
-            if "startDate" in args:
-                messages = [row for row in messages if args["startDate"] <= row["date"] <= args["endDate"]]
+            messages = [row for row in messages if in_range(row["date"])]
             if mode == "wrong-folder":
                 messages[0]["folderPath"] = "fake://elsewhere"
             payload = {"messages": messages[offset:offset+limit], "totalMatches": len(messages),
@@ -70,9 +79,10 @@ for line in sys.stdin:
                        "truncated": mode == "truncated",
                        "folderRefresh": {"updateConfirmed": mode != "stale"}}
             if args.get("countOnly"):
-                payload["count"] = len(messages) - (mode == "mismatch")
+                payload["count"] = len(messages) + (old if in_range("2026-11-01T00:00:00Z") else 0) - (mode == "mismatch" and start is None and end is None)
             else:
                 assert args["sortOrder"] == "asc"
+                assert not old or not in_range("2026-11-01T00:00:00Z")
         else:
             raise AssertionError(f"forbidden tool {name}")
         result = {"content": [{"type": "text", "text": json.dumps(payload)}]}

@@ -26,6 +26,12 @@ pub enum MailError {
         "Thunderbird folder count could not be reconciled with admitted mail and the current window"
     )]
     Count,
+    #[error(
+        "Thunderbird older-region count grew beyond the committed baseline; possible backdated arrival"
+    )]
+    Backdated,
+    #[error("Thunderbird polling window exceeds 1000 messages")]
+    WindowLimit,
     #[error("configured Thunderbird account or folder not found")]
     Scope,
     #[error("Thunderbird does not advertise compatible {0} capability")]
@@ -45,13 +51,6 @@ pub trait MailSource: Send + Sync {
     fn reconciliation_scope(&self) -> Option<String> {
         None
     }
-    fn reconciliation_start(
-        &self,
-        _now: OffsetDateTime,
-        _history: &History,
-    ) -> Option<OffsetDateTime> {
-        None
-    }
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
@@ -61,12 +60,25 @@ pub trait MailSource: Send + Sync {
         committed_cursor: Option<&'a str>,
         now: OffsetDateTime,
         history: &'a History,
-    ) -> BoxFuture<'a, Result<Vec<Mail>, MailError>>;
+    ) -> BoxFuture<'a, Result<Batch, MailError>>;
+}
+
+#[derive(Debug)]
+pub struct Batch {
+    pub mails: Vec<Mail>,
+    pub baseline: Option<Baseline>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Baseline {
+    pub start: OffsetDateTime,
+    pub checked_at: OffsetDateTime,
+    pub older_count: usize,
 }
 
 #[derive(Default)]
 pub struct History {
-    pub last_ok: Option<OffsetDateTime>,
+    pub baseline: Option<Baseline>,
     pub admitted_dates: Vec<OffsetDateTime>,
 }
 
@@ -86,15 +98,19 @@ impl MailSource for FixtureSource {
         committed_cursor: Option<&'a str>,
         _now: OffsetDateTime,
         _history: &'a History,
-    ) -> BoxFuture<'a, Result<Vec<Mail>, MailError>> {
+    ) -> BoxFuture<'a, Result<Batch, MailError>> {
         let dir = self.dir.clone();
         let cursor = committed_cursor.map(str::to_owned);
         Box::pin(async move {
-            Ok(tokio::task::spawn_blocking(move || {
+            let mails = tokio::task::spawn_blocking(move || {
                 crate::mailbox::read_after(&dir, cursor.as_deref())
             })
             .await
-            .map_err(|_| MailError::FixtureWorker)??)
+            .map_err(|_| MailError::FixtureWorker)??;
+            Ok(Batch {
+                mails,
+                baseline: None,
+            })
         })
     }
 }

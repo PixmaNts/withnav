@@ -202,14 +202,15 @@ One account and folder are supported per configuration. `overlap_days` is option
 range 1–90): the first scan begins that many days before now; subsequent scans begin that many
 days before the last successfully committed check. Each pass checks folder refresh, enumeration
 and counts; a failed or inconsistent check is `unchecked`, not an empty mailbox. On the first
-scan, pre-window messages that have not been admitted make the count inconsistent, so a folder
-with older mail cannot be imported until a suitable baseline or wider window is available. A
-later deletion or move outside the window also makes the count inconsistent until reconciled;
-more than 1,000 messages in one window is rejected rather than partially imported. Duplicate
-message identities in the same folder likewise leave the source unchecked.
+successful scan, the reader records the number of older messages without fetching them. Later
+decreases in that count are accepted as departures; unexplained increases are reported as
+`unchecked` because they may be backdated arrivals. More than 1,000 messages in one window is
+rejected rather than partially imported. Duplicate message identities in the same folder likewise
+leave the source unchecked.
 An older Date header can fall outside the window, and a move during a pass can shift offset
 pages. Count reconciliation catches such gaps only when the resulting counts differ; equal
-counts are not proof of completeness. For a later improvement, contribute an incremental
+counts are not proof of completeness: an arrival and a departure in the old region during the
+same pass can cancel out and go undetected. For a later improvement, contribute an incremental
 “messages since native key” tool to [Thunderbird MCP](https://github.com/TKasperczyk/thunderbird-mcp)
 and replace the date window with the verified native cursor.
 

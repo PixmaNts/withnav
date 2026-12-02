@@ -8,6 +8,8 @@
 //! - [`settings`], [`mailbox`], [`facts`], [`store`], [`routine`]: the daily mail digest, from
 //!   a read-only mailbox to a locally delivered digest, with its state in its own work store.
 
+pub mod assets;
+pub mod auth;
 pub mod dirs;
 pub mod facts;
 pub mod host;

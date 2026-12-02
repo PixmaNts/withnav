@@ -169,8 +169,12 @@ name = "assistant"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
  "directories",
+ "futures-util",
+ "http-body-util",
+ "include_dir",
  "rusqlite",
  "serde",
  "serde_json",
@@ -178,6 +182,7 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "ulid",

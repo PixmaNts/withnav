@@ -1,0 +1,38 @@
+use std::path::Path;
+
+fn copy_files(source: &Path, destination: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        let target = destination.join(entry.file_name());
+        if file_type.is_dir() {
+            std::fs::create_dir_all(&target)?;
+            copy_files(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn main() -> std::io::Result<()> {
+    println!("cargo:rerun-if-changed=web/dist");
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))
+        .join("web-dist");
+    // Cargo owns OUT_DIR; replacing its staging copy prevents removed assets from surviving.
+    if output.exists() {
+        std::fs::remove_dir_all(&output)?;
+    }
+    std::fs::create_dir_all(&output)?;
+    let source = Path::new("web/dist");
+    if source.is_dir() {
+        copy_files(source, &output)?;
+    }
+    if !output.join("index.html").is_file() {
+        std::fs::write(
+            output.join("index.html"),
+            "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assistant</title><body><p>Assistant web app is not built.</p></body></html>",
+        )?;
+    }
+    Ok(())
+}

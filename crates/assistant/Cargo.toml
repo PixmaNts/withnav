@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 withnav-harness = { path = "../withnav-harness" }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "signal", "net"] }
 serde.workspace = true
 serde_json.workspace = true
 # The same SQLite build as the harness's conversation history.
@@ -32,7 +32,12 @@ anyhow = "1.0.104"
 directories = "6.0"
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+axum = "0.8.9"
+include_dir = "0.7"
+futures-util.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
 wiremock = "0.6"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

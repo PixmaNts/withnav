@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::host::{Assistant, ObservationKind};
+use crate::mail::{History, MailError, MailSource};
 use crate::settings::Settings;
 use crate::store::{DigestLine, StoreError, WorkStore};
 
@@ -60,6 +61,7 @@ pub async fn tick(
     assistant: &Assistant,
     store: &mut WorkStore,
     settings: &Settings,
+    mailbox: Result<&dyn MailSource, &MailError>,
     now: OffsetDateTime,
     model: Option<&str>,
     timeout: Duration,
@@ -73,13 +75,36 @@ pub async fn tick(
 
     // 1. Read: admission, cursor and health in one transaction, or a recorded failure.
     let cursor = store.cursor(source)?;
-    match crate::mailbox::read_after(&settings.mailbox_dir, cursor.as_deref()) {
+    let prefix = mailbox.ok().and_then(MailSource::reconciliation_scope);
+    let history = if let Some(prefix) = &prefix {
+        History {
+            last_ok: store
+                .health(source)?
+                .and_then(|health| health.last_ok_at)
+                .and_then(|stamp| OffsetDateTime::parse(&stamp, &Rfc3339).ok()),
+            admitted_dates: store.scoped_mail_dates(source, prefix)?,
+        }
+    } else {
+        History::default()
+    };
+    let read = match mailbox {
+        Ok(mailbox) => mailbox
+            .read(cursor.as_deref(), now, &history)
+            .await
+            .map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    };
+    match read {
         Ok(mails) => {
-            report.admitted = store.admit(source, &mails, now)?;
+            let window = prefix.as_deref().zip(
+                mailbox
+                    .ok()
+                    .and_then(|mailbox| mailbox.reconciliation_start(now, &history)),
+            );
+            report.admitted = store.admit_with_window(source, &mails, now, window)?;
             report.source_status = "ok".into();
         }
         Err(error) => {
-            let error = error.to_string();
             tracing::warn!(source, %error, "mailbox read failed");
             store.source_failed(source, &error, now)?;
             report.source_status = "unchecked".into();
@@ -242,9 +267,11 @@ mod tests {
         let settings = Settings {
             mailbox_name: "f".into(),
             mailbox_dir: "/m".into(),
+            thunderbird: None,
             digest_at: time::Time::from_hms(7, 30, 0).unwrap(),
             utc_offset: time::UtcOffset::from_hms(1, 0, 0).unwrap(),
             outbox: "/o".into(),
+            telegram: None,
         };
         assert_eq!(
             schedule(&settings, datetime!(2026-12-01 06:29 UTC)),

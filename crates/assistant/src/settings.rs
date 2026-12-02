@@ -18,6 +18,8 @@ use serde::Deserialize;
 use time::{Time, UtcOffset};
 
 use crate::dirs::AssistantDirs;
+use crate::gateway::telegram::TelegramConfig;
+use crate::mail::ThunderbirdConfig;
 
 /// The settings file, in the configuration directory.
 pub const FILE: &str = "assistant.json";
@@ -45,13 +47,15 @@ struct Raw {
     digest: RawDigest,
     #[serde(default)]
     outbox: Option<PathBuf>,
+    telegram: Option<TelegramConfig>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawMailbox {
     name: String,
-    dir: PathBuf,
+    dir: Option<PathBuf>,
+    thunderbird: Option<ThunderbirdConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,14 +70,16 @@ struct RawDigest {
 pub struct Settings {
     /// The source name the mailbox's mail, cursor and health are stored under.
     pub mailbox_name: String,
-    /// The folder of message files the fixture mailbox reads (`mailbox` module).
+    /// Fixture directory; empty for a Thunderbird mailbox.
     pub mailbox_dir: PathBuf,
+    pub thunderbird: Option<ThunderbirdConfig>,
     /// The local time of day the digest becomes due.
     pub digest_at: Time,
     /// The owner's offset from UTC, which decides the local day and time.
     pub utc_offset: UtcOffset,
     /// Where the local delivery adapter writes digests.
     pub outbox: PathBuf,
+    pub telegram: Option<TelegramConfig>,
 }
 
 impl Settings {
@@ -105,16 +111,24 @@ impl Settings {
                 "mailbox.name '{name}' must be letters, digits, '-', '_' or '.'"
             )));
         }
-        if !raw.mailbox.dir.is_absolute() {
-            return Err(invalid("mailbox.dir must be an absolute path".into()));
-        }
+        let (mailbox_dir, thunderbird) = match (raw.mailbox.dir, raw.mailbox.thunderbird) {
+            (Some(dir), None) if dir.is_absolute() => (dir, None),
+            (Some(_), None) => return Err(invalid("mailbox.dir must be an absolute path".into())),
+            (None, Some(config)) => (PathBuf::new(), Some(config)),
+            _ => {
+                return Err(invalid(
+                    "mailbox requires exactly one of dir or thunderbird".into(),
+                ));
+            }
+        };
         let outbox = raw.outbox.unwrap_or_else(|| data_dir.join("outbox"));
         if !outbox.is_absolute() {
             return Err(invalid("outbox must be an absolute path".into()));
         }
         Ok(Self {
             mailbox_name: name.to_owned(),
-            mailbox_dir: raw.mailbox.dir,
+            mailbox_dir,
+            thunderbird,
             digest_at: parse_time(&raw.digest.at)
                 .ok_or_else(|| invalid(format!("digest.at '{}' is not HH:MM", raw.digest.at)))?,
             utc_offset: parse_offset(&raw.digest.utc_offset).ok_or_else(|| {
@@ -124,6 +138,7 @@ impl Settings {
                 ))
             })?,
             outbox,
+            telegram: raw.telegram,
         })
     }
 }
@@ -168,12 +183,23 @@ mod tests {
         assert_eq!(ok.digest_at, Time::from_hms(7, 30, 0).unwrap());
         assert_eq!(ok.utc_offset, UtcOffset::from_hms(-5, -30, 0).unwrap());
         assert_eq!(ok.outbox, data.join("outbox"));
+        assert!(ok.telegram.is_none());
+        let configured = Settings::parse(
+            path,
+            r#"{"mailbox":{"name":"fixture","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+00:00"},"telegram":{"owner_id":7,"group_id":-1001,"topics":{"9":"budget"}}}"#,
+            data,
+        ).unwrap().telegram.unwrap();
+        assert_eq!(
+            configured.topics.get(&9).map(String::as_str),
+            Some("budget")
+        );
         for bad in [
             r#"{"mailbox":{"name":"a b","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"}}"#,
             r#"{"mailbox":{"name":"f","dir":"m"},"digest":{"at":"07:30","utc_offset":"+01:00"}}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"7:30","utc_offset":"+01:00"}}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"01:00"}}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"x":1}"#,
+            r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"telegram":{"owner_id":7,"group_id":-1001,"token":"not-allowed"}}"#,
         ] {
             assert!(Settings::parse(path, bad, data).is_err(), "{bad}");
         }

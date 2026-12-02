@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 
+use assistant::gateway::telegram::{self, TelegramGateway, TelegramHealth};
+use assistant::mail::{FixtureSource, MailError, MailSource, ThunderbirdSource};
 use assistant::routine::{self, TickReport};
 use assistant::settings::Settings;
 use assistant::store::WorkStore;
@@ -32,6 +34,10 @@ enum Commands {
     },
     /// Start the session service, print where it keeps its data, and stop.
     Health,
+    /// Discover Telegram bot, user, group and topic IDs from unacknowledged updates. Stop serving first.
+    TelegramWhoami,
+    /// Discover Thunderbird tools, accounts and folders without reading message bodies.
+    ProbeMail,
     /// Ask one question in a new session and print the answer.
     Ask {
         prompt: String,
@@ -96,6 +102,7 @@ async fn pass(
     assistant: &Assistant,
     store: &mut WorkStore,
     settings: &Settings,
+    mailbox: Result<&dyn MailSource, &MailError>,
     now: OffsetDateTime,
     analysis: &Analysis,
 ) -> anyhow::Result<TickReport> {
@@ -106,11 +113,19 @@ async fn pass(
         assistant,
         store,
         settings,
+        mailbox,
         now,
         analysis.model.as_deref(),
         Duration::from_secs(analysis.timeout_secs),
     )
     .await?)
+}
+
+fn mail_source(settings: &Settings) -> Result<Box<dyn MailSource>, MailError> {
+    match &settings.thunderbird {
+        Some(config) => Ok(Box::new(ThunderbirdSource::start(config.clone())?)),
+        None => Ok(Box::new(FixtureSource::new(settings.mailbox_dir.clone()))),
+    }
 }
 
 fn dirs(home: Option<PathBuf>) -> anyhow::Result<AssistantDirs> {
@@ -121,7 +136,93 @@ fn dirs(home: Option<PathBuf>) -> anyhow::Result<AssistantDirs> {
     })
 }
 
+fn telegram_worker(
+    dirs: &AssistantDirs,
+    settings: &Settings,
+) -> anyhow::Result<Option<TelegramGateway>> {
+    let Some(config) = &settings.telegram else {
+        return Ok(None);
+    };
+    let Some(token) = telegram::token_from_env()? else {
+        return Ok(None);
+    };
+    Ok(Some(TelegramGateway::open(
+        &dirs.work_db(),
+        config.clone(),
+        Some(&token),
+    )?))
+}
+
+fn telegram_health(
+    dirs: &AssistantDirs,
+    settings: Option<&Settings>,
+) -> anyhow::Result<TelegramHealth> {
+    let enabled =
+        settings.is_some_and(|s| s.telegram.is_some()) && telegram::token_from_env()?.is_some();
+    TelegramHealth::read(&dirs.work_db(), enabled)
+}
+
+fn optional_settings(dirs: &AssistantDirs) -> anyhow::Result<Option<Settings>> {
+    match Settings::load(dirs) {
+        Ok(settings) => Ok(Some(settings)),
+        Err(assistant::settings::SettingsError::Read { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn telegram_pass(
+    worker: &mut TelegramGateway,
+    settings: &Settings,
+    now: OffsetDateTime,
+    timeout: u64,
+) -> anyhow::Result<()> {
+    let (day, due) = routine::schedule(settings, now);
+    worker.reconcile(due.then_some((routine::DAILY, day.as_str())))?;
+    worker.step(now, timeout).await
+}
+
+async fn poll_telegram(mut worker: TelegramGateway, settings: Settings) {
+    loop {
+        if let Err(error) =
+            telegram_pass(&mut worker, &settings, OffsetDateTime::now_utc(), 25).await
+        {
+            tracing::warn!(%error, "Telegram pass failed");
+        }
+        let delay = worker.health().map_or(5, |health| {
+            health
+                .retry_at
+                .saturating_sub(OffsetDateTime::now_utc().unix_timestamp())
+                .clamp(1, 60)
+        });
+        tokio::time::sleep(Duration::from_secs(delay.unsigned_abs())).await;
+    }
+}
+
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    if matches!(cli.command, Commands::ProbeMail) {
+        let settings = Settings::load(&dirs(cli.home)?)?;
+        let config = settings
+            .thunderbird
+            .ok_or_else(|| anyhow::anyhow!("probe-mail requires mailbox.thunderbird"))?;
+        let source = ThunderbirdSource::start(config)?;
+        let probe = source.probe(OffsetDateTime::now_utc()).await;
+        source.shutdown().await;
+        println!("{}", serde_json::to_string_pretty(&probe?)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if matches!(cli.command, Commands::TelegramWhoami) {
+        let token = telegram::token_from_env()?
+            .ok_or_else(|| anyhow::anyhow!("{} must be set", telegram::TOKEN_ENV))?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&telegram::whoami(&token).await?)?
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     if let Commands::Seed { dataset } = cli.command {
         let home = cli
             .home
@@ -143,7 +244,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     let assistant = Assistant::start(dirs(cli.home)?)?;
     let code = match cli.command {
         Commands::Health => {
-            println!("{}", serde_json::to_string_pretty(&assistant.health())?);
+            let settings = optional_settings(assistant.dirs())?;
+            let mut health = assistant.health();
+            health["telegram"] =
+                serde_json::to_value(telegram_health(assistant.dirs(), settings.as_ref())?)?;
+            println!("{}", serde_json::to_string_pretty(&health)?);
             ExitCode::SUCCESS
         }
         Commands::Ask {
@@ -173,10 +278,29 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Commands::Tick { now, analysis } => {
             let settings = Settings::load(assistant.dirs())?;
             let mut store = WorkStore::open(&assistant.dirs().work_db())?;
+            let mut telegram = telegram_worker(assistant.dirs(), &settings)?;
             let now = now.unwrap_or_else(OffsetDateTime::now_utc);
-            let report = pass(&assistant, &mut store, &settings, now, &analysis).await;
+            let mailbox = mail_source(&settings);
+            let report = pass(
+                &assistant,
+                &mut store,
+                &settings,
+                mailbox.as_deref(),
+                now,
+                &analysis,
+            )
+            .await;
+            if let Ok(source) = mailbox {
+                source.shutdown().await;
+            }
+            if let Some(worker) = &mut telegram {
+                telegram_pass(worker, &settings, now, 0).await?;
+            }
             match report {
                 Ok(report) => {
+                    let mut report = serde_json::to_value(report)?;
+                    report["telegram"] =
+                        serde_json::to_value(telegram_health(assistant.dirs(), Some(&settings))?)?;
                     println!("{}", serde_json::to_string_pretty(&report)?);
                     ExitCode::SUCCESS
                 }
@@ -201,52 +325,89 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 .map_err(anyhow::Error::msg)?;
             let settings = Settings::load(assistant.dirs())?;
             let mut store = WorkStore::open(&assistant.dirs().work_db())?;
+            let mut telegram = telegram_worker(assistant.dirs(), &settings)?;
             let listener = tokio::net::TcpListener::bind(listen).await?;
             eprintln!("assistant HTTP listening on {}", listener.local_addr()?);
+            let mailbox = mail_source(&settings);
             let mut api =
                 tokio::spawn(
                     async move { axum::serve(listener, assistant::api::router(state)).await },
                 );
             let mut done = 0u64;
-            loop {
-                // A failed pass is reported and the next one tries again: every step resumes
-                // from the work store.
-                let report = tokio::select! {
-                    report = pass(
-                    &assistant,
-                    &mut store,
-                    &settings,
-                    OffsetDateTime::now_utc(),
-                    &analysis,
-                    ) => report,
-                    result = &mut api => { result??; break; }
-                    _ = tokio::signal::ctrl_c() => break,
-                };
-                match report {
-                    Ok(report) => println!("{}", serde_json::to_string(&report)?),
-                    Err(error) => eprintln!("error: {error}"),
+            let telegram_task = if ticks.is_none() {
+                telegram
+                    .take()
+                    .map(|worker| tokio::spawn(poll_telegram(worker, settings.clone())))
+            } else {
+                None
+            };
+            let result: anyhow::Result<()> = async {
+                loop {
+                    // A failed pass is reported and the next one tries again: every step resumes
+                    // from the work store.
+                    let report = tokio::select! {
+                        report = pass(
+                        &assistant,
+                        &mut store,
+                        &settings,
+                        mailbox.as_deref(),
+                        OffsetDateTime::now_utc(),
+                        &analysis,
+                        ) => report,
+                        result = &mut api => { result??; break; }
+                        _ = tokio::signal::ctrl_c() => break,
+                    };
+                    match report {
+                        Ok(report) => println!("{}", serde_json::to_string(&report)?),
+                        Err(error) => eprintln!("error: {error}"),
+                    }
+                    if let Some(worker) = &mut telegram
+                        && let Err(error) =
+                            telegram_pass(worker, &settings, OffsetDateTime::now_utc(), 0).await
+                    {
+                        tracing::warn!(%error, "Telegram pass failed");
+                    }
+                    done += 1;
+                    if ticks.is_some_and(|ticks| done >= ticks) {
+                        break;
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(Duration::from_secs(interval_secs)) => {}
+                        _ = tokio::signal::ctrl_c() => break,
+                        result = &mut api => { result??; break; }
+                    }
                 }
-                done += 1;
-                if ticks.is_some_and(|ticks| done >= ticks) {
-                    break;
-                }
-                tokio::select! {
-                    () = tokio::time::sleep(Duration::from_secs(interval_secs)) => {}
-                    _ = tokio::signal::ctrl_c() => break,
-                    result = &mut api => { result??; break; }
-                }
+                Ok(())
             }
+            .await;
             api.abort();
+            if let Ok(source) = mailbox {
+                source.shutdown().await;
+            }
+            if let Some(task) = telegram_task {
+                task.abort();
+                let _ = task.await;
+            }
+            result?;
             ExitCode::SUCCESS
         }
         Commands::Status => {
             let store = WorkStore::open(&assistant.dirs().work_db())?;
             let mut report = store.report()?;
             report["work_db"] = serde_json::json!(assistant.dirs().work_db());
+            let settings = optional_settings(assistant.dirs())?;
+            report["telegram"] =
+                serde_json::to_value(telegram_health(assistant.dirs(), settings.as_ref())?)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             ExitCode::SUCCESS
         }
         Commands::Seed { .. } => unreachable!("seed is handled before the assistant starts"),
+        Commands::TelegramWhoami => {
+            unreachable!("ID discovery is handled before the assistant starts")
+        }
+        Commands::ProbeMail => {
+            unreachable!("mail discovery is handled before the assistant starts")
+        }
     };
     assistant.close().await;
     Ok(code)
@@ -256,7 +417,15 @@ fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("ASSISTANT_LOG")
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"))
+                // MCP wire and diagnostic text can contain mailbox data. The assistant
+                // reports typed source failures instead of logging the server's text.
+                .add_directive(
+                    "withnav_harness::mcp=off"
+                        .parse()
+                        .expect("static log directive"),
+                )
+                .add_directive("rmcp=off".parse().expect("static log directive")),
         )
         .with_writer(std::io::stderr)
         .init();

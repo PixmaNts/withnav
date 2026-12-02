@@ -49,6 +49,11 @@ CREATE TABLE IF NOT EXISTS cursor (
     position TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mail_departure (
+    source TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    PRIMARY KEY (source, message_id)
+);
 CREATE TABLE IF NOT EXISTS source_health (
     source TEXT PRIMARY KEY,
     status TEXT NOT NULL CHECK (status IN ('ok', 'unchecked')),
@@ -148,8 +153,35 @@ impl WorkStore {
         mails: &[Mail],
         now: OffsetDateTime,
     ) -> Result<usize, StoreError> {
+        self.admit_with_window(source, mails, now, None)
+    }
+
+    pub fn admit_with_window(
+        &mut self,
+        source: &str,
+        mails: &[Mail],
+        now: OffsetDateTime,
+        window: Option<(&str, OffsetDateTime)>,
+    ) -> Result<usize, StoreError> {
+        let end = now;
         let now = stamp(now);
         let tx = self.conn.transaction()?;
+        if let Some((prefix, start)) = window {
+            // Mark the previous window membership departed, then restore every observed ID.
+            // Julian-day comparison avoids textual ordering differences between RFC3339 fractions.
+            tx.execute(
+                "INSERT OR IGNORE INTO mail_departure SELECT source, message_id FROM mail
+                WHERE source = ?1 AND substr(message_id, 1, length(?2)) = ?2
+                AND julianday(received_at) BETWEEN julianday(?3) AND julianday(?4)",
+                params![source, prefix, stamp(start), stamp(end)],
+            )?;
+            for mail in mails {
+                tx.execute(
+                    "DELETE FROM mail_departure WHERE source = ?1 AND message_id = ?2",
+                    params![source, mail.message_id],
+                )?;
+            }
+        }
         let mut admitted = 0;
         for mail in mails {
             admitted += tx.execute(
@@ -237,6 +269,25 @@ impl WorkStore {
                 },
             )
             .optional()?)
+    }
+
+    pub fn scoped_mail_dates(
+        &self,
+        source: &str,
+        prefix: &str,
+    ) -> Result<Vec<OffsetDateTime>, StoreError> {
+        let mut stmt = self.conn.prepare("SELECT received_at FROM mail m WHERE source = ?1 AND substr(message_id, 1, length(?2)) = ?2 AND NOT EXISTS (SELECT 1 FROM mail_departure d WHERE d.source = m.source AND d.message_id = m.message_id)")?;
+        let dates = stmt.query_map(params![source, prefix], |row| {
+            let value: String = row.get(0)?;
+            OffsetDateTime::parse(&value, &Rfc3339).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })
+        })?;
+        Ok(dates.collect::<Result<_, _>>()?)
     }
 
     /// Mail still to analyse, oldest first.

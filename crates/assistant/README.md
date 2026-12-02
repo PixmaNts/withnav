@@ -7,6 +7,8 @@ it answers in text.
 The assistant keeps work items, decisions, suggestions, reminders and workflow history in a
 local SQLite store, and serves an authenticated HTTP API for the web app. The fixture-mail
 routine analyses mail and delivers a daily digest to a local file. Data survive a restart.
+An optional Telegram bot can deliver that digest and pending decisions. Thunderbird mail uses
+a bounded overlap, not a lossless arrival cursor; see the limitations below.
 
 ## What it keeps where
 
@@ -78,6 +80,8 @@ assistant --home <fresh-dir> seed <demo|worst-case|empty>
 assistant --home <dir> status
 assistant --home <dir> health
 assistant --home <dir> ask "<question>"
+assistant --home <dir> probe-mail
+assistant telegram-whoami
 ```
 
 - `tick` runs one pass and prints a JSON report. `--now` sets the clock of the pass, to replay
@@ -86,7 +90,7 @@ assistant --home <dir> ask "<question>"
   Ctrl-C (or `--ticks` passes). See [`API.md`](API.md) for authentication and the wire contract.
 - `seed` creates a local fixture in a fresh, explicit `--home`; it refuses existing data.
 - `status` prints the work store: each source's health and cursor, mail by status, digests and
-  where they were delivered.
+  where they were delivered. It also shows Telegram health and queued instructions.
 
 The model is the one `config.json` assigns to the `assistant` agent, or `--model`. There is no
 fallback model: point `models.json` at a local OpenAI-compatible endpoint to keep mail on the
@@ -137,14 +141,85 @@ assistant --home $H status
 The key comes from the variable `api_key_env` names (any value for a local server that checks
 none); check that no cloud key is set in the environment the binary runs in.
 
+## Telegram setup
+
+1. Use BotFather to create a bot. Enable topics on a private supergroup, add the bot and give it
+   the permissions required to read and send messages. Disable bot privacy mode for ordinary group
+   text; Telegram's group delivery rules still apply. Keep the bot token secret.
+2. Stop the assistant's Telegram worker, send a message in General and in each desired topic, then
+   run `ASSISTANT_TELEGRAM_BOT_TOKEN=... assistant telegram-whoami`. It prints the bot, sender,
+   chat and topic IDs from pending updates without acknowledging them. General may have no topic
+   ID; it maps to the Coordinator. Treat these IDs as private.
+3. Add the following to `config/assistant.json`, alongside `mailbox` and `digest`:
+
+   ```json
+   "telegram": {
+     "owner_id": 123456,
+     "group_id": -1001234567890,
+     "topics": { "42": "budget", "43": "ops", "44": "shopper" }
+   }
+   ```
+
+4. Set `ASSISTANT_TELEGRAM_BOT_TOKEN` in the assistant service's environment and start `serve`.
+   `tick` performs one non-blocking poll. No token or no Telegram configuration disables the
+   gateway; `health` and `status` report `disabled`.
+
+Decisions go only to their mapped persona's topic, with General reserved for the Coordinator.
+The first valid answer on the web or Telegram wins; a resolved or withdrawn card is edited in
+place. The gateway saves accepted owner text as an authenticated instruction, **but does not
+yet dispatch it to a persona**. The queued count is visible in CLI health. Telegram retains
+updates for at most 24 hours; `gap_at` warns when a long interruption may have lost updates.
+Delivery retries definite failures; an uncertain send is recorded as ambiguous and is not
+automatically resent. There is no exactly-once guarantee or automatic ambiguous-send repair.
+
+## Thunderbird capability probe
+
+Replace the fixture `mailbox` in `config/assistant.json` with a Thunderbird declaration:
+
+```json
+{
+  "mailbox": {
+    "name": "thunderbird",
+    "thunderbird": {
+      "account_id": "ACCOUNT_ID",
+      "folder_path": "FOLDER_PATH",
+      "overlap_days": 3,
+      "mcp": { "type": "http", "url": "http://HOST:PORT/mcp" }
+    }
+  },
+  "digest": { "at": "07:30", "utc_offset": "+01:00" }
+}
+```
+
+The harness also accepts stdio declarations, for example `"mcp": {"command": ["program",
+"arg"]}`. For an HTTP server requiring authentication, set a header with an environment
+reference, for example `"headers": {"Authorization": "Bearer {env:THUNDERBIRD_TOKEN}"}`;
+never put the credential in the URL. Run `assistant --home <dir> probe-mail`: it lists advertised
+tool names, account IDs and folder paths and checks the configured scope without fetching message
+bodies. Its output contains private identifiers.
+
+One account and folder are supported per configuration. `overlap_days` is optional (default 3,
+range 1–90): the first scan begins that many days before now; subsequent scans begin that many
+days before the last successfully committed check. Each pass checks folder refresh, enumeration
+and counts; a failed or inconsistent check is `unchecked`, not an empty mailbox. On the first
+scan, pre-window messages that have not been admitted make the count inconsistent, so a folder
+with older mail cannot be imported until a suitable baseline or wider window is available. A
+later deletion or move outside the window also makes the count inconsistent until reconciled;
+more than 1,000 messages in one window is rejected rather than partially imported. Duplicate
+message identities in the same folder likewise leave the source unchecked.
+An older Date header can fall outside the window, and a move during a pass can shift offset
+pages. Count reconciliation catches such gaps only when the resulting counts differ; equal
+counts are not proof of completeness. For a later improvement, contribute an incremental
+“messages since native key” tool to [Thunderbird MCP](https://github.com/TKasperczyk/thunderbird-mcp)
+and replace the date window with the verified native cursor.
+
 ## Limits of this version
 
-- The mailbox is a fixture folder. A real mailbox adapter (IMAP poller or Thunderbird) and its
-  read-only capability probe come later, behind the same message shape.
-- Delivery is a local file, idempotent by file name: exactly-once for that file only. A remote
-  adapter (Telegram) must track ambiguous sends itself; nothing here claims remote
-  exactly-once.
+- Thunderbird's bounded window can miss old-dated or concurrently moved messages even when
+  counts match; it is not a lossless arrival cursor.
+- Local file delivery is idempotent by file name. Telegram tracks ambiguous sends separately;
+  nothing here claims remote exactly-once delivery.
 - The mail body is kept in `work.db` and in the analysis session's history, with no retention
   policy yet.
-- One fixture mailbox, one daily routine and a fixed UTC offset. Workflows are records only:
-  there is no execution engine, real Telegram bot, mailbox connector or remote delivery here.
+- One mailbox, one daily routine and a fixed UTC offset. Workflows are records only: there is no
+  execution engine. Telegram owner instructions are queued but not yet acted on.

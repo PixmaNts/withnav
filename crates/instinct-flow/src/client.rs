@@ -1,5 +1,5 @@
 //! Explicit System One transport with bounded admission and secret-free diagnostics.
-use crate::{BoxFuture, protocol::*};
+use crate::{protocol::*, BoxFuture};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,

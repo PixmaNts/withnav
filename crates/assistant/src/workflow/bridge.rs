@@ -70,94 +70,6 @@ pub(super) fn production_client(dirs: &AssistantDirs) -> Box<dyn DecisionClient>
     }
 }
 
-#[cfg(test)]
-mod client_tests {
-    use super::*;
-    use wiremock::{
-        Mock, MockServer, ResponseTemplate,
-        matchers::{method, path},
-    };
-
-    #[tokio::test]
-    async fn configured_instinct_is_snapshotted_and_only_contacts_numeric_loopback() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/systemone"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({"answers":{"assess":{"type":"noul","noul":0.98}}}),
-            ))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(&tmp.path().join("home")).unwrap();
-        dirs.create().unwrap();
-        std::fs::write(dirs.models_path(), serde_json::json!({"providers":{"fake":{"base_url":format!("{}/v1",server.uri())}},"models":{"fake/judge":{"provider":"fake","model":"judge","api":"systemone"}}}).to_string()).unwrap();
-        std::fs::write(
-            dirs.config_dir.join("config.json"),
-            serde_json::json!({"layers":{"instinct":"fake/judge"}}).to_string(),
-        )
-        .unwrap();
-        withnav_harness::provider::auth::set_key(&dirs.config_dir, "fake", "fake").unwrap();
-        let models =
-            withnav_harness::provider::config::ModelsConfig::load(&dirs.models_path()).unwrap();
-        let settings = withnav_harness::settings::load(&dirs.config_dir).unwrap();
-        let resolved =
-            withnav_harness::provider::assignments::AssignmentResolver::new(&models, &settings)
-                .layer_assignment(withnav_harness::provider::assignments::Layer::Instinct)
-                .unwrap();
-        assert!(
-            matches!(
-                resolved,
-                withnav_harness::provider::assignments::LayerAssignment::Enabled(_)
-            ),
-            "{resolved:?}"
-        );
-        let client = production_client(&dirs);
-        assert_ne!(
-            client.identity().model,
-            "unavailable",
-            "local fixture configuration must resolve"
-        );
-        std::fs::write(dirs.config_dir.join("config.json"), "not json").unwrap();
-        let inputs = Evidence(BTreeMap::from([input(
-            "mail.evidence",
-            "invoice 123".into(),
-        )]));
-        assert_eq!(
-            decision_flows::evaluate(
-                DecisionFlow::InvoiceClassification,
-                &inputs,
-                client.as_ref(),
-                Instant::now() + Duration::from_secs(2),
-                &CancellationToken::new()
-            )
-            .await,
-            Ok(DecisionProposal::Invoice)
-        );
-        let requests = server.received_requests().await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
-        assert_eq!(body["model"], "judge");
-        assert!(body["state"].as_str().unwrap().contains("invoice 123"));
-    }
-
-    #[tokio::test]
-    async fn nonlocal_instinct_is_unavailable_before_any_model_request() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(&tmp.path().join("home")).unwrap();
-        dirs.create().unwrap();
-        std::fs::write(dirs.models_path(), serde_json::json!({"providers":{"fake":{"base_url":"http://example.invalid/v1"}},"models":{"fake/judge":{"provider":"fake","model":"judge","api":"systemone"}}}).to_string()).unwrap();
-        std::fs::write(
-            dirs.config_dir.join("config.json"),
-            serde_json::json!({"layers":{"instinct":"fake/judge"}}).to_string(),
-        )
-        .unwrap();
-        withnav_harness::provider::auth::set_key(&dirs.config_dir, "fake", "fake").unwrap();
-        let client = production_client(&dirs);
-        assert_eq!(client.identity().model, "unavailable");
-    }
-}
-
 impl InputSource for Evidence {
     fn collect<'a>(
         &'a self,
@@ -586,4 +498,92 @@ pub(super) async fn run_with_client<E: Extractor>(
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod client_tests {
+    use super::*;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    #[tokio::test]
+    async fn configured_instinct_is_snapshotted_and_only_contacts_numeric_loopback() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/systemone"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"answers":{"assess":{"type":"noul","noul":0.98}}}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(&tmp.path().join("home")).unwrap();
+        dirs.create().unwrap();
+        std::fs::write(dirs.models_path(), serde_json::json!({"providers":{"fake":{"base_url":format!("{}/v1",server.uri())}},"models":{"fake/judge":{"provider":"fake","model":"judge","api":"systemone"}}}).to_string()).unwrap();
+        std::fs::write(
+            dirs.config_dir.join("config.json"),
+            serde_json::json!({"layers":{"instinct":"fake/judge"}}).to_string(),
+        )
+        .unwrap();
+        withnav_harness::provider::auth::set_key(&dirs.config_dir, "fake", "fake").unwrap();
+        let models =
+            withnav_harness::provider::config::ModelsConfig::load(&dirs.models_path()).unwrap();
+        let settings = withnav_harness::settings::load(&dirs.config_dir).unwrap();
+        let resolved =
+            withnav_harness::provider::assignments::AssignmentResolver::new(&models, &settings)
+                .layer_assignment(withnav_harness::provider::assignments::Layer::Instinct)
+                .unwrap();
+        assert!(
+            matches!(
+                resolved,
+                withnav_harness::provider::assignments::LayerAssignment::Enabled(_)
+            ),
+            "{resolved:?}"
+        );
+        let client = production_client(&dirs);
+        assert_ne!(
+            client.identity().model,
+            "unavailable",
+            "local fixture configuration must resolve"
+        );
+        std::fs::write(dirs.config_dir.join("config.json"), "not json").unwrap();
+        let inputs = Evidence(BTreeMap::from([input(
+            "mail.evidence",
+            "invoice 123".into(),
+        )]));
+        assert_eq!(
+            decision_flows::evaluate(
+                DecisionFlow::InvoiceClassification,
+                &inputs,
+                client.as_ref(),
+                Instant::now() + Duration::from_secs(2),
+                &CancellationToken::new()
+            )
+            .await,
+            Ok(DecisionProposal::Invoice)
+        );
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["model"], "judge");
+        assert!(body["state"].as_str().unwrap().contains("invoice 123"));
+    }
+
+    #[tokio::test]
+    async fn nonlocal_instinct_is_unavailable_before_any_model_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(&tmp.path().join("home")).unwrap();
+        dirs.create().unwrap();
+        std::fs::write(dirs.models_path(), serde_json::json!({"providers":{"fake":{"base_url":"http://example.invalid/v1"}},"models":{"fake/judge":{"provider":"fake","model":"judge","api":"systemone"}}}).to_string()).unwrap();
+        std::fs::write(
+            dirs.config_dir.join("config.json"),
+            serde_json::json!({"layers":{"instinct":"fake/judge"}}).to_string(),
+        )
+        .unwrap();
+        withnav_harness::provider::auth::set_key(&dirs.config_dir, "fake", "fake").unwrap();
+        let client = production_client(&dirs);
+        assert_eq!(client.identity().model, "unavailable");
+    }
 }

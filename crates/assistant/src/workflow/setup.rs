@@ -74,3 +74,26 @@ pub(crate) fn activate(
         Ok(active)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workflow::{InvoiceRuntime, SystemClock, api::NoExtraction};
+
+    #[test]
+    fn approved_setup_persists_exact_authority_and_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work.db");
+        let mut store = DomainStore::open(&path).unwrap();
+        let owner = OwnerGrant::authenticated("web").unwrap();
+        let effects = permissions();
+        assert!(activate(&mut store, &owner, PROPOSAL, &effects, &[], 1).is_err());
+        assert!(store.workflows().unwrap().is_empty());
+        activate(&mut store, &owner, PROPOSAL, &effects, &effects, 2).unwrap();
+        drop(store);
+        let mut runtime = InvoiceRuntime::open(&path, ID, SystemClock, NoExtraction).unwrap();
+        assert!(runtime.admission().unwrap().is_ok());
+        assert!(activate(runtime.store_mut(), &owner, PROPOSAL, &effects, &effects, 3).is_err());
+        assert!(runtime.admission().unwrap().is_ok());
+    }
+}

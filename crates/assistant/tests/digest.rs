@@ -284,6 +284,24 @@ async fn mail_reaches_one_digest_per_day_across_restarts_and_failures() {
     assert_eq!(status["mail"], json!({"processed": 3}), "{status}");
     assert_eq!(status["sources"][0]["status"], "unchecked");
     assert_eq!(status["digests"].as_array().unwrap().len(), 3);
+    let domain = assistant::domain::DomainStore::open(&setup.home.join("data/work.db")).unwrap();
+    let events = domain.after(0).unwrap();
+    assert!(events.iter().any(|event| event.kind == "source.changed"));
+    let activities = domain.activities().unwrap();
+    assert_eq!(
+        activities
+            .iter()
+            .filter(|activity| activity.description.contains("composed"))
+            .count(),
+        3
+    );
+    assert_eq!(
+        activities
+            .iter()
+            .filter(|activity| activity.description.contains("delivered"))
+            .count(),
+        3
+    );
     assert!(
         status["digests"]
             .as_array()
@@ -334,7 +352,17 @@ async fn serve_runs_due_work_unattended() {
     let setup = Setup::new(&server, "00:00");
     setup.mail("m-001", "2026-12-01T06:10:00Z", "SUBJ-BILL invoice");
     let mut command = setup.command();
-    command.args(["serve", "--interval-secs", "1", "--ticks", "2"]);
+    command
+        .env("ASSISTANT_TOKEN", "0123456789abcdef0123456789abcdef")
+        .args([
+            "serve",
+            "--listen",
+            "127.0.0.1:0",
+            "--interval-secs",
+            "1",
+            "--ticks",
+            "2",
+        ]);
     let output = tokio::task::spawn_blocking(move || command.output().unwrap())
         .await
         .unwrap();
@@ -377,4 +405,22 @@ async fn an_unreachable_model_leaves_mail_waiting() {
     // With the configured model, the next pass analyses it.
     let pass = setup.tick("2026-12-01T09:00:00Z").await;
     assert_eq!(pass["analysed"], 1, "{pass}");
+}
+
+#[test]
+fn legacy_digests_become_activities_once_on_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("work.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE TABLE digest (routine TEXT NOT NULL, day TEXT NOT NULL, composed_at TEXT NOT NULL, body TEXT NOT NULL, delivered_at TEXT, delivery_ref TEXT, PRIMARY KEY (routine, day)); INSERT INTO digest VALUES ('daily','2026-12-01','2026-12-01T08:00:00Z','digest','2026-12-01T08:01:00Z','fixture');").unwrap();
+    drop(conn);
+    drop(assistant::store::WorkStore::open(&path).unwrap());
+    let domain = assistant::domain::DomainStore::open(&path).unwrap();
+    assert_eq!(domain.activities().unwrap().len(), 2);
+    let seq = domain.latest_sequence().unwrap();
+    drop(domain);
+    drop(assistant::store::WorkStore::open(&path).unwrap());
+    let domain = assistant::domain::DomainStore::open(&path).unwrap();
+    assert_eq!(domain.activities().unwrap().len(), 2);
+    assert_eq!(domain.latest_sequence().unwrap(), seq);
 }

@@ -116,10 +116,16 @@ pub struct WorkStore {
 
 impl WorkStore {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.execute_batch(SCHEMA)?;
+        // All writers of this database share the domain event and activity tables.
+        crate::domain::DomainStore::open(path).map_err(|error| match error {
+            crate::domain::Error::Database(error) => StoreError(error),
+            other => StoreError(rusqlite::Error::ToSqlConversionFailure(Box::new(other))),
+        })?;
+        backfill_digest_activities(&mut conn)?;
         Ok(Self { conn })
     }
 
@@ -178,6 +184,13 @@ impl WorkStore {
                  last_ok_at = ?2, error = NULL",
             params![source, now],
         )?;
+        record_domain_event(
+            &tx,
+            "source.changed",
+            source,
+            now.as_str(),
+            json!({"source":source}),
+        )?;
         tx.commit()?;
         Ok(admitted)
     }
@@ -189,13 +202,22 @@ impl WorkStore {
         error: &str,
         now: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO source_health (source, status, checked_at, last_ok_at, error)
              VALUES (?1, 'unchecked', ?2, NULL, ?3)
              ON CONFLICT (source) DO UPDATE SET status = 'unchecked', checked_at = ?2,
                  error = ?3",
             params![source, stamp(now), error],
         )?;
+        record_domain_event(
+            &tx,
+            "source.changed",
+            source,
+            &stamp(now),
+            json!({"source":source}),
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -359,6 +381,14 @@ impl WorkStore {
             "INSERT INTO digest (routine, day, composed_at, body) VALUES (?1, ?2, ?3, ?4)",
             params![routine, day, stamp(now), body],
         )?;
+        let at = stamp(now);
+        let id = format!("digest:{routine}:{day}");
+        let activity = json!({"id": id, "item_id": null, "persona_id": null,
+            "description": format!("Daily digest composed for {day}"), "routine": true,
+            "at": timestamp_millis(now)});
+        if tx.execute("INSERT OR IGNORE INTO assistant_domain_entities(kind,id,parent_id,body) VALUES ('activity',?1,NULL,?2)", params![id, activity.to_string()])? != 0 {
+            record_domain_event(&tx, "activity.created", &id, &at, activity)?;
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -384,11 +414,22 @@ impl WorkStore {
         reference: &str,
         now: OffsetDateTime,
     ) -> Result<(), StoreError> {
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE digest SET delivered_at = ?3, delivery_ref = ?4
              WHERE routine = ?1 AND day = ?2 AND delivered_at IS NULL",
             params![routine, day, stamp(now), reference],
         )?;
+        if changed != 0 {
+            let id = format!("digest-delivered:{routine}:{day}");
+            let activity = json!({"id": id, "item_id": null, "persona_id": null,
+                "description": format!("Daily digest delivered for {day}"), "routine": true,
+                "at": timestamp_millis(now)});
+            if tx.execute("INSERT OR IGNORE INTO assistant_domain_entities(kind,id,parent_id,body) VALUES ('activity',?1,NULL,?2)", params![id, activity.to_string()])? != 0 {
+                record_domain_event(&tx, "activity.created", &id, &stamp(now), activity)?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -448,4 +489,60 @@ impl WorkStore {
         }
         Ok(json!({"sources": sources, "mail": mail, "digests": digests}))
     }
+}
+
+fn timestamp_millis(at: OffsetDateTime) -> i64 {
+    i64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
+}
+
+fn backfill_digest_activities(conn: &mut Connection) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    let rows = {
+        let mut statement =
+            tx.prepare("SELECT routine,day,composed_at,delivered_at FROM digest")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (routine, day, composed, delivered) in rows {
+        for (prefix, verb, timestamp) in [
+            ("digest", "composed", Some(composed)),
+            ("digest-delivered", "delivered", delivered),
+        ] {
+            let Some(timestamp) = timestamp else { continue };
+            let parsed = OffsetDateTime::parse(&timestamp, &Rfc3339)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+            let id = format!("{prefix}:{routine}:{day}");
+            let activity = json!({"id": id, "item_id": null, "persona_id": null,
+                "description": format!("Daily digest {verb} for {day}"), "routine": true,
+                "at": timestamp_millis(parsed)});
+            if tx.execute("INSERT OR IGNORE INTO assistant_domain_entities(kind,id,parent_id,body) VALUES ('activity',?1,NULL,?2)", params![id, activity.to_string()])? != 0 {
+                record_domain_event(&tx, "activity.created", &id, &timestamp, activity)?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn record_domain_event(
+    tx: &rusqlite::Transaction<'_>,
+    kind: &str,
+    id: &str,
+    at: &str,
+    data: Value,
+) -> Result<(), StoreError> {
+    let parsed = OffsetDateTime::parse(at, &Rfc3339)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    tx.execute(
+        "INSERT INTO assistant_domain_events(kind,entity_id,at,data) VALUES (?1,?2,?3,?4)",
+        params![kind, id, timestamp_millis(parsed), data.to_string()],
+    )?;
+    Ok(())
 }

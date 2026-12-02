@@ -96,6 +96,8 @@ pub enum Refusal {
     /// No durable owner grant exists for this version's exact permission set.
     #[error("workflow version {version} has no owner grant for its permissions")]
     VersionNotGranted { version: i64 },
+    #[error("workflow {workflow_id} has no effective mandate to process mail")]
+    NoMailAuthority { workflow_id: String },
 }
 
 /// What an observation did. Stored with the observation and returned again on a replay.
@@ -146,6 +148,10 @@ pub enum Outcome {
     },
     ReceiptUnmatched,
     Ignored,
+    /// The model did not support a proposal; no invoice or receipt effect was applied.
+    Unchecked {
+        reason: String,
+    },
     Blocked {
         refusal: Refusal,
     },
@@ -309,6 +315,13 @@ pub struct InvoiceRuntime<C, X> {
     extractor: X,
 }
 
+/// A decision is about this exact candidate, not whichever item happens to match later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReceiptCandidate {
+    item_id: String,
+    pub(super) evidence: String,
+}
+
 impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
     pub fn open(path: &Path, workflow_id: &str, clock: C, extractor: X) -> Result<Self> {
         Ok(Self::new(
@@ -336,9 +349,118 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
         &mut self.store
     }
 
+    /// Read the committed observation before starting an expensive asynchronous extraction.
+    pub(crate) fn observed(&self, mail: &UntrustedMail) -> Result<Option<Observed>> {
+        mail.validate_identity()
+            .map_err(WorkflowError::InvalidObservation)?;
+        Ok(get::<ObservationRecord>(
+            self.store.connection(),
+            OBSERVATION_KIND,
+            &observation_key(&self.workflow_id, mail),
+        )?
+        .map(|(record, _)| Observed {
+            duplicate: true,
+            outcome: record.outcome,
+        }))
+    }
+
+    pub(crate) fn record_unchecked(
+        &mut self,
+        mail: &UntrustedMail,
+        reason: &str,
+    ) -> Result<Observed> {
+        mail.validate_identity()
+            .map_err(WorkflowError::InvalidObservation)?;
+        let key = observation_key(&self.workflow_id, mail);
+        let wf = self.workflow_id.clone();
+        let now = self.clock.now();
+        self.store.transact(|tx| {
+            if let Some((record, _)) = get::<ObservationRecord>(tx, OBSERVATION_KIND, &key)? {
+                return Ok(Observed {
+                    duplicate: true,
+                    outcome: record.outcome,
+                });
+            }
+            if let Err(refusal) = admit_mail(tx, &wf)? {
+                return Ok(Observed {
+                    duplicate: false,
+                    outcome: Outcome::Blocked { refusal },
+                });
+            }
+            let outcome = Outcome::Unchecked {
+                reason: reason.into(),
+            };
+            timeline(
+                tx,
+                None,
+                None,
+                &format!("Mail {} needs review: {reason}", mail.evidence_reference()),
+                false,
+                now,
+            )?;
+            let record = ObservationRecord {
+                workflow_id: wf,
+                source: mail.source.clone(),
+                message_id: mail.message_id.clone(),
+                outcome: outcome.clone(),
+                at: now,
+            };
+            insert(tx, OBSERVATION_KIND, &key, None, &record, now)?;
+            Ok(Observed {
+                duplicate: false,
+                outcome,
+            })
+        })
+    }
+
+    /// Check current admission before handing untrusted mail to the model.
+    pub(crate) fn admission(&mut self) -> Result<std::result::Result<(), Refusal>> {
+        let wf = self.workflow_id.clone();
+        self.store.transact(|tx| admit_mail(tx, &wf))
+    }
+
+    pub(crate) fn receipt_candidate(
+        &mut self,
+        facts: &ReceiptFacts,
+    ) -> Result<Option<ReceiptCandidate>> {
+        let wf = self.workflow_id.clone();
+        self.store.transact(|tx| receipt_candidate(tx, &wf, facts))
+    }
+
+    /// A continuation may outlive its workflow's current version or active status.
+    pub(crate) fn has_continuations(&self) -> Result<bool> {
+        Ok(self.store.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM assistant_domain_entities c JOIN assistant_domain_entities r ON r.kind = 'run' AND r.id = c.id WHERE c.kind = ?1 AND r.parent_id = ?2)",
+            rusqlite::params![CONTINUATION_KIND, self.workflow_id], |row| row.get(0),
+        )?)
+    }
+
     /// Observes one mail. A mail already observed by this workflow returns its recorded outcome
     /// without calling the extraction port. Extraction errors record nothing.
     pub fn observe(&mut self, mail: &UntrustedMail) -> Result<Observed> {
+        self.observe_inner(mail, false, false, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe_authorized(&mut self, mail: &UntrustedMail) -> Result<Observed> {
+        self.observe_inner(mail, true, false, None)
+    }
+
+    pub(crate) fn observe_decided(
+        &mut self,
+        mail: &UntrustedMail,
+        receipt: Option<&ReceiptCandidate>,
+    ) -> Result<Observed> {
+        self.observe_inner(mail, true, true, receipt)
+    }
+
+    fn observe_inner(
+        &mut self,
+        mail: &UntrustedMail,
+        require_current: bool,
+        require_decision: bool,
+        receipt: Option<&ReceiptCandidate>,
+    ) -> Result<Observed> {
         mail.validate_identity()
             .map_err(WorkflowError::InvalidObservation)?;
         let key = observation_key(&self.workflow_id, mail);
@@ -367,8 +489,22 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                     outcome: record.outcome,
                 });
             }
+            if require_current && let Err(refusal) = admit_mail(tx, &wf)? {
+                return Ok(Observed {
+                    duplicate: false,
+                    outcome: Outcome::Blocked { refusal },
+                });
+            }
             let outcome = match &extraction {
                 Extraction::Invoice(facts) => on_invoice(tx, &wf, mail, facts, now)?,
+                Extraction::Receipt(facts)
+                    if require_decision
+                        && receipt_candidate(tx, &wf, facts)?.as_ref() != receipt =>
+                {
+                    return Err(WorkflowError::InvalidObservation(
+                        "receipt candidate changed; retry decision".into(),
+                    ));
+                }
                 Extraction::Receipt(facts) => on_receipt(tx, &wf, mail, facts, now)?,
                 Extraction::Unrelated => Outcome::Ignored,
             };
@@ -615,7 +751,7 @@ fn new_id() -> String {
 }
 
 /// Length-prefixed so no choice of source or id can collide with another pair.
-fn observation_key(workflow_id: &str, mail: &UntrustedMail) -> String {
+pub(crate) fn observation_key(workflow_id: &str, mail: &UntrustedMail) -> String {
     format!(
         "{}:{}|{}:{}|{}",
         workflow_id.len(),
@@ -643,6 +779,22 @@ fn admit_current(
         }));
     };
     admit_version(tx, workflow_id, version, &workflow.persona_id)
+}
+
+fn admit_mail(tx: &Transaction<'_>, workflow_id: &str) -> Result<std::result::Result<(), Refusal>> {
+    let admission = match admit_current(tx, workflow_id)? {
+        Ok(admission) => admission,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    if [Effect::CreateItem, Effect::AttachEvidence, Effect::AskOwner]
+        .into_iter()
+        .all(|effect| admission.authority.permits(effect).is_err())
+    {
+        return Ok(Err(Refusal::NoMailAuthority {
+            workflow_id: workflow_id.into(),
+        }));
+    }
+    Ok(Ok(()))
 }
 
 /// The authority of a given (pinned) version: its own definition and grant, never the
@@ -1025,6 +1177,40 @@ fn on_receipt(
         }
     };
     ask_receipt(tx, wf, mail, facts, &candidates, question, now)
+}
+
+fn receipt_candidate(
+    tx: &Transaction<'_>,
+    wf: &str,
+    facts: &ReceiptFacts,
+) -> Result<Option<ReceiptCandidate>> {
+    let mut strong = Vec::new();
+    let mut conflict = false;
+    for (item, _) in managed_items(tx, wf)? {
+        if !facts
+            .reference
+            .as_deref()
+            .is_some_and(|r| fact(&item, "reference") == Some(r))
+        {
+            continue;
+        }
+        if fact(&item, "payee").is_some_and(|p| same_payee(p, &facts.payee))
+            && item.facts.get("amount_minor").and_then(|v| v.as_i64()) == Some(facts.amount_minor)
+            && fact(&item, "currency") == Some(facts.currency.as_str())
+        {
+            strong.push(item);
+        } else {
+            conflict = true;
+        }
+    }
+    if conflict || strong.len() != 1 {
+        return Ok(None);
+    }
+    let item = &strong[0];
+    Ok(Some(ReceiptCandidate {
+        item_id: item.id.clone(),
+        evidence: json!({"payee": fact(item, "payee"), "amount_minor": item.facts.get("amount_minor"), "currency": fact(item, "currency"), "reference": fact(item, "reference"), "due_at": item.due_at}).to_string(),
+    }))
 }
 
 fn attach_clear_receipt(

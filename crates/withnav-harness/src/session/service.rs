@@ -384,6 +384,7 @@ pub struct Service {
     pub(crate) child_operations: Arc<Mutex<HashMap<SessionId, CancellationToken>>>,
     catalog: crate::provider::catalog::ModelCatalog,
     pub client_cache: Arc<crate::provider::openai::ClientCache>,
+    preparation_snapshot: Option<Arc<resolve::PreparationConfig>>,
     /// The shadow goal checks of every root session: the one running, the recent starts.
     pub(super) goal_checks: Arc<super::goal_check::GoalChecks>,
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
@@ -666,7 +667,7 @@ impl Service {
         host: Arc<crate::agent::host::HostComposition>,
         client_cache: Arc<crate::provider::openai::ClientCache>,
     ) -> Result<Self, ServerError> {
-        Self::start_composed(config, hooks, host, client_cache, None)
+        Self::start_composed(config, hooks, host, client_cache, None, None)
     }
 
     /// Uses an explicit tool-only MCP scope instead of `config.json`'s MCP servers.
@@ -677,7 +678,26 @@ impl Service {
         client_cache: Arc<crate::provider::openai::ClientCache>,
         scope: crate::mcp::config::ToolScope,
     ) -> Result<Self, ServerError> {
-        Self::start_composed(config, hooks, host, client_cache, Some(scope))
+        Self::start_composed(config, hooks, host, client_cache, Some(scope), None)
+    }
+
+    /// Construct an isolated service from a fixed settings and catalog snapshot. This service
+    /// never starts MCP servers from the live settings file. The caller owns transport policy.
+    pub fn with_pinned_composition(
+        config: SessionConfig,
+        hooks: Arc<dyn SessionHooks>,
+        host: Arc<crate::agent::host::HostComposition>,
+        client_cache: Arc<crate::provider::openai::ClientCache>,
+        settings: crate::settings::Settings,
+        catalog: crate::provider::config::ModelsConfig,
+    ) -> Result<Self, ServerError> {
+        let path = config.models_path.clone().unwrap_or_default();
+        let snapshot = resolve::PreparationConfig {
+            settings,
+            catalog,
+            path,
+        };
+        Self::start_composed(config, hooks, host, client_cache, None, Some(snapshot))
     }
 
     fn start_composed(
@@ -686,6 +706,7 @@ impl Service {
         host: Arc<crate::agent::host::HostComposition>,
         client_cache: Arc<crate::provider::openai::ClientCache>,
         scope: Option<crate::mcp::config::ToolScope>,
+        snapshot: Option<resolve::PreparationConfig>,
     ) -> Result<Self, ServerError> {
         // No fallback: a conversation that cannot be saved is not served.
         let mut history =
@@ -710,6 +731,9 @@ impl Service {
         let catalog = crate::provider::catalog::ModelCatalog::new(Some(config.data_dir.clone()));
         let mcp = match scope {
             Some(scope) => crate::mcp::McpManager::start_tool_scope(scope),
+            None if snapshot.is_some() => {
+                crate::mcp::McpManager::start(&crate::settings::Settings::default())
+            }
             None => crate::mcp::McpManager::start(
                 &crate::settings::load(&config.config_dir).unwrap_or_default(),
             ),
@@ -744,6 +768,7 @@ impl Service {
             child_operations: Arc::default(),
             catalog,
             client_cache,
+            preparation_snapshot: snapshot.map(Arc::new),
             goal_checks: Arc::default(),
             permission_reviews: Arc::default(),
             #[cfg(test)]
@@ -2846,13 +2871,15 @@ impl Service {
                 session_id: session_id.to_string(),
             }) as crate::agent::images::SharedLoader
         });
-        actor.compaction_decision = compaction_decision(
-            self.config.models_path.as_deref(),
-            &workspace,
-            &self.config,
-            session_id,
-            self.client_cache.clone(),
-        );
+        if self.preparation_snapshot.is_none() {
+            actor.compaction_decision = compaction_decision(
+                self.config.models_path.as_deref(),
+                &workspace,
+                &self.config,
+                session_id,
+                self.client_cache.clone(),
+            );
+        }
         actor.compaction_catalog = Some(self.catalog.clone());
         actor.yolo = execution.yolo;
         // The review reads the file once per session. A word it does not know turns the review
@@ -2919,11 +2946,13 @@ impl Service {
         if let Some((_, _, captain_task, _, _, _)) = &child_policy {
             actor.captain_task = captain_task.clone();
         }
-        if let Ok((models, _)) = crate::provider::config::load_models(
-            self.config.models_path.as_deref(),
-            &workspace,
-            &self.config.config_dir,
-        ) {
+        if self.preparation_snapshot.is_none()
+            && let Ok((models, _)) = crate::provider::config::load_models(
+                self.config.models_path.as_deref(),
+                &workspace,
+                &self.config.config_dir,
+            )
+        {
             let settings = crate::settings::load(&self.config.config_dir)
                 .map_err(|e| ServerError::History(e.to_string()))?;
             actor.compaction_chunk_tokens = settings
@@ -3120,7 +3149,7 @@ impl Service {
         {
             emitter = emitter.with_permission_mirror(session_id, parent_id, parent.sequencer);
         }
-        let root_watchdog = if child_parent.is_none() {
+        let root_watchdog = if child_parent.is_none() && self.preparation_snapshot.is_none() {
             Some(self.prepare_root_watchdog(&workspace, session_id)?)
         } else {
             None
@@ -3442,7 +3471,9 @@ impl Service {
         }));
         // A new workspace entry loads its flows and reads their validations
         // from the permission database: built on the blocking pool.
-        let runtime = {
+        let runtime = if self.preparation_snapshot.is_some() {
+            None
+        } else {
             let (host, workspace) = (self.flows.clone(), workspace.clone());
             tokio::task::spawn_blocking(move || host.runtime(&workspace))
                 .await
@@ -3484,7 +3515,7 @@ impl Service {
         );
         let skills = actor.skills.clone();
         // Installed before the runtime starts, so the first question already finds it.
-        if child_parent.is_none() {
+        if child_parent.is_none() && self.preparation_snapshot.is_none() {
             self.install_permission_review(
                 &status,
                 &sequencer,
@@ -3527,7 +3558,7 @@ impl Service {
         let sender = SessionSender::new(session_id, handle.clone());
         super::flows::settled(handle.clone(), session_id.to_string()).await;
         // Children never hold a goal, so only a root gets the completion-check watcher.
-        if child_parent.is_none() {
+        if child_parent.is_none() && self.preparation_snapshot.is_none() {
             self.watch_goal_checks(&handle, session_id).await;
         }
         let cancel = handle.session_cancel.clone();

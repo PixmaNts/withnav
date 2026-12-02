@@ -14,6 +14,7 @@ pub mod api;
 pub mod ask;
 pub mod assets;
 pub mod auth;
+pub mod channels;
 pub mod decision_flows;
 pub mod dirs;
 pub mod domain;

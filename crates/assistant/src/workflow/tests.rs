@@ -241,6 +241,841 @@ fn event_kinds(store: &DomainStore) -> Vec<String> {
     all
 }
 
+struct FakeBridge {
+    calls: usize,
+    result: &'static str,
+    pause: Option<PathBuf>,
+}
+
+struct DecisionScript(Result<f64, instinct_flow::DecisionError>);
+
+struct ReceiptExtractor;
+
+struct UnrelatedExtractor;
+
+struct InvoiceWithDueExtractor;
+impl super::bridge::Extractor for InvoiceWithDueExtractor {
+    type Output = Script;
+    async fn extract(
+        &mut self,
+        mail: &UntrustedMail,
+        _: std::time::Duration,
+    ) -> Result<Script, super::extraction::LocalExtractionError> {
+        let script = Script::default();
+        script.answers.borrow_mut().insert(
+            mail.message_id.clone(),
+            invoice("School", 8250, "FAC", Some(T0 + 3 * DAY)),
+        );
+        Ok(script)
+    }
+}
+
+#[tokio::test]
+async fn instinct_outage_retries_after_restart_without_duplicate_invoice_or_receipt() {
+    for error in [
+        instinct_flow::DecisionError::ProviderError,
+        instinct_flow::DecisionError::Timeout,
+        instinct_flow::DecisionError::InvalidAnswer("invalid".into()),
+    ] {
+        let f = Fixture::full();
+        let store = admit_bridge_mail(&f, "invoice");
+        let failed = super::bridge::run_with_client(
+            &f.path,
+            &store,
+            T0,
+            std::time::Duration::from_secs(2),
+            &mut InvoiceWithDueExtractor,
+            &DecisionScript(Err(error.clone())),
+        )
+        .await
+        .unwrap();
+        assert!(failed.failures.iter().any(|s| s.contains("unchecked")));
+        let status = store.report().unwrap();
+        assert_eq!(status["workflow_mail"][0]["status"], "pending");
+        assert_eq!(status["workflow_failures"][0]["attempts"], 0);
+        assert_eq!(
+            status["workflow_failures"][0]["error"],
+            "instinct decision unavailable; unchecked"
+        );
+        assert!(f.runtime().observed(&mail("invoice")).unwrap().is_none());
+        drop(store);
+        let store = crate::store::WorkStore::open(&f.path).unwrap();
+        for _ in 0..2 {
+            super::bridge::run_with_client(
+                &f.path,
+                &store,
+                T0,
+                std::time::Duration::from_secs(2),
+                &mut InvoiceWithDueExtractor,
+                &DecisionScript(Ok(0.99)),
+            )
+            .await
+            .unwrap();
+        }
+        let items = f.store().items().unwrap();
+        assert_eq!(items.len(), 1);
+        let item = items[0].id.clone();
+        assert_eq!(f.store().detail(&item).unwrap().reminders.len(), 1);
+        let store = admit_bridge_mail(&f, "receipt");
+        super::bridge::run_with_client(
+            &f.path,
+            &store,
+            T0,
+            std::time::Duration::from_secs(2),
+            &mut ReceiptExtractor,
+            &DecisionScript(Err(error)),
+        )
+        .await
+        .unwrap();
+        assert!(f.runtime().observed(&mail("receipt")).unwrap().is_none());
+        assert_eq!(
+            store.report().unwrap()["workflow_failures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["message_id"] == "receipt")
+                .unwrap()["status"],
+            "pending"
+        );
+        drop(store);
+        let store = crate::store::WorkStore::open(&f.path).unwrap();
+        for _ in 0..2 {
+            super::bridge::run_with_client(
+                &f.path,
+                &store,
+                T0,
+                std::time::Duration::from_secs(2),
+                &mut ReceiptExtractor,
+                &DecisionScript(Ok(0.99)),
+            )
+            .await
+            .unwrap();
+        }
+        let detail = f.store().detail(&item).unwrap();
+        assert_eq!(
+            detail
+                .evidence
+                .iter()
+                .filter(|e| e.kind == "receipt")
+                .count(),
+            1
+        );
+        assert_eq!(detail.reminders.len(), 1);
+    }
+}
+impl super::bridge::Extractor for UnrelatedExtractor {
+    type Output = Script;
+    async fn extract(
+        &mut self,
+        mail: &UntrustedMail,
+        _: std::time::Duration,
+    ) -> Result<Script, super::extraction::LocalExtractionError> {
+        let script = Script::default();
+        script
+            .answers
+            .borrow_mut()
+            .insert(mail.message_id.clone(), Extraction::Unrelated);
+        Ok(script)
+    }
+}
+
+impl super::bridge::Extractor for ReceiptExtractor {
+    type Output = Script;
+    async fn extract(
+        &mut self,
+        mail: &UntrustedMail,
+        _: std::time::Duration,
+    ) -> Result<Script, super::extraction::LocalExtractionError> {
+        let script = Script::default();
+        script.answers.borrow_mut().insert(
+            mail.message_id.clone(),
+            receipt("School", 8250, Some("FAC")),
+        );
+        Ok(script)
+    }
+}
+
+impl instinct_flow::DecisionClient for DecisionScript {
+    fn capabilities(&self) -> instinct_flow::Capabilities {
+        instinct_flow::Capabilities { images: false }
+    }
+    fn identity(&self) -> instinct_flow::ClientIdentity {
+        instinct_flow::ClientIdentity {
+            model: "scripted".into(),
+            variant: None,
+        }
+    }
+    fn decide<'a>(
+        &'a self,
+        _: instinct_flow::protocol::DecisionRequest<'a>,
+        _: &'a tokio_util::sync::CancellationToken,
+        _: std::time::Instant,
+    ) -> instinct_flow::BoxFuture<
+        'a,
+        Result<instinct_flow::protocol::DecisionResponse, instinct_flow::DecisionError>,
+    > {
+        Box::pin(async move {
+            Ok(instinct_flow::protocol::DecisionResponse {
+                answers: std::collections::BTreeMap::from([(
+                    "assess".into(),
+                    instinct_flow::protocol::Answer::Noul {
+                        noul: self.0.clone()?,
+                    },
+                )]),
+                usage: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn negative_or_unavailable_invoice_decision_leaves_mail_unchecked() {
+    for result in [Ok(0.1), Err(instinct_flow::DecisionError::ProviderError)] {
+        let f = Fixture::full();
+        let store = admit_bridge_mail(&f, "m");
+        let mut extractor = FakeBridge {
+            calls: 0,
+            result: "ok",
+            pause: None,
+        };
+        let report = super::bridge::run_with_client(
+            &f.path,
+            &store,
+            T0,
+            std::time::Duration::from_secs(2),
+            &mut extractor,
+            &DecisionScript(result.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.observed, 0);
+        assert!(report.failures.iter().any(|f| f.contains("unchecked")));
+        assert_eq!(
+            store.report().unwrap()["workflow_mail"][0]["status"],
+            if result.is_ok() { "done" } else { "pending" }
+        );
+        assert!(f.store().items().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn unrelated_negative_is_visible_and_not_retried_as_a_successful_classification() {
+    let f = Fixture::full();
+    let store = admit_bridge_mail(&f, "m");
+    let mut extractor = UnrelatedExtractor;
+    let report = super::bridge::run_with_client(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(2),
+        &mut extractor,
+        &DecisionScript(Ok(0.1)),
+    )
+    .await
+    .unwrap();
+    assert!(report.failures.iter().any(|f| f.contains("needs review")));
+    let observed = f.runtime().observed(&mail("m")).unwrap().unwrap();
+    assert!(matches!(observed.outcome, Outcome::Unchecked { .. }));
+    assert!(store.workflow_pending(WF, 1).unwrap().is_empty());
+    assert!(f.store().items().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn production_systemone_drives_the_real_invoice_bridge() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"answers":{"assess":{"type":"noul","noul":0.99}}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let f = Fixture::full();
+    let dirs = crate::dirs::AssistantDirs::under(&f._dir.path().join("config-home")).unwrap();
+    dirs.create().unwrap();
+    std::fs::write(dirs.models_path(), json!({"providers":{"fake":{"base_url":format!("{}/v1",server.uri())}},"models":{"fake/judge":{"provider":"fake","model":"judge","api":"systemone"}}}).to_string()).unwrap();
+    std::fs::write(
+        dirs.config_dir.join("config.json"),
+        json!({"layers":{"instinct":"fake/judge"}}).to_string(),
+    )
+    .unwrap();
+    withnav_harness::provider::auth::set_key(&dirs.config_dir, "fake", "fake").unwrap();
+    let client = super::bridge::production_client(&dirs);
+    let store = admit_bridge_mail(&f, "m");
+    let mut extractor = FakeBridge {
+        calls: 0,
+        result: "ok",
+        pause: None,
+    };
+    let report = super::bridge::run_with_client(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(2),
+        &mut extractor,
+        client.as_ref(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.observed, 1);
+    assert_eq!(f.store().items().unwrap().len(), 1);
+    assert_eq!(
+        store.report().unwrap()["workflow_mail"][0]["status"],
+        "done"
+    );
+}
+
+#[test]
+fn receipt_decision_is_bound_to_the_candidate_and_rechecked_at_commit() {
+    let f = Fixture::full();
+    f.script("bill", invoice("School", 8250, "FAC", None));
+    f.runtime().observe(&mail("bill")).unwrap();
+    let receipt = receipt("School", 8250, Some("FAC"));
+    let Extraction::Receipt(ref facts) = receipt else {
+        unreachable!()
+    };
+    let mut runtime = f.runtime();
+    let candidate = runtime.receipt_candidate(facts).unwrap().unwrap();
+    f.script("bill2", invoice("Other", 1000, "FAC", None));
+    f.runtime().observe(&mail("bill2")).unwrap();
+    f.script("receipt", receipt);
+    assert!(matches!(
+        runtime.observe_decided(&mail("receipt"), Some(&candidate)),
+        Err(WorkflowError::InvalidObservation(_))
+    ));
+    assert!(runtime.observed(&mail("receipt")).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn receipt_proposal_does_not_authorize_attachment_and_failure_is_unchecked() {
+    for answer in [
+        Ok(1.0),
+        Ok(0.1),
+        Err(instinct_flow::DecisionError::ProviderError),
+    ] {
+        let effects = all_but(&[Effect::AttachEvidence]);
+        let f = Fixture::new(&effects, &effects, DAY);
+        f.script("bill", invoice("School", 8250, "FAC", None));
+        let (_, item) = tracked(&f.runtime().observe(&mail("bill")).unwrap().outcome);
+        let store = admit_bridge_mail(&f, "receipt");
+        let report = super::bridge::run_with_client(
+            &f.path,
+            &store,
+            T0,
+            std::time::Duration::from_secs(2),
+            &mut ReceiptExtractor,
+            &DecisionScript(answer.clone()),
+        )
+        .await
+        .unwrap();
+        if matches!(answer, Ok(n) if n > 0.8) {
+            assert_eq!(report.observed, 1);
+            assert!(matches!(
+                f.runtime()
+                    .observed(&mail("receipt"))
+                    .unwrap()
+                    .unwrap()
+                    .outcome,
+                Outcome::ReceiptHeld { .. }
+            ));
+        } else {
+            assert_eq!(report.observed, 0);
+            assert!(report.failures.iter().any(|s| s.contains("unchecked")));
+            let observed = f.runtime().observed(&mail("receipt")).unwrap();
+            if answer.is_ok() {
+                assert!(matches!(
+                    observed.unwrap().outcome,
+                    Outcome::Unchecked { .. }
+                ));
+            } else {
+                assert!(observed.is_none());
+            }
+        }
+        assert!(f.store().detail(&item).unwrap().evidence.is_empty());
+    }
+}
+
+impl super::bridge::Extractor for FakeBridge {
+    type Output = Script;
+
+    async fn extract(
+        &mut self,
+        mail: &UntrustedMail,
+        _: std::time::Duration,
+    ) -> Result<Script, super::extraction::LocalExtractionError> {
+        self.calls += 1;
+        if let Some(path) = self.pause.take() {
+            let mut store = DomainStore::open(&path).unwrap();
+            let old = store
+                .workflows()
+                .unwrap()
+                .into_iter()
+                .find(|w| w.id == WF)
+                .unwrap();
+            let mut paused = old.clone();
+            paused.status = "paused".into();
+            store.update_workflow(&old, &paused, T0).unwrap();
+        }
+        match self.result {
+            "invalid" => Err(super::extraction::LocalExtractionError::Invalid(
+                "bad".into(),
+            )),
+            "unavailable" => Err(super::extraction::LocalExtractionError::Unavailable(
+                "down".into(),
+            )),
+            _ => {
+                let script = Script::default();
+                script.answers.borrow_mut().insert(
+                    mail.message_id.clone(),
+                    invoice("School", 8250, "FAC", None),
+                );
+                Ok(script)
+            }
+        }
+    }
+}
+
+fn admit_bridge_mail(f: &Fixture, id: &str) -> crate::store::WorkStore {
+    let mut store = crate::store::WorkStore::open(&f.path).unwrap();
+    let received_at = time::OffsetDateTime::from_unix_timestamp(T0 / 1000).unwrap();
+    store
+        .admit(
+            "family-mailbox",
+            &[crate::mailbox::Mail {
+                message_id: id.into(),
+                received_at,
+                sender: "a@example.test".into(),
+                subject: "invoice".into(),
+                body: "bill".into(),
+            }],
+            received_at,
+        )
+        .unwrap();
+    store
+}
+
+#[tokio::test]
+async fn bridge_retries_durably_and_checks_observation_before_model() {
+    let f = Fixture::full();
+    let store = admit_bridge_mail(&f, "m");
+    let mut fake = FakeBridge {
+        calls: 0,
+        result: "unavailable",
+        pause: None,
+    };
+    for _ in 0..2 {
+        let report = super::bridge::run_with(
+            &f.path,
+            &store,
+            T0,
+            std::time::Duration::from_secs(1),
+            &mut fake,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.failures.len(), 1);
+    }
+    fake.result = "invalid";
+    for _ in 0..3 {
+        assert_eq!(
+            super::bridge::run_with(
+                &f.path,
+                &store,
+                T0,
+                std::time::Duration::from_secs(1),
+                &mut fake
+            )
+            .await
+            .unwrap()
+            .failures
+            .len(),
+            1
+        );
+    }
+    fake.result = "ok";
+    super::bridge::run_with(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(1),
+        &mut fake,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fake.calls, 5,
+        "three invalid answers exhaust the budget; unavailable does not"
+    );
+    assert_eq!(
+        store.report().unwrap()["workflow_mail"][0]["status"],
+        "failed"
+    );
+
+    let store2 = admit_bridge_mail(&f, "new");
+    f.script("new", invoice("School", 8250, "FAC", None));
+    f.runtime().observe(&mail("new")).unwrap();
+    super::bridge::run_with(
+        &f.path,
+        &store2,
+        T0,
+        std::time::Duration::from_secs(1),
+        &mut fake,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fake.calls, 5,
+        "a committed observation is checked before calling the model"
+    );
+    assert_eq!(f.store().items().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn bridge_rechecks_active_status_after_extraction_and_recovers() {
+    let f = Fixture::full();
+    let store = admit_bridge_mail(&f, "m");
+    let mut fake = FakeBridge {
+        calls: 0,
+        result: "ok",
+        pause: Some(f.path.clone()),
+    };
+    let first = super::bridge::run_with(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(1),
+        &mut fake,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.observed, 0);
+    assert_eq!(first.failures.len(), 1);
+    assert!(f.store().items().unwrap().is_empty());
+    let mut domain = f.store();
+    let old = domain
+        .workflows()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.id == WF)
+        .unwrap();
+    let mut active = old.clone();
+    active.status = "active".into();
+    domain.update_workflow(&old, &active, T0).unwrap();
+    let second = super::bridge::run_with(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(1),
+        &mut fake,
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.observed, 1);
+    let items = f.store().items().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].created_at, T0,
+        "the tick's injected time drives the runtime"
+    );
+}
+
+#[tokio::test]
+async fn bridge_reads_digested_mail_only_with_a_granted_supported_workflow() {
+    let f = Fixture::full();
+    let mut store = admit_bridge_mail(&f, "m");
+    let now = time::OffsetDateTime::from_unix_timestamp(T0 / 1000).unwrap();
+    for _ in 0..3 {
+        store
+            .attempt_failed("family-mailbox", "m", "bad digest")
+            .unwrap();
+    }
+    store
+        .compose_digest("daily", "2026-12-01", now, |_, _| "digest".into())
+        .unwrap();
+    let mut fake = FakeBridge {
+        calls: 0,
+        result: "ok",
+        pause: None,
+    };
+    let mut v2 = version(2, definition(DAY, &SUPPORTED_STEPS), &Effect::ALL, &[]);
+    v2.granted = true;
+    f.store().activate_workflow_version(&v2, T0).unwrap();
+    let blocked = super::bridge::run_with(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(1),
+        &mut fake,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fake.calls, 0);
+    assert!(
+        blocked
+            .failures
+            .iter()
+            .any(|e| e.contains("no owner grant"))
+    );
+    grant(&mut f.store(), 2, &Effect::ALL);
+    let done = super::bridge::run_with(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(1),
+        &mut fake,
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.observed, 1);
+    assert_eq!(fake.calls, 1);
+    assert_eq!(f.store().items().unwrap().len(), 1);
+}
+
+#[test]
+fn bridge_runtime_rechecks_duplicate_inside_transaction() {
+    use std::sync::{Arc, Barrier};
+    struct Racing {
+        barrier: Arc<Barrier>,
+    }
+    impl ExtractionPort for Racing {
+        fn extract(&self, _: &UntrustedMail) -> Result<Extraction, ExtractionError> {
+            self.barrier.wait();
+            Ok(invoice("School", 8250, "FAC", None))
+        }
+    }
+    let f = Fixture::full();
+    let barrier = Arc::new(Barrier::new(2));
+    let joins: Vec<_> = (0..2)
+        .map(|_| {
+            let path = f.path.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                InvoiceRuntime::open(&path, WF, SystemClock, Racing { barrier })
+                    .unwrap()
+                    .observe_authorized(&mail("same"))
+                    .unwrap()
+            })
+        })
+        .collect();
+    let results: Vec<_> = joins.into_iter().map(|j| j.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|r| r.duplicate).count(), 1);
+    assert_eq!(f.store().items().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn bridge_resumes_paused_and_replaced_workflows_without_processing_new_mail() {
+    for paused in [true, false] {
+        let f = Fixture::full();
+        f.script("invoice", invoice("School", 8250, "FAC", None));
+        let (run_id, item_id) = tracked(&f.runtime().observe(&mail("invoice")).unwrap().outcome);
+        f.store().complete_item(&item_id, "paid", T0).unwrap();
+        let mut domain = f.store();
+        if paused {
+            let old = domain
+                .workflows()
+                .unwrap()
+                .into_iter()
+                .find(|w| w.id == WF)
+                .unwrap();
+            let mut changed = old.clone();
+            changed.status = "paused".into();
+            domain.update_workflow(&old, &changed, T0).unwrap();
+        } else {
+            domain
+                .activate_workflow_version(
+                    &version(2, json!({"runtime":"other"}), &Effect::ALL, &[]),
+                    T0,
+                )
+                .unwrap();
+        }
+        let store = admit_bridge_mail(&f, "new");
+        let mut fake = FakeBridge {
+            calls: 0,
+            result: "ok",
+            pause: None,
+        };
+        let report = super::bridge::run_with(
+            &f.path,
+            &store,
+            T0 + DAY,
+            std::time::Duration::from_secs(1),
+            &mut fake,
+        )
+        .await
+        .unwrap();
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        assert_eq!(fake.calls, 0);
+        let finished = run(&f.store(), &run_id);
+        assert_eq!(finished.status, "completed");
+        assert_eq!(finished.finished_at, Some(T0 + DAY));
+    }
+}
+
+#[tokio::test]
+async fn bridge_refuses_missing_mandate_before_model_and_keeps_mail_pending() {
+    let f = Fixture::new(&[], &Effect::ALL, DAY);
+    let store = admit_bridge_mail(&f, "m");
+    let mut fake = FakeBridge {
+        calls: 0,
+        result: "ok",
+        pause: None,
+    };
+    let report = super::bridge::run_with(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(1),
+        &mut fake,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fake.calls, 0);
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|e| e.contains("no effective mandate"))
+    );
+    assert_eq!(store.workflow_pending(WF, 1).unwrap().len(), 1);
+}
+
+#[test]
+fn retry_failure_cannot_override_a_committed_observation() {
+    let f = Fixture::full();
+    let store = admit_bridge_mail(&f, "m");
+    let pending = store.workflow_pending(WF, 1).unwrap().remove(0);
+    f.script("m", invoice("School", 8250, "FAC", None));
+    f.runtime().observe(&mail("m")).unwrap();
+    for _ in 0..3 {
+        store
+            .workflow_result(WF, &pending, crate::store::WorkflowMailResult::Invalid)
+            .unwrap();
+    }
+    let report = store.report().unwrap();
+    assert_eq!(report["workflow_mail"][0]["status"], "done");
+    assert!(report["workflow_failures"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn successful_observation_recovers_terminal_failure_after_crash() {
+    let f = Fixture::full();
+    let store = admit_bridge_mail(&f, "m");
+    let pending = store.workflow_pending(WF, 1).unwrap().remove(0);
+    for _ in 0..3 {
+        store
+            .workflow_result(WF, &pending, crate::store::WorkflowMailResult::Invalid)
+            .unwrap();
+    }
+    assert!(store.workflow_pending(WF, 1).unwrap().is_empty());
+    f.script("m", invoice("School", 8250, "FAC", None));
+    f.runtime().observe(&mail("m")).unwrap();
+    let recoverable = store.workflow_pending(WF, 1).unwrap();
+    assert_eq!(recoverable.len(), 1);
+    store
+        .workflow_result(
+            WF,
+            &recoverable[0],
+            crate::store::WorkflowMailResult::Invalid,
+        )
+        .unwrap();
+    assert_eq!(
+        store.report().unwrap()["workflow_mail"][0]["status"],
+        "done"
+    );
+}
+
+#[tokio::test]
+async fn unavailable_old_mail_does_not_starve_later_mail() {
+    let f = Fixture::full();
+    let store = admit_bridge_mail(&f, "a");
+    let _ = admit_bridge_mail(&f, "b");
+    let mut fake = FakeBridge {
+        calls: 0,
+        result: "unavailable",
+        pause: None,
+    };
+    super::bridge::run_with(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(1),
+        &mut fake,
+    )
+    .await
+    .unwrap();
+    fake.result = "ok";
+    let report = super::bridge::run_with(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(1),
+        &mut fake,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.observed, 1);
+    let item = f.store().items().unwrap().pop().unwrap();
+    assert_eq!(
+        f.store().detail(&item.id).unwrap().evidence[0].reference,
+        "mail:family-mailbox/b"
+    );
+}
+
+#[tokio::test]
+async fn unavailable_instinct_rotates_pending_mail_and_preserves_committed_observation() {
+    let f = Fixture::full();
+    let store = admit_bridge_mail(&f, "a");
+    let _ = admit_bridge_mail(&f, "b");
+    let mut extractor = FakeBridge {
+        calls: 0,
+        result: "ok",
+        pause: None,
+    };
+    super::bridge::run_with_client(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(1),
+        &mut extractor,
+        &DecisionScript(Err(instinct_flow::DecisionError::ProviderError)),
+    )
+    .await
+    .unwrap();
+    let report = super::bridge::run_with_client(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(1),
+        &mut extractor,
+        &DecisionScript(Ok(0.99)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.observed, 1);
+    let item = f.store().items().unwrap().remove(0);
+    assert_eq!(
+        f.store().detail(&item.id).unwrap().evidence[0].reference,
+        "mail:family-mailbox/b"
+    );
+    let pending = store.workflow_pending(WF, 1).unwrap().remove(0);
+    f.script("a", invoice("School", 8250, "other", None));
+    f.runtime().observe(&mail("a")).unwrap();
+    store
+        .workflow_result(
+            WF,
+            &pending,
+            crate::store::WorkflowMailResult::DecisionUnavailable,
+        )
+        .unwrap();
+    assert!(store.workflow_pending(WF, 1).unwrap().is_empty());
+}
+
 #[test]
 fn invoice_is_tracked_once_with_its_effects_and_events() {
     let f = Fixture::full();

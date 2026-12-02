@@ -43,8 +43,10 @@ hex.workspace = true
 reqwest = { workspace = true, features = ["rustls", "json"] }
 getrandom = "0.2"
 subtle = "2.6"
+jiff = "0.2"
 
 [dev-dependencies]
+withnav-harness = { path = "../withnav-harness", features = ["test-support"] }
 tempfile = "3"
 wiremock = "0.6"
 tower = { version = "0.5", features = ["util"] }

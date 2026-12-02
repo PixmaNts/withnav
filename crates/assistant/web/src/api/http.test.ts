@@ -106,6 +106,15 @@ function server(state = household(), override: (method: string, path: string) =>
 const make = (s = server()) => ({ s, api: createHttpApi({ fetch: s.fetch, now: () => NOW }) });
 
 describe("HttpApi reads", () => {
+  it("reads actual Telegram channel state and keeps conversations unavailable", async () => {
+    const channel = { enabled: true, health: { status: "ok", last_poll_at: 100 }, routes: [{ topic_id: 99, persona_id: "custom" }], history: [{ id: 1, topic_id: 42, persona_id: "custom", recorded_at: null, delivery_state: "sent", decision_status: "answered", answered_via: "web" }] };
+    const { api, s } = make(server(household(), (_method, path) => path === "/v1/channels/telegram" ? { body: channel } : undefined));
+    expect(await api.telegram!()).toEqual(channel);
+    expect(await api.conversations()).toEqual([]);
+    expect(s.calls.at(-1)?.path).toBe("/v1/channels/telegram");
+    const failed = make(server(household(), (_method, path) => path === "/v1/channels/telegram" ? { status: 500 } : undefined));
+    await expect(failed.api.telegram!()).rejects.toBeInstanceOf(ApiError);
+  });
   it("maps decision records: status, answer via/at in ISO, withdrawn reason, evidence labels", async () => {
     const { api } = make();
     const ds = await api.decisions();
@@ -216,7 +225,7 @@ describe("HttpApi commands", () => {
 
   it("keeps screens whose endpoints don't exist yet on an explicit fallback", async () => {
     const { api } = make();
-    expect(api.features).toEqual({ ask: true, workflowEdit: true, channels: false });
+    expect(api.features).toEqual({ ask: true, workflowEdit: true, channels: true });
     expect(api.dev).toBeUndefined();
   });
 
@@ -259,7 +268,7 @@ describe("HttpApi commands", () => {
 
 describe("live update routing", () => {
   it("refetches only the queries a change kind touches; an unknown kind refetches everything", () => {
-    expect([...affectedRoots(["decision.answered"])!]).toEqual(["today", "decisions", "work-item"]);
+    expect([...affectedRoots(["decision.answered"])!]).toEqual(["today", "decisions", "work-item", "telegram"]);
     expect(affectedRoots(["source.changed"])!.has("sources")).toBe(true);
     expect([...affectedRoots(["message.created"])!]).toEqual(["ask"]);
     expect(affectedRoots(["something.new"])).toBeNull();

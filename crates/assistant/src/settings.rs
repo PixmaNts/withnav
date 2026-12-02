@@ -4,13 +4,12 @@
 //! ```json
 //! {
 //!   "mailbox": { "name": "fixture", "dir": "/abs/path/to/messages" },
-//!   "digest": { "at": "07:30", "utc_offset": "+01:00" },
+//!   "digest": { "at": "07:30", "time_zone": "Europe/Paris" },
 //!   "outbox": "/abs/path/to/outbox"
 //! }
 //! ```
 //!
-//! The time zone is a fixed UTC offset: no time-zone database is read, so a change to or from
-//! daylight saving time needs the offset edited.
+//! A named IANA time zone follows daylight saving time. Legacy fixed offsets remain supported.
 
 use std::path::{Path, PathBuf};
 
@@ -62,7 +61,8 @@ struct RawMailbox {
 #[serde(deny_unknown_fields)]
 struct RawDigest {
     at: String,
-    utc_offset: String,
+    utc_offset: Option<String>,
+    time_zone: Option<String>,
 }
 
 /// The read, validated settings.
@@ -75,8 +75,8 @@ pub struct Settings {
     pub thunderbird: Option<ThunderbirdConfig>,
     /// The local time of day the digest becomes due.
     pub digest_at: Time,
-    /// The owner's offset from UTC, which decides the local day and time.
-    pub utc_offset: UtcOffset,
+    /// The zone used to decide the local day and the scheduled instant.
+    pub time_zone: jiff::tz::TimeZone,
     /// Where the local delivery adapter writes digests.
     pub outbox: PathBuf,
     pub telegram: Option<TelegramConfig>,
@@ -125,18 +125,33 @@ impl Settings {
         if !outbox.is_absolute() {
             return Err(invalid("outbox must be an absolute path".into()));
         }
+        let time_zone = match (raw.digest.time_zone, raw.digest.utc_offset) {
+            (Some(name), None) => jiff::tz::TimeZone::get(&name)
+                .map_err(|_| invalid(format!("unknown digest.time_zone '{name}'")))?,
+            (None, Some(offset)) => {
+                let parsed = parse_offset(&offset).ok_or_else(|| {
+                    invalid(format!(
+                        "digest.utc_offset '{offset}' is not +HH:MM or -HH:MM"
+                    ))
+                })?;
+                jiff::tz::TimeZone::fixed(
+                    jiff::tz::Offset::from_seconds(parsed.whole_seconds())
+                        .map_err(|_| invalid("digest.utc_offset is out of range".into()))?,
+                )
+            }
+            _ => {
+                return Err(invalid(
+                    "digest requires exactly one of time_zone or utc_offset".into(),
+                ));
+            }
+        };
         Ok(Self {
             mailbox_name: name.to_owned(),
             mailbox_dir,
             thunderbird,
             digest_at: parse_time(&raw.digest.at)
                 .ok_or_else(|| invalid(format!("digest.at '{}' is not HH:MM", raw.digest.at)))?,
-            utc_offset: parse_offset(&raw.digest.utc_offset).ok_or_else(|| {
-                invalid(format!(
-                    "digest.utc_offset '{}' is not +HH:MM or -HH:MM",
-                    raw.digest.utc_offset
-                ))
-            })?,
+            time_zone,
             outbox,
             telegram: raw.telegram,
         })
@@ -181,7 +196,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok.digest_at, Time::from_hms(7, 30, 0).unwrap());
-        assert_eq!(ok.utc_offset, UtcOffset::from_hms(-5, -30, 0).unwrap());
+        assert_eq!(
+            ok.time_zone,
+            jiff::tz::TimeZone::fixed(
+                jiff::tz::offset(-5)
+                    .checked_sub(jiff::SignedDuration::from_mins(30))
+                    .unwrap()
+            )
+        );
         assert_eq!(ok.outbox, data.join("outbox"));
         assert!(ok.telegram.is_none());
         let configured = Settings::parse(
@@ -198,6 +220,8 @@ mod tests {
             r#"{"mailbox":{"name":"f","dir":"m"},"digest":{"at":"07:30","utc_offset":"+01:00"}}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"7:30","utc_offset":"+01:00"}}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"01:00"}}"#,
+            r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","time_zone":"Not/AZone"}}"#,
+            r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","time_zone":"Europe/Paris","utc_offset":"+01:00"}}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"x":1}"#,
             r#"{"mailbox":{"name":"f","dir":"/m"},"digest":{"at":"07:30","utc_offset":"+01:00"},"telegram":{"owner_id":7,"group_id":-1001,"token":"not-allowed"}}"#,
         ] {

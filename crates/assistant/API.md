@@ -47,6 +47,7 @@ the cookie. Do not serve untrusted apps on that host name.
 | `GET /v1/workflows/{id}` | `{workflow: Workflow, versions: WorkflowVersion[], runs: WorkflowRun[], studio: {trigger, allowed: string[], never: string[], steps, has_graph} \| null}`; `allowed` is the current grant intersected with the persona mandate |
 | `GET /v1/team` | `{personas: Persona[], items: WorkItem[], workflows: Workflow[]}` |
 | `GET /v1/sources` | `{sources: SourceHealth[]}` |
+| `GET /v1/channels/telegram` | `{enabled, health, routes, history}`: configured topic IDs and persona IDs, Telegram health, and up to 100 most recently inserted delivery intents |
 | `GET /v1/decisions?window=all\|recent` | `{decisions: Decision[]}`; default `all` |
 | `GET /v1/suggestions?window=all\|recent` | `{suggestions: Suggestion[]}`; default `all` |
 
@@ -152,6 +153,27 @@ Kinds are `persona.created`, `item.created`, `item.updated`, `item.completed`, `
 reminders into its outbox for the item's mapped persona topic; an overdue reminder is labelled
 late. A stable reminder key prevents duplicate intents after restart. An uncertain Telegram send
 remains ambiguous and is not retried automatically; firing is not proof of delivery.
+Telegram health includes `status`, `last_poll_at`, `retry_at`, `failed_deliveries`,
+`ambiguous_sends` and `repair_needed`. Telegram health times are Unix **seconds**, and zero
+`retry_at` means no scheduled retry; null means no state was recorded. Poll status, gap, and
+retry are global to the database and cannot be attributed to the currently configured owner or
+group (`poll_scope: "unattributed"`). Delivery counts and history are scoped to the configured
+owner and group; without that configuration counts are null and history empty. Delivery repair
+targets are included only when linked to a delivery of that owner and group. Unmapped personas
+are computed afresh from pending decisions and fired reminders for open items; route changes are
+computed from those same records and the current owner/group's queued, unsent intent. The reads
+share a read-only SQLite snapshot. Historical repair rows without owner attribution are omitted
+(`unattributed_repairs_omitted: true`); consult local CLI health for a complete historical list.
+No chat IDs are returned. Routes reflect in-memory
+configuration, including the coordinator's General topic, not delivery history.
+
+History lists **recorded delivery intents**, not confirmed sends, using the recorded topic and
+current canonical decision status and answer surface when available. `done_outcome` is `sent`
+when a `done` intent has a recorded Telegram message ID, otherwise `retired`; other states carry
+null. `recorded_at` is null because delivery times are not recorded; insertion order is not proof
+of send time. Persona comes from the canonical decision or reminder's item, or the coordinator
+for digest intents; other notifications have unknown persona. No message text, message IDs,
+callback tokens, credentials or raw mail are exposed. Persona conversations are available through the thread endpoints.
 
 ## JSON types
 
@@ -240,3 +262,5 @@ Activation cannot grant a persona mandate. Revert preserves history and the gran
 it does not unwind effects already performed. Closed or superseded review IDs cannot activate.
 SSE additionally emits `workflow_edit.created`, `.reviewed`, `.activated`, `.reverted`, `.closed`,
 `workflow.reverted` and `workflow_version_grant.created`.
+
+The periodic pass connects admitted mail to authorized invoice workflows and resumes their continuations.

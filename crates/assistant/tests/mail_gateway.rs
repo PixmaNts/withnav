@@ -28,9 +28,36 @@ async fn probe_never_fetches_bodies_even_when_imap_sync_is_confirmed() {
             .unwrap()
             .lines()
             .collect::<Vec<_>>(),
-        ["listAccounts", "listFolders", "searchMessages"]
+        [
+            "listAccounts",
+            "listFolders",
+            "listFolders",
+            "searchMessages"
+        ]
     );
     source.shutdown().await;
+}
+
+#[tokio::test]
+async fn wrong_or_ambiguous_folder_account_never_refreshes_searches_or_reads_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = datetime!(2026-12-02 12:00 UTC);
+    for mode in ["wrong-account", "duplicate-scope", "missing-scope"] {
+        let log = dir.path().join(mode);
+        let source = ThunderbirdSource::start(config(mode, &log)).unwrap();
+        let probe = source.probe(now).await.unwrap();
+        assert!(!probe.scoped_folder_found);
+        assert!(!probe.paginated_search_verified);
+        assert!(matches!(
+            source.read(None, now, &mail::History::default()).await,
+            Err(MailError::Scope)
+        ));
+        let trace = std::fs::read_to_string(&log).unwrap();
+        assert!(!trace.contains("refreshFolder"));
+        assert!(!trace.contains("searchMessages"));
+        assert!(!trace.contains("getMessage"));
+        source.shutdown().await;
+    }
 }
 
 #[tokio::test]

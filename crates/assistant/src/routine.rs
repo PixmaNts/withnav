@@ -25,11 +25,15 @@ pub const DAILY: &str = "daily";
 pub enum RoutineError {
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("workflow bridge: {0}")]
+    Workflow(String),
     #[error("cannot deliver to {path}: {source}")]
     Deliver {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("digest schedule is outside the supported time range")]
+    TimeRange,
 }
 
 /// What one pass did.
@@ -45,15 +49,33 @@ pub struct TickReport {
     pub admitted: usize,
     pub analysed: usize,
     pub analysis_failures: Vec<String>,
+    pub workflow: crate::workflow::bridge::BridgeReport,
     pub digest_due: bool,
     pub digest_composed: bool,
     pub delivered: Vec<String>,
 }
 
 /// The local day of `now` and whether its digest time has passed.
-pub fn schedule(settings: &Settings, now: OffsetDateTime) -> (String, bool) {
-    let local = now.to_offset(settings.utc_offset);
-    (local.date().to_string(), local.time() >= settings.digest_at)
+pub fn schedule(settings: &Settings, now: OffsetDateTime) -> Result<(String, bool), RoutineError> {
+    let timestamp = jiff::Timestamp::new(
+        now.unix_timestamp(),
+        i32::try_from(now.nanosecond()).expect("nanoseconds fit"),
+    )
+    .map_err(|_| RoutineError::TimeRange)?;
+    let local = settings.time_zone.to_datetime(timestamp);
+    let civil = local.date().at(
+        settings.digest_at.hour() as i8,
+        settings.digest_at.minute() as i8,
+        0,
+        0,
+    );
+    // Compatible chooses the earlier occurrence of a fold and moves a gap forward by its size.
+    let due = settings
+        .time_zone
+        .to_ambiguous_timestamp(civil)
+        .compatible()
+        .map_err(|_| RoutineError::TimeRange)?;
+    Ok((local.date().to_string(), timestamp >= due))
 }
 
 /// One pass of the routine at `now`.
@@ -105,6 +127,11 @@ pub async fn tick(
         }
     }
 
+    // Workflow processing uses admitted mail, not digest analysis status.
+    report.workflow = crate::workflow::bridge::run(assistant.dirs(), store, now, model, timeout)
+        .await
+        .map_err(|error| RoutineError::Workflow(error.to_string()))?;
+
     // 2. Analyse: each mail once, as an external observation, with no tool.
     for pending in store.pending()? {
         let id = pending.mail.message_id.clone();
@@ -143,7 +170,7 @@ pub async fn tick(
     }
 
     // 3. Compose the day's digest once it is due.
-    let (day, due) = schedule(settings, now);
+    let (day, due) = schedule(settings, now)?;
     report.local_day = day.clone();
     report.digest_due = due;
     if due {
@@ -262,23 +289,61 @@ mod tests {
             mailbox_dir: "/m".into(),
             thunderbird: None,
             digest_at: time::Time::from_hms(7, 30, 0).unwrap(),
-            utc_offset: time::UtcOffset::from_hms(1, 0, 0).unwrap(),
+            time_zone: jiff::tz::TimeZone::fixed(jiff::tz::offset(1)),
             outbox: "/o".into(),
             telegram: None,
         };
         assert_eq!(
-            schedule(&settings, datetime!(2026-12-01 06:29 UTC)),
+            schedule(&settings, datetime!(2026-12-01 06:29 UTC)).unwrap(),
             ("2026-12-01".into(), false)
         );
         assert_eq!(
-            schedule(&settings, datetime!(2026-12-01 06:30 UTC)),
+            schedule(&settings, datetime!(2026-12-01 06:30 UTC)).unwrap(),
             ("2026-12-01".into(), true)
         );
         // 23:30 UTC is already the next local day.
         assert_eq!(
-            schedule(&settings, datetime!(2026-12-01 23:30 UTC)),
+            schedule(&settings, datetime!(2026-12-01 23:30 UTC)).unwrap(),
             ("2026-12-02".into(), false)
         );
+    }
+
+    #[test]
+    fn paris_gap_moves_forward_and_fold_fires_at_earlier_occurrence() {
+        let settings = Settings {
+            mailbox_name: "f".into(),
+            mailbox_dir: "/m".into(),
+            thunderbird: None,
+            digest_at: time::Time::from_hms(2, 30, 0).unwrap(),
+            time_zone: jiff::tz::TimeZone::get("Europe/Paris").unwrap(),
+            outbox: "/o".into(),
+            telegram: None,
+        };
+        // March 29: 02:30 does not exist; compatible shifts it to 03:30 CEST.
+        assert_eq!(
+            schedule(&settings, datetime!(2026-03-29 01:29 UTC)).unwrap(),
+            ("2026-03-29".into(), false)
+        );
+        assert_eq!(
+            schedule(&settings, datetime!(2026-03-29 01:30 UTC)).unwrap(),
+            ("2026-03-29".into(), true)
+        );
+        // October 25: the first 02:30 is at 00:30 UTC; the second is 01:30 UTC.
+        for (now, expected) in [
+            (datetime!(2026-10-25 00:29 UTC), false),
+            (datetime!(2026-10-25 00:30 UTC), true),
+            (datetime!(2026-10-25 01:00 UTC), true),
+            (datetime!(2026-10-25 01:30 UTC), true),
+        ] {
+            assert_eq!(
+                schedule(&settings, now).unwrap(),
+                ("2026-10-25".into(), expected)
+            );
+        }
+        assert!(matches!(
+            schedule(&settings, datetime!(-9999-01-01 00:00 UTC)),
+            Err(RoutineError::TimeRange)
+        ));
     }
 
     #[test]

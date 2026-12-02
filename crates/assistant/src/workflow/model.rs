@@ -173,7 +173,8 @@ pub struct ExtractionError(pub String);
 
 /// Reads one untrusted mail and returns typed facts. An implementation is tool-less: it gets
 /// no store, no effect and no network handle beyond its own model call, and its output is
-/// validated before the runtime acts on it. No production implementation exists yet.
+/// validated before the runtime acts on it. The async local adapter in `extraction` prepares
+/// an identity-bound result before invoking this synchronous port.
 pub trait ExtractionPort {
     fn extract(&self, mail: &UntrustedMail) -> Result<Extraction, ExtractionError>;
 }

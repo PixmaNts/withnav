@@ -199,7 +199,7 @@ async fn telegram_pass(
     now: OffsetDateTime,
     timeout: u64,
 ) -> anyhow::Result<()> {
-    let (day, due) = routine::schedule(settings, now);
+    let (day, due) = routine::schedule(settings, now)?;
     worker.reconcile(due.then_some((routine::DAILY, day.as_str())))?;
     worker.step(now, timeout).await
 }
@@ -427,6 +427,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let settings = Settings::load(assistant.dirs())?;
             let mut store = WorkStore::open(&assistant.dirs().work_db())?;
             let mut telegram = telegram_worker(assistant.dirs(), &settings)?;
+            let state = state.with_telegram(settings.telegram.clone(), telegram.is_some());
             let listener = tokio::net::TcpListener::bind(listen).await?;
             let addr = listener.local_addr()?;
             eprintln!("assistant HTTP listening on {addr}");

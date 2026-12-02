@@ -264,9 +264,9 @@ The first valid answer on the web or Telegram wins; a resolved or withdrawn card
 place. Accepted owner text is an authenticated instruction: General goes to the Coordinator
 (the same conversation as the web app's Ask), a mapped topic to its persona, and the answer is
 queued for the same topic. A message in an unmapped topic, or longer than 8000 characters, gets
-   a short notice instead. The exact owner message `paid` in Budget (or web Ask) marks the
-   one open tracked Budget bill paid; when more than one is open, Budget asks which bill.
-   This records the owner's statement and does not make a payment. See [Personas](#personas). Telegram retains
+a short notice instead. The exact owner message `paid` in Budget (or web Ask) marks the
+one open tracked Budget bill paid; when more than one is open, Budget asks which bill.
+This records the owner's statement and does not make a payment. See [Personas](#personas). Telegram retains
 updates for at most 24 hours; `gap_at` warns when a long interruption may have lost updates.
 Delivery retries definite failures; an uncertain send is recorded as ambiguous and is not
 automatically resent. Fired reminders are reconciled to their item's mapped persona topic using
@@ -275,6 +275,10 @@ labelled late. Health reports unmapped personas and Telegram-rejected chats or t
 repair-needed; it does not reroute them to General. Decision messages that exceed Telegram's
 limit say they are shortened and point to the full details in the web app. There is no
 exactly-once guarantee or automatic ambiguous-send repair.
+Before delivering queued notifications the worker attempts to drain and admit pending Telegram
+updates. If that check fails, is rate-limited or exceeds its bounded pass, delivery waits until
+the next successful check. A payment arriving after the check or after a send starts can still race
+the reminder; Telegram does not provide an atomic transaction with the local work store.
 Rejected chat/topic deliveries stay failed until a caller confirms repair and invokes the
 `retry_repaired_target` gateway method; no CLI or web repair action is available yet. Old
 repair entries do not clear automatically when a target is changed.

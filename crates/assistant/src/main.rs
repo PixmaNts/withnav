@@ -214,17 +214,15 @@ fn admit_instructions(
     work_db: &std::path::Path,
     now: OffsetDateTime,
     wake: Option<&tokio::sync::Notify>,
-) {
+) -> anyhow::Result<()> {
     let millis = i64::try_from(now.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX);
-    match assistant::ask::admit_telegram(worker, work_db, millis) {
-        Ok(admitted) if admitted > 0 => {
-            if let Some(wake) = wake {
-                wake.notify_one();
-            }
-        }
-        Ok(_) => {}
-        Err(error) => tracing::warn!(%error, "Telegram instruction admission failed"),
+    let admitted = assistant::ask::admit_telegram(worker, work_db, millis)?;
+    if admitted > 0
+        && let Some(wake) = wake
+    {
+        wake.notify_one();
     }
+    Ok(())
 }
 
 /// Answers the queued owner messages once, if another process is not already dispatching.
@@ -246,14 +244,19 @@ async fn poll_telegram(
 ) {
     loop {
         let now = OffsetDateTime::now_utc();
-        if let Err(error) = worker.poll_updates(now).await {
-            tracing::warn!(%error, "Telegram input poll failed");
+        let input = async {
+            worker.poll_updates(now).await?;
+            admit_instructions(&worker, &work_db, now, Some(&wake))
         }
-        admit_instructions(&worker, &work_db, now, Some(&wake));
-        if let Err(error) = telegram_pass(&mut worker, &settings, now, 25).await {
+        .await;
+        if let Err(error) = input {
+            tracing::warn!(%error, "Telegram input poll failed");
+        } else if let Err(error) = telegram_pass(&mut worker, &settings, now, 25).await {
             tracing::warn!(%error, "Telegram pass failed");
         }
-        admit_instructions(&worker, &work_db, now, Some(&wake));
+        if let Err(error) = admit_instructions(&worker, &work_db, now, Some(&wake)) {
+            tracing::warn!(%error, "Telegram instruction admission failed");
+        }
         let delay = worker.health().map_or(5, |health| {
             health
                 .retry_at
@@ -373,7 +376,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             // Admit an already-waiting owner update before claiming a due reminder.
             if let Some(worker) = &mut telegram {
                 worker.poll_updates(now).await?;
-                admit_instructions(worker, &assistant.dirs().work_db(), now, None);
+                admit_instructions(worker, &assistant.dirs().work_db(), now, None)?;
             }
             if let Err(error) = dispatch_once(&assistant, &analysis).await {
                 eprintln!("error: persona dispatch: {error}");
@@ -391,8 +394,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 source.shutdown().await;
             }
             if let Some(worker) = &mut telegram {
+                worker.poll_updates(now).await?;
+                admit_instructions(worker, &assistant.dirs().work_db(), now, None)?;
                 telegram_pass(worker, &settings, now, 0).await?;
-                admit_instructions(worker, &assistant.dirs().work_db(), now, None);
+                admit_instructions(worker, &assistant.dirs().work_db(), now, None)?;
             }
             if let Err(error) = dispatch_once(&assistant, &analysis).await {
                 eprintln!("error: persona dispatch: {error}");
@@ -447,10 +452,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             // Process already queued owner updates before the first reminder claim or send.
             if let Some(worker) = &mut telegram {
                 let now = OffsetDateTime::now_utc();
-                if let Err(error) = worker.poll_updates(now).await {
-                    tracing::warn!(%error, "Telegram initial input poll failed");
-                }
-                admit_instructions(worker, &assistant.dirs().work_db(), now, Some(&wake));
+                worker.poll_updates(now).await?;
+                admit_instructions(worker, &assistant.dirs().work_db(), now, Some(&wake))?;
             }
             let listener = tokio::net::TcpListener::bind(listen).await?;
             let addr = listener.local_addr()?;
@@ -494,19 +497,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         Ok(report) => println!("{}", serde_json::to_string(&report)?),
                         Err(error) => eprintln!("error: {error}"),
                     }
-                    if let Some(worker) = &mut telegram
-                        && let Err(error) =
-                            telegram_pass(worker, &settings, OffsetDateTime::now_utc(), 0).await
-                    {
-                        tracing::warn!(%error, "Telegram pass failed");
-                    }
-                    if let Some(worker) = &telegram {
-                        admit_instructions(
-                            worker,
-                            &assistant.dirs().work_db(),
-                            OffsetDateTime::now_utc(),
-                            Some(&wake),
-                        );
+                    if let Some(worker) = &mut telegram {
+                        let now = OffsetDateTime::now_utc();
+                        worker.poll_updates(now).await?;
+                        admit_instructions(worker, &assistant.dirs().work_db(), now, Some(&wake))?;
+                        telegram_pass(worker, &settings, now, 0).await?;
+                        admit_instructions(worker, &assistant.dirs().work_db(), now, Some(&wake))?;
                     }
                     done += 1;
                     if ticks.is_some_and(|ticks| done >= ticks) {

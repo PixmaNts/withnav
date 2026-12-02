@@ -1168,6 +1168,11 @@ impl TelegramGateway {
                     self.db
                         .query_row("SELECT offset_id FROM telegram_state", [], |r| r.get(0))?;
                 self.poll(now.unix_timestamp(), 0).await?;
+                let health = self.health()?;
+                ensure!(
+                    health.status == "ok" && health.retry_at <= now.unix_timestamp(),
+                    "Telegram input could not be checked"
+                );
                 let after: Option<i64> =
                     self.db
                         .query_row("SELECT offset_id FROM telegram_state", [], |r| r.get(0))?;

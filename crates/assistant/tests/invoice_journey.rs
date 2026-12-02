@@ -27,6 +27,7 @@ struct BotState {
     reject_next_send: bool,
     hold_next_send: bool,
     release_send: bool,
+    fail_next_poll: bool,
 }
 
 type SharedBot = Arc<(Mutex<BotState>, Condvar)>;
@@ -40,6 +41,10 @@ impl Respond for Bot {
         let (lock, gate) = &*self.0;
         let mut state = lock.lock().unwrap();
         state.calls.push((name.clone(), body.clone()));
+        if name == "getUpdates" && state.fail_next_poll {
+            state.fail_next_poll = false;
+            return ResponseTemplate::new(503).set_body_json(json!({"ok":false}));
+        }
         if name == "sendMessage" && state.reject_next_send {
             state.reject_next_send = false;
             return ResponseTemplate::new(429)
@@ -645,6 +650,80 @@ async fn serve_restart_admits_waiting_paid_before_due_reminder() {
             .iter()
             .all(|m| !m["text"].as_str().unwrap_or_default().contains("is due"))
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_telegram_input_check_defers_due_reminder() {
+    let server = MockServer::start().await;
+    let bot = Arc::new((Mutex::new(BotState::default()), Condvar::new()));
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(Chat)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"answers":{"assess":{"type":"noul","noul":0.98}}})),
+        )
+        .mount(&server)
+        .await;
+    for name in [
+        "getUpdates",
+        "sendMessage",
+        "editMessageText",
+        "answerCallbackQuery",
+    ] {
+        Mock::given(method("POST"))
+            .and(path(format!("/bot{BOT_TOKEN}/{name}")))
+            .respond_with(Bot(bot.clone()))
+            .mount(&server)
+            .await;
+    }
+    let home = Home::new(&server);
+    let (api, base) = home.serve().await;
+    let client = reqwest::Client::new();
+    let url = format!("{base}/v1/workflows/invoice-setup");
+    let review: Value = client
+        .get(&url)
+        .bearer_auth(OWNER_TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(client.post(&url).bearer_auth(OWNER_TOKEN).json(&json!({"proposal":review["proposal"],"version_permissions":review["version_permissions"],"standing_mandate":review["standing_mandate"]})).send().await.unwrap().status().is_success());
+    drop(api);
+    home.add_mail("invoice1@example.test", "BILL-ONE", "2026-12-03T06:00:00Z");
+    home.tick("2026-12-03T07:00:00Z").await;
+    bot.0.lock().unwrap().fail_next_poll = true;
+    let output = tokio::task::spawn_blocking({
+        let mut command = home.command(true);
+        move || {
+            command
+                .args([
+                    "serve",
+                    "--ticks",
+                    "1",
+                    "--listen",
+                    "127.0.0.1:0",
+                    "--timeout-secs",
+                    "20",
+                ])
+                .output()
+                .unwrap()
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(
+        home.db().reminders().unwrap()[0].status,
+        ReminderStatus::Pending
+    );
+    assert!(sent(&bot, "sendMessage").is_empty());
 }
 
 // If Telegram accepts the send but the process dies before reading its response, retrying could

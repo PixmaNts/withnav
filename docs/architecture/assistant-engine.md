@@ -9,7 +9,7 @@ domain (bills, calendar, reminders, watches, homelab, journaling...) is added as
 reviewed code at the right trust level, not as new engine Rust. It is a specification, not an
 implementation plan. It replaces the invoice-only runtime described at the top of
 `crates/assistant/src/workflow/mod.rs`, and supersedes parts of the vocabulary in
-[ASSISTANT.md](ASSISTANT.md) (see [Vocabulary changes](#vocabulary-changes)).
+[ASSISTANT.md](../design/ASSISTANT.md) (see [Vocabulary changes](#vocabulary-changes)).
 
 Product principles carried over: assist, don't replace; reduce mental load; no nagging; one
 question is answered once on any surface; suggestions expire silently; ask when ambiguous; a
@@ -17,12 +17,37 @@ one-off approval is rechecked against current state. One owner, self-hosted, SQL
 
 ## 1. Overview
 
-```
-inputs (one API) ──► N1 adapters ──► event envelope ──► routing ──► workflows ──► guard ──► actuators
-   mail, webhook,        (Monty)        (admitted once)   (subscriptions)   │             (Rust)     mail, Telegram,
-   clock, kanban, ...                                                       │                        kanban, tools, ...
-                                                                            ▼
-                                     personas (coordinator, dispatcher, user-created) ◄── kanban
+```mermaid
+flowchart LR
+    subgraph IN["Inputs (one API)"]
+        mail[Mail]
+        hook[Webhook]
+        clock[Clock]
+        ext["N2 source"]
+    end
+    adapt["N1 adapter<br/>(Monty)"]
+    debunk{"Injection<br/>filter"}
+    env["Event envelope<br/>admitted once"]
+    route["Routing<br/>(subscriptions)"]
+    wf["Workflows"]
+    guard["Guard (Rust)<br/>+ outbox"]
+    act["Actuators<br/>mail, Telegram, tools"]
+    kanban[("Kanban")]
+    disp["Dispatcher<br/>(Rust)"]
+    personas["Personas"]
+    coord["Coordinator"]
+    owner(("Owner"))
+
+    IN --> adapt --> debunk
+    debunk -- clean --> env --> route --> wf
+    debunk -- suspect --> review["Rejected,<br/>owner review"]
+    wf --> guard --> act
+    wf -- "creates task" --> kanban --> disp --> personas
+    personas -- "call (execute right)" --> wf
+    personas --> guard
+    owner <-- "web app, General" --> coord
+    owner <-- "persona topic" --> personas
+    coord -- "card, then change" --> wf
 ```
 
 - **Inputs** produce events. Every input is the same API.
@@ -30,7 +55,7 @@ inputs (one API) ──► N1 adapters ──► event envelope ──► routin
 - **Personas** are agents with a role, tools, skills, an environment and memory.
 - **The guard** (core Rust) checks every effect. **Actuators** are the tools that act.
 - **The kanban** is the shared task board between the owner and the personas, and the single
-  mechanism that wakes a persona.
+  background mechanism that wakes a persona.
 
 ## 2. Two independent axes
 
@@ -118,6 +143,28 @@ Example (owner, 2026-12-02): a mail saying "Rdv confirmé" → workflow **Agenda
 kanban task for persona **Chronos** ("a new event was received") → Chronos calls workflow
 **Triage** and waits for its result → calls workflow **Add to reminders** → sends on its Telegram
 topic "Agenda": "A reminder was created for your appointment of ...".
+
+```mermaid
+sequenceDiagram
+    participant M as Mail input
+    participant A as Workflow Agenda
+    participant K as Kanban + Dispatcher
+    participant C as Persona Chronos
+    participant T as Workflow Triage
+    participant R as Workflow Add to reminders
+    participant G as Guard + Telegram
+
+    M->>A: event "Rdv confirmé" (subscription)
+    A->>K: task for Chronos: "new event received"
+    K->>C: deliver task (new session)
+    C->>T: execute (reads outputs only)
+    T-->>C: triage result
+    C->>R: execute
+    R-->>C: reminder created (scheduled event)
+    C->>G: send on topic "Agenda"
+    G-->>C: sent
+    C->>K: task done
+```
 
 ### 4.2 Definition
 
@@ -253,6 +300,19 @@ persona wakes a persona by creating a task assigned to it; the dispatcher delive
 every wake visible, resumable after a restart and retryable. The owner's own messages (web app,
 Telegram topic) are a separate, authenticated entry point and reach the persona directly.
 
+```mermaid
+flowchart LR
+    wf["Workflow"] -- "task for persona" --> kanban[("Kanban")]
+    other["Another persona"] -- "task" --> kanban
+    watchdog["Watchdog"] -- "incident task" --> kanban
+    ownerweb(("Owner")) -- "task" --> kanban
+    kanban --> disp["Dispatcher (Rust)<br/>checks assignee rights"]
+    disp -- "rights OK" --> session["New persona session<br/>(one per task)"]
+    disp -- "no assignee / no rights" --> coord["Coordinator"]
+    owner(("Owner")) -- "topic message<br/>(direct, separate session)" --> chat["Persona conversation"]
+    session -. "shared memory" .- chat
+```
+
 ### 6.3 Authorization requests
 
 A primitive available to workflows and personas: a Telegram message with context, the request and
@@ -264,12 +324,24 @@ instructions).
 **No answer within one hour counts as a refusal**, not a permanent one: the request can be asked
 again later. The definition says what the run does on refusal; by default, no effect.
 
+```mermaid
+stateDiagram-v2
+    [*] --> Pending: card sent (Telegram + web app)
+    Pending --> Approved: owner picks an option
+    Pending --> Refused: owner refuses
+    Pending --> Expired: no answer within 1 h
+    Pending --> Withdrawn: run cancelled
+    Expired --> Refused: treated as refusal
+    Approved --> [*]: change or effect applied once
+    Refused --> [*]: refusal branch (default no effect), may be asked again later
+    Withdrawn --> [*]
+```
+
 ### 6.4 Watchdog
 
 A stuck run wakes the **coordinator** through a kanban task. It judges with its incident tools
 only (5.1): cancel the run, relaunch the agent or not, pause a persona, and above all tell the
-owner on Telegram. If the owner does not answer quickly,
-things wait. A workflow that blocks several times becomes **invalid**; personas can then only stack
+owner on Telegram. If the owner does not answer quickly, things wait. A workflow that blocks several times becomes **invalid**; personas can then only stack
 tasks for it in the kanban until the coordinator and the owner repair it. The coordinator's
 behaviour on incidents is defined by skills.
 
@@ -295,6 +367,22 @@ it that input.
 | read definition (nodes, conditions, decision questions, prompts) | coordinator |
 | modify / delete | coordinator |
 
+```mermaid
+flowchart LR
+    input[("Input<br/>e.g. mailbox")]
+    wf["Workflow<br/>(declared outputs)"]
+    out[("Outputs<br/>+ history")]
+    persona["Persona"]
+    coord["Coordinator"]
+
+    input -- "read (linked)" --> wf
+    wf --> out
+    persona -- "execute" --> wf
+    persona -- "read outputs" --> out
+    persona -. "no access" .-x input
+    coord -- "read definition,<br/>modify / delete (with card)" --> wf
+```
+
 **Executing a workflow never grants access to its inputs.** The executor sees only the declared
 outputs. Otherwise a model could bypass the workflow and read raw data directly. A **current fact**
 ("backup OK at 07:00") is a workflow's latest output with its date; its freshness is the output's
@@ -315,6 +403,22 @@ An effect passes only if:
 
 all checked **at the moment of the effect**, against current state. Effects go through an outbox:
 sent, failed or unknown.
+
+```mermaid
+flowchart TD
+    effect["Effect requested"] --> r1{"Caller holds the right?"}
+    r1 -- no --> deny["Refused"]
+    r1 -- yes --> r2{"Running version<br/>declares the actuator?"}
+    r2 -- no --> deny
+    r2 -- yes --> r3{"Any right revoked?"}
+    r3 -- yes --> deny
+    r3 -- no --> r4{"Fixed floor respected?"}
+    r4 -- no --> deny
+    r4 -- yes --> outbox["Outbox intent"]
+    outbox --> sent["Sent"]
+    outbox --> failed["Failed"]
+    outbox --> unknown["Unknown:<br/>never resent,<br/>owner told once"]
+```
 
 Tools must be **idempotent by end state**: if two workflows end with "delete the original mail",
 the second delete reports success ("already deleted"), not an error.
@@ -355,6 +459,21 @@ writes it on the owner's request.
   request instead of running.
 
 It runs in an isolated process; every effect it requests passes the guard.
+
+```mermaid
+flowchart TD
+    ask(("Owner asks<br/>the coordinator")) --> draft["Coordinator writes manifest,<br/>code and tests"]
+    draft --> page["Web app creation page:<br/>declarations, diff, tests,<br/>authorizations"]
+    page --> card{"Owner approves<br/>(card)"}
+    card -- no --> stop["Not installed"]
+    card -- yes --> active["Extension active"]
+    active --> invoke["Run time: a workflow calls it"]
+    invoke --> wfcard{"Workflow declares<br/>an authorization?"}
+    wfcard -- yes --> tg["Telegram card"] --> review
+    wfcard -- no --> review{"Decision model:<br/>read-only? reversible?<br/>consistent with goal?"}
+    review -- "passes" --> guard["Guard (Rust)"] --> run["Command runs<br/>in isolated process"]
+    review -- "fails a rule" --> esc["Escalated to owner<br/>(authorization request)"]
+```
 
 ## 9. Storage
 
@@ -477,7 +596,7 @@ Raised by the 2026-12-02 reviews; technical contracts, not owner decisions:
 
 ## Vocabulary changes
 
-Relative to [ASSISTANT.md](ASSISTANT.md):
+Relative to [ASSISTANT.md](../design/ASSISTANT.md):
 
 | Earlier term | Now |
 | --- | --- |

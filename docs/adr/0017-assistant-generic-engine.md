@@ -2,7 +2,7 @@
 
 Date: 2026-12-02
 
-Status: Proposed. Specification: [ENGINE.md](../design/ENGINE.md).
+Status: Proposed. Specification: [assistant-engine.md](../architecture/assistant-engine.md).
 
 ## Context
 
@@ -75,7 +75,7 @@ that shaped it:
 - Every workflow declares an output schema; current facts and journals are output history, so the
   storage has no separate fact or journal types.
 - The vocabulary of [ASSISTANT.md](../design/ASSISTANT.md) changes: work item → kanban task,
-  decision → authorization request, reminder → scheduled event (see ENGINE.md).
+  decision → authorization request, reminder → scheduled event (see the engine specification).
 - Monty must be validated on real workflow code (subset coverage, limits); CPython in a
   network-less subprocess is the fallback for N1. The N2 isolation must be verified on the target
   host; without it N2 stays disabled.

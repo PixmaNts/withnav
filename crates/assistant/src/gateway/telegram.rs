@@ -1,6 +1,6 @@
 //! Single-worker Telegram Bot API long polling and durable delivery.
 
-use crate::domain::{Decision, DecisionStatus, DomainStore, Error as DomainError};
+use crate::domain::{Decision, DecisionStatus, DomainStore, Error as DomainError, ReminderStatus};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -374,15 +374,37 @@ impl TelegramGateway {
         TelegramHealth::from_db(Some(&self.db), self.bot.is_some())
     }
 
-    /// Reconcile pending work and today's due digest from their canonical durable records.
+    /// Reconcile durable decisions, fired reminders and today's digest into delivery intents.
     pub fn reconcile(&mut self, due_digest: Option<(&str, &str)>) -> Result<()> {
         if self.bot.is_none() {
             return Ok(());
         }
-        for decision in DomainStore::open(&self.path)?.decisions()? {
+        let domain = DomainStore::open(&self.path)?;
+        for decision in domain.decisions()? {
             if decision.status == DecisionStatus::Pending {
                 self.enqueue_decision(&decision)?;
             }
+        }
+        for reminder in domain.reminders()? {
+            if reminder.status != ReminderStatus::Fired {
+                continue;
+            }
+            let Some(item) = domain.item(&reminder.item_id)? else {
+                continue;
+            };
+            if item.is_closed() || self.topic_for(&item.persona_id).is_none() {
+                continue;
+            }
+            let text = if reminder.fired_at.is_some_and(|at| at > reminder.due_at) {
+                format!("[Late reminder] {}", reminder.message)
+            } else {
+                reminder.message.clone()
+            };
+            self.enqueue_notification(
+                &format!("reminder:{}", reminder.id),
+                &item.persona_id,
+                &text,
+            )?;
         }
         if let Some((routine, day)) = due_digest {
             let body: Option<String> = self
@@ -624,6 +646,25 @@ impl TelegramGateway {
         for row in rows {
             if budget == 0 {
                 break;
+            }
+            if let Some(id) = row.key.strip_prefix("notification:reminder:") {
+                let domain = DomainStore::open(&self.path)?;
+                let reminder = domain.reminders()?.into_iter().find(|r| r.id == id);
+                let item = match reminder {
+                    Some(r) if r.status == ReminderStatus::Fired => domain.item(&r.item_id)?,
+                    _ => None,
+                };
+                match item {
+                    Some(item) if item.is_closed() => {
+                        self.finish(&row.key, "done", None, row.attempts, 0)?;
+                        continue;
+                    }
+                    Some(item) if self.topic_for(&item.persona_id) == Some(row.topic) => {}
+                    _ => {
+                        self.finish(&row.key, "failed", None, row.attempts, 0)?;
+                        continue;
+                    }
+                }
             }
             let mut body = json!({"chat_id":row.chat,"link_preview_options":{"is_disabled":true}});
             let mut text = bounded_text(&row.text, 4096);

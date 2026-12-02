@@ -230,6 +230,62 @@ async fn reconciliation_recovers_todays_digest_once_in_general() {
 }
 
 #[tokio::test]
+async fn reconciliation_recovers_fired_reminder_after_restart_once_in_owner_topic() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("work.db");
+    let mut domain = DomainStore::open(&db).unwrap();
+    domain.insert_persona(&serde_json::from_value(json!({"id":"budget","name":"Budget","role":"budget","topic":"Budget","may":[],"asks_first":[]})).unwrap(), 1).unwrap();
+    domain.insert_item(&serde_json::from_value(json!({"id":"bill","title":"Invoice","status":"open","persona_id":"budget","next_actor":"owner","waiting_for":"Payment","why":"Invoice","facts":{},"created_at":1})).unwrap(), 1).unwrap();
+    domain.insert_reminder(&serde_json::from_value(json!({"id":"reminder","item_id":"bill","due_at":1000000,"status":"pending","message":"Invoice due","fired_at":null})).unwrap(), 1).unwrap();
+    assert_eq!(domain.fire_due(1001000).unwrap().len(), 1);
+    drop(domain); // The process stopped after claiming and before enqueuing.
+
+    let server = MockServer::start().await;
+    reply(&server, "sendMessage", json!({"message_id":17})).await;
+    reply(&server, "getUpdates", json!([])).await;
+    for secs in [1001, 1002] {
+        let mut gateway = open(&db, &server);
+        gateway.reconcile(None).unwrap();
+        gateway.step(now(secs), 0).await.unwrap();
+    }
+    let requests = server.received_requests().await.unwrap();
+    let sends: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path().ends_with("/sendMessage"))
+        .collect();
+    assert_eq!(sends.len(), 1);
+    let body = sends[0].body_json::<Value>().unwrap();
+    assert_eq!(body["message_thread_id"], 9);
+    assert!(body["text"].as_str().unwrap().contains("Invoice due"));
+    assert!(body["text"].as_str().unwrap().contains("Late reminder"));
+}
+
+#[tokio::test]
+async fn queued_reminder_is_not_sent_after_item_is_completed() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("work.db");
+    let mut domain = DomainStore::open(&db).unwrap();
+    domain.insert_persona(&serde_json::from_value(json!({"id":"budget","name":"Budget","role":"budget","topic":"Budget","may":[],"asks_first":[]})).unwrap(), 1).unwrap();
+    domain.insert_item(&serde_json::from_value(json!({"id":"bill","title":"Invoice","status":"open","persona_id":"budget","next_actor":"owner","waiting_for":"Payment","why":"Invoice","facts":{},"created_at":1})).unwrap(), 1).unwrap();
+    domain.insert_reminder(&serde_json::from_value(json!({"id":"reminder","item_id":"bill","due_at":1000000,"status":"pending","message":"Invoice due","fired_at":null})).unwrap(), 1).unwrap();
+    domain.fire_due(1000000).unwrap();
+    let server = MockServer::start().await;
+    reply(&server, "getUpdates", json!([])).await;
+    let mut gateway = open(&db, &server);
+    gateway.reconcile(None).unwrap();
+    domain.complete_item("bill", "paid", 1000001).unwrap();
+    gateway.step(now(1001), 0).await.unwrap();
+    assert!(
+        !server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path().ends_with("/sendMessage"))
+    );
+}
+
+#[tokio::test]
 async fn canonical_web_answer_wins_and_removes_buttons() {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("work.db");

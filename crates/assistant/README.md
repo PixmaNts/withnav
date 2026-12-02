@@ -181,7 +181,9 @@ place. The gateway saves accepted owner text as an authenticated instruction, **
 yet dispatch it to a persona**. The queued count is visible in CLI health. Telegram retains
 updates for at most 24 hours; `gap_at` warns when a long interruption may have lost updates.
 Delivery retries definite failures; an uncertain send is recorded as ambiguous and is not
-automatically resent. There is no exactly-once guarantee or automatic ambiguous-send repair.
+automatically resent. Fired reminders are reconciled to their item's mapped persona topic using
+a stable key, including after a restart between firing and enqueueing. An overdue reminder is
+labelled late. There is no exactly-once guarantee or automatic ambiguous-send repair.
 
 ## Thunderbird capability probe
 

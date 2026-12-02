@@ -89,7 +89,10 @@ Kinds are `persona.created`, `item.created`, `item.updated`, `item.completed`, `
 `suggestion.undone`, `activity.created`, `workflow.created`, `workflow.updated`,
 `workflow_version.created`, `workflow.activated`, `run.created`, `run.updated`,
 `reminder.created`, `reminder.cancelled`, `reminder.restored`, `reminder.fired`,
-`undo.created`, and `source.changed`. The server records reminders as due; no channel is sent.
+`undo.created`, and `source.changed`. The Telegram worker reconciles fired reminders into its
+outbox for the item's mapped persona topic; an overdue reminder is labelled late. A stable
+reminder key prevents duplicate intents after restart. An uncertain Telegram send remains
+ambiguous and is not retried automatically; firing is not proof of delivery.
 
 ## JSON types
 

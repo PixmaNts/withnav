@@ -330,6 +330,12 @@ and replace the date window with the verified native cursor.
 
 ## Editing an invoice workflow
 
+On a new home, initialize the fixed invoice workflow before editing it. An authenticated
+`GET /v1/workflows/invoice-setup` previews the exact version permissions and Budget's standing
+mandate; send the returned proposal and both permission lists in an authenticated `POST` to the
+same path to approve them. This also makes all previously admitted mail eligible for processing.
+See [Invoice workflow authoring](API.md#invoice-workflow-authoring). There is no setup screen yet.
+
 In Studio, open an active invoice workflow and try “Remind me two days earlier”. Confirm that
 it applies to new invoices, inspect the TOML diff and replay results, then activate. Existing
 bills and reminders are not rescheduled. Revert restores the previous version for future runs;

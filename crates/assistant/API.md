@@ -232,6 +232,13 @@ configured.
 These routes use the same owner authentication and browser CSRF checks as the rest of `/v1`.
 `WorkflowEdit`, `EditSuggestions` and `DecisionGraph` use the shapes in `web/src/api/types.ts`.
 
+`GET /v1/workflows/invoice-setup` returns the fixed setup proposal, its separate version
+permissions and Budget standing mandate, and the mail scope. To activate it, the authenticated
+owner sends `POST /v1/workflows/invoice-setup` with exactly the returned `proposal`,
+`version_permissions` and `standing_mandate`. Both grants are recorded atomically with version 1
+and its active pointer. The workflow may process previously admitted mail as well as future mail.
+Setup refuses an existing invoice workflow or Budget mandate rather than silently overwriting it.
+
 | Endpoint | Body | Result |
 | --- | --- | --- |
 | `GET /v1/workflows/{id}/edit` | — | Latest visible `WorkflowEdit`, or `null` |

@@ -90,6 +90,116 @@ async fn json_body(response: axum::response::Response) -> Value {
 }
 
 #[tokio::test]
+async fn invoice_setup_requires_owner_and_exact_reviewed_capabilities() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("work.db");
+    let app = router(ApiState::new(path.clone(), TOKEN.into()).unwrap());
+    let preview_uri = "/v1/workflows/invoice-setup";
+    assert_eq!(
+        app.clone()
+            .oneshot(request("GET", preview_uri, json!(null), false))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let review = json_body(
+        app.clone()
+            .oneshot(request("GET", preview_uri, json!(null), true))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(review["payment_execution"], false);
+    assert!(
+        review["mail_scope"]
+            .as_str()
+            .unwrap()
+            .contains("previously admitted")
+    );
+    let approval = json!({"proposal": review["proposal"], "version_permissions": review["version_permissions"], "standing_mandate": review["standing_mandate"]});
+    assert_eq!(
+        app.clone()
+            .oneshot(request("POST", preview_uri, approval.clone(), false))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mut wrong = approval.clone();
+    wrong["standing_mandate"] = json!([]);
+    assert_eq!(
+        app.clone()
+            .oneshot(request("POST", preview_uri, wrong, true))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(
+        DomainStore::open(&path)
+            .unwrap()
+            .workflows()
+            .unwrap()
+            .is_empty()
+    );
+    let response = app
+        .clone()
+        .oneshot(request("POST", preview_uri, approval.clone(), true))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let result = json_body(response).await;
+    assert_eq!(result["workflow"]["current_version"], 1);
+    assert_eq!(
+        app.clone()
+            .oneshot(request("POST", preview_uri, approval, true))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let store = DomainStore::open(&path).unwrap();
+    assert_eq!(store.workflows().unwrap().len(), 1);
+    assert_eq!(
+        store.workflow_versions("invoice-tracking").unwrap().len(),
+        1
+    );
+    drop(store);
+    struct Empty;
+    impl assistant::workflow::ExtractionPort for Empty {
+        fn extract(
+            &self,
+            _: &assistant::workflow::UntrustedMail,
+        ) -> std::result::Result<
+            assistant::workflow::Extraction,
+            assistant::workflow::ExtractionError,
+        > {
+            Ok(assistant::workflow::Extraction::Unrelated)
+        }
+    }
+    let mut runtime = assistant::workflow::InvoiceRuntime::open(
+        &path,
+        "invoice-tracking",
+        assistant::workflow::SystemClock,
+        Empty,
+    )
+    .unwrap();
+    let mail = assistant::workflow::UntrustedMail {
+        source: "fixture".into(),
+        message_id: "m1".into(),
+        received_at: 1,
+        sender: String::new(),
+        subject: String::new(),
+        body: String::new(),
+    };
+    assert!(matches!(
+        runtime.observe(&mail).unwrap().outcome,
+        assistant::workflow::Outcome::Ignored
+    ));
+}
+
+#[tokio::test]
 async fn telegram_projection_is_authenticated_read_only_and_uses_recorded_topic() {
     use assistant::gateway::telegram::{TelegramConfig, TelegramGateway};
     use std::collections::BTreeMap;

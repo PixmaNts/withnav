@@ -767,7 +767,11 @@ struct Question<'a> {
     options: [&'a str; 2],
 }
 
-fn ensure_persona(tx: &Transaction<'_>, persona: Persona, now: i64) -> Result<(), Error> {
+pub(crate) fn ensure_persona(
+    tx: &Transaction<'_>,
+    persona: Persona,
+    now: i64,
+) -> Result<(), Error> {
     if domain::get::<PersonaRecord>(tx, "persona", persona.id())?.is_some() {
         return Ok(());
     }

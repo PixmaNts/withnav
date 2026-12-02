@@ -34,6 +34,7 @@ pub mod extraction;
 pub mod mandate;
 pub mod model;
 pub mod runtime;
+pub(crate) mod setup;
 pub(crate) mod studio;
 
 #[cfg(test)]

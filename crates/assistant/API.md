@@ -79,6 +79,34 @@ Answering a workflow-owned decision also resolves its permitted local effect ato
 decisions only record the answer. Neither kind pays a bill or repairs a service; use the separate
 completion command when the owner marks an item done.
 
+## Ask and persona conversations
+
+Each conversational persona (`coordinator`, `budget`, `ops`, `shopper`) has one conversation. The
+web app's Ask and Telegram's General topic share the Coordinator's; a Telegram topic shares its
+mapped persona's.
+
+| Endpoint | Body | Response |
+| --- | --- | --- |
+| `GET /v1/ask` | none | `{thread: "coordinator", messages: Message[], awaiting: string[]}` |
+| `POST /v1/ask` | `{text: string, client_id?: string}` | `202` with the `GET` shape plus `message: Message`, the owner message |
+| `GET /v1/threads/{persona}` | none | The same shape for any conversational persona; `404 not_found` otherwise |
+
+`text` is trimmed, must be nonempty and at most 8000 characters (`400 invalid`). `client_id`
+(1–64 ASCII letters, digits, `-` or `_`) makes a retried POST idempotent: the same id returns
+the message first admitted and queues nothing new. Without it every POST is a new message.
+
+`POST` only queues the message; the answer arrives later as a `message.created` event (re-read
+`GET /v1/ask`). `awaiting` lists the owner message IDs still waiting for an answer. A persona
+whose model fails three times answers with a notice (`failed: true`) instead. A persona has no
+tool: when a request needs an action it may not take, its answer carries `decision_id`, the
+ID of one pending `approval` decision (options `Approve`, `Not now`) attached to a new open
+`request` item whose next actor is the owner. Answering it records the answer only; nothing is
+performed.
+
+```text
+Message {id, thread, author: "owner" | "persona", persona_id, via: "web" | "telegram", text, reply_to?, decision_id?, failed: boolean, at}
+```
+
 ## Live updates
 
 `GET /v1/events` returns `text/event-stream` with either authentication method. Same-origin browser
@@ -96,7 +124,7 @@ Kinds are `persona.created`, `item.created`, `item.updated`, `item.completed`, `
 `suggestion.undone`, `activity.created`, `workflow.created`, `workflow.updated`,
 `workflow_version.created`, `workflow.activated`, `run.created`, `run.updated`,
 `reminder.created`, `reminder.cancelled`, `reminder.restored`, `reminder.fired`,
-`undo.created`, and `source.changed`. The server records reminders as due; no channel is sent.
+`undo.created`, `source.changed`, and `message.created`. The server records reminders as due; no channel is sent.
 
 ## JSON types
 

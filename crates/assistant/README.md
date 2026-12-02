@@ -199,11 +199,32 @@ for the remote-access and cookie rules.
 
 Decisions go only to their mapped persona's topic, with General reserved for the Coordinator.
 The first valid answer on the web or Telegram wins; a resolved or withdrawn card is edited in
-place. The gateway saves accepted owner text as an authenticated instruction, **but does not
-yet dispatch it to a persona**. The queued count is visible in CLI health. Telegram retains
+place. Accepted owner text is an authenticated instruction: General goes to the Coordinator
+(the same conversation as the web app's Ask), a mapped topic to its persona, and the answer is
+queued for the same topic. A message in an unmapped topic, or longer than 8000 characters, gets
+a short notice instead. See [Personas](#personas). Telegram retains
 updates for at most 24 hours; `gap_at` warns when a long interruption may have lost updates.
 Delivery retries definite failures; an uncertain send is recorded as ambiguous and is not
 automatically resent. There is no exactly-once guarantee or automatic ambiguous-send repair.
+
+## Personas
+
+The Coordinator, Budget, Ops and Shopper each run in their own session service, over their own
+conversation database `data/personas/<persona>.db`, with their own contract and an empty tool
+ceiling. Each keeps one conversation, continued across restarts. A persona uses the model
+`config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
+`assistant` agent's; `--model` overrides both.
+
+`serve` answers queued owner messages as they arrive; `tick` answers the due ones once. One
+process per home answers them (`data/work.db.ask.lock`). An owner message is admitted and
+answered once: admission is keyed by its channel identity, and the answer, its Telegram reply
+and the completion commit together. A crash after the model answered and before that commit
+asks the model again on restart; only one answer is ever kept. A Telegram send whose outcome is
+unknown is recorded as ambiguous and not repeated, so a reply can be missing, never doubled.
+
+A persona never performs an action: when one is needed, its answer ends with one decision for
+the owner, shown with the other decisions on the web and in the persona's topic. Approving it
+records the decision; the owner does the action.
 
 ## Thunderbird capability probe
 
@@ -257,7 +278,8 @@ and replace the date window with the verified native cursor.
   policy yet.
 - One mailbox, one daily digest routine and a fixed UTC offset. The invoice workflow engine is
   deliberately fixed: it does not execute arbitrary workflow steps or pay a bill.
-  Telegram owner instructions are queued but not yet acted on.
+- A web Ask message is not mirrored to Telegram General, nor a Telegram reply quoted against the
+  owner's message.
 
 ## Editing an invoice workflow
 

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use withnav_harness::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav_harness::bus::event::ROOT_ACTOR_ID;
 use withnav_harness::provider::openai::ClientCache;
-use withnav_harness::session::{NoHooks, Service, SessionId};
+use withnav_harness::session::{Service, SessionId};
 
 use crate::dirs::AssistantDirs;
 use crate::profile;
@@ -20,6 +20,8 @@ const OWNER_SOURCE: &str = "user:cli";
 pub enum HostError {
     #[error(transparent)]
     Dirs(#[from] crate::dirs::DirsError),
+    #[error(transparent)]
+    PersonaMcp(#[from] crate::persona_mcp::ConfigError),
     #[error(transparent)]
     Service(#[from] withnav_harness::error::ServerError),
     #[error("no answer within {0:?}")]
@@ -77,10 +79,9 @@ impl Assistant {
     #[doc(hidden)]
     pub fn start_unchecked(dirs: AssistantDirs) -> Result<Self, HostError> {
         dirs.create()?;
-        let service = Service::with_composition(
+        let service = crate::persona_mcp::start_service(
             dirs.session_config(),
-            Arc::new(NoHooks),
-            profile::composition(),
+            None,
             Arc::new(ClientCache::new()),
         )?;
         Ok(Self { dirs, service })

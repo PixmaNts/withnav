@@ -222,6 +222,8 @@ pub(crate) struct Ready {
 pub(crate) struct Server {
     id: String,
     config: config::ServerConfig,
+    /// A host-supplied ceiling on original MCP names, before provider name normalization.
+    tool_allowlist: Option<Arc<std::collections::BTreeSet<String>>>,
     ready: Mutex<Option<Ready>>,
     status: Mutex<ServerStatus>,
     stderr: Mutex<redaction::StderrTail>,
@@ -270,13 +272,35 @@ impl std::fmt::Debug for Server {
 
 impl McpManager {
     pub fn start(settings: &crate::settings::Settings) -> Arc<Self> {
+        Self::start_servers(settings.mcp(), None)
+    }
+
+    /// Starts only the explicitly supplied servers and admits only the listed original
+    /// tool names for each. No resources, prompts or direct MCP App calls are exposed.
+    /// An empty scope starts no server and never reads the host's ordinary MCP settings.
+    pub fn start_tool_scope(scope: config::ToolScope) -> Arc<Self> {
+        let (servers, allowlists) = scope.into_parts();
+        Self::start_servers(servers, Some(allowlists))
+    }
+
+    fn start_servers(
+        configs: Vec<config::ServerDeclaration>,
+        allowlists: Option<config::ToolAllowlists>,
+    ) -> Arc<Self> {
         let cancel = CancellationToken::new();
         let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
         let (changed, _) = tokio::sync::watch::channel(0u64);
         let mut servers = vec![];
         let mut invalid = vec![];
         let mut tasks = vec![];
-        for (id, config) in settings.mcp() {
+        for (id, config) in configs {
+            let tool_allowlist = match &allowlists {
+                None => None,
+                Some(lists) => match lists.get(&id) {
+                    Some(names) => Some(Arc::clone(names)),
+                    None => continue,
+                },
+            };
             let mut status = ServerStatus {
                 server_id: id.clone(),
                 state: "starting",
@@ -300,6 +324,7 @@ impl McpManager {
             let server = Arc::new(Server {
                 id,
                 config,
+                tool_allowlist,
                 ready: Mutex::new(None),
                 status: Mutex::new(status),
                 stderr: Mutex::new(Default::default()),
@@ -492,7 +517,11 @@ impl McpManager {
     /// configuration did not parse are unavailable rather than unknown.
     fn ui_server(&self, server_id: &str) -> Result<&Arc<Server>, McpUiError> {
         if let Some(server) = self.servers.iter().find(|s| s.id == server_id) {
-            return Ok(server);
+            return if server.tool_allowlist.is_none() {
+                Ok(server)
+            } else {
+                Err(McpUiError::UnknownServer)
+            };
         }
         if self.invalid.iter().any(|s| s.server_id == server_id) {
             return Err(McpUiError::Unavailable);
@@ -1028,6 +1057,7 @@ mod tests {
         Arc::new(Server {
             id: id.into(),
             config,
+            tool_allowlist: None,
             ready: Mutex::new(None),
             status: Mutex::new(ServerStatus {
                 server_id: id.into(),
@@ -1147,6 +1177,7 @@ mod tests {
             let server = Arc::new(Server {
                 id: id.into(),
                 config,
+                tool_allowlist: None,
                 ready: Mutex::new(None),
                 status: Mutex::new(ServerStatus {
                     server_id: id.into(),

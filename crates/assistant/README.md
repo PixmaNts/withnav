@@ -1,8 +1,8 @@
 # assistant
 
 The personal assistant: a second product on the WithNav session harness (`withnav-harness`),
-with its own executable, configuration, data and session composition. Its model has no tool:
-it answers in text.
+with its own executable, configuration, data and session composition. Mail analysis and the
+default CLI session are tool-less; Shopper can optionally use public search.
 
 The assistant keeps work items, decisions, suggestions, reminders and workflow history in a
 local SQLite store, and serves an authenticated HTTP API for the web app. The fixture-mail
@@ -20,6 +20,7 @@ Linux).
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the `assistant` agent's model, the provider keys. The assistant's own, never WithNav's. |
 | `config/assistant.json` | The routine: mailbox, digest time, outbox. |
+| `config/persona-mcp.json` | Optional, owner-managed Shopper search connection. |
 | `data/assistant.db` | Conversation history: one session per analysed mail. |
 | `data/work.db` | The work store: admitted mail and its facts, source cursors and health, digests and their delivery. |
 | `data/outbox/` (default) | Delivered digests, `daily-<YYYY-MM-DD>.md`. |
@@ -29,6 +30,27 @@ WithNav's, compared both as written and after resolving symlinks in the existing
 path. A path containing `..`, or whose existing part cannot be resolved, is refused as
 ambiguous. New directories are created `0700`. This keeps the two products' files apart; it is
 not a sandbox (a bind mount, a hard link or a symlink created after the check is not detected).
+
+## Shopper search
+
+Opt in by creating `config/persona-mcp.json` in the assistant's config directory. Point it at
+your own trusted SearXNG MCP adapter (not the SearXNG `/search` HTTP API):
+
+```json
+{"shopper":{"searxng":{"type":"http","url":"http://127.0.0.1:8080/mcp"}}}
+```
+
+The same declaration accepts the harness's stdio `command` array instead of the HTTP transport.
+The file is read at startup; remove it or set `enabled` to `false` and restart to disable the
+connection. Invalid declarations are rejected. The assistant's persona and mail-analysis
+session services never load the legacy `config.json` `mcp` map. The Thunderbird mailbox
+adapter is configured separately and does not give the model a mail tool.
+
+Only Shopper can call `searxng_web_search`, exactly as named by the adapter. No other tool,
+resource, MCP App or prompt is opened by this connection. The harness still checks ordinary
+call permissions; registering this server is not blanket approval to use it. Search terms
+are sent to the configured adapter. Use only a trusted endpoint or executable; a stdio MCP
+program runs with the assistant user's privileges, not in an OS sandbox.
 
 ## The daily digest
 

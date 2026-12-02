@@ -524,7 +524,12 @@ async fn discover(
         })
     };
     for definition in definitions {
-        if denied(definition.name.as_ref()) {
+        if denied(definition.name.as_ref())
+            || server
+                .tool_allowlist
+                .as_ref()
+                .is_some_and(|names| !names.contains(definition.name.as_ref()))
+        {
             continue;
         }
         match McpTool::new(server.clone(), definition) {
@@ -535,7 +540,7 @@ async fn discover(
     }
     // The resource tools come after the server's own: a server tool that already has the
     // same wire name keeps it. The server's deny globs apply to them by their local name.
-    if offers_resources {
+    if offers_resources && server.tool_allowlist.is_none() {
         for tool in super::resource::tools(server) {
             if denied(&tool.original) {
                 continue;
@@ -549,7 +554,7 @@ async fn discover(
     }
     // Prompts are optional: their listing ends a little before the startup deadline, so a
     // server that never answers prompts/list still starts, with its tools and no prompts.
-    let prompts = if offers_prompts {
+    let prompts = if offers_prompts && server.tool_allowlist.is_none() {
         let deadline = startup_deadline
             .checked_sub(Duration::from_millis(100))
             .unwrap_or(startup_deadline);

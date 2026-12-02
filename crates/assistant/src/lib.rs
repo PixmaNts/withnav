@@ -20,6 +20,7 @@ pub mod host;
 pub mod mail;
 pub mod mailbox;
 pub mod pairing;
+pub mod persona_mcp;
 pub mod personas;
 pub mod profile;
 pub mod routine;

@@ -211,13 +211,13 @@ automatically resent. There is no exactly-once guarantee or automatic ambiguous-
 
 The Coordinator, Budget, Ops and Shopper each run in their own session service, over their own
 conversation database `data/personas/<persona>.db`, with their own contract and tool ceiling.
-Only the Coordinator holds a tool, `skill`, which loads instructions and changes nothing: its
+The Coordinator can use `skill`, which loads instructions and changes nothing: its
 working folder `data/personas/coordinator` holds the `workflow-authoring` skill embedded in the
 binary, rewritten at each start and validated for that exact content (`assistant` records the
 validation in `data/withnav.db`; revoking it keeps it revoked). The start is refused if that
 folder holds anything more, or if `skills.paths` in `config.json` or a surrounding git
-checkout would offer the Coordinator another skill. Budget, Ops and Shopper have no tool and
-see no skill.
+checkout would offer the Coordinator another skill. Budget, Ops and Shopper see no skill.
+Shopper can also use the optional search tool described above; Budget and Ops have no tools.
 
 What is per persona and what is not: the harness gives one service one composition (contract,
 tool ceiling, agent roster) and one MCP manager for all its sessions, so each persona is its own
@@ -241,9 +241,9 @@ asked as one decision, `Allow once` or `Deny`, in the web app and the persona's 
 conversation resumes on the answer. A restart before the answer withdraws the question and tells
 the owner nothing ran.
 
-A persona never performs an action: when one is needed, its answer ends with one decision for
-the owner, shown with the other decisions on the web and in the persona's topic. Approving it
-records the decision; the owner does the action.
+When an action outside a persona's tools is needed, it can raise a decision for the owner, shown
+with the other decisions on the web and in the persona's topic. Approving that decision records it;
+the owner does the action. A permitted Shopper search can run after the harness authorizes it.
 
 ## Thunderbird capability probe
 

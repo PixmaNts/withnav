@@ -118,10 +118,10 @@ impl PersonaPolicy {
 }
 
 /// How a conversational persona reports an action it may not take. Every persona of this
-/// version is tool-less, so any effect beyond answering needs the owner: the runtime turns this
-/// one line into a single decision for the owner and never performs the action.
-pub const DECISION_PROTOCOL: &str = "You cannot act outside this conversation: no tool of yours changes anything. \
-If the owner's request needs an action (paying, ordering, sending, deleting, changing a service \
+/// version can use an optional search tool, but consequential actions beyond its ceiling need
+/// the owner: the runtime turns this line into a decision and does not perform the action.
+pub const DECISION_PROTOCOL: &str = "Use only your available tools. If the owner's request needs an action \
+(paying, ordering, sending, deleting, changing a service \
 or an account), say what you would do, never claim it is done, and end your answer with exactly \
 one line `NEEDS_DECISION: <the action, in one short sentence>`. Otherwise do not write that line.";
 

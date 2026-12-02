@@ -20,6 +20,7 @@ use crate::{
     auth,
     domain::{DomainStore, Error, WorkCounts},
     pairing::{PairingStore, SESSION_TTL},
+    workflow::WorkflowError,
 };
 
 #[derive(Clone)]
@@ -201,15 +202,38 @@ async fn logout(
     }
 }
 
-struct ApiError(Error);
+enum ApiError {
+    Domain(Error),
+    /// A workflow failure no client input can cause; logged, reported as `internal`.
+    Workflow(WorkflowError),
+}
 impl From<Error> for ApiError {
     fn from(value: Error) -> Self {
-        Self(value)
+        Self::Domain(value)
+    }
+}
+impl From<WorkflowError> for ApiError {
+    fn from(value: WorkflowError) -> Self {
+        match value {
+            WorkflowError::Domain(error) => Self::Domain(error),
+            other => Self::Workflow(other),
+        }
     }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, code) = match &self.0 {
+        let error = match self {
+            Self::Domain(error) => error,
+            Self::Workflow(error) => {
+                tracing::error!(%error, "assistant API workflow call failed");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"internal"})),
+                )
+                    .into_response();
+            }
+        };
+        let (status, code) = match &error {
             Error::NotFound { .. } => (StatusCode::NOT_FOUND, "not_found"),
             Error::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid"),
             Error::Stale(_) => (StatusCode::CONFLICT, "stale"),
@@ -217,7 +241,7 @@ impl IntoResponse for ApiError {
             Error::Database(_) | Error::Json(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         };
         if status == StatusCode::INTERNAL_SERVER_ERROR {
-            tracing::error!(error = %self.0, "assistant API failed");
+            tracing::error!(%error, "assistant API failed");
         }
         (status, Json(json!({"error":code}))).into_response()
     }
@@ -284,12 +308,13 @@ async fn answer(
     Path(id): Path<String>,
     Json(body): Json<Answer>,
 ) -> ApiResult {
-    Ok(Json(json!(state.open()?.answer_decision(
+    // Bearer or paired-cookie authentication is checked by the route middleware.
+    Ok(Json(crate::workflow::api::answer_decision(
+        &state.db,
         &id,
         &body.answer,
-        "web",
-        now()
-    )?)))
+        now(),
+    )?))
 }
 
 #[derive(Deserialize)]

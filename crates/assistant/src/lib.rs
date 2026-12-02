@@ -11,6 +11,7 @@
 pub mod api;
 pub mod assets;
 pub mod auth;
+pub mod decision_flows;
 pub mod dirs;
 pub mod domain;
 pub mod facts;
@@ -19,11 +20,13 @@ pub mod host;
 pub mod mail;
 pub mod mailbox;
 pub mod pairing;
+pub mod personas;
 pub mod profile;
 pub mod routine;
 pub mod seed;
 pub mod settings;
 pub mod store;
+pub mod workflow;
 
 pub use dirs::AssistantDirs;
 pub use host::{Assistant, HostError, ObservationKind, Reply};

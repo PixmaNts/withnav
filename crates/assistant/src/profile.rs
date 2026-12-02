@@ -33,6 +33,7 @@ const PERSONA: &str = "Answer briefly. When a request needs information you were
 ask one question.";
 
 /// Triggers raised by an editor, which the assistant has none of.
+#[cfg(test)]
 const EDITOR_TRIGGERS: [&str; 4] = ["conversation", "diagnostics", "idle", "save"];
 
 /// The assistant's composition.
@@ -58,37 +59,10 @@ pub fn composition() -> Arc<HostComposition> {
 }
 
 /// The shared flow catalogue without its editor triggers, its editor and intent inputs and the
-/// editor remark action. The only built-in flow is the permission review, which belongs to the
-/// harness's permission model rather than to the editor; no workspace file is read into a flow
-/// and no legacy pipeline is converted.
+/// editor remark action. It contains permission flows and bounded assistant decisions; no
+/// workspace file is read into a flow and no legacy pipeline is converted.
 pub fn flows() -> Arc<FlowProfile> {
-    let mut catalogue = withnav_harness::flows::catalogue::catalogue();
-    catalogue
-        .triggers
-        .retain(|t| !EDITOR_TRIGGERS.contains(&t.name.as_str()));
-    catalogue
-        .inputs
-        .retain(|i| !matches!(i.source.as_str(), "editor" | "intent"));
-    for input in &mut catalogue.inputs {
-        input
-            .triggers
-            .retain(|t| !EDITOR_TRIGGERS.contains(&t.as_str()));
-    }
-    catalogue.actions.retain(|a| a.name != "remark");
-    for action in &mut catalogue.actions {
-        action
-            .allowed_triggers
-            .retain(|t| !EDITOR_TRIGGERS.contains(&t.as_str()));
-    }
-    catalogue
-        .validate()
-        .expect("the assistant's catalogue is valid");
-    Arc::new(FlowProfile {
-        catalogue,
-        builtins: withnav_harness::flows::builtin::permission_definitions,
-        files: Arc::from([]),
-        legacy_pipeline: false,
-    })
+    crate::decision_flows::flow_profile()
 }
 
 #[cfg(test)]

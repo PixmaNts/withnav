@@ -51,6 +51,16 @@ pub struct TelegramHealth {
     pub ambiguous_sends: i64,
     pub failed_deliveries: i64,
     pub queued_instructions: i64,
+    pub repair_needed: Vec<RepairTarget>,
+}
+
+/// A target that requires its Telegram configuration or membership to be repaired.
+#[derive(Debug, Serialize)]
+pub struct RepairTarget {
+    pub kind: String,
+    pub chat_id: Option<i64>,
+    pub topic_id: Option<i64>,
+    pub persona_id: Option<String>,
 }
 
 impl TelegramHealth {
@@ -73,6 +83,7 @@ impl TelegramHealth {
             ambiguous_sends: 0,
             failed_deliveries: 0,
             queued_instructions: 0,
+            repair_needed: Vec::new(),
         };
         let Some(db) = db else {
             return Ok(health);
@@ -108,6 +119,24 @@ impl TelegramHealth {
             [],
             |r| r.get(0),
         )?;
+        let has_repairs: bool = db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='telegram_repairs')",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_repairs {
+            let mut stmt = db.prepare("SELECT kind,chat,topic,persona FROM telegram_repairs ORDER BY kind,chat,topic,persona")?;
+            health.repair_needed = stmt
+                .query_map([], |r| {
+                    Ok(RepairTarget {
+                        kind: r.get(0)?,
+                        chat_id: r.get(1)?,
+                        topic_id: r.get(2)?,
+                        persona_id: r.get(3)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+        }
         Ok(health)
     }
 }
@@ -172,6 +201,8 @@ enum ApiError {
     Retry,
     Uncertain,
     Rejected,
+    DeadChat,
+    DeadTopic,
 }
 
 struct Bot {
@@ -200,6 +231,17 @@ fn bounded_text(text: &str, max: usize) -> String {
             None => false,
         })
         .collect()
+}
+
+fn decision_text(text: &str, max: usize) -> String {
+    const NOTE: &str = "\n\n[Shortened; full details in the web app.]";
+    if text.encode_utf16().count() <= max {
+        return text.to_owned();
+    }
+    format!(
+        "{}{NOTE}",
+        bounded_text(text, max.saturating_sub(NOTE.encode_utf16().count()))
+    )
 }
 
 impl Bot {
@@ -271,6 +313,24 @@ impl Bot {
                 .as_i64()
                 .is_some_and(|code| (400..500).contains(&code))
         {
+            let description = envelope["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if description.contains("message thread not found")
+                || description.contains("topic_closed")
+                || description.contains("topic is closed")
+                || description.contains("forum topic was closed")
+            {
+                return Err(ApiError::DeadTopic);
+            }
+            if description.contains("chat not found")
+                || description.contains("bot was kicked")
+                || description.contains("bot is not a member")
+                || description.contains("bot was blocked")
+            {
+                return Err(ApiError::DeadChat);
+            }
             return Err(ApiError::Rejected);
         }
         Err(ApiError::Uncertain)
@@ -342,7 +402,9 @@ impl TelegramGateway {
                 text TEXT NOT NULL, decision TEXT UNIQUE, message INTEGER, state TEXT NOT NULL DEFAULT 'queued',
                 attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS telegram_tokens (
-                token TEXT PRIMARY KEY, key TEXT NOT NULL, choice TEXT NOT NULL);")?;
+                token TEXT PRIMARY KEY, key TEXT NOT NULL, choice TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS telegram_repairs (
+                key TEXT PRIMARY KEY, kind TEXT NOT NULL, chat INTEGER, topic INTEGER, persona TEXT);")?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS telegram_bot (id TEXT PRIMARY KEY, singleton INTEGER UNIQUE CHECK(singleton=1));")?;
         if let Some((id, _)) = token.and_then(|t| t.split_once(':')) {
             ensure!(
@@ -380,9 +442,14 @@ impl TelegramGateway {
             return Ok(());
         }
         let domain = DomainStore::open(&self.path)?;
+        let mut unmapped = std::collections::BTreeSet::new();
         for decision in domain.decisions()? {
             if decision.status == DecisionStatus::Pending {
-                self.enqueue_decision(&decision)?;
+                if self.topic_for(&decision.persona_id).is_some() {
+                    self.enqueue_decision(&decision)?;
+                } else {
+                    unmapped.insert(decision.persona_id);
+                }
             }
         }
         for reminder in domain.reminders()? {
@@ -392,7 +459,11 @@ impl TelegramGateway {
             let Some(item) = domain.item(&reminder.item_id)? else {
                 continue;
             };
-            if item.is_closed() || self.topic_for(&item.persona_id).is_none() {
+            if item.is_closed() {
+                continue;
+            }
+            if self.topic_for(&item.persona_id).is_none() {
+                unmapped.insert(item.persona_id);
                 continue;
             }
             let text = if reminder.fired_at.is_some_and(|at| at > reminder.due_at) {
@@ -406,6 +477,15 @@ impl TelegramGateway {
                 &text,
             )?;
         }
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "DELETE FROM telegram_repairs WHERE kind='unmapped_persona'",
+            [],
+        )?;
+        for persona in unmapped {
+            tx.execute("INSERT INTO telegram_repairs(key,kind,chat,persona) VALUES(?,'unmapped_persona',?,?)", params![format!("unmapped:{persona}"), self.config.group_id, persona])?;
+        }
+        tx.commit()?;
         if let Some((routine, day)) = due_digest {
             let body: Option<String> = self
                 .db
@@ -587,16 +667,17 @@ impl TelegramGateway {
         let Some((id, choice)) = binding else {
             return Ok("Invalid button");
         };
-        match DomainStore::open(&self.path)?.answer_decision(
+        match crate::workflow::api::answer_decision_via(
+            &self.path,
             &id,
             &choice,
             "telegram",
             now.saturating_mul(1000),
         ) {
             Ok(_) => Ok("Answer recorded"),
-            Err(DomainError::Stale(_) | DomainError::NotFound { .. } | DomainError::Invalid(_)) => {
-                Ok("Decision is no longer available")
-            }
+            Err(crate::workflow::WorkflowError::Domain(
+                DomainError::Stale(_) | DomainError::NotFound { .. } | DomainError::Invalid(_),
+            )) => Ok("Decision is no longer available"),
             Err(e) => Err(e.into()),
         }
     }
@@ -667,7 +748,11 @@ impl TelegramGateway {
                 }
             }
             let mut body = json!({"chat_id":row.chat,"link_preview_options":{"is_disabled":true}});
-            let mut text = bounded_text(&row.text, 4096);
+            let mut text = if row.decision.is_some() {
+                decision_text(&row.text, 4096)
+            } else {
+                row.text.clone()
+            };
             let editing = row.message.is_some();
             if let Some(id) = &row.decision {
                 let Some(decision) = DomainStore::open(&self.path)?.decision(id)? else {
@@ -709,7 +794,7 @@ impl TelegramGateway {
                     let resolution = bounded_text(&resolution, 1024);
                     text = format!(
                         "{}\n\n{resolution}",
-                        bounded_text(&row.text, 4094 - resolution.encode_utf16().count())
+                        decision_text(&row.text, 4094 - resolution.encode_utf16().count())
                     );
                     body["reply_markup"] = json!({"inline_keyboard":[]});
                 } else {
@@ -756,6 +841,19 @@ impl TelegramGateway {
                 }
                 Err(ApiError::Uncertain) if !editing => {
                     self.finish(&row.key, "ambiguous", None, row.attempts, 0)?
+                }
+                Err(error @ (ApiError::DeadChat | ApiError::DeadTopic)) => {
+                    let kind = if error == ApiError::DeadChat {
+                        "dead_chat"
+                    } else {
+                        "dead_topic"
+                    };
+                    let topic = (kind == "dead_topic").then_some(row.topic);
+                    let key = format!("{kind}:{}:{}", row.chat, topic.unwrap_or_default());
+                    let tx = self.db.transaction()?;
+                    tx.execute("INSERT OR IGNORE INTO telegram_repairs(key,kind,chat,topic) VALUES(?,?,?,?)", params![key,kind,row.chat,topic])?;
+                    tx.execute("UPDATE telegram_outbox SET state='failed',message=?,attempts=?,retry_at=0 WHERE key=?", params![row.message,row.attempts,row.key])?;
+                    tx.commit()?;
                 }
                 Err(ApiError::Rejected) => {
                     self.finish(&row.key, "failed", row.message, row.attempts, 0)?

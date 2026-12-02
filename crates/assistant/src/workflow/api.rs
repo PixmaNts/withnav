@@ -51,12 +51,24 @@ pub(crate) fn answer_decision(
     answer: &str,
     now: i64,
 ) -> Result<Value, WorkflowError> {
+    answer_decision_via(db, id, answer, VIA, now)
+}
+
+/// The caller must authenticate the owner and the answer's channel before calling.
+pub(crate) fn answer_decision_via(
+    db: &Path,
+    id: &str,
+    answer: &str,
+    via: &str,
+    now: i64,
+) -> Result<Value, WorkflowError> {
     let mut store = DomainStore::open(db)?;
     let Some(workflow_id) = owning_workflow(&store, id)? else {
         // A record created after this read is still refused inside the domain's transaction.
-        return Ok(json!(store.answer_decision(id, answer, VIA, now)?));
+        return Ok(json!(store.answer_decision(id, answer, via, now)?));
     };
-    let owner = OwnerGrant::authenticated(VIA).expect("the web surface name is valid");
+    let owner = OwnerGrant::authenticated(via)
+        .ok_or_else(|| domain::Error::Invalid("invalid authenticated surface".into()))?;
     let mut runtime = InvoiceRuntime::new(store, &workflow_id, At(now), NoExtraction);
     let answered = runtime.answer(id, answer, &owner)?;
     if !answered.first_answer {
@@ -339,6 +351,27 @@ mod tests {
         );
         let decision = store.decision(&decision_id).unwrap().unwrap();
         assert_eq!(decision.answer.as_deref(), Some(APPROVE_ONCE));
+    }
+
+    #[test]
+    fn authenticated_telegram_answer_applies_workflow_effect_once() {
+        let (_dir, path, _item_id, decision_id) = workflow_decision();
+        let now = wall_clock();
+        let answer =
+            answer_decision_via(&path, &decision_id, APPROVE_ONCE, "telegram", now).unwrap();
+        assert_eq!(answer["answered_via"], "telegram");
+        assert_eq!(
+            DomainStore::open(&path).unwrap().reminders().unwrap().len(),
+            1
+        );
+        assert!(matches!(
+            answer_decision_via(&path, &decision_id, APPROVE_ONCE, "telegram", now + 1),
+            Err(WorkflowError::Domain(domain::Error::Stale(_)))
+        ));
+        assert_eq!(
+            DomainStore::open(&path).unwrap().reminders().unwrap().len(),
+            1
+        );
     }
 
     #[tokio::test]

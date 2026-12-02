@@ -2,7 +2,7 @@
 //!
 //! The caller awaits `LocalExtraction::extract`, then passes the returned identity-bound port to
 //! `InvoiceRuntime`. The runtime still validates facts and performs transactional deduplication.
-//! Admission and retries are not wired to the mail routine by this module.
+//! The workflow bridge owns admission and retries; this module only extracts validated facts.
 
 use std::sync::Arc;
 use std::time::Duration;

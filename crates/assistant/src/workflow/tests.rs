@@ -762,6 +762,43 @@ fn paid_via_conversation_withdraws_reminder_approval_after_undo_window() {
     );
 }
 
+#[test]
+fn reminder_approval_stays_pending_while_payment_can_be_undone() {
+    let effects = all_but(&[Effect::ScheduleReminder]);
+    let f = Fixture::new(&effects, &Effect::ALL, DAY);
+    f.script("bill", invoice("School", 8250, "FAC", Some(T0 + 10 * DAY)));
+    let Outcome::InvoiceTracked {
+        item_id,
+        approval_decision_id: Some(id),
+        ..
+    } = f.runtime().observe(&mail("bill")).unwrap().outcome
+    else {
+        panic!("approval expected")
+    };
+    let token = f.store().complete_item(&item_id, "paid", T0).unwrap();
+    assert!(
+        f.runtime()
+            .answer(&id, APPROVE_ONCE, &owner("web"))
+            .is_err()
+    );
+    assert_eq!(
+        f.store().decision(&id).unwrap().unwrap().status,
+        DecisionStatus::Pending
+    );
+    f.store().undo(&token.id, T0 + 1).unwrap();
+    let answer = f
+        .runtime()
+        .answer(&id, APPROVE_ONCE, &owner("web"))
+        .unwrap();
+    assert!(matches!(
+        answer.resolution,
+        Resolution::Applied {
+            reminder_id: Some(_),
+            ..
+        }
+    ));
+}
+
 #[tokio::test]
 async fn production_systemone_drives_the_real_invoice_bridge() {
     use wiremock::{
@@ -920,6 +957,41 @@ async fn negative_receipt_match_creates_one_answerable_owner_decision() {
             .filter(|e| e.kind == "receipt")
             .count(),
         1
+    );
+}
+
+#[tokio::test]
+async fn receipt_choice_without_authority_is_not_consumed() {
+    let effects = all_but(&[Effect::AttachEvidence]);
+    let f = Fixture::new(&effects, &effects, DAY);
+    f.script("bill", invoice("School", 8250, "FAC", None));
+    f.runtime().observe(&mail("bill")).unwrap();
+    let store = admit_bridge_mail(&f, "receipt");
+    super::bridge::run_with_client(
+        &f.path,
+        &store,
+        T0,
+        std::time::Duration::from_secs(2),
+        &mut ReceiptExtractor,
+        &DecisionScript(Ok(0.1)),
+    )
+    .await
+    .unwrap();
+    let decision = f
+        .store()
+        .decisions()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.title.contains("receipt"))
+        .unwrap();
+    assert!(
+        f.runtime()
+            .answer(&decision.id, &decision.options[0], &owner("web"))
+            .is_err()
+    );
+    assert_eq!(
+        f.store().decision(&decision.id).unwrap().unwrap().status,
+        DecisionStatus::Pending
     );
 }
 

@@ -2022,6 +2022,13 @@ fn resolve(
                     } else {
                         // The owner's approval authorises exactly these held effects, once.
                         let (item, _): (WorkItem, _) = get_required(tx, "item", item_id)?;
+                        if item.is_closed() && reminder.is_some() && undo_live(tx, item_id, now)? {
+                            return Err(domain::Error::Stale(
+                                "wait for the payment undo window before answering this reminder"
+                                    .into(),
+                            )
+                            .into());
+                        }
                         let mut skipped = Vec::new();
                         let mut evidence_id = None;
                         let mut reminder_id = None;
@@ -2059,12 +2066,21 @@ fn resolve(
                             choice.version,
                             &choice.persona_id,
                         )? {
-                            Err(refusal) => Resolution::Blocked { refusal },
+                            Err(refusal) => {
+                                return Err(domain::Error::Stale(format!(
+                                    "receipt choice cannot be applied: {refusal}"
+                                ))
+                                .into());
+                            }
                             Ok(admission) => {
                                 match admission.authority.permits(Effect::AttachEvidence) {
-                                    Err(denial) => Resolution::Blocked {
-                                        refusal: Refusal::NotAuthorized { denial },
-                                    },
+                                    Err(denial) => {
+                                        return Err(domain::Error::Stale(format!(
+                                            "receipt choice cannot be applied: {}",
+                                            Refusal::NotAuthorized { denial }
+                                        ))
+                                        .into());
+                                    }
                                     Ok(()) => {
                                         let evidence = Evidence {
                                             id: new_id(),

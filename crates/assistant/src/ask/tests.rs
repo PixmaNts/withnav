@@ -209,6 +209,30 @@ async fn telegram_reply(server: &MockServer, endpoint: &str, result: Value) {
         .await;
 }
 
+#[tokio::test]
+async fn telegram_admission_drains_more_than_one_batch() {
+    let server = model("Coordinator here.", "Budget here.").await;
+    let home = Home::new(&server);
+    let telegram = MockServer::start().await;
+    let updates: Vec<_> = (1..=60)
+        .map(|id| update(id, Some(9), id, "hello"))
+        .collect();
+    telegram_reply(&telegram, "getUpdates", json!(updates)).await;
+    let config = TelegramConfig {
+        owner_id: 7,
+        group_id: -1001,
+        topics: [(9, "budget".into())].into(),
+    };
+    let mut gateway =
+        TelegramGateway::open_at(&home.db(), config, Some("123:fake"), &telegram.uri()).unwrap();
+    gateway
+        .step(time::OffsetDateTime::from_unix_timestamp(1000).unwrap(), 0)
+        .await
+        .unwrap();
+    assert_eq!(admit_telegram(&gateway, &home.db(), 1000).unwrap(), 60);
+    assert!(gateway.instructions(1).unwrap().is_empty());
+}
+
 // Given an owner message in Telegram General, one in the Budget topic and one on the web
 // When the gateway's inbox is admitted (twice, as after a crash before acknowledgement) and the
 //   dispatcher answers

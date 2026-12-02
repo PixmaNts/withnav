@@ -1161,7 +1161,21 @@ impl TelegramGateway {
     /// Receive available updates without delivering queued notifications first.
     pub async fn poll_updates(&mut self, now: OffsetDateTime) -> Result<()> {
         if self.bot.is_some() {
-            self.poll(now.unix_timestamp(), 0).await?;
+            // Advance through a bounded number of Telegram pages before delivering. If the
+            // source remains busy, fail the pass rather than send past unread owner updates.
+            for _ in 0..100 {
+                let before: Option<i64> =
+                    self.db
+                        .query_row("SELECT offset_id FROM telegram_state", [], |r| r.get(0))?;
+                self.poll(now.unix_timestamp(), 0).await?;
+                let after: Option<i64> =
+                    self.db
+                        .query_row("SELECT offset_id FROM telegram_state", [], |r| r.get(0))?;
+                if after == before {
+                    return Ok(());
+                }
+            }
+            anyhow::bail!("Telegram update backlog exceeds one input pass");
         }
         Ok(())
     }

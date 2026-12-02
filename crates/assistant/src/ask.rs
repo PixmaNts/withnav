@@ -941,34 +941,40 @@ pub fn effectful(tools: &[String]) -> Vec<String> {
 pub fn admit_telegram(gateway: &TelegramGateway, db: &Path, now: i64) -> anyhow::Result<usize> {
     let mut conversations = Conversations::open(db)?;
     let mut admitted = 0;
-    for (sequence, instruction) in gateway.instructions(50)? {
-        let target = ReplyTarget::from(&instruction);
-        match Persona::conversational(&instruction.persona_id) {
-            Some(persona) => {
-                let channel = Channel::Telegram { sequence, target };
-                match conversations.admit(persona, &channel, &instruction.text, now) {
-                    Ok(result) => admitted += usize::from(result.new),
-                    // Too long or blank: tell the owner rather than dropping it silently.
-                    Err(Error::Invalid(_)) => conversations.refuse(
+    loop {
+        let instructions = gateway.instructions(50)?;
+        if instructions.is_empty() {
+            break;
+        }
+        for (sequence, instruction) in instructions {
+            let target = ReplyTarget::from(&instruction);
+            match Persona::conversational(&instruction.persona_id) {
+                Some(persona) => {
+                    let channel = Channel::Telegram { sequence, target };
+                    match conversations.admit(persona, &channel, &instruction.text, now) {
+                        Ok(result) => admitted += usize::from(result.new),
+                        // Too long or blank: tell the owner rather than dropping it silently.
+                        Err(Error::Invalid(_)) => conversations.refuse(
+                            sequence,
+                            target,
+                            "This message was not read: it is empty or longer than 8000 characters.",
+                        )?,
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                None => {
+                    tracing::warn!(
+                        "Telegram instruction from a topic without a conversational persona"
+                    );
+                    conversations.refuse(
                         sequence,
                         target,
-                        "This message was not read: it is empty or longer than 8000 characters.",
-                    )?,
-                    Err(error) => return Err(error.into()),
+                        "This topic is not mapped to a persona, so nobody read this message. Write in General or in a persona's topic.",
+                    )?;
                 }
             }
-            None => {
-                tracing::warn!(
-                    "Telegram instruction from a topic without a conversational persona"
-                );
-                conversations.refuse(
-                    sequence,
-                    target,
-                    "This topic is not mapped to a persona, so nobody read this message. Write in General or in a persona's topic.",
-                )?;
-            }
+            gateway.acknowledge_instruction(sequence)?;
         }
-        gateway.acknowledge_instruction(sequence)?;
     }
     Ok(admitted)
 }

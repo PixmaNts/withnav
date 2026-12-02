@@ -1385,3 +1385,127 @@ async fn a_turn_that_used_an_effectful_tool_and_failed_is_not_rerun() {
     assert!(last.text.contains(SEARCH), "{}", last.text);
     assert!(conversations.awaiting(Persona::Shopper).unwrap().is_empty());
 }
+
+mod one_pass {
+    use super::held::{decision, revoked, scripted};
+    use super::*;
+
+    fn question(conversations: &Conversations) -> String {
+        conversations
+            .thread(Persona::Coordinator)
+            .unwrap()
+            .into_iter()
+            .find_map(|m| m.decision_id)
+            .unwrap()
+    }
+
+    // Given a one-pass run (`tick`) whose Coordinator turn stops on a permission request
+    // When the pass ends
+    // Then the question is withdrawn at once (its session ends with the process), the owner is
+    //   told the call did not run and that questions wait only under `serve`, and a later
+    //   pass changes nothing
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_held_in_a_one_pass_run_is_withdrawn_when_it_ends() {
+        let server = scripted().await;
+        let home = revoked(&server).await;
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        conversations
+            .admit(Persona::Coordinator, &web("c"), "Set up a bill workflow", 1)
+            .unwrap();
+        let timeout = Duration::from_secs(20);
+        assert_eq!(run_one_pass(&home.dirs, None, timeout).await.unwrap(), 1);
+        let question = question(&conversations);
+        let withdrawn = decision(&home, &question);
+        assert_eq!(withdrawn.status, DecisionStatus::Withdrawn);
+        assert!(
+            withdrawn
+                .withdrawn_reason
+                .unwrap()
+                .contains("assistant tick")
+        );
+        let thread = conversations.thread(Persona::Coordinator).unwrap();
+        let last = thread.last().unwrap();
+        assert!(
+            last.failed && last.text.contains("That call was not run"),
+            "{}",
+            last.text
+        );
+        assert!(last.text.contains("assistant serve"), "{}", last.text);
+        assert!(
+            conversations
+                .awaiting(Persona::Coordinator)
+                .unwrap()
+                .is_empty()
+        );
+
+        assert_eq!(run_one_pass(&home.dirs, None, timeout).await.unwrap(), 0);
+        assert_eq!(conversations.thread(Persona::Coordinator).unwrap(), thread);
+        assert_eq!(chat_requests(&server).await.len(), 1);
+    }
+
+    // Given a held call a stopped `serve` left open, and nothing due
+    // When a one-pass run starts
+    // Then it settles the question as after a restart, without asking any model
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_one_pass_run_with_nothing_due_settles_what_a_stopped_server_left() {
+        let server = scripted().await;
+        let home = revoked(&server).await;
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        conversations
+            .admit(Persona::Coordinator, &web("c"), "Set up a bill workflow", 1)
+            .unwrap();
+        let (host, dispatcher) = home.dispatcher();
+        dispatcher.run_once().await.unwrap();
+        drop(dispatcher);
+        host.close().await;
+        drop(host);
+        let question = question(&conversations);
+        assert_eq!(decision(&home, &question).status, DecisionStatus::Pending);
+
+        assert_eq!(
+            run_one_pass(&home.dirs, None, Duration::from_secs(20))
+                .await
+                .unwrap(),
+            1
+        );
+        let withdrawn = decision(&home, &question);
+        assert_eq!(withdrawn.status, DecisionStatus::Withdrawn);
+        assert!(withdrawn.withdrawn_reason.unwrap().contains("restarted"));
+        assert!(
+            conversations
+                .awaiting(Persona::Coordinator)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(chat_requests(&server).await.len(), 1);
+    }
+
+    // Given a server (another dispatcher) holding a live permission question
+    // When a one-pass run starts on the same home
+    // Then it leaves the question alone: the live session can still take the answer
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_one_pass_run_never_settles_the_questions_of_a_live_server() {
+        let server = scripted().await;
+        let home = revoked(&server).await;
+        let mut conversations = Conversations::open(&home.db()).unwrap();
+        conversations
+            .admit(Persona::Coordinator, &web("c"), "Set up a bill workflow", 1)
+            .unwrap();
+        let (host, dispatcher) = home.dispatcher();
+        dispatcher.run_once().await.unwrap();
+        let question = question(&conversations);
+        assert_eq!(
+            run_one_pass(&home.dirs, None, Duration::from_secs(20))
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(decision(&home, &question).status, DecisionStatus::Pending);
+        DomainStore::open(&home.db())
+            .unwrap()
+            .answer_decision(&question, ALLOW_ONCE, "web", 2)
+            .unwrap();
+        assert_eq!(dispatcher.run_once().await.unwrap(), 1);
+        host.close().await;
+    }
+}

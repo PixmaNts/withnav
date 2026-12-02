@@ -939,6 +939,73 @@ pub fn admit_telegram(gateway: &TelegramGateway, db: &Path, now: i64) -> anyhow:
     Ok(admitted)
 }
 
+/// Why the sessions of a previous dispatcher are gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// The process stopped or crashed; this is the next one.
+    Restart,
+    /// A one-pass run is ending.
+    PassEnded,
+}
+
+impl Stop {
+    /// What the owner should know about waiting questions in this mode.
+    fn advice(self) -> &'static str {
+        match self {
+            Self::Restart => "",
+            Self::PassEnded => " A question can stay open only while `assistant serve` runs.",
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Restart => "the assistant restarted",
+            Self::PassEnded => "this one-pass run (`assistant tick`) ended",
+        }
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// One dispatch pass in a process that does not stay up (`assistant tick`). When nothing is
+/// due it still settles what an earlier process left (held calls, turns in flight), without
+/// starting any persona; when something is due it answers it, then withdraws any call held in
+/// this pass, since its session ends with the process. Does nothing while another process
+/// dispatches for this home (`serve`), whose held calls are still live. Returns how many owner
+/// messages were answered or given up.
+pub async fn run_one_pass(
+    dirs: &crate::dirs::AssistantDirs,
+    model: Option<String>,
+    timeout: Duration,
+) -> anyhow::Result<usize> {
+    let db = dirs.work_db();
+    if Conversations::open(&db)?.due(now_ms(), 1)?.is_empty() {
+        let Some(lock) = Dispatcher::lock(&db)? else {
+            return Ok(0);
+        };
+        let settled = Dispatcher::recover(&db, now_ms(), Stop::Restart)?;
+        drop(lock);
+        return Ok(settled);
+    }
+    let personas = Arc::new(PersonaHost::start(dirs, model)?);
+    let settled = match Dispatcher::open(&db, personas.clone(), timeout)? {
+        Some(dispatcher) => {
+            let settled = dispatcher.run_once().await;
+            let finished = dispatcher.finish();
+            settled? + finished?
+        }
+        None => 0,
+    };
+    personas.close().await;
+    Ok(settled)
+}
+
 /// Answers queued owner messages, one at a time. One per `work.db`, across processes.
 pub struct Dispatcher {
     _lock: File,
@@ -948,13 +1015,8 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    /// `None` when another process already dispatches for this database. Opening one first
-    /// settles what the previous process left in flight; see [`Self::recover`].
-    pub fn open(
-        db: &Path,
-        host: Arc<PersonaHost>,
-        timeout: Duration,
-    ) -> anyhow::Result<Option<Self>> {
+    /// The one dispatcher lock of `db`; `None` while another process holds it.
+    fn lock(db: &Path) -> anyhow::Result<Option<File>> {
         let mut lock_path = db.as_os_str().to_os_string();
         lock_path.push(".ask.lock");
         let lock = OpenOptions::new()
@@ -962,10 +1024,20 @@ impl Dispatcher {
             .truncate(false)
             .write(true)
             .open(PathBuf::from(lock_path))?;
-        if lock.try_lock().is_err() {
+        Ok(lock.try_lock().is_ok().then_some(lock))
+    }
+
+    /// `None` when another process already dispatches for this database. Opening one first
+    /// settles what the previous process left in flight; see [`Self::recover`].
+    pub fn open(
+        db: &Path,
+        host: Arc<PersonaHost>,
+        timeout: Duration,
+    ) -> anyhow::Result<Option<Self>> {
+        let Some(lock) = Self::lock(db)? else {
             return Ok(None);
-        }
-        Self::recover(db, now_ms())?;
+        };
+        Self::recover(db, now_ms(), Stop::Restart)?;
         Ok(Some(Self {
             _lock: lock,
             db: db.to_path_buf(),
@@ -987,7 +1059,10 @@ impl Dispatcher {
     ///   run (with any tool the turn used before asking);
     /// - a held call whose answer was being passed on may have run: the owner is told its
     ///   outcome is unknown.
-    fn recover(db: &Path, now: i64) -> anyhow::Result<()> {
+    fn recover(db: &Path, now: i64, stop: Stop) -> anyhow::Result<usize> {
+        let mut settled = 0;
+        let stopped = stop.describe();
+        let advice = stop.advice();
         let mut conversations = Conversations::open(db)?;
         for (held, answer) in conversations.held()? {
             let name = display_name(held.dispatch.persona);
@@ -1000,10 +1075,10 @@ impl Dispatcher {
             };
             let notice = match (&answer, held.answering) {
                 (None, _) => format!(
-                    "{name} was waiting for your permission to use {tool} when the assistant restarted. That call was not run.{before} Ask again if you still want it."
+                    "{name} was waiting for your permission to use {tool} when {stopped}. That call was not run.{before}{advice} Ask again if you still want it."
                 ),
                 (Some(answer), false) => format!(
-                    "You answered \"{answer}\", but the assistant restarted before passing it on to {name}: the call to {tool} was not run.{before} Ask again if you still want it."
+                    "You answered \"{answer}\", but {stopped} before passing it on to {name}: the call to {tool} was not run.{before} Ask again if you still want it."
                 ),
                 (Some(answer), true) if answer.as_str() == DENY => format!(
                     "You answered \"{answer}\": the call to {tool} was refused. The assistant stopped while {name} was continuing, so what it did after that is unknown. It was not repeated.{before}"
@@ -1012,16 +1087,16 @@ impl Dispatcher {
                     "You answered \"{answer}\". The assistant stopped while {name} was continuing, so whether the call to {tool} ran, and what came of it, is unknown. It was not repeated.{before}"
                 ),
             };
-            conversations.expire_held(
-                &held,
-                "The assistant restarted before you answered; that call was not run.",
-                &notice,
-                now,
-            )?;
+            let reason = format!(
+                "{} before you answered; that call was not run.",
+                capitalized(stopped)
+            );
+            let recorded = conversations.expire_held(&held, &reason, &notice, now)?;
+            settled += usize::from(recorded.is_some());
         }
         for (dispatch, effects) in conversations.interrupted()? {
             if effects {
-                conversations.give_up(
+                let recorded = conversations.give_up(
                     &dispatch,
                     &format!(
                         "{} was working on this when the assistant stopped. It may already have used a tool (a search, for example); whether it did is unknown, and it was not repeated. Ask again if you still want it.",
@@ -1029,11 +1104,19 @@ impl Dispatcher {
                     ),
                     now,
                 )?;
+                settled += usize::from(recorded.is_some());
             } else {
                 conversations.requeue(&dispatch)?;
             }
         }
-        Ok(())
+        Ok(settled)
+    }
+
+    /// Ends a one-pass run (`assistant tick`): its sessions stop with the process, so a call
+    /// held in this pass can never be resumed. Each such question is withdrawn now, saying so,
+    /// instead of staying open with nothing to answer it.
+    pub fn finish(self) -> anyhow::Result<usize> {
+        Self::recover(&self.db, now_ms(), Stop::PassEnded)
     }
 
     /// Resumes the held calls the owner answered, then answers every dispatch due now. A

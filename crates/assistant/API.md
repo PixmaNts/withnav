@@ -119,6 +119,7 @@ effects; the message is answered with a `failed: true` notice instead:
 | When the process stopped | The decision | The notice says |
 | --- | --- | --- |
 | Question unanswered | withdrawn, with `withdrawn_reason` | the call was not run |
+| A one-pass run (`assistant tick`) ended | withdrawn, with `withdrawn_reason` | the call was not run; questions wait only under `serve` |
 | Answered, not yet passed to the persona | stays answered | the call was not run |
 | Answered and being passed to the persona | stays answered | whether the call ran is unknown |
 | A turn of a persona with an effectful tool in flight | none | whether a tool ran is unknown |

@@ -225,26 +225,12 @@ fn admit_instructions(
 
 /// Answers the queued owner messages once, if another process is not already dispatching.
 async fn dispatch_once(assistant: &Assistant, analysis: &Analysis) -> anyhow::Result<()> {
-    let db = assistant.dirs().work_db();
-    let now = i64::try_from(OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)?;
-    if assistant::ask::Conversations::open(&db)?
-        .due(now, 1)?
-        .is_empty()
-    {
-        return Ok(());
-    }
-    let personas = std::sync::Arc::new(PersonaHost::start(
+    assistant::ask::run_one_pass(
         assistant.dirs(),
         analysis.model.clone(),
-    )?);
-    if let Some(dispatcher) = Dispatcher::open(
-        &db,
-        personas.clone(),
         Duration::from_secs(analysis.timeout_secs),
-    )? {
-        dispatcher.run_once().await?;
-    }
-    personas.close().await;
+    )
+    .await?;
     Ok(())
 }
 

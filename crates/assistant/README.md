@@ -229,7 +229,10 @@ assignments, `default_agent`, which each roster names as an alias of the persona
 `config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
 `assistant` agent's; `--model` overrides both.
 
-`serve` answers queued owner messages as they arrive; `tick` answers the due ones once. One
+`serve` answers queued owner messages as they arrive; `tick` answers the due ones once. A
+permission question can only wait while `serve` runs: its session lives in that process. A
+`tick` that raises one withdraws it before exiting and tells the owner the call did not run; a
+`tick` with nothing due still settles what a stopped `serve` left, unless a `serve` is running. One
 process per home answers them (`data/work.db.ask.lock`). An owner message is admitted and
 answered once: admission is keyed by its channel identity, and the answer, its Telegram reply
 and the completion commit together. Tool calls are not exactly once: a turn runs outside any

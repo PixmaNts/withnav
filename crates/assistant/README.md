@@ -4,9 +4,9 @@ The personal assistant: a second product on the WithNav session harness (`withna
 with its own executable, configuration, data and session composition. Its model has no tool:
 it answers in text.
 
-This first version runs one routine end to end: **mail arrives, the assistant analyses it, and
-a daily digest is delivered**, with the state of that work kept in a local SQLite store so a
-restart continues where it stopped.
+The assistant keeps work items, decisions, suggestions, reminders and workflow history in a
+local SQLite store, and serves an authenticated HTTP API for the web app. The fixture-mail
+routine analyses mail and delivers a daily digest to a local file. Data survive a restart.
 
 ## What it keeps where
 
@@ -73,7 +73,8 @@ One pass (`assistant tick`) does, in order:
 
 ```sh
 assistant --home <dir> tick [--now 2026-12-01T08:05:00Z] [--model <alias>] [--timeout-secs 300]
-assistant --home <dir> serve [--interval-secs 60] [--ticks <n>] [--model <alias>]
+assistant --home <dir> serve [--listen 127.0.0.1:8711] [--interval-secs 60] [--ticks <n>] [--model <alias>]
+assistant --home <fresh-dir> seed <demo|worst-case|empty>
 assistant --home <dir> status
 assistant --home <dir> health
 assistant --home <dir> ask "<question>"
@@ -81,8 +82,9 @@ assistant --home <dir> ask "<question>"
 
 - `tick` runs one pass and prints a JSON report. `--now` sets the clock of the pass, to replay
   or demonstrate several days in a few seconds.
-- `serve` runs a pass at once and then every interval on the system clock, until Ctrl-C (or
-  `--ticks` passes). Run it under any service manager.
+- `serve` requires `ASSISTANT_TOKEN` and serves the HTTP API alongside periodic passes, until
+  Ctrl-C (or `--ticks` passes). See [`API.md`](API.md) for authentication and the wire contract.
+- `seed` creates a local fixture in a fresh, explicit `--home`; it refuses existing data.
 - `status` prints the work store: each source's health and cursor, mail by status, digests and
   where they were delivered.
 
@@ -144,5 +146,5 @@ none); check that no cloud key is set in the environment the binary runs in.
   exactly-once.
 - The mail body is kept in `work.db` and in the analysis session's history, with no retention
   policy yet.
-- One mailbox, one daily routine, a fixed UTC offset; no work items, decisions, reminders,
-  general workflows or dashboard.
+- One fixture mailbox, one daily routine and a fixed UTC offset. Workflows are records only:
+  there is no execution engine, real Telegram bot, mailbox connector or remote delivery here.

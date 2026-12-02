@@ -25,6 +25,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Populate a fresh isolated --home with local demonstration data.
+    Seed {
+        #[arg(value_enum)]
+        dataset: SeedDataset,
+    },
     /// Start the session service, print where it keeps its data, and stop.
     Health,
     /// Ask one question in a new session and print the answer.
@@ -54,11 +59,21 @@ enum Commands {
         /// Stop after this many passes (by default, run until Ctrl-C).
         #[arg(long)]
         ticks: Option<u64>,
+        /// Address for the authenticated HTTP API. Use a private interface for remote access.
+        #[arg(long, default_value = "127.0.0.1:8711")]
+        listen: std::net::SocketAddr,
         #[command(flatten)]
         analysis: Analysis,
     },
     /// Print the work store: source health and cursors, mail by status, digests.
     Status,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum SeedDataset {
+    Demo,
+    WorstCase,
+    Empty,
 }
 
 /// How mail is analysed.
@@ -84,6 +99,9 @@ async fn pass(
     now: OffsetDateTime,
     analysis: &Analysis,
 ) -> anyhow::Result<TickReport> {
+    let mut domain = assistant::domain::DomainStore::open(&assistant.dirs().work_db())?;
+    let millis = now.unix_timestamp_nanos() / 1_000_000;
+    domain.fire_due(i64::try_from(millis)?)?;
     Ok(routine::tick(
         assistant,
         store,
@@ -104,6 +122,24 @@ fn dirs(home: Option<PathBuf>) -> anyhow::Result<AssistantDirs> {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    if let Commands::Seed { dataset } = cli.command {
+        let home = cli
+            .home
+            .ok_or_else(|| anyhow::anyhow!("seed requires an explicit --home"))?;
+        let dirs = dirs(Some(home))?;
+        let dataset = match dataset {
+            SeedDataset::Demo => assistant::seed::Dataset::Demo,
+            SeedDataset::WorstCase => assistant::seed::Dataset::WorstCase,
+            SeedDataset::Empty => assistant::seed::Dataset::Empty,
+        };
+        let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+        assistant::seed::seed(&dirs, dataset, i64::try_from(now)?)?;
+        println!(
+            "{}",
+            serde_json::json!({"work_db":dirs.work_db(),"dataset":format!("{dataset:?}")})
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     let assistant = Assistant::start(dirs(cli.home)?)?;
     let code = match cli.command {
         Commands::Health => {
@@ -153,23 +189,40 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Commands::Serve {
             interval_secs,
             ticks,
+            listen,
             analysis,
         } => {
+            if interval_secs == 0 {
+                anyhow::bail!("interval must be at least one second");
+            }
+            let token = std::env::var("ASSISTANT_TOKEN")
+                .map_err(|_| anyhow::anyhow!("ASSISTANT_TOKEN must be set before serving"))?;
+            let state = assistant::api::ApiState::new(assistant.dirs().work_db(), token)
+                .map_err(anyhow::Error::msg)?;
             let settings = Settings::load(assistant.dirs())?;
             let mut store = WorkStore::open(&assistant.dirs().work_db())?;
+            let listener = tokio::net::TcpListener::bind(listen).await?;
+            eprintln!("assistant HTTP listening on {}", listener.local_addr()?);
+            let mut api =
+                tokio::spawn(
+                    async move { axum::serve(listener, assistant::api::router(state)).await },
+                );
             let mut done = 0u64;
             loop {
                 // A failed pass is reported and the next one tries again: every step resumes
                 // from the work store.
-                match pass(
+                let report = tokio::select! {
+                    report = pass(
                     &assistant,
                     &mut store,
                     &settings,
                     OffsetDateTime::now_utc(),
                     &analysis,
-                )
-                .await
-                {
+                    ) => report,
+                    result = &mut api => { result??; break; }
+                    _ = tokio::signal::ctrl_c() => break,
+                };
+                match report {
                     Ok(report) => println!("{}", serde_json::to_string(&report)?),
                     Err(error) => eprintln!("error: {error}"),
                 }
@@ -180,8 +233,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 tokio::select! {
                     () = tokio::time::sleep(Duration::from_secs(interval_secs)) => {}
                     _ = tokio::signal::ctrl_c() => break,
+                    result = &mut api => { result??; break; }
                 }
             }
+            api.abort();
             ExitCode::SUCCESS
         }
         Commands::Status => {
@@ -191,6 +246,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             ExitCode::SUCCESS
         }
+        Commands::Seed { .. } => unreachable!("seed is handled before the assistant starts"),
     };
     assistant.close().await;
     Ok(code)

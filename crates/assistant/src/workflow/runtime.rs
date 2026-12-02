@@ -448,6 +448,7 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn record_unchecked(
         &mut self,
         mail: &UntrustedMail,
@@ -592,6 +593,71 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                 now,
             )?;
             let outcome = Outcome::Ignored;
+            let record = ObservationRecord {
+                workflow_id: wf,
+                source: mail.source.clone(),
+                message_id: mail.message_id.clone(),
+                outcome: outcome.clone(),
+                at: now,
+                generation: Some(new_id()),
+            };
+            insert(tx, OBSERVATION_KIND, &key, None, &record, now)?;
+            Ok(Observed {
+                duplicate: false,
+                outcome,
+            })
+        })
+    }
+
+    pub(crate) fn record_receipt_review(
+        &mut self,
+        mail: &UntrustedMail,
+        facts: &ReceiptFacts,
+        candidate: &ReceiptCandidate,
+    ) -> Result<Observed> {
+        mail.validate_identity()
+            .map_err(WorkflowError::InvalidObservation)?;
+        let key = observation_key(&self.workflow_id, mail);
+        let wf = self.workflow_id.clone();
+        let now = self.clock.now();
+        self.store.transact(|tx| {
+            if let Some((record, _)) = get::<ObservationRecord>(tx, OBSERVATION_KIND, &key)? {
+                return Ok(Observed {
+                    duplicate: true,
+                    outcome: record.outcome,
+                });
+            }
+            if let Err(refusal) = admit_mail(tx, &wf)? {
+                return Ok(Observed {
+                    duplicate: false,
+                    outcome: Outcome::Blocked { refusal },
+                });
+            }
+            if receipt_candidate(tx, &wf, facts)?.as_ref() != Some(candidate) {
+                return Err(WorkflowError::InvalidObservation(
+                    "receipt candidate changed; retry decision".into(),
+                ));
+            }
+            let entries = managed_items(tx, &wf)?;
+            let entry = entries
+                .iter()
+                .find(|(item, _)| item.id == candidate.item_id)
+                .ok_or_else(|| domain::Error::Stale("receipt candidate disappeared".into()))?;
+            let outcome = ask_receipt(
+                tx,
+                &wf,
+                mail,
+                facts,
+                &[entry],
+                ReceiptQuestion::WeakMatch,
+                now,
+            )?;
+            if matches!(outcome, Outcome::Blocked { .. }) {
+                return Ok(Observed {
+                    duplicate: false,
+                    outcome,
+                });
+            }
             let record = ObservationRecord {
                 workflow_id: wf,
                 source: mail.source.clone(),
@@ -766,36 +832,7 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                 at: now,
             };
             insert(tx, "handoff", &handoff.id, Some(item_id), &handoff, now)?;
-            let mut withdrawn_decisions = Vec::new();
-            for (mut pending, rev) in pending_for_item(tx, &wf, item_id)? {
-                let reminder_only = matches!(
-                    &pending.action,
-                    PendingAction::ApproveOnce {
-                        evidence: None,
-                        reminder: Some(_),
-                        ..
-                    }
-                );
-                let (decision, _): (Decision, _) =
-                    get_required(tx, "decision", &pending.decision_id)?;
-                if reminder_only && decision.status == DecisionStatus::Pending {
-                    let reason = "Bill marked paid; the reminder is no longer needed";
-                    withdraw_decision_in(tx, &pending.decision_id, reason, now)?;
-                    pending.resolution = Some(Resolution::Withdrawn {
-                        reason: reason.into(),
-                    });
-                    update(
-                        tx,
-                        PENDING_KIND,
-                        &pending.decision_id,
-                        rev,
-                        &pending,
-                        "workflow_pending_decision.resolved",
-                        now,
-                    )?;
-                    withdrawn_decisions.push(pending.decision_id);
-                }
-            }
+            let withdrawn_decisions = withdraw_reminder_approvals(tx, &wf, item_id, now)?;
             finish_run(tx, &cont, "paid", now)?;
             Ok(Transition::Paid {
                 item_id: item_id.into(),
@@ -878,6 +915,7 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                         if undo_live(tx, &cont.item_id, now)? {
                             return Ok(false);
                         }
+                        withdraw_reminder_approvals(tx, &wf, &cont.item_id, now)?;
                         finish_run(tx, &cont, "closed_elsewhere", now)?;
                     }
                     Ok(item.is_closed())
@@ -1238,6 +1276,7 @@ fn on_invoice_with_version(
             "amount_minor": facts.amount_minor,
             "currency": facts.currency,
             "reference": facts.reference,
+            "due_date": facts.due_date,
         }),
         workflow_id: Some(wf.into()),
         created_at: now,
@@ -1375,8 +1414,11 @@ fn invoice_differences(item: &WorkItem, facts: &InvoiceFacts) -> Vec<String> {
     if item.due_at != facts.due_at {
         differences.push(format!(
             "due date {} is now {}",
-            format_day(item.due_at),
-            format_day(facts.due_at)
+            fact(item, "due_date").map_or_else(|| format_day(item.due_at), str::to_owned),
+            facts
+                .due_date
+                .clone()
+                .unwrap_or_else(|| format_day(facts.due_at))
         ));
     }
     differences
@@ -2236,6 +2278,44 @@ fn pending_for_item(
             .filter(|(p, _)| p.resolution.is_none())
             .collect(),
     )
+}
+
+fn withdraw_reminder_approvals(
+    tx: &Transaction<'_>,
+    wf: &str,
+    item_id: &str,
+    now: i64,
+) -> Result<Vec<String>> {
+    let mut withdrawn = Vec::new();
+    for (mut pending, rev) in pending_for_item(tx, wf, item_id)? {
+        let reminder_only = matches!(
+            &pending.action,
+            PendingAction::ApproveOnce {
+                evidence: None,
+                reminder: Some(_),
+                ..
+            }
+        );
+        let (decision, _): (Decision, _) = get_required(tx, "decision", &pending.decision_id)?;
+        if reminder_only && decision.status == DecisionStatus::Pending {
+            let reason = "Bill marked paid; the reminder is no longer needed";
+            withdraw_decision_in(tx, &pending.decision_id, reason, now)?;
+            pending.resolution = Some(Resolution::Withdrawn {
+                reason: reason.into(),
+            });
+            update(
+                tx,
+                PENDING_KIND,
+                &pending.decision_id,
+                rev,
+                &pending,
+                "workflow_pending_decision.resolved",
+                now,
+            )?;
+            withdrawn.push(pending.decision_id);
+        }
+    }
+    Ok(withdrawn)
 }
 
 fn mail_evidence(

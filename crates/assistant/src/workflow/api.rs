@@ -130,6 +130,8 @@ mod tests {
                 currency: "EUR".into(),
                 reference: "FAC".into(),
                 due_at: Some(self.0 + 10 * DAY),
+
+                due_date: None,
             }))
         }
     }
@@ -449,6 +451,8 @@ mod tests {
                 currency: "EUR".into(),
                 reference: "ELEC".into(),
                 due_at: None,
+
+                due_date: None,
             }))
         }
     }

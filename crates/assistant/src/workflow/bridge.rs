@@ -454,10 +454,10 @@ pub(super) async fn run_with_client<E: Extractor>(
                             continue;
                         }
                         Ok(DecisionProposal::Invoice) => {
-                            Err((true, "invoice extraction and classification disagree"))
+                            Err("invoice extraction and classification disagree")
                         }
-                        Ok(_) => Err((true, "invalid invoice classification")),
-                        Err(_) => Err((true, "invoice classification unavailable")),
+                        Ok(_) => Err("invalid invoice classification"),
+                        Err(_) => Err("invoice classification unavailable"),
                     }
                 }
                 Extraction::Receipt(receipt) => {
@@ -477,30 +477,43 @@ pub(super) async fn run_with_client<E: Extractor>(
                         .await
                         {
                             Ok(DecisionProposal::ReceiptMatch) => Ok(()),
-                            Ok(_) => Err((false, "receipt match needs review")),
-                            Err(_) => Err((true, "receipt matching unavailable")),
+                            Ok(DecisionProposal::NoReceiptMatchProposal) => {
+                                let observed =
+                                    runtime.record_receipt_review(&mail, receipt, candidate)?;
+                                if matches!(observed.outcome, Outcome::Blocked { .. }) {
+                                    report.failures.push(format!(
+                                        "workflow {} cannot ask about receipt match",
+                                        workflow.id
+                                    ));
+                                } else {
+                                    store.workflow_result(
+                                        &workflow.id,
+                                        &pending,
+                                        WorkflowMailResult::Done,
+                                    )?;
+                                    if !observed.duplicate {
+                                        report.observed += 1;
+                                    }
+                                }
+                                continue;
+                            }
+                            Ok(_) => Err("invalid receipt classification"),
+                            Err(_) => Err("receipt matching unavailable"),
                         }
                     } else {
                         Ok(())
                     }
                 }
             };
-            if let Err((unavailable, reason)) = decision {
+            if let Err(reason) = decision {
                 // Every engine failure is retryable, including timeout, bad provider answers,
                 // cancellation and incomplete evidence. Only a completed negative is terminal.
                 // workflow_result rechecks a concurrent committed observation under its write lock.
-                if unavailable {
-                    store.workflow_result(
-                        &workflow.id,
-                        &pending,
-                        WorkflowMailResult::DecisionUnavailable,
-                    )?;
-                } else {
-                    let observed = runtime.record_unchecked(&mail, reason, false)?;
-                    if !matches!(observed.outcome, Outcome::Blocked { .. }) {
-                        store.workflow_result(&workflow.id, &pending, WorkflowMailResult::Done)?;
-                    }
-                }
+                store.workflow_result(
+                    &workflow.id,
+                    &pending,
+                    WorkflowMailResult::DecisionUnavailable,
+                )?;
                 report.failures.push(format!(
                     "workflow {} mail {}/{}: unchecked: {reason}",
                     workflow.id, mail.source, mail.message_id,

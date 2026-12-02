@@ -246,6 +246,10 @@ async fn poll_telegram(
 ) {
     loop {
         let now = OffsetDateTime::now_utc();
+        if let Err(error) = worker.poll_updates(now).await {
+            tracing::warn!(%error, "Telegram input poll failed");
+        }
+        admit_instructions(&worker, &work_db, now, Some(&wake));
         if let Err(error) = telegram_pass(&mut worker, &settings, now, 25).await {
             tracing::warn!(%error, "Telegram pass failed");
         }
@@ -440,6 +444,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let mut store = WorkStore::open(&assistant.dirs().work_db())?;
             let mut telegram = telegram_worker(assistant.dirs(), &settings)?;
             let state = state.with_telegram(settings.telegram.clone(), telegram.is_some());
+            // Process already queued owner updates before the first reminder claim or send.
+            if let Some(worker) = &mut telegram {
+                let now = OffsetDateTime::now_utc();
+                if let Err(error) = worker.poll_updates(now).await {
+                    tracing::warn!(%error, "Telegram initial input poll failed");
+                }
+                admit_instructions(worker, &assistant.dirs().work_db(), now, Some(&wake));
+            }
             let listener = tokio::net::TcpListener::bind(listen).await?;
             let addr = listener.local_addr()?;
             eprintln!("assistant HTTP listening on {addr}");

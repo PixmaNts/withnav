@@ -355,6 +355,7 @@ async fn invoice_reminder_paid_and_receipts_through_local_services() {
     assert_eq!(item.persona_id, "budget");
     assert_eq!(item.kind.as_deref(), Some("bill"));
     assert_eq!(item.due_at, Some(1797289200000)); // 15 December midnight in Paris
+    assert_eq!(item.facts["due_date"], "2026-12-15");
     let item_id = item.id.clone();
     let reminder = store.reminders().unwrap().pop().unwrap();
     assert_eq!(reminder.status, ReminderStatus::Pending);
@@ -565,6 +566,84 @@ async fn owner_paid_waiting_at_telegram_suppresses_due_reminder() {
             .unwrap_or_default()
             .contains("is due")),
         "reminder delivered before the waiting owner instruction: {sends:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_restart_admits_waiting_paid_before_due_reminder() {
+    let server = MockServer::start().await;
+    let bot = Arc::new((Mutex::new(BotState::default()), Condvar::new()));
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(Chat)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"answers":{"assess":{"type":"noul","noul":0.98}}})),
+        )
+        .mount(&server)
+        .await;
+    for name in [
+        "getUpdates",
+        "sendMessage",
+        "editMessageText",
+        "answerCallbackQuery",
+    ] {
+        Mock::given(method("POST"))
+            .and(path(format!("/bot{BOT_TOKEN}/{name}")))
+            .respond_with(Bot(bot.clone()))
+            .mount(&server)
+            .await;
+    }
+    let home = Home::new(&server);
+    let (api, base) = home.serve().await;
+    let client = reqwest::Client::new();
+    let url = format!("{base}/v1/workflows/invoice-setup");
+    let review: Value = client
+        .get(&url)
+        .bearer_auth(OWNER_TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(client.post(&url).bearer_auth(OWNER_TOKEN).json(&json!({"proposal":review["proposal"],"version_permissions":review["version_permissions"],"standing_mandate":review["standing_mandate"]})).send().await.unwrap().status().is_success());
+    drop(api);
+    home.add_mail("invoice1@example.test", "BILL-ONE", "2026-12-03T06:00:00Z");
+    home.tick("2026-12-03T07:00:00Z").await;
+    let item_id = home.db().items().unwrap().pop().unwrap().id;
+    bot.0.lock().unwrap().updates.push(json!({"update_id":1,"message":{"from":{"id":7,"is_bot":false},"chat":{"id":-1001,"type":"supergroup"},"message_thread_id":9,"message_id":17,"date":1797116399,"text":"paid"}}));
+    let output = tokio::task::spawn_blocking({
+        let mut command = home.command(true);
+        move || {
+            command
+                .args([
+                    "serve",
+                    "--ticks",
+                    "1",
+                    "--listen",
+                    "127.0.0.1:0",
+                    "--timeout-secs",
+                    "20",
+                ])
+                .output()
+                .unwrap()
+        }
+    })
+    .await
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let detail = home.db().detail(&item_id).unwrap();
+    assert!(detail.item.is_closed());
+    assert_eq!(detail.reminders[0].status, ReminderStatus::Cancelled);
+    assert!(
+        sent(&bot, "sendMessage")
+            .iter()
+            .all(|m| !m["text"].as_str().unwrap_or_default().contains("is due"))
     );
 }
 

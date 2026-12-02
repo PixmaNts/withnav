@@ -76,6 +76,9 @@ pub struct InvoiceFacts {
     pub reference: String,
     /// UTC Unix milliseconds.
     pub due_at: Option<i64>,
+    /// Original civil deadline when the invoice gave a date without a time or zone.
+    #[serde(default)]
+    pub due_date: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +101,14 @@ impl Extraction {
                 payee(&f.payee)?;
                 amount(f.amount_minor)?;
                 currency(&f.currency)?;
+                if let Some(value) = &f.due_date {
+                    let date = value
+                        .parse::<jiff::civil::Date>()
+                        .map_err(|_| "invalid civil due date".to_owned())?;
+                    if date.to_string() != *value || f.due_at.is_none() {
+                        return Err("civil due date must be YYYY-MM-DD with an instant".into());
+                    }
+                }
                 reference(&f.reference)
             }
             Extraction::Receipt(f) => {

@@ -198,6 +198,8 @@ fn invoice(payee: &str, amount_minor: i64, reference: &str, due_at: Option<i64>)
         currency: "EUR".into(),
         reference: reference.into(),
         due_at,
+
+        due_date: None,
     })
 }
 
@@ -542,6 +544,8 @@ fn uncertain_reissued_invoice_hands_off_to_conflict_decision() {
         currency: "EUR".into(),
         reference: "FAC".into(),
         due_at: None,
+
+        due_date: None,
     };
     let mut runtime = f.runtime();
     let Outcome::InvoiceReview { decision_id } = runtime
@@ -564,6 +568,36 @@ fn uncertain_reissued_invoice_hands_off_to_conflict_decision() {
         .collect();
     assert_eq!(pending.len(), 1);
     assert!(pending[0].title.contains("different details"));
+}
+
+#[test]
+fn conflicting_date_only_invoices_show_original_civil_dates() {
+    let f = Fixture::full();
+    let original = InvoiceFacts {
+        payee: "School".into(),
+        amount_minor: 8250,
+        currency: "EUR".into(),
+        reference: "FAC".into(),
+        due_at: Some(1_797_289_200_000),
+        due_date: Some("2026-12-15".into()),
+    };
+    let revised = InvoiceFacts {
+        due_at: Some(1_797_375_600_000),
+        due_date: Some("2026-12-16".into()),
+        ..original.clone()
+    };
+    f.script("one", Extraction::Invoice(original));
+    f.script("two", Extraction::Invoice(revised));
+    f.runtime().observe(&mail("one")).unwrap();
+    f.runtime().observe(&mail("two")).unwrap();
+    let decision = f.store().decisions().unwrap().pop().unwrap();
+    assert!(
+        decision
+            .context
+            .contains("due date 2026-12-15 is now 2026-12-16"),
+        "{}",
+        decision.context
+    );
 }
 
 #[tokio::test]
@@ -692,6 +726,42 @@ fn resume_preserves_active_completion_undo_then_reconciles_after_expiry() {
     assert!(f.store().undo(&later.id, T0 + 13_000).is_err());
 }
 
+#[test]
+fn paid_via_conversation_withdraws_reminder_approval_after_undo_window() {
+    use crate::ask::{Channel, Conversations};
+    let effects = all_but(&[Effect::ScheduleReminder]);
+    let f = Fixture::new(&effects, &Effect::ALL, DAY);
+    f.script("bill", invoice("School", 8250, "FAC", Some(T0 + 10 * DAY)));
+    let outcome = f.runtime().observe(&mail("bill")).unwrap().outcome;
+    let Outcome::InvoiceTracked {
+        approval_decision_id: Some(id),
+        ..
+    } = outcome
+    else {
+        panic!("approval expected")
+    };
+    let mut chat = Conversations::open(&f.path).unwrap();
+    chat.admit(
+        crate::personas::Persona::Coordinator,
+        &Channel::Web {
+            client_id: Some("paid".into()),
+        },
+        "paid",
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        f.store().decision(&id).unwrap().unwrap().status,
+        DecisionStatus::Pending
+    );
+    f.advance(10_000);
+    f.runtime().resume().unwrap();
+    assert_eq!(
+        f.store().decision(&id).unwrap().unwrap().status,
+        DecisionStatus::Withdrawn
+    );
+}
+
 #[tokio::test]
 async fn production_systemone_drives_the_real_invoice_bridge() {
     use wiremock::{
@@ -796,21 +866,61 @@ async fn receipt_proposal_does_not_authorize_attachment_and_failure_is_unchecked
                     .outcome,
                 Outcome::ReceiptHeld { .. }
             ));
+        } else if answer.is_ok() {
+            assert_eq!(report.observed, 1);
+            assert!(matches!(
+                f.runtime()
+                    .observed(&mail("receipt"))
+                    .unwrap()
+                    .unwrap()
+                    .outcome,
+                Outcome::ReceiptAmbiguous { .. }
+            ));
         } else {
             assert_eq!(report.observed, 0);
             assert!(report.failures.iter().any(|s| s.contains("unchecked")));
             let observed = f.runtime().observed(&mail("receipt")).unwrap();
-            if answer.is_ok() {
-                assert!(matches!(
-                    observed.unwrap().outcome,
-                    Outcome::ReceiptNeedsReview { .. }
-                ));
-            } else {
-                assert!(observed.is_none());
-            }
+            assert!(observed.is_none());
         }
         assert!(f.store().detail(&item).unwrap().evidence.is_empty());
     }
+}
+
+#[tokio::test]
+async fn negative_receipt_match_creates_one_answerable_owner_decision() {
+    let f = Fixture::full();
+    f.script("bill", invoice("School", 8250, "FAC", None));
+    let (_, item) = tracked(&f.runtime().observe(&mail("bill")).unwrap().outcome);
+    let store = admit_bridge_mail(&f, "receipt");
+    for _ in 0..2 {
+        super::bridge::run_with_client(
+            &f.path,
+            &store,
+            T0,
+            std::time::Duration::from_secs(2),
+            &mut ReceiptExtractor,
+            &DecisionScript(Ok(0.1)),
+        )
+        .await
+        .unwrap();
+    }
+    let decisions = f.store().decisions().unwrap();
+    assert_eq!(decisions.len(), 1);
+    let answer = f
+        .runtime()
+        .answer(&decisions[0].id, &decisions[0].options[0], &owner("web"))
+        .unwrap();
+    assert!(matches!(answer.resolution, Resolution::Applied { .. }));
+    assert_eq!(
+        f.store()
+            .detail(&item)
+            .unwrap()
+            .evidence
+            .iter()
+            .filter(|e| e.kind == "receipt")
+            .count(),
+        1
+    );
 }
 
 impl super::bridge::Extractor for FakeBridge {
@@ -2145,6 +2255,8 @@ fn reissued_invoice_with_changed_details_is_a_conflict_not_a_second_bill() {
             currency: "USD".into(),
             reference: "FAC".into(),
             due_at: Some(T0 + 10 * DAY),
+
+            due_date: None,
         }),
     );
     f.script("due", invoice("School", 8250, "FAC", Some(T0 + 20 * DAY)));
@@ -2323,6 +2435,8 @@ fn non_two_decimal_invoice_is_tracked_without_guessed_decimals() {
                 currency: "JPY".into(),
                 reference: "JP-1".into(),
                 due_at: Some(T0 + 10 * DAY),
+
+                due_date: None,
             }),
         )
     };

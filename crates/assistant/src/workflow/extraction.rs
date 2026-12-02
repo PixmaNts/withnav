@@ -340,6 +340,10 @@ fn parse_in_zone(
             reference,
             due_at,
         } => {
+            let due_date = match &due_at {
+                Some(DueDate::Date(value)) => Some(value.clone()),
+                _ => None,
+            };
             let due_at = due_at
                 .map(|due| match due {
                     DueDate::Instant(value) => Ok(value),
@@ -372,6 +376,7 @@ fn parse_in_zone(
                     currency,
                     reference,
                     due_at,
+                    due_date,
                 }),
                 due_at,
             )
@@ -493,6 +498,7 @@ mod tests {
         let Extraction::Invoice(invoice) = parse_date("2026-12-15").unwrap() else {
             panic!("invoice expected")
         };
+        assert_eq!(invoice.due_date.as_deref(), Some("2026-12-15"));
         let due = jiff::Timestamp::from_millisecond(invoice.due_at.unwrap()).unwrap();
         assert_eq!(paris.to_datetime(due).to_string(), "2026-12-15T00:00:00");
         assert_eq!(due.to_string(), "2026-12-14T23:00:00Z");

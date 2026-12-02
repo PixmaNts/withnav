@@ -113,6 +113,8 @@ const FACTS_TITLE: Record<string, string> = { bill: "Bill", invoice: "Bill", inc
 const EVIDENCE_ICON: Record<string, IconName> = { pdf: "doc", doc: "doc", file: "doc", log: "server", product: "tag", mail: "mail", receipt: "receipt", message: "message", run: "flow" };
 const STEP_KINDS = new Set(["event", "flow", "create", "schedule", "wait", "call", "act", "record", "ask"]);
 const CURRENCY: Record<string, string> = { EUR: "€", USD: "$", GBP: "£" };
+// Keep in sync with the invoice workflow's TWO_DECIMAL_CURRENCIES.
+const TWO_DECIMAL_CURRENCIES = new Set(["AUD", "CAD", "CHF", "DKK", "EUR", "GBP", "NOK", "SEK", "USD"]);
 
 function money(amount: unknown, currency: unknown): string {
   const n = typeof amount === "number" ? amount : Number(amount);
@@ -122,14 +124,40 @@ function money(amount: unknown, currency: unknown): string {
   return sym ? `${sym}${n.toFixed(2)}` : `${n.toFixed(2)}${c ? ` ${c}` : ""}`;
 }
 
+function minorMoney(amount: unknown, currency: unknown): string {
+  const c = typeof currency === "string" ? currency : "";
+  if (typeof amount === "number" && Number.isSafeInteger(amount) && TWO_DECIMAL_CURRENCIES.has(c)) {
+    return money(amount / 100, c);
+  }
+  return `${String(amount)} minor units${c ? ` ${c}` : ""}`;
+}
+
+/** A civil date must not be shifted into the browser's time zone. */
+function civilDay(value: unknown): string | null {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) return null;
+  return fmtDay(date.toISOString(), { now: date.toISOString(), time_zone: "UTC" });
+}
+
+function dueDay(it: WireItem, clock: Clock): string | null {
+  const raw = it.facts as Record<string, unknown> | null;
+  const civil = (it.kind === "bill" || it.kind === "invoice") ? civilDay(raw?.due_date) : null;
+  return civil ?? (it.due_at != null ? fmtDay(iso(it.due_at), clock) : null);
+}
+
 /** Facts are a free JSON object written by the persona: show its plain values, in order. */
 export function facts(raw: unknown, clock: Clock): WorkItem["facts"] {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
   const f = raw as Record<string, unknown>;
   const out: WorkItem["facts"] = [];
+  const due = civilDay(f.due_date);
   for (const [key, value] of Object.entries(f)) {
     if (key === "currency" || value === null || value === undefined) continue;
-    if (key === "amount" || key.endsWith("_price")) out.push({ key: human(key), value: money(value, f.currency) });
+    if (key === "due_at" && due) continue;
+    if (key === "due_date" && due) out.push({ key: "Due", value: due });
+    else if (key === "amount_minor") out.push({ key: "Amount", value: minorMoney(value, f.currency) });
+    else if (key === "amount" || key.endsWith("_price")) out.push({ key: human(key), value: money(value, f.currency) });
     else if (key.endsWith("_at") && typeof value === "number") out.push({ key: human(key.slice(0, -3)), value: fmtTime(iso(value), clock) });
     else if (typeof value === "boolean") out.push({ key: human(key), value: value ? "Yes" : "No" });
     else if (typeof value === "string" || typeof value === "number") out.push({ key: human(key), value: String(value) });
@@ -205,7 +233,7 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
   function item(c: Ctx, it: WireItem, d?: WireDetail): WorkItem {
     const group = groupOf(it);
     const persona = personaId(it.persona_id);
-    const due = it.due_at ? fmtDay(iso(it.due_at), c.clock) : null;
+    const due = dueDay(it, c.clock);
     const related = c.activities.filter((a) => a.item_id === it.id);
     const updated = Math.max(it.created_at, ...related.map((a) => a.at), ...(d?.handoffs ?? []).map((h) => h.at), ...(d?.evidence ?? []).map((e) => e.at));
     const paid = it.status === "paid";
@@ -349,6 +377,7 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
     const bill = it.kind === "bill" || it.kind === "invoice";
     const label = bill ? "Mark paid" : "Mark done";
     const at = token ? iso(token.expires_at - 10_000) : null;
+    const due = dueDay(it, c.clock);
     return {
       id: `move:${it.id}`,
       kind: "your_move",
@@ -362,7 +391,7 @@ export function createHttpApi(options: HttpApiOptions = {}): AssistantApi {
       also_asked_in: null,
       footer: it.waiting_for,
       footer_icon: "clock",
-      when_label: it.due_at ? `due ${fmtDay(iso(it.due_at), c.clock)}` : "",
+      when_label: due ? `due ${due}` : "",
       asked_at: iso(it.created_at),
       state: open ? "open" : "answered",
       answer: !open && at ? { option_id: "complete", label, via: "web", at } : null,

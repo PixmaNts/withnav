@@ -147,6 +147,8 @@ fn fixture(due_at: Option<i64>) -> InvoiceFacts {
         currency: "EUR".into(),
         reference: "FIXTURE".into(),
         due_at,
+
+        due_date: None,
     }
 }
 

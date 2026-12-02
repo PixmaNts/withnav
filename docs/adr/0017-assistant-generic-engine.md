@@ -33,7 +33,7 @@ that shaped it:
    Source health (checked / couldn't check) is separate from events. Suspected injection in mail
    is rejected by a decision flow and kept for owner review.
 2. **A workflow is a tool composed of tools** (branches, loops, decision model, fixed-prompt LLM
-   call, agent, N1 transform, actuators, other workflows, waits, authorization requests). It
+   call with an optional bounded toolset (specific tools, max turns, budget), agent, N1 transform, actuators, other workflows, waits, authorization requests). It
    starts on an event or when a persona with the execute right calls it. Its definition is a data
    graph; the syntax is decided at implementation time.
 3. **Code has four trust levels**: N0 pure expressions; N1 sandboxed Python data shaping run by

@@ -65,8 +65,12 @@ flowchart LR
 | --- | --- |
 | Programmed | if/else, loops, mapping: deterministic |
 | Decision | a decision model (Jev via InstinctFlow) gives a short bounded answer |
-| LLM call | a fixed prompt, no persona, no tools of its own |
+| LLM call | a fixed prompt, no persona; may use a small, specific toolset declared by the workflow, with a limited number of turns and an explicit budget |
 | Agent | a persona works with its tools and skills |
+
+An LLM call differs from an agent by what it carries, not by having tools: an LLM call has no
+persona, memory or skills, and its tools, turn limit and budget are fixed in the workflow
+definition; an agent brings the persona's identity, memory and toolset.
 
 **Code level** (how much power code has, and how much trust it needs):
 
@@ -176,7 +180,7 @@ A definition is a **graph of nodes** stored as data. Node types:
 | loop | bounded iteration over a list |
 | transform | N1 Monty code |
 | decide | decision model, bounded answer, explicit "unsure" outcome |
-| llm | LLM call with a fixed prompt and a declared output schema |
+| llm | LLM call with a fixed prompt, a declared output schema and optionally a bounded toolset: specific tools declared in the node, max turns, budget (tokens or cost, time) |
 | agent | a persona with a goal, the workflow's declared tools and a budget |
 | tool | call an actuator or an N2 tool |
 | call workflow | call another workflow, wait for its outputs |

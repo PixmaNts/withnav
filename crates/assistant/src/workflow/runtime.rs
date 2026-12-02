@@ -96,6 +96,8 @@ pub enum Refusal {
     /// No durable owner grant exists for this version's exact permission set.
     #[error("workflow version {version} has no owner grant for its permissions")]
     VersionNotGranted { version: i64 },
+    #[error("workflow {workflow_id} has no effective mandate to process mail")]
+    NoMailAuthority { workflow_id: String },
 }
 
 /// What an observation did. Stored with the observation and returned again on a replay.
@@ -354,8 +356,15 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
     /// Check current admission before handing untrusted mail to the model.
     pub(crate) fn admission(&mut self) -> Result<std::result::Result<(), Refusal>> {
         let wf = self.workflow_id.clone();
-        self.store
-            .transact(|tx| Ok(admit_current(tx, &wf)?.map(|_| ())))
+        self.store.transact(|tx| admit_mail(tx, &wf))
+    }
+
+    /// A continuation may outlive its workflow's current version or active status.
+    pub(crate) fn has_continuations(&self) -> Result<bool> {
+        Ok(self.store.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM assistant_domain_entities c JOIN assistant_domain_entities r ON r.kind = 'run' AND r.id = c.id WHERE c.kind = ?1 AND r.parent_id = ?2)",
+            rusqlite::params![CONTINUATION_KIND, self.workflow_id], |row| row.get(0),
+        )?)
     }
 
     /// Observes one mail. A mail already observed by this workflow returns its recorded outcome
@@ -398,7 +407,7 @@ impl<C: Clock, X: ExtractionPort> InvoiceRuntime<C, X> {
                     outcome: record.outcome,
                 });
             }
-            if require_current && let Err(refusal) = admit_current(tx, &wf)? {
+            if require_current && let Err(refusal) = admit_mail(tx, &wf)? {
                 return Ok(Observed {
                     duplicate: false,
                     outcome: Outcome::Blocked { refusal },
@@ -652,7 +661,7 @@ fn new_id() -> String {
 }
 
 /// Length-prefixed so no choice of source or id can collide with another pair.
-fn observation_key(workflow_id: &str, mail: &UntrustedMail) -> String {
+pub(crate) fn observation_key(workflow_id: &str, mail: &UntrustedMail) -> String {
     format!(
         "{}:{}|{}:{}|{}",
         workflow_id.len(),
@@ -680,6 +689,22 @@ fn admit_current(
         }));
     };
     admit_version(tx, workflow_id, version, &workflow.persona_id)
+}
+
+fn admit_mail(tx: &Transaction<'_>, workflow_id: &str) -> Result<std::result::Result<(), Refusal>> {
+    let admission = match admit_current(tx, workflow_id)? {
+        Ok(admission) => admission,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    if [Effect::CreateItem, Effect::AttachEvidence, Effect::AskOwner]
+        .into_iter()
+        .all(|effect| admission.authority.permits(effect).is_err())
+    {
+        return Ok(Err(Refusal::NoMailAuthority {
+            workflow_id: workflow_id.into(),
+        }));
+    }
+    Ok(Ok(()))
 }
 
 /// The authority of a given (pinned) version: its own definition and grant, never the

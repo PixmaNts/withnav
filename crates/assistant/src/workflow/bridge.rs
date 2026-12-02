@@ -4,8 +4,9 @@ use std::{path::Path, time::Duration};
 
 use serde::Serialize;
 
+use super::definition::RUNTIME_ID;
 use super::extraction::{LocalExtraction, LocalExtractionError};
-use super::model::{Extraction, ExtractionError, ExtractionPort, SystemClock, UntrustedMail};
+use super::model::{Clock, Extraction, ExtractionError, ExtractionPort, UntrustedMail};
 use super::runtime::{InvoiceRuntime, Outcome};
 use crate::dirs::AssistantDirs;
 use crate::domain::DomainStore;
@@ -13,9 +14,19 @@ use crate::store::{WorkStore, WorkflowMailResult};
 
 const MAX_MAIL_PER_PASS: usize = 32;
 
+#[derive(Clone, Copy)]
+struct FixedClock(i64);
+impl Clock for FixedClock {
+    fn now(&self) -> i64 {
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BridgeReport {
     pub observed: usize,
+    pub reconciled_runs: usize,
+    pub resolved_decisions: usize,
     pub failures: Vec<String>,
 }
 
@@ -37,6 +48,7 @@ pub(super) trait Extractor {
 
 struct LocalAdapter {
     dirs: AssistantDirs,
+    model: Option<String>,
     adapter: Option<LocalExtraction>,
 }
 
@@ -48,7 +60,10 @@ impl Extractor for LocalAdapter {
         timeout: Duration,
     ) -> Result<Self::Output, LocalExtractionError> {
         if self.adapter.is_none() {
-            self.adapter = Some(LocalExtraction::start(self.dirs.clone())?);
+            self.adapter = Some(LocalExtraction::start_with_model(
+                self.dirs.clone(),
+                self.model.as_deref(),
+            )?);
         }
         self.adapter
             .as_ref()
@@ -61,13 +76,17 @@ impl Extractor for LocalAdapter {
 pub async fn run(
     dirs: &AssistantDirs,
     store: &WorkStore,
+    now: time::OffsetDateTime,
+    model: Option<&str>,
     timeout: Duration,
 ) -> Result<BridgeReport, Box<dyn std::error::Error + Send + Sync>> {
     let mut adapter = LocalAdapter {
         dirs: dirs.clone(),
+        model: model.map(str::to_owned),
         adapter: None,
     };
-    let result = run_with(&dirs.work_db(), store, timeout, &mut adapter).await;
+    let millis = i64::try_from(now.unix_timestamp_nanos() / 1_000_000)?;
+    let result = run_with(&dirs.work_db(), store, millis, timeout, &mut adapter).await;
     if let Some(adapter) = adapter.adapter {
         adapter.close().await;
     }
@@ -77,19 +96,76 @@ pub async fn run(
 pub(super) async fn run_with<E: Extractor>(
     path: &Path,
     store: &WorkStore,
+    now: i64,
     timeout: Duration,
     extractor: &mut E,
 ) -> Result<BridgeReport, Box<dyn std::error::Error + Send + Sync>> {
-    let workflows = DomainStore::open(path)?.workflows()?;
+    let domain = DomainStore::open(path)?;
+    let mut workflows = domain.workflows()?;
+    let mut order = std::collections::HashMap::new();
+    for workflow in &workflows {
+        order.insert(
+            workflow.id.clone(),
+            store.workflow_last_attempt(&workflow.id)?,
+        );
+    }
+    workflows.sort_by(|a, b| (order[&a.id], &a.id).cmp(&(order[&b.id], &b.id)));
     let mut report = BridgeReport::default();
     let mut remaining = MAX_MAIL_PER_PASS;
-    for workflow in workflows.into_iter().filter(|w| w.status == "active") {
+    for workflow in workflows {
         let mut runtime = InvoiceRuntime::open(
             path,
             &workflow.id,
-            SystemClock,
+            FixedClock(now),
             Facts(Extraction::Unrelated),
         )?;
+        if runtime.has_continuations()? {
+            match runtime.resume() {
+                Ok(resume) => {
+                    report.reconciled_runs += resume.reconciled_runs.len();
+                    report.resolved_decisions += resume.resolved_decisions.len();
+                    for (id, error) in resume.failed {
+                        report
+                            .failures
+                            .push(format!("workflow {} record {id}: {error}", workflow.id));
+                    }
+                    for id in resume.unmanaged_runs {
+                        report
+                            .failures
+                            .push(format!("workflow {} unmanaged run {id}", workflow.id));
+                    }
+                }
+                Err(error) => report
+                    .failures
+                    .push(format!("workflow {} resume: {error}", workflow.id)),
+            }
+        }
+        if workflow.status != "active" {
+            continue;
+        }
+        let versions = domain.workflow_versions(&workflow.id)?;
+        let current = versions
+            .iter()
+            .find(|v| Some(v.version) == workflow.current_version);
+        let is_invoice = current.is_some_and(|v| {
+            v.definition
+                .get("runtime")
+                .and_then(serde_json::Value::as_str)
+                == Some(RUNTIME_ID)
+                || v.definition_text
+                    .as_ref()
+                    .and_then(|t| t.parse::<toml::Table>().ok())
+                    .and_then(|t| {
+                        t.get("runtime")
+                            .and_then(toml::Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .as_deref()
+                    == Some(RUNTIME_ID)
+        });
+        if !is_invoice {
+            continue;
+        }
         match runtime.admission()? {
             Ok(()) => {}
             Err(refusal) => {
@@ -99,27 +175,10 @@ pub(super) async fn run_with<E: Extractor>(
                 continue;
             }
         }
-        match runtime.resume() {
-            Ok(resume) => {
-                for (id, error) in resume.failed {
-                    report
-                        .failures
-                        .push(format!("workflow {} record {id}: {error}", workflow.id));
-                }
-                for id in resume.unmanaged_runs {
-                    report
-                        .failures
-                        .push(format!("workflow {} unmanaged run {id}", workflow.id));
-                }
-            }
-            Err(error) => report
-                .failures
-                .push(format!("workflow {} resume: {error}", workflow.id)),
-        }
         if remaining == 0 {
             continue;
         }
-        for pending in store.workflow_pending(&workflow.id, remaining)? {
+        for pending in store.workflow_pending(&workflow.id, remaining.min(1))? {
             remaining -= 1;
             let mail = UntrustedMail::from_mail(&pending.source, &pending.mail);
             match runtime.observed(&mail) {
@@ -186,7 +245,7 @@ pub(super) async fn run_with<E: Extractor>(
                     break;
                 }
             };
-            let mut prepared = InvoiceRuntime::open(path, &workflow.id, SystemClock, facts)?;
+            let mut prepared = InvoiceRuntime::open(path, &workflow.id, FixedClock(now), facts)?;
             match prepared.observe_authorized(&mail) {
                 Ok(observed) => match observed.outcome {
                     Outcome::Blocked { refusal } => {

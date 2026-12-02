@@ -124,6 +124,35 @@ The model is the one `config.json` assigns to the `assistant` agent, or `--model
 extraction requires a loopback endpoint; the separate digest analysis does not enforce that
 restriction. Point its model at a local endpoint to keep its mail analysis on the machine.
 
+For invoice tracking, configure both a local chat model and a local SystemOne-compatible
+Instinct endpoint in the assistant's own `config/models.json`:
+
+```json
+{
+  "providers": {
+    "local": {"base_url": "http://127.0.0.1:8080/v1", "api_key_env": "ASSISTANT_LOCAL_KEY"},
+    "instinct": {"base_url": "http://127.0.0.1:8081/v1", "api_key_env": "ASSISTANT_INSTINCT_KEY"}
+  },
+  "models": {
+    "local/chat": {"provider": "local", "model": "chat", "context_window": 32768, "supports_tools": true},
+    "instinct/judge": {"provider": "instinct", "model": "judge", "api": "systemone"}
+  }
+}
+```
+
+Assign them in `config/config.json`:
+
+```json
+{"default_agent":"assistant", "agents":{"assistant":{"model":"local/chat"}},
+ "layers":{"instinct":"instinct/judge"}}
+```
+
+Set both named environment variables for the service to the keys expected by the local servers
+(if they require no key, use a non-secret placeholder). Instinct is called at
+`http://127.0.0.1:8081/v1/systemone`; it is not an OpenAI chat-completions endpoint. Invoice
+extraction and Instinct require numeric loopback HTTP endpoints, no custom headers, and no
+fallback. A local forwarding proxy can still send mail elsewhere; operate trusted services.
+
 ### Demonstration
 
 Scripted, with no model and no network beyond localhost (each `tick` is a separate process,

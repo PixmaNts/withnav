@@ -1,13 +1,20 @@
 //! Bounded delivery of durably admitted mail to explicitly authorized invoice workflows.
 
-use std::{path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    time::{Duration, Instant},
+};
 
+use instinct_flow::{BoxFuture, DecisionClient, InputError, InputSource, InputValue};
 use serde::Serialize;
+use tokio_util::sync::CancellationToken;
 
 use super::definition::RUNTIME_ID;
 use super::extraction::{LocalExtraction, LocalExtractionError};
 use super::model::{Clock, Extraction, ExtractionError, ExtractionPort, UntrustedMail};
 use super::runtime::{InvoiceRuntime, Outcome};
+use crate::decision_flows::{self, DecisionFlow, DecisionProposal};
 use crate::dirs::AssistantDirs;
 use crate::domain::DomainStore;
 use crate::store::{WorkStore, WorkflowMailResult};
@@ -35,6 +42,147 @@ impl ExtractionPort for Facts {
     fn extract(&self, _: &UntrustedMail) -> Result<Extraction, ExtractionError> {
         Ok(self.0.clone())
     }
+}
+
+struct Evidence(BTreeMap<String, InputValue>);
+
+pub(super) fn production_client(dirs: &AssistantDirs) -> Box<dyn DecisionClient> {
+    use withnav_harness::provider::assignments::{AssignmentResolver, Layer, LayerAssignment};
+    let client = (|| -> anyhow::Result<_> {
+        dirs.check_apart_from_withnav()?;
+        let settings = withnav_harness::settings::load(&dirs.config_dir)?;
+        let models = withnav_harness::provider::config::ModelsConfig::load(&dirs.models_path())?;
+        let assignment = match AssignmentResolver::new(&models, &settings)
+            .layer_assignment(Layer::Instinct)
+            .map_err(anyhow::Error::msg)?
+        {
+            LayerAssignment::Enabled(assignment) => *assignment,
+            LayerAssignment::Disabled(_) => anyhow::bail!("instinct assignment unavailable"),
+        };
+        withnav_harness::flows::client::WithNavDecisionClient::local(assignment, &dirs.config_dir)
+    })();
+    match client {
+        Ok(client) => Box::new(client),
+        Err(_) => {
+            tracing::warn!("local instinct unavailable");
+            Box::new(withnav_harness::flows::client::UnavailableClient)
+        }
+    }
+}
+
+#[cfg(test)]
+mod client_tests {
+    use super::*;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    #[tokio::test]
+    async fn configured_instinct_is_snapshotted_and_only_contacts_numeric_loopback() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/systemone"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"answers":{"assess":{"type":"noul","noul":0.98}}}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(&tmp.path().join("home")).unwrap();
+        dirs.create().unwrap();
+        std::fs::write(dirs.models_path(), serde_json::json!({"providers":{"fake":{"base_url":format!("{}/v1",server.uri())}},"models":{"fake/judge":{"provider":"fake","model":"judge","api":"systemone"}}}).to_string()).unwrap();
+        std::fs::write(
+            dirs.config_dir.join("config.json"),
+            serde_json::json!({"layers":{"instinct":"fake/judge"}}).to_string(),
+        )
+        .unwrap();
+        withnav_harness::provider::auth::set_key(&dirs.config_dir, "fake", "fake").unwrap();
+        let models =
+            withnav_harness::provider::config::ModelsConfig::load(&dirs.models_path()).unwrap();
+        let settings = withnav_harness::settings::load(&dirs.config_dir).unwrap();
+        let resolved =
+            withnav_harness::provider::assignments::AssignmentResolver::new(&models, &settings)
+                .layer_assignment(withnav_harness::provider::assignments::Layer::Instinct)
+                .unwrap();
+        assert!(
+            matches!(
+                resolved,
+                withnav_harness::provider::assignments::LayerAssignment::Enabled(_)
+            ),
+            "{resolved:?}"
+        );
+        let client = production_client(&dirs);
+        assert_ne!(
+            client.identity().model,
+            "unavailable",
+            "local fixture configuration must resolve"
+        );
+        std::fs::write(dirs.config_dir.join("config.json"), "not json").unwrap();
+        let inputs = Evidence(BTreeMap::from([input(
+            "mail.evidence",
+            "invoice 123".into(),
+        )]));
+        assert_eq!(
+            decision_flows::evaluate(
+                DecisionFlow::InvoiceClassification,
+                &inputs,
+                client.as_ref(),
+                Instant::now() + Duration::from_secs(2),
+                &CancellationToken::new()
+            )
+            .await,
+            Ok(DecisionProposal::Invoice)
+        );
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["model"], "judge");
+        assert!(body["state"].as_str().unwrap().contains("invoice 123"));
+    }
+
+    #[tokio::test]
+    async fn nonlocal_instinct_is_unavailable_before_any_model_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(&tmp.path().join("home")).unwrap();
+        dirs.create().unwrap();
+        std::fs::write(dirs.models_path(), serde_json::json!({"providers":{"fake":{"base_url":"http://example.invalid/v1"}},"models":{"fake/judge":{"provider":"fake","model":"judge","api":"systemone"}}}).to_string()).unwrap();
+        std::fs::write(
+            dirs.config_dir.join("config.json"),
+            serde_json::json!({"layers":{"instinct":"fake/judge"}}).to_string(),
+        )
+        .unwrap();
+        withnav_harness::provider::auth::set_key(&dirs.config_dir, "fake", "fake").unwrap();
+        let client = production_client(&dirs);
+        assert_eq!(client.identity().model, "unavailable");
+    }
+}
+
+impl InputSource for Evidence {
+    fn collect<'a>(
+        &'a self,
+        _: &'a [String],
+        _: &'a CancellationToken,
+        _: Instant,
+    ) -> BoxFuture<'a, Result<BTreeMap<String, InputValue>, InputError>> {
+        Box::pin(async move { Ok(self.0.clone()) })
+    }
+}
+
+fn input(name: &str, text: String) -> (String, InputValue) {
+    (
+        name.into(),
+        InputValue {
+            value: Some(text.into()),
+            cut: false,
+            redacted: false,
+        },
+    )
+}
+
+fn mail_evidence(mail: &UntrustedMail) -> String {
+    serde_json::json!({"sender": mail.sender, "subject": mail.subject, "body": mail.body})
+        .to_string()
 }
 
 pub(super) trait Extractor {
@@ -86,19 +234,75 @@ pub async fn run(
         adapter: None,
     };
     let millis = i64::try_from(now.unix_timestamp_nanos() / 1_000_000)?;
-    let result = run_with(&dirs.work_db(), store, millis, timeout, &mut adapter).await;
+    let client = production_client(dirs);
+    let result = run_with_client(
+        &dirs.work_db(),
+        store,
+        millis,
+        timeout,
+        &mut adapter,
+        client.as_ref(),
+    )
+    .await;
     if let Some(adapter) = adapter.adapter {
         adapter.close().await;
     }
     result
 }
 
+#[cfg(test)]
 pub(super) async fn run_with<E: Extractor>(
     path: &Path,
     store: &WorkStore,
     now: i64,
     timeout: Duration,
     extractor: &mut E,
+) -> Result<BridgeReport, Box<dyn std::error::Error + Send + Sync>> {
+    run_with_client(path, store, now, timeout, extractor, &TestClient).await
+}
+
+#[cfg(test)]
+struct TestClient;
+
+#[cfg(test)]
+impl DecisionClient for TestClient {
+    fn capabilities(&self) -> instinct_flow::Capabilities {
+        instinct_flow::Capabilities { images: false }
+    }
+    fn identity(&self) -> instinct_flow::ClientIdentity {
+        instinct_flow::ClientIdentity {
+            model: "scripted".into(),
+            variant: None,
+        }
+    }
+    fn decide<'a>(
+        &'a self,
+        _: instinct_flow::protocol::DecisionRequest<'a>,
+        _: &'a CancellationToken,
+        _: Instant,
+    ) -> BoxFuture<
+        'a,
+        Result<instinct_flow::protocol::DecisionResponse, instinct_flow::DecisionError>,
+    > {
+        Box::pin(async {
+            Ok(instinct_flow::protocol::DecisionResponse {
+                answers: BTreeMap::from([(
+                    "assess".into(),
+                    instinct_flow::protocol::Answer::Noul { noul: 1.0 },
+                )]),
+                usage: None,
+            })
+        })
+    }
+}
+
+pub(super) async fn run_with_client<E: Extractor>(
+    path: &Path,
+    store: &WorkStore,
+    now: i64,
+    timeout: Duration,
+    extractor: &mut E,
+    client: &dyn DecisionClient,
 ) -> Result<BridgeReport, Box<dyn std::error::Error + Send + Sync>> {
     let domain = DomainStore::open(path)?;
     let mut workflows = domain.workflows()?;
@@ -245,8 +449,87 @@ pub(super) async fn run_with<E: Extractor>(
                     break;
                 }
             };
-            let mut prepared = InvoiceRuntime::open(path, &workflow.id, FixedClock(now), facts)?;
-            match prepared.observe_authorized(&mail) {
+            if let Err(refusal) = runtime.admission()? {
+                report
+                    .failures
+                    .push(format!("workflow {}: {refusal}", workflow.id));
+                continue;
+            }
+            let extraction = match facts.extract(&mail) {
+                Ok(extraction) if extraction.validate().is_ok() => extraction,
+                _ => {
+                    store.workflow_result(&workflow.id, &pending, WorkflowMailResult::Invalid)?;
+                    report.failures.push(format!(
+                        "workflow {} mail {}/{}: invalid extraction",
+                        workflow.id, mail.source, mail.message_id
+                    ));
+                    continue;
+                }
+            };
+            let cancel = CancellationToken::new();
+            let deadline = Instant::now() + timeout;
+            let evidence = mail_evidence(&mail);
+            let mut receipt_candidate = None;
+            let decision = match &extraction {
+                Extraction::Invoice(_) | Extraction::Unrelated => {
+                    let inputs = Evidence(BTreeMap::from([input("mail.evidence", evidence)]));
+                    match decision_flows::evaluate(
+                        DecisionFlow::InvoiceClassification,
+                        &inputs,
+                        client,
+                        deadline,
+                        &cancel,
+                    )
+                    .await
+                    {
+                        Ok(DecisionProposal::Invoice)
+                            if matches!(extraction, Extraction::Invoice(_)) =>
+                        {
+                            Ok(())
+                        }
+                        Ok(_) => Err("invoice classification needs review"),
+                        Err(_) => Err("invoice classification unavailable"),
+                    }
+                }
+                Extraction::Receipt(receipt) => {
+                    receipt_candidate = runtime.receipt_candidate(receipt)?;
+                    if let Some(candidate) = &receipt_candidate {
+                        let inputs = Evidence(BTreeMap::from([
+                            input("receipt.evidence", evidence),
+                            input("invoice.evidence", candidate.evidence.clone()),
+                        ]));
+                        match decision_flows::evaluate(
+                            DecisionFlow::ReceiptMatching,
+                            &inputs,
+                            client,
+                            deadline,
+                            &cancel,
+                        )
+                        .await
+                        {
+                            Ok(DecisionProposal::ReceiptMatch) => Ok(()),
+                            Ok(_) => Err("receipt match needs review"),
+                            Err(_) => Err("receipt matching unavailable"),
+                        }
+                    } else {
+                        Ok(())
+                    }
+                }
+            };
+            if let Err(reason) = decision {
+                let observed = runtime.record_unchecked(&mail, reason)?;
+                if !matches!(observed.outcome, Outcome::Blocked { .. }) {
+                    store.workflow_result(&workflow.id, &pending, WorkflowMailResult::Done)?;
+                }
+                report.failures.push(format!(
+                    "workflow {} mail {}/{}: unchecked: {reason}",
+                    workflow.id, mail.source, mail.message_id,
+                ));
+                continue;
+            }
+            let mut prepared =
+                InvoiceRuntime::open(path, &workflow.id, FixedClock(now), Facts(extraction))?;
+            match prepared.observe_decided(&mail, receipt_candidate.as_ref()) {
                 Ok(observed) => match observed.outcome {
                     Outcome::Blocked { refusal } => {
                         if prepared.observed(&mail)?.is_some() {

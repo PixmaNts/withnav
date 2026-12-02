@@ -1,5 +1,5 @@
 //! Explicit System One transport with bounded admission and secret-free diagnostics.
-use crate::{protocol::*, BoxFuture};
+use crate::{BoxFuture, protocol::*};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -225,6 +225,39 @@ impl SystemOneClient {
         deadline: Duration,
         headers: BTreeMap<String, String>,
     ) -> Result<Self, ClientError> {
+        Self::build(endpoint, model, key, deadline, headers, false)
+    }
+
+    /// A local-only transport: no ambient proxy, DNS, redirects or custom headers.
+    pub fn local(
+        endpoint: url::Url,
+        model: String,
+        key: String,
+        deadline: Duration,
+    ) -> Result<Self, ClientError> {
+        if endpoint.scheme() != "http"
+            || !endpoint
+                .host_str()
+                .and_then(|host| {
+                    host.trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .ok()
+                })
+                .is_some_and(|ip| ip.is_loopback())
+        {
+            return Err(ClientError);
+        }
+        Self::build(endpoint, model, key, deadline, BTreeMap::new(), true)
+    }
+
+    fn build(
+        endpoint: url::Url,
+        model: String,
+        key: String,
+        deadline: Duration,
+        headers: BTreeMap<String, String>,
+        local: bool,
+    ) -> Result<Self, ClientError> {
         if !matches!(endpoint.scheme(), "http" | "https")
             || !endpoint.username().is_empty()
             || endpoint.password().is_some()
@@ -244,9 +277,10 @@ impl SystemOneClient {
             value.set_sensitive(true);
             map.insert(name, value);
         }
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
+            .retry(reqwest::retry::never());
+        let client = if local { builder.no_proxy() } else { builder }
             .build()
             .map_err(|_| ClientError)?;
         Ok(Self {
@@ -416,6 +450,27 @@ pub fn validate_answers(questions: &Questions, answers: &Answers) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_transport_rejects_non_loopback_and_credential_urls() {
+        for url in [
+            "http://example.invalid/systemone",
+            "http://localhost/systemone",
+            "https://127.0.0.1/systemone",
+            "http://u:p@127.0.0.1/systemone",
+            "http://127.0.0.1/systemone?token=x",
+        ] {
+            assert!(
+                SystemOneClient::local(
+                    url.parse().unwrap(),
+                    "m".into(),
+                    "k".into(),
+                    Duration::from_secs(1)
+                )
+                .is_err(),
+                "{url}"
+            );
+        }
+    }
     #[test]
     fn answer_validation_is_request_relative() {
         let q = Questions::from([(

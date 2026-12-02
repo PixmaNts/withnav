@@ -96,4 +96,32 @@ mod tests {
         assert!(activate(runtime.store_mut(), &owner, PROPOSAL, &effects, &effects, 3).is_err());
         assert!(runtime.admission().unwrap().is_ok());
     }
+
+    #[test]
+    fn edited_version_is_the_one_runtime_admits_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("work.db");
+        let mut store = DomainStore::open(&path).unwrap();
+        let owner = OwnerGrant::authenticated("web").unwrap();
+        let effects = permissions();
+        activate(&mut store, &owner, PROPOSAL, &effects, &effects, 1).unwrap();
+        let edit = super::super::edit::start(&mut store, ID, "remind-before-4", 2).unwrap();
+        let edit_id = edit.view()["id"].as_str().unwrap().to_owned();
+        super::super::edit::clarify(&mut store, &edit_id, "new-invoices", 3).unwrap();
+        super::super::edit::activate(&mut store, &edit_id, &owner, false, 4).unwrap();
+        assert_eq!(store.workflows().unwrap()[0].current_version, Some(2));
+        drop(store);
+        let mut runtime = InvoiceRuntime::open(&path, ID, SystemClock, NoExtraction).unwrap();
+        assert!(runtime.admission().unwrap().is_ok());
+        let versions = runtime.store().workflow_versions(ID).unwrap();
+        assert!(
+            mandate::version_granted(
+                runtime.store().connection(),
+                ID,
+                2,
+                versions[1].permissions.as_ref().unwrap()
+            )
+            .unwrap()
+        );
+    }
 }

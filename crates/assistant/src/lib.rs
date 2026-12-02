@@ -17,6 +17,7 @@ pub mod domain;
 pub mod facts;
 pub mod host;
 pub mod mailbox;
+pub mod pairing;
 pub mod personas;
 pub mod profile;
 pub mod routine;

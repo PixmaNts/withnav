@@ -5,6 +5,38 @@
 
 use axum::http::{HeaderMap, header};
 
+pub(crate) const SESSION_COOKIE: &str = "assistant_session";
+
+pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .find_map(|(name, value)| (name == SESSION_COOKIE && !value.is_empty()).then_some(value))
+}
+
+pub(crate) fn origin_allowed(headers: &HeaderMap) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    origins.next().is_none()
+        && headers.get(header::HOST).is_some_and(|host| {
+            origin
+                .to_str()
+                .ok()
+                .zip(host.to_str().ok())
+                .is_some_and(|(origin, host)| {
+                    !host.is_empty()
+                        && ["http://", "https://"]
+                            .iter()
+                            .any(|scheme| origin.strip_prefix(scheme) == Some(host))
+                })
+        })
+}
+
 /// Refuse short or malformed tokens before starting a listener.
 pub fn validate_token(token: &str) -> Result<(), &'static str> {
     if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_graphic()) {

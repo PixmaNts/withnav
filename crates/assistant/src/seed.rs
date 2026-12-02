@@ -21,6 +21,39 @@ pub enum Dataset {
     Empty,
 }
 
+/// Attach a late receipt and record its arrival without changing the item's status.
+pub fn late_receipt(dirs: &AssistantDirs, item_id: &str, now: i64) -> anyhow::Result<String> {
+    dirs.check_apart_from_withnav()?;
+    let db = dirs.work_db();
+    anyhow::ensure!(db.is_file(), "run seed or serve first");
+    let mut store = DomainStore::open(&db)?;
+    let item = store.item(item_id)?.context("fixture item not found")?;
+    let id = format!("receipt-{}", ulid::Ulid::generate());
+    store.add_evidence(
+        &Evidence {
+            id: id.clone(),
+            item_id: item.id.clone(),
+            kind: "receipt".into(),
+            label: "Receipt".into(),
+            reference: "fixture:late-receipt".into(),
+            at: now,
+        },
+        now,
+    )?;
+    store.add_activity(
+        &Activity {
+            id: ulid::Ulid::generate().to_string(),
+            item_id: Some(item.id),
+            persona_id: Some(item.persona_id),
+            description: "Receipt arrived and was attached; the item stays done".into(),
+            routine: false,
+            at: now,
+        },
+        now,
+    )?;
+    Ok(id)
+}
+
 /// Seed only a fresh assistant home. Failed attempts leave their files in place and cannot be
 /// retried over: this prevents a partial seed from overwriting anything subsequently added.
 pub fn seed(dirs: &AssistantDirs, dataset: Dataset, now: i64) -> anyhow::Result<()> {

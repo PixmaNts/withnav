@@ -45,7 +45,11 @@ export function DevBar({ onDatasetSwitch }: { onDatasetSwitch: () => void }) {
   const sim = useSimulate();
   const setData = useSetDataset();
   const { choice, mode, setChoice } = useTheme();
-  const [open, setOpen] = useState(() => (typeof localStorage !== "undefined" ? localStorage.getItem("assistant.devbar") !== "closed" : true));
+  // Collapsed by default on a phone, where it would push the app below the fold.
+  const [open, setOpen] = useState(() => {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem("assistant.devbar") : null;
+    return saved ? saved === "open" : !window.matchMedia("(max-width: 640px)").matches;
+  });
   const toggle = () => {
     setOpen(!open);
     try {

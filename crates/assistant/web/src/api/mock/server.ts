@@ -112,7 +112,8 @@ export function createMockApi(initial?: Partial<{ state: S.State; dataset: Datas
       return out(D.sources(state).find((x) => x.id === id)!);
     },
 
-    workflows: () => out(D.workflows(state)),
+    // Empty data: every source checks fine, so no workflow is failing.
+    workflows: () => out(isEmpty() ? D.workflows(state).map((w) => (w.state === "failing" ? { ...w, state: "active" as const, last_run: "Today · nothing new" } : w)) : D.workflows(state)),
     workflow: async (id) => {
       const w = D.workflows(state).find((x) => x.id === id);
       if (!w) throw new NotFound(`workflow ${id}`);
@@ -194,9 +195,9 @@ export function createMockApi(initial?: Partial<{ state: S.State; dataset: Datas
             return { narration: "Recovered without intervention. The approval request is withdrawn." };
           }
           case "telegram_answer": {
-            // The owner answers the oldest open question in Telegram: the web must show the
+            // The owner answers the latest open question in Telegram: the web must show the
             // answer and where it came from, without a second record.
-            const open = D.decisions(state).filter((d) => d.state === "open").sort((a, b) => a.asked_at.localeCompare(b.asked_at));
+            const open = D.decisions(state).filter((d) => d.state === "open").sort((a, b) => b.asked_at.localeCompare(a.asked_at));
             const d = open.find((x) => x.kind !== "your_move") ?? open[0];
             if (!d) return { narration: "Nothing is open in Telegram." };
             const opt = d.options[0]!;

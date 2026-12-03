@@ -1,114 +1,181 @@
 # Technical specification 2: data and storage
 
-Status: **Proposed**, 2026-12-03. Product specification: [assistant-engine.md](../assistant-engine.md)
-(section 9). Decision record: [ADR 0018](../../adr/0018-assistant-sqlite-storage.md). Settled with
-the owner in the technical grill of 2026-12-03.
+Status: **Proposed**, 2026-12-03, revised after the Astra and Fable reviews. Product specification:
+[assistant-engine.md](../assistant-engine.md) (section 9). Decision record:
+[ADR 0018](../../adr/0018-assistant-sqlite-storage.md). Settled with the owner in the technical
+grill of 2026-12-03.
 
 ## 1. Choices
 
 | Question | Choice | Why |
 | --- | --- | --- |
 | Engine | **SQLite**, WAL mode (readers never block the writer) | one file, nothing else to run on the host, simple backups; one owner and a few workers never need concurrent writers |
-| Files | **`engine.db`** for everything the engine coordinates; persona conversation history stays in the shared harness's own store; browser pairing stays in `browser.db` | admission and checkpoints must be single transactions (zoom 1), which is impossible across files |
-| Key-value data | **Key-value tables inside `engine.db`**, not a separate key-value engine | see section 2 |
-| Access from Rust | **`rusqlite`** (synchronous, already used): one writer connection that serializes writes, several reader connections | SQLite allows one writer anyway; an async layer would add threads behind the scenes for no gain |
-| JSON | stored **as text**; fields that are searched often are copied into indexed columns | readable with the `sqlite3` tool when debugging; volumes are small (thousands of rows per month) |
-| Existing data | **fresh schema**; the invoice proof of concept never ran on real data | no migration of the current tables |
-| Migrations | numbered SQL files embedded in the binary, applied at startup in one transaction, forward only, database copied before each migration | a failed migration leaves the previous file intact |
-| Instrumentation | every transaction is timed (tracing spans), with counters per store | measure before scaling or changing engine (owner, 2026-12-03) |
+| Files | **`engine.db`** for everything the engine coordinates (including the Telegram outbox and pairing state of today's code); persona conversation history stays in the shared harness's own store; browser pairing stays in `browser.db` | admission, checkpoints and effect outcomes must be single transactions (zoom 1), impossible across files |
+| Key-value data | **Key-value tables inside `engine.db`**, not a separate key-value engine | section 2 |
+| Access from Rust | **`rusqlite`** (already used): **one writer thread** that receives write jobs through a channel and acknowledges each commit, plus read-only connections | SQLite allows one writer anyway; the harness already has this pattern for its session store, to reuse; today's assistant code opens three separate write connections, which this replaces |
+| JSON | stored **as text**; frequently searched fields copied to indexed columns | readable with `sqlite3`; small volumes |
+| Existing data | **fresh schema**; the invoice proof of concept never ran on real data | no migration of current tables; their proven logic (atomic mail c‍ursor, Telegram outbox states) is kept |
+| Migrations | numbered SQL files embedded in the binary, applied at startup before any worker, backup or source starts | section 6 |
+| Instrumentation | every transaction is timed (tracing spans), plus the writer's queue delay, WAL size and oldest reader age | measure before scaling (owner, 2026-12-03) |
+
+### 1.1 Connection settings, asserted on every connection at startup
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| `journal_mode` | `WAL` | readers do not block the writer |
+| `synchronous` | `FULL` | a commit is on disk before it is acknowledged; otherwise a power cut can lose "effect dispatching" after the effect left, and the engine would send again. Costs a few milliseconds per commit, negligible here (owner, 2026-12-03) |
+| `foreign_keys` | `ON` | relations in section 3 are enforced |
+| `auto_vacuum` | `INCREMENTAL`, set when the file is created | otherwise the purge's vacuum frees nothing |
+| `journal_size_limit` | e.g. 64 MB | bounds the WAL file after checkpoints |
+| `busy_timeout` | readers only | the single writer never waits on another writer |
 
 ## 2. Why no separate key-value engine
 
 The owner asked whether loosely structured data (persona memory, private key-value spaces,
-workflow definitions, settings) should live in a key-value database. It does live in **key-value
-tables**, inside `engine.db`:
+workflow definitions, settings) should live in a key-value database. It lives in **key-value
+tables** inside `engine.db`:
 
-- **Same speed at this size.** A lookup by primary key in SQLite is a single B-tree search, as in a
+- **Same speed at this size.** A lookup by primary key in SQLite is one B-tree search, as in a
   dedicated key-value engine; the difference is invisible below millions of entries.
-- **Atomicity.** Several of these writes must commit together with engine state: a persona memory
-  update during a run, the activation of a definition and the consumption of its card, a secret
-  rotation and the grant that uses it. Two databases cannot share a transaction.
-- **One backup, one migration path, one tool to inspect.**
+- **Atomicity.** Several of these writes must commit together with engine state: a memory update
+  during a run, the activation of a definition and the consumption of its card, a secret rotation
+  and the grant that uses it. Two databases cannot share a transaction.
+- **One backup, one migration path, one inspection tool.**
 
-Not everything "loose" is schemaless, though: **definitions** need versions and a content hash
-(cards are bound to the exact change, product spec 6.3), and **secrets** need encryption, scope and
-lifetime. They are stored as JSON documents with a few structured columns around them.
+Definitions and secrets are not schemaless: definitions need versions and a content hash (cards
+bind to the exact change), secrets need encryption, scope and lifetime.
 
 ## 3. Data model
 
 ```mermaid
 erDiagram
     SOURCE ||--o{ EVENT : emits
-    SOURCE ||--o{ SOURCE_CHECK : "health"
-    EVENT ||--o{ RUN : starts
-    WORKFLOW ||--o{ WORKFLOW_VERSION : has
-    WORKFLOW_VERSION ||--o{ RUN : "pinned by"
-    WORKFLOW ||--o{ SUBSCRIPTION : "subscribes to kinds"
+    EVENT |o--o{ RUN : "starts (none for calls)"
+    WORKFLOW ||--o{ DEFINITION_VERSION : has
+    DEFINITION_VERSION |o--o{ RUN : "pinned by (none while held)"
+    WORKFLOW ||--o{ SUBSCRIPTION : "receives kinds"
     RUN ||--o{ NODE_RESULT : checkpoints
-    RUN ||--o{ EFFECT : records
+    RUN |o--o{ EFFECT : "records (or a task session)"
     RUN |o--o{ RUN : "child of"
     RUN ||--o{ OUTPUT : writes
-    RUN |o--o| TASK : "attached to"
-    TASK ||--o{ TASK : "sub-task"
-    PERSONA ||--o{ TASK : "assigned"
-    PERSONA ||--o{ KV_ENTRY : "private space"
-    WORKFLOW ||--o{ KV_ENTRY : "private space"
-    CARD }o--|| RUN : "asked by"
-    GRANT }o--|| PERSONA : "held by"
-    GRANT }o--|| WORKFLOW : "on"
-    SECRET }o--o| PERSONA : "scoped to"
-    SECRET }o--o| WORKFLOW : "scoped to"
-    SCHEDULE ||--o{ EVENT : "emits (clock)"
+    TASK |o--o{ RUN : "owns (many runs)"
+    TASK |o--o{ TASK : "sub-task"
+    PERSONA |o--o{ TASK : "assigned (else owner)"
+    TASK |o--o{ EFFECT : "records (task session)"
+    CHANGE ||--o| CARD : "approved by"
+    RUN |o--o{ CARD : "asks (none for structural)"
+    EFFECT |o--o| TASK : "incident"
+    PERSONA ||--o{ USAGE : "per day"
 ```
 
-| Table | Holds | Key columns (indexed) | JSON document |
+Grants, secrets and key-value entries have **typed owners** (a persona, a workflow, an input or a
+connector) stored as (owner kind, owner id) pairs, so the diagram does not draw them.
+
+| Table | Holds | Key columns and constraints | JSON document |
 | --- | --- | --- | --- |
-| `source` | inputs: mail account, webhook, clock, extension | id, kind | configuration (no secret values) |
-| `source_check` | health per check: checked / couldn't check | source, at | error detail |
-| `event` | admitted events | (source, event_id) unique, kind, admission sequence, received | payload (extracted fields only for mail), evidence reference |
-| `event_conflict` | same id, different content | source, event_id | both versions |
-| `workflow` | identity, linked persona, mode, enabled / disabled / invalid, failure counter | id | — |
-| `workflow_version` | one row per saved definition | workflow, version, content hash | the definition graph |
-| `subscription` | which workflow receives which event kind | (kind, workflow) | condition (N0) |
-| `run` | state, claim owner and expiry, admission sequence, remaining allowance, parent run, request id, attached task | state, workflow, sequence, request id unique | — |
-| `node_result` | one row per finished node (per loop iteration) | (run, node, iteration) unique | result, masked input, model / tokens / cost |
-| `effect` | effect records | effect key unique (run, node, iteration, attempt), state | arguments, outcome, Message-ID |
-| `output` | workflow outputs: latest = current fact, history = journal | workflow, triggering event time, schema version | value |
-| `task` | kanban tasks | state, assignee, creator, type, parent, lock owner and expiry, expiry date (suggestions) | data, result, evidence |
-| `card` | authorization requests | request id unique, state, expires at, change hash | context, options, answer |
-| `persona` | role, enabled / paused, daily budget and usage | id | settings (tools, skills) |
-| `grant` | rights: input → workflow, persona → workflow (execute, read outputs), persona → tool | holder, target, right, expires at, revoked at | conditions |
-| `secret` | encrypted values | name + scope unique, expires at | — (value is an encrypted blob) |
-| `kv_entry` | private key-value spaces and memory | (owner, key) unique, size | value |
+| `source` | inputs: mail account, webhook, clock, extension; **read c‍ursor** (monotonic, advanced in the admission transaction); one-row current health (checked / couldn't check, last success, last error) | id, kind | configuration (no secret values) |
+| `event` | admitted events | **unique (source, event_id)**; kind, kind version, trust, occurred, received, **admission sequence**, **content hash** (never purged) | payload (for mail: extracted fields only), evidence reference |
+| `event_conflict` | same id, different content | source, event_id | both hashes, purgeable contents |
+| `rejected_event` | mails rejected by the injection filter, for review | source, event_id, review state | reason, evidence reference |
+| `workflow` | identity, linked persona, mode, state (enabled / disabled / invalid), **active version**, failure streak | id | — |
+| `definition_version` | every saved definition of a workflow, persona, input or extension | (target kind, target, version) unique, **content hash** | the definition |
+| `change` | a proposed structural change awaiting its card | target kind and id, **base version**, proposed content hash | proposed definition |
+| `subscription` | which workflow receives which event kind | unique (kind, workflow) | condition (N0) |
+| `run` | one per (event, workflow) or per call | **unique (event, workflow)** for event runs; **unique (caller, request_id)** for calls, with an arguments hash; state, workflow, pinned version (null while held), admission sequence, **claim owner, claim generation, claim expiry**, next node and iteration, wait reason (card or child), cancel requested, call depth, parent run, owning task, **remaining execution allowance**, terminal state, failure cause, finished sequence | — |
+| `node_result` | one per finished node and loop iteration | unique (run, node, iteration) | result, masked input, model, tokens, cost |
+| `effect` | effect records | **unique effect key**; owner: (run, node, iteration, attempt) or (task, session, call); effect class, state, verification data (Message-ID, sending account), **incident task id** (unique) | arguments, outcome |
+| `output` | workflow outputs; latest = current fact, history = journal | run, workflow, output name, **triggering time** (event occurred, or call time for called runs), admission sequence as tiebreak, schema version, expiry from the workflow's retention | value |
+| `task` | kanban tasks (zoom 4) | state, type, assignee (persona or owner), creator, parent, **lock owner, lock generation, lock expiry**, due date, expiry, waiting keys (indexed) | data, result, evidence |
+| `card` | authorization requests | **request id unique**; change or (run, node, iteration) — **at most one pending card per (run, node, iteration)**; state, sent at, **expires at**, answered at, answering surface, **applied at**, urgent, Telegram message id | context, options with per-option tokens, answer |
+| `persona` | role, enabled / paused | id | settings (tools, skills) |
+| `usage` | model cost and delivered tasks per persona, per day and per hour | unique (persona, day, hour) | — |
+| `grant` | rights | typed holder, typed target, right, expires at (date or end of a task), revoked at | conditions |
+| `secret` | encrypted values | unique (name, owner kind, owner id); key id, expires at (date or end of a task) | — (value is an authenticated-encryption blob) |
+| `kv_entry` | private key-value spaces and memory | unique (owner kind, owner id, key), size | value |
 | `schedule` | clock entries and reminders | next due, catch-up policy | payload of the event to emit |
 | `setting` | deployer settings | key | value |
+| Telegram tables | today's outbox (queued / sending / sent / ambiguous / failed, unique keys), card tokens, chat state, inbox; Ask dispatch | as today | as today |
 
 Persona folders are real directories on disk, one per persona, outside the database.
 
-## 4. Retention and maintenance
+Indexes beyond the uniques: eligible runs by (state, admission sequence); claims and task locks by
+expiry; outputs by (workflow, output name, triggering time, admission sequence); waiting tasks by
+their waiting keys; cards and grants by expiry.
 
-- A daily maintenance job removes event payloads, node inputs and outputs and effect arguments
-  older than 30 days (shorter for workflows marked sensitive), keeping the evidence references and
-  the state rows. Then it runs SQLite's incremental vacuum to give the space back.
-- Kanban tasks, outputs, definitions, grants and cards are not purged by age.
+## 4. Writer, contention and WAL
 
-## 5. Backups
+- **One writer thread** owns the only write connection. Every write is a job: a closure that runs
+  in one transaction; the caller waits for the acknowledgement. The queue is bounded; its delay is
+  measured separately from transaction time.
+- **Claim and lock renewals must never wait behind a long job.** Long jobs (purge, migration of a
+  definition) are split into short batches, and claim and lock lifetimes (minutes) are far longer
+  than any transaction (milliseconds).
+- **WAL growth.** A checkpoint (copying committed WAL pages back into the database) cannot pass the
+  oldest open reader. Read transactions are kept short (history pages read in pages, never hold a
+  transaction open), a periodic checkpoint truncates the WAL, and WAL size and oldest reader age are
+  measured.
 
-- Every night, SQLite's online backup API writes a consistent copy of `engine.db` while the engine
-  runs, into a backup folder whose location is a deployment setting (on the target host: the
-  folder covered by the host's own backups).
-- The vault key is **never** stored in that folder (product spec 7.5); a backup without it reveals
-  no secret.
-- The copy taken before each migration is kept until the next successful start.
+## 5. Retention and maintenance
 
-## 6. Checks
+- A daily job purges, in small batches, the **contents** of finished runs and events older than 30
+  days (shorter for workflows marked sensitive): event payloads, node inputs and outputs, effect
+  arguments, conflict copies. It keeps states, evidence references and **content hashes** (so a
+  redelivery on day 31 is still recognized as the same event or as a conflict).
+- Age counts from the **end** of a run, not its start. It never touches held runs, non-terminal
+  runs or effects attached to an open incident.
+- A **held run whose event contents were purged** (its workflow stayed disabled past the retention
+  period) becomes **unexecutable** and the owner is told once; contents are not kept longer
+  silently (owner, 2026-12-03).
+- Outputs follow the retention declared by their workflow (product spec 7.2); kanban tasks,
+  definitions, grants and cards are not purged by age.
+- `secure_delete` is on, so purged contents do not linger in free pages; then incremental vacuum.
+
+## 6. Migrations, backups and restore
+
+- **Migrations** run at startup before any worker, source or backup starts. Before migrating, the
+  engine writes a consistent copy with `VACUUM INTO` (which includes what is still in the WAL; a
+  plain file copy would not). A failed migration stops startup with a clear message instead of
+  retrying in a loop; the copy is kept for a manual restore. A database newer than the binary
+  refuses to start.
+- **Nightly backup**: a consistent copy of `engine.db` with `VACUUM INTO` (or SQLite's online backup
+  API, which needs `rusqlite`'s `backup` feature) while the engine runs, into an application folder
+  under the host's `cloud_data` space, which the host already backs up automatically (owner,
+  2026-12-03). It also covers the persona conversation stores and persona folders. **7 nights** are
+  kept; sensitive contents purged from the database therefore survive up to 7 days in backups. The
+  vault key and harness credential files are **never** in that folder.
+- **Restore**: after the engine starts on a restored database, **every non-terminal run becomes
+  `stopped`** and one summary incident tells the owner; nothing resumes on its own (a mail sent
+  after the backup was taken would otherwise be sent again).
+
+## 7. Disk space
+
+Below a free-space floor (the larger of 500 MB and three times the database size), the engine stops
+admitting events and dispatching effects; sources show "couldn't check" and the owner gets one
+Telegram alert. Commit 1 (zoom 1) is refused below the floor, so an effect never leaves when its
+outcome could not be recorded.
+
+## 8. Secrets
+
+Values are encrypted with **authenticated encryption**, using the secret's name and owner as
+associated data (a blob copied to another owner's row fails to decrypt) and a key id (key rotation).
+The key lives outside the database (product spec 7.5). Engine personas never use the harness's
+plain-text workspace credential file.
+
+## 9. Checks
 
 | Contract | Proof |
 | --- | --- |
-| Admission, checkpoints and effect commits are single transactions in one file | crash injection tests of zoom 1 against the real schema |
-| Readers never block the writer | concurrent read load during a run in WAL mode |
-| A failed migration leaves the database usable | migration that fails half-way; restart on the copy |
-| Purge keeps evidence references and states, drops contents | rows older than 30 days before and after the job |
-| A backup taken during a run opens and is consistent | backup during a write load, integrity check |
-| A backup without the vault key exposes no secret value | search the backup for a known secret |
-| Every transaction is measured | spans and counters present in a test trace |
+| Connection settings hold on every connection | startup assertion test |
+| Admission, checkpoints and effect commits are single transactions in one file | zoom 1 crash tests against the real schema |
+| A duplicate (event, workflow) run cannot exist; the same request id from two callers gives two runs | constraint tests |
+| A superseded worker cannot write | claim generation test |
+| Claims never expire during purge and backup under load | 4 workers renewing while purge and backup run |
+| WAL stays bounded with a reader held open for 10 minutes | long reader test, WAL size measured |
+| A day-31 redelivery is classified with the kept hash | purge, then redeliver same and changed content |
+| Purge skips held and non-terminal runs and open incidents | purge run with such rows |
+| A held run past retention becomes unexecutable and is reported once | disable a workflow past retention |
+| A migration copy includes WAL contents; a failed migration does not loop; a newer database is refused | migration tests |
+| A restored backup resends nothing | restore a backup taken before a send |
+| Disk below the floor stops admission and dispatch | fake free-space probe |
+| A secret blob moved to another owner fails to decrypt; a known secret value appears nowhere else (effects, node results, outbox, WAL, traces, backups) | encryption and search tests |
+| Every transaction and the writer queue are measured | spans and counters present in a test trace |

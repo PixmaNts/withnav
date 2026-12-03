@@ -19,10 +19,13 @@ small: thousands of events and runs per month. The owner asked whether loosely s
   schedules and settings. Persona conversation history stays in the shared harness's store;
   browser pairing stays in `browser.db`.
 - **Key-value data lives in key-value tables of the same file**, not in a separate engine.
-- **`rusqlite`** with one writer connection and several readers.
+- **`rusqlite`** with one writer thread (the harness session store's pattern) and read-only
+  connections; `synchronous=FULL`, foreign keys on, incremental auto-vacuum.
 - JSON stored as text; frequently searched fields copied to indexed columns.
-- Fresh schema; embedded forward-only migrations with a copy before each; nightly online backup to
-  a configured folder, never alongside the vault key.
+- Fresh schema; embedded forward-only migrations, preceded by a consistent copy; nightly
+  consistent backup (7 nights) into the host's automatically backed-up `cloud_data` space, never
+  alongside the vault key. After a restore, no unfinished run resumes on its own.
+- A free-space floor stops admission and dispatch before the disk fills.
 - Every transaction is instrumented.
 
 ## Consequences

@@ -265,8 +265,10 @@ sequenceDiagram
     R->>K: record receipt, state done
 ```
 
-A persona that calls a workflow waits for its result, as an agent waits for a tool result. A
-workflow that exceeds its execution limit is a stuck run for the watchdog (6.4).
+A persona calls a workflow either **synchronously** (it waits for the result, as an agent waits
+for a tool result) or **in the background** (the run is attached to a kanban task, created if
+needed, and the result wakes the persona through that task); the agent chooses. A workflow that
+exceeds its execution limit is a stuck run for the watchdog (6.4).
 
 ### 4.5 Restart
 
@@ -292,8 +294,9 @@ event, two messages go out; this is accepted (to revisit if it happens in practi
 ### 4.7 Modification
 
 **A workflow can be modified only when no instance of it is running.** The coordinator has a tool
-to **disable a workflow and wait for its runs to end**: a disabled workflow starts no new run, the
-running ones finish (within the duration limits of 2.3), then it can be modified and re-enabled.
+to **disable a workflow and wait for its runs to end**: a disabled workflow starts no new run (events
+that arrive meanwhile are kept and run on the new version once it is re-enabled), the running ones
+finish (within the duration limits of 2.3), then it can be modified and re-enabled.
 Cancelling running instances instead is proposed only with the owner's agreement. There is no
 running on several versions at once.
 
@@ -469,7 +472,8 @@ stateDiagram-v2
 A stuck run (over its execution limit) or an interrupted task wakes the **coordinator** through a
 kanban task. It judges with its incident tools only (5.1): cancel the run, relaunch the agent or
 not, pause a persona, and above all tell the owner on Telegram. If the owner does not answer
-quickly, things wait. A workflow that blocks several times becomes **invalid**; personas can then
+quickly, things wait. A workflow whose runs fail or time out three times in a row (cancellations
+and outside outages excluded) becomes **invalid**; personas can then
 only stack tasks for it in the kanban until the coordinator and the owner repair it. The
 coordinator's behaviour on incidents is defined by skills.
 

@@ -1,8 +1,8 @@
 # Technical specification 4: kanban and dispatcher
 
-Status: **Proposed**, 2026-12-03. Product specification: [assistant-engine.md](../assistant-engine.md)
-(sections 5.2, 6.1, 6.2). Storage: [zoom 2](02-data-and-storage.md) (`task`, `usage`). Settled with
-the owner in the technical grill of 2026-12-03.
+Status: **Proposed**, 2026-12-03, revised after the Astra and Fable reviews; section 5.4 awaits the
+owner's decisions. Product specification: [assistant-engine.md](../assistant-engine.md) (sections
+4.4, 4.5, 5.2, 6.1, 6.2). Storage: [zoom 2](02-data-and-storage.md) (`task`, `usage`).
 
 ## 1. A task
 
@@ -10,23 +10,42 @@ the owner in the technical grill of 2026-12-03.
 | --- | --- |
 | title, description | what the task is about, readable by the owner |
 | type | `task`, `suggestion` (expires silently) or `incident` (for the coordinator) |
+| category | free domain label set by the creator (e.g. `invoice`, `appointment`), used for search and display |
 | state | to do, running, waiting, blocked, done, failure, cancelled (product spec 6.1) |
-| assignee | a persona, or the owner |
-| creator | the owner, a persona, a workflow run, the watchdog |
+| assignee | a persona, **the owner**, or **unassigned** (distinct values) |
+| creator | derived from the caller by the engine (owner, persona, run, watchdog), never from task data |
 | parent | the task this one was split from, if any |
+| required rights | the workflows or tools the task expects its assignee to hold |
 | due date | optional deadline; creates a reminder (section 6) |
 | expiry | suggestions only |
-| data, result | JSON |
+| data, result | JSON; **data from outside sources keeps its source label** (e.g. "mail"), so a persona reading it treats it as an observation, never as an owner instruction |
 | evidence | references to mails, runs, outputs |
-| **waiting for** | for a waiting task: what it waits for, as search keys, e.g. `{"supplier": "EDF", "reference": "F-123"}` |
-| block reason | for a blocked task: an unanswered card, another task, "interrupted" |
+| waiting for | for a waiting task: search keys, e.g. `{"supplier": "EDF", "reference": "F-123"}` |
+| block reason / wake reason | why it is blocked; why it went back to "to do" (a result arrived, a block cleared) |
 | lock | owner session, generation, expiry (section 4) |
+| revision | bumped on every change; updates are compare-and-set on it |
+
+### 1.1 Who may create a task for whom
+
+| Creator | May assign to | Initial state |
+| --- | --- | --- |
+| Owner | anyone | to do |
+| Persona | another persona, itself, the owner, the coordinator | to do |
+| Workflow run | its linked persona, the owner, unassigned | to do or waiting |
+| Watchdog, effect recovery | the coordinator (incidents) | to do |
+
+A persona may assign a task to a persona that holds rights it lacks (asking Budget to pay is
+legitimate); the assignee acts with **its own** rights and its own judgement, and the dispatcher
+checks the assignee's rights, not the creator's.
 
 ## 2. Finding waiting tasks
 
-The "waiting for" keys are indexed. A workflow node **"find tasks"** filters waiting tasks with an
-N0 condition, e.g. `waiting_for.reference == receipt.reference`, and returns none, one or several.
-Several matches with no precise identifier: the workflow asks the owner (product spec 4.4).
+The "waiting for" keys are indexed. A workflow node **"find tasks"** filters waiting tasks by
+category and an N0 condition, e.g. `category == 'invoice' and waiting_for.reference ==
+fields.reference`, and returns none, one or several. Several matches with no precise identifier:
+the workflow asks the owner (product spec 4.4). Updating a found task is a **compare-and-set on
+its revision**: if two receipt runs found the same invoice, the second update fails and that run
+asks the owner instead of closing the task twice.
 
 ```mermaid
 sequenceDiagram
@@ -34,11 +53,11 @@ sequenceDiagram
     participant K as Kanban
     participant O as Owner
 
-    R->>K: find tasks: state waiting, type invoice, condition on waiting_for
+    R->>K: find tasks: waiting, category invoice, condition on waiting_for
     alt one match
-        K-->>R: task
-        R->>K: record receipt, state done
-    else several matches
+        K-->>R: task (revision 7)
+        R->>K: update if revision is still 7: receipt recorded, done
+    else several matches, or revision changed
         K-->>R: tasks
         R->>O: card: which invoice does this receipt pay?
     else none
@@ -49,75 +68,123 @@ sequenceDiagram
 
 ## 3. The dispatcher
 
-Deterministic code, not a model (product spec 5.1).
+Deterministic code, not a model (product spec 5.1). **It is the only actor that moves a task to
+running.** Anyone else who wants a persona to work on a task (a background result arrived, a block
+cleared, the owner relaunches a failure) moves it to **to do** with a **wake reason**.
 
-- **Wake-up**: every kanban change notifies it in memory right after its commit. A **sweep every 30
-  seconds** catches a lost notification and finds expired locks.
-- **Delivery** of a task in "to do" assigned to a persona:
-  1. the persona is enabled, under its budget (section 5) and under its concurrency limits;
-  2. the persona still holds the rights the task needs;
-  3. in one transaction: state → running, lock taken, delivery counted in `usage`;
-  4. a new persona session starts with the task.
-- Tasks assigned to the owner are not delivered (section 6). A task without an assignee, or whose
-  assignee lacks the rights, is reassigned to the coordinator.
-- **Concurrency**: at most **2 task sessions per persona** and **4 agent sessions in total**, both
-  configurable. The owner's conversation with a persona in its topic is not counted: the owner never
-  waits behind a task.
+- **Wake-up**: every kanban change notifies it in memory after its commit; a **sweep every 30
+  seconds** catches a lost notification, expired locks, expired suggestions and due reminders.
+- **Delivery**, in **one writer transaction**: recheck that the task is still "to do" and
+  assigned to an enabled persona under budget and under the concurrency limits; recheck its
+  required rights; set running, take the lock (new generation), reserve a session id, count the
+  delivery in `usage`. The session is started **after** the commit, keyed by (task, generation).
+- **Startup**: sessions do not survive a process restart, so at startup every running task is
+  settled at once (no waiting for lock expiry): tasks whose session had produced no effect go back
+  to "to do"; others become `blocked: interrupted`, summarized in **one** incident.
+- Tasks assigned to the owner are never delivered (section 6). Unassigned tasks, or tasks whose
+  assignee lacks the rights, are reassigned to the coordinator.
+- **Concurrency**: at most **2 task sessions per persona** and **4 in total**, configurable; one
+  extra slot is reserved for the coordinator's incident tasks. The owner's conversations with
+  personas are not counted.
 
 ```mermaid
 flowchart TD
-    change["Kanban change (commit)"] --> notify["Notify dispatcher"]
-    sweep["Sweep every 30 s"] --> scan
-    notify --> scan["Find deliverable tasks<br/>(to do, assigned to a persona)"]
-    scan --> en{"Persona enabled<br/>and under budget?"}
-    en -- no --> wait["Stays to do"]
-    en -- yes --> cap{"Under 2 per persona<br/>and 4 in total?"}
-    cap -- no --> wait
-    cap -- yes --> rights{"Assignee holds<br/>the rights?"}
-    rights -- no --> coord["Reassigned to coordinator"]
-    rights -- yes --> deliver["One transaction: running,<br/>lock, usage counted"]
-    deliver --> session["New persona session"]
-    sweep --> expired{"Expired lock?"}
-    expired -- yes --> blocked["Blocked: interrupted<br/>+ incident for coordinator"]
+    change["Kanban change (commit)"] --> scan
+    sweep["Sweep every 30 s"] --> scan["Find tasks in 'to do'<br/>assigned to a persona"]
+    scan --> tx["One transaction: still to do? persona enabled,<br/>under budget and limits? rights held?"]
+    tx -- no rights --> coord["Reassigned to coordinator"]
+    tx -- "not now" --> wait["Stays to do"]
+    tx -- ok --> deliver["running, lock gen+1,<br/>session id reserved, usage counted"]
+    deliver --> session["Session started after commit<br/>(task, generation)"]
+    sweep --> expired{"Lock expired?"}
+    expired -- "no effect produced" --> redo["Back to 'to do'<br/>(at most 2 times)"]
+    expired -- "effect produced" --> blocked["Blocked: interrupted<br/>one incident per (task, generation)"]
 ```
 
-## 4. Locks
+## 4. Sessions, locks and finishing
 
-- Taken at delivery: **2 minutes**, renewed every **30 seconds** by the working session. Each
-  delivery bumps a **generation**; a session holding an older generation cannot write the task any
-  more.
-- Expiry (session crashed or hung): the task becomes **blocked: interrupted** — not "to do" again,
-  because it may already have produced effects — and an incident task wakes the coordinator. An
-  interrupted agent that had produced no effect yet is restarted automatically in a new session
-  instead (product spec 4.5).
+- **Lock**: 2 minutes, renewed every 30 seconds **by the host loop around the session** (a session
+  has no timer of its own). A task has a **maximum working duration** (e.g. 30 minutes), after which
+  renewal stops even if the model call hangs.
+- **Fencing**: the lock generation is checked inside every write of the session, **including commit
+  1 of every effect** (zoom 1). A session whose lock expired, or whose task was cancelled, can
+  neither renew nor start an effect, even before another delivery happens; it is closed.
+- **Finishing**: a persona ends its work through a **`finish` tool**: final state (done, failure,
+  waiting with its keys, blocked with its reason), result and evidence. One transaction records
+  them and releases the lock and the slot. A turn that ends without calling `finish` gets one
+  reminder in the same session, then the task becomes `blocked: no outcome`.
+- **A turn that pauses for a permission question** (the harness can suspend a turn to ask) keeps
+  its lock and slot while it waits, within the maximum working duration.
+- **Lock expiry**: if the session had produced no effect, the task goes back to "to do" and is
+  redelivered (at most twice); otherwise it becomes `blocked: interrupted` and **one** incident,
+  unique per (task, generation), wakes the coordinator. If an incident task itself cannot be
+  handled, the owner is notified directly by code (section 5.3).
 
 ## 5. Budgets
 
-- Each model call made by a persona's session, or by a workflow linked to that persona, records its
-  cost: tokens × the price table in settings. Usage is counted per persona, per day (reset at
-  midnight in the configured time zone) and per hour (delivered tasks).
-- Limits per persona, in settings: daily cost, tasks per hour.
-- Over a limit: the persona is **paused**, its tasks stay "to do", running sessions finish their
-  current task, and the coordinator tells the owner **once**. The owner resumes the persona (or the
-  next day resets the daily cost).
+### 5.1 Counting
 
-## 6. The owner's tasks
+Each model call — from a persona's task session, its sub-agents, or a workflow linked to that
+persona (decision, LLM call, agent nodes) — records its cost: tokens × the price table in settings.
+**A model missing from the price table refuses the call** instead of counting zero. Usage is kept per
+persona, per day (midnight in the configured time zone, clock changes handled) and per hour
+(delivered tasks). The harness counts tokens and steps but not cost: cost accounting is new code.
 
-The dispatcher delivers nothing to the owner. Tasks assigned to the owner appear in the web app's
-kanban and in the morning digest. A task with a due date creates a **scheduled reminder**, sent on
-Telegram in the topic of the persona that created the task (General for the owner's own tasks).
-One reminder, no follow-ups (no nagging).
+### 5.2 Limits
 
-## 7. Checks
+Per persona, in settings: daily cost, tasks per hour. Over a limit the persona is **paused**: its
+"to do" tasks wait, and the coordinator tells the owner once. The owner resumes it, or the next day
+resets the daily cost.
+
+### 5.3 Coordinator
+
+The coordinator has a budget like the others, except that its incident tasks are exempt and have a
+reserved slot. When the coordinator itself is paused, the engine sends **one fixed message** to
+General through the Telegram outbox ("Coordinator paused: daily budget reached"), with no model
+involved.
+
+### 5.4 Pending owner decisions
+
+- Does pausing a persona also hold new runs of its linked workflows? (proposed: yes, as `held`)
+- A cost ceiling per task that stops a runaway session? (proposed: yes, configurable)
+- Do sub-agents and workflow agent nodes count in the 4-session limit? (proposed: they count in the
+  persona's budget, not in the session limit; the harness keeps its 4 sub-agents per session)
+
+## 6. The owner's tasks, suggestions and reminders
+
+- The dispatcher delivers nothing to the owner. The owner's tasks appear in the web app's kanban and
+  in the morning digest.
+- A task with a due date creates **one** scheduled reminder, sent in the topic of the persona that
+  created the task (the linked persona for a workflow; General as fallback). Before sending, the
+  reminder rechecks the task: closed, reassigned or with a moved due date means no reminder (or a
+  rescheduled one).
+- **Suggestions** past their expiry are cancelled silently by the sweep and at startup, and are
+  excluded from the digest even before the sweep runs.
+
+## 7. Reuse
+
+- Session start and next-turn delivery: the harness session service and the bus's next-turn
+  command, as the current persona host uses them; created personas need their service started at
+  runtime (today only built-in personas get one at startup).
+- Wake loop: the current Ask dispatcher (notify plus poll) is the model, made concurrent.
+- Restart: the Ask dispatcher's recovery already assumes sessions die with the process.
+
+## 8. Checks
 
 | Contract | Proof |
 | --- | --- |
-| Only the dispatcher moves a task from to do to running | transition rights test per actor (product spec 6.1 table) |
-| A task is delivered once, even with a lost notification or two sweeps racing | duplicate notifications and concurrent sweeps |
-| A session with an old lock generation cannot write the task | lock taken over, then late write |
-| An expired lock blocks the task and creates one incident | kill the session, wait for expiry |
-| Concurrency limits hold (2 per persona, 4 in total) and topic conversations are not counted | 10 tasks for one persona, owner talking meanwhile |
-| A persona over budget is paused, told once, its tasks stay to do | fake price table, costly fake model |
+| Only the dispatcher moves a task to running; other actors follow the transition table | transition rights test per actor |
+| A task is delivered once, even with lost notifications or racing sweeps | duplicate notifications and concurrent sweeps |
+| A crash after the delivery commit but before session start recovers one session without a second count | crash injection |
+| A stalled session resuming after expiry cannot write or start an effect | pause a session past expiry, then resume |
+| Lock expiry without effect redelivers (at most twice); with an effect blocks with one incident | both branches; watchdog, recovery and sweep racing |
+| Restart with 4 running tasks yields one summary incident | restart test |
+| A turn ending without `finish` is reminded once, then blocked | fake model that never calls finish |
+| Two receipt runs cannot close the same invoice | parallel runs on the same task |
+| Concurrency limits hold; the incident slot stays free; topic conversations are not counted | 10 tasks for one persona, owner talking meanwhile |
+| A model missing from the price table is refused | unknown model id |
+| A persona over budget is paused and the owner told once; a paused coordinator produces one fixed message | fake costly model |
 | A task whose assignee lost its rights goes to the coordinator | revoke between creation and delivery |
-| "Find tasks" returns none / one / several and the workflow asks on several | waiting tasks with overlapping keys |
-| A due date produces exactly one reminder in the right topic | task with due date, clock advanced |
+| A suggestion past expiry is cancelled within one sweep and never appears in the digest | expiry across downtime |
+| A reminder is skipped or moved when its task closes or its due date changes | close the task before the reminder |
+| Day and hour boundaries hold across a daylight-saving change | clock-change test |

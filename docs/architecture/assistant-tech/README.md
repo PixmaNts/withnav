@@ -1,0 +1,18 @@
+# Assistant technical specification
+
+How the engine specified in [assistant-engine.md](../assistant-engine.md) is built. One document per
+zoom; each choice of technology gets its own ADR. Working order: 1 → 2 → 4 → 3 → 5 → 6 → 7 → 8 → 9
+→ 10; tests, proofs and contracts (11) are part of every zoom.
+
+| Zoom | Document | Status |
+| --- | --- | --- |
+| 1. Execution core | [01-execution-core.md](01-execution-core.md) | Proposed, under review |
+| 2. Data and storage | — | next |
+| 4. Kanban and dispatcher | — | |
+| 3. Definitions | — | |
+| 5. N0 / N1 code | — | |
+| 6. Rights, guard, secrets | — | |
+| 7. Inputs and APIs | — | |
+| 8. N2 extensions | — | |
+| 9. Software architecture | — | |
+| 10. Surfaces | — | |

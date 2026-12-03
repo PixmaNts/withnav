@@ -1,7 +1,7 @@
 # Technical specification 4: kanban and dispatcher
 
-Status: **Proposed**, 2026-12-03, revised after the Astra and Fable reviews; section 5.4 awaits the
-owner's decisions. Product specification: [assistant-engine.md](../assistant-engine.md) (sections
+Status: **Proposed**, 2026-12-03, revised after the Astra and Fable reviews and the owner's decisions.
+Product specification: [assistant-engine.md](../assistant-engine.md) (sections
 4.4, 4.5, 5.2, 6.1, 6.2). Storage: [zoom 2](02-data-and-storage.md) (`task`, `usage`).
 
 ## 1. A task
@@ -138,17 +138,21 @@ resets the daily cost.
 
 ### 5.3 Coordinator
 
-The coordinator has a budget like the others, except that its incident tasks are exempt and have a
-reserved slot. When the coordinator itself is paused, the engine sends **one fixed message** to
-General through the Telegram outbox ("Coordinator paused: daily budget reached"), with no model
-involved.
+- **Work started by the system** (incident tasks, tasks from personas or workflows, the digest)
+  has a limited budget. Incident tasks keep a reserved slot.
+- **The conversation with the owner has no budget limit**: the owner is present and decides.
+- Whenever the coordinator must stop because of its budget, the owner is **always told**: the
+  engine sends one fixed message to General through the Telegram outbox ("Coordinator paused:
+  daily budget for system tasks reached"), with no model involved.
 
-### 5.4 Pending owner decisions
+### 5.4 Pauses, ceilings and sub-agents (owner, 2026-12-03)
 
-- Does pausing a persona also hold new runs of its linked workflows? (proposed: yes, as `held`)
-- A cost ceiling per task that stops a runaway session? (proposed: yes, configurable)
-- Do sub-agents and workflow agent nodes count in the 4-session limit? (proposed: they count in the
-  persona's budget, not in the session limit; the harness keeps its 4 sub-agents per session)
+- **Pausing a persona also holds new runs of its linked workflows** (state `held`, zoom 1): they
+  resume when the persona does. A paused persona's workflows stop spending.
+- **A cost ceiling per task**, configurable, stops a runaway session: the session is closed and the
+  task becomes `failure`.
+- **Sub-agents and workflow agent nodes count in their persona's budget**, not in the concurrency
+  limit of 4 sessions; the harness keeps its limit of 4 sub-agents per session.
 
 ## 6. The owner's tasks, suggestions and reminders
 

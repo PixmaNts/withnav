@@ -8,7 +8,7 @@ zoom; each choice of technology gets its own ADR. Working order: 1 → 2 → 4 �
 | --- | --- | --- |
 | 1. Execution core | [01-execution-core.md](01-execution-core.md) | Proposed, reviewed (Astra, Fable) |
 | 2. Data and storage | [02-data-and-storage.md](02-data-and-storage.md), [ADR 0018](../../adr/0018-assistant-sqlite-storage.md) | Proposed, reviewed (Astra, Fable) |
-| 4. Kanban and dispatcher | [04-kanban-and-dispatcher.md](04-kanban-and-dispatcher.md) | Proposed, reviewed; 3 owner decisions pending |
+| 4. Kanban and dispatcher | [04-kanban-and-dispatcher.md](04-kanban-and-dispatcher.md) | Proposed, reviewed (Astra, Fable) |
 | 3. Definitions | [03-definitions.md](03-definitions.md) | Proposed, under review |
 | 5. N0 / N1 code | — | next |
 | 6. Rights, guard, secrets | — | |

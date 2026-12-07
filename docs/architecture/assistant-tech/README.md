@@ -11,7 +11,7 @@ zoom; each choice of technology gets its own ADR. Working order: 1 → 2 → 4 �
 | 4. Kanban and dispatcher | [04-kanban-and-dispatcher.md](04-kanban-and-dispatcher.md) | Proposed, reviewed (Astra, Fable) |
 | 3. Definitions | [03-definitions.md](03-definitions.md) | Proposed, reviewed (Astra, Fable) |
 | 5. N0 / N1 code | [05-code-n0-n1.md](05-code-n0-n1.md) | Proposed, reviewed (Astra, Fable), trial pending |
-| 6. Rights, guard, secrets | [06-rights-guard-secrets.md](06-rights-guard-secrets.md) | Proposed, under review |
+| 6. Rights, guard, secrets | [06-rights-guard-secrets.md](06-rights-guard-secrets.md) | Proposed, reviewed (Astra, Fable); 3 owner decisions pending |
 | 7. Inputs and APIs | [07-inputs-and-apis.md](07-inputs-and-apis.md) | Proposed |
 | 8. N2 extensions | — | next |
 | 9. Software architecture | — | |

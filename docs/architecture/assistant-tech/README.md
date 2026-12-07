@@ -12,7 +12,7 @@ zoom; each choice of technology gets its own ADR. Working order: 1 → 2 → 4 �
 | 3. Definitions | [03-definitions.md](03-definitions.md) | Proposed, reviewed (Astra, Fable) |
 | 5. N0 / N1 code | [05-code-n0-n1.md](05-code-n0-n1.md) | Proposed, reviewed (Astra, Fable), trial pending |
 | 6. Rights, guard, secrets | [06-rights-guard-secrets.md](06-rights-guard-secrets.md) | Proposed, under review |
-| 7. Inputs and APIs | — | next |
-| 8. N2 extensions | — | |
+| 7. Inputs and APIs | [07-inputs-and-apis.md](07-inputs-and-apis.md) | Proposed |
+| 8. N2 extensions | — | next |
 | 9. Software architecture | — | |
 | 10. Surfaces | — | |

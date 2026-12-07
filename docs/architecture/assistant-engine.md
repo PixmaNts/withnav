@@ -300,6 +300,11 @@ finish (within the duration limits of 2.3), then it can be modified and re-enabl
 Cancelling running instances instead is proposed only with the owner's agreement. There is no
 running on several versions at once.
 
+A modification itself follows this order: the card is approved → the workflow **drains** (new
+events are kept aside, running instances finish) → the new version becomes active and the kept
+events run on it. A refused or expired card changes nothing: the workflow keeps running on its
+current version.
+
 ### 4.8 Writes
 
 A workflow does what its definition says, including writes with external effects (a workflow built

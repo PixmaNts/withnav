@@ -186,16 +186,22 @@ with*). Under `prefers-reduced-motion: reduce`
 movement is dropped and only opacity remains. `:focus-visible` shows a 2px accent ring; times and
 amounts use tabular figures.
 
-## Build with (decided 2 Dec 2026)
+## Build with (decided 2 Dec 2026, updated 6 Dec 2026)
 
-**Principle: reuse proven components before writing any.** The assistant gets its own web UI on
-**shadcn/ui, Base UI flavour, with Tailwind CSS v4**. WithNav's webui (plain CSS, ~4,000 lines)
-keeps working as it is and moves to the same principle later (see *Bringing WithNav along*).
+**Principle: reuse proven components before writing any.** A running React reference of every
+screen, for this assistant and for WithNav, is in `docs/design/v2/` (read its `README.md`): copy
+its patterns and components. The rule, in this order:
 
-Why this stack: shadcn/ui is not a dependency but copy-paste source for accessible, styled
-components, so every component is ours to edit; Base UI is its default primitive layer for new
-projects (Radix is still supported, pick one, not both); its theming is CSS variables, so the
-WithNav tokens plug in.
+1. **Native HTML and CSS first** (Modern Web Guidance): `<details>`/`<summary>` for disclosures,
+   `interpolate-size: allow-keywords`, `100dvh`, safe areas, 16 px inputs.
+2. **Then shadcn/ui on its UI SDK base** (`@ui-sdk/react` behaviour, shadcn *nova* style, WithNav
+   tokens), copied into `src/components/ui/`.
+3. **Never hand-roll** a dialog, menu, popover, select, toast, command list, tabs, switch,
+   slider, checkbox or radio.
+
+Why the UI SDK base: same shadcn components, and every one of them is readable and usable by an
+agent through UI SDK's bridge (`createAgent`, WebMCP), so an assistant can act in this UI without
+screenshots, and the owner keeps the last word (see *Owner-only actions*).
 
 ### Stack
 
@@ -203,21 +209,40 @@ WithNav tokens plug in.
 | --- | --- | --- |
 | App | React + TypeScript + Vite | Same as WithNav's webui |
 | Data | TanStack Query, SSE | Same patterns as `webui/src/api/` (`queries.ts`, `sse.ts`) |
-| Styling | Tailwind CSS v4 | New for this repo |
-| Components | shadcn/ui, Base UI flavour (the default of `shadcn init` for new projects) | Copied into `src/components/ui/` |
-| Toasts | Sonner (shadcn's `sonner` component) | Bind `theme` to the app theme: Sonner defaults to light |
-| Bottom sheet on phone | Base UI Drawer | Emil's `gestures` skill: Base UI Drawer by default, Vaul only if already in use |
-| Enter/exit and list motion | motion (`AnimatePresence`, `layout`) | From Emil's curated list; CSS transitions for everything simpler |
-| Animated numbers | NumberFlow | The Needs-you count, prices in a watch |
-| Command menu (later) | cmdk (shadcn `Command`) | Search across work and workflows |
+| Styling | Tailwind CSS v4 | Import the shadcn style into the `components` layer so utilities win |
+| Components | shadcn/ui, **UI SDK base** (`@ui-sdk/react`, beta) | Copied into `src/components/ui/`; `Textarea` wrapped on UI SDK so agents see it |
+| Toasts | **UI SDK Toast** (shadcn `toast`) | Replaces Sonner: Sonner is invisible to agents. `action` for Undo |
+| Bottom sheet on phone | **UI SDK Drawer** | Replaces Base UI Drawer / Vaul |
+| Enter/exit and list motion | motion (`AnimatePresence`, `layout`) | CSS transitions for everything simpler |
+| Animated numbers | NumberFlow | The Needs-you count |
+| Command menu | **UI SDK Command** (shadcn `command`) | Replaces cmdk; no open animation |
+| Segmented control | UI SDK `SegmentedControl`, styled locally (`seg.tsx`) | shadcn has none yet |
 | Graph | `@xyflow/react` | Already used by WithNav's Studio |
-| Icons | Phosphor (`@phosphor-icons/react`) | shadcn's copied code imports lucide: swap to Phosphor when copying |
-| Fonts | `@fontsource` Bricolage Grotesque, IBM Plex Sans, JetBrains Mono | Already WithNav dependencies |
+| Icons | Phosphor (`@phosphor-icons/react`) | Replace the icon placeholders of copied code |
+| Fonts | `@fontsource` Bricolage Grotesque, IBM Plex Sans, JetBrains Mono (latin, latin-ext) | |
+| Agent bridge | `@ui-sdk/react/agent`: `createAgent` + `registerTools` | One agent for the app |
 
-Not used: **Radix** (Base UI chosen), **Vaul** (Base UI Drawer), **Magic UI, Aceternity, RareUI** and
-the flashy parts of **21st.dev** (decorative effects: against the calm brief and Emil's frequency
-rule; fine later for a product landing page). 21st.dev stays useful as a catalogue to find one
-specific shadcn-compatible component.
+Not used: **Radix**, **Sonner**, **cmdk**, **Vaul**, **Magic UI, Aceternity, RareUI** and the
+decorative parts of **21st.dev**. Beautiful UI stays a source of layout ideas only (it publishes no
+install or dependency list).
+
+### Owner-only actions
+
+A control only the owner may use carries `data-agent-confirm="<one sentence>"`, written from the
+data on screen ("Marks the November after-school invoice (€148.60) as paid, which cancels its
+reminder"). When an agent presses it, the bridge's `allow` asks the person; nothing happens without
+a yes. Put it on the button that commits, never on the one that opens a dialog. Owner-only here:
+paying or marking paid, answering a receipt question, approving a repair, signing, granting a
+workflow permission. Refusals ("Not now", "Reject") are not marked. Name every control with its
+object so labels are unique. A modal makes the page behind it read-only for the bridge.
+Prototype-only controls are `data-agent-hidden`.
+
+### Modern Web Guidance
+
+Install it for the coding agent: `claude plugin install modern-web-guidance@claude-plugins-official`
+(or `/plugin marketplace add GoogleChrome/modern-web-guidance`,
+`/plugin install modern-web-guidance@googlechrome`, `/reload-plugins` in a session). Set the
+project's Baseline target in `AGENTS.md`.
 
 ### Theme: WithNav tokens → shadcn variables
 
@@ -249,11 +274,11 @@ names against the shadcn version installed.
 | Decision card (Needs you) | shadcn `Card` + `Button`; layout ideas from Beautiful UI's *Approval Card* | WithNav `PermissionCard`: its states (waiting, sending, answered, error, outcome line) are the same lifecycle |
 | Answered / withdrawn line, then the card leaves | motion `AnimatePresence mode="popLayout"`, `layout` on siblings | Replaces the prototype's fixed slots |
 | Evidence chips | shadcn `Badge` (outline) + `Tooltip` with the full value | |
-| Toasts, global Undo | Sonner, `action` for Undo | Replaces WithNav's hand-made `UndoToast` pattern |
+| Toasts, global Undo | UI SDK Toast, `action` for Undo | Replaces WithNav's hand-made `UndoToast` pattern |
 | Undo after answering a decision | Inline in the card, not a toast | |
 | Work list | shadcn `Table`; Beautiful UI *Task Rows* / *Filter Table* for the Done tab later | |
 | Work detail: evidence, handoffs | shadcn `Card`, `Separator`; Beautiful UI *Context Cards* for evidence | WithNav `VersionTimeline` for the handoff list |
-| Phone: work detail as a sheet | Base UI Drawer | |
+| Phone: work detail | A pushed screen inside the app (the v2 reference); UI SDK Drawer for true sheets | |
 | Workflow lane | Plain list on the tokens; no library needed | |
 | Decision-flow graph | `@xyflow/react` | WithNav Studio's card anatomy (`studio/canvasModel.ts`, `meta.tsx`) |
 | Workflow diff | Beautiful UI *Diff Table*, or the diff lines of WithNav `PermissionCard` | |
@@ -269,12 +294,15 @@ copying it.
 
 ### Bringing WithNav along (later)
 
-Same principle, in small steps; none of the first ones needs Tailwind:
+The v2 reference (`docs/design/v2/`, product *WithNav*) shows every WithNav screen rebuilt on the
+same stack: Session, Waiting for you, palette, model picker, subagent, Pipeline, InstinctFlow,
+Settings, Memory, Projects. Migrate in small steps; none of the first ones needs Tailwind:
 
 1. The mobile baseline below (16px inputs, hover gated to mice, no tap flash, safe areas).
-2. Sonner in place of `UndoToast` and ad-hoc toasts.
-3. Base UI under `ConfirmDialog`, `lib/drawer.tsx` and the menus; cmdk under `CommandPalette`.
-4. Then shadcn/ui and Tailwind screen by screen, starting with a new screen rather than a rewrite.
+2. UI SDK Toast in place of `UndoToast` and ad-hoc toasts.
+3. UI SDK under `ConfirmDialog`, `lib/drawer.tsx` and the menus; UI SDK Command under `CommandPalette`.
+4. Then shadcn/ui and Tailwind screen by screen, starting with a new screen rather than a rewrite;
+   mark Once/Always on permission cards and Accept on memory proposals as owner-only.
 
 ## Mobile baseline (Emil's `mobile-native`)
 

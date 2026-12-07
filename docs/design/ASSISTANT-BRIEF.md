@@ -7,8 +7,10 @@ this file; this page says where things are, what exists today, and what to do fi
 
 - Repository: `PixmaNts/withnav` (local checkout `~/dev/Navai`). Work in the **`feat/assistant`**
   worktree, `~/dev/Navai-worktrees/assistant`. Read `AGENTS.md` and `CONTEXT.md` there first.
-- Design reference: `docs/design/Personal Assistant.dc.html` (open it in a browser next to
-  `support.js` in the same folder) and `docs/design/ASSISTANT.md`.
+- Design reference: **`docs/design/v2/`**, a runnable React reference built on the decided stack
+  (open `v2/dist-single/index.html`, or `npm install && npm run dev` in `v2/`; read `v2/README.md`).
+  Copy its components, layout and rules; replace its mock data. The earlier
+  `docs/design/Personal Assistant.dc.html` and `docs/design/ASSISTANT.md` hold the reasoning.
 - The same prototype on a Claude Design canvas, owner-only:
   https://claude.ai/artifact/4eDJytLLabKf8omJUf1HJC
 - Backend: `crates/assistant` (read its `README.md`). The shared session harness is
@@ -25,11 +27,15 @@ them: start on a mock data layer (WithNav's webui does the same for the Studio,
 
 ## Decisions already taken (do not reopen)
 
-- **Reuse proven components before writing any.** Stack: React + TypeScript + Vite, Tailwind CSS v4,
-  shadcn/ui in its Base UI flavour, Sonner, Base UI Drawer, motion, NumberFlow, `@xyflow/react`,
-  Phosphor icons, TanStack Query. Full table, theme mapping and element → component map in
-  *Build with*.
-- Not used: Radix, Vaul, Magic UI, Aceternity, RareUI.
+- **Reuse proven components before writing any**, in three levels: native HTML/CSS first, then
+  shadcn/ui on its **UI SDK base**, never hand-rolled controls. Stack: React + TypeScript + Vite,
+  Tailwind CSS v4, shadcn/ui (UI SDK base, *nova* style), UI SDK Toast, Command and Drawer,
+  motion, NumberFlow, `@xyflow/react`, Phosphor icons, TanStack Query. Full table in *Build with*.
+- **Owner-only actions** carry `data-agent-confirm` (see *Build with*); the app registers one agent
+  with UI SDK's `createAgent`.
+- Not used: Radix, Sonner, cmdk, Vaul, Magic UI, Aceternity, RareUI.
+- Install Modern Web Guidance before starting:
+  `claude plugin install modern-web-guidance@claude-plugins-official`.
 - WithNav's own webui (`webui/`) is **not** changed in this work; it follows the same principle
   later.
 - Copy and vocabulary in English, as in the prototype (Work item, Decision, Suggestion, Activity,
@@ -45,12 +51,12 @@ them: start on a mock data layer (WithNav's webui does the same for the Studio,
 
 ## Suggested order
 
-1. Scaffold: Vite + React + TS, Tailwind v4, `shadcn init` (Base UI), the theme mapping, fonts,
+1. Scaffold: start from `docs/design/v2/` (Vite, Tailwind v4, shadcn UI SDK base, theme mapping, fonts,
    Phosphor, the **mobile baseline** of `ASSISTANT.md`.
 2. Mock data layer and queries (TanStack Query), with the rules: one decision record answered once,
    withdrawn decisions, items closed by their own condition, silent suggestion expiry, per-source
    health with `last_ok_at`.
-3. Today, then Work and Work detail (desktop and 390px phone; detail as a Base UI Drawer on phone).
+3. Today, then Work and Work detail (desktop and 390px phone; detail as a pushed screen on phone).
 4. Decision answer flow with the in-card acknowledgement and `AnimatePresence mode="popLayout"`.
 5. Workflows, Studio (lane, decision-flow graph on `@xyflow/react`, runs, Coordinator edit with
    diff, tests and permission grant).

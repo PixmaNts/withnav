@@ -1,0 +1,30 @@
+/* WithNav themes (docs/design/README.md), mapped onto shadcn's variables. Generated: edit the table, not the blocks. */
+[data-theme="moss-light"]{--wn-bg:#f7f5ee;--wn-pn:#efede3;--wn-sf:#fdfcf7;--wn-bd:#d7d5c7;--wn-tx:#293027;--wn-mu:#5f665a;--wn-ac:#429c5a;--wn-at:#197037;--wn-acfg:#141d16;--wn-gr:#577600;--wn-rd:#c13c3b;--wn-bl:#136b94;--wn-pu:#784d96;--wn-or:#ae6700;--nav:#036b9a;--lux:#8f5d04;--mou:#b14328;--vig:#107460;--car:#85468f;--son:#4d5aac;color-scheme:light}
+[data-theme="moss-dark"]{--wn-bg:#0b100c;--wn-pn:#101511;--wn-sf:#161d17;--wn-bd:#262e27;--wn-tx:#e6e1cf;--wn-mu:#909487;--wn-ac:#75d78d;--wn-at:#75d78d;--wn-acfg:#0b100c;--wn-gr:#c8df58;--wn-rd:#ea6a64;--wn-bl:#6eb9dc;--wn-pu:#be99da;--wn-or:#ebb25f;--nav:#5ecaed;--lux:#f8ca65;--mou:#f89177;--vig:#72d8b3;--car:#dca3e5;--son:#a3b3f8;color-scheme:dark}
+[data-theme="tide-light"]{--wn-bg:#f2f8f8;--wn-pn:#e9f2f3;--wn-sf:#fbfefe;--wn-bd:#cddbdc;--wn-tx:#1f3137;--wn-mu:#53676c;--wn-ac:#1d9999;--wn-at:#00696f;--wn-acfg:#081e24;--wn-gr:#2e7c35;--wn-rd:#c53443;--wn-bl:#0f68a2;--wn-pu:#6f4fa1;--wn-or:#c1552c;--nav:#036b9a;--lux:#8f5d04;--mou:#b14328;--vig:#107460;--car:#85468f;--son:#4d5aac;color-scheme:light}
+[data-theme="tide-dark"]{--wn-bg:#061115;--wn-pn:#0a171b;--wn-sf:#101e23;--wn-bd:#213135;--wn-tx:#d5e1e1;--wn-mu:#87999e;--wn-ac:#5ecbcb;--wn-at:#5ecbcb;--wn-acfg:#061115;--wn-gr:#81d584;--wn-rd:#ee6570;--wn-bl:#6cb2ec;--wn-pu:#b59be6;--wn-or:#f69370;--nav:#5ecaed;--lux:#f8ca65;--mou:#f89177;--vig:#72d8b3;--car:#dca3e5;--son:#a3b3f8;color-scheme:dark}
+[data-theme="ayu-light"]{--wn-bg:#fcfcfc;--wn-pn:#f3f4f5;--wn-sf:#ffffff;--wn-bd:#dfe2e6;--wn-tx:#4a5058;--wn-mu:#6e7781;--wn-ac:#ffaa33;--wn-at:#a35f00;--wn-acfg:#1f2328;--wn-gr:#5c8a00;--wn-rd:#d94f4f;--wn-bl:#1a7bbf;--wn-pu:#8052b8;--wn-or:#c25d00;--nav:#036b9a;--lux:#8f5d04;--mou:#b14328;--vig:#107460;--car:#85468f;--son:#4d5aac;color-scheme:light}
+[data-theme="ayu-dark"]{--wn-bg:#0b0e14;--wn-pn:#0f131a;--wn-sf:#151a23;--wn-bd:#232a36;--wn-tx:#bfbdb6;--wn-mu:#7b8494;--wn-ac:#e6b450;--wn-at:#e6b450;--wn-acfg:#0b0e14;--wn-gr:#aad94c;--wn-rd:#f07178;--wn-bl:#59c2ff;--wn-pu:#d2a6ff;--wn-or:#ff8f40;--nav:#5ecaed;--lux:#f8ca65;--mou:#f89177;--vig:#72d8b3;--car:#dca3e5;--son:#a3b3f8;color-scheme:dark}
+[data-theme="nord-light"]{--wn-bg:#eceff4;--wn-pn:#e5e9f0;--wn-sf:#ffffff;--wn-bd:#d0d7e3;--wn-tx:#2e3440;--wn-mu:#586174;--wn-ac:#5e81ac;--wn-at:#3f6591;--wn-acfg:#eceff4;--wn-gr:#4f7a3c;--wn-rd:#b0424d;--wn-bl:#3f6591;--wn-pu:#7d5a78;--wn-or:#a85a3f;--nav:#036b9a;--lux:#8f5d04;--mou:#b14328;--vig:#107460;--car:#85468f;--son:#4d5aac;color-scheme:light}
+[data-theme="nord-dark"]{--wn-bg:#2e3440;--wn-pn:#292e39;--wn-sf:#3b4252;--wn-bd:#434c5e;--wn-tx:#d8dee9;--wn-mu:#8f9bb3;--wn-ac:#88c0d0;--wn-at:#88c0d0;--wn-acfg:#2e3440;--wn-gr:#a3be8c;--wn-rd:#bf616a;--wn-bl:#81a1c1;--wn-pu:#b48ead;--wn-or:#d08770;--nav:#5ecaed;--lux:#f8ca65;--mou:#f89177;--vig:#72d8b3;--car:#dca3e5;--son:#a3b3f8;color-scheme:dark}
+
+[data-theme] {
+  --tint: color-mix(in srgb, var(--wn-ac) 15%, transparent);
+  --background: var(--wn-bg); --foreground: var(--wn-tx);
+  --card: var(--wn-sf); --card-foreground: var(--wn-tx);
+  --popover: var(--wn-sf); --popover-foreground: var(--wn-tx);
+  --primary: var(--wn-ac); --primary-foreground: var(--wn-acfg);
+  --secondary: var(--wn-pn); --secondary-foreground: var(--wn-tx);
+  --muted: var(--wn-pn); --muted-foreground: var(--wn-mu);
+  /* shadcn's accent is the hover/selected background, not the brand colour */
+  --accent: var(--tint); --accent-foreground: var(--wn-tx);
+  --destructive: var(--wn-rd); --destructive-foreground: var(--wn-bg);
+  --border: var(--wn-bd); --input: var(--wn-bd); --ring: var(--wn-ac);
+  --surface: var(--wn-pn); --surface-foreground: var(--wn-tx);
+  --code: var(--wn-pn); --code-foreground: var(--wn-tx); --code-highlight: var(--tint); --code-number: var(--wn-mu);
+  --selection: var(--tint); --selection-foreground: var(--wn-tx);
+  --sidebar: var(--wn-pn); --sidebar-foreground: var(--wn-tx); --sidebar-primary: var(--wn-ac); --sidebar-primary-foreground: var(--wn-acfg);
+  --sidebar-accent: var(--tint); --sidebar-accent-foreground: var(--wn-tx); --sidebar-border: var(--wn-bd); --sidebar-ring: var(--wn-ac);
+  --chart-1: var(--wn-ac); --chart-2: var(--wn-bl); --chart-3: var(--wn-pu); --chart-4: var(--wn-or); --chart-5: var(--wn-gr);
+  --radius: 0.5rem;
+}

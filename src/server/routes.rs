@@ -49,7 +49,10 @@
 //!   `{"error","reason":"secret_stale"}` to a decline, and stores a value given with its `name`.
 //! - `GET  /v1/sessions/:id/secrets` -> `{secrets:[…]}`, metadata only;
 //!   `DELETE /v1/sessions/:id/secrets/:name` -> 204, or 404 when there is none.
-//! - `GET  /v1/sessions/:id/context` -> the context snapshot (`alias, variant?, window, window_source, estimate_total, breakdown{system,rules,skills_catalog,tools,messages}, output_reserve, margin, input_budget, percent, last_usage?{prompt_tokens,completion_tokens,step}, revision`); an estimate of the NEXT request, `last_usage` is the provider's count for the last one
+//! - `GET  /v1/sessions/:id/context` -> the context snapshot (`alias, variant?, window, window_source, estimate_total, breakdown{system,rules,skills_catalog,tools,messages,goal?}, output_reserve, margin, input_budget, percent, last_usage?{prompt_tokens,completion_tokens,step}, revision`); an estimate of the NEXT request, `last_usage` is the provider's count for the last one
+//! - `GET  /v1/sessions/:id/ledger` -> the session ledger (`through_seq, turns{count,last?{turn_id,outcome}}, files_touched[{path,changes,last_turn}], commands[{command,outcome{status,code?|error?},turn}], repeated_failures[{command,count,last_error}], last_turn_text, open_questions[{kind,id,title,child_session_id?}], compactions, goal`),
+//!   folded on every read from the stored events, so a stopped session has one too; every list
+//!   and text is bounded (`withnav_client_api::ledger`); unknown id 404 like `/context`
 //! - `GET /v1/sessions/:id/skills` -> `{skills:[{name,description}],disabled_reason?}`: only catalog-listed skills; no rows when the agent disables `skill`.
 //!   Message content accepts one `{type:"skill",name}` alongside text. Admission loads it through
 //!   the skill tool's bounded loader before accepting the message; unknown, omitted, disabled or
@@ -165,6 +168,7 @@ pub fn app(state: AppState) -> Router {
         .merge(super::lsp_route::router())
         .merge(super::pairing::router())
         .merge(super::permissions::router())
+        .merge(super::memory::router())
         .route("/v1/models", get(list_models))
         .route("/v1/mcp", get(mcp_status))
         .route("/v1/mcp/{server}/resource", get(get_mcp_resource))
@@ -178,6 +182,7 @@ pub fn app(state: AppState) -> Router {
             get(super::settings::get).put(super::settings::put),
         )
         .route("/v1/gateways/{name}/test", post(super::settings::test))
+        .route("/v1/waiting", get(super::waiting::get_waiting))
         .route("/v1/sessions", get(list_sessions).post(create_session))
         .route("/v1/sessions/{id}", get(get_session).delete(delete_session))
         .route("/v1/sessions/{id}/messages", post(post_message))
@@ -206,6 +211,7 @@ pub fn app(state: AppState) -> Router {
             post(submit_secret).delete(revoke_secret),
         )
         .route("/v1/sessions/{id}/context", get(get_context))
+        .route("/v1/sessions/{id}/ledger", get(get_ledger))
         .route("/v1/sessions/{id}/skills", get(get_skills))
         .route(
             "/v1/workspaces",
@@ -917,6 +923,15 @@ async fn get_context(State(state): State<AppState>, Path(id): Path<String>) -> R
     json_result(state.context(parsed).await)
 }
 
+/// `GET /v1/sessions/:id/ledger`: the session ledger, folded from its stored events.
+async fn get_ledger(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let parsed = match parse_session_id(id) {
+        Ok(parsed) => parsed,
+        Err(err) => return error_response(err),
+    };
+    json_result(state.ledger(parsed).await)
+}
+
 async fn get_skills(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let parsed = match parse_session_id(id) {
         Ok(id) => id,
@@ -1095,6 +1110,13 @@ pub struct AnswerPermissionRequest {
     /// What the model reads back on a denial.
     #[serde(default)]
     pub message: Option<String>,
+    /// The `call_digest` of the `permission.requested` the answer was given for: another
+    /// one is `409 permission_stale`.
+    #[serde(default)]
+    pub call_digest: Option<String>,
+    /// The `turn_id` of that `permission.requested`, checked the same way.
+    #[serde(default)]
+    pub turn_id: Option<Ulid>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -1107,6 +1129,8 @@ pub enum DecisionKind {
     AllowConfigSession,
     AllowSkillMachine,
     Deny,
+    /// "Hold for me": stop the parallel review and keep the card.
+    Hold,
 }
 
 async fn list_secrets(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -1185,26 +1209,53 @@ async fn answer_permission(
         ));
     }
     let decision = match body.decision {
-        DecisionKind::AllowOnce => PermissionDecision::AllowOnce,
-        DecisionKind::AllowAlways => PermissionDecision::AllowAlways,
-        DecisionKind::Reject => PermissionDecision::Reject {
+        DecisionKind::Hold => None,
+        DecisionKind::AllowOnce => Some(PermissionDecision::AllowOnce),
+        DecisionKind::AllowAlways => Some(PermissionDecision::AllowAlways),
+        DecisionKind::Reject => Some(PermissionDecision::Reject {
             message: body.message.filter(|m| !m.trim().is_empty()),
-        },
-        DecisionKind::AllowFolder => PermissionDecision::AllowFolder,
-        DecisionKind::AllowConfigSession => PermissionDecision::AllowConfigSession,
+        }),
+        DecisionKind::AllowFolder => Some(PermissionDecision::AllowFolder),
+        DecisionKind::AllowConfigSession => Some(PermissionDecision::AllowConfigSession),
         DecisionKind::AllowSkillMachine => return error_response(ServerError::PermissionStale),
-        DecisionKind::Deny => PermissionDecision::Deny {
+        DecisionKind::Deny => Some(PermissionDecision::Deny {
             message: body
                 .message
                 .filter(|m| !m.trim().is_empty())
                 .unwrap_or_else(|| DEFAULT_DENIAL.to_string()),
-        },
+        }),
+    };
+    let answer = match decision {
+        Some(decision) => crate::session::CaptainAnswer::Decide(decision),
+        None => crate::session::CaptainAnswer::Hold,
     };
     match state
-        .answer_permission(session_id, request_id, decision)
+        .answer_permission_bound(
+            session_id,
+            request_id,
+            answer,
+            body.call_digest,
+            body.turn_id,
+        )
         .await
     {
-        Ok(()) => Json(AcceptedBody { accepted: true }).into_response(),
+        Ok(crate::session::AnswerOutcome::Accepted) => {
+            Json(AcceptedBody { accepted: true }).into_response()
+        }
+        Ok(crate::session::AnswerOutcome::Held) => {
+            Json(json!({"accepted": true, "held": true})).into_response()
+        }
+        // The review allowed the call before this answer: it already started, and the answer
+        // never implies that it was undone.
+        Ok(crate::session::AnswerOutcome::AlreadyStarted) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "the call already started: the review allowed it once",
+                "reason": "permission_already_started",
+                "approved_by": "metacognition",
+            })),
+        )
+            .into_response(),
         Err(err) => error_response(err),
     }
 }

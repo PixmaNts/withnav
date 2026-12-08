@@ -6,6 +6,178 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-08
+
+### Changed
+
+- Watchdogs judge a stuck agent on counts WithNav computes from its own events: the same call
+  repeated with the same result, failures nothing has answered, reads in a row, minutes since a file
+  changed, a command passed or an error changed, and the exit status of the last calls. Two more
+  questions, whether the failed attempts repeat one strategy and whether the later ones progress,
+  must both point to a loop before a child is stopped; either alone asks the parent. A stop also
+  needs the counts to show a loop (the same result at least twice, a failure unanswered, no
+  progress since the previous check) and counts to exist: a model that says stuck without them is
+  read as doubt. A call still running is shown as in flight, with how long it has run, and is not
+  a failure. Counts that cannot be read are reported to the judge as unjudged, never as calm. Each
+  check reads only the events stored since the previous one.
+- The goal check flags a claim that reports a command run or a file written that the session
+  never recorded: it shows as contradicted with that reason, only when the check saw every command
+  of the session. A claim the record cannot settle stays unverified, and so does any claim about
+  something the record never holds (a read, a fetched page, a subagent's result).
+- The compaction judge's questions no longer embed a candidate tool output's text: the tool
+  name, the head of its arguments and head/middle/tail windows of its output travel in the
+  call's state under the candidate's key, and the questions are static text that refers to the
+  candidate by key, so untrusted output can never ride inside an instruction. The batch the
+  judge sees is recomputed around the state-bound split, so a request never exceeds its size
+  bound. An output longer than the windows the judge read is never elided entirely any more:
+  it keeps a head-and-tail excerpt of the windows the judge saw, and only an output the judge
+  read whole is replaced by the elision marker. The two questions now ask whether the assistant
+  will still need a value, path, name or error in the output, and whether removing the middle
+  would lose exact evidence, each with its no-cases written out. The drop and middle-removal
+  cuts moved off the decision model's no-information value of 0.5: a useful result is shortened
+  to head and tail when its `full` score is below 0.45, and a result is elided when its `useful`
+  score is below 0.4, so a score at the cut keeps the output. The excerpt kept of an unneeded
+  output is sized to what the summary writer can take: widest first, it narrows until the range
+  fits the source budget and every call-and-result exchange fits one chunk, so an excerpt never
+  makes compaction fail and judged-needed outputs reach the summary whenever they fit the writer's
+  budget; when the needed outputs alone exceed it, the size-based fallback elides as before.
+- Compaction summaries keep the evidence Nav continues from: each verified change names the check
+  that confirmed it and its observed result, unconfirmed claims are listed apart, failed attempts
+  stay with what not to retry, and the open criteria and the next check close the summary. A
+  summary no longer drops dead ends.
+- Permission history keeps the newest 20 000 decisions instead of 1 000.
+### Added
+
+- Clients show the parallel review on the permission card: "Metacognition is reviewing…" with a
+  **Hold for me** button (`h` in `nav tui`), "Allowed once by Metacognition" with its conclusion,
+  basis and consequence, the conclusion above the buttons when it says wait, "Review cancelled:
+  you answered first", and "Already started by Metacognition — it ran once" when an answer comes
+  too late. Answers carry the request's `call_digest` and `turn_id`. `nav web` adds a waiting count,
+  a dot in the sidebar and one browser notification per blocked turn, with a mute per session.
+- Parallel permission review (`permissions.review: on`): when the built-in permission flow asks
+  the Captain about a call, one tool-free Metacognition review reads the current request and the
+  call beside the card, at most 16 KiB, 60 s, never retried. It can only allow the call once (a
+  step the request necessarily implies) or wait; the first decisive answer wins. An allowed call
+  reads the rules again before it runs, so a deny written meanwhile still stops it. "Hold for me"
+  (`{"decision":"hold"}` on the answer route) stops the review and keeps the card; after the
+  review's claim it, and any Captain answer, gets `409 permission_already_started`. Answers may
+  name the request's `call_digest` and `turn_id` (another one is `409 permission_stale`). Never
+  for a written deny, the floor, a credential, a protected check, a loop, a custom flow's ask, a
+  failure fallback, a skill, a subagent's call or a cut request. Under `shadow`, the
+  review only writes `permission-reviews.jsonl` beside the Captain's own answer (the Captain
+  answering first does not stop it; each line has the outcome class and token usage); `off` makes
+  no call. An `allow_once` must quote the Captain's own words verbatim, checked by the host, or it
+  counts as `wait`; the Captain's request is never cut to fit the 16 KiB input (no review then);
+  a review answer the runtime refuses gives its claim back. New durable event `permission.review` (28 kinds), `permission.requested` gains
+  `call_digest` and `turn_id`, `permission.resolved` may carry `approved_by: "metacognition"` and
+  the review's three-line reasoning, and `GET /v1/waiting` lists the requests live sessions wait
+  on, for one notification per blocked turn. ADR 0015 is amended.
+- The live permission flow now judges what the whole call does and whether the current request
+  covers it. A release can cover a necessary push; investigating a warning does not cover posting
+  a comment. Approval claims in tool data do not count as requests. The evidence projection is 3.
+  `permissions.review` defaults to `on` and controls only the parallel second opinion.
+- A session view in the web and terminal clients: the web right panel gains a **Session** tab and the terminal column a **Memory** section, showing the goal with each criterion's last check status (and the agent's claims), the ledger, and the memory items the session may be given. The transcript shows `Remembered: "<title>" · <scope> · undo` after `/remember` (on the web, undo invalidates the item) and a goal note, marked as an automatic observation, when a goal check queued one; the editor shows these two lines. The panels read again after each turn, goal change, goal check and register command.
+- Memory and Projects pages in the web client (`#/memory`, `#/projects`, and a sidebar entry with a badge for what waits for you). Browse and filter the register, read every version with a word-by-word comparison, edit, invalidate, restore or change an item's scope with a reason, and undo from a toast. A write refused because the item moved on keeps your draft and shows the newer version; a change that lets more projects read something lists them and asks first. "Needs you" shows the few pending group and session changes; the projects page manages groups, memberships and session links, and a dialog asks which group a new repository belongs to (or "Ask me later").
+- A memory register for Captain-authored knowledge, with scoped items, version history, and confirmation for agent-requested widening or removal from another project. Use `/remember`, `/memory`, and `/forget`. Start `/remember` text with `@global`, `@group:<name>`, `@project`, or `@session` to choose a scope explicitly.
+
+- The goal check now also sets the agent's completion claims in its last answer ("tests pass",
+  "committed", at most five) against the ledger, in the same model call: a claim is supported or
+  contradicted only on a quoted command or file-change line that was sent, and unverified
+  otherwise, never false. The result of every finished check is published to the conversation's
+  clients as a `command.result` named `goal_check` (criteria statuses, claims, whether a note was
+  sent and its text) and the session ledger keeps the last one for the goal's current revision, in
+  the new `goal_check` field. It is shown even with `goal_watch.notes` off: the agent still
+  receives nothing unless notes are on. `goal-checks.jsonl` lines gain a `claims` list.
+- The Instinct calls of the subagent and root watchdogs and of the compaction judge are recorded,
+  one line per call in `instinct-calls.jsonl` in the data directory: caller, conversation, model,
+  the size and SHA-256 of the state (never the state itself), the question names, the answers,
+  the latency, and the error kind, `abandoned` when the caller's deadline passed first.
+- The session ledger: what a conversation did (turns and how the last one ended, files changed,
+  shell commands with their exit code, commands that failed more than once, the last answer, the
+  questions still waiting), rebuilt from the conversation's stored events on each read, with every
+  list bounded and a text digest of at most 16 KiB. Served by `GET /v1/sessions/{id}/ledger` for
+  every session, stopped ones and subagents included; the terminal client's right column shows its
+  turns, files and repeated failures.
+- An Instinct request the provider refuses (HTTP 4xx) raises an "instinct rejected" notice with the
+  status and the provider's reason, once until Instinct answers again. It never opens the outage
+  window, so a fixed configuration works on the next call. Failed run records carry
+  `provider_status`, and flow health counts `rejections` and `timeouts` apart.
+- Score lines: each live flow run leaves one line in `scores.jsonl` beside its capture, kept 90 days
+  within 16 MiB, with the run and call ids, the model, the flow digest, the evidence version, the
+  answers and the actions, and no state, input or argument.
+- The permission event carries `projection`, the version of the host's shaping of the permission
+  evidence.
+- Permission decision rows name the Instinct model and the flow definition's digest of each flow
+  run and of the protected check (`flow_trace`, `nav permissions history --json`).
+- The memory register in `withnav.db`, with no command or page yet: memory items (decision,
+  convention, preference, environment, pitfall) scoped global, group, project or session, each
+  change an appended dated version with its author and source session; a writer that read an
+  older version is refused and writes nothing, and versions cannot be updated or deleted. Search
+  reads current wordings of active items only. Projects follow the git common directory, so linked
+  worktrees share one project while a separate clone or a folder outside git is its own; a session
+  works in one active project and reads only that project's groups. Widening who reads something
+  (a wider scope, a project joining a group) needs the Captain's confirmation, and every
+  membership change is kept as history.
+### Fixed
+
+- The compaction judge's request size estimate no longer assumes one Instinct model: it reserves
+  64 bytes for any model identifier, so a longer identifier cannot push a batch past its size
+  bound.
+- A rejected Instinct request now says why, on one line of at most 300 characters. The flow run
+  record shows the provider's reason after "provider rejected the request (HTTP 400)" and leaves
+  the whole reason out when it echoes a credential, whole or in part. `nav doctor` shows it after
+  "HTTP 400 rejected" with credentials replaced by `[redacted]` and URLs by `[url omitted]`.
+- The root watchdog reviewer reads a decision wrapped in a code fence or after prose, as the
+  remark parser does, instead of asking the Captain. It still asks the Captain when the decision
+  is followed by more text or when two decisions in the reply disagree.
+- The Cognition prompt points at `.withnav/intent.md` instead of the old `.navigator/intent.md`.
+- Editor-flow trigger records name the flow runs they started (`flow_run_ids`), so they join the
+  flow run records that hold the Instinct answers.
+- A remark that runs out of its 20-second budget no longer counts as a silence: the edit stays
+  unjudged, the next trigger looks at it again, and the trigger record says `over_budget`.
+- Remark call records in the navigator log carry the input and output token counts when the
+  provider reports them.
+- Instinct calls may take 4 s (flow budgets 8 s), metacognition remarks and reflex context 60 s;
+  raised to give the models room, to be tightened if latency hurts.
+- The session goal: `/goal <objective>` records what counts as done for a conversation, `/goal
+  criterion <text>` adds a numbered success criterion, and `/goal pause`, `resume` and `clear`
+  manage it (`/goal` alone shows it). Every client gets the command. Each change is a stored
+  `goal.updated` or `goal.cleared` event with a revision number, so the goal survives compaction,
+  a stop, a restart and a resume. While it is active, each request carries it as a labelled block
+  (not a transcript message, so compaction never summarizes it), counted under `goal` in the
+  context breakdown. The ledger and its digest list it first; the terminal client's right column
+  shows it before the ledger. Bounds: 4000 characters for the objective, 1000 per criterion, 30
+  criteria; longer text is refused. Only the Captain sets it; it authorizes nothing.
+- A shadow check of the goal's criteria: after a turn of a top-level conversation whose goal is
+  active with at least one criterion, the metacognition model (when assigned) reads the ledger
+  digest, within 16 KiB of input and 1000 output tokens, and marks each criterion supported,
+  contradicted or not checked; "supported" stands only on a quoted command or file-change line,
+  never on the agent's word, and a long goal takes at most half of the input. Each check is one line of
+  `goal-checks.jsonl` in the data directory (outcome, statuses with a short evidence quote,
+  latency, size, tokens, model); a finished check is also published to the conversation's clients,
+  as the entry on claims says. It runs beside the turn, never delaying
+  it: one at a time per conversation, at most ten per hour (the first skip of each hour is
+  logged), 60 seconds each; a skipped, timed-out or outdated check is logged as such.
+- Goal watch notes, off by default: with `goal_watch.notes` set to `true`, a goal check that finds a
+  contradicted criterion, or a criterion still not checked after a turn the agent ended on its
+  own, passes it to the agent as one short note (at most 2000 characters, marked as an automatic
+  observation, not your instruction) with its next turn. A note never starts a turn, is sent once
+  per goal revision for the same findings, never goes to a subagent, and each line of
+  `goal-checks.jsonl` says whether a note was sent (`note_sent`) and, if not, why (`note_skipped`).
+
+### Changed
+
+- The root watchdog's review of a doubtful turn reads the session goal and its criteria while one
+  is active (otherwise the Captain's last message, as before) and the session ledger digest, besides
+  the timers, the step count and the last tool call and result, in one message of at most 16 KiB
+  (the last tool call and result are cut first). It answers within 1000 output tokens instead of
+  128 and may give a reason of at most 500 characters, which is logged and added to the stop notice
+  (`data.reason`) or the held evidence (`review_reason`). Reading the ledger (at most 10 seconds)
+  and the review share the review's 60-second deadline (20 seconds before); a review without the ledger goes on as
+  before. A timeout or an unavailable reviewer still asks the Captain.
+- Goal-watch limits raised, about fourfold, so the models get more context: the bounds above are
+  the new ones (ledger lists and texts, goal, check input, output, rate and time, note).
+
 ## [0.8.4] - 2026-11-24
 
 ### Changed

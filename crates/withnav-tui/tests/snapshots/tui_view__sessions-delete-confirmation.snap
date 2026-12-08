@@ -12,20 +12,20 @@ expression: snapshot
                      │                                                                                                      │ CONTEXT                           
                      │                                                                                                      │  —                                
                      │                                                                                                      │                                   
+                     │                                                                                                      │ GOAL                              
+                     │                    ┌───────────────────────────── Conversations ──────────────────────────────┐      │  —                                
+                     │                    │ ❯ filter…                                                                │      │                                   
+                     │                    │▌enter/esc · Delete this session and its 1 subagent sessions? This cannot │      │ LEDGER                            
+                     │                    │ Fix parser  ·  2026-10-02  ·  child                                      │      │  —                                
+                     │                    │                                                                          │      │                                   
+                     │                    │ enter delete permanently  esc cancel                                     │      │ MEMORY                            
+                     │                    └──────────────────────────────────────────────────────────────────────────┘      │  —                                
+                     │                                                                                                      │                                   
                      │                                                                                                      │ SKILLS · MCP · PLUGINS            
-                     │                    ┌───────────────────────────── Conversations ──────────────────────────────┐      │  skills                         — 
-                     │                    │ ❯ filter…                                                                │      │  mcp                            — 
-                     │                    │▌enter/esc · Delete this session and its 1 subagent sessions? This cannot │      │                                   
-                     │                    │ Fix parser  ·  2026-10-02  ·  child                                      │      │ LAYERS                            
-                     │                    │                                                                          │      │  ● nav  idle                      
-                     │                    │ enter delete permanently  esc cancel                                     │      │                                   
-                     │                    └──────────────────────────────────────────────────────────────────────────┘      │                                   
+                     │                                                                                                      │  skills                         — 
+                     │                                                                                                      │  mcp                            — 
                      │                                                                                                      │                                   
-                     │                                                                                                      │                                   
-                     │                                                                                                      │                                   
-                     │                                                                                                      │                                   
-                     │                                                                                                      │                                   
-                     │                                                                                                      │                                   
+                     │                                                                                                      │ LAYERS                            
                      │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                      │ ready                                                                                                                      session — tok 
                      │┌ Message ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐

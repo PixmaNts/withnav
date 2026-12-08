@@ -1,7 +1,10 @@
+use crate::layers::recorded::{Caller, Recorded};
+#[cfg(any(test, feature = "test-support"))]
 use crate::provider::systemone::DecisionModel;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::facts::Facts;
 use super::watchdog::{Clock, Evidence, RealClock, Watchdog};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -45,12 +48,23 @@ impl Service {
                 self.client_cache.clone(),
             )
         })
-        .map(|client| Arc::new(client) as Arc<dyn DecisionModel>);
+        .map(|client| {
+            Recorded::instinct(client, Caller::ChildWatchdog, child, &self.config.data_dir)
+        });
         let service = self.clone();
         let clock: Arc<dyn Clock> = Arc::new(RealClock);
         #[cfg(any(test, feature = "test-support"))]
         let (clock, judge) = match self.test_points.watchdog_test() {
-            Some(test) => (test.clock, Some(test.judge)),
+            Some(test) => {
+                let judge = Recorded::new(
+                    test.judge,
+                    None,
+                    Caller::ChildWatchdog,
+                    child.to_string(),
+                    crate::paths::instinct_call_log(&self.config.data_dir),
+                );
+                (test.clock, Some(Arc::new(judge) as Arc<dyn DecisionModel>))
+            }
             None => (clock, judge),
         };
         let activity_clock = clock.clone();
@@ -61,6 +75,7 @@ impl Service {
         tokio::spawn(async move {
             let interval = Duration::from_secs(interval);
             let mut watchdog = Watchdog::new(clock.clone(), interval);
+            let mut watched = Facts::new(clock.now());
             loop {
                 tokio::select! {
                     biased;
@@ -80,6 +95,17 @@ impl Service {
                 {
                     continue;
                 }
+                // The counts come from the child's stored events, read before the evidence so
+                // the evidence is the fresher of the two. Unreadable: the model is told
+                // "unjudged", never given zeros.
+                let snapshot = watched
+                    .read(
+                        service.history(),
+                        child,
+                        clock.now(),
+                        &handle.session_cancel,
+                    )
+                    .await;
                 let evidence = {
                     // Snapshot the turn identity before awaiting the judge.
                     let activity = handle
@@ -108,10 +134,22 @@ impl Service {
                     continue;
                 };
                 if let Some(checked) = watchdog
-                    .check(judge.as_deref(), &evidence, &handle.session_cancel)
+                    .check(
+                        judge.as_deref(),
+                        &evidence,
+                        snapshot.as_ref(),
+                        &handle.session_cancel,
+                    )
                     .await
                     && let Err(error) = service
-                        .apply_watchdog(link.parent_id, child, generation, checked, evidence)
+                        .apply_watchdog(
+                            link.parent_id,
+                            child,
+                            generation,
+                            checked,
+                            evidence,
+                            snapshot.map(|s| s.counts),
+                        )
                         .await
                 {
                     tracing::error!(%child, %error, "child watchdog outcome failed");

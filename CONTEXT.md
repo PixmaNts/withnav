@@ -35,7 +35,7 @@ _Avoid_: autocomplete layer, FIM layer
 **Instinct · Triage**:
 The decision layer: answers bounded, typed questions (choice, score, yes-probability) about the
 current situation to sort, route, filter and gate; it never produces free text.
-_Avoid_: classifier, router, Jev (Jev is one provider of this layer, not the layer)
+_Avoid_: classifier, router, or the name of a model (a model is one provider of this layer, not the layer)
 
 **Metacognition · Beacon**:
 The fast reflective layer: watches both the code being written and the conversation, judges whether
@@ -74,6 +74,31 @@ _Avoid_: autopilot, vibe mode
 **Verdict**:
 The Captain's rating of a remark: useful, noise, or dismissed.
 _Avoid_: feedback, vote
+
+**Current request**:
+What the Captain has asked in the turn being run: the agent's message that ended the previous turn,
+then the Captain's messages and answers since, corrections included. A request already carried out
+is not part of it, nor is one the agent never finished (interrupted, provider error, step limit). The live permission flow judges a call against it, never against the
+command's name.
+_Avoid_: prompt, task (a task is what the `task` tool delegates)
+
+**Consequence criterion**:
+The live Instinct permission decision asks what the whole call changes and whether the current
+request covers it. A release can cover the push it implies. `permissions.review` controls only
+the parallel review (`off`, `shadow`, or `on` by default).
+_Avoid_: approval, second opinion
+
+**Parallel review**:
+With `permissions.review` at `on`, one tool-free Metacognition call that reads the current request
+and a call the permission flow put to the Captain, beside the Captain's card. It can only allow the
+call once (a step the request necessarily implies) or wait; the first decisive answer, the
+Captain's or the review's, wins. Under `shadow` it is only logged beside the Captain's answer.
+_Avoid_: auto-approval, second Captain
+
+**Hold**:
+"Hold for me": the Captain's answer that stops the parallel review and keeps the card for themselves.
+After the review already allowed the call, a hold is told the call already started; it never undoes it.
+_Avoid_: pause (a pause is the watchdog's), cancel
 
 ## Crew
 
@@ -174,10 +199,20 @@ _Avoid_: stop (stop tears down the session)
 
 **Watchdog**:
 Root conversations have no default step cap. Their watchdog uses the same bounded observable
-evidence every 300 seconds (`agent.watchdog_interval_secs`; 0 disables), bound to the judged turn.
-`active` continues; `stuck` stops before the next provider request once every tool result is in.
-`doubt`, including two consecutive judge failures, gets one tool-free metacognition review with a
-20-second deadline. Continue resumes with the remaining steps; stop settles the batch and stops; hesitation, invalid
+evidence and the same computed counts every 300 seconds (`agent.watchdog_interval_secs`; 0 disables),
+bound to the judged turn. Counts that cannot be read reach the reviewer as `unjudged`, never as calm.
+`active` continues; `stuck` stops before the next provider request once every tool result is in,
+but only when the counts show a loop (a repeated result, a failure unanswered, no progress since the
+previous check); without that, or without counts, it is read as `doubt`. A call still running is
+counted as in flight, not as a failure.
+`doubt`, including two consecutive judge failures, gets one tool-free metacognition review. Its
+60-second deadline covers reading the session ledger (at most 10 seconds; past that, or on a read
+error, the review goes on without it) and the model call together. The review reads the Captain's active session goal and its numbered criteria
+(else the Captain's last message), the session ledger digest, the timers, the step count and the
+last tool call and result, in one message of at most 16 KiB (the tool call and result are cut
+first, then the digest, the goal last), and answers `continue`, `stop` or `ask` within 1000 output tokens, with an optional reason
+of at most 500 characters. The reason is logged and, when present, added to the stop notice
+(`data.reason`) or the held evidence (`review_reason`); it never changes the decision. Continue resumes with the remaining steps; stop settles the batch and stops; hesitation, invalid
 output, timeout or an unavailable reviewer pauses at that boundary and asks the Captain to Continue
 (`alt+c`) or Stop. Permission and ask waits are not judged or answered by this mechanism.
 At the settled boundary, a pause snapshots the transcript, publishes a typed yield with its turn
@@ -201,8 +236,12 @@ and park on it too, waking their parent with a notice (counts and evidence) rath
 
 The instinct's separate progress check for a running background child, every 300 seconds by
 default (`subagents.watchdog_interval_secs`; 0 disables). It reads a bounded goal, time since
-message/tool activity, last tool call and result, and step count, never reasoning. `active` does
-nothing; `stuck` terminalizes the child with reason `watchdog` and delivers its partial output
+message/tool activity, last tool call and result, and step count, never reasoning, plus counts
+WithNav computes from the child's own events (the same call repeated with the same result, failures
+nothing has answered, reads in a row, minutes since progress, the last calls' exit status) and the
+last eight calls. Two more questions, whether the failed attempts repeat one strategy and whether
+the later ones progress, must both point to a loop before a stop: repetition without progress is
+stuck, either alone is doubt. `active` does nothing; `stuck` terminalizes the child with reason `watchdog` and delivers its partial output
 marked "stopped by watchdog". `doubt` holds the child before its next provider request, after the
 whole tool batch, and wakes its parent with "continue or stop?" plus that evidence. Two consecutive
 unavailable, timed-out or invalid answers also yield doubt; one is silent. Permission-, budget-
@@ -344,6 +383,8 @@ commands are refused, `/stop` included, until it is answered. The stop endpoint
 
 ## Shared context
 
+A **memory item** is Captain-authored knowledge with append-only versions. Its **scope** controls which sessions can read it, never what tools they may run. A **project** identifies a repository across linked Git worktrees, or a standalone folder. A **group** shares items among explicitly joined projects. A session has at most one active project; scope widening requested by the agent needs the Captain's confirmation.
+
 **Shared context**:
 What every layer knows about the work in progress, so that fast layers can be relevant, not just
 fast. It has two parts: the intent record and the live state.
@@ -354,20 +395,64 @@ The durable part of the shared context: current intent, plan and decisions, read
 the Captain and kept under version control.
 _Avoid_: plan file, notes
 
+**Goal**:
+What the Captain recorded as done for one conversation, with `/goal`: an objective, numbered
+success criteria, a revision number and a status (active or paused). It lives in the
+conversation's own event log, so it survives compaction, resume and restart, and while it is
+active every request carries it. It is per conversation, unlike the intent record
+(`.withnav/intent.md`), which is the project's durable intent. Only the Captain sets it, and
+recording it neither delegates work nor authorizes the agent to go on alone. After a turn ends, a
+bounded **goal check** sets each criterion, and the **claims** the agent made in its last answer
+("tests pass", "committed"), against the conversation's ledger: a status of either stands only on a
+quoted command or file-change line that was sent, and a claim the ledger cannot settle is
+**unverified**, never false. The Captain's clients see each finished check; the agent hears it only
+through an opt-in note.
+_Avoid_: task, objective file, intent (the intent record is the project's)
+
+**Memory item**:
+One durable piece of knowledge the Captain asked WithNav to keep, in the memory register of
+`withnav.db`: a decision, a convention, a preference, an environment fact or a pitfall, with a
+scope. It is never rewritten: each new wording, invalidation, restoration or move to another scope
+appends a dated version naming its author and source session, and a writer states the version it
+read, so a stale writer is refused. Memory informs answers; it never authorizes a tool call and
+never enters the permission input.
+_Avoid_: decision (a decision is a flow node), fact, note, memory entry
+
+**Scope** (of a memory item):
+Who reads a memory item: every session (global), the sessions working in a group's projects, those
+working in one project, or one session. A move that lets more projects read an item (a widening)
+is written only with the Captain's confirmation.
+_Avoid_: visibility, namespace
+
+**Project**:
+One repository whatever the checkout: linked git worktrees share a project (they share a git
+common directory), a separate clone or a folder outside git is its own. A session works in one
+active project at a time; worktrees share its memory items, never its permissions.
+_Avoid_: workspace (a workspace is one folder), repo
+
+**Group**:
+Projects that share memory items without making them global. A project is asked its group once,
+when it is first seen; joining a group is a widening and waits for the Captain, leaving one
+applies at once. Every membership change is kept as history.
+_Avoid_: team, collection, tag
+
 **Live state**:
 The ephemeral part of the shared context: recent edits, compiler diagnostics, a running summary of
 the conversation. It is not persisted.
 _Avoid_: session state, cache
 
 **Wake**:
-The metacognition bringing something to the cognition's attention, turning a fast observation into a
-deliberate discussion.
+A flow's `wake` action bringing something to the cognition's attention, turning a fast observation
+into a deliberate discussion: its note is queued on the conversation and starts a cognition turn when
+the conversation is idle. A flow's `inject_note` action queues the same kind of note without starting
+a turn; the cognition reads it at its next turn. Wakes are rate-limited: at most one every two
+minutes, and none from a turn's end again until the Captain speaks.
 _Avoid_: escalate, trigger (a trigger is an instinct input)
 
 **Wake hold**:
 The rule that, while a conversation waits for an answer to an `ask` or for a permission decision, a
-wake from the navigator is kept back instead of delivered. Only the latest held wake is kept, and it
-is delivered once nothing is pending. Captain text, unlike a wake, still cancels a permission request.
+wake is kept back instead of starting a turn, and starts one once nothing is pending. Captain text,
+unlike a wake, still cancels a permission request.
 _Avoid_: mute, queue
 
 **Trigger**:
@@ -490,6 +575,25 @@ _Avoid_: flow file (the file is where it is stored), script
 **Flow run**:
 One evaluation of a flow definition for one event, within explicit call, input and time limits; it ends in proposed actions and a trace.
 _Avoid_: execution, job
+
+**Score line**:
+What a live flow run leaves for 90 days in `scores.jsonl`, beside its capture: the run and call
+ids, the model, the flow definition's digest, the projection version, the answer of each decision
+and the actions. No state, input, argument or action text. It joins an Instinct answer to the
+Captain's answer in the decision history long after the 7-day capture is gone.
+_Avoid_: score (one decision's answer), run record (the full capture)
+
+**Projection version**:
+The version of the host's shaping of the permission evidence (which messages count, their cuts,
+labels and byte budgets), sent as `projection` on `tool.pre_call`. Scores are only comparable
+within one version.
+_Avoid_: schema version, prompt version
+
+**Instinct rejection**:
+A decision request the Instinct provider refused (HTTP 4xx): a configuration fault, not an outage.
+It opens no outage window; the Captain gets one "instinct rejected" notice per episode, until
+Instinct answers again.
+_Avoid_: outage, provider error (an unreachable or failing endpoint)
 
 **Observation**:
 Evaluating a flow on real events, possibly calling the instinct, without applying any action or changing any production state.

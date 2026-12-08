@@ -1427,3 +1427,177 @@ async fn reversed_completion_order_produces_identical_bounded_proposals() {
     assert_eq!(results[0], results[1]);
     assert_eq!(results[0][0].params["text"], "abcde");
 }
+fn validate_budget(budget: u64) -> Result<CompiledDefinition, Vec<Diagnostic>> {
+    let text = (header("['a']") + &decision("a", ""))
+        .replace("budget_ms=800", &format!("budget_ms={budget}"));
+    Definition::parse(&text).unwrap().validate(
+        &catalogue(),
+        &Capabilities { images: false },
+        &BTreeMap::new(),
+    )
+}
+#[test]
+fn blocking_budget_admits_eight_seconds_and_no_more() {
+    assert!(validate_budget(8000).is_ok());
+    let errors = validate_budget(8001).unwrap_err();
+    assert!(errors.iter().any(|e| e.code == "limit"
+        && e.path == "flow.budget_ms"
+        && e.message == "blocking budget must be within host ceiling"));
+}
+/// Records how long the engine lets one call run.
+struct DeadlineProbe {
+    allowed: Mutex<Vec<Duration>>,
+}
+impl DecisionClient for DeadlineProbe {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities { images: false }
+    }
+    fn identity(&self) -> ClientIdentity {
+        Fake::new().identity()
+    }
+    fn decide<'a>(
+        &'a self,
+        request: DecisionRequest<'a>,
+        _: &'a CancellationToken,
+        deadline: Instant,
+    ) -> BoxFuture<'a, Result<DecisionResponse, DecisionError>> {
+        Box::pin(async move {
+            self.allowed
+                .lock()
+                .unwrap()
+                .push(deadline.saturating_duration_since(Instant::now()));
+            Ok(DecisionResponse {
+                answers: request
+                    .questions
+                    .keys()
+                    .map(|id| (id.clone(), Answer::Noul { noul: 1.0 }))
+                    .collect(),
+                usage: None,
+            })
+        })
+    }
+}
+#[tokio::test]
+async fn each_call_gets_four_seconds_and_an_async_run_ten() {
+    let probe = DeadlineProbe {
+        allowed: Mutex::new(Vec::new()),
+    };
+    let options = || RunOptions {
+        deadline: Instant::now() + Duration::from_secs(60),
+        run_id: "deadline".into(),
+    };
+    let blocking = validate_budget(8000).unwrap();
+    let outcome = run(
+        &blocking,
+        &event(),
+        &Inputs,
+        &probe,
+        options(),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(matches!(outcome.result, RunResult::Success { .. }));
+    assert_eq!(outcome.trace.budget_ms, 8000);
+    let allowed = probe.allowed.lock().unwrap().clone();
+    assert_eq!(allowed.len(), 1);
+    assert!(allowed[0] > Duration::from_millis(3500) && allowed[0] <= Duration::from_secs(4));
+    let text = (header("['a']") + &decision("a", "")).replace("blocking=true\nbudget_ms=800\n", "");
+    let background = compile(&text);
+    let outcome = run(
+        &background,
+        &event(),
+        &Inputs,
+        &probe,
+        options(),
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(matches!(outcome.result, RunResult::Success { .. }));
+    assert_eq!(outcome.trace.budget_ms, 10_000);
+}
+/// Fails every decision with the scripted transport error.
+struct Failing(DecisionError);
+impl DecisionClient for Failing {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities { images: false }
+    }
+    fn identity(&self) -> ClientIdentity {
+        ClientIdentity {
+            model: "fake".into(),
+            variant: None,
+        }
+    }
+    fn decide<'a>(
+        &'a self,
+        _: DecisionRequest<'a>,
+        _: &'a CancellationToken,
+        _: Instant,
+    ) -> BoxFuture<'a, Result<DecisionResponse, DecisionError>> {
+        Box::pin(async move { Err(self.0.clone()) })
+    }
+}
+// A refused request (HTTP 4xx) and an unreachable endpoint both fail a run
+// as `provider_error`; only the refusal is a configuration fault the Captain
+// can fix. The outcome and the stored failure must tell them apart without
+// anyone parsing the message.
+#[tokio::test]
+async fn a_refused_decision_is_named_on_the_outcome_and_in_the_record() {
+    let compiled = compile(&(header("['a']") + &decision("a", "")));
+    let run_with = |error: DecisionError| {
+        let compiled = &compiled;
+        async move {
+            run(
+                compiled,
+                &event(),
+                &Inputs,
+                &Failing(error),
+                RunOptions {
+                    deadline: Instant::now() + Duration::from_secs(2),
+                    run_id: "test".into(),
+                },
+                &CancellationToken::new(),
+            )
+            .await
+        }
+    };
+
+    let refused = run_with(DecisionError::ProviderRejected {
+        status: 400,
+        reason: Some("model x has no systemone API".into()),
+    })
+    .await;
+    assert_eq!(
+        refused.provider_rejection,
+        Some(ProviderRejection {
+            status: 400,
+            reason: Some("model x has no systemone API".into()),
+        })
+    );
+    assert!(!refused.provider_outage, "a refusal is not an outage");
+    let failure = refused.trace.failure.as_ref().expect("the run failed");
+    assert_eq!(failure.kind, FailureKind::ProviderError);
+    assert_eq!(failure.provider_status, Some(400));
+    assert_eq!(
+        serde_json::to_value(failure).unwrap(),
+        serde_json::json!({
+            "kind": "provider_error",
+            "message": "provider rejected the request (HTTP 400): model x has no systemone API",
+            "provider_status": 400,
+        })
+    );
+
+    let unreachable = run_with(DecisionError::ProviderError).await;
+    assert_eq!(unreachable.provider_rejection, None);
+    assert!(unreachable.provider_outage);
+    let failure = unreachable.trace.failure.as_ref().expect("the run failed");
+    assert_eq!(failure.provider_status, None);
+    assert_eq!(
+        serde_json::to_value(failure).unwrap(),
+        serde_json::json!({"kind": "provider_error", "message": "provider unreachable"}),
+        "a failure that is not a refusal is stored as before"
+    );
+    // A capture written before the status existed still reads.
+    let old: FailureRecord =
+        serde_json::from_value(serde_json::json!({"kind": "timeout", "message": "late"})).unwrap();
+    assert_eq!(old.provider_status, None);
+}

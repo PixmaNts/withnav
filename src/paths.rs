@@ -29,6 +29,25 @@ pub fn decision_log() -> Option<PathBuf> {
     data_dir().map(|dir| dir.join("withnav.jsonl"))
 }
 
+/// The shadow log of the goal completion checks, `<data_dir>/goal-checks.jsonl`, beside the
+/// decision log. Takes the data dir the session service runs with, so a test server writes in
+/// its own directory.
+pub fn goal_check_log(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join(crate::session::goal_check::LOG_FILE)
+}
+
+/// The log of the parallel permission reviews, `<data_dir>/permission-reviews.jsonl`: one line
+/// per review with the Captain's own answer beside it.
+pub fn permission_review_log(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join(crate::session::permission_review::LOG_FILE)
+}
+
+/// The record of the Instinct calls made outside flows (watchdogs, compaction pruning),
+/// `<data_dir>/instinct-calls.jsonl`, beside the goal check log.
+pub fn instinct_call_log(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join(crate::layers::recorded::LOG_FILE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

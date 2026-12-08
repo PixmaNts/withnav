@@ -284,6 +284,9 @@ async fn run_steps_inner(
         // step is in, nothing waits for a human. A prompt over the input
         // budget is compacted by the caller before it is sent.
         let role_message = actor.role_message();
+        // Read once per request: a `/goal` change between two steps reaches the next request,
+        // never half of one.
+        let goal_message = actor.goal_message();
         let mut transcript_history = actor.effective_history();
         // Whatever a value reached the transcript by, the model never reads it. Redacted before
         // the image plan, so every history built from it below is redacted too.
@@ -297,14 +300,10 @@ async fn run_steps_inner(
         let mut history = actor.request_history(transcript_history.clone());
         let tools = actor.effective_tool_schemas();
         if actor.input_budget.is_some_and(|budget| {
-            crate::agent::context::estimate(
-                role_message.as_deref(),
-                actor.rules.message(),
-                actor.effective_skills_catalog(),
-                &history,
-                &tools,
-            )
-            .total()
+            actor
+                .components(role_message.as_deref(), goal_message.as_deref(), &tools)
+                .estimate(&history)
+                .total()
                 > budget
         }) {
             return Ok(RunOutcome::NeedsCompaction {
@@ -377,6 +376,7 @@ async fn run_steps_inner(
 
         observe(AgentEvent::StepStarted);
 
+        let history_len = history.len();
         let mut request = build_request(
             &actor.model,
             role_message.as_deref(),
@@ -387,6 +387,14 @@ async fn run_steps_inner(
             actor.max_tokens,
         );
         request.images = image_payloads;
+        // The goal is the last system message before the conversation: `build_request` puts its
+        // system messages first and the history last, so the history's length marks the spot.
+        if let Some(goal) = goal_message {
+            let at = request.messages.len() - history_len;
+            request
+                .messages
+                .insert(at, ChatMessage::System { content: goal });
+        }
 
         let turn = match client
             .chat_turn(
@@ -578,14 +586,25 @@ pub async fn resolve_permission_with_origin(
     {
         return Err(PermissionError::Stale.into());
     }
+    if origin == super::permissions::PermissionOrigin::Metacognition
+        && (decision != PermissionDecision::AllowOnce
+            || !matches!(&actor.pending, Some(PendingInteraction::Permission { request, .. })
+                if request.id == request_id && request.review.is_some()))
+    {
+        return Err(PermissionError::Stale.into());
+    }
     if matches!(&actor.pending, Some(PendingInteraction::Permission { request, .. }) if request.id == request_id && request.tool == "skill" && !request.skill_rule)
     {
         return resolve_skill(actor, decision, origin, observe).await;
     }
     let bypass = origin == super::permissions::PermissionOrigin::Bypass;
+    let reviewed = origin == super::permissions::PermissionOrigin::Metacognition;
     match &actor.pending {
         Some(PendingInteraction::Permission { request, .. }) if request.id == request_id => {
-            if (bypass && (request.requires_captain || decision != PermissionDecision::AllowOnce))
+            // The review may only allow once, and only a request it was given.
+            if (reviewed && (request.review.is_none() || decision != PermissionDecision::AllowOnce))
+                || (bypass
+                    && (request.requires_captain || decision != PermissionDecision::AllowOnce))
                 || (decision == PermissionDecision::AllowAlways && request.always.is_empty())
                 || decision == PermissionDecision::AllowSkillMachine
             {
@@ -623,6 +642,27 @@ pub async fn resolve_permission_with_origin(
         // deny rule written since the question still stops it.
         PermissionDecision::AllowOnce if bypass => {
             run_decided(actor, &call, observe, request.repeats, request.decision_id).await
+        }
+        // The review answered a question raised earlier: the rules and the floor are read again
+        // first, and anything changed since (a deny rule, a floor, another rule) sends the call
+        // through the normal decision instead of running it on the review's word.
+        PermissionDecision::AllowOnce if reviewed => {
+            let rule_id = request.review.as_ref().and_then(|ticket| ticket.rule_id);
+            if authorize::review_still_holds(actor, &call, request.repeats, rule_id).await {
+                if let Some(id) = request.decision_id {
+                    authorize::update(
+                        actor,
+                        id,
+                        Outcome::Allowed,
+                        answer.as_ref(),
+                        Some("metacognition"),
+                    );
+                }
+                let note = authorize::answered_approval(&request, "metacognition");
+                run_approved(actor, &call, destination.as_deref(), note, observe).await
+            } else {
+                run_decided(actor, &call, observe, request.repeats, request.decision_id).await
+            }
         }
         PermissionDecision::AllowOnce | PermissionDecision::AllowAlways => {
             let mut answer = answer.unwrap_or_default();
@@ -1254,11 +1294,16 @@ async fn run_decided(
     // WithNav's own conversation controls act on this session and its
     // children, never on files, commands or the network: no rule covers them.
     // Each child's own calls go through the decision.
-    if actor.permission_store.is_some()
-        && matches!(
-            call.name.as_str(),
-            "task" | "steer_subagent" | "decide_subagent" | "intent" | "reveal"
-        )
+    // Native memory controls enforce their own scope and confirmation rules.
+    if actor
+        .registry
+        .get(&call.name)
+        .is_some_and(|tool| tool.is_memory_scope_control())
+        || (actor.permission_store.is_some()
+            && matches!(
+                call.name.as_str(),
+                "task" | "steer_subagent" | "decide_subagent" | "intent" | "reveal"
+            ))
     {
         return execute_and_settle(actor, call, None, None, observe).await;
     }
@@ -2289,7 +2334,7 @@ mod tests {
         );
         actor.role = Some(denied);
         let schemas = actor.effective_tool_schemas();
-        assert!(actor.components(None, &schemas).skills.is_none());
+        assert!(actor.components(None, None, &schemas).skills.is_none());
         assert_eq!(
             actor.context_breakdown().tools,
             crate::agent::context::estimate(

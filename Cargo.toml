@@ -20,7 +20,7 @@ sha2 = "0.11"
 hex = "0.4"
 futures-util = "0.3"
 clap = { version = "4.6", features = ["derive"] }
-evalexpr = "13.1.0"
+evalexpr = "14.0.0"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 crossterm = "0.29"
 sse-stream = { version = "0.3", default-features = true }

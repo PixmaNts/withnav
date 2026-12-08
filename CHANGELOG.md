@@ -6,6 +6,8 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-08
+
 ### Changed
 
 - Watchdogs judge a stuck agent on counts WithNav computes from its own events: the same call

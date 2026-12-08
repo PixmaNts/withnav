@@ -1,11 +1,18 @@
 use serde_json::json;
-use time::macros::datetime;
 
 use assistant::mail;
 use mail::{FixtureSource, MailError, MailSource, ThunderbirdConfig, ThunderbirdSource};
 
 #[path = "../../../tests/common/python.rs"]
 mod python;
+
+fn utc(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> time::OffsetDateTime {
+    time::Date::from_calendar_date(year, month.try_into().unwrap(), day)
+        .unwrap()
+        .with_hms(hour, minute, 0)
+        .unwrap()
+        .assume_utc()
+}
 
 fn config(mode: &str, log: &std::path::Path) -> ThunderbirdConfig {
     serde_json::from_value(json!({
@@ -19,7 +26,7 @@ async fn probe_never_fetches_bodies_even_when_imap_sync_is_confirmed() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("probe-only");
     let source = ThunderbirdSource::start(config("ok", &log)).unwrap();
-    let now = datetime!(2026-12-02 12:00 UTC);
+    let now = utc(2026, 12, 2, 12, 0);
     let probe = source.probe(now).await.unwrap();
     assert!(probe.live_imap_sync_confirmed);
     assert!(!probe.lossless_ingestion_supported);
@@ -41,7 +48,7 @@ async fn probe_never_fetches_bodies_even_when_imap_sync_is_confirmed() {
 #[tokio::test]
 async fn wrong_or_ambiguous_folder_account_never_refreshes_searches_or_reads_mail() {
     let dir = tempfile::tempdir().unwrap();
-    let now = datetime!(2026-12-02 12:00 UTC);
+    let now = utc(2026, 12, 2, 12, 0);
     for mode in ["wrong-account", "duplicate-scope", "missing-scope"] {
         let log = dir.path().join(mode);
         let source = ThunderbirdSource::start(config(mode, &log)).unwrap();
@@ -63,7 +70,7 @@ async fn wrong_or_ambiguous_folder_account_never_refreshes_searches_or_reads_mai
 #[tokio::test]
 async fn failed_header_checks_do_not_upgrade_discovery_to_lossless() {
     let dir = tempfile::tempdir().unwrap();
-    let now = datetime!(2026-12-02 12:00 UTC);
+    let now = utc(2026, 12, 2, 12, 0);
     for mode in ["truncated", "stale", "wrong-folder"] {
         let log = dir.path().join(mode);
         let bad = ThunderbirdSource::start(config(mode, &log)).unwrap();
@@ -82,7 +89,7 @@ async fn failed_header_checks_do_not_upgrade_discovery_to_lossless() {
 #[tokio::test]
 async fn reconciliation_rejects_bad_counts_and_paginates_across_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let now = datetime!(2026-12-02 12:00 UTC);
+    let now = utc(2026, 12, 2, 12, 0);
     let db = dir.path().join("work.db");
     let source = ThunderbirdSource::start(config("ok", &dir.path().join("ok"))).unwrap();
     let prefix = source.reconciliation_scope().unwrap();
@@ -111,7 +118,7 @@ async fn reconciliation_rejects_bad_counts_and_paginates_across_restart() {
         baseline: store.mail_baseline("fake", &prefix).unwrap(),
         admitted_dates: store.scoped_mail_dates("fake", &prefix).unwrap(),
     };
-    let later = datetime!(2026-12-06 12:00 UTC);
+    let later = utc(2026, 12, 6, 12, 0);
     let aged = mail::History {
         baseline: Some(mail::Baseline {
             checked_at: later,
@@ -182,7 +189,7 @@ async fn reconciliation_rejects_bad_counts_and_paginates_across_restart() {
 async fn enrolls_large_folder_then_persists_deletions_and_detects_backdated_growth() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("work.db");
-    let now = datetime!(2026-12-02 12:00 UTC);
+    let now = utc(2026, 12, 2, 12, 0);
     let mut store = assistant::store::WorkStore::open(&db).unwrap();
     let initial = ThunderbirdSource::start(config("large", &dir.path().join("large"))).unwrap();
     let prefix = initial.reconciliation_scope().unwrap();
@@ -217,7 +224,7 @@ async fn enrolls_large_folder_then_persists_deletions_and_detects_backdated_grow
         baseline: store.mail_baseline("fake", &prefix).unwrap(),
         admitted_dates: store.scoped_mail_dates("fake", &prefix).unwrap(),
     };
-    let next = datetime!(2026-12-02 13:00 UTC);
+    let next = utc(2026, 12, 2, 13, 0);
     let deleted =
         ThunderbirdSource::start(config("deleted-old", &dir.path().join("deleted"))).unwrap();
     let batch = deleted
@@ -234,7 +241,7 @@ async fn enrolls_large_folder_then_persists_deletions_and_detects_backdated_grow
     );
     assert!(store.health("fake").unwrap().unwrap().ok);
     deleted.shutdown().await;
-    let next = datetime!(2026-12-02 14:00 UTC);
+    let next = utc(2026, 12, 2, 14, 0);
     // One admitted message sits on the first boundary and ages out now. A genuine
     // backdated arrival in addition to that known rollover must still be rejected.
     for (mode, expected_backdated) in [("deleted-old", false), ("backdated", true)] {
@@ -267,7 +274,7 @@ async fn enrolls_large_folder_then_persists_deletions_and_detects_backdated_grow
 async fn fixture_preserves_the_existing_reader() {
     let dir = tempfile::tempdir().unwrap();
     let fixture = FixtureSource::new(dir.path().into());
-    let now = datetime!(2026-12-02 12:00 UTC);
+    let now = utc(2026, 12, 2, 12, 0);
     assert!(
         fixture
             .read(None, now, &Default::default())

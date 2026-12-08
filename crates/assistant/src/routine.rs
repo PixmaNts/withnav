@@ -287,7 +287,14 @@ pub fn deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::macros::datetime;
+
+    fn utc(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> time::OffsetDateTime {
+        time::Date::from_calendar_date(year, month.try_into().unwrap(), day)
+            .unwrap()
+            .with_hms(hour, minute, 0)
+            .unwrap()
+            .assume_utc()
+    }
 
     #[test]
     fn the_local_day_and_time_decide_whether_the_digest_is_due() {
@@ -302,16 +309,16 @@ mod tests {
             telegram_api_base: None,
         };
         assert_eq!(
-            schedule(&settings, datetime!(2026-12-01 06:29 UTC)).unwrap(),
+            schedule(&settings, utc(2026, 12, 1, 6, 29)).unwrap(),
             ("2026-12-01".into(), false)
         );
         assert_eq!(
-            schedule(&settings, datetime!(2026-12-01 06:30 UTC)).unwrap(),
+            schedule(&settings, utc(2026, 12, 1, 6, 30)).unwrap(),
             ("2026-12-01".into(), true)
         );
         // 23:30 UTC is already the next local day.
         assert_eq!(
-            schedule(&settings, datetime!(2026-12-01 23:30 UTC)).unwrap(),
+            schedule(&settings, utc(2026, 12, 1, 23, 30)).unwrap(),
             ("2026-12-02".into(), false)
         );
     }
@@ -330,19 +337,19 @@ mod tests {
         };
         // March 29: 02:30 does not exist; compatible shifts it to 03:30 CEST.
         assert_eq!(
-            schedule(&settings, datetime!(2026-03-29 01:29 UTC)).unwrap(),
+            schedule(&settings, utc(2026, 3, 29, 1, 29)).unwrap(),
             ("2026-03-29".into(), false)
         );
         assert_eq!(
-            schedule(&settings, datetime!(2026-03-29 01:30 UTC)).unwrap(),
+            schedule(&settings, utc(2026, 3, 29, 1, 30)).unwrap(),
             ("2026-03-29".into(), true)
         );
         // October 25: the first 02:30 is at 00:30 UTC; the second is 01:30 UTC.
         for (now, expected) in [
-            (datetime!(2026-10-25 00:29 UTC), false),
-            (datetime!(2026-10-25 00:30 UTC), true),
-            (datetime!(2026-10-25 01:00 UTC), true),
-            (datetime!(2026-10-25 01:30 UTC), true),
+            (utc(2026, 10, 25, 0, 29), false),
+            (utc(2026, 10, 25, 0, 30), true),
+            (utc(2026, 10, 25, 1, 0), true),
+            (utc(2026, 10, 25, 1, 30), true),
         ] {
             assert_eq!(
                 schedule(&settings, now).unwrap(),
@@ -350,7 +357,7 @@ mod tests {
             );
         }
         assert!(matches!(
-            schedule(&settings, datetime!(-9999-01-01 00:00 UTC)),
+            schedule(&settings, utc(-9999, 1, 1, 0, 0)),
             Err(RoutineError::TimeRange)
         ));
     }

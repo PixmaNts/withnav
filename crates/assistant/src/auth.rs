@@ -81,6 +81,11 @@ mod tests {
         assert!(!authorized(&headers, token));
         headers.insert(
             header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer 02345678901234567890123456789012"),
+        );
+        assert!(!authorized(&headers, token));
+        headers.insert(
+            header::AUTHORIZATION,
             HeaderValue::from_static("Bearer incorrect"),
         );
         assert!(!authorized(&headers, token));

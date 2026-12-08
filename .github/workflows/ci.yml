@@ -57,6 +57,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: python scripts/ci/check_assistant_boundaries.py
       - run: python -m unittest discover -s scripts/ci -p test_assistant_boundaries.py -v
+      - run: python scripts/ci/check_withnav_features.py
+      - run: python -m unittest discover -s scripts/ci -p test_withnav_features.py -v
       - run: cargo build --workspace --bins
       - run: cargo test --workspace --features test-support
       - run: cargo clippy --workspace --all-targets --features test-support -- -D warnings
@@ -84,6 +86,24 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
+  assistant-web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/assistant/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: crates/assistant/web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
   rust-windows:
     runs-on: windows-latest
     steps:
@@ -102,6 +122,8 @@ jobs:
           key: x86_64-pc-windows-msvc
       - run: python scripts/ci/check_assistant_boundaries.py
       - run: python -m unittest discover -s scripts/ci -p test_assistant_boundaries.py -v
+      - run: python scripts/ci/check_withnav_features.py
+      - run: python -m unittest discover -s scripts/ci -p test_withnav_features.py -v
       - run: cargo build --workspace --bins --locked --target x86_64-pc-windows-msvc
       - run: cargo test --workspace --locked --features test-support --target x86_64-pc-windows-msvc
       - run: cargo clippy --workspace --all-targets --locked --features test-support --target x86_64-pc-windows-msvc -- -D warnings

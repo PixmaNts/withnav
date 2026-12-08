@@ -7,7 +7,6 @@
 
 use serde::{Deserialize, Serialize};
 use time::Date;
-use time::macros::format_description;
 
 use crate::mailbox::Mail;
 
@@ -104,8 +103,12 @@ pub fn parse(answer: &str) -> Result<MailFacts, String> {
     let due = match raw.due.as_deref().map(str::trim) {
         None | Some("") => None,
         Some(text) => Some(
-            Date::parse(text, format_description!("[year]-[month]-[day]"))
-                .map_err(|e| format!("due '{text}': {e}"))?,
+            Date::parse(
+                text,
+                &time::format_description::parse_borrowed::<1>("[year]-[month]-[day]")
+                    .expect("valid date format"),
+            )
+            .map_err(|e| format!("due '{text}': {e}"))?,
         ),
     };
     Ok(MailFacts {
@@ -142,6 +145,8 @@ mod tests {
             r#"{"category":"spam","summary":"s","action_needed":false}"#,
             r#"{"category":"info","summary":" ","action_needed":false}"#,
             r#"{"category":"info","summary":"s","action_needed":false,"due":"2026-02-30"}"#,
+            r#"{"category":"info","summary":"s","action_needed":false,"due":"2026-2-03"}"#,
+            r#"{"category":"info","summary":"s","action_needed":false,"due":"2026-02-03extra"}"#,
             r#"{"category":"info","summary":"s","action_needed":false,"run":"rm -rf /"}"#,
         ] {
             assert!(parse(bad).is_err(), "{bad}");

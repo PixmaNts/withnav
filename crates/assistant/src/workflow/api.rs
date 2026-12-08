@@ -1,4 +1,4 @@
-//! The bearer-token API's door into the workflow runtime.
+//! The authenticated API's door into the workflow runtime.
 //!
 //! Only owner answers pass through here. The API never observes mail, so the runtime it builds
 //! gets an extraction port that refuses every call: if a future change routed mail through this
@@ -13,7 +13,7 @@ use super::model::{Clock, Extraction, ExtractionError, ExtractionPort, Untrusted
 use super::runtime::{InvoiceRuntime, WorkflowError};
 use crate::domain::{self, DomainStore, WORKFLOW_OWNED_DECISION, get};
 
-/// The surface recorded on answers given through the bearer-token API.
+/// The surface recorded on answers given through the HTTP API.
 const VIA: &str = "web";
 
 /// An extraction port for surfaces that never observe mail.
@@ -38,7 +38,7 @@ impl Clock for At {
 }
 
 /// Answers a decision for the owner, who the caller has already authenticated with the API
-/// bearer token.
+/// bearer token or paired browser session.
 ///
 /// A decision with a workflow pending-decision record is answered through
 /// [`InvoiceRuntime::answer`] under the workflow id stored in that record, so the answer and its

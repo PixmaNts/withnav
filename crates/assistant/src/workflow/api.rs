@@ -379,6 +379,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workflow_answer_requires_cookie_csrf_and_returns_decision_json() {
+        let (_dir, path, item_id, decision_id) = workflow_decision();
+        let now = wall_clock();
+        let mut pairing =
+            crate::pairing::PairingStore::open(&path.with_file_name("browser.db")).unwrap();
+        let code = pairing.mint_code(now).unwrap();
+        let (secret, _) = pairing.exchange(&code, now).unwrap().unwrap();
+        let cookie = format!("assistant_session={secret}");
+        let app = router(ApiState::new(path.clone(), TOKEN.into()).unwrap());
+        let request = |csrf: bool, origin: &str| {
+            let mut request = Request::post(format!("/v1/decisions/{decision_id}/answer"))
+                .header(header::HOST, "assistant.test:8711")
+                .header(header::ORIGIN, origin)
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json");
+            if csrf {
+                request = request.header("x-assistant-request", "1");
+            }
+            request.body(Body::from(answer_body(APPROVE_ONCE))).unwrap()
+        };
+        for (csrf, origin) in [
+            (false, "http://assistant.test:8711"),
+            (true, "http://evil.example"),
+        ] {
+            let response = app.clone().oneshot(request(csrf, origin)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let store = DomainStore::open(&path).unwrap();
+            assert_eq!(
+                store.decision(&decision_id).unwrap().unwrap().status,
+                DecisionStatus::Pending
+            );
+            assert!(store.reminders().unwrap().is_empty());
+        }
+        let response = app
+            .oneshot(request(true, "http://assistant.test:8711"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(body["id"], decision_id);
+        assert_eq!(body["item_id"], item_id);
+        assert_eq!(body["status"], "answered");
+        assert_eq!(
+            DomainStore::open(&path).unwrap().reminders().unwrap().len(),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn regular_decisions_still_answer_through_the_domain_store() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("work.db");

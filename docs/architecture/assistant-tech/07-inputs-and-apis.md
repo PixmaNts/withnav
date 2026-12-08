@@ -6,8 +6,12 @@ technical grill of 2026-12-03.
 
 ## 1. Input API
 
-- **HTTP + JSON**, versioned path: `POST /api/v1/events`. Any tool can call it (curl, a script, Home
-  Assistant, a provider's webhook). Described by an OpenAPI document generated from the code.
+- **HTTP + JSON**, versioned path: `POST /api/v1/events`. Scripts and services that can emit
+  this envelope call it directly. Generate its OpenAPI document from the code.
+- **Provider webhooks** with their own wire format or signing protocol use a provider-specific
+  endpoint. Its adapter authenticates the raw request according to that provider's protocol,
+  then maps it to the common envelope with a stable provider event ID. The common endpoint
+  does not accept arbitrary provider payloads or signature schemes.
 - **Internal sources** (mail polling, clock, kanban, extensions run by the engine) call the same
   admission function in-process, not HTTP.
 
@@ -23,38 +27,71 @@ Request body:
 }
 ```
 
-The source is not in the body: it comes from the credential (section 3), and so does the trust
-level.
+The credential selects the source; the server assigns trust, receipt time and admission ID.
+Reject unknown envelope fields, duplicate JSON object keys and malformed envelopes. `occurred`
+is an RFC 3339 event time, not the signature timestamp.
 
 ## 2. Event kinds
 
-- A kind is a **definition** like the others (zoom 3): a namespaced name with a version
+- A kind is a **definition** like the others ([zoom 3](03-definitions.md)): a namespaced name with a version
   (`parcel.delivered@1`) and its JSON Schema. Created with the coordinator, approved by a card.
-- A source declares the kinds it may emit. An event of an unknown kind, of a kind the source did
-  not declare, or not matching its schema is refused.
+- A source declares the kinds it may emit. A new event of an unknown kind, of a kind the source
+  did not declare, or not matching its schema is refused. Authenticated retries of committed
+  events are resolved before current kind and schema checks (section 4).
 - A new version of a kind (`@2`) is a new kind; subscriptions name the versions they accept.
 
 ## 3. Authentication of sources
 
-- Each source has **its own credential** in the vault:
-  - a **bearer token** for scripts;
-  - an **HMAC signature** for services that sign their webhooks, with a timestamp header and a
-    replay window (e.g. 5 minutes), on top of the event id deduplication.
-- Trust is **external** for every source registered this way.
-- Revoking a source's credential cuts it immediately.
+Each external source has its own credential in the vault, bound to its source ID. Source
+credentials grant only event submission and confer **external** trust; they are not owner
+credentials. The owner session and engine owner bearer token do not authenticate a source.
+
+For `POST /api/v1/events`, configure either `Authorization: Bearer <token>` or the following
+HMAC protocol for the source:
+
+- `X-Source-Key-Id` selects the credential; `X-Event-Timestamp` is canonical decimal Unix seconds
+  (ASCII digits, no leading zero except `0`); `X-Event-Signature` is `v1=` followed by 64 lowercase
+  hex digits. Reject duplicate authentication headers and ambiguous credentials.
+- Compute HMAC-SHA-256 with that credential's secret over the ASCII timestamp as received,
+  one ASCII `.` byte, and the exact HTTP body bytes before JSON parsing. The endpoint accepts
+  no content encoding. Compare the decoded MAC in constant time.
+- Reject timestamps more than 300 seconds before **or after** server time. A later retry can
+  carry a fresh timestamp and signature without changing the event. Provider-specific routes
+  instead document and enforce their own signature and replay rules.
+
+Recheck the credential's active version, source binding and applicable request freshness in the
+admission writer transaction, serialized with revocation and rotation. An attempt that loses
+the race to revocation cannot admit an event or retrieve a duplicate acknowledgement.
 
 ## 4. Acknowledgement
+
+After authentication and envelope parsing, look up `(source, id)` in the admission transaction.
+Compare a SHA-256 digest of the RFC 8785 canonical JSON of the sender fields (`id`, `kind`,
+`occurred`, `payload`, and `evidence` when present). Omission is distinct from explicit null;
+timestamp strings are compared as sent, not converted between time zones. Exclude credentials,
+signature headers, receipt time, trust and all other server metadata. For a provider adapter,
+hash its mapped envelope, not the provider's raw request. Keep the digest with the admission
+identity for as long as that key is deduplicated.
+
+Only a new key goes through current kind allowlist and schema validation and can create runs.
+An existing key returns the original admission ID for the same digest or records a conflict
+for a different digest, even if the current kind definition changed.
 
 | Situation | Response |
 | --- | --- |
 | Admitted (committed) | `202 Accepted`, with the event's admission id |
 | Same id, same content (a retry) | `202 Accepted`, same admission id, nothing created |
 | Same id, different content | `409 Conflict`, conflict recorded for the owner |
+| Malformed JSON or envelope | `400 Bad Request` |
+| Request exceeds the body limit | `413 Content Too Large` |
+| Unsupported media type or content encoding | `415 Unsupported Media Type` |
 | Unknown or undeclared kind, schema mismatch | `422 Unprocessable Content`, with the validation errors |
-| Bad or revoked credential, bad signature, outside the replay window | `401 Unauthorized` |
-| Below the disk-space floor (zoom 2) | `503 Service Unavailable` with `Retry-After` |
+| Missing, bad or revoked credential, bad signature, outside the replay window | `401 Unauthorized` |
+| Below the disk-space floor ([zoom 2](02-data-and-storage.md)) or writer temporarily unavailable | `503 Service Unavailable` with `Retry-After` |
 
-The answer is sent **only after the commit**, so a sender may always retry safely.
+Results that depend on the admission transaction are sent **only after commit**. No `202` or
+`409` is sent if the required transaction fails. Retry an uncertain outcome with the same sender
+fields and ID, while the key remains in the deduplication horizon and the credential is valid.
 
 ## 5. Mail through the Thunderbird connector
 
@@ -62,42 +99,77 @@ The answer is sent **only after the commit**, so a sender may always retry safel
 - The connector **re-reads the Thunderbird connection file at each cycle**: its port and token change
   at each Thunderbird start. It speaks the extension's HTTP JSON-RPC directly (no Node runtime is
   needed on the host).
-- It keeps the existing safety logic: an overlap window, deduplication by message key, count
-  reconciliation, and "couldn't check" on any doubt. Each account has its own health.
-- Only extracted fields and the mail reference are stored (zoom 2); the mail goes through the
-  injection filter before admission (product spec 3.4).
+- Validate connection-file ownership and permissions and require the expected local HTTP
+  JSON-RPC endpoint: a literal loopback address, valid port and fixed RPC path. Never use proxies,
+  follow redirects or fall back to stale discovery data. On discovery failure, do not send the token.
+- List and count the same account, folders and overlap window. Reconcile distinct listed keys
+  against the count. Reuse committed dispositions for known keys without refetching bodies.
+- For unknown keys, filter locally and extract permitted fields from clean mail before admission,
+  outside the writer transaction. Never persist raw bodies or attachments in storage, reviews,
+  logs or model traces.
 - Later: contribute an incremental "messages since key X" tool to the extension.
+
+| Terminal disposition | Committed result |
+| --- | --- |
+| Clean | Validated event with extracted fields and mail reference, and its runs |
+| Rejected | Reference and sanitized reason for review; no event or run |
+| Unreadable | Reference and sanitized reason for a definitively unreadable item; no event or run |
+
+Count each listed key once, including known keys and all three dispositions. Commit dispositions,
+events/runs, cursor, reconciliation state and successful health checkpoint together per account
+batch. Failed discovery, incomplete enumeration, count mismatch, transient fetch or extraction
+failure, or filter outage means **couldn't check**: preserve the last success and leave the batch
+and cursor uncommitted. A filter outage is not a terminal disposition. Surface definitive
+unreadable items separately, not as "nothing new".
+
+Coverage is **best effort**, not lossless: overlap and counts catch some gaps, but Thunderbird's
+listing is not a stable mailbox snapshot. Messages can disappear or arrive outside the window.
 
 ```mermaid
 sequenceDiagram
     participant C as Mail connector (every 2 min)
     participant F as Connection file
     participant T as Thunderbird extension
-    participant D as Injection filter
-    participant A as Admission
+    participant D as Local processing
+    participant A as Admission writer
 
-    C->>F: read port and token
-    C->>T: list messages in the overlap window
-    T-->>C: message keys and headers
-    C->>C: dedupe, reconcile counts
-    alt cannot reconcile or unreachable
-        C->>A: source health: couldn't check
-    else ok
-        C->>T: fetch new messages
-        C->>D: decide: injection?
-        D-->>C: clean / suspect
-        C->>A: admit clean events (extracted fields + reference), c‍ursor advanced
-        C->>A: record suspects for review
+    C->>F: read fresh descriptor
+    C->>C: validate expected loopback endpoint
+    opt valid endpoint
+        C->>T: list and count in the same scope
+        T-->>C: count and keys
+        C->>T: fetch unknown keys only
+        T-->>C: messages or read failures
+        C->>D: filter readable mail and extract clean fields
+        D-->>C: clean fields, rejection or failure
+        C->>C: reconcile known and new dispositions
+    end
+    opt complete and reconciled
+        C->>A: atomically write dispositions, events/runs, cursor, reconciliation and health
+        A-->>C: commit result
+    end
+    opt any check or commit failed
+        C->>A: report couldn't check without advancing cursor
     end
 ```
 
 ## 6. Web app API
 
-- **HTTP + JSON** for requests, **server-sent events (SSE)** for live updates (kanban, cards, runs,
-  source health), as today.
-- **TypeScript types are generated from the Rust types**, so the web app and the engine cannot
-  drift.
-- Same authentication as today: paired browser session cookie and CSRF header (zoom 6, section 4).
+- **HTTP + JSON** for requests and **SSE** for live updates (kanban, cards, runs, source health).
+  Append changes durably in the same transaction as the state they describe. Publish only
+  committed changes in change-sequence order. SSE IDs encode stream identity and change
+  sequence, not admission sequence; heartbeats carry no ID.
+- Return a watermark from the same read snapshot as the initial state. Open the stream after
+  that watermark; on reconnect use `Last-Event-ID`. Replay retained changes strictly after the
+  cursor, then continue live without a gap. The client ignores already-applied IDs. If a cursor
+  is expired, invalid, ahead of the stream or from a replaced stream, signal `resync_required`
+  without an ID and close. Replace client state with a fresh snapshot and reconnect. A client
+  falling behind retention uses the same resync path.
+- Generate **TypeScript types from explicit Rust request, response and SSE DTOs** and check
+  generated artifacts in CI. This is a migration target, not a property of the current
+  `Json<Value>` handlers. Dynamic event payloads remain runtime-validated against kind schemas.
+- Use the paired browser session cookie for reads and SSE; require the CSRF header for browser
+  mutations ([zoom 6](06-rights-guard-secrets.md), section 4).
 
 ## 7. Checks
 
@@ -109,5 +181,26 @@ sequenceDiagram
 | A replayed signed webhook outside the window is refused | old timestamp, valid signature |
 | A revoked credential is refused at once | revoke then send |
 | The mail connector survives a Thunderbird restart (new port and token) | restart the fake extension between cycles |
-| An unreachable or inconsistent mailbox reports "couldn't check", never "nothing new" | fake extension down; count mismatch |
-| The generated TypeScript types match the server's | build check |
+| Discovery fails closed | wrong endpoint or redirect; verify no token is forwarded |
+| Reconciliation counts all terminal outcomes without refetching known keys | mix clean, rejected, unreadable and known keys |
+| Mail checkpoint and dispositions are atomic | crash before and after commit; inspect cursor, reconciliation state and runs |
+| Doubt reports "couldn't check" without advancing | fake extension down; count mismatch; transient fetch or filter failure |
+| Authenticated retries precede schema changes and respect revocation | change schema, retry; pause after authentication, revoke, resume |
+| HMAC covers exact bytes and rejects future skew | alter whitespace without resigning; sign a future timestamp outside the window |
+| SSE replays only committed changes or requests resync | roll back a mutation; reconnect across commits; expire the cursor |
+| Generated TypeScript matches Rust wire DTOs | regenerate in CI and fail on diff; check actual serialized response and SSE shapes |
+
+## 8. Required cross-document alignment
+
+- [Execution core](01-execution-core.md): align admission order and the mail transaction diagram;
+  replace the claim that polling never skips or rereads mail with best-effort coverage.
+- [Data and storage](02-data-and-storage.md): specify terminal dispositions, reconciliation
+  checkpoints, digest retention and the committed change log/replay retention.
+- [Definitions](03-definitions.md): clarify that extraction is local and pre-admission. The
+  simulation wording implies raw mail can be replayed while still available; simulation from
+  stored events only has extracted fields. A fresh Thunderbird fetch would be a separate operation.
+- [Rights, guard and secrets](06-rights-guard-secrets.md): distinguish source credentials from
+  owner credentials and describe serialization of revocation with admission.
+- [Product spec](../assistant-engine.md): distinguish normalized events from provider ingress;
+  align the mail diagram and health wording with local filtering and extraction, reference-only
+  rejection review and best-effort reconciliation.

@@ -4662,7 +4662,7 @@ dependencies = [
 
 [[package]]
 name = "withnav"
-version = "0.8.4"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -4766,7 +4766,7 @@ dependencies = [
 
 [[package]]
 name = "withnav-harness"
-version = "0.8.4"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

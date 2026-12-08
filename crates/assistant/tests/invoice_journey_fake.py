@@ -31,7 +31,11 @@ for line in sys.stdin:
             trace.write(name + "\n")
         with open(state, encoding="utf-8") as source:
             messages = json.load(source)
-        if name == "listAccounts":
+        if name == "listAccounts" and not messages:
+            # The server's real-time startup pass runs before these explicitly clocked
+            # scenarios begin. Do not commit a machine-clock baseline for an empty fixture.
+            payload = {"error": "invoice journey fixture is not populated yet"}
+        elif name == "listAccounts":
             payload = [{"id": "fake-account", "type": "imap"}]
         elif name == "listFolders":
             payload = [{"accountId": "fake-account", "path": folder, "totalMessages": len(messages)}]

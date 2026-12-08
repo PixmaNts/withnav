@@ -19,7 +19,7 @@ nav doctor --layer instinct
 
 > **Without `--offline`, doctor sends small synthetic requests to your configured providers and
 > may incur charges.** It makes two Reflex FIM calls (plain and with bounded context), one
-> Instinct call (an editor decision), and one tool-free Metacognition chat call. Instinct keeps its 2-second deadline. FIM is bounded at 10
+> Instinct call (an editor decision), and one tool-free Metacognition chat call. Instinct keeps its 4-second deadline. FIM is bounded at 10
 > seconds and chat at 20 seconds. No project source, session or tool is executed or sent. Provider
 > catalogue discovery may also run to verify offers.
 
@@ -36,18 +36,20 @@ validated; a flow that is not validated does not load.
 ### Read the output
 
 ```text
-✓ ok assignment.layer.instinct: gateway/typesafe/jev variant=off
+✓ ok assignment.layer.instinct: gateway/example/decision-model variant=off
 ✓ ok live.instinct.editor: valid answer (145 ms)
 ⚠ warning flows.workspace.guard: current flow version not validated; not loaded
-✕ failed live.metacognition.chat: HTTP 401 rejected; Check provider authentication, model id and API support.
+✕ failed live.metacognition.chat: HTTP 401 rejected: invalid api key; Check provider authentication, model id and API support.
 ```
 
 Each line is `status id: value`, then a hint when there is one. Statuses are `ok`, `warning` and
 `failed`.
 
 In `--json`, each check has an id, a status, the measured value, an optional sanitised error
-category, a hint and the elapsed milliseconds. Neither mode prints response bodies,
-credential-bearing URLs, keys or environment values. Attach `nav doctor --offline --json` to a bug
+category, a hint and the elapsed milliseconds. A rejected request (HTTP 4xx) shows the provider's
+reason on one line of at most 300 characters, after keys are replaced by `[redacted]` and URLs by
+`[url omitted]`; otherwise neither mode prints response bodies. Neither mode prints URLs, keys or
+environment values. Attach `nav doctor --offline --json` to a bug
 report when configuration may be involved.
 
 **Exit code:** `0` means no failed check (warnings are allowed). `1` means at least one failure.
@@ -88,8 +90,27 @@ No other model is chosen for you. A layer that is off never falls back silently:
   asks you.
 - Without Metacognition, there are no remarks.
 
+When Instinct is on but a watchdog or compaction seems not to act, read the last lines of
+`instinct-calls.jsonl` in the data directory: each call shows its latency and, on failure, why (an
+`abandoned` call ran past its deadline). See [Layers](layers.md#what-instinct-was-asked).
+
 An unknown model for a non-default agent falls back to the default agent's model, with a warning
 that names the agent and the requested model.
+
+### "instinct rejected" notice
+
+The Instinct provider refused a request (HTTP 4xx): usually a model id it does not serve, a model
+without the `systemone` API, or a refused key. The notice names the status and the provider's
+reason (left out when it echoes a credential). It is not an outage: every later call still tries
+Instinct, so a fixed configuration works at once. Until then, the permission flow falls back on your
+rules. You get the notice once; it comes again only after Instinct has answered in between.
+
+Check `assignment.layer.instinct` and `live.instinct.*` in `nav doctor --layer instinct`. The flow
+health counters show `rejections` apart from `timeouts`, and the failed run record holds
+`provider_status`.
+
+"instinct unavailable" is the other notice: a timeout or an unreachable endpoint. Instinct is then
+skipped for a cooldown, and one answer clears it.
 
 ### `✕ failed auth.provider.<name>`
 

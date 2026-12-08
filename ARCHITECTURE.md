@@ -51,7 +51,7 @@ server (`cargo test -p withnav-tui` does not compile `withnav`); the model acces
 
 | Crate | Owns | Depends on (normal dependencies) |
 | --- | --- | --- |
-| `withnav-client-api` | the wire contract: the event envelope and every payload (`event.rs`), the HTTP request and response bodies (`protocol.rs`), the settings bodies (`settings.rs`), and the value types they refer to (`provider.rs`, `tools.rs`, `permissions.rs`, `command.rs`). Data only. | `serde`, `serde_json`, `ulid`, `time`, `thiserror`; no tokio, no reqwest, no ratatui |
+| `withnav-client-api` | the wire contract: the event envelope and every payload (`event.rs`), the HTTP request and response bodies (`protocol.rs`), the settings bodies (`settings.rs`), the session ledger and its bounds (`ledger.rs`), the session goal, its bounds, its two event payloads and `GoalLog`, the fold of its events (`goal.rs`), and the value types they refer to (`provider.rs`, `tools.rs`, `permissions.rs`, `command.rs`). Data only. | `serde`, `serde_json`, `ulid`, `time`, `thiserror`; no tokio, no reqwest, no ratatui |
 | `withnav-client` | the Rust HTTP client of the session server (`client.rs`) and the SSE subscription with reconnect and `Last-Event-ID` resume (`stream.rs`, which yields its own `StreamEvent` and ends the subscription on a frame past `MAX_FRAME_BYTES`, 4 MiB, counted since the last blank line) | `withnav-client-api`, `reqwest`, `tokio`, `sse-stream` |
 | `withnav-client-state` | what a client keeps of one conversation, rebuilt from the events: blocks, activity, the model selection, child agents, pending requests (`apply_envelope`, `SessionState`); no I/O, no terminal | `withnav-client-api`; no tokio, no reqwest, no ratatui |
 | `withnav-tui` | the ratatui client: input and editor, reducer, views, themes, the settings screen, the runtime loop and the effects | `withnav-client`, `withnav-client-state`, `withnav-client-api`, `ratatui`, `crossterm`; never `withnav` |
@@ -79,6 +79,7 @@ Dependencies point down this list. A module never imports one above it.
 | --- | --- | --- |
 | `mcp/` | global stdio and Streamable HTTP MCP servers: configuration under `mcp` in `config.json` (`config.rs`), the shared `McpManager`, bounded discovery and tool-list refresh, process-group supervision and the HTTP connection (`connection.rs`), provider-safe `mcp__<server>__<tool>` names and schemas, cancellable bounded calls (`tool.rs`), the `list_resources`/`read_resource` tools of a server that offers resources (`resource.rs`), its prompts as `/<server>:<prompt>` commands: discovery, argument checks, the bounded prompt block (`prompt.rs`), output redaction (`redaction.rs`), the clients' redacted status snapshot and its change `watch` | permission policy (an MCP tool is decided like any other), session persistence, OAuth, publishing to sessions (`session/mcp.rs`), applying an idle session's registry refresh (`bus/runtime/mcp_tools.rs`) |
 | `permission/` | the permission model of ADR 0015, shared by the agent loop and `nav permissions`: the SQLite tables in `withnav.db` (`store.rs`), rules and their matching (`rules.rs`), the decision history (`decisions.rs`), skill and flow validations (`validation.rs`), shell splitting and arity prefixes (`shell.rs`), the fixed floor (`floor.rs`) and the decision order (`decide.rs`: a pure `decide` over a `PermissionFlows` trait, plus `DoomTracker`) | running tools, flows, events |
+| `memory/` | the memory register in `withnav.db` (`MemoryStore`, `store.rs`: its own connection, WAL, 5 s busy timeout, immediate write transactions): memory items and their append-only versions with expected-version writes, widening checks and current-only search (`items.rs`); projects identified by their git common directory or folder (`projects::identity`, git bounded by a 2 s deadline), groups, the one active project of a session, proposed/applied/rejected membership changes and their history (`projects.rs`) | permissions, flows and the agent: it imports none of them and its text never enters the permission input, so memory can never authorize a tool call; commands, routes and tools; redacting secrets (its callers do, before storing) |
 | `flows/` | the flow store (built-in, global and workspace definitions, validation-gated loading, reload marker; `store.rs`), the runtime that evaluates a trigger, aggregates the permission verdicts and runs the compiled-in protected check (`runtime.rs`), the built-in flows (`builtin/`), run records, redaction, the decision client to Instinct | the decision order, which lives in `permission/` |
 | `app/` | `nav` command dispatch; `entry.rs` selects stderr-only LSP logging; `lsp.rs` dispatches editor startup and offline replay | language-server wiring and replay reports, which live in `navigator/` |
 | `settings.rs` | the user settings file `<config_dir>/config.json`: `load`, atomic `save` that keeps keys it does not know; each client reads its own key (`tui.theme`) | what a setting means |
@@ -87,7 +88,7 @@ Dependencies point down this list. A module never imports one above it.
 | `tools/` | the tool trait, registry, path validation (`validate_path`), and eight registry tools; `glob.rs` provides bounded file search, `fetch.rs` provides bounded HTTP(S) GET, `task.rs` starts a background subagent, `win_path.rs` (Windows only) normalizes paths and refuses UNC, device and alternate-stream targets; file tools use `ToolContext`'s writable and read-only roots (`read`/`grep`/`glob` accept both, `write`/`edit` only the writable roots); `bash` starts in the workspace but is not confined to these roots | which tools a session gets; the per-session `skill` tool is installed by `agent/` |
 | `agent/` | `AgentActor` (transcript, the pending interaction (an `ask` or a permission request), the permission store, optional role prompt, the rules and skills snapshots), `run_agent` and `resolve_permission` with one `AgentEvent` observer, the permission decision of each tool call (`authorize.rs`: the input of `permission::decide`, the session's permission flows, the decision table and the `PermissionRequest`; the rules, floor and shell splitting live in `src/permission/`), the wire types of a question (`permissions.rs`: `PermissionRequest`, `PermissionDecision`, `Scope`), request building, the context budget (`context.rs`: the estimate by category, `Budget::compute`, `ContextTracker`), compaction (`compaction.rs`: plan, checkpoint, effective history; `compaction/summary.rs`: the summary request and `prepare`), the local instructions (`instructions.rs`: `AGENTS.md`/`CLAUDE.md`/`rules.md` discovery, caps, diagnostics), the skills (`skills.rs`: `SKILL.md` discovery and precedence; `skills/`: frontmatter, the bounded catalog message, the `skill` tool), the agent definitions (`definitions.rs`: built-in `build`/`plan`/`vigie`/`lux` and the `.md` loader with its precedence and reserved names; `selection.rs`: the agent a session runs as, switchable only between turns) | events, persistence |
 | `bus/` | ordering: the sequencer gives every event its `seq`; envelopes and the event catalog (`event.rs`); commands and inboxes; the runtime task that drives `run_agent` and publishes events; `runtime/bypass.rs`: the `Control::Bypass` handler (durable `session.bypass` commit, then the live state, then the eligible pending request) | HTTP, storage |
-| `session/` | the `Service` (registry/router, `service.rs`; `set_bypass` sets a root and then its live children under the root's bypass gate, which child creation also takes, and a resume appends `session.bypass` off before its runtime starts), child creation and parent policy snapshot, result delivery callbacks and owner permission routing, tree teardown (`lifecycle.rs`), actor construction (`actor.rs`), the SQLite history (`store.rs`, including `child_links`, terminal CAS and completion outbox), the shared permission store, the session's permission flows and the parent's Captain evidence for a child, primary agent selection, per-agent model/variant overrides and editor context | HTTP, SSE, lower-layer assignment ownership |
+| `session/` | the `Service` (registry/router, `service.rs`; `set_bypass` sets a root and then its live children under the root's bypass gate, which child creation also takes, and a resume appends `session.bypass` off before its runtime starts), child creation and parent policy snapshot, result delivery callbacks and owner permission routing, tree teardown (`lifecycle.rs`), actor construction (`actor.rs`), the SQLite history (`store.rs`, including `child_links`, terminal CAS and completion outbox), the shared permission store, the session's permission flows and the parent's Captain evidence for a child, primary agent selection, per-agent model/variant overrides and editor context, the session ledger (`ledger.rs`: `fold` over the stored events, `digest`, `Service::ledger`), the `/goal` command (`goal.rs`), the shadow completion check of the goal's criteria (`goal_check.rs`) | HTTP, SSE, lower-layer assignment ownership |
 | `server/` | HTTP routes and SSE with `Last-Event-ID` resume; `AppState` wraps the `Service`; `web.rs`: the embedded browser-client files, workspace listing/hide/unhide and optional session-tree deletion, `GET /v1/intent`; `mcp_app.rs`: MCP app documents served once under their own CSP (below) | session state, the model layers |
 | `workspace/` | what is known of a workspace directory regardless of any session: `git.rs` reads its branch and changed files (`git status -z`, bounded by a deadline, `None` outside a repository), and `worktrees.rs` lists the other git worktrees of its repository (`git worktree list --porcelain -z`, empty when git or the repository is missing); used by the terminal client's header and panel (through `TuiHost`) and by `GET /v1/workspaces` | sessions, HTTP |
 | `navigator/` | everything the Captain perceives as the navigator, below | session internals |
@@ -97,7 +98,7 @@ Dependencies point down this list. A module never imports one above it.
 | File | Responsibility |
 | --- | --- |
 | `lsp/` | the `LanguageServer` adapter and custom `withnav/*` methods (`mod.rs`), wire types (`protocol.rs`), URI to path (`uri.rs`). Thin: it delegates to `runtime`. |
-| `runtime/` | the shared state behind the LSP: idle timers, the conversation-turn listener, trigger evaluation (`trigger.rs`), remark and wake delivery (`delivery.rs`, the wake text in `wake.rs`), reflex-facing calls (`inline.rs`) |
+| `runtime/` | the shared state behind the LSP: idle timers, the conversation-turn listener, trigger evaluation (`trigger.rs`), the editor flows and their effects (`flows.rs`: a remark, or a `wake` / `inject_note` note posted to the conversation through the feed), remark delivery (`delivery.rs`), reflex-facing calls (`inline.rs`) |
 | `document.rs` | one `OpenDocument` per uri (text, baseline, version, diagnostics, edit history) and the `snapshot` a trigger reads |
 | `reflex.rs` | inline suggestions: position conversion, prefix and suffix caps, debounce, staleness, and the reflex-context cache |
 | `metacognition/` | the one `Metacognition` implementation: remark prompt and tool loop with its budget (`mod.rs`), answer parsing (`answer.rs`), the read/grep tools (`tools.rs`), the reflex-context producer and its prompt (`reflex_context.rs`) |
@@ -136,7 +137,7 @@ are read without depending on a newer server event enum. Missing data is not gue
 | `git.rs` | `GitStatus`, `Change` and `MAX_FILES`: the TUI's own shape of the workspace's git state, converted by the host |
 | `protocol.rs` | the wire bodies the client sends and receives, and the three message types of the loop: `Action` (what the user asked), `Effect` (I/O the reducer wants), `ClientEvent` (what came back, tagged with a `Generation`) |
 | `state.rs` | `State`: the open `Tab`s (each with its conversation projection, session, model, variant, agent, activity, generation, draft, transcript position and unread mark) and what they share (catalog, session list, server commands, workspace); it derefs to the active tab. `UiState` (overlay, scroll, selection, what the variant list is for, sidebar and right column shown); data only |
-| `withnav-client/src/client.rs` | the HTTP client: models, sessions, create/resume, send, stop, the command list and a command run, a permission answer (409 `permission_stale` read as stale), open the event stream; send failures split into rejected and uncertain |
+| `withnav-client/src/client.rs` | the HTTP client: models, sessions, create/resume, send, stop, the context and the ledger, the command list and a command run, a permission answer (409 `permission_stale` read as stale), open the event stream; send failures split into rejected and uncertain |
 | `config.rs` | Settings HTTP wire types and data-only editing state: six ordered sections, rows, summaries, filtering, staged changes, sequential revision-carrying writes, stale reload and validation errors. `State.config` owns it; `UiState.screen == Screen::Config` routes to Settings instead of the session transcript. `UiState.settings_target` gives the shared model picker its settings key, API filter and title. No server/settings internals or rendering. |
 | `withnav-client/src/stream.rs` | one SSE subscription: decoding, reconnect with backoff, resume after the last seq, cancellation |
 | `reducer/mod.rs` | `update`: `ClientEvent` to `State` changes and new `Effect`s; routes each event to the tab holding its generation, marks a background tab unread, drops events no tab holds |
@@ -154,7 +155,7 @@ are read without depending on a newer server event enum. Missing data is not gue
 | `theme.rs` | the eight themes (Tide Dark by default) (`ThemeId`, the `Theme` colour roles), the RGB `blend` for tints, and the semantic styles the views draw with |
 | `view/mod.rs` | `draw`: layout of header, sidebar, transcript, right panel, status line, editor, key bar and overlays; the key bar lists the keys that apply now, the prompt's while one waits |
 | `view/header.rs` | the header row: `◆ withnav`, workspace, git branch and change count, `▌agent` in its colour, model · variant · context gauge, and an accepted model switch scheduled for after the turn; the path and model give way first |
-| `view/panel.rs` | the right panel (36 columns, hidden under 140 unless `alt+r` asks): Agents and role, Context breakdown and last compaction, Skills listed and omitted, and Changes from git; a section with no data shows `—` |
+| `view/panel.rs` | the right panel (36 columns, hidden under 140 unless `alt+r` asks): Agents and role, Context breakdown (a `goal` row while requests carry one) and last compaction, Goal (objective in at most three lines, status, criteria count, from the ledger), Ledger (turns and the last outcome, files touched with the last three, repeated failures with the worst; read on each stream connection, after each `turn.end` and after each `goal.updated`/`goal.cleared`, one read at a time), Skills listed and omitted, and Changes from git; a section with no data shows `—` |
 | `view/sidebar.rs` | the left conversation sidebar: number, title, `<agent> · <state>`, unread mark, active tint and tab keys; hidden under 80 columns (`alt+b` also toggles it) |
 | `view/transcript.rs` | block layout and drawing: messages by origin, steps, tools, errors, permission prompts, scroll and selection |
 | `view/selection.rs`, `runtime/selection.rs` | the shared grapheme wrapping and transcript-only cell map; mouse selection, edge scrolling and bounded OSC 52 clipboard writes; whole-block copying keeps source Markdown and complete tool output |
@@ -325,7 +326,14 @@ steering text never counts as Captain evidence. It is supplied separately as
 whole messages within 16 KiB, with a cut flag). The ordinary flow may accept the parent's request;
 the protected check never reads delegation. Both the flow and the protected check also get
 `conversation.recent` (`recent_with_cut`): the last 4 Captain and agent messages up to the Captain's last one, labelled
-with their author, so a short Captain answer is read with the proposal it answers. A skill is decided after its validation, with action `skill` and its
+with their author, so a short Captain answer is read with the proposal it answers. Live request coverage reads
+`conversation.current_request` (`current_request_with_cut`: from `AgentActor::request_start`, the message that began the turn running (not moved by the
+answer to an `ask` or a correction sent while the turn runs, and distrusted, the request flagged cut, when `AgentActor::request_boundary` finds the transcript rewritten under it), or the last assistant message that ended a turn if later, the Captain's messages and answers to `ask`
+since, so a correction joins the request, and neither an earlier request nor a turn that ended without a final message
+(interruption, provider error, step limit) does). Its isolated template keeps approval claims
+in the call separate from the Captain's words. `conversation.tool_trail` carries tool names and
+outcomes, never arguments or output. `permissions.review` controls only the parallel second
+opinion and defaults to `on`. `PERMISSION_PROJECTION` is 3 for live coverage. A skill is decided after its validation, with action `skill` and its
 name as resource: a `deny` rule refuses it on both entry points, no rule loads it
 (`approved_by: validation`), and a Captain selection counts as the Captain's request. A session
 whose permission database cannot be opened starts with `permissions_unavailable` in its status,
@@ -369,6 +377,30 @@ decision (ADR 0015: symlink races are out of scope). `write` and `edit` replace 
 atomically (temporary file and rename), so a link put at the target is replaced, not written
 through. A stop or a chat message cancels the request; a resume expires every request that has no
 `permission.resolved`, settles its calls as interrupted, and marks its decisions `expired`.
+
+**Parallel review of a question** (`session/permission_review.rs`, ADR 0015 amendment 2026-11-25).
+`authorize` prepares a `ReviewTicket` (the reviewer's 16 KiB input from the consequence projection,
+secrets redacted, and the matching rule id) only for an ordinary question of the built-in
+`permission-default` flow's own verdict in a root session whose `permissions.review` is not `off`,
+whose current request is not cut, and whose call is not a `skill` (no floor, loop, protected check,
+custom-flow ask or failure fallback). Before `permission.requested` is published the runtime binds
+the request to its `call_digest` (SHA-256 of tool, arguments and call id) and `turn_id`, both on the
+event; then it offers the request to bypass and, through a `ReviewStarter` the service installed on
+`RuntimeStatus` (the bus never imports the service), to the review. The review is one tool-free
+chat call to the metacognition model (`session/metacognition_client.rs`, shared with the goal
+check), 1000 tokens, 60 s, no retry. Every claim goes through the one lock of the permission slot:
+`claim_permission_as` (Captain, bypass), `claim_permission_for_review` (also requires no hold and the
+same digest and turn) and `hold_permission`; a slot that changes (answer, stop, new message) cancels
+the review under `on` (under `shadow` it runs to its end, for the log). An `allow_once` counts only
+with a `request_quote` found verbatim in the Captain messages sent (`verify_quote`), else it is
+`wait`; a refused answer gives the claim back. With `on`, an `allow_once` claims and sends `PermissionAnswer{AllowOnce, origin:
+Metacognition}`; `run_loop` reads the rules again (`decide::Lookup::unchanged_since_question`) and
+runs the call (`approved_by: metacognition`) or, if anything changed, decides it again. `wait` and
+`unavailable` publish `permission.review`; `hold` on the answer route stops the review (or answers
+409 `permission_already_started` after its claim), and a Captain answer after that claim gets the
+same 409. With `shadow` nothing is published. Each review writes one line to
+`<data dir>/permission-reviews.jsonl` with the Captain's resolution once the request resolves.
+`GET /v1/waiting` lists the live pending requests of every session (`RuntimeStatus::waiting_request`).
 
 **Secret request to answer.** `request_secret` (`tools/secret.rs`, never in a child or read-only
 registry) is a human call like `ask`: a valid call makes `classify_with` yield
@@ -547,7 +579,15 @@ are checked before completion-only wakes. `subagent.spawned` and `subagent.done`
 consecutive-failure rule. The service installs one task per root runtime. It skips idle and human
 waits, checks the turn generation again after each model await, and submits a safe-boundary stop or
 doubt hold through `WatchdogPark`. A local mockable `ProgressReviewer` performs one tool-free
-metacognition call within 20 seconds; undecidable reviews ask the Captain. Notices reuse
+metacognition call; `review_session` reads the ledger (`LEDGER_READ_DEADLINE`, 10 s, cancelled with
+the supervisor) and runs the review in what is left of the 60-second `REVIEW_DEADLINE`, and logs
+whether the ledger was attached. Undecidable reviews ask the Captain. Its `ReviewRequest`
+carries the active session goal (else the last Captain message, `RuntimeStatus::watchdog_goal`)
+and the session ledger, folded from the stored events by `session/ledger.rs` through the
+`RuntimeStatus::session_id` the runtime records; `ReviewRequest::user_content` keeps the message
+within `REVIEW_INPUT_BYTES` (16 KiB) by cutting the last tool result, then the call, then the digest
+(`ledger::digest_within`), then the goal; each cut is strictly shorter and the loop is capped. The answer's optional `reason` is read apart from the decision,
+sanitized, logged, and attached to the stop notice or the held evidence. Notices reuse
 `command.result`; the runtime emits typed `agent.yield` at the final safe-boundary check after
 awaited delivery, snapshots settled tools and ends the paused turn. Hold identity is a session
 incarnation plus unique hold id. Continue consumes the matching token atomically and sequences
@@ -582,6 +622,23 @@ bounded evidence, separate `subagent_progress` System One choice and consecutive
 completion. It sleeps a full configured interval between checks, never replays missed ticks,
 skips parked/idle children and awaits Instinct outside lifecycle/admission. `bus/runtime/progress.rs`
 records only observable text, call/result and step activity; thinking is never evidence.
+`subagents/facts.rs` folds the stored `tool.pre_call` / `tool.post_call` events of the watched
+session (child or root) into the counts the model is told WithNav computed: `repeat_streak` (the same
+call with the same result), `failures_unanswered`, `read_only_streak`, `minutes_since_progress`
+(progress is a successful `write`/`edit`, a passing command or a failing call whose error changed,
+read on the watchdog's clock through `ProgressClock`) and the exit status of the last 8 calls, plus
+those 8 calls as `untrusted_attempts`. A `tool.pre_call` with no `tool.post_call` yet is
+`in_flight` (counted, and listed with `elapsed_secs` from the check that first saw it), not a
+failure. Each watched session keeps one `Facts`, which fetches only the events after the last
+`seq` it folded (`replay(after)`, cancelled with the session) instead of replaying the whole
+session every tick. `judge_progress_with` sends the counts and asks two more yes-probability
+questions beside the verdict, `same_strategy` and `progress`. A `stuck` verdict stands only when
+there are counts to read, the counts show a loop (`repeat_streak` at least 2, `failures_unanswered`
+above 0, no progress since the previous check: facts can prevent a stop, never cause one),
+repetition is at least `REPEAT_MIN` and progress at most `PROGRESS_MAX`; otherwise it is `doubt`.
+A stuck verdict missing either extra answer is invalid. An unreadable store or a root without a
+session id sends `"computed_counts":"unjudged"` and no attempts, never zeros, and its stuck verdict
+is `doubt`. The root review reads the same counts through `ReviewRequest::with_counts`.
 
 `outcomes.rs` puts every verdict except the first failed check in the existing durable outbox.
 The parent's sequencer emits `subagent.watchdog`; only doubt notices need transcript consumption
@@ -594,7 +651,8 @@ child CAS and bounded partial text before releasing capacity, without taking lif
 `decision.rs` enforces owner and watchdog-doubt state, never answers permissions or budgets.
 The existing owner continue endpoint also resumes doubt. Recovery terminalizes unfinished links
 as before; no supervision state is restored. The event catalog (`bus/event.rs`,
-`EVENT_KIND_COUNT`) has 25 kinds; `mcp.status` is the latest.
+`EVENT_KIND_COUNT`) has 28 kinds; `permission.review` is the latest, and every client ignores a
+kind it does not know.
 
 | Path | What | Written by |
 | --- | --- | --- |
@@ -606,7 +664,11 @@ as before; no supervision state is restored. The event catalog (`bus/event.rs`,
 | `<workspace>/.withnav/agents/*.md` | project agent definitions | the Captain |
 | `~/.agents/AGENTS.md`, `~/.agents/rules.md`, `~/.agents/skills/` | user rules and skills included in agent sessions | the Captain |
 | `~/.local/share/withnav/withnav.db`, `withnav.jsonl`, `tui.log`, `model-catalog/` | conversations, decision log, TUI log and cached provider model lists | `session/store.rs`, `navigator/log.rs`, `app/tui.rs`, `withnav-provider`'s `catalog.rs` |
+| `~/.local/share/withnav/goal-checks.jsonl` | the completion checks of session goals, one line per check or skip, with whether a goal-watch note was sent | `session/goal_check.rs` |
+| `~/.local/share/withnav/flows/runs/<workspace hash>/` `runs.jsonl`, `scores.jsonl`, `health.json` | flow run captures (7 days, 1000 records); one score line per live run (90 days, 16 MiB: ids, model, flow digest, projection version, answers, actions; no state, input or argument); 24 hours of per-flow counters, refusals and timeouts apart | `flows/records.rs` (`Records`, written by its capture thread) |
+| `~/.local/share/withnav/instinct-calls.jsonl` | the Instinct calls of the watchdogs and the compaction judge, one line per call: caller, session, model, state size and SHA-256 (never the state), question names, answers, latency, error kind | `layers/recorded.rs` |
 | `withnav.db` tables `permission_rules`, `permission_decisions`, `validations` | permission rules (revoked, never deleted), the history of the permission decisions that were made — not of undecided calls (arguments redacted and bounded), skill and flow validations bound to a content hash | `permission/` (the agent loop, `nav permissions`, the Studio and flow store) |
+| `withnav.db` tables `memory_items`, `memory_versions`, `projects`, `project_aliases`, `memory_groups`, `project_groups`, `session_projects`, `membership_changes` | the memory register: items with every dated version (triggers refuse to update or delete a version), projects and their aliases (canonical git common dir or folder), groups (retired, never deleted), the session↔project and project↔group links, and the append-only history of their changes | `memory/` (`MemoryStore`) |
 | `~/.config/withnav/flows/`, `<workspace>/.withnav/flows/` | global and workspace flow definitions; they load only once validated at their current content | the Captain, the Studio |
 | `~/.config/withnav/config.json` key `mcp` | stdio and HTTP MCP server declarations | the Captain |
 | `~/.local/share/withnav/withnav.db.owner.lock` | the owner lock: held by the one `nav serve` for its whole life, never deleted; its identity follows the database's real path, so a symlinked data dir finds the same owner | `server/owner.rs` (`OwnerLock`) |
@@ -657,6 +719,9 @@ session overrides. Editor context adds prompt/intent/feed independently of the c
 | `GET /v1/models?workspace=...` | `models` entries: `name`, `gateway`, `provider_group`, `upstream_id`, API, capabilities, variants/default and existing limit/diagnostic fields; top-level `default_agent` |
 | `GET /v1/agents?workspace=...&session_id=...` | `default_agent`, all definitions with `id`, description, mode, `assignment`, `effective`, optional `override`, warning; without session id omit override; an unassigned child without parent context has null choices and `inherits_parent: true` |
 | `GET /v1/layers?workspace=...` | exactly reflex/instinct/metacognition entries: `layer`, `status` (`usable` or `disabled`), `model`, `variant`, `gateway`, `upstream_id`, `api`, `reason` and optional `variant_diagnostic`; usable validates assignment/API, not future network access |
+| `GET /v1/sessions/{id}/ledger` | the session ledger (`withnav-client-api`'s `ledger.rs`): `through_seq`, `turns{count,last}`, `files_touched`, `commands`, `repeated_failures`, `last_turn_text`, `open_questions`, `compactions`, `goal` (`{revision, objective, criteria, status}` or null), `goal_check` (the last published goal check of the goal's revision, absent when none); folded on every read from the stored events, so a stopped session and a child have one; an unknown id is the same 404 as `/context` |
+| `/v1/memory`, `/v1/memory/{id}`, `/v1/memory/{id}/{action}` | Captain memory items and versions, with expected-version writes and confirmation for scope widening; DTOs in `withnav-client-api/src/memory.rs` |
+| `/v1/projects`, `/v1/groups`, `/v1/projects/{id}/group-answer`, `/v1/projects/{id}/groups/{group}`, `/v1/sessions/{id}/project`, `/v1/memory/needs-you` | Project and group inventory, membership controls, and pending scope proposals; see the [memory register](book/src/memory.md) for methods and bodies |
 | `POST /v1/sessions` | `workspace`, optional `editor` (default false), `agent` (default agent), `model`/`variant` overrides; variant-only allowed; response `session_id`; resume uses workspace + resume only and rejects conflicting selection fields |
 
 Catalogue `name` and active `model` are canonical identities; internal provider `model` remains
@@ -764,6 +829,75 @@ the later 0.6 scope, not this contract.
   `Service::context` (`GET /v1/sessions/{id}/context`, `/context`), never the actor. Compaction asks
   `ContextLimits::from_resolution` and `Budget::compute` for the budget and compares the estimate
   against `input_budget`; a client shows the server's estimate and never re-derives it.
+- What a session did, as facts (turns, files changed, shell commands and their exit code, repeated
+  failures, the last answer, open questions): `session/ledger.rs`. `fold` is a pure function of the
+  stored events (`HistoryStore::replay`, the same events a stream replay serves), so the ledger has
+  no table, no live state and no model call; `digest` renders it in at most 16 KiB for a bounded
+  model call, sections in a fixed priority order, each item on its own `- ` line so untrusted text
+  cannot open or close a section. The bounds and the wire type live in `withnav-client-api`'s
+  `ledger.rs`; readers go through `Service::ledger` (`GET /v1/sessions/{id}/ledger`). The one fact
+  that is not about what the agent did is `goal_check`, the last published goal check, for clients
+  only (see the shadow completion check below).
+- The session goal (what the Captain recorded as done, `/goal`): `session/goal.rs` parses and
+  bounds the command and publishes one durable `goal.updated` (the whole goal) or `goal.cleared`
+  under the tree's lifecycle gate; nothing else writes it and no tool reaches it. The current goal
+  is the fold of those events, `GoalLog` in `withnav-client-api`'s `goal.rs`, used by the ledger,
+  by a resume (`HistoryStore::goal_events`) and by the live state: `RuntimeStatus::goal`, shared
+  with the actor like `bypass`, applied only after the event is stored. While it is active,
+  `AgentActor::goal_message` is a request component (`Components::goal`): `run_loop` inserts it as
+  the last system message before the history, compaction and the context estimate count it
+  (`Breakdown::goal`, omitted from the wire when zero), and a summary never replaces it. Child
+  sessions refuse commands, so they never have a goal.
+- The shadow completion check (does the ledger support each goal criterion?):
+  `session/goal_check.rs`. The service starts one watcher per root session (none for a child, none
+  without a usable metacognition layer), subscribed to the live events like `session/flows.rs`.
+  On a `turn.end` that did not yield, with `RuntimeStatus::goal` active and holding a criterion,
+  it spawns one check off the turn's path. One `Service::ledger` fold gives both the goal
+  (a different revision is `goal_changed`, no call) and the `digest`, which `goal_check/input.rs`
+  shapes line by line to `MAX_INPUT_BYTES` (16 KiB) with the instructions: the goal at most half
+  (whole criteria, the rest named as omitted), then the agent's last turn text dropped before
+  files and commands. One tool-free chat call to the metacognition model follows
+  (`MAX_OUTPUT_TOKENS` 1000, the layer's variant, `CHECK_DEADLINE` 60 s, no retry, cancelled with
+  the session). The answer is read against what was sent: a status for a criterion not sent is
+  dropped, and `supported` stands only on a quote of a command or file-change line sent. Each
+  claim also carries an `invented` judgment ("Does the claim report having run a command, or having
+  obtained a result, that the evidence here does not record?"); a JSON `true` makes it
+  `contradicted` with `INVENTED_REASON` as its evidence, but only when the claim's `kind` is
+  `command` or `file` (the only things the ledger records; `other`, an unknown kind or none never
+  reads the flag) and `Input::complete` says the digest held every command and file change of the
+  ledger (nothing cut by the byte bound, no list at its cap): otherwise the claim stays
+  `unverified`. A quoted line outranks the flag. The outcomes
+  `timeout`, `malformed` and `skipped_rate` are separate values of `Outcome` in the log line.
+  `GoalChecks` (one field of `Service`, by session id so a resume keeps the rate) holds one check
+  in flight per session and `MAX_CHECKS_PER_WINDOW` (10) starts per `RATE_WINDOW` (one hour). Every
+  check or skip is one line of `<data dir>/goal-checks.jsonl` (`paths::goal_check_log`), a rate
+  skip once per window. With `goal_watch.notes` off (the default, `Settings::goal_watch_notes`,
+  read at each check) nothing reaches the agent. A finished `ok` check, whatever that setting
+  says, is published once to the session's clients as a `command.result` named `goal_check`
+  (the pattern of `flow_notice`, no event kind of its own; `goal_check.rs` `publish`, data a
+  `withnav-client-api` `GoalCheck`: revision, turn id, `statuses`, `claims`, `note_sent`, `note`),
+  before its log line is written; a skipped, timed-out, malformed or outdated check and a stopped
+  session publish nothing, and quotes then the note are dropped from a result that would pass the
+  16 KiB `command.result` bound. The same call reads at most five completion claims of the last
+  turn text (`input::parse_claims`): `supported` or `contradicted` stands only on a quote of a
+  command or file-change line that was sent, the rule of the criteria, otherwise `unverified`.
+  `ledger::fold` keeps the last such result in `SessionLedger::goal_check` for the goal's current
+  revision only (revisions only grow, so a result of an older one is dropped), and `ledger::digest`
+  never renders it: a check must not read its own earlier verdict as evidence. On, a finished `ok`
+  check passes its findings (`goal_check/note.rs`: every `contradicted`, plus every `not_checked`
+  when the turn ended `done`) as one note of at most `MAX_NOTE_CHARS` (2000) built from the
+  statuses alone, criterion and evidence text through `ledger::one_line` with angle brackets
+  replaced so a quote cannot close the wrapper, to `RuntimeStatus::queue_flow_note_report` with
+  `wake = false` (provenance `FlowSource::Flow`, flow `goal-watch`, run id the turn id): it waits
+  in the steering queue for the next boundary and starts nothing. `GoalChecks::noted` keeps, per
+  session and for its current goal revision only, the finding sets already sent, so one set is
+  noted once per revision. The log line carries `note_sent` and, when false, `note_skipped`
+  (`setting_off`; `nothing_to_report` when the check ran without a finding; `check_skipped` for
+  an in-flight or rate skip, where no check ran; `duplicate`; `delivery_refused`, the findings
+  then left unmarked so a later check sends them). The note always names its first finding in
+  full: a const assertion in `note.rs` keeps the widest first clause within the bound. A watcher whose
+  event stream the bus drops logs a warning. `Service::install_goal_check_test` (test-support)
+  replaces its clock and deadline.
 - Compaction (a summary standing for the start of a long conversation): `agent/compaction.rs` plans
   it (pure: the protected tail, which old tool outputs become markers, the boundary `through_message`,
   sized with `context::estimate`), `agent/compaction/summary.rs` builds and validates the summary
@@ -820,8 +954,14 @@ the later 0.6 scope, not this contract.
   numbered excerpts), `tools/mod.rs` (`validate_path`).
 - A decision model is exposed by `withnav-provider`'s `systemone.rs::DecisionModel` (implemented by
   `SystemOneClient`). Compaction pruning (`agent/compaction/prune.rs`) and both watchdogs use
-  this same seam; questions and answer interpretation stay with the caller. The standalone
-  `instinct-flow` crate remains independent and owns its own protocol client.
+  this same seam; questions and answer interpretation stay with the caller. Each of them wraps
+  its model in `layers/recorded.rs::Recorded`, which writes one line per call to
+  `<data dir>/instinct-calls.jsonl` (`paths::instinct_call_log`); a new Instinct caller outside
+  flows wraps its model the same way. The standalone `instinct-flow` crate remains independent and
+  owns its own protocol client.
+- An append-only JSON-lines log beside the database (`goal-checks.jsonl`, `instinct-calls.jsonl`)
+  writes through `jsonl::append`, which creates the directory and never lets a write failure reach
+  the session.
 - A new wire family (another provider API, such as a native Anthropic client) goes in
   `crates/withnav-provider/`, next to `fim.rs` and `systemone.rs`, with its wire-golden test in that
   crate's `tests/`; it never imports the root. Which layer or agent uses it is decided in the root
@@ -850,6 +990,11 @@ the later 0.6 scope, not this contract.
   `validation.rs`. The agent loop reaches it only through `agent/authorize.rs`. A judgement a
   Captain may want to tune goes in the permission flow (`src/flows/builtin/permission-default.toml`),
   not in Rust. Never add a per-tool bypass: an unknown tool, MCP included, is decided like any other.
+- What a session remembers goes through `src/memory/` (`MemoryStore`): a change to an item is a
+  new version written with the expected current version, never an `UPDATE` of its text; a move
+  that lets more projects read something returns `WideningRequiresConfirmation` unless the
+  Captain confirmed it. The register imports nothing of `permission/`, `flows/` or `agent/`, and
+  its text never enters the permission input: memory informs, it never authorizes.
 - A new MCP capability goes in `src/mcp/`; its tools reach the agent as ordinary registry tools named
   `mcp__<server>__<tool>`, so permissions, events and the context budget need no MCP-specific code.
 - Historical `pipeline.toml` parsing belongs only in `src/flows/migrate/legacy.rs`; it has no runtime engine.

@@ -2,8 +2,10 @@
 //! to run (`config`), listing and deletion (`catalog`), teardown and close
 //! (`lifecycle`), the per-tree lifecycle gates (`gate`), command acceptance (`message`), the host's posting handle
 //! (`sender`), subscriptions (`subscription`), the host's editor policy and
-//! lifecycle callbacks (`hooks`), the instructions log (`rules_log`), actor construction (`actor`) and the SQLite
-//! history (`store`). Transport-free: HTTP and SSE live in `server/`.
+//! lifecycle callbacks (`hooks`), the instructions log (`rules_log`), actor construction (`actor`), the SQLite
+//! history (`store`), the session ledger folded from it (`ledger`), the Captain's `/goal`
+//! (`goal`) and the shadow check of its criteria after each turn (`goal_check`). Transport-free:
+//! HTTP and SSE live in `server/`.
 mod actor;
 pub mod attachments;
 mod catalog;
@@ -11,11 +13,17 @@ mod commands;
 mod config;
 mod flows;
 mod gate;
+mod goal;
+pub mod goal_check;
 mod hooks;
 mod instance;
+pub mod ledger;
 mod lifecycle;
 mod mcp;
+pub(crate) mod memory;
 mod message;
+mod metacognition_client;
+pub mod permission_review;
 pub mod preflight;
 mod prompt_command;
 mod rules_log;
@@ -38,6 +46,7 @@ pub use hooks::{NoHooks, SessionHooks, StartedSession};
 pub use message::MessageAccepted;
 pub use sender::SessionSender;
 pub use service::{
-    CLEAR_WORD, Service, SessionId, SessionMetadata, SkillEntry, SkillsBody, VariantChoice,
+    AnswerOutcome, CLEAR_WORD, CaptainAnswer, Service, SessionId, SessionMetadata, SkillEntry,
+    SkillsBody, VariantChoice,
 };
 pub use subscription::Subscription;

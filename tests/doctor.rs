@@ -31,6 +31,8 @@ struct Fake {
     status: u16,
     invalid: bool,
     delay: Duration,
+    /// The error body; the default echoes a credential and a URL.
+    error_body: Option<String>,
 }
 impl Fake {
     async fn response_error(&self) -> Option<axum::response::Response> {
@@ -39,7 +41,9 @@ impl Fake {
         (self.status != 200).then(|| {
             (
                 StatusCode::from_u16(self.status).unwrap(),
-                format!("{SECRET} https://user:password@host/key"),
+                self.error_body
+                    .clone()
+                    .unwrap_or_else(|| format!("{SECRET} https://user:password@host/key")),
             )
                 .into_response()
         })
@@ -90,6 +94,14 @@ async fn server(
     invalid: bool,
     delay: Duration,
 ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    server_with_error_body(status, invalid, delay, None).await
+}
+async fn server_with_error_body(
+    status: u16,
+    invalid: bool,
+    delay: Duration,
+    error_body: Option<String>,
+) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let calls = Arc::new(AtomicUsize::new(0));
@@ -103,6 +115,7 @@ async fn server(
             status,
             invalid,
             delay,
+            error_body,
         });
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
@@ -305,9 +318,69 @@ async fn invalid_missing_answers_and_http_errors_are_sanitized() {
     }
 }
 
+// A live check that only said "HTTP 400 rejected" left the Captain guessing
+// for days why every Instinct call failed (observed 2026-11-23..25, a model
+// reassigned to one the endpoint refused). The provider's reason is shown,
+// on one bounded line, with credentials and URLs still removed.
 #[tokio::test]
-async fn systemone_two_second_deadline() {
-    let (base, _, task) = server(200, false, Duration::from_secs(3)).await;
+async fn a_rejected_live_check_shows_the_providers_reason() {
+    let body = r#"{"error":{"message":"model one is not served by the systemone API\nsee https://user:password@host/docs"}}"#;
+    let (base, _, task) =
+        server_with_error_body(400, false, Duration::ZERO, Some(body.into())).await;
+    let root = tempfile::tempdir().unwrap();
+    let (config, mut args) = fixture(root.path(), &base);
+    args.layer = Some(DoctorLayer::Instinct);
+    let report = inspect(&args, &config, None, None).await;
+    let result = check(&report, "live.instinct.editor");
+    assert_eq!(result.status, Status::Failed);
+    assert_eq!(result.category.as_deref(), Some("http_rejected"));
+    assert_eq!(
+        result.value,
+        "HTTP 400 rejected: model one is not served by the systemone API see [url omitted]"
+    );
+    assert_eq!(
+        result.hint.as_deref(),
+        Some("Check provider authentication, model id and API support.")
+    );
+    assert_eq!(report.exit_code(), 1);
+    task.abort();
+}
+
+// A credential near the end of the provider's reason must be removed before
+// the reason is cut: cutting first left a fragment ("secret-do…") that the
+// report-level redaction no longer recognized as the key.
+#[tokio::test]
+async fn a_credential_at_the_reason_cut_leaves_no_fragment() {
+    let body = format!("{} {SECRET}", "a".repeat(290));
+    let (base, _, task) = server_with_error_body(400, false, Duration::ZERO, Some(body)).await;
+    let root = tempfile::tempdir().unwrap();
+    let (config, mut args) = fixture(root.path(), &base);
+    args.layer = Some(DoctorLayer::Instinct);
+    let report = inspect(&args, &config, None, None).await;
+    let result = check(&report, "live.instinct.editor");
+    assert_eq!(result.category.as_deref(), Some("http_rejected"));
+    assert!(
+        result
+            .value
+            .starts_with(&format!("HTTP 400 rejected: {}", "a".repeat(290))),
+        "{}",
+        result.value
+    );
+    let json = serde_json::to_string(&report).unwrap();
+    let chars: Vec<char> = SECRET.chars().collect();
+    for output in [report.human(), json] {
+        for window in chars.windows(8) {
+            let fragment: String = window.iter().collect();
+            assert!(!output.contains(&fragment), "{fragment:?} leaks: {output}");
+        }
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn systemone_deadline() {
+    let deadline = withnav::provider::systemone::SYSTEMONE_DEADLINE;
+    let (base, _, task) = server(200, false, deadline + Duration::from_secs(1)).await;
     let root = tempfile::tempdir().unwrap();
     let (config, mut args) = fixture(root.path(), &base);
     args.layer = Some(withnav::app::doctor::DoctorLayer::Instinct);
@@ -316,7 +389,10 @@ async fn systemone_two_second_deadline() {
     let id = "live.instinct.editor";
     assert_eq!(check(&report, id).status, Status::Failed);
     assert_eq!(check(&report, id).category.as_deref(), Some("timeout"));
-    assert!((1900..2900).contains(&check(&report, id).elapsed_ms.unwrap()));
+    let deadline_ms = deadline.as_millis();
+    assert!(
+        (deadline_ms - 100..deadline_ms + 900).contains(&check(&report, id).elapsed_ms.unwrap())
+    );
     task.abort();
 }
 
@@ -783,4 +859,71 @@ async fn mcp_doctor_reports_a_hung_initialisation_as_failed_with_its_stderr() {
         hang.value
     );
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+// Given a configuration that names `permissions.review` with each valid mode, then a word that is none
+// When the doctor inspects it offline
+// Then a valid mode is a known key (no unknown-key warning, no review check), and an invalid word is
+//      a failed check that names the allowed words, without echoing the setting's neighbours
+#[tokio::test]
+async fn permissions_review_is_a_known_key_and_an_invalid_mode_fails_the_check() {
+    for (mode, valid) in [
+        ("off", true),
+        ("shadow", true),
+        ("on", true),
+        ("sometimes", false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (config, mut args) = fixture(root.path(), "http://127.0.0.1:1/v1");
+        args.offline = true;
+        std::fs::write(
+            config.join("config.json"),
+            json!({"permissions":{"review":mode}}).to_string(),
+        )
+        .unwrap();
+        let report = inspect(&args, &config, None, None).await;
+        assert!(
+            !report
+                .checks
+                .iter()
+                .any(|c| c.id.starts_with("unknown.config.permissions")),
+            "{mode}: {}",
+            report.human()
+        );
+        let review = report
+            .checks
+            .iter()
+            .find(|c| c.id == "config.permissions_review");
+        if valid {
+            assert!(review.is_none(), "{mode}: {}", report.human());
+        } else {
+            let review = review.unwrap_or_else(|| panic!("{}", report.human()));
+            assert_eq!(review.status, Status::Failed);
+            assert!(
+                review.value.contains("off, shadow or on"),
+                "{}",
+                review.value
+            );
+            assert!(
+                review
+                    .hint
+                    .as_deref()
+                    .is_some_and(|h| h.contains("permissions"))
+            );
+        }
+    }
+    // A key that is none of the permission keys is still reported.
+    let root = tempfile::tempdir().unwrap();
+    let (config, mut args) = fixture(root.path(), "http://127.0.0.1:1/v1");
+    args.offline = true;
+    std::fs::write(
+        config.join("config.json"),
+        json!({"permissions":{"reveiw":"on"}}).to_string(),
+    )
+    .unwrap();
+    let report = inspect(&args, &config, None, None).await;
+    assert_eq!(
+        check(&report, "unknown.config.permissions.reveiw").status,
+        Status::Warning
+    );
 }

@@ -1,6 +1,9 @@
 //! The right column: what the conversation runs with, only from what the server and git report.
 //! Agents (the session's agent and the agents it started), Context (the breakdown of the
-//! last snapshot and the last compaction), Skills · MCP · Plugins (the skill catalog counts, the
+//! last snapshot and the last compaction), Goal (the Captain's `/goal`: objective, status and
+//! each criterion's last check status and the agent's claims, from the ledger), Ledger (the
+//! turns, the files changed and the commands that keep failing, from the server's session
+//! ledger), Memory (the register items the session may be given), Skills · MCP · Plugins (the skill catalog counts, the
 //! skills the model loaded, a dot per MCP server of the service), Layers (one dot each, from
 //! the assignment check and the conversation's activity) and Changes (the files git reports). A
 //! section with nothing reported yet shows `—`; none is made up.
@@ -17,7 +20,13 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
-use withnav_client_api::tools::ToolStatus;
+use withnav_client_api::{
+    event::TurnEndOutcome,
+    goal::GoalStatus,
+    ledger::{ClaimStatus, CriterionStatus},
+    tools::ToolStatus,
+};
+use withnav_client_state::strip_controls;
 
 /// Columns the column takes, its left border included.
 pub const WIDTH: u16 = 36;
@@ -172,6 +181,10 @@ fn context(state: &State, width: usize, theme: &Theme) -> Vec<Line<'static>> {
     ] {
         lines.push(row(label, format!("~{}", tokens(value)), width, theme));
     }
+    // Only while requests carry the goal: a session without one keeps the rows it always had.
+    if b.goal > 0 {
+        lines.push(row("goal", format!("~{}", tokens(b.goal)), width, theme));
+    }
     lines.push(styled_row(
         "next request",
         format!("~{} · {}%", tokens(c.estimate_total), c.percent),
@@ -195,6 +208,198 @@ fn context(state: &State, width: usize, theme: &Theme) -> Vec<Line<'static>> {
         ));
     }
     lines
+}
+
+/// Most lines the goal's objective takes; a longer one ends with `…`.
+const GOAL_LINES: usize = 3;
+
+/// The Captain's session goal, from the server's ledger: the objective, its status and how many
+/// success criteria it has.
+fn goal(state: &State, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let mut lines = vec![title("Goal", theme)];
+    let Some(goal) = state
+        .conversation
+        .ledger
+        .as_ref()
+        .and_then(|l| l.goal.as_ref())
+    else {
+        lines.push(none(theme));
+        return lines;
+    };
+    let room = width.saturating_sub(2);
+    let mut objective = wrap(&strip_controls(&goal.objective), room);
+    if objective.len() > GOAL_LINES {
+        objective.truncate(GOAL_LINES);
+        let last = &mut objective[GOAL_LINES - 1];
+        *last = fit(&format!("{last}…"), room);
+    }
+    for part in objective {
+        lines.push(Line::styled(format!(" {part}"), theme.text()));
+    }
+    let (status, style) = match goal.status {
+        GoalStatus::Active => ("active", theme.number()),
+        GoalStatus::Paused => ("paused", theme.warning()),
+    };
+    lines.push(styled_row(
+        "status",
+        status.to_owned(),
+        width,
+        theme.text(),
+        style,
+    ));
+    lines.push(row(
+        "criteria",
+        goal.criteria.len().to_string(),
+        width,
+        theme,
+    ));
+    // A check of an older revision says nothing about the criteria as they stand now.
+    let check = state
+        .conversation
+        .ledger
+        .as_ref()
+        .and_then(|l| l.goal_check.as_ref())
+        .filter(|c| c.revision == goal.revision);
+    for (n, criterion) in goal.criteria.iter().enumerate() {
+        let status = check
+            .and_then(|c| c.statuses.iter().find(|s| s.index == n as u64 + 1))
+            .map_or(CriterionStatus::NotChecked, |s| s.status);
+        let (mark, style) = match status {
+            CriterionStatus::Supported => ("✓", theme.success()),
+            CriterionStatus::Contradicted => ("✗", theme.error()),
+            CriterionStatus::NotChecked => ("·", theme.muted()),
+        };
+        lines.push(mark_line(mark, style, criterion, width, theme));
+    }
+    if let Some(check) = check.filter(|c| !c.claims.is_empty()) {
+        lines.push(row("claims", check.claims.len().to_string(), width, theme));
+        for claim in &check.claims {
+            let (mark, style) = match claim.status {
+                ClaimStatus::Supported => ("✓", theme.success()),
+                ClaimStatus::Contradicted => ("✗", theme.error()),
+                // Never read as false: no ledger line settles it.
+                ClaimStatus::Unverified => ("?", theme.muted()),
+            };
+            lines.push(mark_line(mark, style, &claim.claim, width, theme));
+        }
+    }
+    lines
+}
+
+/// ` ✓ text` with the text on one line, cut to the width that is left.
+fn mark_line(mark: &str, style: Style, text: &str, width: usize, theme: &Theme) -> Line<'static> {
+    let flat = strip_controls(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Line::from(vec![
+        Span::styled(format!("   {mark} "), style),
+        Span::styled(fit(&flat, width.saturating_sub(5)), theme.text()),
+    ])
+}
+
+/// Items listed under the memory section; the others are counted on one line.
+const MEMORY_ROWS: usize = 8;
+
+/// The register items the session may be given, each a title with its scope.
+fn memory(state: &State, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let mut lines = vec![title("Memory", theme)];
+    let Some(items) = &state.conversation.memory else {
+        lines.push(none(theme));
+        return lines;
+    };
+    if items.is_empty() {
+        lines.push(Line::styled(" no item applies", theme.muted()));
+        return lines;
+    }
+    let shown = if items.len() <= MEMORY_ROWS {
+        items.len()
+    } else {
+        MEMORY_ROWS - 1
+    };
+    for item in &items[..shown] {
+        let scope = strip_controls(&item.scope);
+        let room = width.saturating_sub(columns(&scope) + 3);
+        lines.push(styled_row(
+            &fit(&strip_controls(&item.title), room),
+            scope,
+            width,
+            theme.text(),
+            theme.muted(),
+        ));
+    }
+    if items.len() > shown {
+        lines.push(Line::styled(
+            format!("   {} more", items.len() - shown),
+            theme.muted(),
+        ));
+    }
+    lines
+}
+
+/// Files listed under the ledger's count, most recently changed first.
+const LEDGER_FILES: usize = 3;
+
+/// What the session did, from the server's ledger: the turns and how the last one ended, the
+/// files it changed (the last few) and the commands that keep failing (the worst one).
+fn ledger(state: &State, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let mut lines = vec![title("Ledger", theme)];
+    let Some(l) = &state.conversation.ledger else {
+        lines.push(none(theme));
+        return lines;
+    };
+    let turns = match &l.turns.last {
+        Some(last) => format!("{} · {}", l.turns.count, outcome_word(last.outcome)),
+        None => l.turns.count.to_string(),
+    };
+    lines.push(row("turns", turns, width, theme));
+    lines.push(row(
+        "files touched",
+        l.files_touched.len().to_string(),
+        width,
+        theme,
+    ));
+    for file in l.files_touched.iter().take(LEDGER_FILES) {
+        lines.push(Line::styled(
+            format!(
+                "   {}",
+                fit_start(&strip_controls(&file.path), width.saturating_sub(3))
+            ),
+            theme.text(),
+        ));
+    }
+    let failures = l.repeated_failures.len();
+    let style = if failures == 0 {
+        theme.text()
+    } else {
+        theme.warning()
+    };
+    lines.push(styled_row(
+        "repeated failures",
+        failures.to_string(),
+        width,
+        style,
+        style,
+    ));
+    if let Some(worst) = l.repeated_failures.first() {
+        lines.push(Line::styled(
+            fit(
+                &format!("   {}× {}", worst.count, strip_controls(&worst.command)),
+                width,
+            ),
+            theme.warning(),
+        ));
+    }
+    lines
+}
+
+fn outcome_word(outcome: TurnEndOutcome) -> &'static str {
+    match outcome {
+        TurnEndOutcome::Done => "done",
+        TurnEndOutcome::Yielded => "yielded",
+        TurnEndOutcome::Interrupted => "interrupted",
+        TurnEndOutcome::Error => "error",
+    }
 }
 
 /// The skills the model loaded in this conversation: the `skill` calls that succeeded, each
@@ -369,6 +574,9 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, state: &State, theme: &Theme) {
     let mut lines = agents(state, width, theme);
     for section in [
         context(state, width, theme),
+        goal(state, width, theme),
+        ledger(state, width, theme),
+        memory(state, width, theme),
         extensions(state, width, theme),
         layers(state, width, theme),
     ] {
@@ -381,4 +589,375 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, state: &State, theme: &Theme) {
         lines.extend(section);
     }
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+    use withnav_client_api::event::{Breakdown, SkillCounts};
+    use withnav_client_api::ledger::{
+        ClaimCheck, ClaimStatus, CriterionCheck, CriterionStatus, FileTouched, GoalCheck,
+        GoalStatus, LedgerTurns, RepeatedFailure, SessionGoal, SessionLedger, SettledTurn,
+    };
+    use withnav_client_api::protocol::ContextSnapshot;
+
+    /// The column drawn alone, one string per row.
+    fn rows(state: &State) -> Vec<String> {
+        let (width, height) = (WIDTH, 60);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| draw(frame, frame.area(), state, &Theme::default()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    /// The rows of the section titled `title`, up to the blank row that ends it.
+    fn section(rows: &[String], title: &str) -> Vec<String> {
+        let start = rows
+            .iter()
+            .position(|r| r.ends_with(title))
+            .unwrap_or_else(|| panic!("{title}: {rows:#?}"));
+        rows[start..]
+            .iter()
+            .take_while(|r| r.trim_start_matches('│').trim() != "")
+            .map(|r| r.trim_start_matches('│').trim_end().to_owned())
+            .collect()
+    }
+
+    fn file(path: &str, changes: u64) -> FileTouched {
+        FileTouched {
+            path: path.into(),
+            changes,
+            last_turn: 1,
+        }
+    }
+
+    #[test]
+    fn the_ledger_section_shows_a_dash_before_the_server_answered() {
+        let shown = section(&rows(&State::default()), "LEDGER");
+        assert_eq!(shown, vec![" LEDGER", "  —"]);
+    }
+
+    #[test]
+    fn the_ledger_section_reads_the_turns_the_last_files_and_the_worst_failure() {
+        let mut state = State::default();
+        state.conversation.ledger = Some(SessionLedger {
+            turns: LedgerTurns {
+                count: 12,
+                last: Some(SettledTurn {
+                    turn_id: ulid::Ulid(1),
+                    outcome: TurnEndOutcome::Interrupted,
+                }),
+            },
+            files_touched: vec![
+                file("src/parser.rs", 3),
+                file("src/lexer.rs", 1),
+                file("crates/a/very/long/path/that/does/not/fit/lib.rs", 1),
+                file("README.md", 1),
+            ],
+            repeated_failures: vec![
+                RepeatedFailure {
+                    command: "cargo test -p parser\x1b[31m".into(),
+                    count: 3,
+                    last_error: "FAILED".into(),
+                },
+                RepeatedFailure {
+                    command: "make".into(),
+                    count: 2,
+                    last_error: "no rule".into(),
+                },
+            ],
+            ..Default::default()
+        });
+        let shown = section(&rows(&state), "LEDGER");
+        assert_eq!(
+            shown,
+            vec![
+                " LEDGER",
+                "  turns           12 · interrupted",
+                "  files touched                  4",
+                "    src/parser.rs",
+                "    src/lexer.rs",
+                "    …path/that/does/not/fit/lib.rs",
+                "  repeated failures              2",
+                "    3× cargo test -p parser",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_goal_section_shows_a_dash_without_a_goal_and_comes_before_the_ledger() {
+        let shown = rows(&State::default());
+        assert_eq!(section(&shown, "GOAL"), vec![" GOAL", "  —"]);
+        let mut state = State::default();
+        state.conversation.ledger = Some(SessionLedger::default());
+        let shown = rows(&state);
+        assert_eq!(section(&shown, "GOAL"), vec![" GOAL", "  —"]);
+        let goal = shown.iter().position(|r| r.ends_with("GOAL")).unwrap();
+        let ledger = shown.iter().position(|r| r.ends_with("LEDGER")).unwrap();
+        assert!(goal < ledger);
+    }
+
+    #[test]
+    fn the_goal_section_wraps_the_objective_to_three_lines_then_status_and_criteria() {
+        let mut state = State::default();
+        state.conversation.ledger = Some(SessionLedger {
+            goal: Some(SessionGoal {
+                revision: 4,
+                objective: "ship the parser rewrite with the new error recovery \x1b[2Jand the \
+                            docs for every flag the command line takes today"
+                    .into(),
+                criteria: vec!["tests pass".into(), "docs".into()],
+                status: GoalStatus::Paused,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            section(&rows(&state), "GOAL"),
+            vec![
+                " GOAL",
+                "  ship the parser rewrite with",
+                "  the new error recovery and the",
+                "  docs for every flag the comman…",
+                "  status                    paused",
+                "  criteria                       2",
+                "    · tests pass",
+                "    · docs",
+            ]
+        );
+        state.conversation.ledger.as_mut().unwrap().goal = Some(SessionGoal {
+            revision: 1,
+            objective: "short".into(),
+            criteria: vec![],
+            status: GoalStatus::Active,
+        });
+        assert_eq!(
+            section(&rows(&state), "GOAL"),
+            vec![
+                " GOAL",
+                "  short",
+                "  status                    active",
+                "  criteria                       0",
+            ]
+        );
+    }
+
+    fn checked_goal(revision: u64, check_revision: u64) -> SessionLedger {
+        SessionLedger {
+            goal: Some(SessionGoal {
+                revision,
+                objective: "ship".into(),
+                criteria: vec![
+                    "clippy is clean".into(),
+                    "Windows CI passes".into(),
+                    "docs".into(),
+                ],
+                status: GoalStatus::Active,
+            }),
+            goal_check: Some(GoalCheck {
+                revision: check_revision,
+                turn_id: "T".into(),
+                statuses: vec![
+                    CriterionCheck {
+                        index: 1,
+                        status: CriterionStatus::Supported,
+                        evidence: "cargo clippy exited 0".into(),
+                    },
+                    CriterionCheck {
+                        index: 2,
+                        status: CriterionStatus::Contradicted,
+                        evidence: "cargo test exited 101".into(),
+                    },
+                ],
+                claims: vec![
+                    ClaimCheck {
+                        claim: "tests pass".into(),
+                        status: ClaimStatus::Contradicted,
+                        evidence: String::new(),
+                    },
+                    ClaimCheck {
+                        claim: "committed".into(),
+                        status: ClaimStatus::Unverified,
+                        evidence: String::new(),
+                    },
+                ],
+                note_sent: false,
+                note: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn each_criterion_shows_the_status_of_its_last_check_and_the_claims_follow() {
+        let mut state = State::default();
+        state.conversation.ledger = Some(checked_goal(3, 3));
+        assert_eq!(
+            section(&rows(&state), "GOAL"),
+            vec![
+                " GOAL",
+                "  ship",
+                "  status                    active",
+                "  criteria                       3",
+                "    ✓ clippy is clean",
+                "    ✗ Windows CI passes",
+                "    · docs",
+                "  claims                         2",
+                "    ✗ tests pass",
+                "    ? committed",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_check_of_another_revision_leaves_every_criterion_unchecked_and_hides_its_claims() {
+        let mut state = State::default();
+        state.conversation.ledger = Some(checked_goal(4, 3));
+        let shown = section(&rows(&state), "GOAL");
+        assert_eq!(
+            &shown[4..],
+            [
+                "    · clippy is clean",
+                "    · Windows CI passes",
+                "    · docs"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_memory_section_shows_a_dash_before_the_server_answered_and_follows_the_ledger() {
+        let shown = rows(&State::default());
+        assert_eq!(section(&shown, "MEMORY"), vec![" MEMORY", "  —"]);
+        let ledger = shown.iter().position(|r| r.ends_with("LEDGER")).unwrap();
+        let memory = shown.iter().position(|r| r.ends_with("MEMORY")).unwrap();
+        let extensions = shown
+            .iter()
+            .position(|r| r.ends_with("SKILLS · MCP · PLUGINS"))
+            .unwrap();
+        assert!(ledger < memory && memory < extensions);
+        let mut state = State::default();
+        state.conversation.memory = Some(vec![]);
+        assert_eq!(
+            section(&rows(&state), "MEMORY"),
+            vec![" MEMORY", "  no item applies"]
+        );
+    }
+
+    fn entry(title: &str, scope: &str) -> withnav_client_state::MemoryEntry {
+        withnav_client_state::MemoryEntry {
+            id: format!("id-{title}"),
+            title: title.into(),
+            scope: scope.into(),
+        }
+    }
+
+    #[test]
+    fn the_memory_section_lists_titles_with_their_scope_and_counts_what_does_not_fit() {
+        let mut state = State::default();
+        let mut items = vec![
+            entry("Conventional commits", "project"),
+            entry("Reply in French\x1b[31m", "global"),
+            entry(
+                "A title that is far too long to fit beside its scope",
+                "group",
+            ),
+        ];
+        items.extend((4..=10).map(|n| entry(&format!("item {n}"), "session")));
+        state.conversation.memory = Some(items);
+        let shown = section(&rows(&state), "MEMORY");
+        assert_eq!(shown.len(), 1 + 7 + 1, "{shown:#?}");
+        assert_eq!(shown[1], "  Conventional commits     project");
+        assert_eq!(shown[2], "  Reply in French           global");
+        assert_eq!(shown[3], "  A title that is far too …  group");
+        assert_eq!(shown[7], "  item 7                   session");
+        assert_eq!(shown[8], "    3 more");
+    }
+
+    #[test]
+    fn the_context_section_counts_the_goal_when_requests_carry_it() {
+        let mut state = State::default();
+        state.conversation.context = Some(ContextSnapshot {
+            model: "mock/m".into(),
+            gateway: "mock".into(),
+            upstream_id: "m".into(),
+            variant: None,
+            window: 200_000,
+            window_source: "models.json".into(),
+            estimate_total: 1_300,
+            breakdown: Breakdown {
+                system: 1_000,
+                goal: 300,
+                ..Default::default()
+            },
+            output_reserve: 8_192,
+            margin: 10_000,
+            input_budget: 181_808,
+            percent: 1,
+            last_usage: None,
+            skills: SkillCounts::default(),
+            rule_files: 0,
+            incarnation: ulid::Ulid(7),
+            revision: 1,
+        });
+        let shown = section(&rows(&state), "CONTEXT");
+        assert!(
+            shown.contains(&"  goal                        ~300".to_string()),
+            "{shown:#?}"
+        );
+    }
+
+    #[test]
+    fn the_context_section_still_reads_the_snapshot() {
+        let mut state = State::default();
+        state.conversation.context = Some(ContextSnapshot {
+            model: "mock/m".into(),
+            gateway: "mock".into(),
+            upstream_id: "m".into(),
+            variant: None,
+            window: 200_000,
+            window_source: "models.json".into(),
+            estimate_total: 41_200,
+            breakdown: Breakdown {
+                system: 3_100,
+                rules: 1_900,
+                skills_catalog: 2_400,
+                tools: 6_800,
+                messages: 27_000,
+                goal: 0,
+            },
+            output_reserve: 8_192,
+            margin: 10_000,
+            input_budget: 181_808,
+            percent: 21,
+            last_usage: None,
+            skills: SkillCounts::default(),
+            rule_files: 2,
+            incarnation: ulid::Ulid(7),
+            revision: 1,
+        });
+        let shown = section(&rows(&state), "CONTEXT");
+        assert_eq!(
+            shown,
+            vec![
+                " CONTEXT",
+                "  system                       ~3k",
+                "  rules · 2 files              ~2k",
+                "  skills                       ~2k",
+                "  tools                        ~7k",
+                "  messages                    ~27k",
+                "  next request          ~41k · 21%",
+                "  input budget                182k",
+            ]
+        );
+    }
 }

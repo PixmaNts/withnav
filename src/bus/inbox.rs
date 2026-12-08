@@ -517,6 +517,7 @@ mod tests {
             rules: None,
             skills: None,
             tools: &[],
+            goal: None,
         };
         let full = compaction::estimate_effective(&components, &actor.transcript, None).total();
         let mut fitted = false;
@@ -876,6 +877,8 @@ mod tests {
                 repeats: 1,
                 skill_rule: false,
                 always_saved: None,
+                call_digest: String::new(),
+                review: None,
             }),
             call: crate::provider::ToolCall {
                 id: "w1".into(),

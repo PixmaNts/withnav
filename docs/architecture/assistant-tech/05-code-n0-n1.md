@@ -59,7 +59,8 @@ refused at validation rather than approximated. Examples of known divergences to
 
 An error during evaluation (indexing an empty list, division by zero) fails the **step**, which
 takes its failure branch (zoom 1). A subscription condition is evaluated as the **first step of the
-run**, not during admission, so admission never fails on an expression.
+run**, not during admission, so admission never fails on an expression. The condition belongs to
+the subscription for the exact [event kind version](07-inputs-and-apis.md#2-event-kinds).
 
 `find_tasks` conditions are evaluated by the engine per candidate task, after a database prefilter
 on the indexed waiting keys and category; Python semantics apply, not SQL's.

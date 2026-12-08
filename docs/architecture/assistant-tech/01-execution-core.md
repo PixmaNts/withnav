@@ -38,17 +38,19 @@ reply was not yet saved is not finished: on resume it is called again.
 
 One database transaction does four things:
 
-1. stores the event, unique per (source, event id);
-2. if that (source, event id) already exists **with the same content**, acknowledges and stops;
-   **with different content**, records a conflict for the owner and creates no run;
+1. rechecks source authorization and applicable freshness, serialized with revocation;
+2. resolves existing keys by canonical digest before current kind and schema checks. A match
+   returns the original admission ID; a mismatch records a conflict. Only valid new keys are inserted;
 3. finds the workflows subscribed to the event's kind;
 4. creates one run in state `queued` per subscribed workflow, with an **admission sequence number**
    that fixes its order. A workflow that is disabled (being edited) or invalid still gets its run,
    in state `held`: it starts after the workflow is re-enabled, on the new version. Runs held by a
    deleted workflow are dropped.
 
-For mail, the source's read c‍ursor advances in the same transaction, so polling never skips or
-re-reads a mail (the current `store.rs` admission already does this and is reused).
+Admission returns a per-event outcome inside its caller’s transaction: admitted, duplicate,
+conflict or invalid. Mail dispositions, events/runs, cursor, reconciliation and successful health
+checkpoint commit together per account batch. Known keys are not refetched; coverage is best
+effort. Extension polls commit staged key-value writes and cursor with the batch (zoom 7).
 
 The promise is **one run record per (event, workflow)**, not exactly-once execution of outside
 effects; section 6 handles effects.
@@ -60,12 +62,15 @@ sequenceDiagram
     participant Q as Run queue
     participant W as Worker
 
-    S->>A: event (source, id, kind, payload)
-    A->>A: new? same content? conflict?
-    A->>A: find subscribed workflows
-    A->>Q: one run per workflow (queued, or held if disabled)
-    A->>A: advance source c‍ursor
-    A-->>S: acknowledged (after commit)
+    S->>A: parsed event or poll batch
+    A->>A: recheck authorization and look up digest
+    opt valid new key
+        A->>Q: insert event and one run per subscribed workflow
+    end
+    opt poll batch
+        A->>A: commit outcomes with checkpoint
+    end
+    A-->>S: outcome after commit
     W->>Q: claim the oldest eligible run
     W->>W: run nodes, checkpoint after each
 ```
@@ -105,21 +110,24 @@ How the JSON is stored is decided in zoom 2; wire formats of the APIs in zoom 7.
 sequenceDiagram
     participant W as Worker
     participant DB as Database
-    participant G as Guard
     participant X as Outside (mail, Telegram, API)
 
-    W->>G: check rights now (product spec 7.3)
+    W->>DB: commit 1 transaction: check live rights and claim or lock fence, record decision
     alt refused
-        W->>DB: effect record "refused" + node result + next checkpoint
+        DB-->>W: refused record, result and checkpoint committed; no call
     else allowed
-        W->>DB: commit 1: effect record "dispatching" (effect key, Message-ID, account)
+        DB-->>W: dispatching record committed (effect key, Message-ID, account)
         W->>X: call (outside any transaction)
         X-->>W: answer, error or timeout
         W->>DB: commit 2: outcome + node result + next checkpoint, together
     end
 ```
 
-- **Commit 1** happens immediately before the call, after the guard allowed it. It stores the
+- **Commit 1** happens immediately before the call. The [guard](06-rights-guard-secrets.md#2-the-guard)
+  checks live rights, expiry and the claim or lock fence in the same writer transaction that
+  records `dispatching`; no successful guard check can be carried into a later transaction.
+  Revocation committed first refuses dispatch; revocation committed later does not undo it.
+  Commit 1 stores the
   effect key and everything needed to check the outside world later (for mail: the `Message-ID` the
   engine generated and the sending account).
 - **Commit 2** stores the outcome, the node result and the next checkpoint **in one transaction**,
@@ -131,8 +139,10 @@ sequenceDiagram
 
 ### 6.2 Doubt at restart
 
-A record still `dispatching` at restart (or after a timeout) is in doubt. **No effect in doubt is
-ever resent automatically** (product spec 6.5). Each actuator declares an **effect class**:
+A record still `dispatching` at restart (or after a timeout) is in doubt. **Never blindly resend
+a possibly applied mutation** (product spec 6.5). Repeating an operation declared idempotent is
+safe because it cannot apply the effect a second time; every retry still passes the live guard.
+Each actuator declares an **effect class**:
 
 | Class | Examples | On doubt |
 | --- | --- | --- |
@@ -141,7 +151,8 @@ ever resent automatically** (product spec 6.5). Each actuator declares an **effe
 | verifiable | send a mail, *if* the connector can search Sent by `Message-ID` for that account | check: **confirmed sent** → `sent`; **confirmed not sent** → `failed`, may be retried; **cannot establish** → `unknown` |
 | non-idempotent | Telegram message, outside API without a check | `unknown` |
 
-- `unknown` atomically stops the run and creates **one** incident task for the coordinator, who
+- Only an unresolved outcome (`unknown`) creates an **effect-recovery incident**. That transition
+  atomically stops the run and creates **one** incident task for the coordinator, who
   tells the owner with the context; the owner says whether the message arrived and decides.
   Telegram messages included: no resend, even to the owner.
 - "Cannot establish" covers: the server accepted a mail that the client never copied to Sent, a
@@ -149,8 +160,8 @@ ever resent automatically** (product spec 6.5). Each actuator declares an **effe
   a Sent folder that cannot be read. Today's mail connector can neither send nor search by header,
   so **mail sending is non-idempotent until the connector proves it can verify**.
 - **Cards**: the guarantee is **one accepted answer, applied once**, not one physical message. A
-  crash after Telegram accepted an unanswered card is a doubt like any Telegram message: the
-  coordinator tells the owner, and the card's single request id (bound to the exact change) makes a
+  crash after Telegram accepted an unanswered card is a doubt like any Telegram message. If the
+  outcome remains unresolved, the coordinator tells the owner. The card's single request id (bound to the exact change) makes a
   second answer impossible to apply. The current Telegram outbox already records queued / sending /
   sent / ambiguous / failed with unique keys and card tokens, and is reused as the Telegram effect
   record.
@@ -159,7 +170,7 @@ ever resent automatically** (product spec 6.5). Each actuator declares an **effe
 flowchart TD
     start["Effect in doubt<br/>(dispatching at restart, or timeout)"] --> cls{"Effect class"}
     cls -- read --> again["Call again"]
-    cls -- idempotent --> again2["Call again<br/>'already done' = success"]
+    cls -- idempotent --> again2["Safe retry after live guard check<br/>'already done' = success"]
     cls -- verifiable --> check{"Look for Message-ID<br/>in Sent"}
     check -- "confirmed sent" --> sent["sent"]
     check -- "confirmed not sent" --> retry["failed: retry allowed"]
@@ -210,8 +221,10 @@ each checkpoint, so a restart does not reset it. Each node also has a timeout. W
 allowance runs out, the run stops starting new effects, any effect in flight is treated as a doubt
 (6.2), and the run ends in `timed out`.
 
-**Cards** store an absolute expiry date (one hour after sending). After a restart past that date
-the card is expired, which means refused.
+**Cards** expire one hour after creation, except non-urgent cards created during quiet hours
+expire one hour after quiet hours end (zoom 10). Expiry means refusal. An N2 card releases the
+worker, freezes the invocation and pauses execution allowance. On resume the run is reclaimed
+and its new claim generation checked at dispatch. N2 commit 1 occurs at the mutating request.
 
 **Retries and failure branch.** Each node declares a retry count with a delay (defaults: 2 for
 reads, 0 for non-idempotent effects) and an optional failure branch. Without a failure branch the
@@ -224,6 +237,8 @@ with the validation error, then counts as a failure.
   invalid**, in the same transaction as the third outcome and its single incident task;
 - a run that ends in success, or that took its failure branch, resets it;
 - `cancelled` runs neither increment nor reset it;
+- guard refusals caused by revocation neither increment nor reset it, even when the refusal ends
+  the run or takes its failure branch;
 - failures caused by an unreachable outside service (a source marked "couldn't check", a connector
   down) do not count: the source's health reports them;
 - node retries do not count separately.
@@ -272,7 +287,7 @@ performance is measured before anyone changes the storage or scales up.
 | --- | --- |
 | An event is admitted once per (source, id); different content under the same id is a conflict | duplicate delivery, same and different content |
 | Each subscribed workflow gets one run per event, including while disabled (held) | admission with a disabled workflow, re-enable, run uses the new version |
-| Mail polling never skips a mail | crash before / after the admission commit |
+| Mail checkpoint and dispositions advance together | crash before / after the account batch commit |
 | Two workers never advance the same run; a superseded worker cannot write | two workers racing; claim expiry with a paused worker |
 | `queued` mode keeps admission order, including across a card wait and a failed run | three runs, the first waits for a card, the second fails |
 | Nested calls never starve the pool | four parents each calling a child with four workers |
@@ -281,9 +296,9 @@ performance is measured before anyone changes the storage or scales up.
 | A loop resumes at the right iteration | crash after the 2nd of 3 sends |
 | A committed model result is never requested again; an uncommitted one is | fake model counting calls, crash before / after commit |
 | A crash between outcome and checkpoint cannot happen (one commit) | crash injection around commit 2 |
-| A guard refusal is recorded as refused, not as doubt | revoke a right between checkpoint and effect |
+| A revoked refusal is neither a doubt nor a streak outcome | revoke on both sides of commit 1; finish refused runs with and without a failure branch |
 | A timeout followed by a retry sends at most once | fake mail server that accepts then times out |
-| No effect in doubt is resent; each produces exactly one incident | crash between commit 1 and commit 2, per effect class |
+| No effect in doubt is blindly resent; only unresolved outcomes produce an effect incident | crash between commit 1 and commit 2, per effect class |
 | A verifiable mail is resent only on "confirmed not sent" | fake connector: found, not found, Sent unreadable, rewritten Message-ID |
 | A card is answered and applied at most once | double answer on Telegram and web, answer after cancel, answer after expiry across a restart |
 | A synchronous call survives the caller's session dying, and a repeated request returns the same run | kill the session mid-call, call again with the same request id |

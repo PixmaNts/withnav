@@ -86,7 +86,7 @@ How much power code has, and how much trust it needs:
 | --- | --- | --- | --- |
 | N0 | Expressions: conditions, filters | pure: no access to anything but its inputs | coordinator, on owner request |
 | N1 | Data-shaping code: format, (de)serialize, adapt, combine | sandboxed: no network, no files, no environment; fast start; bounded time, memory and output | coordinator, on owner request |
-| N2 | Extensions written against the WithNav API: declare an input, declare a tool | isolated process: no access outside its folder, network only to declared domains; every effect through the guard | coordinator, on owner request; **created only in the web app**; run-time commands reviewed by the decision model |
+| N2 | Extensions written against the WithNav API: declare an input, declare a tool | isolated process: no access outside its folder, network only to declared domains through the broker; every effect through the guard | coordinator, on owner request; **created and updated only in the web app**; run-time commands reviewed by the decision model |
 | N3 | Core engine: guard, storage, dispatcher | in the engine | the developers, reviewed and tested |
 
 N2 carries the highest risk.
@@ -98,8 +98,8 @@ branch, and the failure shows in the run history.
 ### 2.3 Duration
 
 **A workflow is a tool call: it answers quickly.** Target: a few minutes of execution at most
-(about 3 minutes, configurable). The only pause allowed is an authorization request, at most one
-hour (6.3). Anything that lasts longer (waiting for an invoice's receipt, a deadline in two weeks)
+(about 3 minutes, configurable). A run may wait for a card until its deadline, including overnight
+during quiet hours. Other long waits (an invoice receipt, a deadline in two weeks)
 is a **kanban task**, not a running workflow (4.4).
 
 ## 3. Inputs and events
@@ -107,8 +107,10 @@ is a **kanban task**, not a running workflow (4.4).
 ### 3.1 One API
 
 Mail, webhooks, Telegram (external sources), the clock, the kanban and custom sources are all
-emitters on one input API. A new source is either an N1 mapping of data already received, or an N2
-extension that fetches from the outside.
+emitters at one admission boundary. Provider ingress can use its own adapter; the envelope is
+normalized before admission. Thunderbird mail is filtered and clean fields extracted locally;
+reconciliation is best effort. A new source is either an N1 mapping of data already received,
+or an N2 extension that fetches from the outside.
 
 ### 3.2 Event envelope
 
@@ -211,7 +213,7 @@ A definition is a **graph of nodes** stored as data. Node types:
 | call workflow | call another workflow, get its outputs |
 | task | create, update or close a kanban task (including tasks in "waiting") |
 | schedule | emit an event at a date |
-| ask authorization | authorization request: context, request, up to 4 options; pauses the run, at most one hour |
+| ask authorization | authorization request: context, request, up to 4 options; pauses the run until answer or deadline |
 | output | write a declared output |
 
 The concrete syntax is decided in the technical specification. The coordinator writes definitions
@@ -265,8 +267,8 @@ sequenceDiagram
     R->>K: record receipt, state done
 ```
 
-A persona calls a workflow either **synchronously** (it waits for the result, as an agent waits
-for a tool result) or **in the background** (the run is attached to a kanban task, created if
+A persona calls a workflow either **synchronously** (only the calling task session waits until
+the run ends, including during cards) or **in the background** (the run is attached to a kanban task, created if
 needed, and the result wakes the persona through that task); the agent chooses. A workflow that
 exceeds its execution limit is a stuck run for the watchdog (6.4).
 
@@ -302,7 +304,8 @@ running on several versions at once.
 
 A modification itself follows this order: the card is approved → the workflow **drains** (new
 events are kept aside, running instances finish) → the new version becomes active and the kept
-events run on it. A refused or expired card changes nothing: the workflow keeps running on its
+events run on it. The card deadline limits approval, not how long approved work takes to drain.
+A refused or expired card changes nothing: the workflow keeps running on its
 current version.
 
 ### 4.8 Writes
@@ -385,11 +388,11 @@ Task states and who moves them:
 | --- | --- |
 | to do → running | the dispatcher only, when it delivers the task |
 | running → done / failure / blocked / waiting | the assignee |
-| waiting → done / running | a workflow or persona that receives what the task waits for |
-| blocked → running | automatic when the recorded reason clears (an answer, another task done) |
+| waiting → done / to do | a workflow or persona that receives what the task waits for |
+| blocked → to do | automatic when the recorded reason clears (an answer, another task done) |
 | failure → to do | the owner or the coordinator (relaunch) |
 | any → cancelled | the owner or the task's creator |
-| any → any | the owner |
+| any → any except running | the owner |
 
 - **Waiting**: the task waits for something outside the assistant's control and that is expected
   (a receipt, a date). Nothing is wrong.
@@ -405,8 +408,8 @@ stateDiagram-v2
     Running --> Blocked: reason recorded
     Running --> Waiting: expected outside event
     Waiting --> Done: awaited event handled
-    Waiting --> Running: needs more work
-    Blocked --> Running: reason cleared
+    Waiting --> ToDo: needs more work
+    Blocked --> ToDo: reason cleared
     Failure --> ToDo: owner or coordinator relaunches
     ToDo --> Cancelled
     Running --> Cancelled
@@ -456,7 +459,7 @@ context, the request and up to 4 option buttons. It is answered once, on either 
   adds a mail to the accountant"; before the owner answers, the draft gains a second recipient. The
   owner's "Yes" must not approve a version they did not see, so the old card is withdrawn and a new
   one is sent. A "Yes" applies once.
-- **No answer within one hour counts as a refusal**, not a permanent one: the request can be asked
+- **No answer by the deadline counts as a refusal**, not a permanent one: the request can be asked
   again later. The definition says what the run does on refusal; by default, no effect.
 
 ```mermaid
@@ -577,10 +580,12 @@ provided tools; open network from an N2 extension except to its declared domains
 - **No model ever sees a secret value.** Agents and workflows handle a name
   (`secret:github_token`); the engine injects the value when calling the tool or connector; logs
   and traces mask it.
-- **Entry**: in the web app during the conversation with the coordinator; from Telegram, the
-  coordinator sends a one-time link to a small web page. Never a value in a chat. Stored
+- **Entry**: in a paired browser, inline in the web app or through a one-time link the
+  coordinator sends from Telegram. Never a value in a chat. Stored
   encrypted.
 - **Scope**: one persona, one workflow or one connector; never global.
+- **Model provider keys** live in the assistant vault and go only to trusted provider transport
+  for request authentication. Persona MCP is HTTP only and gets no vault secrets initially.
 - **Lifetime**: a date, the end of a task, or permanent. The coordinator warns once before a
   provider-side expiry (e.g. an OAuth token).
 - **Vault key**: kept outside the database. If it is missing at startup, the assistant starts
@@ -600,10 +605,12 @@ on the owner's request.
   approval at run time).
 - **At run time**, when a workflow declares an authorization request before an N2 call, that
   request goes to Telegram like any other card (6.3).
-- **Every command an extension runs is reviewed by the decision model**, as in WithNav's
-  permission flow, against three rules: is it read-only, is it reversible, is it consistent with
-  the goal of the run. A call that fails a rule is escalated to the owner as an authorization
-  request instead of running.
+- The broker holds the exact outgoing request for review and checks the guard again at dispatch.
+  A goal-consistent read may pass without a card. A write may do so only when the approved
+  definition explicitly declares the operation reversible, the decision model confirms both
+  reversibility and goal consistency, and the guard passes. Otherwise it needs a card where
+  escalation is allowed; a guard refusal is final. Only the broker injects credentials; the
+  extension receives no raw secrets.
 - It runs in an isolated process; every effect it requests passes the guard. **N2 stays disabled
   until its isolation is verified on the target host.**
 
@@ -617,9 +624,13 @@ flowchart TD
     active --> invoke["Run time: a workflow calls it"]
     invoke --> wfcard{"Workflow declares<br/>an authorization?"}
     wfcard -- yes --> tg["Telegram card"] --> review
-    wfcard -- no --> review{"Decision model:<br/>read-only? reversible?<br/>consistent with goal?"}
-    review -- "passes" --> guard["Guard"] --> run["Command runs<br/>in isolated process"]
-    review -- "fails a rule" --> esc["Escalated to owner<br/>(authorization request)"]
+    wfcard -- no --> review{"Goal-consistent read or<br/>declared and confirmed<br/>goal-consistent reversible write?"}
+    review -- yes --> guard{"Exact request passes<br/>guard at dispatch?"}
+    review -- "needs approval" --> esc{"Owner approves<br/>held request?"}
+    esc -- yes --> guard
+    esc -- no --> refused["Not sent"]
+    guard -- no --> refused
+    guard -- yes --> run["Broker sends exact request"]
 ```
 
 ## 9. Storage
@@ -652,8 +663,10 @@ fields and outputs, never on re-reading an old mail.
 
 Topics per persona, General for the coordinator, cards with buttons. A digest (starting point: a
 scheduled coordinator workflow, e.g. every morning) summarizes activity and open suggestions. Quiet
-hours (e.g. 22:00–08:00): only cards marked urgent go out. This may later move to a dedicated
-persona.
+hours (e.g. 22:00–08:00): non-urgent messages go out silently; urgent cards notify. A card
+gets an absolute deadline at creation: one hour later, except a non-urgent card created during
+quiet hours expires one hour after quiet hours end. Delivery and opening the card do not reset
+that deadline. This may later move to a dedicated persona.
 
 ### 10.2 Web app
 
@@ -663,7 +676,8 @@ persona.
 4. Personas: tools, rights, memory, budget.
 5. Inputs and their health.
 6. Secret entry pages and N2 extension creation pages (declarations, diff, tests, authorizations).
-7. Mails rejected by the injection filter, for review.
+7. Rejected and unreadable mail references, sanitized reasons and limited header previews, for
+   review or dismissal only. No raw mail is stored and review never admits or replays it.
 8. Settings for the deployer (models, providers, API keys, budgets, time zone, appearance...).
 
 Later (after the first version): a workflow may ship its **own web UI**, so the interface grows

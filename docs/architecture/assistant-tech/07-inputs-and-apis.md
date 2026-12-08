@@ -38,7 +38,9 @@ is an RFC 3339 event time, not the signature timestamp.
 - A source declares the kinds it may emit. A new event of an unknown kind, of a kind the source
   did not declare, or not matching its schema is refused. Authenticated retries of committed
   events are resolved before current kind and schema checks (section 4).
-- A new version of a kind (`@2`) is a new kind; subscriptions name the versions they accept.
+- The approved schema is immutable for that kind version. A new version (`@2`) does not replace
+  `@1`; source allowlists and workflow subscriptions name each exact version they accept. No
+  implicit latest-version match. Internal sources use the same versioned identity.
 
 ## 3. Authentication of sources
 
@@ -112,8 +114,8 @@ fields and ID, while the key remains in the deduplication horizon and the creden
 | Terminal disposition | Committed result |
 | --- | --- |
 | Clean | Validated event with extracted fields and mail reference, and its runs |
-| Rejected | Reference and sanitized reason for review; no event or run |
-| Unreadable | Reference and sanitized reason for a definitively unreadable item; no event or run |
+| Rejected | Reference, sanitized reason and limited header preview for review or dismissal only; no event or run |
+| Unreadable | Same review fields where available; no event or run |
 
 Count each listed key once, including known keys and all three dispositions. Commit dispositions,
 events/runs, cursor, reconciliation state and successful health checkpoint together per account
@@ -168,8 +170,8 @@ sequenceDiagram
 - Generate **TypeScript types from explicit Rust request, response and SSE DTOs** and check
   generated artifacts in CI. This is a migration target, not a property of the current
   `Json<Value>` handlers. Dynamic event payloads remain runtime-validated against kind schemas.
-- Use the paired browser session cookie for reads and SSE; require the CSRF header for browser
-  mutations ([zoom 6](06-rights-guard-secrets.md), section 4).
+- Reads and SSE accept a paired browser cookie or the read-only bearer; browser mutations
+  require pairing and CSRF protection. Source admission uses separate credentials (zoom 10).
 
 ## 7. Checks
 
@@ -190,17 +192,20 @@ sequenceDiagram
 | SSE replays only committed changes or requests resync | roll back a mutation; reconnect across commits; expire the cursor |
 | Generated TypeScript matches Rust wire DTOs | regenerate in CI and fail on diff; check actual serialized response and SSE shapes |
 
-## 8. Required cross-document alignment
+## 8. Related contracts
 
-- [Execution core](01-execution-core.md): align admission order and the mail transaction diagram;
-  replace the claim that polling never skips or rereads mail with best-effort coverage.
-- [Data and storage](02-data-and-storage.md): specify terminal dispositions, reconciliation
-  checkpoints, digest retention and the committed change log/replay retention.
-- [Definitions](03-definitions.md): clarify that extraction is local and pre-admission. The
-  simulation wording implies raw mail can be replayed while still available; simulation from
-  stored events only has extracted fields. A fresh Thunderbird fetch would be a separate operation.
-- [Rights, guard and secrets](06-rights-guard-secrets.md): distinguish source credentials from
-  owner credentials and describe serialization of revocation with admission.
-- [Product spec](../assistant-engine.md): distinguish normalized events from provider ingress;
-  align the mail diagram and health wording with local filtering and extraction, reference-only
-  rejection review and best-effort reconciliation.
+- [Execution core](01-execution-core.md) owns admission order and the caller-owned writer
+  transaction. Internal callers receive `admitted`, `duplicate`, `conflict` or `invalid` per
+  event. A successful [extension poll](08-n2-extensions.md#7-sources) commits `admitted`,
+  `duplicate` and `conflict` outcomes with staged KV writes, the new cursor and `checked` health.
+  Any `invalid` event rolls back the entire batch, including earlier admissions: no staged KV
+  writes or cursor advance, and no new successful health checkpoint. Report `couldn't check`
+  separately, preserving the last success.
+- [Storage](02-data-and-storage.md) retains admission identity and digest, mail dispositions
+  and reconciliation, and the committed surface change log.
+- [Definitions](03-definitions.md) simulate extracted fields only; raw mail is neither stored
+  nor replayed. [Surfaces](10-surfaces.md) owns review/dismissal and the SSE wire contract.
+- [Rights](06-rights-guard-secrets.md) separates source credentials from owner credentials.
+  The writer serializes the authorization recheck with revocation before deduplication.
+- [Software architecture](09-software-architecture.md) places wire DTOs in `assistant-api`;
+  generating TypeScript and OpenAPI and checking drift in CI are migration contracts.

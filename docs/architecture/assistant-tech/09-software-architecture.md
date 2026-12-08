@@ -1,35 +1,60 @@
 # Technical specification 9: software architecture
 
-Status: **Draft**, 2026-12-07, not reviewed yet. Product specification:
+Status: **Draft**, revised 2026-12-08 after two independent reviews; owner decisions settled (section 10). Product specification:
 [assistant-engine.md](../assistant-engine.md) (section 12, row "Software architecture": WithNav
 behaviour unchanged, N2 outside the engine process; Annex A). Codebase map:
-[ARCHITECTURE.md](../../../ARCHITECTURE.md). Decision records: [ADR 0017](../../adr/0017-assistant-generic-engine.md),
+[ARCHITECTURE.md](../../../ARCHITECTURE.md). Decision records:
+[ADR 0017](../../adr/0017-assistant-generic-engine.md),
 [ADR 0018](../../adr/0018-assistant-sqlite-storage.md).
 
+**Where this chapter stands**
+
+- **Decided:** six crates and their dependency direction (section 2); one engine process plus N1
+  workers, a launcher and sandboxes (section 3); two proposed harness seams: the tool gate and
+  host-supplied provider credential source (section 5).
+- **Decided by the owner:** the assistant ships outside WithNav's releases; personas run in the
+  engine process with no shell, file tools confined to their folder, HTTP-only MCP (section 10).
+- **Decided by the owner:** model provider keys live in the vault; the transport seam is unverified.
+- **Blocked:** the N1 runtime waits for the zoom 5 trial; the launcher and N2 wait for the zoom 8
+  isolation probe on the host.
+- **To verify:** harness integration assumptions and acceptance checks (sections 5.6 and 11).
+
 Scope: which crates and processes the engine is made of, what each may depend on, how the
-assistant reuses the shared WithNav harness (`crates/withnav-harness`), and which checks prove
-that none of it changes WithNav. What each component does is specified in zooms 1 to 8 and 10;
-this chapter only says where it lives and what it may touch.
+assistant reuses the shared WithNav harness (`crates/withnav-harness`, the session library that
+both `nav` and the assistant run on: agent loop, tools, session service, permissions, MCP), and
+which checks prove that none of it changes WithNav. What each component does is specified in
+zooms 1 to 8 and 10; this chapter says where it lives, what it may touch, and who stops it when it
+tries to touch something else.
 
 Labels used below: **(default)** is a routine technical choice made here, revisable without the
 owner; **(assumption)** is something read in the code or another chapter that must be confirmed at
 implementation; **(depends on zoom N)** names a choice another chapter owns; **(pending)** waits for
 an owner decision (section 10).
 
-## 1. Principles
+## 1. Boundaries at a glance
 
-1. **WithNav does not know the assistant exists.** No WithNav crate depends on an assistant crate;
-   the harness changes only through additive seams that are off in WithNav's composition
-   (section 5).
-2. **Dependencies are proven by the build graph, not by convention.** Each boundary below has a
-   check that fails CI (section 11).
-3. **Pure logic has no I/O dependency.** Definitions, expressions, state machines and the guard's
-   decision are testable without a database, a runtime or a model.
-4. **The engine does not depend on the harness.** It talks to persona sessions and models through
-   ports (traits) the host implements, so engine tests never compile the harness and a harness
-   change cannot break engine logic.
-5. **Code that runs untrusted input lives in its own process**, with the smallest dependency set
-   that can do its job: N1 workers, the sandbox launcher, N2 extensions.
+Each row is a line that code must not cross, the mechanism that stops it, what happens when
+something tries, how a test proves it, and whether it is settled. The checks of section 11 are
+grouped by the same boundaries.
+
+| Boundary | Enforcer | On a crossing attempt | Proof (section 11) | Status |
+| --- | --- | --- | --- | --- |
+| A. WithNav never depends on the assistant | build graph, checked by a CI script over `cargo tree` | CI fails | A1–A4 | decided |
+| B. WithNav builds with the same dependency features alone and in the workspace | CI diff of resolved features | CI fails | B1 | decided |
+| C. The engine never compiles the harness; pure crates do no I/O | build graph | CI fails | C1–C3 | decided |
+| D. SQL only in the engine's store module | clippy `disallowed_types` | `clippy -D warnings` fails | D1 | decided |
+| E. No effect without the guard | the `Permit` type | does not compile | E1–E2 | decided |
+| F. A persona tool call never exceeds the persona's live rights | the tool gate policy (harness seam, host implementation) | the call is refused as a tool error; the gate failing also refuses | F1–F9 | proposed gate seam |
+| G. Persona file tools stay in the persona folder | the gate on the harness's resolved target | tool error | G1–G3 | decided by the owner |
+| H. Secrets stay out of sessions | vault in the engine, masking, no harness secret tool | value replaced by its name; the call is refused | H1–H3 | decided; transport seam unverified |
+| I. Only the owner's authenticated action speaks as the owner | `OwnerText` built by the host's owner routes only | `403 owner_only` before anything is queued | I1 | decided |
+| J. Generated code never runs in the engine process | N1 worker processes; launcher and sandbox for N2 | the child is killed; the step fails | J1–J4 | blocked on zooms 5 and 8 |
+| K. Persona sessions behave under engine limits | ports and engine-owned tasks | the run continues, the result is attached to the task | K1–K4 | contract decided; watchdog spike open |
+
+**Build-enforced edges and reviewed rules are different things.** Rows A to E fail the build
+without anyone reading the code. Rows F to K are design rules: each has tests, but a new code path
+that forgets them is caught by review and by those tests, not by the compiler. Section 11 marks
+each check with its kind.
 
 ## 2. Crates
 
@@ -65,27 +90,64 @@ flowchart TB
     launcher --> api
 ```
 
-| Crate | Owns | May depend on | Never depends on |
+| Crate | Role in one line | May depend on | Never depends on |
 | --- | --- | --- | --- |
-| `assistant-api` (new) | wire contracts, data only: the input envelope and acknowledgement bodies (zoom 7), web API request, response and stream bodies (zoom 10), the N1 worker frames (zoom 5), the extension protocol frames and manifest types (zoom 8), the launcher's spawn request; the Python SDK of N2 extensions and the golden protocol frames it shares with the Rust side | `serde`, `serde_json`, `time`, `ulid`, `thiserror` | `tokio`, `reqwest`, `rusqlite`, `axum`, any other workspace crate |
-| `assistant-core` (new) | pure domain: definition documents, canonical JSON and hash, JSON Schema validation, lexical scope and the other validation rules, diff by step id and rights delta (zoom 3); the N0 parser, checker and evaluator, the `dates` module (zoom 5); state transition functions of runs, tasks, cards and effects (zooms 1, 4); effect classes; the guard's decision over a rights snapshot and the fixed floor (zoom 6); schedule arithmetic, catch-up and daylight-saving rules; secret masking over a set of values (zoom 6, 6.3) | `assistant-api`, `serde_json`, `jiff`, `sha2`, a JSON Schema validator, `similar` | `tokio`, `rusqlite`, `reqwest`, `axum`, `withnav-harness`, `withnav` |
-| `assistant-engine` (new) | the runtime: `store/` (schema, migrations, the writer thread, read connections, backups; zoom 2), admission (zoom 7), workers, checkpoints and effect records (zoom 1), the guard transaction and permits (zoom 6), the kanban and dispatcher (zoom 4), the scheduler, simulation (zoom 3), the vault, the N1 worker pool client (zoom 5), the extension broker and egress client (zoom 8), the change log behind the web stream, the persona-facing tool operations and their schemas; the ports of section 4 | `assistant-core`, `assistant-api`, `rusqlite`, `tokio`, `reqwest` (egress), an authenticated-encryption crate | `withnav-harness`, `withnav`, `axum` |
-| `assistant` (existing, becomes the host) | the `assistant` binary and the composition root: persona services over the harness and the adapters of the engine's ports (section 5), the web server and embedded web app, the Telegram gateway, the Thunderbird connector, model adapters (Jev decision model, chat models), the CLI (`serve`, the offline `settings`, `health`) | the three crates above, `withnav-harness`, `instinct-flow`, `axum`, `reqwest` | `withnav` |
-| `assistant-n1-worker` (new) | the N1 worker binary: reads one frame, runs `transform(input, now)` under the runtime's limits, writes one frame (zoom 5) | `assistant-api`, the pinned N1 runtime | everything else: no `tokio`, `rusqlite`, `reqwest`, engine or harness |
-| `assistant-launcher` (new) | the sandbox launcher service of zoom 8 (5.2): accepts a bundle hash and a profile on its Unix socket, builds the sandbox, hands back the pipes | `assistant-api`, `nix` and the Linux isolation crates it needs | `rusqlite`, `reqwest`, engine, harness; it runs no command line it receives |
+| `assistant-api` (new) | wire contracts, data only | `serde`, `serde_json`, `time`, `ulid`, `thiserror` | `tokio`, `reqwest`, `rusqlite`, `axum`, any other workspace crate |
+| `assistant-core` (new) | rules that decide without I/O | `assistant-api`, `serde_json`, `jiff`, `sha2`, a JSON Schema validator, `similar` | `tokio`, `rusqlite`, `reqwest`, `axum`, `withnav-harness`, `withnav` |
+| `assistant-engine` (new) | the runtime and the only owner of `engine.db` | `assistant-core`, `assistant-api`, `rusqlite`, `tokio`, `reqwest` (egress), an authenticated-encryption crate | `withnav-harness`, `withnav`, `axum` |
+| `assistant` (existing, becomes the host) | the binary that wires the engine to the harness, the network and the owner | the three crates above, `withnav-harness`, `instinct-flow`, `axum`, `reqwest` | `withnav` |
+| `assistant-n1-worker` (new) | runs one N1 transform per frame | `assistant-api`, the pinned N1 runtime | everything else |
+| `assistant-launcher` (new) | builds sandboxes for N2 (and N1, section 3) | `assistant-api`, `nix` and the Linux isolation crates it needs | `rusqlite`, `reqwest`, engine, harness |
 
-- **Why the engine is one crate, with the store as a module.** Admission, checkpoints, the guard
-  and commit 1 are single transactions (zooms 1, 2, 6); a store crate would need an interface as
-  wide as the engine itself. Instead, only `store/` may name `rusqlite`: the engine's
-  `clippy.toml` disallows `rusqlite` types and the `store` module alone allows them, so CI's
-  `clippy -D warnings` refuses SQL anywhere else **(default)**.
-- **Why a separate `assistant-api`.** It is what the web app's generated TypeScript, the N1 worker,
-  the launcher and the Python SDK share. Keeping it data-only means none of them compiles the
-  engine, as `withnav-client-api` does for WithNav's clients.
-- **Why the guard's decision is in core and its transaction in the engine.** The decision (which
-  right, which floor rule) is a pure function tested exhaustively; the permit that proves it ran
-  can only be built inside the engine's guard transaction. `Permit` has no public constructor, so an
-  actuator without one does not compile (zoom 6, section 2), whatever crate implements the actuator.
+What each crate owns:
+
+- **`assistant-api`**
+  - the input envelope and acknowledgement bodies (zoom 7);
+  - web API request, response and stream bodies (zoom 10);
+  - N1 worker frames (zoom 5);
+  - extension protocol frames and manifest types (zoom 8);
+  - the launcher's spawn, kill and lease messages (section 3);
+  - the Python SDK of N2 extensions, and golden frames shared by its tests and the Rust side.
+- **`assistant-core`**
+  - definitions: documents, canonical JSON and hash, JSON Schema validation, lexical scope, the
+    other validation rules, diff by step id and rights delta (zoom 3);
+  - N0: parser, checker, evaluator and the `dates` module (zoom 5);
+  - transition functions of runs, tasks, cards and effects (zooms 1, 4), and effect classes;
+  - the guard's decision over a snapshot of rights, and the fixed floor (zoom 6);
+  - schedule arithmetic: catch-up and daylight-saving rules;
+  - secret masking over a set of values (zoom 6, 6.3);
+  - the tool gate's decision over a session's allowed set and a resolved target (section 5.2).
+- **`assistant-engine`**
+  - `store/`: schema, migrations, the writer thread, read connections, backups (zoom 2);
+  - admission (zoom 7); workers, checkpoints and effect records (zoom 1);
+  - the guard transaction and permits (zoom 6);
+  - the kanban, the dispatcher, the scheduler (zoom 4); simulation (zoom 3);
+  - the vault; the N1 pool client (zoom 5); the extension broker and egress client (zoom 8);
+  - the change log behind the web stream;
+  - the operations and schemas of persona-facing tools, including `web_fetch` (section 5.4);
+  - the ports of section 4.
+- **`assistant`** (host): see section 2.1.
+- **`assistant-n1-worker`**: reads one frame, runs `transform(input, now)` under the runtime's
+  limits, writes one frame (zoom 5). No `tokio`, `rusqlite`, `reqwest`, engine or harness.
+- **`assistant-launcher`**: accepts a bundle hash, sealed bundle descriptor and profile from the engine's user only, builds
+  the sandbox using pipes created and passed by the engine, and kills it when its lease ends (section 3). It
+  never runs a command line it receives.
+
+Why it is cut this way:
+
+- **The engine is one crate, with the store as a module.** Admission, checkpoints, the guard and
+  commit 1 are single transactions (zooms 1, 2, 6); a separate store crate would need an interface
+  as wide as the engine. Instead `rusqlite` types are private to `store/`: the engine's
+  `clippy.toml` lists them under `disallowed_types`, the `store` module alone allows them, and
+  nothing `store/` exports is or contains a `rusqlite` type **(default)**. Example: a dispatcher
+  function that takes a `rusqlite::Transaction` fails `clippy -D warnings`; it calls a `store`
+  function that takes plain values instead.
+- **`assistant-api` is separate.** The web app's generated TypeScript, the N1 worker, the launcher
+  and the Python SDK share it without compiling the engine, as `withnav-client-api` does for
+  WithNav's clients.
+- **The guard's decision is in core, its transaction in the engine.** The decision is a pure
+  function tested exhaustively; only the guard transaction can produce the proof that it ran, a
+  `Permit` (section 2.2).
 - **Version.** The assistant crates keep their own version (`0.x`), not the workspace version that
   `nav` releases. The assistant is built and deployed separately.
 - **Workspace dependencies.** A dependency only assistant crates use is declared in those crates,
@@ -101,12 +163,26 @@ flowchart TB
 | --- | --- | --- |
 | `main.rs`, `cli/` | `serve`, offline `settings get` and `settings set` (zoom 10, 7.1), `health` | `main.rs` |
 | `wiring.rs` | builds the engine, the persona services and the adapters; starts and stops them in order | `main.rs` |
-| `personas/` | one harness `Service` per persona version, their compositions, the tool gate (section 5.2), the engine tools adapted to the harness `Tool` trait, owner messages, the mapping of harness permission requests to cards | `persona_host.rs`, `persona_mcp.rs`, `profile.rs`, `personas.rs`, `ask.rs` |
-| `models.rs` | adapters of the `Models` port: Jev through `withnav-provider`'s `DecisionModel`, wrapped in the harness's `Recorded` like every Instinct caller; chat calls through `ModelClient` | `decision_flows.rs`, `host.rs` |
+| `personas/` | persona compositions (built only with a gate, section 5.2), one harness session service per persona version, the gate implementation, engine tools adapted to the harness tool trait, owner messages | `persona_host.rs`, `persona_mcp.rs`, `profile.rs`, `personas.rs`, `ask.rs` |
+| `models.rs` | adapters of the `Models` port: Jev and chat models (section 4.2) | `decision_flows.rs`, `host.rs` |
 | `web/` | axum routes, the stream, owner and browser authentication, the embedded web app (`crates/assistant/web/dist`) | `api.rs`, `api/`, `auth.rs`, `pairing.rs`, `assets.rs`, `channels.rs` |
 | `telegram/` | the poller and the Bot API client; the Telegram send actuator | `gateway/telegram.rs` |
 | `mail/` | the Thunderbird connector: discovery, listing, local filtering and extraction, then one engine admission call per batch (zoom 7, section 5) | `mail/thunderbird.rs` |
 | `dirs.rs` | the assistant's directories, kept apart from WithNav's | `dirs.rs` |
+
+### 2.2 The permit
+
+A **permit** is the value the guard transaction returns when it allowed an effect and wrote its
+`dispatching` record (zoom 1, commit 1; zoom 6, section 2). Rules on the type **(default)**:
+
+- it has no public constructor, and is neither `Clone` nor `Copy`;
+- an actuator's `perform` takes it **by value**, so one permit is spent on one call;
+- the network clients that produce effects (Telegram send, mail send, egress) keep their effectful
+  methods private to the actuator module, or take `&Permit`; a read-only method needs none.
+
+Example: the Telegram client's `send_message` is private to `telegram/actuator.rs`; the gateway's
+poller can call `get_updates` but has no way to send without going through the actuator, which
+needs a permit.
 
 ## 3. Processes
 
@@ -128,58 +204,115 @@ flowchart LR
     subgraph SBX["Sandbox, one per invocation"]
         ext["N2 extension<br/>(CPython + SDK)"]
     end
-    db[("engine.db,<br/>persona history stores")]
+    db[("engine.db,<br/>history stores")]
     tb["Thunderbird<br/>(loopback JSON-RPC)"]
     out(("Telegram, model<br/>providers, declared origins"))
 
     engine --- db
     personas --- db
     engine -- "frames on stdio" --> w1
-    engine -- "Unix socket:<br/>bundle hash + profile" --> launcher --> ext
+    engine -- "Unix socket: spawn,<br/>kill, lease" --> launcher --> ext
     ext <-- "stdio JSON-RPC" --> engine
     mail --> tb
     tg --> out
-    engine -- "egress (broker)" --> out
+    engine -- "egress (broker,<br/>web_fetch)" --> out
     personas -- "model calls" --> out
 ```
 
 - **One engine process** holds the database, the vault key, the web listener, the Telegram gateway,
-  the mail connector and the persona services. Persona sessions run in it as harness services, as
-  today **(default; pending decision 2)**.
-- **N1 workers** are child processes in their own process group with an empty environment, memory
-  and CPU limits (zoom 5, section 2). Once the launcher passes its probe on the host (zoom 8,
-  section 6), the pool spawns them through the launcher with an `n1` profile (no network, no
-  writable file system), so an interpreter escape lands as `withnav-ext`, not as the engine's user
-  **(default; depends on zooms 5 and 8)**.
+  the mail connector and the persona services (owner decision 2).
 - **N2 extensions** never run in the engine process (product spec section 12, ADR 0017): one
   sandboxed process per invocation, started by the launcher (zoom 8, section 5).
-- **The engine spawns its children with its own small supervision code** (cleared environment,
-  process group, kill on drop, bounded line framing). The harness's MCP connection does the same
-  inline in a private function; extracting it would touch WithNav's MCP start-up path for about 40
-  lines of code, so the pattern is reused, not the function **(default)**.
+- **The launcher owns teardown** (zoom 8, section 5.2). The engine holds one connection and
+  renews its lease every 5 s; expiry at 15 s or a closed connection kills all invocations on it.
+  The launcher also owns per-invocation kills and deadline enforcement; on broker request it
+  freezes and thaws the sandbox around a workflow card wait.
+- **N1 workers** are child processes in their own process group with an empty environment and
+  memory and CPU limits (zoom 5, section 2).
+  - Before the launcher passes its isolation probe on the host (zoom 8, section 6), the engine
+    spawns workers itself, **and only with Monty**: Monty grants no file, network or environment
+    access unless the host provides it, so a plain child process is acceptable.
+  - The **CPython fallback** of zoom 5 needs the launcher: CPython has full host access unless the
+    operating system removes it, so it runs only under the launcher's `n1` profile (no network, no
+    writable file system; payload under a subordinate UID, not the launcher user).
+  - Once the probe passes, Monty workers also move under the launcher **(default)**, so an
+    worker runs under a subordinate UID, not as the engine's user.
+- **The engine spawns its own children with its own small supervision code** (cleared environment,
+  process group, kill on drop, bounded line framing). The harness's MCP connection does the same in
+  a private function; extracting it would touch WithNav's MCP start-up path for about 40 lines, so
+  the pattern is reused, not the function **(default)**.
 - **Deployment** on the owner's host (NixOS): a NixOS module in `nix/`, exposed by the flake, with
   two system users, the engine and launcher services, the launcher's socket, the delegated cgroup
   subtree and the systemd encrypted credentials of zoom 6 (6.1); the packages pin CPython,
   bubblewrap and the N1 runtime **(default; depends on zoom 8)**.
+- **Bundles** (zoom 8, section 5.2): the engine owns the content-addressed store, verifies the
+  bundle against the pinned definition and passes its hash and sealed memfd with the child pipe
+  ends. The launcher checks the format and materializes it read-only; it does not open the store.
+  Coordinated bundle backup and restore remain pending, as does the N1 closure identity.
 
 ## 4. Ports between the engine and the host
 
-The engine declares what it needs from the outside as traits; the host implements them over the
-harness and the network; engine tests implement them with fakes.
+A **port** is a trait the engine declares for something it needs from outside; the host
+implements it over the harness and the network, and engine tests implement it with fakes.
 
 | Port | The engine asks | Host implementation | Engine test fake |
 | --- | --- | --- | --- |
-| `PersonaSessions` | start a task session keyed by (task, lock generation) with a briefing and an allowed tool set; deliver a next turn; stop; report usage per step | harness `Service` per persona version (section 5) | scripted session that calls engine tools in order |
-| `StepSessions` | run an `llm` step with tools, or an `agent` step, bounded by turns and budget (zoom 3) | a harness session on the persona's service with the step's tool set | scripted session |
-| `Models` | decide (bounded answer, `unsure`), tool-less LLM call with an output schema, with tokens for cost | `DecisionModel` (Jev) and `ModelClient` | fixed answers, call counter |
-| `Actuator` | perform one effect, given a `Permit` | Telegram send, mail send (when the connector can), in the host | recording fake, failure and timeout modes |
+| `PersonaSessions` | start a task session keyed by (task, lock generation) with a briefing and an allowed tool set; start or reach the owner-conversation session of a persona; deliver a next turn; stop; report usage per step | harness session service per persona version (section 6) | scripted session that calls engine tools in order |
+| `StepSessions` | run an `llm` step with tools, or an `agent` step, bounded by turns and budget (zoom 3) | step services (section 4.1) | scripted session |
+| `Models` | decide (bounded answer, `unsure`); tool-less LLM call with an output schema; both report tokens | section 4.2 | fixed answers, call counter |
+| `Actuator` | perform one effect, given a permit | Telegram send, mail send (when the connector can) | recording fake with failure and timeout modes |
 | `ModelCatalog` | does this model exist, offer the needed API, have a price | the harness's assignment check (zoom 10, 7.3) | static table |
-| `Clock` | now, sleep until | tokio | controlled clock |
+| `Clock` | now; sleep until | tokio | controlled clock |
 
-- The launcher client and the N1 pool client stay inside the engine: they speak `assistant-api`
-  frames over a socket or pipes and need nothing from the harness.
+The launcher client and the N1 pool client stay inside the engine: they speak `assistant-api`
+frames and need nothing from the harness.
+
+### 4.1 Contracts every port honours
+
+- **Effects run on engine-owned tasks.** An engine tool called from a harness session hands the
+  work to a task the engine spawned and only awaits its handle. When the harness cancels the tool
+  call (the owner stops the turn, the session's lock is lost), the await is dropped but the engine
+  task finishes commit 2 (zoom 1, 6.1). Example: the owner stops a persona while its `send` tool
+  waits for Telegram; Telegram answers, and the effect is still recorded as `sent`, not left
+  `dispatching`.
+- **Sessions carry their identity into the gate.** Every session the host starts is registered in
+  the engine with its kind, its root session id (the top-level session of a subagent tree) and the
+  generation of the lock or claim it works under. The gate receives these on every call
+  (section 5.2).
+- **Each session kind has its own allowed tool set:**
+
+  | Session kind | Allowed tools | Rights it acts with | History kept |
+  | --- | --- | --- | --- |
+  | task session | the persona definition's tools, narrowed by the task | the persona's live rights | the persona's history store |
+  | owner conversation | the persona definition's tools; for the coordinator, also its structural-change tools that produce cards | the persona's live rights | the persona's history store |
+  | `llm` step | only the tools the step declares; no persona contract, memory or skills (product spec 2.1) | the workflow's rights, from the run's pinned version | the step history store |
+  | `agent` step | only the tools the node declares, with the persona's contract and skills | the workflow's rights, from the run's pinned version | the step history store |
+
+- **Step sessions run on step services.** An `llm` step runs on a service whose composition is the
+  step's fixed prompt with no persona; an `agent` step runs on a second service of the persona
+  version whose history store is the **step history store**. Their transcripts are run history:
+  purged with run contents after 30 days, or sooner for a sensitive workflow (zoom 2, section 5)
+  **(default)**. Example: an `llm` step that extracted fields from a private mail has its
+  transcript deleted with the run's node results, not kept for the life of a persona.
+
+### 4.2 Model cost, Jev included
+
 - **Cost is computed in the engine** from the tokens each port reports and the price table in
-  settings (zoom 4, 5.1). The harness counts tokens, not cost; no harness change is needed.
+  settings (zoom 4, 5.1). The harness counts tokens, not cost; no harness change is needed for chat
+  models.
+- **Jev calls made by the engine** (decide nodes, the injection filter, N2 command review): the
+  `Models` adapter calls the decision client (`SystemOneClient::decide`, which returns the answers
+  and, when the server sends them, input and output tokens) directly, not through the harness's
+  decision-model trait, which returns answers only. The adapter writes the call, its latency and
+  its tokens into the run history, and the engine charges it at Jev's price-table entry. Jev runs
+  locally, so its entry may be zero, but it must exist (zoom 4, 5.1: an unpriced model is refused).
+- **Jev calls made inside the harness** for a persona session (permission flows, the session
+  watchdogs, compaction pruning) never return tokens to the host. They are **counted, not
+  charged** **(default)**: the host reads the harness's flow run records and its
+  `instinct-calls.jsonl` log (one line per call, keyed by session id), adds the number of calls to
+  the persona's daily usage, and shows it; the tasks-per-hour limit bounds them. Example: a task
+  session whose 40 tool calls each asked the permission flow shows "40 decision calls" in the
+  persona's usage and adds nothing to its cost.
 
 ## 5. Reusing the harness
 
@@ -187,113 +320,190 @@ harness and the network; engine tests implement them with fakes.
 
 | Harness part | Used for | Through |
 | --- | --- | --- |
-| Session service, agent loop, compaction, context budget | persona task sessions, owner conversations, `llm`/`agent` steps | `Service::with_composition_and_mcp`, one service per persona version |
-| `HostComposition` | each persona's contract, roster, tool ceiling, no local instruction files, its flow profile, its summary prompt | the existing fields, as `profile.rs` does today |
-| `SessionHooks::configure_session_actor` | registering the engine tools (finish, call workflow, kanban, key-value, memory, outputs) and setting the gate of 5.2 | existing hook, called on create and resume |
+| Session service, agent loop, compaction, context budget | persona and step sessions | `Service::with_composition_and_mcp`, one service per persona version and per step kind |
+| `HostComposition` (what a host gives each session: contract, agent roster, tool ceiling, flow profile, summary prompt) | each persona's composition; no local instruction files | the existing fields, plus the gate of 5.2 |
+| `SessionHooks::configure_session_actor` (host callback when a session is built or resumed) | registering engine tools (finish, call workflow, kanban, key-value, memory, outputs, `web_fetch`) | existing hook |
 | Bus next-turn delivery | an owner message during a turn; a background result for a waiting session (zoom 10, section 2) | existing |
-| Live events (`llm.delta`, usage) | ephemeral web stream deltas (zoom 10, 2); per-step usage for cost | the `Subscription` given to `SessionHooks::started` |
-| Session store | persona conversation history, one store per persona, backed up with `engine.db` (zoom 2, 6) | `SessionConfig.history_db` |
+| Live events (`llm.delta`, usage) | ephemeral web stream deltas (zoom 10, 2); per-step usage for cost | the subscription given to `SessionHooks::started` |
+| Session store | persona conversation history, one store per persona; step history store | `SessionConfig.history_db` |
 | Permission decision, fixed floor, rules | first line on every harness tool call; a written deny stays final | existing, unchanged |
-| MCP manager | non-secret persona MCP servers (e.g. Shopper's search) | `ToolScope`, as `persona_mcp.rs` does today |
-| Provider layer, `DecisionModel`, `Recorded` | model calls, Jev, the injection filter | `withnav-provider` through the harness re-export |
-| Skills | persona skills from the persona definition | existing discovery with the persona's roots |
+| MCP manager | persona MCP servers over HTTP only (section 5.4) | `ToolScope`, as `persona_mcp.rs` does today |
+| Provider layer | chat model calls | `withnav-provider` through the harness |
+| Skills | persona skills, stored under the persona folder | existing discovery with the persona's roots |
 | `test-support` | scripted model streams and test points in host tests | existing feature |
 
-**Not reused:**
+Not reused, by rule:
 
-- **The harness secret store** (`secrets/`, a plain-text workspace file): engine personas never use
-  it (zoom 2, section 8). **No vault value ever enters a harness component**: a call that needs a
-  secret is an engine actuator or an engine-spawned process, adapted into the session as a tool,
-  and its result is masked by core's masker before it crosses back into the harness. The harness's
-  redaction therefore never needs vault values **(default)**.
-- **The harness `bash` tool** is never in an assistant ceiling. If the owner grants personas a shell
-  (zoom 6, pending decision 2), it is an engine tool that runs through the launcher, not the
-  harness's unconfined `bash` **(pending; depends on zoom 6)**.
-- **The harness permission question as a consent channel.** When the harness raises a permission
-  question in a persona session (a credential path, an unresolved path), the host turns it into a
-  card answered by the owner (zoom 6, section 4); the turn keeps its lock while it waits (zoom 4,
-  section 4).
+- the harness secret store and its `request_secret` tool (section 5.4, boundary H);
+- the harness `bash` and `fetch` tools (section 5.4);
+- the harness editor and memory-register controls (section 5.4);
+- the harness permission question as a way to reach the owner (section 5.3);
+- yolo and bypass, the harness's two "skip the permission decision" modes (section 5.2).
 
-### 5.2 The one harness seam: a host tool gate
+### 5.2 The harness seam: the tool gate policy
 
-Zoom 6 (section 2) plugs the assistant's rights check into the harness's per-call authorization.
-Reading `permission/decide.rs` on 2026-12-07 shows that this path does not reach every call: a read
-inside the readable roots, a write in a temporary directory, bypass and an `allow` rule all run
-without asking the permission flows (decision steps 6 to 8 of ADR 0015). A rights check placed
-there would miss those calls, and revocation must be immediate (zoom 6, section 1).
+**Why a seam is needed.** Zoom 6 (section 2) plugs the assistant's rights check into the
+harness's per-call permission decision. Reading `permission/decide.rs` and `agent/loop.rs` on
+2026-12-07 shows that this decision does not see every action:
 
-The harness therefore gains one additive seam **(default)**:
+- a read inside the readable roots, a write in a temporary directory, bypass and an `allow` rule
+  all run without asking the permission flows (decision steps 6 to 8 of ADR 0015);
+- yolo skips the decision entirely;
+- the conversation controls (`task`, which starts a subagent; `steer_subagent` and
+  `decide_subagent`, which drive one; `intent` and `reveal`, which act on the editor) and the
+  memory-scope controls run without any decision;
+- `skill` appends a skill's text to the conversation after its own validation;
+- `ask` and `request_secret` end the turn to wait for a human, and a resumed session can run a call
+  approved before the restart.
 
-- `HostComposition` gets an optional **tool gate**, `None` in `HostComposition::withnav()`.
-- The agent loop asks it **once per call, after the permission decision allowed the call and
-  before the tool runs**, for every tool kind: native, MCP, skill, subagent task. It answers
-  `Run` or `Refuse(reason)`; a refusal becomes the call's tool error, never a permission question.
-- It can only narrow: a call the permission decision refused never reaches it.
-- The assistant's gate reads the session's allowed tool set and the persona's live rights from the
-  engine, so a revocation applies to the next call of a running session, and an `agent` step's
-  session holds only the step's tools.
+A rights check hooked into the decision would miss all of these, and revocation must reach the
+next action (zoom 6, section 1).
+
+**The seam** **(default)**. `HostComposition` gains an optional **tool gate**: a trait the harness
+consults as a policy, immediately before every action an outside observer could notice, whatever
+decided the call and whatever `ApprovedBy` value (the harness's record of what allowed it: yolo,
+rule, bypass, flow or validation) it carries. The gate is consulted at these points:
+
+| Point | Where in the harness | What a refusal prevents |
+| --- | --- | --- |
+| dispatch | before the registry dispatches a tool in `execute_call`, on every path into it (the decided path, the yolo path, the conversation and memory controls) | the tool running: no file touched, no child session, no effect |
+| skill load | in `run_skill`, before the skill's content is appended | the skill text entering the transcript |
+| yield | before the turn yields for `ask`, `request_secret` or a permission question | the pending question being created |
+| resume | before a call approved before a restart runs, on the resume path of `resolve_permission` | the stale approval being used |
+
+Rules of the seam:
+
+- **It answers `Run` or `Refuse(reason)`.** A refusal becomes the call's tool error: the model
+  reads the reason, no question is yielded, no content appended, no child created, no effect
+  recorded. Example: a persona whose right on workflow Invoices was revoked one minute ago calls
+  `call_workflow` again; the gate refuses, the model reads "the right to run Invoices was revoked",
+  and no run is created.
+- **It only narrows.** A call the permission decision denied never reaches the dispatch point.
+- **It fails closed.** A gate that returns an error, a session the engine does not know, or an
+  engine that does not answer, all refuse.
+- **WithNav passes `None`.** With no gate the harness does exactly what it does today: same
+  outcomes, same events in the same order (check F9).
+- **No persona composition exists without a gate.** The host builds every persona and step
+  composition through one constructor that takes the gate as a required argument; the harness
+  field stays optional only for WithNav **(default)**.
+- **Persona sessions never enter yolo or bypass.** The host exposes no route or command that sets
+  them, never calls the service's bypass setter, and refuses to start if a resumed session reports
+  either; the gate is consulted under yolo anyway, so even a mistake there cannot skip it.
+
+**What the gate receives**: the session kind, session id, root session id and lock or claim
+generation (section 4.1); the point; the tool name; the arguments; and for file tools the
+**resolved target**, the absolute path the harness computed exactly as the tool will use it
+(symbolic links and `..` resolved). The decision itself is a pure function in `assistant-core`;
+the host implementation reads the session's allowed set and live rights from the engine.
 
 ```mermaid
 sequenceDiagram
     participant M as Model
     participant L as Harness agent loop
     participant P as Harness permission decision
-    participant G as Assistant tool gate (host)
+    participant G as Tool gate (host)
     participant E as Engine
     participant T as Tool
 
     M->>L: tool call
-    L->>P: decide (deny rules, floor, rules, flows)
-    alt refused or asks
-        P-->>L: deny / question (question becomes a card)
-    else allowed
-        P-->>L: run
-        L->>G: gate(session, tool, arguments)
-        G->>E: allowed tool set and live rights
-        alt refused
-            G-->>L: refuse(reason): tool error
-        else engine tool with an effect
+    opt decided path (not yolo, not a control)
+        L->>P: deny rules, floor, rules, flows
+        P-->>L: run, deny, or question
+    end
+    alt denied
+        L-->>M: tool error
+    else question would be asked
+        L->>G: gate(yield)
+        G-->>L: refuse: harness questions are not used in persona sessions
+        L-->>M: tool error
+    else run
+        L->>G: gate(dispatch, session, generation, tool, resolved target)
+        G->>E: allowed set, live rights, lock generation
+        alt refused, unknown session or gate error
+            G-->>L: refuse(reason)
+            L-->>M: tool error
+        else allowed
             G-->>L: run
             L->>T: call
-            T->>E: guard transaction, commit 1, permit
-            E-->>T: result, masked
-        else harness tool
-            G-->>L: run
-            L->>T: call
+            opt engine tool with an effect
+                T->>E: guard transaction, commit 1, permit
+                E-->>T: masked result
+            end
+            T-->>L: result
         end
     end
 ```
 
-Alternative considered: replace each harness tool in a persona's registry with a wrapper that asks
-the engine. Rejected: an MCP tool-list refresh installs unwrapped tools again, and every new harness
-tool would need a new wrapper.
+Alternative considered: wrap each harness tool in a persona's registry with a checking wrapper.
+Rejected: an MCP tool-list refresh installs unwrapped tools again, skill loads and yields are not
+tool dispatches, and every new harness tool would need a new wrapper.
 
-### 5.3 Rules for any harness change made for the assistant
+### 5.3 The fixed floor of persona files
+
+Owner decision 2 confines file tools to the persona folder **unconditionally**. The harness's own
+floor and roots were written for a developer's workspace and allow more: a write into a temporary
+directory runs without a rule, and a permission flow may allow a read outside the roots. The gate
+therefore applies its own floor on the resolved target **(default)**:
+
+- `read`, `grep`, `glob`, `write` and `edit` run only when every resolved target is inside the
+  persona folder (skills live in its `skills/` subfolder, read-only by rule). Example: a persona
+  `write` to `/tmp/notes.txt` is refused, though the harness would allow it in WithNav.
+- A harness permission question inside a persona session is refused at the yield point as a tool
+  error. It is **not** turned into an owner card: those questions are about paths and commands the
+  persona may not use anyway, and a card for them would teach the owner to approve noise.
+  Structural changes and run-time authorizations reach the owner only through engine cards
+  (zoom 6, section 4).
+- Consequence for zoom 4 (section 4): "a turn that pauses for a permission question keeps its lock"
+  no longer happens in persona sessions; a turn never pauses for a harness question (section 9).
+
+### 5.4 Which harness tools a persona can have
+
+The tool ceiling of every assistant composition is an allow-list, so a harness tool added later is
+absent until someone classifies it. The full list of **harness-native** names, pinned by a test
+that fails when the harness registry gains a name not listed here **(default)**:
+
+| Harness tool | In assistant compositions | Why |
+| --- | --- | --- |
+| `read`, `grep`, `glob`, `write`, `edit` | yes, gated to the persona folder | the persona's files (product spec 5.2) |
+| `skill` | yes, gated at the skill-load point | persona skills |
+| `task`, `steer_subagent`, `decide_subagent` | yes, children inherit the root session's allowed set | sub-agents count in the persona's budget (zoom 4, 5.4) |
+| `ask` | owner conversations only | in a task session the persona finishes the task `blocked` with its question (zoom 4) |
+| `bash` | **no** | owner decision 2: no shell |
+| `fetch` | **no**; engine-mediated `web_fetch` is proposed | the harness tool calls the network directly; `web_fetch` authorization and egress policy remain pending |
+| `request_secret` | **no**, in every assistant composition | it stores a value in the harness's plain-text secret store; secrets enter through the one-time entry page (zoom 6, 6.4) |
+| `intent`, `reveal` | **no** | editor tools |
+| `project_group_add`, `project_group_remove`, `session_attach`, `session_detach` | **no** | the harness memory register; persona memory is in the engine's key-value tables |
+
+Persona MCP servers are **HTTP only in v1**, regardless of the launcher probe (owner decision 2):
+the host's MCP scope refuses any server with a `command` (a local program to start).
+They receive no secret in the first version **(default)**: an API that needs a token is reached
+through an engine tool or an N2 extension.
+
+### 5.5 Rules for any harness change made for the assistant
 
 - **Additive and off for WithNav.** WithNav's composition keeps every current value; a new field
   defaults to WithNav's behaviour.
-- **Two tests per seam**: one proving WithNav's path is unchanged (the existing suite, plus a test
-  pinning `HostComposition::withnav()`), one exercising the seam.
+- **Tool gate:** compare the WithNav `None` path's outcomes and event order against baseline
+  (F9); exercise the assistant policy at the gate points (F1–F8).
+- **Provider credential source:** compare provider selection and authentication behavior on
+  WithNav's existing credential path with the host source disabled; exercise the assistant
+  source with a fake provider and verify transport-only injection and absence from artifacts
+  (H1–H2). Both seams remain unverified.
 - **Reviewed as a WithNav change**: its own pull request into `develop`, the full checklist of
   `AGENTS.md`, a `CHANGELOG.md` line only if WithNav's behaviour changes, which a seam must not do.
 - **Never move a WithNav default for the assistant.** If the assistant needs different behaviour
-  (stricter masking, a 12-character minimum for secrets), it implements it on its side of the
-  boundary.
+  (stricter masking, a 12-character minimum for secrets), it implements it on its side.
 
-### 5.4 Points to verify in the harness
+### 5.6 Points to verify in the harness
 
 - **(assumption)** Native registry tools have no generic call deadline (MCP calls do:
-  `call_timeout_ms`, 60 s by default). The synchronous `call workflow` tool is therefore a native
-  engine tool, never an MCP tool (zoom 1, section 7). The root watchdog's stall timers must be
-  checked against a three-minute synchronous call; if they would stop the session, the host's
-  settings for that watchdog are used, not a new seam.
-- **(assumption)** The harness fixed floor's "protected" paths derive from the `SessionConfig`
-  directories, so persona writes to the assistant's own configuration and database ask; to confirm
-  with a test, since the floor was written for WithNav's paths.
-- **(assumption)** A child session of a persona inherits its service's composition, gate included
-  (one composition per service, `persona_host.rs`).
-- **(assumption)** `configure_session_actor` runs on resume as on create, so engine tools and the
-  gate are installed again after a restart.
+  `call_timeout_ms`, 60 s by default), so `call_workflow` is a native engine tool. The root
+  watchdog's stall timers must be checked against a long synchronous call; if they would stop the
+  session, the host's settings for that watchdog are used, not a new seam.
+- **(assumption)** A subagent of a persona session inherits its service's composition, gate
+  included (one composition per service, as in `persona_host.rs`).
+- **(assumption)** `configure_session_actor` runs on resume as on create, so engine tools are
+  installed again after a restart.
 
 ## 6. Personas over the harness
 
@@ -301,25 +511,34 @@ tool would need a new wrapper.
   a new persona version applies to new sessions only (zoom 3, section 4). On activation the host
   starts the new version's service; the old one takes no new session and stops when its last
   session ends **(default)**. Created personas get their service at run time (zoom 4, section 7).
-- **Tool ceiling** = the tools of the persona definition; the gate narrows further per session and
-  applies revocations at once.
-- **Owner text** enters only as `OwnerText`, built after channel authentication, as today.
+- **Owner words** enter a session only as `OwnerText`, a type only the host's owner routes can
+  build, and only after an **authenticated owner action**: a paired browser session with its CSRF
+  header (zoom 10, 3.3), or a Telegram message from the verified owner in the configured group
+  (zoom 6, section 4). The API bearer token is **never** enough: it is a machine credential, and an
+  injected script holding it must not speak as the owner. A bearer request on a message route gets
+  `403 owner_only` (zoom 10's error code for an owner route) before anything is queued. Today's `persona_host.rs` also accepts the bearer; that path is
+  removed.
 - **Sessions per task** are keyed by (task, lock generation); the host loop around the session
   renews the task lock and stops the session when the lock is lost (zoom 4, section 4).
 - **Cost ceiling per task**: the host stops the session when the usage the engine computed passes
   it; one call may overshoot by its own cost **(default)**.
+- **Synchronous workflow calls and long waits.** Only the calling task session waits until
+  the run ends, including during a card (zoom 1). Card time is excluded from active task
+  duration (zoom 4); verify watchdog and lock renewal behavior before shipping. If the session
+  dies, the run continues and attaches its result to the task; a repeated request ID returns
+  that run, never a second one.
 
 ## 7. Where new code goes
 
-- A wire body (web, input API, N1 frame, extension frame, launcher request): `assistant-api`.
-- A rule that decides without I/O (validation, an expression, a transition, a guard rule, a time
-  computation): `assistant-core`.
+- A wire body (web, input API, N1 frame, extension frame, launcher message): `assistant-api`.
+- A rule that decides without I/O (validation, an expression, a transition, a guard rule, a gate
+  rule, a time computation): `assistant-core`.
 - Anything that reads or writes `engine.db`: `assistant-engine/src/store/`, called by the engine
   module that owns the behaviour.
-- A new effect: an `Actuator` implementation; engine-internal effects in the engine, effects over a
-  network client of the host in the host.
+- A new effect: an `Actuator` implementation that takes a permit; engine-internal effects in the
+  engine, effects over a host network client in the host.
 - A persona-facing tool: its operation and schema in the engine, its harness adapter in the host's
-  `personas/`.
+  `personas/`, its name added to the allow-list test of 5.4.
 - A new surface route or Telegram behaviour: the host's `web/` or `telegram/`.
 - Anything that executes generated code: never in the engine or host process.
 - Test seams (crash points after each commit, clock control): an engine `test-support` feature,
@@ -338,7 +557,7 @@ schema (the proof of concept never ran on real data), so nothing runs both ways 
 | `routine.rs`, `facts.rs`, `host.rs` (daily digest, observation analysis) | the digest becomes a scheduled coordinator workflow (product spec 10.1); the rest is deleted |
 | `settings.rs` (`assistant.json`) | read once to seed the `setting` table (zoom 10, 7.1) |
 | `mailbox.rs`, `seed.rs` | test fakes and fixtures only |
-| `persona_host.rs`, `persona_mcp.rs`, `gateway/`, `mail/`, `api.rs`, `pairing.rs`, `auth.rs`, `dirs.rs` | stay in the host, adapted to the engine |
+| `persona_host.rs`, `persona_mcp.rs`, `gateway/`, `mail/`, `api.rs`, `pairing.rs`, `auth.rs`, `dirs.rs` | stay in the host, adapted to the engine; the bearer no longer reaches owner messages |
 
 Order **(default)**: the new library crates first, with no change to the running binary; the
 harness gate as its own pull request; then the host switches to the engine and the invoice runtime
@@ -347,18 +566,15 @@ after zoom 8 is reviewed.
 
 ## 9. Cross-chapter dependencies
 
-| Chapter | What this chapter needs or changes |
+| Chapter | Proposed contract |
 | --- | --- |
-| [Zoom 1](01-execution-core.md) | `call workflow` is a native engine tool, not MCP, so no harness deadline applies (5.4) |
-| [Zoom 2](02-data-and-storage.md) | the store is an engine module; persona history stores are one per persona and are backed up with `engine.db` |
-| [Zoom 3](03-definitions.md) | definition validation lives in core; simulation in the engine; a persona version maps to one harness service |
-| [Zoom 4](04-kanban-and-dispatcher.md) | the dispatcher starts sessions through `PersonaSessions`; cost is computed in the engine |
-| [Zoom 5](05-code-n0-n1.md) | N0 in core; the worker binary and its spawn through the launcher; **the runtime choice waits for the trial** |
-| [Zoom 6](06-rights-guard-secrets.md) | **section 2 should name the tool gate of 5.2**, since the permission path skips allowed and free calls; masking lives in core; **its three pending decisions**: the revoke gesture and paired secret entry change only host routes, the shell decision decides whether an engine shell tool exists (5.1) |
-| [Zoom 7](07-inputs-and-apis.md) | its DTOs live in `assistant-api`; TypeScript and the OpenAPI document are generated from them and checked in CI; **its shapes follow its review, still pending** |
-| [Zoom 8](08-n2-extensions.md) | broker and egress in the engine, launcher crate, SDK in `assistant-api`, NixOS module (section 3); **drafted in parallel, not reviewed** |
-| [Zoom 10](10-surfaces.md) | gateway, web API and settings code live in the host (2.1); `conversation.delta` comes from the harness's `llm.delta` events |
-| [ARCHITECTURE.md](../../../ARCHITECTURE.md) | its "Workspace crates" table and "Where new code goes" list gain the new crates when their code lands |
+| [Execution core](01-execution-core.md) and [dispatcher](04-kanban-and-dispatcher.md) | Synchronous calls stay open through cards; verify native tool deadline, active-time accounting, lock renewal and watchdog behavior. |
+| [Storage](02-data-and-storage.md) | Engine owns storage; persona and step histories are separate; bundles are content-addressed. |
+| [Definitions](03-definitions.md) | Validation in core, simulation in engine; persona versions map to harness services. |
+| [N1](05-code-n0-n1.md) and [N2](08-n2-extensions.md) | N1 trial and target-host launcher probe remain open. No CPython fallback before a passing launcher probe. Engine supplies pipes; launcher owns sandbox teardown. |
+| [Rights](06-rights-guard-secrets.md) | Gate narrows harness permissions; no shell, HTTP MCP without vault secrets, trusted provider transport only for vault model keys. |
+| [Inputs](07-inputs-and-apis.md) and [surfaces](10-surfaces.md) | Wire DTOs in `assistant-api`; generate TypeScript and OpenAPI in CI. Host owns web, Telegram and settings; only verified owner messages become `OwnerText`. |
+| [Workspace map](../../../ARCHITECTURE.md) | Update the crate map when implementation lands. |
 
 ## 10. Owner decisions
 
@@ -367,35 +583,116 @@ after zoom 8 is reviewed.
    Pull requests still build and test the assistant in CI.
 2. **Persona isolation (decided):** in the first version, persona sessions run in the engine
    process, with **no shell**. Their file tools are confined to the persona folder on the resolved
-   target, unconditionally. Local programs started for personas (stdio MCP servers) stay disabled
-   until their isolation is verified on the host; persona MCP is HTTP only. A separate
+   target, unconditionally. No local persona programs in v1; persona MCP is HTTP only even if
+   the launcher probe passes. A separate
    persona-host process under its own system user remains possible later through the
    `PersonaSessions` port, without touching the engine.
+3. **Provider keys (decided):** keys are entered through the paired secret entry page and
+   encrypted in the assistant vault. Only trusted provider transport may receive them, for
+   outgoing authentication. They never enter tools, model context, transcripts, events or logs.
+   A missing vault key pauses model calls. The host-supplied key source is a proposed additive
+   harness seam, disabled for WithNav; it still needs verification.
 
 ## 11. Checks
 
-| Contract | Proof |
-| --- | --- |
-| No WithNav crate depends on an assistant crate | `cargo tree -e normal` of `withnav`, `withnav-harness`, `withnav-provider`, `withnav-tui` lists no `assistant`; a CI script fails otherwise |
-| No assistant crate depends on the `withnav` root | `cargo tree -e normal -p <each assistant crate>` lists no `withnav v` |
-| `assistant-api` is data only; `assistant-core` does no I/O | their `cargo tree` lists no `tokio`, `reqwest`, `rusqlite`, `axum` |
-| The engine never compiles the harness | `cargo tree -p assistant-engine -e normal` lists no `withnav-harness`, no `axum` |
-| The worker and the launcher carry the smallest dependency set | their `cargo tree` lists no `rusqlite`, `reqwest`, engine or harness |
-| SQL exists only in the store module | engine `clippy.toml` disallows `rusqlite` types; a query outside `store/` fails `clippy -D warnings` |
-| An actuator cannot run without a permit | `compile_fail` doctest building a `Permit` outside the guard |
-| WithNav's composition is unchanged | harness test pinning every field of `HostComposition::withnav()`, gate `None`; WithNav's full suite unchanged |
-| The gate is asked once per allowed call, for every tool kind | harness test with a counting gate: free read, temporary write, allow rule, bypass, MCP, skill, subagent task |
-| The gate only narrows | a deny rule and a floor question never reach the gate; a refusal yields a tool error and no permission question |
-| A revocation reaches a running session's next call | revoke between two calls of one turn |
-| An `agent` step's session holds only its declared tools | step declaring one tool calls another: refused by the gate |
-| Engine tools and the gate survive a restart and reach child sessions | resume a persona session; spawn a subagent; call a gated tool |
-| No vault value reaches a harness component | secret-bearing fake API echoing the token: scan persona history store, harness logs, `instinct-calls.jsonl`, events |
-| The harness `bash` tool is never in an assistant ceiling | test over every persona composition the host builds |
-| Persona file tools cannot reach outside the persona folder | `read`, `write`, `grep`, `glob` on `engine.db`, the configuration and credentials directories, a symlink into them |
-| A persona version change starts new sessions on the new service and lets old ones finish | activate v2 during a v1 task session |
-| A three-minute synchronous workflow call is not cut by the harness | fake slow workflow under the root watchdog |
-| The workspace still builds and tests on Windows | existing Windows CI job, with the Linux-only crates stubbed |
-| Release builds carry no test seam | existing `cargo check --workspace --release` |
-| A killed N1 worker or an unavailable launcher does not stop the engine | kill a worker mid-run; stop the launcher during an N2 call |
-| Generated TypeScript and OpenAPI match `assistant-api` | regenerate in CI, fail on diff (with zoom 7) |
-| Today's assistant directories rule still holds | existing `dirs.rs` tests: no overlap with WithNav's directories |
+Kind: **build** fails compilation or CI without any test written for the case; **test** is a
+test that must exist.
+
+### A. WithNav never depends on the assistant
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| A1 | No non-assistant member depends on an assistant crate, in normal, build or dev edges | CI script: for each of `withnav`, `withnav-harness`, `withnav-provider`, `withnav-client-api`, `withnav-client`, `withnav-client-state`, `withnav-tui`, `instinct-flow`, `cargo tree -p <member> -e normal,build,dev` lists no `assistant` crate | build |
+| A2 | No assistant crate depends on the `withnav` root | `cargo tree -p <each assistant crate> -e normal,build,dev` lists no `withnav v` | build |
+| A3 | The member list in A1 is complete | the script compares its list with `cargo metadata` workspace members minus the `assistant*` crates and fails on a difference | build |
+| A4 | Today's directory rule still holds | existing `dirs.rs` tests: no overlap with WithNav's directories | test |
+
+### B. Same features for WithNav alone and in the workspace
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| B1 | Adding the assistant crates does not change the features WithNav's shared dependencies are built with | CI compares `cargo tree -p withnav -e features` with the subtree of `withnav` in `cargo tree --workspace -e features`; any difference on a dependency both sides use fails. Example: an assistant crate enabling `rusqlite`'s `backup` feature would otherwise change the `rusqlite` that WithNav's tests run against, but not the one `nav` ships with | build |
+
+### C. Engine without the harness; pure crates without I/O
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| C1 | The engine never compiles the harness | `cargo tree -p assistant-engine -e normal` lists no `withnav-harness`, no `axum` | build |
+| C2 | `assistant-api` is data only; `assistant-core` does no I/O | their `cargo tree` lists no `tokio`, `reqwest`, `rusqlite`, `axum` | build |
+| C3 | The worker and the launcher carry the smallest dependency set | their `cargo tree` lists no `rusqlite`, `reqwest`, engine or harness | build |
+
+### D. SQL only in the store
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| D1 | `rusqlite` types are private to `store/` | engine `clippy.toml` disallows them outside `store/`; `clippy -D warnings` fails on a use elsewhere | build |
+
+### E. No effect without the guard
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| E1 | A permit cannot be built outside the guard, copied or reused | `compile_fail` doctests: construct, clone, use after move | build |
+| E2 | Effectful client methods need the actuator module or a permit | `compile_fail` doctest calling `send_message` from the poller | build |
+
+### F. Tool gate policy
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| F1 | The gate is consulted at dispatch exactly once per call that runs | harness test with an allowing, counting gate: gate count equals `PreCall` event count, over every registry tool name and every `ApprovedBy` value (yolo, rule, bypass, flow, validation), plus free reads, temporary writes, MCP, skill and the conversation and memory controls | test |
+| F2 | A refusal at each point leaves no trace but the tool error | refusing gate at dispatch, skill load, yield and resume: no pending question, no skill content in the transcript, no child session, no effect record, fake API not called | test |
+| F3 | The gate fails closed | gate returning an error; unknown session id; engine port timing out: each refuses | test |
+| F4 | The gate only narrows | a deny rule never reaches the dispatch point | test |
+| F5 | No persona or step composition is built without a gate | host test over every composition the host builds | test |
+| F6 | Persona sessions never run in yolo or bypass | no route sets them; a resumed session reporting either stops the host's start | test |
+| F7 | A revocation reaches a running session's next call | revoke between two calls of one turn | test |
+| F8 | An `agent` or `llm` step session holds only its declared tools, with the workflow's rights | step declaring one tool calls another; persona lacking the workflow's right | test |
+| F9 | Gate `None` leaves WithNav unchanged | event-order snapshots of the harness loop and permission tests, recorded before the seam, compared after; test pinning every field of `HostComposition::withnav()`; WithNav's full suite | test |
+
+### G. Persona files
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| G1 | File tools reach only the persona folder | `read`, `write`, `edit`, `grep`, `glob` on `engine.db`, the configuration and credentials directories, `/tmp`, and a symlink from the folder into each | test |
+| G2 | A read a permission flow allows outside the folder is still refused | scripted flow answering allow | test |
+| G3 | A harness permission question becomes a tool error, never a card | call that makes the harness ask: no card, no pending question, task lock unchanged | test |
+
+### H. Secrets
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| H1 | No vault value enters a transcript, tool, event or log | secret-bearing fake API echoing the token: scan persona and step history stores, harness logs, `instinct-calls.jsonl`, events, the web stream | test |
+| H2 | A provider key appears only in trusted transport's outgoing authentication header | fake provider records headers; same scan as H1 | test |
+| H3 | The tool ceiling matches the allow-list of 5.4 | test over every composition: no `bash`, `fetch`, `request_secret`, `intent`, `reveal` or memory control; a harness tool name missing from the list fails; an MCP server with a `command` is refused | test |
+
+### I. Owner words
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| I1 | Only an authenticated owner action produces `OwnerText` | bearer on each message route: `403 owner_only` and the queue unchanged; paired browser without the CSRF header refused; Telegram message from another member dropped | test |
+
+### J. Generated code outside the engine
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| J1 | A killed N1 worker or an unavailable launcher does not stop the engine | kill a worker mid-run; stop the launcher during an N2 call | test |
+| J2 | No sandbox outlives the engine | `SIGKILL` the engine during an invocation; the launcher kills the cgroup | test |
+| J3 | An explicit kill and a passed deadline end the sandbox's whole process tree | fork-bombing extension under `pids.max` | test |
+| J4 | Before the probe passes, only Monty workers start; the CPython fallback refuses to start without the launcher | start the pool with the probe failed | test |
+
+### K. Sessions under engine limits
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| K1 | Stopping a turn never cuts commit 2 | stop the session while a slow fake actuator works; the effect ends `sent` | test |
+| K2 | A synchronous call stays open through a card without blocking other sessions or exhausting the active duration | card answered after 50 minutes under a controlled clock | test |
+| K3 | A synchronous call survives the session dying, and a retry with the same request id returns the same run | kill the session mid-call; call again | test |
+| K4 | A persona version change starts new sessions on the new service and lets old ones finish | activate v2 during a v1 task session | test |
+
+### Workspace hygiene
+
+| # | Contract | Proof | Kind |
+| --- | --- | --- | --- |
+| W1 | The workspace still builds and tests on Windows | existing Windows CI job, with the Linux-only crates stubbed | build |
+| W2 | Release builds carry no test seam | existing `cargo check --workspace --release` | build |
+| W3 | Generated TypeScript and OpenAPI match `assistant-api` | regenerate in CI, fail on diff (with zoom 7) | build |
+| W4 | Jev usage is recorded per call; harness-internal decision calls are counted per persona | fake decision server reporting tokens; persona session making flow-checked calls | test |

@@ -39,9 +39,8 @@ One core function that every effect passes through.
   claim or lock generation, then the `dispatching` record. The permit is single-use, bound to that
   effect key, and checked again on any retry. A revocation therefore lands either before (refused)
   or after (the effect already dispatching may finish).
-- **Harness tools used by personas directly** (read, write, shell...) go through the harness's
-  existing per-call authorization; the assistant plugs its rights check into that path, so the same
-  rules apply even though those tools do not take a permit.
+- **Direct persona tools** use the proposed assistant tool gate at dispatch (zoom 9). It only
+  narrows harness permissions; harness permission questions become tool errors, not cards.
 
 ```mermaid
 flowchart TD
@@ -67,11 +66,9 @@ flowchart TD
 - The fixed floor (product spec 7.4) is enforced by the guard for engine actuators and by process
   isolation for N2 extensions (zoom 8). WithNav's permission floor gives the base list of forbidden
   paths; its policy (which allows reading configuration) is not reused as is.
-- **Processes started for personas** (shell commands, MCP servers, extensions) start with a
-  **cleared environment** (the harness already does this for MCP servers) and **cannot read the
-  engine's credentials directory**: either they run under another system user, or the credentials
-  directory is hidden from them. The engine's own bearer token and the vault key are never in a
-  child's environment. Whether personas get a shell at all is an owner decision (section 7).
+- **Trusted persona sessions** run in process with no shell and file tools confined to the
+  resolved persona folder. MCP is HTTP only initially; no local MCP subprocess runs. Generated
+  N2 code is separate and runs under the launcher's subordinate uid (zoom 8).
 
 ## 4. Owner identity and cards
 
@@ -122,9 +119,9 @@ owner, **length-prefixed** (so ("ab","c") and ("a","bc") differ), and the key id
 - Models only ever see a secret's **name**.
 - **Engine-side injection** is preferred: the engine adds the value to the header or parameter of
   an engine actuator's call.
-- **Extensions and MCP servers** receive secrets at spawn, in their environment, so a
-  secret-bearing tool process is **started for that call (or that source) and never shared** between
-  personas or callers; its process tree is ended afterwards.
+- **N2** receives no raw credentials: only the broker injects them into the exact guarded
+  request. Persona HTTP MCP receives no vault secrets initially. Model provider keys live in
+  the vault and reach only trusted provider transport for authentication.
 - **Masking**: every output of an actuator, extension or MCP server is filtered before it reaches a
   model, a node result, a log or a trace. The harness's existing redaction is reused (raw values,
   JSON-escaped forms, values split across reads) and extended to base64, percent-encoding and hex
@@ -137,18 +134,23 @@ owner, **length-prefixed** (so ("ab","c") and ("a","bc") differ), and the key id
 ### 6.4 Entry link
 
 The one-time secret entry link reuses pairing's random, hashed, single-use token mechanism, with
-its own rules: bound to (secret name, owner), consumed only by the **POST** of the form (a link
+its own rules: requires a paired browser; bound to (secret name, owner), consumed only by a
+successful **POST** of the form (a link
 preview fetching the page consumes nothing), Telegram link previews disabled, valid long enough to
-fetch a token from a provider (e.g. 30 minutes). It authorizes exactly that one write, not a login.
+fetch a token from a provider (30 minutes). It authorizes exactly that one write, not a login.
+
+Source admission credentials are separate: they authenticate an input producer to the input API
+([zoom 7](07-inputs-and-apis.md)); they are not named vault secrets, provider keys, or browser
+credentials and cannot authorize owner actions or secret entry.
 
 ## 7. Pending owner decisions
 
 1. **Revoke gesture**: a "revoke" button in the web app that sets `revoked_at` without a card
    (narrowing is safe); restoring a right goes through a card. (proposed)
-2. **Shell for personas**: do personas get a shell command tool? If yes, gated like N2 (disabled
-   until process isolation is verified on the host). (proposed)
-3. **Secret entry link requires a paired browser**: other members of the Telegram group see the
-   link and could otherwise plant their own token. (proposed)
+
+Settled: no persona shell or local persona programs in v1, HTTP MCP only, paired-browser secret
+entry, and provider keys in the vault with access only by trusted provider transport. The
+transport seam is proposed and unverified, not an open owner decision.
 
 ## 8. Checks
 
@@ -161,7 +163,7 @@ fetch a token from a provider (e.g. 30 minutes). It authorizes exactly that one 
 | A task-bound right never authorizes another task, survives its task or revives | two tasks, reopen |
 | N2 tool use requires both declarations | extension allows a persona that does not list the tool, and the reverse |
 | Guard refusals after a revocation do not invalidate a workflow | three refused runs |
-| A persona's process cannot read the vault key, the bot token or the engine's bearer token | shell reading the credentials directory and its environment |
+| Persona tools cannot read service credentials | tool allow-list and resolved folder confinement checks (zoom 9) |
 | A secret value never reaches a model, node result, log, trace or backup, in raw, JSON, base64, percent or hex form | fake API echoing the token in each form, split across reads |
 | A second persona using the same tool cannot inherit the first one's token | sequential calls with different scopes |
 | Only the owner's answer, before expiry at processing time, with the card's token, is accepted | other member, late processing, reused token, bearer token |

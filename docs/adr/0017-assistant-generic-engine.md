@@ -32,24 +32,28 @@ that shaped it:
 
 ## Decision
 
-1. **Everything enters through one input API** as events with a common envelope (source, unique
+1. **Sources converge at one admission boundary** as events with a common envelope (source, unique
    id, kind@version, dates, trust from the authenticated channel, validated payload, evidence).
    Source health (checked / couldn't check) is separate from events. Suspected injection in mail
-   is rejected by a decision model and kept for owner review.
+   is rejected before admission. Only a reference, sanitized reason and limited header preview
+   are kept for owner review or dismissal; no raw mail is persisted.
 2. **A workflow is a tool composed of tools** (branches, loops, decision model, fixed-prompt LLM
    call with an optional bounded toolset, agent, N1 transform, actuators, other workflows, kanban
    task updates, authorization requests). It starts on an event or when a persona with the execute
    right calls it. **Like a tool call, it answers quickly**; it may pause only for an authorization
-   request (at most one hour). Its definition is a data graph.
+   request until its deadline, which may extend overnight during quiet hours. A synchronous
+   call waits only in its calling task session, including through cards. Its definition is a data graph.
 3. **Long waits are kanban tasks, not workflows.** A task waiting for something (an invoice's
    receipt) sits in a "waiting" state; a workflow started by the awaited event finds the task and
    updates it.
 4. **Code has four trust levels**: N0 pure expressions; N1 sandboxed data-shaping code (no
    network, files or environment, bounded time and memory); N2 extensions written against the
    WithNav API, run in an isolated process, network only to declared domains, created (with their
-   authorizations) only in the web app, each run-time command reviewed by the decision model
-   (read-only, reversible, consistent with the goal) and escalated to the owner when it fails a
-   rule; N3 core engine code.
+   authorizations) only in the web app. Only the broker injects credentials and sends the exact
+   guarded request. A goal-consistent read, or a write explicitly declared reversible in the
+   approved definition and confirmed reversible and goal-consistent by the decision model, can
+   pass without a card if the dispatch guard passes. Otherwise approval is needed where
+   escalation is allowed; guard refusal is final. N3 is core engine code.
 5. **Personas**: the coordinator holds the conversation with the owner and can do everything only
    on the owner's request, never on its own initiative; requests from other personas are resolved
    only through existing workflows and incident tools (notify, disable and drain a workflow, cancel
@@ -65,13 +69,16 @@ that shaped it:
    workflows; reading or modifying a definition is the coordinator's. **Executing a workflow
    never grants its inputs.** A workflow acts with its own validated rights, whoever starts it.
    Every structural change (workflow, persona, input, right, secret, N2 code) goes through an
-   authorization request bound to the exact change shown, answerable on Telegram or in the web
-   app; no answer within one hour counts as a non-permanent refusal.
+   authorization request bound to the exact change shown. N2 creation and updates are web-only;
+   other cards can be answered on Telegram or in the web app. Each card gets an absolute deadline
+   at creation: one hour later, or one hour after quiet hours end for a non-urgent card created
+   during quiet hours. No answer by that deadline counts as a non-permanent refusal. An approval
+   before the deadline does not require the affected workflow to finish draining by it.
 8. **The guard checks every effect at the moment it happens**: caller right, actuator declared by
    the running workflow, no revocation, fixed floor. Effects have sent / failed / unknown outcomes;
    unknown outcomes are never resent automatically. Deletions are idempotent by end state.
 9. **Secrets** are referenced by name; no model sees a value; entered in the web app or through a
-   one-time link; scoped to one persona, workflow or connector; with a lifetime; the vault key is
+   one-time link, always in a paired browser; scoped to one persona, workflow or connector; with a lifetime; the vault key is
    kept outside the database.
 10. **A workflow is modified only when none of its instances runs.** The coordinator can disable a
     workflow (no new runs) and wait for its runs to end before modifying it.

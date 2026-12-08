@@ -51,9 +51,10 @@ bind to the exact change), secrets need encryption, scope and lifetime.
 erDiagram
     SOURCE ||--o{ EVENT : emits
     EVENT |o--o{ RUN : "starts (none for calls)"
-    WORKFLOW ||--o{ DEFINITION_VERSION : has
+    WORKFLOW |o--o{ DEFINITION_VERSION : "owns workflow versions only"
     DEFINITION_VERSION |o--o{ RUN : "pinned by (none while held)"
     WORKFLOW ||--o{ SUBSCRIPTION : "receives kinds"
+    DEFINITION_VERSION ||--o{ SUBSCRIPTION : "defines exact event kind version"
     RUN ||--o{ NODE_RESULT : checkpoints
     RUN |o--o{ EFFECT : "records (or a task session)"
     RUN |o--o{ RUN : "child of"
@@ -76,18 +77,23 @@ connector) stored as (owner kind, owner id) pairs, so the diagram does not draw 
 | `source` | inputs: mail account, webhook, clock, extension; **read c‍ursor** (monotonic, advanced in the admission transaction); one-row current health (checked / couldn't check, last success, last error) | id, kind | configuration (no secret values) |
 | `event` | admitted events | **unique (source, event_id)**; kind, kind version, trust, occurred, received, **admission sequence**, **content hash** (never purged) | payload (for mail: extracted fields only), evidence reference |
 | `event_conflict` | same id, different content | source, event_id | both hashes, purgeable contents |
-| `rejected_event` | mails rejected by the injection filter, for review | source, event_id, review state | reason, evidence reference |
+| `rejected_event` | rejected or definitively unreadable mail; review/dismiss only | source, mail key, disposition, review state | sanitized reason, reference and limited header preview; no raw mail |
+| `mail_checkpoint` | successful account reconciliation and cursor | source, account | scan window and counts; committed with dispositions and events/runs |
+| `change_log` | committed surface changes | stream identity, sequence, entity type and ID, revision | change projection; retention and resync per zoom 10 |
+| `request_key` | creating web mutation deduplication (24 hours) | caller, key, fingerprint, expiry | original response |
+| `extension_invocation` | N2 execution record | extension version, caller, claim, latch, outcome | masked operation descriptions and egress log |
+| `extension_verification` | bundle tests and isolation probe results | bundle and closure hashes for tests; host fingerprint for probes | results; not proof for a different fingerprint |
 | `workflow` | identity, linked persona, mode, state (enabled / disabled / invalid), **active version**, failure streak | id | — |
-| `definition_version` | every saved definition of a workflow, persona, input or extension | (target kind, target, version) unique, **content hash** | the definition |
+| `definition_version` | every saved definition of a workflow, persona, input, event kind or extension | (target kind, target, version) unique, **content hash** | the definition (including payload schema for event kinds) |
 | `change` | a proposed structural change awaiting its card | target kind and id, **base version**, proposed content hash | proposed definition |
-| `subscription` | which workflow receives which event kind | unique (kind, workflow) | condition (N0) |
+| `subscription` | which workflow receives which [event kind version](07-inputs-and-apis.md#2-event-kinds) | unique (kind, kind version, workflow); references the exact approved kind definition | condition (N0) |
 | `run` | one per (event, workflow) or per call | **unique (event, workflow)** for event runs; **unique (caller, request_id)** for calls, with an arguments hash; state, workflow, pinned version (null while held), admission sequence, **claim owner, claim generation, claim expiry**, next node and iteration, wait reason (card or child), cancel requested, call depth, parent run, owning task, **remaining execution allowance**, terminal state, failure cause, finished sequence | — |
 | `node_result` | one per finished node and loop iteration | unique (run, node, iteration) | result, masked input, model, tokens, cost |
 | `effect` | effect records | **unique effect key**; owner: (run, node, iteration, attempt) or (task, session, call); effect class, state, verification data (Message-ID, sending account), **incident task id** (unique) | arguments, outcome |
 | `output` | workflow outputs; latest = current fact, history = journal | run, workflow, output name, **triggering time** (event occurred, or call time for called runs), admission sequence as tiebreak, schema version, expiry from the workflow's retention | value |
-| `task` | kanban tasks (zoom 4) | state, type, assignee (persona or owner), creator, parent, **lock owner, lock generation, lock expiry**, due date, expiry, waiting keys (indexed) | data, result, evidence |
+| `task` | kanban tasks (zoom 4) | state, type, assignee (persona or owner), creator, parent, **lock owner, lock generation, lock expiry**, reserved session id, start marker and charged usage bucket for this generation, due date, expiry, waiting keys (indexed) | data, result, evidence |
 | `card` | authorization requests | **request id unique**; change or (run, node, iteration) — **at most one pending card per (run, node, iteration)**; state, sent at, **expires at**, answered at, answering surface, **applied at**, urgent, Telegram message id | context, options with per-option tokens, answer |
-| `persona` | role, enabled / paused | id | settings (tools, skills) |
+| `persona` | persona identity and enabled / paused state | id, active definition version | — |
 | `usage` | model cost and delivered tasks per persona, per day and per hour | unique (persona, day, hour) | — |
 | `grant` | rights | typed holder, typed target, right, expires at (date or end of a task), revoked at | conditions |
 | `secret` | encrypted values | unique (name, owner kind, owner id); key id, expires at (date or end of a task) | — (value is an authenticated-encryption blob) |
@@ -97,6 +103,16 @@ connector) stored as (owner kind, owner id) pairs, so the diagram does not draw 
 | Telegram tables | today's outbox (queued / sending / sent / ambiguous / failed, unique keys), card tokens, chat state, inbox; Ask dispatch | as today | as today |
 
 Persona folders are real directories on disk, one per persona, outside the database.
+The engine owns the store. Persona history is separate per persona; step history is purged
+with run contents. Extension bundles live in a content-addressed directory, not in history.
+Extension KV uses the extension and caller as its partition unless the definition declares a
+shared partition. Cards retain binding digest and web-only flag; settings retain revision and
+audit; Telegram topic bindings retain doubt state (zoom 10).
+
+Keep the admission ID and canonical digest as long as the source key is deduplicated, even
+after payload purge. Append surface changes in the state mutation transaction; the proposed
+replay window is 24 hours, after which clients take a new snapshot. This is separate from
+event retention and the 24-hour creating-mutation key lifetime.
 
 Indexes beyond the uniques: eligible runs by (state, admission sequence); claims and task locks by
 expiry; outputs by (workflow, output name, triggering time, admission sequence); waiting tasks by

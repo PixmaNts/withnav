@@ -23,7 +23,7 @@ small: thousands of events and runs per month. The owner asked whether loosely s
   connections; `synchronous=FULL`, foreign keys on, incremental auto-vacuum.
 - JSON stored as text; frequently searched fields copied to indexed columns.
 - Fresh schema; embedded forward-only migrations, preceded by a consistent copy; nightly
-  consistent backup (7 nights) into the host's automatically backed-up `cloud_data` space, never
+  consistent backup of `engine.db` (7 nights) into the host's automatically backed-up `cloud_data` space, never
   alongside the vault key. After a restore, no unfinished run resumes on its own.
 - A free-space floor stops admission and dispatch before the disk fills.
 - Every transaction is instrumented.
@@ -32,7 +32,8 @@ small: thousands of events and runs per month. The owner asked whether loosely s
 
 - Admission, checkpoints, effect outcomes, card consumption and definition activation are
   ordinary single-file transactions.
-- One backup, one migration path, one inspection tool (`sqlite3`).
+- One database backup, one migration path, one inspection tool (`sqlite3`). This does not cover
+  externally stored N2 bundles; their coordinated backup and restore remain pending.
 - One writer at a time: acceptable for one owner; measured from day one. Moving to a server
   database (several owners, scaling) would replace the storage layer behind the engine's
   repository functions, not the engine.

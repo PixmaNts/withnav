@@ -78,9 +78,15 @@ cleared, the owner relaunches a failure) moves it to **to do** with a **wake rea
   assigned to an enabled persona under budget and under the concurrency limits; recheck its
   required rights; set running, take the lock (new generation), reserve a session id, count the
   delivery in `usage`. The session is started **after** the commit, keyed by (task, generation).
+- **Reservation recovery**: persist the charge's original usage bucket with the reservation. Before
+  any session work, the host marks that generation started under its live fence. If startup or
+  expiry finds a reservation still unstarted, atomically release it, reverse its charge in that
+  bucket exactly once and return the task to "to do" without using a redelivery attempt. A started
+  generation retains its charge; any later actual delivery is a new attempt.
 - **Startup**: sessions do not survive a process restart, so at startup every running task is
-  settled at once (no waiting for lock expiry): tasks whose session had produced no effect go back
-  to "to do"; others become `blocked: interrupted`, summarized in **one** incident.
+  settled at once (no waiting for lock expiry): release unstarted reservations as above; started
+  sessions with no effect produced or in doubt go back to "to do"; others become
+  `blocked: interrupted`, summarized in **one** task incident.
 - Tasks assigned to the owner are never delivered (section 6). Unassigned tasks, or tasks whose
   assignee lacks the rights, are reassigned to the coordinator.
 - **Concurrency**: at most **2 task sessions per persona** and **4 in total**, configurable; one
@@ -95,17 +101,20 @@ flowchart TD
     tx -- no rights --> coord["Reassigned to coordinator"]
     tx -- "not now" --> wait["Stays to do"]
     tx -- ok --> deliver["running, lock gen+1,<br/>session id reserved, usage counted"]
-    deliver --> session["Session started after commit<br/>(task, generation)"]
+    deliver --> session["Mark generation started under live fence<br/>before session work"]
     sweep --> expired{"Lock expired?"}
-    expired -- "no effect produced" --> redo["Back to 'to do'<br/>(at most 2 times)"]
-    expired -- "effect produced" --> blocked["Blocked: interrupted<br/>one incident per (task, generation)"]
+    expired -- "unstarted reservation" --> release["Back to 'to do'<br/>reverse charge once"]
+    expired -- "started, no produced effect AND no effect in doubt" --> redo["Back to 'to do'<br/>(at most 2 times)"]
+    expired -- "started, effect produced or still in doubt" --> blocked["Blocked: interrupted<br/>one task incident per (task, generation)"]
 ```
 
 ## 4. Sessions, locks and finishing
 
 - **Lock**: 2 minutes, renewed every 30 seconds **by the host loop around the session** (a session
   has no timer of its own). A task has a **maximum working duration** (e.g. 30 minutes), after which
-  renewal stops even if the model call hangs.
+  renewal stops even if the model call hangs. Time parked on a synchronous workflow's card is
+  not active task work; the host renews the fenced lock while that task session waits. Exact
+  active-time accounting and watchdog integration still need verification.
 - **Fencing**: the lock generation is checked inside every write of the session, **including commit
   1 of every effect** (zoom 1). A session whose lock expired, or whose task was cancelled, can
   neither renew nor start an effect, even before another delivery happens; it is closed.
@@ -113,12 +122,15 @@ flowchart TD
   waiting with its keys, blocked with its reason), result and evidence. One transaction records
   them and releases the lock and the slot. A turn that ends without calling `finish` gets one
   reminder in the same session, then the task becomes `blocked: no outcome`.
-- **A turn that pauses for a permission question** (the harness can suspend a turn to ask) keeps
-  its lock and slot while it waits, within the maximum working duration.
-- **Lock expiry**: if the session had produced no effect, the task goes back to "to do" and is
+- **Harness permission questions** return tool errors without opening a card. An engine workflow
+  card instead parks the pending [synchronous call](01-execution-core.md#7-calls-between-personas-and-workflows)
+  until the workflow returns.
+- **Lock expiry after start**: if the session had produced no effect and none remains in doubt, the task goes back to "to do" and is
   redelivered (at most twice); otherwise it becomes `blocked: interrupted` and **one** incident,
   unique per (task, generation), wakes the coordinator. If an incident task itself cannot be
   handled, the owner is notified directly by code (section 5.3).
+  This task-interruption policy is separate from the [effect-recovery incident](01-execution-core.md#62-doubt-at-restart),
+  which requires an unresolved outcome.
 
 ## 5. Budgets
 
@@ -132,7 +144,9 @@ persona, per day (midnight in the configured time zone, clock changes handled) a
 
 ### 5.2 Limits
 
-Per persona, in settings: daily cost, tasks per hour. Over a limit the persona is **paused**: its
+The [active persona definition](03-definitions.md#4-persona-definitions) sets daily cost, tasks per
+hour and the per-task cost ceiling. Settings only supply defaults for new definitions, not live
+overrides. Over a limit the persona is **paused**: its
 "to do" tasks wait, and the coordinator tells the owner once. The owner resumes it, or the next day
 resets the daily cost.
 
@@ -181,7 +195,8 @@ resets the daily cost.
 | A task is delivered once, even with lost notifications or racing sweeps | duplicate notifications and concurrent sweeps |
 | A crash after the delivery commit but before session start recovers one session without a second count | crash injection |
 | A stalled session resuming after expiry cannot write or start an effect | pause a session past expiry, then resume |
-| Lock expiry without effect redelivers (at most twice); with an effect blocks with one incident | both branches; watchdog, recovery and sweep racing |
+| Lock expiry redelivers (at most twice) only if no effect was produced and none is in doubt; otherwise blocks with one task incident | no effect, produced effect, doubtful effect; watchdog, recovery and sweep racing |
+| An unstarted reservation never charges twice | crash after reservation commit, recover twice across an hour boundary, then redeliver |
 | Restart with 4 running tasks yields one summary incident | restart test |
 | A turn ending without `finish` is reminded once, then blocked | fake model that never calls finish |
 | Two receipt runs cannot close the same invoice | parallel runs on the same task |

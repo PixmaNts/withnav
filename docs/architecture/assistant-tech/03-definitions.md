@@ -6,7 +6,7 @@ decisions. Product specification: [assistant-engine.md](../assistant-engine.md) 
 `card`). Expressions and code inside definitions: [zoom 5](05-code-n0-n1.md).
 
 A **definition** is the reviewed description of something the engine runs or hosts: a workflow, a
-persona, an input, an N2 extension. The coordinator (a model) writes it; the owner reads it as a
+persona, an input, an event kind or an N2 extension. The coordinator (a model) writes it; the owner reads it as a
 graph in the web app and as a diff on a card, and can also edit it in the web app.
 
 ## 1. Format and hash
@@ -37,7 +37,8 @@ can fail have explicit syntax:
 | Step | Required outcomes |
 | --- | --- |
 | `decide` | one branch per answer **plus `unsure`** (product spec 4.2) |
-| `ask` | branch per option, plus `on_refused` (expiry counts as refusal) |
+| `ask` | branch per option, plus `on_refused` (expiry counts as refusal); optional `urgent` flag |
+| N2 tool | required `on_refused` and declared purpose; trusted review goal also uses the approved workflow description |
 | any step with effects or model calls | optional `on_failure`; without it the run fails (zoom 1) |
 | `find_tasks` | `none`, `one`, `several` |
 
@@ -50,7 +51,7 @@ can fail have explicit syntax:
   "mode": "queued",
   "sensitivity": "private",
   "inputs": ["mail.personal"],
-  "subscribe": [{ "event": "mail.received" }],
+  "subscribe": [{ "event": "mail.received@1" }],
   "limits": { "allowance_s": 180 },
   "outputs": { "matched": { "type": "boolean" } },
   "steps": [
@@ -59,18 +60,20 @@ can fail have explicit syntax:
         "question": "Is this mail a payment receipt?",
         "answers": {
           "yes": [
-            { "id": "fields", "llm": { "model": "local-llm", "budget": { "tokens": 4000 },
-                "prompt": "Extract the supplier, reference and amount of this receipt.",
-                "schema": { "type": "object", "properties": {
-                  "supplier": { "type": "string" }, "reference": { "type": "string" },
-                  "amount_cents": { "type": "integer" } } } } },
             { "id": "match", "find_tasks": {
-                "where": "task.category == 'invoice' and task.waiting_for.reference == fields.reference",
-                "one":     [ { "id": "close", "task": { "update": "match.task", "state": "done", "result": "fields" } },
+                "where": "task.category == 'invoice' and task.waiting_for.reference == event.payload.reference",
+                "one":     [ { "id": "close", "task": { "update": "match.task", "state": "done", "result": "event.payload" } },
                              { "id": "out1", "output": { "matched": "True" } } ],
-                "several": [ { "id": "which", "ask": { "context": "fields", "options": ["choose invoice", "ignore"],
+                "several": [ { "id": "which", "ask": { "context": "event.payload", "options": ["choose invoice", "ignore"],
+                                 "on_answer": {
+                                   "choose invoice": [
+                                     { "id": "close_selected", "task": { "update": "which.selected_task", "state": "done", "result": "event.payload" } },
+                                     { "id": "out6", "output": { "matched": "True" } }
+                                   ],
+                                   "ignore": [ { "id": "out7", "output": { "matched": "False" } } ]
+                                 },
                                  "on_refused": [ { "id": "out2", "output": { "matched": "False" } } ] } } ],
-                "none":    [ { "id": "orphan", "task": { "create": { "assignee": "owner", "title": "Receipt without invoice", "data": "fields" } } },
+                "none":    [ { "id": "orphan", "task": { "create": { "assignee": "owner", "title": "Receipt without invoice", "data": "event.payload" } } },
                              { "id": "out3", "output": { "matched": "False" } } ] } }
           ],
           "no":     [ { "id": "out4", "output": { "matched": "False" } } ],
@@ -81,7 +84,8 @@ can fail have explicit syntax:
 ```
 
 (Illustrative: exact keys are fixed by the JSON Schema written at implementation; expression syntax
-by zoom 5.)
+by zoom 5.) The decision sees only admitted fields. A choice is bound to an invoice and its
+revision from the offered matches; `matched` is true only after a successful update.
 
 ## 3. Validation before any card
 
@@ -96,6 +100,7 @@ by zoom 5.)
 | Actuators: every tool used is declared and the workflow holds the rights | a send step without the mail actuator |
 | Calls: depth ≤ 5; a `queued` workflow cannot reach itself through calls | A → B → A with A queued |
 | Inputs exist; output schema is valid; changing outputs revalidates every caller | renaming `amount` breaks a workflow reading it |
+| Subscriptions name exact approved [event kind versions](07-inputs-and-apis.md#2-event-kinds) | subscribing to bare `mail.received` |
 | Limits: loops have a maximum, model steps a budget and a model with a known price | `for_each` without `max` |
 | N1 code passes its examples (zoom 5) | a transform whose example output differs |
 
@@ -109,8 +114,9 @@ set", fixed choices) are the base to reuse.
 
 Same format and cycle (version, hash, card). **The definition is the single source of truth** for:
 role, base instructions, tools, skills, budget and topic. Rights rows (`grant`) for its tools are
-**derived** from the active definition at activation, never edited separately; settings hold only
-defaults for new personas.
+**derived** from the active definition at activation. The owner may directly narrow a grant by
+[revoking it](06-rights-guard-secrets.md); direct writes cannot add or widen rights. Settings hold
+only budget defaults for new personas; resolved limits are stored in the approved definition.
 
 What changes during a persona's life — its memory files (`memory.md`) and key-value space — is not
 part of the definition and needs no card. A persona cannot rewrite its base instructions: they live
@@ -176,8 +182,10 @@ stateDiagram-v2
   2026-12-03); they are measured, never counted in persona usage or in the workflow's failure
   streak. An upper bound is shown before starting: N × Σ(step budget × loop maximum × price).
 - Results are stored bound to the definition hash.
-- Mail events keep only extracted fields (zoom 2), so a change to the extraction itself cannot be
-  simulated on mails already deleted.
+- Filtering and extraction happen locally before admission. For mail, simulation inputs and model
+  prompts use only the stored extracted fields, not source content; simulations cannot rerun
+  extraction. A fresh Thunderbird fetch would be a
+  separate operation, not a replay.
 - The current editor's replay sandbox (in-memory store, clock port) is the pattern; its scripted
   extraction and its run inside the writer transaction are not reused.
 
@@ -210,7 +218,7 @@ crate (none in the workspace today).
 | A held event no longer subscribed is reported | drop a subscription in v2 |
 | Changing outputs revalidates callers; deleting a called workflow is refused | caller graph tests |
 | Rollback creates a new version and shows the rights delta | roll back across a rights change |
-| Persona rights are derived from the definition only | edit a grant row directly: refused |
+| Persona rights derive from the definition; direct revocation may only narrow them | set `revoked_at`: accepted; add, widen or revive a grant directly: refused |
 | Simulation: no effect, task, output, usage or failure-streak change; later events see earlier writes; result bound to the hash | two receipts, one invoice |
 | A long diff can still be approved on Telegram from its summary | oversized definition |
 | Export then import of an unchanged definition is a no-op | round trip |

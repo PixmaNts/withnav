@@ -200,6 +200,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "assistant-api"
+version = "0.1.0"
+
+[[package]]
+name = "assistant-core"
+version = "0.1.0"
+dependencies = [
+ "assistant-api",
+]
+
+[[package]]
+name = "assistant-engine"
+version = "0.1.0"
+dependencies = [
+ "assistant-api",
+ "assistant-core",
+]
+
+[[package]]
+name = "assistant-launcher"
+version = "0.1.0"
+dependencies = [
+ "assistant-api",
+]
+
+[[package]]
+name = "assistant-n1-worker"
+version = "0.1.0"
+dependencies = [
+ "assistant-api",
+]
+
+[[package]]
 name = "async-compression"
 version = "0.4.52"
 source = "registry+https://github.com/rust-lang/crates.io-index"

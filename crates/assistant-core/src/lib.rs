@@ -1,0 +1,1 @@
+//! Pure assistant rules.

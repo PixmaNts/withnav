@@ -1,5 +1,8 @@
 //! Pure assistant rules.
 
+pub mod canonical;
+pub mod definitions;
 pub mod execution;
 pub mod guard;
+pub mod input;
 pub mod kanban;

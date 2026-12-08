@@ -1,6 +1,8 @@
 import json
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import check_assistant_boundaries as boundaries
@@ -16,6 +18,7 @@ def add_package(metadata, name, *, workspace=False):
 def edge(metadata, source, target, kind=None, target_platform=None):
     node = next(node for node in metadata["resolve"]["nodes"] if node["id"] == source)
     node["deps"].append({
+        "name": target.replace("-", "_"),
         "pkg": target,
         "dep_kinds": [{"kind": kind, "target": target_platform}],
     })
@@ -163,6 +166,213 @@ class AssistantBoundaries(unittest.TestCase):
         self.assertNotIn("--filter-platform", args[0])
         self.assertEqual(kwargs["encoding"], "utf-8")
         self.assertTrue(kwargs["text"])
+
+
+class TestSupportCargoFixtures(unittest.TestCase):
+    def metadata(self, app_manifest, helper_manifest=None, workspace_dependencies="", *, engine_default=False, nonmember_helper=False):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            members = ['"app"', '"engine"']
+            if helper_manifest is not None and not nonmember_helper:
+                members.append('"helper"')
+            (root / "Cargo.toml").write_text(
+                f'[workspace]\nresolver = "2"\nmembers = [{", ".join(members)}]\n'
+                + ('exclude = ["helper"]\n' if nonmember_helper else '')
+                + workspace_dependencies, encoding="utf-8"
+            )
+            self.package(root, "engine", '''[package]
+name = "assistant-engine"
+version = "0.1.0"
+edition = "2024"
+[features]
+test-support = []
+''' + ('default = ["test-support"]\n' if engine_default else ''))
+            self.package(root, "app", app_manifest)
+            if helper_manifest is not None:
+                self.package(root, "helper", helper_manifest)
+            result = subprocess.run(
+                ["cargo", "metadata", "--format-version", "1", "--offline", "--all-features"],
+                cwd=root, capture_output=True, text=True, encoding="utf-8", check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+    @staticmethod
+    def package(root, directory, manifest):
+        path = root / directory
+        (path / "src").mkdir(parents=True)
+        (path / "Cargo.toml").write_text(manifest, encoding="utf-8")
+        (path / "src/lib.rs").write_text("", encoding="utf-8")
+
+    def assert_rejected(self, metadata):
+        self.assertTrue(boundaries.check_engine_test_support(metadata))
+
+    def test_direct_normal_and_build_rejected(self):
+        for section in ("dependencies", "build-dependencies"):
+            with self.subTest(section=section):
+                self.assert_rejected(self.metadata(f'''[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[{section}]
+assistant-engine = {{ path = "../engine", features = ["test-support"] }}
+'''))
+
+    def test_renamed_optional_weak_and_alias_forwarding_rejected(self):
+        self.assert_rejected(self.metadata('''[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+eng = { package = "assistant-engine", path = "../engine", optional = true }
+[features]
+enable = ["dep:eng"]
+forward = ["eng?/test-support"]
+alias = ["forward"]
+'''))
+
+    def test_transitive_feature_alias_and_workspace_inheritance_rejected(self):
+        self.assert_rejected(self.metadata('''[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+helper = { path = "../helper", features = ["outer"] }
+''', '''[package]
+name = "helper"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+eng = { workspace = true }
+[features]
+inner = ["eng/test-support"]
+outer = ["inner"]
+''', '''[workspace.dependencies]
+eng = { package = "assistant-engine", path = "engine" }
+'''))
+
+    def test_inherited_features_and_platform_dependency_rejected(self):
+        self.assert_rejected(self.metadata('''[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[target.'cfg(windows)'.build-dependencies]
+eng = { workspace = true }
+''', workspace_dependencies='''[workspace.dependencies]
+eng = { package = "assistant-engine", path = "engine", features = ["test-support"] }
+'''))
+
+    def test_transitive_default_feature_rejected(self):
+        self.assert_rejected(self.metadata('''[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[build-dependencies]
+helper = { path = "../helper" }
+''', '''[package]
+name = "helper"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+eng = { package = "assistant-engine", path = "../engine", optional = true }
+[features]
+default = ["dep:eng", "eng/test-support"]
+'''))
+
+    def test_engine_default_rejected_without_dependents(self):
+        metadata = self.metadata('''[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+''', engine_default=True)
+        errors = boundaries.check_engine_test_support(metadata)
+        self.assertIn("production test-support: assistant-engine default enables test-support", errors)
+
+    def test_nonmember_custom_library_name_rejected(self):
+        metadata = self.metadata('''[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+helper = { path = "../helper" }
+''', '''[package]
+name = "helper"
+version = "0.1.0"
+edition = "2024"
+[lib]
+name = "different_library_name"
+[dependencies]
+eng = { package = "assistant-engine", path = "../engine", features = ["test-support"] }
+''', nonmember_helper=True)
+        self.assert_rejected(metadata)
+        self.assertTrue(any("helper -> assistant-engine" in error for error in boundaries.check_engine_test_support(metadata)))
+
+    def test_same_name_packages_different_paths_do_not_cross_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Cargo.toml").write_text('''[workspace]
+resolver = "2"
+members = ["app", "engine"]
+exclude = ["safe", "unsafe"]
+''', encoding="utf-8")
+            self.package(root, "engine", '''[package]
+name = "assistant-engine"
+version = "0.1.0"
+edition = "2024"
+[features]
+test-support = []
+''')
+            self.package(root, "app", '''[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+safe = { package = "helper", path = "../safe" }
+[dev-dependencies]
+unsafe_helper = { package = "helper", path = "../unsafe" }
+''')
+            self.package(root, "safe", '''[package]
+name = "helper"
+version = "0.1.0"
+edition = "2024"
+''')
+            self.package(root, "unsafe", '''[package]
+name = "helper"
+version = "0.2.0"
+edition = "2024"
+[dependencies]
+assistant-engine = { path = "../engine", features = ["test-support"] }
+''')
+            result = subprocess.run(
+                ["cargo", "metadata", "--format-version", "1", "--offline", "--all-features"],
+                cwd=root, capture_output=True, text=True, encoding="utf-8", check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(boundaries.check_engine_test_support(json.loads(result.stdout)), [])
+
+    def test_dev_only_activation_allowed_even_with_normal_engine_edge(self):
+        metadata = self.metadata('''[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+assistant-engine = { path = "../engine" }
+[dev-dependencies]
+assistant-engine = { path = "../engine", features = ["test-support"] }
+''')
+        self.assertEqual(boundaries.check_engine_test_support(metadata), [])
+
+    def test_dev_only_forwarding_feature_allowed(self):
+        metadata = self.metadata('''[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dev-dependencies]
+eng = { package = "assistant-engine", path = "../engine" }
+[features]
+test-fixtures = ["eng/test-support"]
+''')
+        self.assertEqual(boundaries.check_engine_test_support(metadata), [])
 
 
 if __name__ == "__main__":

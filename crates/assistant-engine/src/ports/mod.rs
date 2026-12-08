@@ -1,4 +1,5 @@
-//! Host-implemented effect and time boundaries.
+//! Host-implemented effect, time and model boundaries.
 
 pub mod actuator;
 pub mod clock;
+pub mod models;

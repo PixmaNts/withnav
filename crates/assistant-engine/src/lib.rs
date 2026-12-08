@@ -1,7 +1,7 @@
 //! Assistant runtime and its ports.
 #![cfg_attr(
     not(feature = "test-support"),
-    doc = "Test support is unavailable without its feature.\n\n```compile_fail\nuse assistant_engine::test_support;\n```"
+    doc = "Test support is unavailable without its feature.\n\n```compile_fail\nuse assistant_engine::test_support::definition_loader::DefinitionFixtures;\n```"
 )]
 
 mod guard;
@@ -9,6 +9,8 @@ pub mod ports;
 
 pub use guard::Permit;
 
-#[cfg(feature = "test-support")]
+// Cargo's dev-derived profiles are not necessarily tests or non-production.
+// Production builds must not enable test-support, regardless of profile.
+#[cfg(all(feature = "test-support", assistant_test_support))]
 #[doc(hidden)]
-pub mod test_support {}
+pub mod test_support;

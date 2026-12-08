@@ -12,3 +12,4 @@ test-support = []
 [dependencies]
 assistant-api = { path = "../assistant-api" }
 assistant-core = { path = "../assistant-core" }
+serde_json = "1"

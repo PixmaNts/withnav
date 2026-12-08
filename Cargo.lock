@@ -216,6 +216,7 @@ version = "0.1.0"
 dependencies = [
  "assistant-api",
  "assistant-core",
+ "serde_json",
 ]
 
 [[package]]

@@ -2766,8 +2766,10 @@ async fn a_deny_rule_written_during_the_review_still_denies_the_call() {
     let mut actor = reviewed_actor();
     actor.transcript.clear();
     let marker = actor.tool_context.workspace.join("pushed");
-    let command = format!("touch {}", marker.display());
-    script(&mut actor, vec![owned(&[bash("b1", &command)]), done("ok")]).await;
+    // Git Bash treats unquoted Windows path backslashes as escapes; a workspace-relative path
+    // makes the positive control check the same file on both Windows and Unix.
+    let command = "touch pushed";
+    script(&mut actor, vec![owned(&[bash("b1", command)]), done("ok")]).await;
     let RunOutcome::PermissionRequired(request) = run(&mut actor).await else {
         panic!("the call asks");
     };
@@ -2794,7 +2796,8 @@ async fn a_deny_rule_written_during_the_review_still_denies_the_call() {
     // Nothing changed: the call runs on the review's word, and the row names it.
     let mut actor = reviewed_actor();
     actor.transcript.clear();
-    script(&mut actor, vec![owned(&[bash("b1", &command)]), done("ok")]).await;
+    let marker = actor.tool_context.workspace.join("pushed");
+    script(&mut actor, vec![owned(&[bash("b1", command)]), done("ok")]).await;
     let RunOutcome::PermissionRequired(request) = run(&mut actor).await else {
         panic!("the call asks");
     };
@@ -2827,8 +2830,8 @@ async fn a_rule_written_during_the_review_sends_the_call_back_to_the_decision() 
     let mut actor = reviewed_actor();
     actor.transcript.clear();
     let marker = actor.tool_context.workspace.join("pushed");
-    let command = format!("touch {}", marker.display());
-    script(&mut actor, vec![owned(&[bash("b1", &command)]), done("ok")]).await;
+    let command = "touch pushed";
+    script(&mut actor, vec![owned(&[bash("b1", command)]), done("ok")]).await;
     let RunOutcome::PermissionRequired(request) = run(&mut actor).await else {
         panic!("the call asks");
     };

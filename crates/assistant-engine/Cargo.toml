@@ -6,6 +6,9 @@ rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+test-support = []
+
 [dependencies]
 assistant-api = { path = "../assistant-api" }
 assistant-core = { path = "../assistant-core" }

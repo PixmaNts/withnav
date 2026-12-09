@@ -66,6 +66,15 @@ pub struct Run {
     state: RunState,
     generation: u64,
     claim: Option<Claim>,
+    #[allow(dead_code)] // The execution driver is not connected yet.
+    position: Option<RunPosition>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RunPosition {
+    pub(crate) next_node: String,
+    pub(crate) iteration: i64,
+    pub(crate) remaining_ms: i64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,11 +102,71 @@ impl Run {
             },
             generation: 0,
             claim: None,
+            position: None,
         }
     }
 
     pub fn state(&self) -> RunState {
         self.state
+    }
+
+    #[allow(dead_code)] // The execution driver is not connected yet.
+    pub(crate) fn from_claim(token: &ClaimToken, expires_at: i64, position: RunPosition) -> Self {
+        Self {
+            id: token.run_id.clone(),
+            state: RunState::Running,
+            generation: token.generation,
+            claim: Some(Claim {
+                owner: token.owner.clone(),
+                generation: token.generation,
+                expires_at,
+            }),
+            position: Some(position),
+        }
+    }
+
+    #[allow(dead_code)] // The execution driver is not connected yet.
+    pub(crate) fn position(&self) -> Option<&RunPosition> {
+        self.position.as_ref()
+    }
+
+    #[allow(dead_code)] // The execution driver is not connected yet.
+    pub(crate) fn take_checkpoint_position(
+        &mut self,
+        token: &ClaimToken,
+    ) -> Result<RunPosition, RunError> {
+        if self.state != RunState::Running
+            || self.id != token.run_id
+            || self.generation != token.generation
+            || self
+                .claim
+                .as_ref()
+                .is_none_or(|claim| claim.owner != token.owner)
+        {
+            return Err(RunError::StaleClaim);
+        }
+        self.position.take().ok_or(RunError::InvalidTransition)
+    }
+
+    /// Apply only a position acknowledged by the store; the transaction owns the fence check.
+    #[allow(dead_code)] // The execution driver is not connected yet.
+    pub(crate) fn checkpoint_committed(
+        &mut self,
+        token: &ClaimToken,
+        position: RunPosition,
+    ) -> Result<(), RunError> {
+        if self.state != RunState::Running
+            || self.id != token.run_id
+            || self.generation != token.generation
+            || self
+                .claim
+                .as_ref()
+                .is_none_or(|claim| claim.owner != token.owner)
+        {
+            return Err(RunError::StaleClaim);
+        }
+        self.position = Some(position);
+        Ok(())
     }
 
     /// Times are Unix milliseconds, as in the core claim rules.

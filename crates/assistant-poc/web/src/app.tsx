@@ -163,7 +163,7 @@ function PrototypeBanner() {
       <ul id="proto-details" hidden={!open} className="m-0 mt-1 flex list-disc flex-col gap-0.5 pl-6 text-muted-foreground">
         <li>Boucle locale uniquement, <strong className="text-foreground">sans authentification</strong> : n’exposez pas ce port.</li>
         <li>Notifications et tâches viennent d’outils factices.</li>
-        <li>Tout l’état vit en mémoire et disparaît au redémarrage du serveur ; la conversation, elle, ne vit que dans cet onglet.</li>
+        <li>Règles approuvées, mails lus, tâches, notifications et dernière trace sont enregistrés sur disque et rechargés au redémarrage. La proposition en attente ne vit que dans la mémoire du serveur, la conversation que dans cet onglet : un redémarrage ou un rechargement les efface.</li>
         <li>Le format JSON est temporaire ; ce n’est pas le schéma de production.</li>
       </ul>
     </aside>

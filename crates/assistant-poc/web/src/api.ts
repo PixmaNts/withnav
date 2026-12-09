@@ -6,7 +6,10 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 export type Step = { id: string; when: string | null; tool: string; args: Json }
 export type Workflow = { id: string; name: string; kind: string; schema: Json; steps: Step[] }
 
-/** A task made by the simulated create_task tool; the mail fields are added when a mail triggered it. No timestamp. */
+/**
+ * A task made by the simulated create_task tool; the mail fields are added when a mail triggered it. The server sends no
+ * time today (its times live in the event log only the digest reads); created_at and closed_at are shown if it ever does.
+ */
 export type Task = {
   id: string
   title: string
@@ -16,10 +19,12 @@ export type Task = {
   currency?: string | null
   subject?: string
   sender?: string
+  created_at?: Json
+  closed_at?: Json
 }
 
 /** A notification made by the simulated notify tool. "delivered" is the fake tool's answer: nothing left the machine. */
-export type Notice = { delivered: boolean; owner: Json; text: Json }
+export type Notice = { delivered: boolean; owner: Json; text: Json; sent_at?: Json }
 
 export type Classification = {
   is_invoice: boolean
@@ -29,7 +34,14 @@ export type Classification = {
   vendor: string | null
   due_date: string | null
 }
+/**
+ * One mail of the saved list. date is the reception time the mail itself carries. The server sends no read time today;
+ * read_at is shown only if it ever does. sent_to_model is a "not kept" sentence for mails restored after a restart.
+ */
 export type Mail = {
+  /** null for a mail saved before accounts were recorded; absent from an older server. */
+  account_id?: string | null
+  read_at?: Json
   sender: string
   subject: string
   date: string
@@ -38,7 +50,7 @@ export type Mail = {
   error: string | null
 }
 
-/** One entry of the latest run only (engine::run clears the trace first). */
+/** One entry of the latest run only (engine::run clears the trace first); saved, so it survives a restart. */
 export type TraceEntry = {
   status: "condition" | "skipped" | "completed" | "error" | "final_state" | string
   step?: string | null

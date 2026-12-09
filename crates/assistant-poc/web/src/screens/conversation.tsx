@@ -37,7 +37,7 @@ export function Conversation() {
       <div role="log" aria-label="Conversation avec l’assistant" aria-busy={proposing}
         className="flex min-h-48 flex-1 flex-col gap-4 overflow-auto rounded-xl border bg-card p-3 @lg:p-4">
         {messages.length === 0 ? (
-          <p className="m-auto max-w-sm text-center text-muted-foreground">Aucun message. Décrivez une règle ; rien ne s’active sans votre approbation. L’historique n’est gardé que dans cet onglet : le serveur ne conserve que la dernière proposition en attente.</p>
+          <p className="m-auto max-w-sm text-center text-muted-foreground">Aucun message. Décrivez une règle ; rien ne s’active sans votre approbation. La conversation n’est gardée que dans cet onglet. Le serveur garde en mémoire la dernière proposition en attente, sans l’enregistrer : elle disparaît s’il redémarre. Une règle approuvée, elle, est enregistrée.</p>
         ) : messages.map((m) => <Message key={m.id} m={m} card={m.proposal !== undefined ? cards[m.proposal] : undefined} />)}
         {proposing && <p className="shimmer m-0 text-muted-foreground">L’assistant prépare une proposition… (jusqu’à deux appels au modèle)</p>}
         <div ref={end} />
@@ -131,7 +131,7 @@ function ProposalCard({ card }: { card: Card }) {
           {proposing && state === "pending" && <p className="m-0 text-meta text-muted-foreground">Une demande est en cours : elle va modifier ou retirer cette proposition. Attendez sa réponse.</p>}
           {card.note && <p role="alert" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{card.note}</p>}
           <p className="m-0 text-meta text-muted-foreground">
-            {approvable ? "Approuver active cette règle dans la mémoire du serveur, à la place de celle du même type. Ses outils sont factices : rien n’est envoyé ni payé." : "Seul le refus est possible tant qu’il reste des erreurs."}
+            {approvable ? "Approuver active cette règle et l’enregistre sur disque, à la place de celle du même type. Ses outils sont factices : rien n’est envoyé ni payé." : "Seul le refus est possible tant qu’il reste des erreurs."}
           </p>
         </>
       ) : (

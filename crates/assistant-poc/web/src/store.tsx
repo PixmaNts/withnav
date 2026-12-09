@@ -201,7 +201,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [unknownOutcome])
 
   const runReplay = useCallback(async () => {
-    setReplay({ busy: true, note: { tone: "info", text: "Rejeu du dernier workflow approuvé sur les mails du dernier lot…" } })
+    setReplay({ busy: true, note: { tone: "info", text: "Rejeu du dernier workflow approuvé sur tous les mails enregistrés…" } })
     const r = await api.replay()
     if (!r.ok) {
       setReplay({ busy: false, note: r.uncertain ? await unknownOutcome("Rejeu", r.error) : { tone: "bad", text: `Rejeu impossible : ${r.error}` } })

@@ -2,13 +2,16 @@ import { ArrowRightIcon, BellSimpleIcon, ChatsCircleIcon, EnvelopeSimpleIcon, Ar
 import { Button } from "@/components/ui/button"
 import { go, Page } from "../app"
 import { useStore } from "../store"
-import { Callout, H1, H2, Pill, StatusLine, money, plural } from "../ui"
+import { Callout, H1, H2, Pill, StatusLine, When, money, plural, stamp } from "../ui"
 import { TaskCard } from "./tasks"
 
 const READ_DAYS = 7
 const READ_LIMIT = 30
 
-/** A summary of what the server holds right now. Nothing here is dated: tasks and notifications carry no time. */
+/**
+ * A summary of what the server has saved. Tasks and notifications are dated only if the server sends a time with them
+ * (it does not today); the dated view of the last 24 hours is the digest, built by the server from its event log.
+ */
 export function Today() {
   const { app, cards, current, mail, readMail, replay, runReplay, approvedHere } = useStore()
   if (!app) return null
@@ -20,13 +23,16 @@ export function Today() {
   const mailErrors = app.mails.filter((m) => m.error).length
   const traceErrors = app.trace.filter((e) => e.status === "error").length
   const needYou = open.length + (pending?.state === "pending" ? 1 : 0)
+  const dated = app.tasks.some((t) => stamp(t.created_at) || stamp(t.closed_at)) || app.outbox.some((n) => stamp(n.sent_at))
 
   return (
     <Page wide>
       <div className="grid gap-7 @3xl:grid-cols-[minmax(0,1fr)_19rem] @5xl:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="flex min-w-0 flex-col gap-7">
-          <H1 meta="État en mémoire du serveur, depuis son démarrage · sans date"
-            sub="Ce que l’assistant a lu et fait jusqu’ici. Tâches et notifications n’ont pas d’horodatage : rien ici ne dit « aujourd’hui ».">
+          <H1 meta="État enregistré par le serveur, conservé entre deux redémarrages"
+            sub={dated
+              ? "Ce que l’assistant a lu et fait jusqu’ici. Une date n’est affichée que si le serveur l’a transmise."
+              : "Ce que l’assistant a lu et fait jusqu’ici. Le serveur ne transmet pas de date pour les tâches et notifications : pour savoir ce qui s’est passé ces dernières 24 h, demandez le résumé."}>
             {needYou === 0 ? "Rien ne vous attend." : `${plural(needYou, "chose")} ${needYou === 1 ? "vous attend" : "vous attendent"}.`}
           </H1>
 
@@ -60,7 +66,7 @@ export function Today() {
                     <BellSimpleIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     <div className="flex min-w-0 flex-col gap-0.5">
                       <p className="m-0 [overflow-wrap:anywhere]">{typeof n.text === "string" ? n.text : JSON.stringify(n.text)}</p>
-                      <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">Pour {typeof n.owner === "string" ? n.owner : JSON.stringify(n.owner)} · n° {i + 1} · simulée{n.delivered === true ? " (l’outil factice la dit « délivrée »)" : ""}</p>
+                      <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">Pour {typeof n.owner === "string" ? n.owner : JSON.stringify(n.owner)} · n° {i + 1}<When label="produite le" raw={n.sent_at} /> · simulée{n.delivered === true ? " (l’outil factice la dit « délivrée »)" : ""}</p>
                     </div>
                   </li>
                 ))}
@@ -84,17 +90,17 @@ export function Today() {
                 <ArrowCounterClockwiseIcon aria-hidden />{replay.busy ? "Rejeu en cours…" : "Rejouer le dernier workflow approuvé"}
               </Button>
               <p id="t-replay-hint" className="m-0 text-meta text-muted-foreground">
-                {app.workflows.length === 0 ? "Aucun workflow actif : approuvez d’abord une proposition." : `Seulement le plus récemment approuvé${approvedHere ? ` (« ${approvedHere.name} » dans cet onglet)` : ""}, sur les mails du dernier lot lu.`}
+                {app.workflows.length === 0 ? "Aucun workflow actif : approuvez d’abord une proposition." : `Seulement le plus récemment approuvé${approvedHere ? ` (« ${approvedHere.name} » dans cet onglet)` : ""}, sur tous les mails enregistrés.`}
               </p>
               <StatusLine note={replay.note} className="text-meta" />
             </div>
           </section>
 
           <section aria-labelledby="t-mail" className="flex flex-col gap-2">
-            <H2 id="t-mail" aside={<a className="underline-offset-4 hover:underline" href="#mails">Mails</a>}>Dernier lot de mails</H2>
-            {app.mails.length === 0 ? <p className="m-0 rounded-xl border border-dashed p-4 text-muted-foreground">Aucun mail lu depuis le démarrage du serveur.</p> : (
+            <H2 id="t-mail" aside={<a className="underline-offset-4 hover:underline" href="#mails">Mails</a>}>Mails enregistrés</H2>
+            {app.mails.length === 0 ? <p className="m-0 rounded-xl border border-dashed p-4 text-muted-foreground">Aucun mail lu pour l’instant. Chaque lecture ajoute ici les mails qu’elle trouve.</p> : (
               <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">
-                <Line label="Mails lus" value={app.mails.length} />
+                <Line label="Mails lus, toutes lectures" value={app.mails.length} />
                 <Line label="Factures" value={invoices} />
                 <Line label="Reçus de paiement" value={receipts} />
                 <Line label="En erreur" value={mailErrors} bad={mailErrors > 0} />
@@ -113,7 +119,7 @@ export function Today() {
 
           <section aria-labelledby="t-run" className="flex flex-col gap-2">
             <H2 id="t-run" aside={<a className="underline-offset-4 hover:underline" href="#workflows">Workflows</a>}>Dernière exécution</H2>
-            {app.trace.length === 0 ? <p className="m-0 rounded-xl border border-dashed p-4 text-muted-foreground">Aucune exécution depuis le démarrage.</p>
+            {app.trace.length === 0 ? <p className="m-0 rounded-xl border border-dashed p-4 text-muted-foreground">Aucune exécution enregistrée.</p>
               : traceErrors ? <p className="m-0 flex items-start gap-2 rounded-xl border border-destructive/50 bg-destructive/6 p-4"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />La toute dernière exécution a échoué ({plural(traceErrors, "erreur")}). Détail dans Workflows.</p>
                 : <p className="m-0 rounded-xl border bg-card p-4">La toute dernière exécution s’est terminée sans erreur. <span className="text-muted-foreground">Seule celle-ci est gardée.</span></p>}
           </section>

@@ -105,6 +105,23 @@ export function mailDate(raw: string) {
   return new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeStyle: "short" }).format(d)
 }
 
+/**
+ * An optional time from the server, or null when there is none or it can't be read: never a made-up date. Accepts an
+ * RFC 3339 string or Unix milliseconds.
+ */
+export function stamp(raw: unknown): { iso: string; label: string } | null {
+  const d = typeof raw === "string" && raw.trim() ? new Date(raw)
+    : typeof raw === "number" && Number.isFinite(raw) && raw > 1e11 ? new Date(raw) : null
+  if (!d || Number.isNaN(d.getTime())) return null
+  return { iso: d.toISOString(), label: new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeStyle: "short" }).format(d) }
+}
+
+/** " · <label> <time>" when the server sent a readable time; nothing at all otherwise. */
+export function When({ label, raw }: { label: string; raw: unknown }) {
+  const t = stamp(raw)
+  return t ? <> · {label} <time dateTime={t.iso}>{t.label}</time></> : null
+}
+
 export const show = (v: Json | undefined): string => (v === undefined ? "—" : v === null ? "null" : typeof v === "string" ? v : JSON.stringify(v))
 export const pretty = (v: unknown) => JSON.stringify(v, null, 2)
 

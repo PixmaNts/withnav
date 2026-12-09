@@ -72,7 +72,7 @@ const NOTE_ICON: Record<Tone, ReactNode> = {
 /** A polite live region that is always mounted, so screen readers hear each change. */
 export function StatusLine({ note, className }: { note: Note | null; className?: string }) {
   return (
-    <p role="status" className={cn("m-0 flex min-h-5 items-start gap-2 [overflow-wrap:anywhere]", note?.tone === "bad" && "text-destructive", className)}>
+    <p role="status" className={cn("m-0 flex items-start gap-2 [overflow-wrap:anywhere]", note?.tone === "bad" && "text-destructive", className)}>
       {note && <>{NOTE_ICON[note.tone]}<span>{note.text}</span></>}
     </p>
   )

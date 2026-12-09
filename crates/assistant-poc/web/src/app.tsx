@@ -156,8 +156,7 @@ function PrototypeBanner() {
   return (
     <aside aria-label="Avertissement prototype" className="shrink-0 border-b bg-warn/8 px-4 py-2 text-meta">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <FlaskIcon aria-hidden className="size-4 shrink-0 text-warn" />
-        <span><strong className="text-warn">Prototype.</strong> Actions simulées : rien n’est envoyé, payé ni classé pour de vrai.</span>
+        <span><FlaskIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-warn" /><strong className="text-warn">Prototype.</strong> Actions simulées : rien n’est envoyé, payé ni classé pour de vrai.</span>
         <button type="button" aria-expanded={open} aria-controls="proto-details" onClick={() => setOpen((o) => !o)}
           className="min-h-6 rounded px-1 text-accent-text underline underline-offset-4 pointer-coarse:min-h-11">{open ? "Moins" : "Détails"}</button>
       </div>

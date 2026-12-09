@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import { useStore, type Card, type Msg } from "../store"
-import { H1, Pill, WorkflowSteps, plural } from "../ui"
+import { Pill, WorkflowSteps, plural } from "../ui"
 
 export function Conversation() {
   const { app, messages, cards, current, proposing, propose } = useStore()
@@ -29,12 +29,15 @@ export function Conversation() {
 
   return (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col gap-3 p-4 @3xl:p-6">
-      <H1 sub="Décrivez une règle en français (« quand un mail est une facture, crée une tâche »). L’assistant répond par une proposition exacte ; rien ne s’active sans votre approbation.">Conversation</H1>
+      <header className="flex flex-col gap-1">
+        <h1 className="m-0 font-heading text-title font-semibold tracking-tight">Conversation</h1>
+        <p className="m-0 max-w-prose text-muted-foreground @max-xl:sr-only">Décrivez une règle en français (« quand un mail est une facture, crée une tâche »). L’assistant répond par une proposition exacte ; rien ne s’active sans votre approbation.</p>
+      </header>
       {noModel && <p role="alert" className="m-0 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />Aucun modèle configuré : le serveur refusera toute demande (HTTP 503).</p>}
       <div role="log" aria-label="Conversation avec l’assistant" aria-busy={proposing}
         className="flex min-h-48 flex-1 flex-col gap-4 overflow-auto rounded-xl border bg-card p-3 @lg:p-4">
         {messages.length === 0 ? (
-          <p className="m-auto max-w-sm text-center text-muted-foreground">Aucun message. L’historique n’est gardé que dans cet onglet : le serveur ne conserve que la dernière proposition en attente.</p>
+          <p className="m-auto max-w-sm text-center text-muted-foreground">Aucun message. Décrivez une règle ; rien ne s’active sans votre approbation. L’historique n’est gardé que dans cet onglet : le serveur ne conserve que la dernière proposition en attente.</p>
         ) : messages.map((m) => <Message key={m.id} m={m} card={m.proposal !== undefined ? cards[m.proposal] : undefined} />)}
         {proposing && <p className="shimmer m-0 text-muted-foreground">L’assistant prépare une proposition… (jusqu’à deux appels au modèle)</p>}
         <div ref={end} />
@@ -53,7 +56,7 @@ export function Conversation() {
         </div>
         {error && <p id="composer-error" role="alert" className="m-0 text-meta text-destructive">{error}</p>}
         <p id="composer-hint" className="m-0 text-meta text-muted-foreground">
-          Entrée pour envoyer, Maj+Entrée pour aller à la ligne. {pending ? "Une proposition est en attente : votre message la modifie. Attention, toute nouvelle demande la retire, même si elle échoue." : "Sans proposition en attente, votre message en crée une nouvelle."}
+          <span className="@max-xl:hidden">Entrée pour envoyer, Maj+Entrée pour aller à la ligne. </span>{pending ? "Votre message modifie la proposition en attente, et la retire même s’il échoue." : "Sans proposition en attente, votre message en crée une nouvelle."}
         </p>
       </form>
     </div>

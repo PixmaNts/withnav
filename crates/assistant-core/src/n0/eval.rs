@@ -14,10 +14,11 @@
 //! CPython integers are unbounded; N0 holds 64 bits and fails the step on overflow instead of
 //! computing a different value.
 
-use super::dates::{self, PARIS, Zone};
+use super::dates;
 use super::diagnostics::{Code, Diagnostic, Span};
 use super::syntax::{BinOp, CmpOp, Expr, Function, Kind, Logic};
 use super::value::Value;
+use crate::time::zone::{PARIS, Zone};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;

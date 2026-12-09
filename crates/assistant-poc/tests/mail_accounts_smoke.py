@@ -16,7 +16,7 @@ import time
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mail_smoke import KEY, ROOT, Model, free_port, request  # noqa: E402
+from mail_smoke import BINARY, KEY, ROOT, Model, free_port, request  # noqa: E402
 
 ALLOWED = {"listAccounts", "listFolders", "searchMessages", "getMessage"}
 
@@ -87,7 +87,7 @@ def main():
                "ASSISTANT_POC_STATE_DB": str(Path(temp) / "state" / "state.sqlite3")}
 
         def start():
-            proc = subprocess.Popen([str(ROOT / "target/debug/assistant-poc")], cwd=ROOT, env=env,
+            proc = subprocess.Popen([str(BINARY)], cwd=ROOT, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             for _ in range(400):
                 try:

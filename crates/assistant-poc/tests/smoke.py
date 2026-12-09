@@ -14,6 +14,9 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[3]
+# The server built by `cargo build -p assistant-poc`, under CARGO_TARGET_DIR when set (absolute, or
+# relative to the repository root, where the build is expected to run), else ROOT/target.
+BINARY = ROOT / (os.environ.get("CARGO_TARGET_DIR") or "target") / "debug/assistant-poc"
 KEY = "smoke-test-only-key"
 # Every server keeps its state here, never in the user's ~/.local/share.
 STATE_DIR = tempfile.TemporaryDirectory(prefix="assistant-poc-smoke-")
@@ -83,7 +86,7 @@ def start(port, model_port=None, state=None):
     if model_port:
         env.update(ASSISTANT_POC_MODEL_URL=f"http://127.0.0.1:{model_port}/v1/chat/completions",
                    ASSISTANT_POC_API_KEY=KEY, ASSISTANT_POC_MODEL="fake")
-    proc = subprocess.Popen([str(ROOT / "target/debug/assistant-poc")], cwd=ROOT,
+    proc = subprocess.Popen([str(BINARY)], cwd=ROOT,
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     for _ in range(400):
         try:

@@ -16,6 +16,9 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[3]
+# The server built by `cargo build -p assistant-poc`, under CARGO_TARGET_DIR when set (absolute, or
+# relative to the repository root, where the build is expected to run), else ROOT/target.
+BINARY = ROOT / (os.environ.get("CARGO_TARGET_DIR") or "target") / "debug/assistant-poc"
 KEY = "mail-smoke-only-key"
 BODY_MARKER = "PRIVATE_FIXTURE_BODY_MUST_NOT_LEAK_72d91"
 
@@ -145,7 +148,7 @@ def main():
                "ASSISTANT_POC_STATE_DB": str(Path(temp) / "state" / "state.sqlite3")}
 
         def start():
-            proc = subprocess.Popen([str(ROOT / "target/debug/assistant-poc")], cwd=ROOT, env=env,
+            proc = subprocess.Popen([str(BINARY)], cwd=ROOT, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             for _ in range(400):
                 try:

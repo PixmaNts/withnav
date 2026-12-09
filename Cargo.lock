@@ -216,7 +216,13 @@ version = "0.1.0"
 dependencies = [
  "assistant-api",
  "assistant-core",
+ "rusqlite",
  "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

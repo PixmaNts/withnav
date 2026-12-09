@@ -114,21 +114,24 @@ pub fn resolve(local: PrimitiveDateTime, zone: &dyn Zone) -> Result<Resolved, Zo
             .checked_to_offset(UtcOffset::UTC)
             .ok_or(ZoneError::OutOfRange)
     };
-    let mut valid = Vec::new();
-    for offset in if before == after {
-        vec![before]
-    } else {
-        vec![before, after]
-    } {
+    let mut valid = [None, None];
+    for (slot, offset) in valid.iter_mut().zip([before, after]) {
         let t = instant(offset)?;
         if zone.offset_at(t).ok_or(ZoneError::NoRule)? == offset {
-            valid.push(t);
+            *slot = Some(t);
         }
     }
+    if before == after {
+        valid[1] = None;
+    }
+    let mut valid: Vec<OffsetDateTime> = valid.into_iter().flatten().collect();
     valid.sort();
     Ok(match valid[..] {
         [t] => Resolved::One(t),
         [a, b] => Resolved::Twice(a, b),
+        // One offset around the wall time that does not hold at it: the zone changes offset
+        // more than once within a day, which this search cannot handle.
+        _ if before == after => return Err(ZoneError::NoRule),
         _ => {
             // In the gap, the wall time read with the new offset falls before the change and read
             // with the old one after it: search between them, to the second.

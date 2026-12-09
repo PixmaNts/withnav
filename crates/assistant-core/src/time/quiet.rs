@@ -51,10 +51,13 @@ impl QuietHours {
         Ok(self.contains(zone::to_local(instant, zone)?.time()))
     }
 
-    /// The first instant at or after `instant` outside quiet hours: `instant` itself when it is
-    /// not quiet, otherwise the next time the wall clock reads the end. When the clocks skip the
-    /// end (an end of 02:30 on the night clocks go forward), the window ends when they change;
-    /// when the end occurs twice, at its first occurrence after `instant`.
+    /// When the quiet hours holding `instant` end: `instant` itself when it is not quiet,
+    /// otherwise the next time the wall clock reads the end. When the clocks skip the end (an end
+    /// of 02:30 on the night clocks go forward), the window ends when they change; when the end
+    /// occurs twice, at its first occurrence after `instant`. On a night clocks go back, the wall
+    /// clock can leave the window briefly before that (a 02:30–08:00 window is left at 03:00
+    /// summer time, re-entered at 02:30 winter time); the end is still 08:00, so a card created
+    /// then does not expire in the middle of the night.
     pub fn end_after(
         &self,
         instant: OffsetDateTime,
@@ -212,6 +215,44 @@ mod tests {
         assert_eq!(
             resolve(autumn, "03:00"),
             Resolved::One(at("2026-10-25T02:00:00Z"))
+        );
+
+        // A window that does not cross midnight, and a card created in the repeated hour.
+        let lunch = QuietHours::new(wall("13:00"), wall("14:00")).unwrap();
+        let card = |created: &str, window: &QuietHours| {
+            card_deadline(at(created), false, window, &PARIS).unwrap()
+        };
+        assert_eq!(
+            card("2026-12-09T13:00:00+01:00", &lunch),
+            at("2026-12-09T15:00:00+01:00")
+        );
+        assert_eq!(
+            card("2026-12-09T14:00:00+01:00", &lunch),
+            at("2026-12-09T15:00:00+01:00")
+        );
+        let early = QuietHours::new(wall("01:00"), wall("05:00")).unwrap();
+        assert_eq!(
+            card("2027-03-28T01:30:00+01:00", &early),
+            at("2027-03-28T06:00:00+02:00")
+        );
+        assert_eq!(
+            card("2026-10-25T02:30:00+02:00", &early),
+            at("2026-10-25T06:00:00+01:00")
+        );
+        assert_eq!(
+            card("2026-10-25T02:30:00+01:00", &DEFAULT),
+            at("2026-10-25T09:00:00+01:00")
+        );
+        // Leaving the window during the repeated hour does not end it early.
+        let night = QuietHours::new(wall("02:30"), wall("08:00")).unwrap();
+        assert!(
+            !night
+                .is_quiet(at("2026-10-25T02:00:00+01:00"), &PARIS)
+                .unwrap()
+        );
+        assert_eq!(
+            card("2026-10-25T02:45:00+02:00", &night),
+            at("2026-10-25T09:00:00+01:00")
         );
 
         assert_eq!(QuietHours::new(wall("08:00"), wall("08:00")), None);

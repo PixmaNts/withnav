@@ -88,6 +88,31 @@ impl MailResult {
         &self.id
     }
 
+    /// The public id the page, task links and answer citations name this mail by; `None` for a
+    /// mail with no identity.
+    pub fn public_id(&self) -> Option<String> {
+        assistant_poc_mail::public_id(&self.id)
+    }
+
+    /// What `/api/ask` may tell the model about this mail: headers, account and classification,
+    /// never the body. `None` for a mail that cannot be cited or that held the credential.
+    pub fn ask_entry(&self) -> Option<assistant_poc_model::ask::AskMail> {
+        if !self.actionable() {
+            return None;
+        }
+        Some(assistant_poc_model::ask::AskMail {
+            id: self.public_id()?,
+            account_id: self.account_id.clone(),
+            sender: self.sender.clone(),
+            subject: self.subject.clone(),
+            date: self.date.clone(),
+            classification: self
+                .classification
+                .as_ref()
+                .map(|c| serde_json::to_value(c).expect("classification is serializable")),
+        })
+    }
+
     /// Whether workflows may see this mail: not a rejected one, nor one with no identity.
     fn actionable(&self) -> bool {
         !self.id.is_empty() && self.error.as_deref() != Some(REJECTED)
@@ -372,9 +397,13 @@ fn run_event(
         return None;
     }
     events.push(state.app.run_event(kind));
+    // Every task this run created comes from this mail; saved with the task, in the same
+    // transaction as the mail.
+    let source = mail.public_id();
     for task in &mut state.app.engine.tasks[before..] {
         task["subject"] = json!(mail.subject);
         task["sender"] = json!(mail.sender);
+        task["source_mail_id"] = json!(source);
         if kind == "invoice" {
             task["currency"] = json!(c.and_then(|v| v.currency.as_ref()));
         }

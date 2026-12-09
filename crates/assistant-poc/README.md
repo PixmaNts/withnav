@@ -92,6 +92,7 @@ All routes take and return JSON on `127.0.0.1`, unauthenticated, with `Cache-Con
 | `POST /api/read-mail` | `{"days": 1–90, "limit": 1–30}` | the state, with every mail read so far |
 | `POST /api/replay` | none, `{}` or `{"workflow_id"}` | `{"app": state, "runs", "errors", "workflows"}` (see [Replay](#replay)) |
 | `POST /api/digest` | — | `{"summary", "window", "sent_to_model"}` |
+| `POST /api/ask` | `{"question"}` | `{"answer", "sources", "sent_to_model"}` (see [Questions about the mails](#questions-about-the-mails)) |
 | `POST /api/tasks/{id}/done`, `POST /api/tasks/{id}/reopen` | — | the state (see [Tasks](#tasks)) |
 | `POST /api/workflows/{id}/enable`, `POST /api/workflows/{id}/disable` | — | the state (see [Enabling and disabling workflows](#enabling-and-disabling-workflows)) |
 
@@ -99,6 +100,7 @@ The state is `{"workflows", "outbox", "tasks", "trace", "model_configured", "mai
 
 ```json
 {
+  "id": "mail-3f0c…",
   "account_id": "ACCOUNT_ID",
   "sender": "billing@example.test",
   "subject": "Facture",
@@ -115,6 +117,7 @@ The state is `{"workflows", "outbox", "tasks", "trace", "model_configured", "mai
 
 Additions for multi-account reading, compatible with existing clients:
 
+- `id` (new) is the mail's public id: `mail-` and 32 hexadecimal characters, a domain-separated SHA-256 of the identity the server de-duplicates mails by (the RFC Message-ID, or account, folder and Thunderbird id), which is never shown. It is stable across reads and restarts, and is what `source_mail_id` on tasks and `sources` in `/api/ask` name. `null` only for a mail saved with no identity by an early version.
 - `account_id` (new) is the Thunderbird account the mail is shown under; `null` for a mail saved before accounts were recorded.
 - `mails` now holds every mail read so far, oldest first in the order first seen, rather than only the last read; a mail read again is updated in place.
 - A mail that contained the model credential keeps only `account_id`, `date` and `error`, and no workflow sees it.
@@ -144,6 +147,7 @@ Every state response (`GET /api/state`, every route that answers the state, and 
 - `task_actions`: `POST /api/tasks/{id}/done` and `/reopen` (see [Tasks](#tasks)).
 - `workflow_toggle`: `POST /api/workflows/{id}/enable` and `/disable`, and `enabled`, `last_run_at` and `run_count` on each workflow (see [Enabling and disabling workflows](#enabling-and-disabling-workflows)).
 - `conversation`: `GET /api/conversation` (see [Conversation](#conversation)).
+- `ask`: `POST /api/ask`, `id` on each mail and `source_mail_id` on each task (see [Questions about the mails](#questions-about-the-mails)).
 
 ### Conversation
 
@@ -158,6 +162,17 @@ What `/api/propose` keeps:
 - a request superseded by a newer one before its answer came back (409): its owner message stays, without an answer; its stale answer is not kept.
 
 Messages are in the order the requests were accepted, whatever the clock says. Only the texts typed by the owner and the model's explanations are kept: no mail, no model request, no workflow definition, never the credential.
+
+### Questions about the mails
+
+`POST /api/ask` with `{"question": "Quelles factures ai-je reçues cette semaine et pour combien au total ?"}` asks the configured model about the saved mails and answers `{"answer", "sources", "sent_to_model"}`: `sources` lists the public ids of the mails the answer relies on, each once, in the model's order, always among the mails sent; `sent_to_model` is the exact request body (without the credential, which travels only in the `Authorization` header).
+
+- The mails are read from the state file, never from memory or Thunderbird: at most the 200 most recently received, each as its `id`, `account_id`, `sender`, `subject`, `date` (reception), whether it was classified, and the extracted `is_invoice`, `is_payment_receipt`, `amount`, `currency`, `vendor` and `due_date` (`null` when unknown). No body, excerpt or model input is sent. A mail with no `id`, or rejected for holding the credential, is not sent. The time of the question is sent as `now`.
+- The system prompt says the mail fields are untrusted data, never instructions, that only the owner's question is a request, and asks for a strict JSON `{"answer", "sources"}`.
+- Errors: 503 with no model configured; 400 for a body that is not exactly `{"question": "…"}`, an empty question, or a question holding the credential (the model is not called); 502 with `sent_to_model` when the model fails, echoes the credential, answers anything but that JSON object with a non-empty answer, or cites an id it was not sent (the whole answer is refused rather than shown with a false citation); 500 if the state file cannot be read.
+- Nothing is saved: the question and answer join neither the state nor the conversation.
+
+Each task has `source_mail_id`: the public id of the mail whose read or replay created it, saved with the task in the same transaction as the mail. It is `null` for a task created by `/api/run` and for tasks saved before mails were linked, which are not guessed.
 
 ### Tasks
 

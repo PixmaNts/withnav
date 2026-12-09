@@ -22,6 +22,7 @@ use assistant_poc_engine::{self as engine, Workflow};
 
 #[cfg(test)]
 mod api_tests;
+mod ask;
 mod digest;
 mod mail;
 mod persist;
@@ -47,7 +48,7 @@ pub struct AppState {
 /// The optional features this server implements, listed in every state response so the page shows
 /// a control only when the server behind it supports it (an older server sends no list, which the
 /// page reads as none). Only ever extended: removing an entry hides a control existing pages rely on.
-pub const CAPABILITIES: &[&str] = &["task_actions", "workflow_toggle", "conversation"];
+pub const CAPABILITIES: &[&str] = &["task_actions", "workflow_toggle", "conversation", "ask"];
 
 impl AppState {
     /// The state as every route returns it: the saved entries, the owner's switch on each
@@ -68,6 +69,19 @@ impl AppState {
             }
         }
         self.times.annotate(&mut view, &ids, &revisions);
+        if let Some(mails) = view["mails"].as_array_mut() {
+            for (mail, served) in self.mails.iter().zip(mails) {
+                served["id"] = json!(mail.public_id());
+            }
+        }
+        // Tasks created by a manual run, or saved before mails were linked, have no source.
+        if let Some(tasks) = view["tasks"].as_array_mut() {
+            for task in tasks {
+                if task.get("source_mail_id").is_none() {
+                    task["source_mail_id"] = JsonValue::Null;
+                }
+            }
+        }
         view["capabilities"] = json!(CAPABILITIES);
         view
     }
@@ -529,6 +543,7 @@ fn app(shared: Shared) -> Router {
         .route("/api/read-mail", post(mail::read_mail))
         .route("/api/replay", post(mail::replay))
         .route("/api/digest", post(digest::digest))
+        .route("/api/ask", post(ask::ask))
         .route("/api/tasks/{id}/done", post(task_done))
         .route("/api/tasks/{id}/reopen", post(task_reopen))
         .route("/api/workflows/{id}/enable", post(workflow_enable))

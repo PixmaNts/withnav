@@ -61,6 +61,17 @@ class Model(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if req["response_format"]["json_schema"]["name"] == "mail_answer":
+            mails = json.loads(req["messages"][1]["content"].split("non fiables) :\n", 1)[1])["mails"]
+            invoices = [m["id"] for m in mails if m["is_invoice"]]
+            data = {"answer": f"{len(invoices)} facture(s).", "sources": invoices}
+            body = json.dumps({"choices": [{"message": {"content": json.dumps(data)}}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         user = json.loads(req["messages"][1]["content"])
         text = user["body"]
         if "INVOICE_FIXTURE" in text:
@@ -232,6 +243,17 @@ def main():
                 assert BODY_MARKER in req["messages"][1]["content"]
             tools = [line.split(" ", 1)[0] for line in Path(log).read_text().splitlines()]
             assert "updateMessage" not in tools and all(t in tools for t in ("listAccounts", "listFolders", "searchMessages", "getMessage"))
+            # A question about the saved mails cites them by public id, without any body.
+            state = request(port, "/api/state")
+            ids = {m["id"] for m in state["mails"]}
+            assert all(i and i.startswith("mail-") for i in ids)
+            invoice_ids = [m["id"] for m in state["mails"] if m["classification"]["is_invoice"]]
+            answer = request(port, "/api/ask", {"question": "Quelles factures ai-je reçues cette semaine et pour combien au total ?"})
+            assert invoice_ids and answer["sources"] == invoice_ids
+            assert BODY_MARKER not in json.dumps(answer) and KEY not in json.dumps(answer)
+            assert answer["sent_to_model"] == Model.requests[-1]
+            linked = [t for t in state["tasks"] if t.get("title") == "Review invoice"]
+            assert linked and all(t["source_mail_id"] in invoice_ids for t in linked)
             # The existing closed extraction schema refuses extra/action-shaped fields.
             Model.refuse_extra_field = True
             refused = request(port, "/api/read-mail", {"days": 7, "limit": 30})
@@ -243,7 +265,7 @@ def main():
         finally:
             stop(proc)
             model.shutdown()
-    print("PASS: approved invoice/receipt follow-ups, recent mailbox, strict model schema, read-only MCP, body redaction, restart restore")
+    print("PASS: approved invoice/receipt follow-ups, recent mailbox, strict model schema, read-only MCP, body redaction, restart restore, ask with citations")
 
 
 if __name__ == "__main__":

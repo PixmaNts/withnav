@@ -154,6 +154,25 @@ pub fn dedup_key(account_id: &str, folder_path: &str, message_id: &str) -> Strin
     }
 }
 
+/// The public id of a mail whose de-duplication identity (see [`dedup_key`]) is `key`: what the
+/// page, task links and answer citations name it by. The identity itself can hold an RFC
+/// Message-ID or a Thunderbird account and folder, which the page is not shown; the id is a
+/// domain-separated SHA-256 of it, so it is stable across restarts and servers, and the same for
+/// a mail read again. `None` for a mail with no identity (only a mail rejected by an early
+/// version), which therefore cannot be named.
+pub fn public_id(key: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if key.is_empty() {
+        return None;
+    }
+    let digest = Sha256::new()
+        .chain_update(b"withnav-assistant-poc public mail id v1\0")
+        .chain_update(key.as_bytes())
+        .finalize();
+    // 128 bits: no collision among the mails one person reads.
+    Some(format!("mail-{}", hex::encode(&digest[..16])))
+}
+
 /// Merges the reads of every source, given in config order: one entry per [`dedup_key`], taken
 /// from the first source holding it, sorted by reception time then key so that the result does
 /// not depend on the order a server returned messages in.
@@ -226,6 +245,16 @@ pub fn upsert<T>(items: &mut Vec<T>, item: T, key: impl Fn(&T) -> &str) -> usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_ids_are_stable_opaque_and_absent_without_identity() {
+        let id = public_id("rfc:inv@acme.test").unwrap();
+        assert_eq!(id, public_id("rfc:inv@acme.test").unwrap());
+        assert!(id.starts_with("mail-") && id.len() == 37, "{id}");
+        assert!(!id.contains("acme"));
+        assert_ne!(id, public_id("rfc:other@acme.test").unwrap());
+        assert_eq!(public_id(""), None);
+    }
     use time::macros::datetime;
 
     fn id(account: &str, folder: &str, identity: &str) -> String {

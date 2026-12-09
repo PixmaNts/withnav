@@ -284,8 +284,10 @@ name = "assistant-poc-mail"
 version = "0.1.0"
 dependencies = [
  "assistant",
+ "hex",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "time",
 ]

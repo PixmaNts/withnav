@@ -187,6 +187,9 @@ def main():
         assert restored["workflows"] == off["workflows"]
         assert request(port, "/api/conversation")["messages"] == conversation
         assert "conversation" in restored["capabilities"]
+        assert "ask" in restored["capabilities"]
+        assert restored["tasks"][0]["source_mail_id"] is None
+        request(port, "/api/ask", {"question": "Quoi ?"}, 503)
         assert restored["capabilities"].count("task_actions") == 1
     finally:
         stop(proc)
@@ -209,7 +212,7 @@ def main():
     finally:
         stop(proc)
         model.shutdown()
-    print("PASS: no model, retry, approve/run, task done/reopen, workflow disable/enable, conversation, restart restore, invalid refusal, valid refusal, and secret exclusion")
+    print("PASS: no model, retry, approve/run, task done/reopen, workflow disable/enable, conversation, ask without model, restart restore, invalid refusal, valid refusal, and secret exclusion")
 
 
 if __name__ == "__main__":

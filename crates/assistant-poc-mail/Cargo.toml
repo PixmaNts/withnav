@@ -10,6 +10,9 @@ description = "PROTOTYPE: multi-account Thunderbird reading for the assistant-po
 assistant = { path = "../assistant" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+# sha2 0.11 digests no longer implement LowerHex: hex-encode them explicitly.
+hex.workspace = true
 thiserror.workspace = true
 time.workspace = true
 

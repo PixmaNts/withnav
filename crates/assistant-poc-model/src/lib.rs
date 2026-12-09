@@ -9,6 +9,7 @@ use std::{env, time::Duration};
 
 use serde_json::{Value, json};
 
+pub mod ask;
 pub mod digest;
 
 /// Environment variables read by [`Model::from_env`].
@@ -74,11 +75,16 @@ impl Model {
     /// The exact JSON body [`Model::send`] posts for `messages`. `schema`, when given, asks for a
     /// strict JSON answer named `mail_extraction`.
     pub fn request(&self, messages: &[Value], schema: Option<Value>) -> Value {
-        let mut request = json!({"model": self.name, "messages": messages});
-        if let Some(schema) = schema {
-            request["response_format"] = json!({"type":"json_schema", "json_schema":{"name":"mail_extraction","strict":true,"schema":schema}});
+        match schema {
+            Some(schema) => self.request_named(messages, "mail_extraction", schema),
+            None => json!({"model": self.name, "messages": messages}),
         }
-        request
+    }
+
+    /// [`Model::request`] asking for a strict JSON answer of `schema`, named `name`.
+    pub fn request_named(&self, messages: &[Value], name: &str, schema: Value) -> Value {
+        json!({"model": self.name, "messages": messages, "response_format": {"type":"json_schema",
+            "json_schema":{"name":name,"strict":true,"schema":schema}}})
     }
 
     /// Posts `request` as is and returns the text of the first choice. Errors are French messages

@@ -14,11 +14,13 @@
 //! CPython integers are unbounded; N0 holds 64 bits and fails the step on overflow instead of
 //! computing a different value.
 
+use super::dates::{self, PARIS, Zone};
 use super::diagnostics::{Code, Diagnostic, Span};
 use super::syntax::{BinOp, CmpOp, Expr, Function, Kind, Logic};
 use super::value::Value;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use time::OffsetDateTime;
 
 /// Evaluation bounds. A caller may lower them, never raise them.
@@ -39,17 +41,27 @@ impl Default for Limits {
     }
 }
 
-/// The values an expression may read: the visible results and `now`, the trigger time.
+/// The values an expression may read: the visible results and `now`, the trigger time, plus the
+/// configured time zone of the `dates` functions (Europe/Paris unless set).
 #[derive(Clone, Debug)]
 pub struct Env {
     values: BTreeMap<String, Value>,
+    zone: Arc<dyn Zone>,
 }
 
 impl Env {
     pub fn new(results: BTreeMap<String, Value>, now: OffsetDateTime) -> Self {
         let mut values = results;
         values.insert("now".into(), Value::DateTime(now));
-        Self { values }
+        Self {
+            values,
+            zone: Arc::new(PARIS),
+        }
+    }
+
+    pub fn with_zone(mut self, zone: Arc<dyn Zone>) -> Self {
+        self.zone = zone;
+        self
     }
 }
 
@@ -333,6 +345,15 @@ impl Evaluator<'_> {
         args: Vec<Value>,
         span: Span,
     ) -> Result<Value, Diagnostic> {
+        if matches!(
+            function,
+            Function::DatesDay
+                | Function::DatesDaysBetween
+                | Function::DatesWeekday
+                | Function::DatesHour
+        ) {
+            return dates::call(function, &args, self.env.zone.as_ref(), span);
+        }
         let mut args = receiver.into_iter().chain(args);
         let subject = args.next().unwrap_or(Value::None);
         let second = args.next();
@@ -354,8 +375,16 @@ impl Evaluator<'_> {
             (Function::Int, Value::Int(n)) => Value::Int(n),
             (Function::Int, Value::Float(f)) => Value::Int(float_to_int(f.trunc(), span)?),
             (Function::Int, Value::Str(s)) => Value::Int(parse_int(&s, span)?),
-            (Function::Lower, Value::Str(s)) => self.string(s.to_lowercase(), span)?,
-            (Function::Upper, Value::Str(s)) => self.string(s.to_uppercase(), span)?,
+            (function @ (Function::Lower | Function::Upper), Value::Str(s)) => {
+                // Mapping is paid by the input's size before it runs.
+                self.charge(1 + s.len() / 64, span)?;
+                let mapped = if function == Function::Lower {
+                    s.to_lowercase()
+                } else {
+                    s.to_uppercase()
+                };
+                self.string(mapped, span)?
+            }
             (Function::StartsWith, Value::Str(s)) => match second {
                 Some(Value::Str(prefix)) => Value::Bool(s.starts_with(&prefix)),
                 _ => return Err(unchecked(span, "a non-string prefix")),
@@ -364,16 +393,6 @@ impl Evaluator<'_> {
                 Some(Value::Str(suffix)) => Value::Bool(s.ends_with(&suffix)),
                 _ => return Err(unchecked(span, "a non-string suffix")),
             },
-            (
-                Function::DatesDay
-                | Function::DatesDaysBetween
-                | Function::DatesWeekday
-                | Function::DatesHour,
-                _,
-            ) => {
-                let message = "the dates module is not available yet";
-                return Err(error(Code::Unsupported, message, span));
-            }
             _ => return Err(unchecked(span, "this argument")),
         })
     }

@@ -7,6 +7,7 @@
 //! values that may be `None`. The evaluator builds on the checked AST.
 
 pub mod check;
+pub mod dates;
 pub mod diagnostics;
 pub mod eval;
 pub mod schema;

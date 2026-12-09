@@ -6,6 +6,7 @@
 
 mod guard;
 pub mod ports;
+pub mod run;
 
 pub use guard::Permit;
 

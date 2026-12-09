@@ -23,6 +23,24 @@ pub(crate) trait Policy: Send + Sync {
 }
 
 impl Store {
+    /// Release an unstarted reservation and reverse its original usage charge.
+    /// A stale generation cannot release a newer reservation.
+    #[cfg(test)]
+    pub(crate) async fn recover_unstarted(
+        &self,
+        reservation: Reservation,
+    ) -> Result<bool, StoreError> {
+        self.write(move |tx| {
+            let generation = i64::try_from(reservation.generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let record: Option<(String,String)> = tx.query_row("SELECT persona_id,usage_bucket FROM dispatcher_reservation WHERE task_id=?1 AND generation=?2 AND session_id=?3 AND started=0", params![reservation.task_id,generation,reservation.session_id], |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
+            let Some((persona, bucket)) = record else { return Ok(false); };
+            if tx.execute("UPDATE task SET state='todo',lock_owner=NULL,lock_expiry=NULL,revision=revision+1 WHERE id=?1 AND state='running' AND lock_owner=?2 AND last_lock_generation=?3", params![reservation.task_id,reservation.session_id,generation])? != 1 { return Ok(false); }
+            if tx.execute("UPDATE dispatcher_usage SET deliveries=deliveries-1 WHERE persona_id=?1 AND bucket=?2 AND deliveries>0", params![persona,bucket])? != 1 { return Err(rusqlite::Error::InvalidQuery); }
+            if tx.execute("DELETE FROM dispatcher_reservation WHERE task_id=?1 AND generation=?2 AND session_id=?3 AND started=0", params![reservation.task_id,generation,reservation.session_id])? != 1 { return Err(rusqlite::Error::InvalidQuery); }
+            Ok(true)
+        }).await
+    }
+
     /// Mark the reserved generation started only while its task lock is live.
     pub(crate) async fn mark_started(
         &self,

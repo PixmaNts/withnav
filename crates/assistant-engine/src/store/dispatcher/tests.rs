@@ -107,6 +107,57 @@ async fn start_marker_rejects_superseded_or_repeated_generation() {
 }
 
 #[tokio::test]
+async fn unstarted_reservation_returns_todo_and_refunds_original_bucket_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/task.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/dispatcher.sql"))
+        .unwrap();
+    db.execute_batch("CREATE TABLE persona(id TEXT PRIMARY KEY,state TEXT NOT NULL); CREATE TABLE fixture_rights(persona TEXT PRIMARY KEY,allowed INTEGER NOT NULL); INSERT INTO persona VALUES ('p','enabled'); INSERT INTO fixture_rights VALUES ('p',1); INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence) VALUES ('t','t','d','task','x','todo','persona','p','owner','[]','[]');").unwrap();
+    let store = Store::start_writer(path.clone(), db, 4).unwrap();
+    let clock = Arc::new(ControlledClock::new(
+        UNIX_EPOCH + Duration::from_millis(1000),
+    ));
+    let Decision::Reserved(reservation) = store
+        .reserve_task(request("t", "s"), clock, Arc::new(FakePolicy))
+        .await
+        .unwrap()
+    else {
+        panic!("reservation expected")
+    };
+    assert!(store.recover_unstarted(reservation.clone()).await.unwrap());
+    assert!(!store.recover_unstarted(reservation).await.unwrap());
+    let reader = open_reader(&path).unwrap();
+    let state: (String, Option<String>, i64) = reader
+        .query_row(
+            "SELECT state,lock_owner,last_lock_generation FROM task WHERE id='t'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(state, ("todo".into(), None, 1));
+    assert_eq!(
+        reader
+            .query_row(
+                "SELECT deliveries FROM dispatcher_usage WHERE persona_id='p' AND bucket='hour'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        reader
+            .query_row("SELECT count(*) FROM dispatcher_reservation", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn dispatch_race_delivers_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");

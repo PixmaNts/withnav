@@ -93,6 +93,12 @@ export type AppState = {
   trace: TraceEntry[]
   model_configured: boolean
   mails: Mail[]
+  /**
+   * The newer features the server says it has (task_actions, workflow_toggle, conversation, ask). An empty list means
+   * none. null when the field is absent: the page then checks each route with OPTIONS instead. A present field that
+   * isn't a list counts as empty.
+   */
+  capabilities: string[] | null
 }
 
 /** What POST /api/digest answered. sent_to_model is the exact request body the server posted to the model, if any. */
@@ -157,21 +163,24 @@ export function normalize(v: Record<string, unknown>): AppState {
     trace: list<TraceEntry>(v.trace),
     model_configured: v.model_configured === true,
     mails: list<Mail>(v.mails),
+    capabilities: v.capabilities === undefined ? null : list<unknown>(v.capabilities).filter((c): c is string => typeof c === "string"),
   }
 }
 
 /**
- * Whether the server has a route, learnt without running it: axum 0.8 answers OPTIONS on a registered path with 405
- * and an Allow header listing its methods, and with 404 and no Allow on an unknown path (checked on the 2026-12
- * router). "unknown" when the answer says neither (network error, a proxy, a 2xx without Allow).
+ * Whether the server has a route, learnt without running it, for a state that has no capabilities field: axum 0.8
+ * answers OPTIONS on a registered path with 405 and an Allow header listing its methods, and with 404 on an unknown
+ * path (checked on the 2026-12 router). 405 or 2xx with the method in Allow: there. 404, or 405 without it: absent.
+ * Anything else (no answer, a 5xx, a 2xx without the method) is "unknown", never taken as there nor as absent.
  */
 export type Support = "yes" | "no" | "unknown"
 export async function probe(path: string, method: "POST" | "GET" = "POST"): Promise<Support> {
   let res: Response
   try { res = await fetch(path, { method: "OPTIONS", cache: "no-store" }) } catch { return "unknown" }
-  const allow = res.headers.get("allow")
-  if (allow !== null) return allow.split(",").map((m) => m.trim().toUpperCase()).includes(method) ? "yes" : "no"
-  return res.status === 404 ? "no" : "unknown"
+  const allow = (res.headers.get("allow") ?? "").split(",").map((m) => m.trim().toUpperCase())
+  if ((res.status === 405 || res.ok) && allow.includes(method)) return "yes"
+  if (res.status === 404 || res.status === 405) return "no"
+  return "unknown"
 }
 
 async function call(path: string, init?: RequestInit): Promise<Result<Record<string, unknown>>> {

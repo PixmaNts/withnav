@@ -103,10 +103,12 @@ function Brand() {
 }
 
 function RefreshButton({ compact }: { compact?: boolean }) {
-  const { refresh, refreshing, loadError, load } = useStore()
+  const { refresh, refreshing, loadError, load, routes, recheck } = useStore()
+  // Route checks that got no clear answer are asked again too (OPTIONS only, and only without a capabilities field).
+  const again = () => { void refresh(); const vague = (Object.keys(routes) as (keyof typeof routes)[]).filter((r) => routes[r] === "unknown"); if (vague.length) void recheck(vague) }
   return (
     <div className="flex flex-col gap-1">
-      <Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={refreshing} className={cn(!compact && "w-full justify-start")}>
+      <Button variant="ghost" size="sm" onClick={again} disabled={refreshing} className={cn(!compact && "w-full justify-start")}>
         <ArrowClockwiseIcon aria-hidden className={cn(refreshing && "animate-spin motion-reduce:animate-none")} />{refreshing ? "Actualisation…" : "Actualiser"}
       </Button>
       {load === "ready" && loadError && !compact && <p role="status" className="m-0 px-2 text-meta text-destructive [overflow-wrap:anywhere]">Dernière actualisation échouée : {loadError}. L’écran montre l’état lu avant.</p>}

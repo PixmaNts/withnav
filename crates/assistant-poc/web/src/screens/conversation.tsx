@@ -7,10 +7,10 @@ import { Label } from "@/components/ui/label"
 import { ArrowClockwiseIcon } from "@phosphor-icons/react"
 import type { ConversationLine } from "../api"
 import { useStore, type Card, type Msg } from "../store"
-import { Loading, Pill, WorkflowSteps, plural, stamp } from "../ui"
+import { Loading, Pill, Unverified, WorkflowSteps, plural, stamp } from "../ui"
 
 export function Conversation() {
-  const { app, messages, cards, current, proposing, deciding, serverMayHold, propose, transcript, loadTranscript } = useStore()
+  const { app, messages, cards, current, proposing, deciding, serverMayHold, propose, transcript, loadTranscript, recheck } = useStore()
   const [text, setText] = useState("")
   const [error, setError] = useState("")
   const input = useRef<HTMLTextAreaElement>(null)
@@ -44,6 +44,9 @@ export function Conversation() {
       <div role="log" aria-label="Conversation avec l’assistant" aria-busy={proposing}
         className="flex min-h-48 flex-1 flex-col gap-4 overflow-auto rounded-xl border bg-card p-3 @lg:p-4">
         {reading ? <Loading rows={2} label="Lecture de la conversation enregistrée" /> : <>
+          {transcript.status === "unverified" && (
+            <div className="self-center"><Unverified what="Conversation enregistrée" checking={false} onRetry={() => void recheck(["conversation"])} /></div>
+          )}
           {transcript.status === "error" && (
             <div role="alert" className="flex flex-col items-start gap-2 self-center rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]">
               <span className="flex items-start gap-2"><WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive" />Conversation enregistrée illisible : {transcript.error} Les messages d’avant ne sont pas affichés.</span>
@@ -59,7 +62,9 @@ export function Conversation() {
           {history.length === 0 && messages.length === 0 ? (
             <p className="m-auto max-w-sm text-center text-muted-foreground">{saved
               ? "Aucun message. Décrivez une règle ; rien ne s’active sans votre approbation. Le serveur enregistre la conversation, mais garde la proposition en attente en mémoire seulement : elle disparaît s’il redémarre. Une règle approuvée, elle, est enregistrée."
-              : "Aucun message. Décrivez une règle ; rien ne s’active sans votre approbation. La conversation n’est gardée que dans cet onglet. Le serveur garde en mémoire la dernière proposition en attente, sans l’enregistrer : elle disparaît s’il redémarre. Une règle approuvée, elle, est enregistrée."}</p>
+              : transcript.status === "unverified" || transcript.status === "error"
+                ? "Aucun message dans cet onglet. Décrivez une règle ; rien ne s’active sans votre approbation."
+                : "Aucun message. Décrivez une règle ; rien ne s’active sans votre approbation. La conversation n’est gardée que dans cet onglet. Le serveur garde en mémoire la dernière proposition en attente, sans l’enregistrer : elle disparaît s’il redémarre. Une règle approuvée, elle, est enregistrée."}</p>
           ) : messages.map((m) => <Message key={m.id} m={m} card={m.proposal !== undefined ? cards[m.proposal] : undefined} />)}
         </>}
         {proposing && <p className="shimmer m-0 text-muted-foreground">L’assistant prépare une proposition… (jusqu’à deux appels au modèle)</p>}

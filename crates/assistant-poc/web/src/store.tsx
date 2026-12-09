@@ -25,26 +25,32 @@ export type Card = {
 type Activity = { busy: boolean; note: Note | null }
 
 /**
- * Routes a newer server adds. Whether they exist is learnt without running them: an OPTIONS request, which axum
- * answers with 405 and "Allow: POST" on a registered POST route and with 404 on an unknown path (checked on the
- * 2026-12 router), so no decision, question or model call is ever sent to find out. A control shows only after a
- * "yes". When the answer is not conclusive ("unknown"), the control stays hidden and the screen says it could not be
- * checked, with a button that asks OPTIONS again. A 404 or 405 without a handler's {error} body on the owner's own
- * click still hides that route's control; a handler's own 404, a 5xx or a lost answer stays a visible error.
+ * Routes a newer server adds. When the state carries a capabilities list, it alone decides and no OPTIONS request is
+ * sent; an empty list means none. Without that field, each route is checked with OPTIONS, which never runs a handler:
+ * no decision, question or model call is sent to find out. A control shows only after a "yes". An inconclusive check
+ * ("unknown") keeps the control hidden and the screen offers to check again. A 404 or 405 without a handler's {error}
+ * body on the owner's own click still hides that route's control; a handler's own 404, a 5xx or a lost answer stays a
+ * visible error.
  */
-export type Route = "done" | "reopen" | "enable" | "disable" | "ask"
-const PROBES: Record<Route, string> = {
+export type Route = "done" | "reopen" | "enable" | "disable" | "ask" | "conversation"
+const PROBES: Record<Route, { path: string; method: "GET" | "POST"; capability: string }> = {
   // Any id matches the route pattern; OPTIONS never reaches the handler, so no task or workflow is touched.
-  done: "/api/tasks/_/done", reopen: "/api/tasks/_/reopen",
-  enable: "/api/workflows/_/enable", disable: "/api/workflows/_/disable", ask: "/api/ask",
+  done: { path: "/api/tasks/_/done", method: "POST", capability: "task_actions" },
+  reopen: { path: "/api/tasks/_/reopen", method: "POST", capability: "task_actions" },
+  enable: { path: "/api/workflows/_/enable", method: "POST", capability: "workflow_toggle" },
+  disable: { path: "/api/workflows/_/disable", method: "POST", capability: "workflow_toggle" },
+  ask: { path: "/api/ask", method: "POST", capability: "ask" },
+  conversation: { path: "/api/conversation", method: "GET", capability: "conversation" },
 }
+const ROUTES = Object.keys(PROBES) as Route[]
 export type Routes = Record<Route, Support | "checking">
 
 /**
- * The saved transcript, read once on load with a GET. "unavailable": the server has no such route (404/405), so the
- * conversation lives in this tab only, as before. "error": the route answered with another failure or not at all.
+ * The saved transcript, read with a GET once the server is known to keep one. "unavailable": it keeps none (no
+ * capability, or its route is absent), so the conversation lives in this tab only, as before. "unverified": the
+ * OPTIONS check was inconclusive. "error": the read answered with another failure or not at all.
  */
-export type Transcript = { status: "loading" | "ready" | "unavailable" | "error"; lines: ConversationLine[]; error: string }
+export type Transcript = { status: "loading" | "ready" | "unavailable" | "unverified" | "error"; lines: ConversationLine[]; error: string }
 
 /** The latest question asked from this tab; kept here so it survives a change of screen, never saved. */
 export type AskView = { busy: boolean; question: string; result: { ok: true; value: Answer } | AskFailure | null }
@@ -113,7 +119,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [mail, setMail] = useState<Store["mail"]>({ busy: false, note: null, read: false })
   const [replay, setReplay] = useState<Store["replay"]>({ busy: false, note: null, target: null })
   const [missing, setMissing] = useState<Store["missing"]>({})
-  const [routes, setRoutes] = useState<Routes>({ done: "checking", reopen: "checking", enable: "checking", disable: "checking", ask: "checking" })
+  // OPTIONS results, used only while the state has no capabilities field.
+  const [probed, setProbed] = useState<Routes>(() => Object.fromEntries(ROUTES.map((r) => [r, "checking"])) as Routes)
   const [taskOps, setTaskOps] = useState<Record<string, Activity>>({})
   const [workflowOps, setWorkflowOps] = useState<Record<string, Activity>>({})
   const [transcript, setTranscript] = useState<Transcript>({ status: "loading", lines: [], error: "" })
@@ -151,20 +158,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
   useEffect(() => { void refresh() }, [refresh])
 
+  const caps = app?.capabilities
+  // undefined: the state isn't read yet; null: no capabilities field, so OPTIONS decides.
+  const routes = useMemo<Routes>(() => (caps === undefined ? probed
+    : caps === null ? probed
+      : Object.fromEntries(ROUTES.map((r) => [r, caps.includes(PROBES[r].capability) ? "yes" : "no"])) as Routes), [caps, probed])
+  const fallback = caps === null
+  const fallbackRef = useRef(fallback)
+  fallbackRef.current = fallback
+  const checkRoutes = useCallback(async (list: Route[]) => {
+    setProbed((r) => ({ ...r, ...Object.fromEntries(list.map((x) => [x, "checking"])) }))
+    const found = await Promise.all(list.map(async (x) => [x, await probe(PROBES[x].path, PROBES[x].method)] as const))
+    setProbed((r) => ({ ...r, ...Object.fromEntries(found) }))
+  }, [])
+  // Checked once the state is read and only if it has no capabilities field; never when it does.
+  const probedOnce = useRef(false)
   useEffect(() => {
-    let live = true
-    for (const route of Object.keys(PROBES) as Route[]) {
-      void probe(PROBES[route]).then((v) => { if (live) setRoutes((r) => ({ ...r, [route]: v })) })
-    }
-    return () => { live = false }
-  }, [])
+    if (!fallback || probedOnce.current) return
+    probedOnce.current = true
+    void checkRoutes(ROUTES)
+  }, [fallback, checkRoutes])
   const has = useCallback((route: Route) => !missing[route] && routes[route] === "yes", [missing, routes])
-  /** Asks OPTIONS again for routes whose check was not conclusive; never sends the action itself. */
-  const recheck = useCallback(async (list: Route[]) => {
-    setRoutes((r) => ({ ...r, ...Object.fromEntries(list.map((x) => [x, "checking"])) }))
-    const found = await Promise.all(list.map(async (x) => [x, await probe(PROBES[x])] as const))
-    setRoutes((r) => ({ ...r, ...Object.fromEntries(found) }))
-  }, [])
+  /** Asks OPTIONS again for routes whose check was not conclusive; never sends the action, and never with capabilities. */
+  const recheck = useCallback(async (list: Route[]) => { if (fallbackRef.current) await checkRoutes(list) }, [checkRoutes])
 
   const propose = useCallback(async (message: string) => {
     // Until the saved conversation is read, a new message could be counted twice: once in it, once in this tab.
@@ -319,10 +335,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setMissing((m) => ({ ...m, [route]: true }))
       note = { tone: "muted", text: `Ce serveur ne connaît pas encore cette action (HTTP ${r.status}) : rien n’a changé, le bouton est masqué.` }
     } else if (r.uncertain) note = await unknownOutcome(what, r.error)
-    else note = { tone: "bad", text: `${what} impossible : ${r.error}` }
+    else if (r.status === 404) {
+      // The handler's own 404: this item is no longer on the server. The state is read again so the screen matches it.
+      const fresh = await refresh()
+      note = { tone: "bad", text: `${what} impossible : ${r.error} ${fresh ? "État relu." : "L’état n’a pas pu être relu ; réessayez « Actualiser »."}` }
+    } else note = { tone: "bad", text: `${what} impossible : ${r.error}` }
     busyItems.current.delete(key)
     set((o) => ({ ...o, [key.slice(key.indexOf(":") + 1)]: { busy: false, note } }))
-  }, [unknownOutcome])
+  }, [unknownOutcome, refresh])
 
   const setTask = useCallback((id: string, done: boolean) => act(done ? "done" : "reopen", `task:${id}`, setTaskOps,
     () => (done ? api.taskDone(id) : api.taskReopen(id)), done ? "Clôture de la tâche" : "Réouverture de la tâche", (fresh) => {
@@ -349,10 +369,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // The server already holds what this tab said before the read: keep only this tab's own notes from then.
       setMessages((l) => l.filter((m) => m.id > before || m.who === "system"))
       setTranscript({ status: "ready", lines: r.value, error: "" })
-    } else if (r.unsupported) setTranscript({ status: "unavailable", lines: [], error: "" })
-    else setTranscript((t) => ({ status: "error", lines: t.lines, error: r.error }))
+    } else if (r.unsupported) {
+      setMissing((m) => ({ ...m, conversation: true }))
+      setTranscript({ status: "unavailable", lines: [], error: "" })
+    } else setTranscript((t) => ({ status: "error", lines: t.lines, error: r.error }))
   }, [])
-  useEffect(() => { void loadTranscript() }, [loadTranscript])
+  // Read only once the server is known to keep a conversation; an older server gets no GET it doesn't know.
+  const conversationRoute = missing.conversation ? "no" : routes.conversation
+  const loadedOnce = useRef(false)
+  useEffect(() => {
+    if (conversationRoute === "yes") {
+      if (!loadedOnce.current) { loadedOnce.current = true; void loadTranscript() }
+    } else if (conversationRoute === "no") setTranscript({ status: "unavailable", lines: [], error: "" })
+    else if (conversationRoute === "unknown") setTranscript((t) => ({ ...t, status: "unverified" }))
+    else if (!loadedOnce.current) setTranscript((t) => ({ ...t, status: "loading" }))
+  }, [conversationRoute, loadTranscript])
 
   const runAsk = useCallback(async (question: string) => {
     if (askRef.current) return

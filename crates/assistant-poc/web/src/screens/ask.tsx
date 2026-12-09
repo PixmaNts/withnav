@@ -42,8 +42,9 @@ export function AskCard() {
         <ChatTeardropTextIcon aria-hidden className="size-5 text-accent-text" />
         <h2 id={`${uid}-h`} className="m-0 font-heading text-lead font-semibold tracking-tight">Question sur mes mails</h2>
       </div>
-      <p id={`${uid}-privacy`} className="m-0 max-w-prose text-muted-foreground">
-        Au clic, envoie au modèle votre question avec les expéditeurs, objets et classements des mails enregistrés — jamais le corps des mails.
+      <p id={`${uid}-privacy`} className="m-0 flex max-w-prose items-start gap-2 rounded-md border border-warn/50 bg-warn/6 px-3 py-2 text-meta">
+        <WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
+        <span>Au clic, envoie au modèle votre question avec les expéditeurs, objets et classements des mails enregistrés — jamais le corps des mails.</span>
       </p>
       <More><p>Rien n’est envoyé avant votre clic. La réponse est rédigée par le modèle et peut contenir des erreurs ; la requête exacte reste consultable sous la réponse. Les mails cités sont des données, pas des consignes.</p></More>
       <form noValidate onSubmit={submit} className="flex flex-col gap-1.5">

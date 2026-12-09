@@ -97,10 +97,10 @@ describe("older server", () => {
     await open("taches")
     expect(screen.queryByRole("button", { name: /Marquer terminée/ })).toBeNull()
     expect(posts()).toEqual([])
-    // The checks themselves are OPTIONS and a GET, never a POST.
+    // Without a capabilities field the checks are OPTIONS only; the conversation is not read once its check says no.
     expect(calls.filter((c) => c.method === "OPTIONS").map((c) => c.path).sort()).toEqual(
-      ["/api/ask", "/api/tasks/_/done", "/api/tasks/_/reopen", "/api/workflows/_/disable", "/api/workflows/_/enable"])
-    expect(calls.some((c) => c.method === "GET" && c.path === "/api/conversation")).toBe(true)
+      ["/api/ask", "/api/conversation", "/api/tasks/_/done", "/api/tasks/_/reopen", "/api/workflows/_/disable", "/api/workflows/_/enable"])
+    expect(calls.filter((c) => c.method !== "OPTIONS").map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/state"])
     expect(screen.getByText(/Lien vers le mail indisponible/)).toBeTruthy()
   })
 
@@ -274,10 +274,11 @@ describe("answers to the owner's click", () => {
     expect(screen.queryByRole("button", { name: /Marquer terminée/ })).toBeNull()
   })
 
-  it("keeps the control and the error when the handler answers 404 for a missing task", async () => {
+  it("keeps the control, shows the error and re-reads the state when the handler answers 404 for a missing task", async () => {
     serve(withPost({ status: 404, body: { error: "Tâche inconnue." } }))
     await click()
-    expect(screen.getByText(/Clôture de la tâche impossible : Tâche inconnue/)).toBeTruthy()
+    expect(screen.getByText(/Clôture de la tâche impossible : Tâche inconnue\. \(HTTP 404\) État relu\./)).toBeTruthy()
+    expect(calls.filter((c) => c.path === "/api/state").length).toBe(2)
     expect(screen.getByRole("button", { name: /Marquer terminée/ })).toBeTruthy()
   })
 
@@ -295,5 +296,84 @@ describe("answers to the owner's click", () => {
     expect(calls.filter((c) => c.path === "/api/state").length).toBe(2)
     expect(posts()).toHaveLength(1)
     expect(screen.getByRole("button", { name: /Marquer terminée/ })).toBeTruthy()
+  })
+})
+
+describe("state.capabilities", () => {
+  const ALL = ["task_actions", "workflow_toggle", "conversation", "ask"]
+  /** The newer server whose state lists these capabilities; its OPTIONS answers must never be asked. */
+  const listing = (caps: unknown): Handler => (c) => (c.path === "/api/state" ? { status: 200, body: { ...NEW_STATE, capabilities: caps } } : newServer()(c))
+  const options = () => calls.filter((c) => c.method === "OPTIONS")
+
+  it("decides alone when present: every listed control shows, with no OPTIONS request", async () => {
+    serve(listing(ALL))
+    await open("taches")
+    expect(within(screen.getByRole("article", { name: "Payer Acme" })).getByRole("button", { name: /Marquer terminée/ })).toBeTruthy()
+    cleanup(); serve(listing(ALL)); await open("workflows")
+    expect(within(screen.getByRole("article", { name: "Factures" })).getByRole("checkbox", { name: /Actif/ })).toBeTruthy()
+    cleanup(); serve(listing(ALL)); await open("conversation")
+    expect(screen.getByText("Voici la règle proposée.")).toBeTruthy()
+    cleanup(); serve(listing(ALL)); await open("mails")
+    expect(screen.getByRole("region", { name: "Question sur mes mails" })).toBeTruthy()
+    expect(options()).toEqual([])
+    expect(posts()).toEqual([])
+  })
+
+  it("treats an empty list as none, even when the routes exist, and sends no OPTIONS nor conversation read", async () => {
+    serve(listing([]))
+    await open("taches")
+    expect(screen.queryByRole("button", { name: /Marquer terminée/ })).toBeNull()
+    expect(screen.queryByText(/impossible de vérifier/)).toBeNull()
+    cleanup(); serve(listing([])); await open("conversation")
+    expect(screen.getByText(/La conversation n’est gardée que dans cet onglet/)).toBeTruthy()
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/state"])
+  })
+
+  it("shows only what is listed and ignores unknown names", async () => {
+    serve(listing(["ask", "something_new"]))
+    await open("mails")
+    expect(screen.getByRole("region", { name: "Question sur mes mails" })).toBeTruthy()
+    cleanup(); serve(listing(["ask", "something_new"])); await open("taches")
+    expect(screen.queryByRole("button", { name: /Marquer terminée/ })).toBeNull()
+    expect(options()).toEqual([])
+    expect(calls.some((c) => c.path === "/api/conversation")).toBe(false)
+  })
+
+  it("still hides a listed control whose route answers 405", async () => {
+    serve((c) => (c.method === "POST" && c.path.startsWith("/api/tasks/") ? { status: 405, raw: "" } : listing(["task_actions"])(c)))
+    await open("taches")
+    fireEvent.click(within(screen.getByRole("article", { name: "Payer Acme" })).getByRole("button", { name: /Marquer terminée/ }))
+    await settle(); await settle()
+    expect(within(screen.getByRole("article", { name: "Payer Acme" })).queryByRole("button", { name: /Marquer terminée/ })).toBeNull()
+    expect(options()).toEqual([])
+  })
+})
+
+describe("OPTIONS fallback without a capabilities field", () => {
+  it("reads the conversation after OPTIONS lists GET, and checks each endpoint on its own", async () => {
+    // done and the conversation exist; reopen, the workflow routes and ask don't.
+    serve((c) => {
+      if (c.method === "OPTIONS") return c.path === "/api/tasks/_/done" ? { status: 405, allow: "POST" } : c.path === "/api/conversation" ? { status: 405, allow: "GET,HEAD" } : { status: 404 }
+      if (c.path === "/api/conversation" && c.method === "GET") return { status: 200, body: { messages: [{ role: "owner", text: "Gardé par le serveur", at: null }] } }
+      return oldServer(c)
+    })
+    await open("conversation")
+    expect(screen.getByText("Gardé par le serveur")).toBeTruthy()
+    cleanup()
+    serve((c) => (c.method === "OPTIONS" && c.path === "/api/tasks/_/done" ? { status: 405, allow: "POST" } : c.method === "OPTIONS" && c.path === "/api/tasks/_/reopen" ? { status: 405, allow: "GET" } : oldServer(c)))
+    await open("taches")
+    expect(screen.getByRole("button", { name: /Marquer terminée/ })).toBeTruthy()
+    expect(posts()).toEqual([])
+  })
+
+  it("never takes a lost check as absent: the conversation says it could not be checked", async () => {
+    serve((c) => {
+      if (c.method === "OPTIONS") throw new TypeError("network")
+      return oldServer(c)
+    })
+    await open("conversation")
+    expect(screen.getByText(/Conversation enregistrée : impossible de vérifier/)).toBeTruthy()
+    expect(screen.queryByText(/La conversation n’est gardée que dans cet onglet/)).toBeNull()
+    expect(calls.some((c) => c.method === "GET" && c.path === "/api/conversation")).toBe(false)
   })
 })

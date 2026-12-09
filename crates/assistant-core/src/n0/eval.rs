@@ -6,10 +6,16 @@
 //! Evaluation is bounded twice. The parser bounds the expression (bytes, tokens, nodes, depth),
 //! and the evaluator counts steps: one per node evaluated, plus the size of every value copied out
 //! of the inputs. `any`/`all` over input lists is where unbounded work could come from: nested
-//! generators over lists of a few thousand items multiply.
+//! generators over lists of a few thousand items multiply. A string an operation produces is also
+//! bounded, since `upper()` can grow text (`"ŉ".upper()` is 3 bytes for 2).
+//!
+//! Arithmetic follows CPython: `/` always gives a float, `//` and `%` round towards negative
+//! infinity and take the divisor's sign, `round` rounds half to even, and division by zero fails.
+//! CPython integers are unbounded; N0 holds 64 bits and fails the step on overflow instead of
+//! computing a different value.
 
 use super::diagnostics::{Code, Diagnostic, Span};
-use super::syntax::{CmpOp, Expr, Kind, Logic};
+use super::syntax::{BinOp, CmpOp, Expr, Function, Kind, Logic};
 use super::value::Value;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -57,6 +63,7 @@ pub fn evaluate(expr: &Expr, env: &Env, limits: &Limits) -> Result<Value, Diagno
         env,
         bindings: Vec::new(),
         steps: limits.steps,
+        string_bytes: limits.string_bytes,
     };
     evaluator.eval(expr)
 }
@@ -89,6 +96,7 @@ struct Evaluator<'a> {
     /// `any`/`all` loop variables, innermost last.
     bindings: Vec<(String, Value)>,
     steps: usize,
+    string_bytes: usize,
 }
 
 impl Evaluator<'_> {
@@ -98,6 +106,17 @@ impl Evaluator<'_> {
             error(Code::LimitSteps, message, span)
         })?;
         Ok(())
+    }
+
+    /// Bound and pay for a string an operation produced.
+    fn string(&mut self, text: String, span: Span) -> Result<Value, Diagnostic> {
+        if text.len() > self.string_bytes {
+            let message = format!("a computed string exceeds {} bytes", self.string_bytes);
+            return Err(error(Code::LimitSize, message, span));
+        }
+        let value = Value::Str(text);
+        self.charge(weight(&value), span)?;
+        Ok(value)
     }
 
     /// The value an access path (`fields.a["b"][0]`) designates, without copying the containers
@@ -187,10 +206,15 @@ impl Evaluator<'_> {
                     _ => return Err(unchecked(span, "this index")),
                 }
             }
+            Kind::Neg(operand) => match self.eval(operand)? {
+                Value::Int(n) => Value::Int(n.checked_neg().ok_or_else(|| overflow(span))?),
+                Value::Float(f) => Value::Float(-f),
+                _ => return Err(unchecked(span, "`-` of a non-number")),
+            },
             Kind::Not(operand) => Value::Bool(!self.boolean(operand)?),
-            Kind::Neg(_) | Kind::Binary(..) | Kind::Call { .. } => {
-                let message = "arithmetic and calls are not evaluated yet";
-                return Err(error(Code::Unsupported, message, span));
+            Kind::Binary(op, a, b) => {
+                let (a, b) = (self.eval(a)?, self.eval(b)?);
+                arithmetic(*op, a, b, span)?
             }
             Kind::Logic(op, a, b) => {
                 let left = self.boolean(a)?;
@@ -217,6 +241,18 @@ impl Evaluator<'_> {
                 } else {
                     self.eval(orelse)?
                 }
+            }
+            Kind::Call {
+                function,
+                receiver,
+                args,
+            } => {
+                let receiver = receiver.as_deref().map(|r| self.eval(r)).transpose()?;
+                let args = args
+                    .iter()
+                    .map(|a| self.eval(a))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.call(*function, receiver, args, span)?
             }
             Kind::Quantifier {
                 all,
@@ -289,6 +325,58 @@ impl Evaluator<'_> {
         }
         Ok(Value::Bool(all))
     }
+
+    fn call(
+        &mut self,
+        function: Function,
+        receiver: Option<Value>,
+        args: Vec<Value>,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let mut args = receiver.into_iter().chain(args);
+        let subject = args.next().unwrap_or(Value::None);
+        let second = args.next();
+        Ok(match (function, subject) {
+            (_, Value::None) => return Err(none_read(span)),
+            (Function::Len, Value::Str(s)) => Value::Int(s.chars().count() as i64),
+            (Function::Len, Value::List(items)) => Value::Int(items.len() as i64),
+            (Function::Abs, Value::Int(n)) => {
+                Value::Int(n.checked_abs().ok_or_else(|| overflow(span))?)
+            }
+            (Function::Abs, Value::Float(f)) => Value::Float(f.abs()),
+            (Function::Round, Value::Int(n)) => Value::Int(n),
+            (Function::Round, Value::Float(f)) => {
+                Value::Int(float_to_int(f.round_ties_even(), span)?)
+            }
+            (Function::Str, Value::Str(s)) => Value::Str(s),
+            (Function::Str, Value::Int(n)) => Value::Str(n.to_string()),
+            (Function::Str, Value::Bool(b)) => Value::Str(if b { "True" } else { "False" }.into()),
+            (Function::Int, Value::Int(n)) => Value::Int(n),
+            (Function::Int, Value::Float(f)) => Value::Int(float_to_int(f.trunc(), span)?),
+            (Function::Int, Value::Str(s)) => Value::Int(parse_int(&s, span)?),
+            (Function::Lower, Value::Str(s)) => self.string(s.to_lowercase(), span)?,
+            (Function::Upper, Value::Str(s)) => self.string(s.to_uppercase(), span)?,
+            (Function::StartsWith, Value::Str(s)) => match second {
+                Some(Value::Str(prefix)) => Value::Bool(s.starts_with(&prefix)),
+                _ => return Err(unchecked(span, "a non-string prefix")),
+            },
+            (Function::EndsWith, Value::Str(s)) => match second {
+                Some(Value::Str(suffix)) => Value::Bool(s.ends_with(&suffix)),
+                _ => return Err(unchecked(span, "a non-string suffix")),
+            },
+            (
+                Function::DatesDay
+                | Function::DatesDaysBetween
+                | Function::DatesWeekday
+                | Function::DatesHour,
+                _,
+            ) => {
+                let message = "the dates module is not available yet";
+                return Err(error(Code::Unsupported, message, span));
+            }
+            _ => return Err(unchecked(span, "this argument")),
+        })
+    }
 }
 
 fn base_span(expr: &Expr) -> Span {
@@ -300,6 +388,15 @@ fn base_span(expr: &Expr) -> Span {
 
 fn none_read(span: Span) -> Diagnostic {
     error(Code::ValueError, "this value is None", span)
+}
+
+fn overflow(span: Span) -> Diagnostic {
+    let message = "integer result exceeds 64 bits; CPython would compute a larger integer";
+    error(Code::Overflow, message, span)
+}
+
+fn zero_division(span: Span) -> Diagnostic {
+    error(Code::ZeroDivision, "division by zero", span)
 }
 
 /// CPython's sequence index: negative counts from the end; out of range fails.
@@ -315,12 +412,166 @@ fn list_index(items: &[Value], index: i64, span: Span) -> Result<&Value, Diagnos
         })
 }
 
+fn float_to_int(f: f64, span: Span) -> Result<i64, Diagnostic> {
+    if f.is_nan() {
+        return Err(error(
+            Code::ValueError,
+            "cannot convert NaN to an integer",
+            span,
+        ));
+    }
+    // Every integral float in [-2^63, 2^63) converts exactly.
+    if f < -((1u64 << 63) as f64) || f >= (1u64 << 63) as f64 {
+        return Err(overflow(span));
+    }
+    Ok(f as i64)
+}
+
+/// CPython's `int(text)` in base 10 for ASCII text: surrounding whitespace (space, `\t`, `\n`,
+/// `\r`, `\x0b`, `\x0c`; CPython 3.14.10 refuses `\x1c`–`\x1f` here), one sign, digits with
+/// single underscores between them, at most 4300 digits (CPython's default
+/// `sys.get_int_max_str_digits()`). Non-ASCII digits and spaces, which CPython also accepts, are
+/// refused rather than misread.
+fn parse_int(text: &str, span: Span) -> Result<i64, Diagnostic> {
+    let invalid = || {
+        // The text may be private input: quote only its start.
+        let shown: String = text.chars().take(32).collect();
+        let more = if text.len() > shown.len() { "..." } else { "" };
+        let message = format!("invalid literal for int(): {shown:?}{more}");
+        error(Code::ValueError, message, span)
+    };
+    if !text.is_ascii() {
+        let message = "int() of non-ASCII text is not supported";
+        return Err(error(Code::Unsupported, message, span));
+    }
+    let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c');
+    let trimmed = text.trim_matches(space);
+    let (negative, digits) = match trimmed.as_bytes().first() {
+        Some(b'-') => (true, &trimmed[1..]),
+        Some(b'+') => (false, &trimmed[1..]),
+        _ => (false, trimmed),
+    };
+    let bytes = digits.as_bytes();
+    let well_formed = !bytes.is_empty()
+        && bytes.iter().all(|b| b.is_ascii_digit() || *b == b'_')
+        && bytes[0] != b'_'
+        && bytes[bytes.len() - 1] != b'_'
+        && !digits.contains("__");
+    if !well_formed {
+        return Err(invalid());
+    }
+    if bytes.iter().filter(|b| b.is_ascii_digit()).count() > 4300 {
+        let message = "int() of text longer than 4300 digits";
+        return Err(error(Code::ValueError, message, span));
+    }
+    let mut value: i64 = 0;
+    for b in bytes.iter().filter(|b| b.is_ascii_digit()) {
+        let digit = i64::from(b - b'0');
+        value = value
+            .checked_mul(10)
+            .and_then(|v| {
+                if negative {
+                    v.checked_sub(digit)
+                } else {
+                    v.checked_add(digit)
+                }
+            })
+            .ok_or_else(|| overflow(span))?;
+    }
+    Ok(value)
+}
+
 fn as_float(value: &Value) -> Option<f64> {
     match value {
         Value::Int(n) => Some(*n as f64),
         Value::Float(f) => Some(*f),
         _ => None,
     }
+}
+
+/// CPython's binary arithmetic on ints and floats; an int meets a float as a float.
+fn arithmetic(op: BinOp, a: Value, b: Value, span: Span) -> Result<Value, Diagnostic> {
+    if let (Value::Int(x), Value::Int(y)) = (&a, &b) {
+        let (x, y) = (*x, *y);
+        let checked = match op {
+            BinOp::Add => x.checked_add(y),
+            BinOp::Sub => x.checked_sub(y),
+            BinOp::Mul => x.checked_mul(y),
+            BinOp::Div => return int_true_division(x, y, span),
+            BinOp::FloorDiv | BinOp::Mod if y == 0 => return Err(zero_division(span)),
+            BinOp::FloorDiv => x.checked_div(y).map(|q| {
+                if x % y != 0 && ((x < 0) != (y < 0)) {
+                    q - 1
+                } else {
+                    q
+                }
+            }),
+            // `i64::MIN % -1` is 0 in CPython; Rust's checked remainder reports it as overflow.
+            BinOp::Mod if y == -1 => Some(0),
+            BinOp::Mod => x.checked_rem(y).map(|r| {
+                if r != 0 && ((r < 0) != (y < 0)) {
+                    r + y
+                } else {
+                    r
+                }
+            }),
+        };
+        return checked.map(Value::Int).ok_or_else(|| overflow(span));
+    }
+    let (Some(x), Some(y)) = (as_float(&a), as_float(&b)) else {
+        return Err(unchecked(span, "arithmetic on non-numbers"));
+    };
+    Ok(Value::Float(match op {
+        BinOp::Add => x + y,
+        BinOp::Sub => x - y,
+        BinOp::Mul => x * y,
+        BinOp::Div if y == 0.0 => return Err(zero_division(span)),
+        BinOp::Div => x / y,
+        BinOp::FloorDiv | BinOp::Mod if y == 0.0 => return Err(zero_division(span)),
+        BinOp::FloorDiv => float_div_mod(x, y).0,
+        BinOp::Mod => float_div_mod(x, y).1,
+    }))
+}
+
+/// `int / int`. Both operands within 2^53 convert to floats exactly, so one IEEE division is the
+/// correctly rounded quotient CPython computes. Beyond that, CPython's exact algorithm is not
+/// reproduced, so the step fails rather than risk a different last bit.
+fn int_true_division(x: i64, y: i64, span: Span) -> Result<Value, Diagnostic> {
+    const EXACT: u64 = 1 << 53;
+    if y == 0 {
+        return Err(zero_division(span));
+    }
+    if x.unsigned_abs() > EXACT || y.unsigned_abs() > EXACT {
+        let message = "true division of integers beyond 2^53 is not supported";
+        return Err(error(Code::Unsupported, message, span));
+    }
+    Ok(Value::Float(x as f64 / y as f64))
+}
+
+/// CPython's `divmod` for floats (`Objects/floatobject.c`, `_float_div_mod`), step for step, so
+/// `//` and `%` give the same bits, signed zeros included.
+fn float_div_mod(vx: f64, wx: f64) -> (f64, f64) {
+    let mut modulo = vx % wx;
+    let mut div = (vx - modulo) / wx;
+    if modulo != 0.0 {
+        if (wx < 0.0) != (modulo < 0.0) {
+            modulo += wx;
+            div -= 1.0;
+        }
+    } else {
+        modulo = 0.0f64.copysign(wx);
+    }
+    let floordiv = if div != 0.0 {
+        let floor = div.floor();
+        if div - floor > 0.5 {
+            floor + 1.0
+        } else {
+            floor
+        }
+    } else {
+        0.0f64.copysign(vx / wx)
+    };
+    (floordiv, modulo)
 }
 
 /// One link of a comparison chain. Ordering a NaN is false in CPython, not an error.
@@ -374,6 +625,166 @@ mod tests {
         evaluate(&expr, &env, limits)
     }
 
+    fn numbers() -> Json {
+        json!({"type": "object", "required": ["i", "j", "x", "y", "s", "t"], "properties": {
+            "i": {"type": "integer"}, "j": {"type": "integer"},
+            "x": {"type": "number"}, "y": {"type": "number"},
+            "s": {"type": "string"}, "t": {"type": "string"},
+        }})
+    }
+
+    fn eval_numbers(text: &str, input: Json) -> Result<Value, Diagnostic> {
+        let mut full = json!({"i": 0, "j": 0, "x": 0, "y": 0, "s": "", "t": ""});
+        for (k, v) in input.as_object().unwrap() {
+            full[k] = v.clone();
+        }
+        run(text, numbers(), full, &Limits::default())
+    }
+
+    #[test]
+    fn n0_evaluator_python_arithmetic() {
+        use Value::{Bool, Float, Int, Str};
+        for (text, input, expected) in [
+            ("-7 // 2", json!({}), Int(-4)),
+            ("7 // -2", json!({}), Int(-4)),
+            ("-7 % 2", json!({}), Int(1)),
+            ("7 % -2", json!({}), Int(-1)),
+            ("7 / 2", json!({}), Float(3.5)),
+            ("fields.i // -1", json!({"i": i64::MIN + 1}), Int(i64::MAX)),
+            ("fields.i % -1", json!({"i": i64::MIN}), Int(0)),
+            ("fields.x // 2", json!({"x": -7.5}), Float(-4.0)),
+            ("fields.x % -2", json!({"x": 7.5}), Float(-0.5)),
+            (
+                "fields.x % fields.y",
+                json!({"x": -0.0, "y": 3}),
+                Float(0.0),
+            ),
+            (
+                "fields.x / fields.y",
+                json!({"x": 1e10, "y": 1e-300}),
+                Float(f64::INFINITY),
+            ),
+            ("fields.i / 3", json!({"i": 1}), Float(1.0 / 3.0)),
+            ("round(fields.x)", json!({"x": 2.5}), Int(2)),
+            ("round(fields.x)", json!({"x": -2.5}), Int(-2)),
+            ("round(fields.x)", json!({"x": 3.5}), Int(4)),
+            ("int(fields.x)", json!({"x": -2.7}), Int(-2)),
+            ("int(fields.s)", json!({"s": " \t-1_000\n"}), Int(-1000)),
+            ("int(fields.s)", json!({"s": "+007"}), Int(7)),
+            ("int(fields.s)", json!({"s": "0".repeat(4300)}), Int(0)),
+            ("fields.x + 0", json!({"x": 2}), Int(2)),
+            ("abs(fields.x)", json!({"x": -0.0}), Float(0.0)),
+            ("str(fields.i == 1)", json!({"i": 1}), Str("True".into())),
+            ("str(fields.i)", json!({"i": -12}), Str("-12".into())),
+            ("len(fields.s)", json!({"s": "Société"}), Int(7)),
+            (
+                "fields.s.lower()",
+                json!({"s": "ΑΣ İ"}),
+                Str("ας i\u{307}".into()),
+            ),
+            (
+                "fields.s.upper()",
+                json!({"s": "straße"}),
+                Str("STRASSE".into()),
+            ),
+            (
+                "fields.t in fields.s",
+                json!({"s": "abc", "t": ""}),
+                Bool(true),
+            ),
+            (
+                "fields.s < fields.t",
+                json!({"s": "é", "t": "z"}),
+                Bool(false),
+            ),
+            (
+                "fields.i == fields.x",
+                json!({"i": 9_007_199_254_740_993i64, "x": 9_007_199_254_740_992.0}),
+                Bool(false),
+            ),
+            ("fields.x < 1 or fields.x >= 1", json!({"x": 1}), Bool(true)),
+            (
+                "0 < fields.i < 10 == fields.j",
+                json!({"i": 5, "j": 10}),
+                Bool(true),
+            ),
+            (
+                "0 < fields.i < 10 == fields.j",
+                json!({"i": 50, "j": 10}),
+                Bool(false),
+            ),
+        ] {
+            let value =
+                eval_numbers(text, input.clone()).unwrap_or_else(|d| panic!("{text} {input}: {d}"));
+            match (&value, &expected) {
+                (Float(a), Float(b)) => assert_eq!(a.to_bits(), b.to_bits(), "{text} {input}"),
+                _ => assert_eq!(value, expected, "{text} {input}"),
+            }
+        }
+        for (text, input, code) in [
+            ("fields.i / fields.j", json!({"i": 1}), Code::ZeroDivision),
+            ("fields.i // fields.j", json!({"i": 1}), Code::ZeroDivision),
+            ("fields.i % fields.j", json!({"i": 1}), Code::ZeroDivision),
+            ("fields.x / fields.y", json!({"x": 1.5}), Code::ZeroDivision),
+            ("fields.x % fields.y", json!({"x": 1.5}), Code::ZeroDivision),
+            (
+                "fields.i * fields.i",
+                json!({"i": 1i64 << 62}),
+                Code::Overflow,
+            ),
+            ("-fields.i", json!({"i": i64::MIN}), Code::Overflow),
+            ("abs(fields.i)", json!({"i": i64::MIN}), Code::Overflow),
+            ("fields.i // -1", json!({"i": i64::MIN}), Code::Overflow),
+            (
+                "fields.i / 3",
+                json!({"i": (1i64 << 53) + 1}),
+                Code::Unsupported,
+            ),
+            (
+                "round(fields.x / fields.y)",
+                json!({"x": 1e10, "y": 1e-300}),
+                Code::Overflow,
+            ),
+            (
+                "int(fields.x / fields.y - fields.x / fields.y)",
+                json!({"x": 1e10, "y": 1e-300}),
+                Code::ValueError,
+            ),
+            ("int(fields.s)", json!({"s": "1__0"}), Code::ValueError),
+            ("int(fields.s)", json!({"s": "0x10"}), Code::ValueError),
+            ("int(fields.s)", json!({"s": "_1"}), Code::ValueError),
+            ("int(fields.s)", json!({"s": ""}), Code::ValueError),
+            (
+                "int(fields.s)",
+                json!({"s": "99999999999999999999"}),
+                Code::Overflow,
+            ),
+            ("int(fields.s)", json!({"s": "١٢"}), Code::Unsupported),
+            ("int(fields.s)", json!({"s": "\u{1c}1"}), Code::ValueError),
+            ("int(fields.s)", json!({"s": "1\u{1f}"}), Code::ValueError),
+            (
+                "int(fields.s)",
+                json!({"s": "0".repeat(4301)}),
+                Code::ValueError,
+            ),
+            (
+                "fields.x == 1",
+                json!({"x": 18446744073709551617.0}),
+                Code::Input,
+            ),
+            ("fields.x == 1", json!({"x": -9.3e18}), Code::Input),
+        ] {
+            let diagnostic = eval_numbers(text, input.clone()).expect_err(text);
+            assert_eq!(diagnostic.code, code, "{text} {input}: {diagnostic}");
+        }
+        let nan = "fields.x / fields.y - fields.x / fields.y";
+        let compared = format!("({nan}) < 1 or ({nan}) >= 1 or ({nan}) == ({nan})");
+        assert_eq!(
+            eval_numbers(&compared, json!({"x": 1e10, "y": 1e-300})).unwrap(),
+            Bool(false)
+        );
+    }
+
     #[test]
     fn n0_evaluator_reads_data_keys() {
         let schema = json!({"type": "object", "required": ["items", "keys", "get", "list"],
@@ -393,6 +804,7 @@ mod tests {
             "any(t.v is not None and t.v > 5 for t in fields.list)",
             "not all(t.v is not None for t in fields.list)",
             "fields.list[1].v is not None and fields.list[1].v > 0 or True",
+            "fields.list[fields.keys - 2].v is None and fields.list[fields.keys - 1].v is not None",
             "(fields.list[1] if fields.get else fields.list[0]).v is None",
             "any(any(t.v is None for t in fields.list) and t.v is not None and t.v == 7 \
                 for t in fields.list)",
@@ -469,6 +881,33 @@ mod tests {
         };
         let diagnostic = run(nested, schema.clone(), json!({"tasks": tasks}), &raised).unwrap_err();
         assert_eq!(diagnostic.code, Code::LimitSteps);
+
+        // String operations are paid by size: 1,000 uppercasings of a 64 KiB input run out of
+        // steps instead of taking seconds.
+        let large = json!({"type": "object", "required": ["s", "tasks"], "properties": {
+            "s": {"type": "string"},
+            "tasks": {"type": "array", "items": {"type": "boolean"}}}});
+        let input = json!({"s": "a".repeat(1 << 16), "tasks": vec![true; 1000]});
+        let text = "all(len(fields.s.upper()) > 0 for t in fields.tasks)";
+        let diagnostic = run(text, large, input, &CEILING).unwrap_err();
+        assert_eq!(diagnostic.code, Code::LimitSteps);
+
+        // Computed strings are bounded: "ŉ".upper() is 3 bytes for 2.
+        let text =
+            json!({"type": "object", "required": ["s"], "properties": {"s": {"type": "string"}}});
+        let input = json!({"s": "ŉ".repeat(10)});
+        let fits = Limits {
+            string_bytes: 30,
+            ..CEILING
+        };
+        let value = run("fields.s.upper()", text.clone(), input.clone(), &fits).unwrap();
+        assert_eq!(value, Value::Str("\u{2bc}N".repeat(10)));
+        let tight = Limits {
+            string_bytes: 29,
+            ..CEILING
+        };
+        let diagnostic = run("fields.s.upper()", text, input, &tight).unwrap_err();
+        assert_eq!(diagnostic.code, Code::LimitSize);
 
         // Same inputs, same result.
         let input = json!({"tasks": [{"late": false}, {"late": true}]});

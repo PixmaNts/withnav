@@ -52,7 +52,7 @@ pub(crate) struct Dispatching {
     effect_key: String,
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 impl Dispatching {
     pub(crate) fn fake(effect_key: &str) -> Self {
         Self {

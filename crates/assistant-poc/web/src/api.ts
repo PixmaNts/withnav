@@ -66,7 +66,12 @@ export type AppState = {
 export type Proposal = { explanation: string; workflow: Workflow | null; errors: string[]; proposal_id: number }
 export type ReplayResult = { app: AppState; runs: number; errors: number }
 
-export type Result<T> = { ok: true; value: T } | { ok: false; error: string; status?: number }
+/**
+ * A failure. "uncertain": no complete HTTP answer came back (network error or a lost body), so the request may or
+ * may not have been handled; the caller must not treat it as refused, nor retry it as if nothing happened.
+ */
+export type Failure = { ok: false; error: string; status?: number; uncertain?: boolean }
+export type Result<T> = { ok: true; value: T } | Failure
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 const list = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : [])
@@ -88,11 +93,17 @@ async function call(path: string, init?: RequestInit): Promise<Result<Record<str
   try {
     res = await fetch(path, { cache: "no-store", ...init })
   } catch {
-    return { ok: false, error: "Serveur injoignable. Vérifiez que le prototype tourne toujours." }
+    return { ok: false, uncertain: true, error: "Pas de réponse du serveur (réseau coupé ou serveur arrêté). La requête a pu être traitée ou non." }
   }
-  const text = await res.text().catch(() => "")
+  let text: string
+  try { text = await res.text() } catch {
+    return { ok: false, uncertain: true, status: res.status, error: `Réponse du serveur interrompue (HTTP ${res.status}). La requête a pu être traitée ou non.` }
+  }
   let json: unknown = null
   try { json = JSON.parse(text) } catch { /* a non-JSON body is reported as text below */ }
+  if (res.ok && !isObject(json)) {
+    return { ok: false, uncertain: true, status: res.status, error: `Réponse du serveur illisible (HTTP ${res.status}). La requête a pu être traitée ou non.` }
+  }
   if (!res.ok || !isObject(json)) {
     // Server errors are {error: string}; otherwise the raw text, always shown as plain text.
     const detail = isObject(json) && typeof json.error === "string" ? json.error : text.trim().slice(0, 300) || "aucun détail"
@@ -110,6 +121,8 @@ const asState = (r: Result<Record<string, unknown>>): Result<AppState> => (r.ok 
 
 export const api = {
   state: async () => asState(await call("/api/state")),
+  /** A hand-written event through the approved workflow of that kind; only simulated tools run. */
+  run: async (kind: string, payload: { [key: string]: Json }) => asState(await post("/api/run", { kind, payload })),
   readMail: async (days: number, limit: number) => asState(await post("/api/read-mail", { days, limit })),
   approve: async (id: number) => asState(await post("/api/approve", { proposal_id: id })),
   refuse: async (id: number) => asState(await post("/api/refuse", { proposal_id: id })),
@@ -117,7 +130,7 @@ export const api = {
     const r = await post("/api/propose", { message })
     if (!r.ok) return r
     const v = r.value
-    if (typeof v.proposal_id !== "number") return { ok: false, error: "Réponse inattendue du serveur : pas d'identifiant de proposition." }
+    if (typeof v.proposal_id !== "number") return { ok: false, uncertain: true, error: "Réponse inattendue du serveur : pas d'identifiant de proposition." }
     return {
       ok: true,
       value: {
@@ -132,7 +145,7 @@ export const api = {
   async replay(): Promise<Result<ReplayResult>> {
     const r = await post("/api/replay")
     if (!r.ok) return r
-    if (!isObject(r.value.app)) return { ok: false, error: "Réponse inattendue du serveur." }
+    if (!isObject(r.value.app)) return { ok: false, uncertain: true, error: "Réponse inattendue du serveur : le rejeu a pu avoir lieu." }
     return {
       ok: true,
       value: {

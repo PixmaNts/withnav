@@ -115,7 +115,7 @@ const TOOL_FR: Record<string, string> = {
 }
 export const toolLabel = (tool: string) => TOOL_FR[tool] ?? `Outil inconnu « ${tool} »`
 const ARG_FR: Record<string, string> = { owner: "destinataire", text: "texte", title: "titre", amount: "montant", vendor: "fournisseur", task_id: "tâche" }
-const KIND_FR: Record<string, string> = { mail: "chaque mail lu", invoice: "chaque mail classé facture", receipt: "chaque mail classé reçu de paiement" }
+const KIND_FR: Record<string, string> = { mail: "mail (chaque mail lu)", invoice: "invoice (mail classé facture)", receipt: "receipt (mail classé reçu)" }
 export const kindLabel = (kind: string) => KIND_FR[kind] ?? `événement « ${kind} »`
 
 function Arg({ name, value }: { name: string; value: Json }) {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { PaperPlaneRightIcon, CheckCircleIcon, XCircleIcon, ClockCounterClockwiseIcon, WarningIcon } from "@phosphor-icons/react"
+import { PaperPlaneRightIcon, CheckCircleIcon, XCircleIcon, ClockCounterClockwiseIcon, WarningIcon, QuestionIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
@@ -8,7 +8,7 @@ import { useStore, type Card, type Msg } from "../store"
 import { Pill, WorkflowSteps, plural } from "../ui"
 
 export function Conversation() {
-  const { app, messages, cards, current, proposing, propose } = useStore()
+  const { app, messages, cards, current, proposing, deciding, serverMayHold, propose } = useStore()
   const [text, setText] = useState("")
   const [error, setError] = useState("")
   const input = useRef<HTMLTextAreaElement>(null)
@@ -21,7 +21,7 @@ export function Conversation() {
   const send = async () => {
     const t = text.trim()
     if (!t) { setError("Écrivez une demande avant d’envoyer."); input.current?.focus(); return }
-    if (proposing) return
+    if (proposing || deciding) return
     setError("")
     const ok = await propose(t)
     if (ok) setText("")
@@ -52,11 +52,11 @@ export function Conversation() {
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }}
             placeholder={noModel ? "Indisponible sans modèle" : pending ? "Précisez la proposition en attente…" : "Quand un mail est une facture…"}
             className="min-h-11 flex-1 resize-y" enterKeyHint="send" />
-          <Button type="submit" size="icon-lg" aria-label="Envoyer la demande" disabled={noModel || proposing} className="size-11 shrink-0"><PaperPlaneRightIcon aria-hidden /></Button>
+          <Button type="submit" size="icon-lg" aria-label="Envoyer la demande" disabled={noModel || proposing || deciding} className="size-11 shrink-0"><PaperPlaneRightIcon aria-hidden /></Button>
         </div>
         {error && <p id="composer-error" role="alert" className="m-0 text-meta text-destructive">{error}</p>}
         <p id="composer-hint" className="m-0 text-meta text-muted-foreground">
-          <span className="@max-xl:hidden">Entrée pour envoyer, Maj+Entrée pour aller à la ligne. </span>{pending ? "Votre message modifie la proposition en attente, et la retire même s’il échoue." : "Sans proposition en attente, votre message en crée une nouvelle."}
+          <span className="@max-xl:hidden">Entrée pour envoyer, Maj+Entrée pour aller à la ligne. </span>{deciding ? "Envoi impossible pendant qu’une réponse à une proposition est en cours." : pending ? "Votre message modifie la proposition en attente, et la retire même s’il échoue." : serverMayHold ? "Une réponse s’est perdue : si le serveur garde encore une proposition, votre message la précisera ; sinon il en crée une nouvelle." : "Sans proposition en attente, votre message en crée une nouvelle."}
         </p>
       </form>
     </div>
@@ -84,12 +84,13 @@ function Message({ m, card }: { m: Msg; card?: Card }) {
  * title, folds its options and says what was recorded; focus moves to that line. No undo.
  */
 function ProposalCard({ card }: { card: Card }) {
-  const { decide } = useStore()
+  const { decide, proposing, deciding } = useStore()
   const { proposal: p, state } = card
   const status = useRef<HTMLDivElement>(null)
   const prev = useRef(state)
   useEffect(() => {
-    if ((prev.current === "pending" || prev.current === "sending") && state !== "pending" && state !== "sending") status.current?.focus()
+    // Only a decision moves focus; a card withdrawn by a new request leaves focus in the composer.
+    if (prev.current === "sending" && state !== "pending" && state !== "sending") status.current?.focus()
     prev.current = state
   }, [state])
   const live = state === "pending" || state === "sending"
@@ -98,7 +99,7 @@ function ProposalCard({ card }: { card: Card }) {
   return (
     <article aria-labelledby={`prop-${p.proposal_id}`} className={cn("mt-1 flex w-full flex-col gap-3 rounded-xl border bg-card p-4", live && "border-foreground/15 shadow-xs", live && !approvable && "border-destructive/50")}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
-        <Pill tone={live ? "accent" : "muted"}>Changement à approuver</Pill>
+        <Pill tone={live ? "accent" : state === "unknown" || state === "uncertain" ? "warn" : "muted"}>{state === "unknown" || state === "uncertain" ? "Statut inconnu" : "Changement à approuver"}</Pill>
         <span>web uniquement · simulé</span>
         <span className="ml-auto font-mono">#{p.proposal_id}</span>
       </div>
@@ -120,13 +121,14 @@ function ProposalCard({ card }: { card: Card }) {
       {live ? (
         <>
           <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,max-content))] gap-2">
-            <Button onClick={() => void decide(p.proposal_id, true)} disabled={!approvable || state === "sending"} aria-label={`Approuver — proposition ${p.proposal_id}`}>
+            <Button onClick={() => void decide(p.proposal_id, true)} disabled={!approvable || state === "sending" || proposing || deciding} aria-label={`Approuver — proposition ${p.proposal_id}`}>
               <CheckCircleIcon aria-hidden />{state === "sending" ? "Envoi…" : "Approuver"}
             </Button>
-            <Button variant="outline" onClick={() => void decide(p.proposal_id, false)} disabled={state === "sending"} aria-label={`Refuser — proposition ${p.proposal_id}`}>
+            <Button variant="outline" onClick={() => void decide(p.proposal_id, false)} disabled={state === "sending" || proposing || deciding} aria-label={`Refuser — proposition ${p.proposal_id}`}>
               <XCircleIcon aria-hidden />Refuser
             </Button>
           </div>
+          {proposing && state === "pending" && <p className="m-0 text-meta text-muted-foreground">Une demande est en cours : elle va modifier ou retirer cette proposition. Attendez sa réponse.</p>}
           {card.note && <p role="alert" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{card.note}</p>}
           <p className="m-0 text-meta text-muted-foreground">
             {approvable ? "Approuver active cette règle dans la mémoire du serveur, à la place de celle du même type. Ses outils sont factices : rien n’est envoyé ni payé." : "Seul le refus est possible tant qu’il reste des erreurs."}
@@ -138,6 +140,8 @@ function ProposalCard({ card }: { card: Card }) {
           {state === "refused" && <span className="flex items-start gap-1.5 font-medium"><XCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />{card.note}</span>}
           {state === "replaced" && <span>Retirée : une demande plus récente l’a remplacée sur le serveur. Elle ne peut plus être approuvée.</span>}
           {state === "gone" && <span className="text-destructive">{card.note}</span>}
+          {state === "uncertain" && <span className="flex items-start gap-1.5"><QuestionIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" /><span>Statut inconnu : la demande suivante n’a pas reçu de réponse. Le serveur garde peut-être encore cette proposition, ou l’a remplacée. Elle ne peut plus être approuvée d’ici ; votre prochaine demande précisera celle que le serveur garde, s’il en garde une.</span></span>}
+          {state === "unknown" && <span className="flex items-start gap-1.5"><QuestionIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" /><span><strong className="font-medium">Résultat inconnu.</strong> {card.note} <a className="text-accent-text underline underline-offset-4" href="#workflows">Voir les workflows actifs</a></span></span>}
         </div>
       )}
     </article>

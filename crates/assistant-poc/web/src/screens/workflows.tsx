@@ -5,6 +5,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import type { TraceEntry } from "../api"
 import { go, Page } from "../app"
 import { useStore } from "../store"
+import { ManualEvent } from "./manual-event"
 import { Callout, H1, H2, Pill, StatusLine, WorkflowSteps, kindLabel, plural, pretty, toolLabel } from "../ui"
 
 export function Workflows() {
@@ -13,7 +14,7 @@ export function Workflows() {
   const none = app.workflows.length === 0
   return (
     <Page>
-      <H1 sub="Les règles approuvées, une par type d’événement : en approuver une nouvelle remplace celle du même type. Leurs outils sont simulés.">Workflows</H1>
+      <H1 sub="Les règles approuvées, une par type d’événement : en approuver une nouvelle remplace celle du même type. Leurs outils sont simulés. Vous pouvez les rejouer sur les mails lus, ou tester un événement écrit à la main.">Workflows</H1>
 
       <section aria-labelledby="w-replay" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
         <h2 id="w-replay" className="m-0 font-heading text-lead font-semibold tracking-tight">Rejouer sur les mails déjà lus</h2>
@@ -57,6 +58,8 @@ export function Workflows() {
           </ul>
         )}
       </section>
+
+      <ManualEvent />
 
       <section aria-labelledby="w-trace" className="flex flex-col gap-3">
         <H2 id="w-trace" count={app.trace.length} aside="la toute dernière seulement">Dernière exécution</H2>

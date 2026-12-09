@@ -66,6 +66,48 @@ pub(crate) async fn verify_reclaimed(
         .await
 }
 
+/// Recover one known expired running claim; never dispatches or authorizes effects.
+/// The caller owns trusted verifier routing and may call again after a hold expires.
+/// A deadline leaves the hold unresolved; a later pass must reclaim it again.
+#[allow(dead_code)] // Startup orchestration and verifier routing are not wired yet.
+pub(crate) async fn recover_expired_run(
+    store: &crate::store::Store,
+    run_id: String,
+    recovery_owner: String,
+    lease_ms: i64,
+    coordinator: String,
+    clock: std::sync::Arc<dyn crate::ports::clock::Clock>,
+    verifier: &dyn crate::ports::verification::Verifier,
+) -> Result<(), crate::run::RunError> {
+    use crate::store::claim::ReclaimOutcome;
+    // Count queue time conservatively so verification never gets a fresh lease budget.
+    let started = clock.monotonic_now();
+    match store
+        .reclaim_expired(
+            run_id,
+            recovery_owner,
+            lease_ms,
+            clock.clone(),
+            coordinator.clone(),
+        )
+        .await?
+    {
+        ReclaimOutcome::Absent | ReclaimOutcome::Queued | ReclaimOutcome::Stopped => Ok(()),
+        ReclaimOutcome::Verify { hold, request, .. } => {
+            let deadline = started
+                .checked_add(std::time::Duration::from_millis(
+                    u64::try_from(lease_ms).map_err(|_| crate::run::RunError::InvalidExpiry)?,
+                ))
+                .ok_or(crate::run::RunError::InvalidExpiry)?;
+            tokio::select! {
+                biased;
+                _ = clock.wait_until_monotonic(deadline) => Err(crate::run::RunError::StaleClaim),
+                result = verify_reclaimed(store, hold, request, verifier, coordinator, clock.clone()) => result,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

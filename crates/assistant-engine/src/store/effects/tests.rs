@@ -438,3 +438,265 @@ async fn timed_out_effect_recovery_never_resumes_run() {
         );
     }
 }
+
+#[tokio::test]
+async fn recovery_driver_fences_late_verifier_and_stops_on_negative() {
+    use crate::{
+        effects::recovery::recover_expired_run,
+        ports::verification::{VerificationFuture, VerificationRequest, Verifier},
+        test_support::ports::ScriptedVerifier,
+    };
+    use assistant_core::execution::Verification;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct LateVerifier {
+        clock: ControlledClock,
+        calls: AtomicUsize,
+    }
+    impl Verifier for LateVerifier {
+        fn verify(&self, _: VerificationRequest) -> VerificationFuture<'_> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.clock.advance(Duration::from_millis(50));
+                Verification::ConfirmedSent
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("driver.db");
+    let writer = open_writer(&path).unwrap();
+    for sql in [
+        include_str!("../migrations/event_workflow_run.sql"),
+        include_str!("../migrations/node_effect_output.sql"),
+        include_str!("../migrations/definition_grant_settings.sql"),
+        include_str!("../migrations/effect_checkpoint.sql"),
+        include_str!("../migrations/task.sql"),
+    ] {
+        writer.execute_batch(sql).unwrap();
+    }
+    writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,iteration,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',0,50); INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state,message_id,sending_account) VALUES ('effect','run','first',0,0,'verifiable','dispatching','msg','account'); INSERT INTO effect_checkpoint VALUES ('effect','result','second',1,40);").unwrap();
+    let store = Store::start_writer(path.clone(), writer, 4).unwrap();
+    let controlled = ControlledClock::new(UNIX_EPOCH + Duration::from_millis(100));
+    let clock = Arc::new(controlled.clone());
+    let late = LateVerifier {
+        clock: controlled,
+        calls: AtomicUsize::new(0),
+    };
+    assert_eq!(
+        recover_expired_run(
+            &store,
+            "run".into(),
+            "recovery-1".into(),
+            50,
+            "coordinator".into(),
+            clock.clone(),
+            &late
+        )
+        .await,
+        Err(RunError::StaleClaim)
+    );
+    assert_eq!(late.calls.load(Ordering::SeqCst), 1);
+    let reader = open_reader(&path).unwrap();
+    assert_eq!(
+        reader
+            .query_row("SELECT state FROM effect WHERE id='effect'", [], |r| r
+                .get::<_, String>(
+                0
+            ))
+            .unwrap(),
+        "dispatching"
+    );
+    let verifier = ScriptedVerifier::new([Verification::ConfirmedNotSent]);
+    recover_expired_run(
+        &store,
+        "run".into(),
+        "recovery-2".into(),
+        50,
+        "coordinator".into(),
+        clock.clone(),
+        &verifier,
+    )
+    .await
+    .unwrap();
+    let calls = verifier.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].message_id.as_deref(), Some("msg"));
+    assert_eq!(calls[0].sending_account.as_deref(), Some("account"));
+    recover_expired_run(
+        &store,
+        "run".into(),
+        "recovery-3".into(),
+        50,
+        "coordinator".into(),
+        clock,
+        &verifier,
+    )
+    .await
+    .unwrap();
+    let row:(String,String,i64)=reader.query_row("SELECT r.state,e.state,(SELECT count(*) FROM task WHERE kind='incident') FROM run r JOIN effect e ON e.run_id=r.id",[],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(row, ("stopped".into(), "unknown".into(), 1));
+    assert_eq!(verifier.calls().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropped_verifier_can_be_reclaimed_after_store_reopen() {
+    use crate::{
+        effects::recovery::recover_expired_run,
+        ports::verification::{VerificationFuture, VerificationRequest, Verifier},
+        test_support::ports::ScriptedVerifier,
+    };
+    use assistant_core::execution::Verification;
+    struct Pending {
+        entered: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+    impl Verifier for Pending {
+        fn verify(&self, _: VerificationRequest) -> VerificationFuture<'_> {
+            Box::pin(async move {
+                self.entered
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .send(())
+                    .unwrap();
+                std::future::pending().await
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reopen.db");
+    let writer = open_writer(&path).unwrap();
+    for sql in [
+        include_str!("../migrations/event_workflow_run.sql"),
+        include_str!("../migrations/node_effect_output.sql"),
+        include_str!("../migrations/definition_grant_settings.sql"),
+        include_str!("../migrations/effect_checkpoint.sql"),
+        include_str!("../migrations/task.sql"),
+    ] {
+        writer.execute_batch(sql).unwrap();
+    }
+    writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,iteration,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',0,50); INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state) VALUES ('effect','run','first',0,0,'verifiable','dispatching'); INSERT INTO effect_checkpoint VALUES ('effect','result','second',1,40);").unwrap();
+    let store = Store::start_writer(path.clone(), writer, 4).unwrap();
+    let controlled = ControlledClock::new(UNIX_EPOCH + Duration::from_millis(100));
+    let clock = Arc::new(controlled.clone());
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let verifier = Arc::new(Pending {
+        entered: std::sync::Mutex::new(Some(entered_tx)),
+    });
+    let task_store = store.clone();
+    let task_clock = clock.clone();
+    let task = tokio::spawn(async move {
+        recover_expired_run(
+            &task_store,
+            "run".into(),
+            "recovery-1".into(),
+            50,
+            "coordinator".into(),
+            task_clock,
+            verifier.as_ref(),
+        )
+        .await
+    });
+    entered_rx.await.unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    drop(store);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let writer = loop {
+        match open_writer(&path) {
+            Ok(writer) => break writer,
+            Err(crate::store::StoreError::Sqlite(rusqlite::Error::SqliteFailure(ref e, _)))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await
+            }
+            Err(error) => panic!("reopen failed: {error}"),
+        }
+    };
+    let store = Store::start_writer(path.clone(), writer, 4).unwrap();
+    controlled.advance(Duration::from_millis(50));
+    let verifier = ScriptedVerifier::new([Verification::Inconclusive]);
+    recover_expired_run(
+        &store,
+        "run".into(),
+        "recovery-2".into(),
+        50,
+        "coordinator".into(),
+        clock,
+        &verifier,
+    )
+    .await
+    .unwrap();
+    let reader = open_reader(&path).unwrap();
+    let state:(String,String,i64)=reader.query_row("SELECT r.state,e.state,(SELECT count(*) FROM task WHERE kind='incident') FROM run r JOIN effect e ON e.run_id=r.id",[],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(state, ("stopped".into(), "unknown".into(), 1));
+    assert_eq!(verifier.calls().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_verifier_is_bounded_by_monotonic_deadline() {
+    use crate::{
+        effects::recovery::recover_expired_run,
+        ports::verification::{VerificationFuture, VerificationRequest, Verifier},
+    };
+    struct Pending(std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>);
+    impl Verifier for Pending {
+        fn verify(&self, _: VerificationRequest) -> VerificationFuture<'_> {
+            Box::pin(async move {
+                self.0.lock().unwrap().take().unwrap().send(()).unwrap();
+                std::future::pending().await
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deadline.db");
+    let writer = open_writer(&path).unwrap();
+    for sql in [
+        include_str!("../migrations/event_workflow_run.sql"),
+        include_str!("../migrations/node_effect_output.sql"),
+        include_str!("../migrations/definition_grant_settings.sql"),
+        include_str!("../migrations/effect_checkpoint.sql"),
+        include_str!("../migrations/task.sql"),
+    ] {
+        writer.execute_batch(sql).unwrap();
+    }
+    writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,iteration,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',0,50); INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state) VALUES ('effect','run','first',0,0,'verifiable','dispatching'); INSERT INTO effect_checkpoint VALUES ('effect','result','second',1,40);").unwrap();
+    let store = Store::start_writer(path.clone(), writer, 4).unwrap();
+    let controlled = ControlledClock::new(UNIX_EPOCH + Duration::from_millis(100));
+    let clock = Arc::new(controlled.clone());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let task_store = store.clone();
+    let task_clock = clock.clone();
+    let task = tokio::spawn(async move {
+        let verifier = Pending(std::sync::Mutex::new(Some(tx)));
+        recover_expired_run(
+            &task_store,
+            "run".into(),
+            "recovery".into(),
+            50,
+            "coordinator".into(),
+            task_clock,
+            &verifier,
+        )
+        .await
+    });
+    rx.await.unwrap();
+    controlled.advance(Duration::from_millis(50));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(RunError::StaleClaim)
+    );
+    let reader = open_reader(&path).unwrap();
+    assert_eq!(
+        reader
+            .query_row("SELECT state FROM effect WHERE id='effect'", [], |r| r
+                .get::<_, String>(
+                0
+            ))
+            .unwrap(),
+        "dispatching"
+    );
+}

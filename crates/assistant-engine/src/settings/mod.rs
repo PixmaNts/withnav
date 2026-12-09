@@ -10,6 +10,53 @@ pub enum Error {
     UnsupportedKey,
 }
 
+/// Typed initial settings. Provider credentials are references, never secrets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seed {
+    pub workers: u64,
+    pub per_persona_sessions: u64,
+    pub total_sessions: u64,
+    pub run_allowance_seconds: u64,
+    pub timezone: String,
+    pub quiet_start: String,
+    pub quiet_end: String,
+    pub retention_days: u64,
+    pub backup_nights: u64,
+    pub listen_address: String,
+    pub port: u16,
+    pub provider_vault_refs: BTreeMap<String, String>,
+}
+
+/// Validate vault-reference syntax without accepting credential material.
+/// Pilot default, reversible: references are opaque `vault:` identifiers.
+pub fn valid_vault_reference(reference: &str) -> bool {
+    reference.strip_prefix("vault:").is_some_and(|id| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    })
+}
+
+impl Default for Seed {
+    fn default() -> Self {
+        Self {
+            workers: 4,
+            per_persona_sessions: 2,
+            total_sessions: 4,
+            run_allowance_seconds: 180,
+            timezone: "Europe/Paris".into(),
+            quiet_start: "22:00".into(),
+            quiet_end: "08:00".into(),
+            retention_days: 30,
+            backup_nights: 7,
+            listen_address: "127.0.0.1".into(),
+            port: 8711,
+            provider_vault_refs: BTreeMap::new(),
+        }
+    }
+}
+
 /// Parse a nonnegative decimal amount into integer micro-units without floats.
 pub fn price_micro_units(value: &str) -> Result<u64, Error> {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
@@ -69,5 +116,30 @@ mod tests {
         for value in ["", "-1", "1.0000001", "1.", "NaN", "18446744073709551615"] {
             assert_eq!(price_micro_units(value), Err(Error::InvalidPrice));
         }
+    }
+
+    #[test]
+    fn default_seed_has_specified_limits_and_vault_only_references() {
+        let seed = Seed::default();
+        assert_eq!(
+            (
+                seed.workers,
+                seed.per_persona_sessions,
+                seed.total_sessions,
+                seed.run_allowance_seconds
+            ),
+            (4, 2, 4, 180)
+        );
+        assert_eq!(
+            (
+                seed.timezone.as_str(),
+                seed.quiet_start.as_str(),
+                seed.quiet_end.as_str()
+            ),
+            ("Europe/Paris", "22:00", "08:00")
+        );
+        assert!(valid_vault_reference("vault:provider_1"));
+        assert!(!valid_vault_reference("password:plaintext"));
+        assert!(!valid_vault_reference("vault:bad secret"));
     }
 }

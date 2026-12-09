@@ -13,6 +13,8 @@ pub enum Type {
     Object,
     Array(Box<Type>),
     Null,
+    /// A schema type that the expression checker cannot yet represent.
+    Unsupported,
 }
 
 /// Scope of known values for the independent N0 expression checker.
@@ -36,6 +38,8 @@ pub enum Operation<'a> {
     Define {
         name: &'a str,
         value_type: Type,
+        path: &'a str,
+        step_id: &'a str,
     },
     /// Every possible branch must be supplied, including refusal and failure paths.
     Branch {
@@ -59,8 +63,22 @@ pub fn check(
     for op in operations {
         match op {
             Operation::Expression(expr) => errors.extend(expressions.check(expr, &scope)),
-            Operation::Define { name, value_type } => {
-                scope.insert((*name).into(), value_type.clone());
+            Operation::Define {
+                name,
+                value_type,
+                path,
+                step_id,
+            } => {
+                if scope.contains_key(*name) {
+                    errors.push(Diagnostic {
+                        code: "duplicate_result",
+                        path: (*path).into(),
+                        step_id: Some((*step_id).into()),
+                        message: format!("result {name:?} is already visible"),
+                    });
+                } else {
+                    scope.insert((*name).into(), value_type.clone());
+                }
             }
             Operation::Branch { arms } => {
                 let mut results = Vec::new();
@@ -127,7 +145,12 @@ mod tests {
         })
     }
     fn define(name: &'static str, value_type: Type) -> Operation<'static> {
-        Operation::Define { name, value_type }
+        Operation::Define {
+            name,
+            value_type,
+            path: "/define",
+            step_id: "producer",
+        }
     }
 
     #[test]
@@ -181,5 +204,25 @@ mod tests {
             &Names,
         );
         assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn outer_bindings_cannot_be_redefined_in_branches_or_loops() {
+        let mut initial = Scope::new();
+        initial.insert("event".into(), Type::String);
+        let a = [define("event", Type::Integer)];
+        let b = [define("event", Type::Integer)];
+        let arms: &[&[Operation<'_>]] = &[&a, &b];
+        let ops = [
+            define("event", Type::Integer),
+            Operation::Branch { arms },
+            Operation::Loop { body: &a },
+        ];
+        let (scope, errors) = check(&ops, &initial, &Names);
+        assert_eq!(scope["event"], Type::String);
+        assert_eq!(errors.len(), 4);
+        assert!(errors.iter().all(|e| e.code == "duplicate_result"
+            && e.path == "/define"
+            && e.step_id.as_deref() == Some("producer")));
     }
 }

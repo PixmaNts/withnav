@@ -19,7 +19,10 @@
   input, textarea, button { font: inherit; font-size: max(1rem, 1em); }
   input, textarea { padding: .5rem; border: 1px solid var(--line); border-radius: 4px; box-sizing: border-box; width: 100%; }
   textarea { font-family: ui-monospace, monospace; font-size: .9rem; min-height: 10rem; resize: vertical; }
-  #workflows { min-height: 18rem; }
+  #message { font-family: inherit; min-height: 5rem; }
+  #conversation > li { margin-block-end: .5rem; white-space: pre-wrap; }
+  #proposal { border: 2px solid var(--line); padding: .5rem 1rem; margin-block: 1rem; }
+  #model-status[data-tone="error"] { color: var(--warn); font-weight: 600; }
   input:focus-visible, textarea:focus-visible, button:focus-visible { outline: 3px solid #0b57d0; outline-offset: 2px; }
   [aria-invalid="true"] { border: 2px solid var(--warn); }
   button { padding: .5rem 1rem; min-height: 44px; cursor: pointer; }
@@ -57,45 +60,63 @@
     <ul id="error-list"></ul>
   </section>
 
+  <section id="chat" lang="fr" aria-labelledby="chat-title">
+    <h2 id="chat-title">Conversation avec l'assistant</h2>
+    <p id="model-status" role="status" aria-live="polite">Modèle : état inconnu.</p>
+    <ol id="conversation" aria-label="Messages"></ol>
+    <form id="chat-form" novalidate>
+      <div class="field">
+        <label for="message">Votre demande <span aria-hidden="true">*</span></label>
+        <textarea id="message" name="message" required aria-describedby="message-hint" data-error="message-error"></textarea>
+        <span id="message-hint" class="hint">Décrivez en français le workflow souhaité. Une nouvelle demande annule la proposition en attente.</span>
+        <span id="message-error" class="hint" hidden></span>
+      </div>
+      <button type="submit" id="send">Envoyer</button>
+    </form>
+
+    <section id="proposal" aria-labelledby="proposal-title" tabindex="-1" hidden>
+      <h3 id="proposal-title">Proposition en attente</h3>
+      <div id="proposal-body"></div>
+      <div class="row">
+        <button type="button" id="approve">Approuver</button>
+        <button type="button" id="refuse">Refuser</button>
+      </div>
+    </section>
+    <p id="proposal-status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section aria-labelledby="active-title">
+    <h2 id="active-title">Active workflows (read-only)</h2>
+    <p class="hint">Only approved workflows are active. One per kind; approving a new one replaces the previous one of the same kind.</p>
+    <ol id="active-workflows"></ol>
+  </section>
+
   <form id="run-form" aria-labelledby="run-title" novalidate>
-    <h2 id="run-title">Run a request</h2>
-    <div class="grid">
-      <div>
-        <fieldset>
-          <legend>Presets (fill kind and payload)</legend>
-          <div class="row" id="preset-buttons"></div>
-          <p class="hint">Run the invoice first: it creates <code>task-1</code>, which the receipt then closes.</p>
-        </fieldset>
+    <h2 id="run-title">Try a fake event</h2>
+    <p class="hint">The event runs against the active (approved) workflows only. Inputs are kept between runs and approvals.</p>
+    <fieldset>
+      <legend>Presets (fill kind and payload)</legend>
+      <div class="row" id="preset-buttons"></div>
+      <p class="hint">Presets fill the event only; an approved workflow must handle its kind.</p>
+    </fieldset>
 
-        <div class="field">
-          <label for="kind">Kind <span aria-hidden="true">*</span></label>
-          <input id="kind" name="kind" type="text" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="kind-hint" data-error="kind-error">
-          <span id="kind-hint" class="hint">Request kind, for example <code>invoice</code> or <code>receipt</code>.</span>
-          <span id="kind-error" class="hint" hidden></span>
-        </div>
-
-        <div class="field">
-          <label for="payload">Payload (JSON object) <span aria-hidden="true">*</span></label>
-          <textarea id="payload" name="payload" required spellcheck="false" aria-describedby="payload-hint" data-error="payload-error"></textarea>
-          <span id="payload-hint" class="hint">Must be a JSON object: <code>{ … }</code>.</span>
-          <span id="payload-error" class="hint" hidden></span>
-        </div>
-      </div>
-
-      <div>
-        <div class="field">
-          <label for="workflows">Workflows (JSON array, sent with every run) <span aria-hidden="true">*</span></label>
-          <textarea id="workflows" name="workflows" required spellcheck="false" aria-describedby="workflows-hint" data-error="workflows-error"></textarea>
-          <span id="workflows-hint" class="hint">Loaded from <code>GET /api/state</code>. Edit freely; your edits are kept after a run.</span>
-          <span id="workflows-error" class="hint" hidden></span>
-        </div>
-        <div class="row">
-          <button type="button" id="reload">Reload workflows from server</button>
-          <button type="button" id="format">Format JSON fields</button>
-        </div>
-      </div>
+    <div class="field">
+      <label for="kind">Kind <span aria-hidden="true">*</span></label>
+      <input id="kind" name="kind" type="text" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="kind-hint" data-error="kind-error">
+      <span id="kind-hint" class="hint">Event kind, for example <code>invoice</code> or <code>receipt</code>.</span>
+      <span id="kind-error" class="hint" hidden></span>
     </div>
-    <button type="submit" id="submit">Run request</button>
+
+    <div class="field">
+      <label for="payload">Payload (JSON object) <span aria-hidden="true">*</span></label>
+      <textarea id="payload" name="payload" required spellcheck="false" aria-describedby="payload-hint" data-error="payload-error"></textarea>
+      <span id="payload-hint" class="hint">Must be a JSON object: <code>{ … }</code>.</span>
+      <span id="payload-error" class="hint" hidden></span>
+    </div>
+    <div class="row">
+      <button type="submit" id="submit">Run event</button>
+      <button type="button" id="format">Format payload</button>
+    </div>
   </form>
 
   <section aria-labelledby="trace-title">
@@ -125,7 +146,7 @@
 </main>
 
 <script>
-// Example requests matching the bundled invoice and receipt workflows.
+// Example fake events; they only do something if an approved workflow handles their kind.
 const PRESETS = {
   invoice: { kind: "invoice", payload: { amount: 125, vendor: "Acme" } },
   receipt: { kind: "receipt", payload: { task_id: "task-1" } }
@@ -133,7 +154,10 @@ const PRESETS = {
 
 const $ = (id) => document.getElementById(id);
 const form = $("run-form");
-const fields = { kind: $("kind"), payload: $("payload"), workflows: $("workflows") };
+const fields = { kind: $("kind"), payload: $("payload"), message: $("message") };
+// The pending proposal id as the server returned it; null when none can be approved or refused.
+let pendingId = null;
+let canApprove = false;
 const pretty = (v) => JSON.stringify(v, null, 2);
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
@@ -290,8 +314,157 @@ function traceErrors(state) {
     .map(errorText);
 }
 
+// French wording of the fake tools the server accepts (notify, create_task, complete_task).
+const TOOL_FR = {
+  notify: "envoyer une notification simulée (rien n'est réellement envoyé)",
+  create_task: "créer une tâche simulée",
+  complete_task: "clôturer une tâche simulée"
+};
+const ARG_FR = {
+  owner: "destinataire", text: "texte", title: "titre",
+  amount: "montant", vendor: "fournisseur", task_id: "identifiant de tâche"
+};
+
+// Reads only "fields.<name> <op> <literal>" in French; anything else is shown verbatim as an
+// expression that must be true, so the page never guesses at N0 semantics.
+const OP_FR = {
+  ">=": "supérieur ou égal à", "<=": "inférieur ou égal à", "==": "égal à",
+  "!=": "différent de", ">": "supérieur à", "<": "inférieur à"
+};
+function conditionFr(expr) {
+  const m = /^\s*fields\.([A-Za-z_][A-Za-z0-9_]*)\s*(>=|<=|==|!=|>|<)\s*(-?\d+(?:\.\d+)?|'[^'\\]*'|true|false)\s*$/.exec(expr);
+  if (!m) return "l'expression N0 suivante doit être vraie : " + expr;
+  const [, name, op, lit] = m;
+  return "« " + (ARG_FR[name] ?? name) + " " + OP_FR[op] + " " + lit + " » — expression N0 exacte : " + expr;
+}
+
+// One line per argument, in server order; an {"n0": "..."} value is an N0 expression read from the event.
+function renderArgs(parent, args) {
+  if (!isObject(args)) { block(parent, "Arguments (format inattendu)", args); return; }
+  const h = document.createElement("strong");
+  h.textContent = "Arguments (" + Object.keys(args).length + ")";
+  const ul = document.createElement("ul");
+  for (const [name, v] of Object.entries(args)) {
+    const li = document.createElement("li");
+    const label = ARG_FR[name] ? name + " (" + ARG_FR[name] + ")" : name;
+    const isExpr = isObject(v) && Object.keys(v).length === 1 && typeof v.n0 === "string";
+    li.textContent = label + " : " + (isExpr
+      ? "expression N0 « " + v.n0 + " » (lue dans l'événement)"
+      : "valeur fixe " + JSON.stringify(v));
+    ul.append(li);
+  }
+  parent.append(h, ul);
+}
+
+// Plain French summary of a workflow: trigger, then each fake tool call with its condition and arguments.
+function renderWorkflow(parent, wf) {
+  if (!isObject(wf)) { block(parent, "JSON", wf); return; }
+  const p = document.createElement("p");
+  p.textContent = "Nom : " + (wf.name ?? "(sans nom)") + " — id : " + (wf.id ?? "(aucun)");
+  parent.append(p);
+  block(parent, "Déclencheur", "un événement de type « " + (wf.kind ?? "?") + " »", false);
+  const steps = Array.isArray(wf.steps) ? wf.steps : [];
+  const h = document.createElement("strong");
+  h.textContent = "Appels d'outils factices (" + steps.length + ")";
+  parent.append(h);
+  const ol = document.createElement("ol");
+  for (const st of steps) {
+    const li = document.createElement("li");
+    if (!isObject(st)) { block(li, "Étape", st); ol.append(li); continue; }
+    block(li, "Étape", String(st.id ?? "?"), false);
+    const tool = String(st.tool ?? "?");
+    block(li, "Action simulée", TOOL_FR[tool] ?? "outil non pris en charge « " + tool + " » (rien de connu à simuler)", false);
+    block(li, "Outil", tool, false);
+    block(li, "Condition", st.when == null ? "aucune (si les étapes précédentes réussissent)" : conditionFr(String(st.when)), false);
+    renderArgs(li, st.args);
+    ol.append(li);
+  }
+  if (!steps.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "Aucune étape.";
+    ol.append(li);
+  }
+  parent.append(ol);
+  const d = document.createElement("details");
+  const s = document.createElement("summary");
+  s.textContent = "JSON complet";
+  const pre = document.createElement("pre");
+  pre.textContent = pretty(wf);
+  d.append(s, pre);
+  parent.append(d);
+}
+
+function renderModel(state) {
+  const el = $("model-status");
+  if (state.model_configured === true) { el.textContent = "Modèle configuré."; el.dataset.tone = "ok"; }
+  else if (state.model_configured === false) {
+    el.textContent = "Aucun modèle configuré : l'assistant ne peut pas générer de vraie proposition.";
+    el.dataset.tone = "error";
+  } else { el.textContent = "Modèle : état inconnu."; el.dataset.tone = ""; }
+}
+
+function renderActive(state) {
+  const el = $("active-workflows");
+  el.replaceChildren();
+  const wfs = Array.isArray(state.workflows) ? state.workflows : [];
+  if (!wfs.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "No active workflow. Approve a proposal first; nothing runs before that.";
+    el.append(li);
+    return;
+  }
+  for (const wf of wfs) { const li = document.createElement("li"); renderWorkflow(li, wf); el.append(li); }
+}
+
+function say(who, text) {
+  const li = document.createElement("li");
+  const b = document.createElement("strong");
+  b.textContent = who + " : ";
+  li.append(b, text);
+  $("conversation").append(li);
+}
+
+function clearProposal(note) {
+  pendingId = null;
+  canApprove = false;
+  $("proposal").hidden = true;
+  $("proposal-body").replaceChildren();
+  if (note !== undefined) $("proposal-status").textContent = note;
+}
+
+function showProposal(r) {
+  const body = $("proposal-body");
+  body.replaceChildren();
+  const errors = Array.isArray(r.errors) ? r.errors.map(String) : [];
+  block(body, "Explication", String(r.explanation ?? "(aucune explication)"), false);
+  if (errors.length) {
+    const box = document.createElement("div");
+    box.className = "errors";
+    const t = document.createElement("strong");
+    t.textContent = "Erreurs (approbation impossible)";
+    const ul = document.createElement("ul");
+    for (const e of errors) { const li = document.createElement("li"); li.textContent = e; ul.append(li); }
+    box.append(t, ul);
+    body.append(box);
+  }
+  if (r.workflow != null) renderWorkflow(body, r.workflow);
+  else { const p = document.createElement("p"); p.className = "empty"; p.textContent = "Aucun workflow proposé."; body.append(p); }
+  pendingId = Number.isInteger(r.proposal_id) ? r.proposal_id : null;
+  canApprove = pendingId !== null && r.workflow != null && !errors.length;
+  $("approve").disabled = !canApprove;
+  $("refuse").disabled = pendingId === null;
+  $("proposal").hidden = false;
+  $("proposal-status").textContent = canApprove
+    ? "Proposition prête : vous pouvez l'approuver ou la refuser."
+    : "Proposition non approuvable" + (errors.length ? " (" + errors.length + " erreur(s))." : ".");
+}
+
 function renderState(state) {
   $("raw").textContent = pretty(state);
+  renderModel(state);
+  renderActive(state);
   renderTrace(state);
   renderList($("outbox"), state.outbox, "Outbox is empty.");
   renderList($("tasks"), state.tasks, "No tasks.");
@@ -303,8 +476,21 @@ async function readResponse(res) {
   try { return { json: JSON.parse(text), text }; } catch { return { json: null, text }; }
 }
 
-// Fills the workflows field only when asked (page load, reload button), so edits survive runs and errors.
-async function loadState({ fillWorkflows }) {
+async function postJson(url, body) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const { json, text } = await readResponse(res);
+  return { res, json, text };
+}
+
+// Server error bodies are {error: string}; fall back to the raw text, always shown as plain text.
+const failure = (res, json, text) =>
+  "HTTP " + res.status + " : " + (isObject(json) && typeof json.error === "string" ? json.error : (text || "aucun détail"));
+
+async function loadState() {
   setStatus("Loading state…");
   try {
     const res = await fetch("/api/state");
@@ -313,10 +499,6 @@ async function loadState({ fillWorkflows }) {
       showErrors(["GET /api/state failed (HTTP " + res.status + "): " + text]);
       setStatus("Could not load state.", "error");
       return;
-    }
-    if (fillWorkflows) {
-      fields.workflows.value = pretty(json.workflows ?? []);
-      setFieldError(fields.workflows, "");
     }
     showErrors(renderState(json));
     setStatus("State loaded.", "ok");
@@ -334,8 +516,6 @@ form.addEventListener("submit", async (ev) => {
   else setFieldError(fields.kind, "");
   const payload = parseJson(fields.payload, "Payload", (v) => isObject(v) ? null : "must be a JSON object.");
   if (!payload.ok) problems.push(fields.payload);
-  const workflows = parseJson(fields.workflows, "Workflows", (v) => Array.isArray(v) ? null : "must be a JSON array.");
-  if (!workflows.ok) problems.push(fields.workflows);
   if (problems.length) {
     showErrors(problems.map((el) => $(el.dataset.error).textContent));
     setStatus("Fix the highlighted fields.", "error");
@@ -347,17 +527,10 @@ form.addEventListener("submit", async (ev) => {
   btn.disabled = true;
   setStatus("Running…");
   try {
-    const res = await fetch("/api/run", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind, payload: payload.value, workflows: workflows.value })
-    });
-    const { json, text } = await readResponse(res);
+    const { res, json, text } = await postJson("/api/run", { kind, payload: payload.value });
     if (!res.ok || !isObject(json)) {
-      // The server rejects request bodies that do not match its workflow shape
-      // (missing id, name, kind, schema or steps) with a plain-text message.
-      showErrors(["Request rejected (HTTP " + res.status + "): " + (text || "no details")]);
-      setStatus("Run rejected. Your workflows are unchanged in the editor.", "error");
+      showErrors(["Run rejected (" + failure(res, json, text) + ")"]);
+      setStatus("Run rejected.", "error");
       $("errors").focus();
       return;
     }
@@ -393,17 +566,74 @@ for (const [name, preset] of Object.entries(PRESETS)) {
   $("preset-buttons").append(b);
 }
 
-$("reload").addEventListener("click", () => loadState({ fillWorkflows: true }));
 $("format").addEventListener("click", () => {
-  for (const el of [fields.payload, fields.workflows]) {
-    try { el.value = pretty(JSON.parse(el.value)); } catch { /* leave invalid JSON as typed */ }
+  try { fields.payload.value = pretty(JSON.parse(fields.payload.value)); } catch { /* leave invalid JSON as typed */ }
+});
+
+$("chat-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const message = fields.message.value.trim();
+  if (!message) {
+    setFieldError(fields.message, "la demande est vide.");
+    fields.message.focus();
+    return;
+  }
+  setFieldError(fields.message, "");
+  // The server invalidates the pending proposal on any new request; mirror that here.
+  clearProposal("Envoi de la demande…");
+  say("Vous", message);
+  $("send").disabled = true;
+  try {
+    const { res, json, text } = await postJson("/api/propose", { message });
+    if (!res.ok || !isObject(json)) {
+      const msg = "Échec de la demande (" + failure(res, json, text) + ")";
+      say("Assistant", msg);
+      $("proposal-status").textContent = msg;
+      return;
+    }
+    fields.message.value = "";
+    say("Assistant", String(json.explanation ?? "(aucune explication)"));
+    showProposal(json);
+    $("proposal").focus();
+  } catch (e) {
+    const msg = "Erreur réseau : " + e.message;
+    say("Assistant", msg);
+    $("proposal-status").textContent = msg;
+  } finally {
+    $("send").disabled = false;
   }
 });
 
+async function decide(url, verb) {
+  if (pendingId === null) return;
+  const id = pendingId;
+  $("approve").disabled = $("refuse").disabled = true;
+  try {
+    const { res, json, text } = await postJson(url, { proposal_id: id });
+    if (!res.ok || !isObject(json)) {
+      // Stale or unknown proposal: it can no longer be approved or refused.
+      const msg = "Impossible de " + verb + " la proposition (" + failure(res, json, text) + ").";
+      clearProposal(msg);
+      say("Système", msg);
+      return;
+    }
+    const done = verb === "approuver" ? "Proposition approuvée : le workflow est actif." : "Proposition refusée.";
+    clearProposal(done);
+    say("Système", done);
+    showErrors(renderState(json));
+  } catch (e) {
+    $("proposal-status").textContent = "Erreur réseau : " + e.message;
+    $("refuse").disabled = false;
+    $("approve").disabled = !canApprove;
+  }
+}
+$("approve").addEventListener("click", () => decide("/api/approve", "approuver"));
+$("refuse").addEventListener("click", () => decide("/api/refuse", "refuser"));
+
 fields.kind.value = PRESETS.invoice.kind;
 fields.payload.value = pretty(PRESETS.invoice.payload);
-renderState({ trace: [], outbox: [], tasks: [] });
-loadState({ fillWorkflows: true });
+renderState({ trace: [], outbox: [], tasks: [], workflows: [] });
+loadState();
 </script>
 </body>
 </html>

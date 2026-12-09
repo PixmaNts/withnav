@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Exercise the prototype over HTTP with a scripted loopback chat model."""
+import json
+from pathlib import Path
+import socket
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parents[3]
+KEY = "smoke-test-only-key"
+VALID = {
+    "id": "invoice-over-100", "name": "Factures", "kind": "invoice",
+    "schema": {"type": "object", "required": ["amount", "vendor"], "properties": {
+        "amount": {"type": "integer"}, "vendor": {"type": "string"}}},
+    "steps": [
+        {"id": "notify", "when": "fields.amount > 100", "tool": "notify",
+         "args": {"owner": "owner", "text": "Facture reçue"}},
+        {"id": "task", "when": "fields.amount > 100", "tool": "create_task",
+         "args": {"title": "Payer la facture", "amount": {"n0": "fields.amount"},
+                  "vendor": {"n0": "fields.vendor"}}},
+    ],
+}
+INVALID = json.loads(json.dumps(VALID))
+INVALID["steps"][0]["when"] = "fields.missing > 100"
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+class FakeModel(BaseHTTPRequestHandler):
+    requests = []
+    responses = []
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        assert self.headers.get("Authorization") == f"Bearer {KEY}"
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        FakeModel.requests.append(request)
+        workflow = FakeModel.responses.pop(0)
+        content = workflow if isinstance(workflow, str) else json.dumps({
+            "explanation": "Je prépare des actions simulées.", "workflow": workflow})
+        body = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def request(port, path, body=None, expected=200):
+    data = None if body is None else json.dumps(body).encode()
+    req = Request(f"http://127.0.0.1:{port}{path}", data=data,
+                  headers={"Content-Type": "application/json"} if data else {})
+    try:
+        with urlopen(req, timeout=4) as response:
+            status, text = response.status, response.read().decode()
+    except HTTPError as error:
+        status, text = error.code, error.read().decode()
+    assert status == expected, (path, status, text)
+    assert KEY not in text
+    return json.loads(text)
+
+
+def start(port, model_port=None):
+    env = {"ASSISTANT_POC_PORT": str(port)}
+    if model_port:
+        env.update(ASSISTANT_POC_MODEL_URL=f"http://127.0.0.1:{model_port}/v1/chat/completions",
+                   ASSISTANT_POC_API_KEY=KEY, ASSISTANT_POC_MODEL="fake")
+    proc = subprocess.Popen([str(ROOT / "target/debug/assistant-poc")], cwd=ROOT,
+                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    for _ in range(400):
+        try:
+            request(port, "/api/state")
+            return proc
+        except OSError:
+            if proc.poll() is not None:
+                raise RuntimeError("prototype failed to start")
+            time.sleep(0.05)
+    proc.terminate()
+    raise RuntimeError("prototype did not start")
+
+
+def stop(proc):
+    proc.terminate()
+    stdout, stderr = proc.communicate(timeout=5)
+    assert KEY.encode() not in stdout + stderr
+
+
+def main():
+    model = ThreadingHTTPServer(("127.0.0.1", 0), FakeModel)
+    threading.Thread(target=model.serve_forever, daemon=True).start()
+    port = free_port()
+    proc = start(port)
+    try:
+        assert not request(port, "/api/state")["model_configured"]
+        request(port, "/api/propose", {"message": "Bonjour"}, 503)
+    finally:
+        stop(proc)
+
+    port = free_port()
+    proc = start(port, model.server_port)
+    try:
+        assert request(port, "/api/state")["workflows"] == []
+        FakeModel.responses = [json.dumps({"explanation": KEY, "workflow": VALID})]
+        request(port, "/api/propose", {"message": "Test de secret"}, 502)
+        request(port, "/api/propose", {"message": KEY}, 400)
+        request(port, "/api/run", {"kind": "invoice", "payload": {"vendor": KEY}}, 400)
+        FakeModel.responses = [INVALID, VALID]
+        proposal = request(port, "/api/propose", {"message": "Préviens-moi pour une facture de plus de 100 €"})
+        assert not proposal["errors"] and proposal["workflow"] == VALID
+        assert "missing" in FakeModel.requests[-1]["messages"][-1]["content"]
+        before = request(port, "/api/run", {"kind": "invoice", "payload": {"amount": 125, "vendor": "Acme"}, "workflows": [VALID]})
+        assert not before["tasks"] and not before["outbox"]
+        request(port, "/api/approve", {"proposal_id": proposal["proposal_id"]})
+        result = request(port, "/api/run", {"kind": "invoice", "payload": {"amount": 125, "vendor": "Acme"}})
+        assert len(result["outbox"]) == 1 and result["tasks"][0]["title"] == "Payer la facture"
+        request(port, "/api/approve", {"proposal_id": proposal["proposal_id"]}, 409)
+    finally:
+        stop(proc)
+
+    port = free_port()
+    proc = start(port, model.server_port)
+    try:
+        FakeModel.responses = [INVALID, INVALID]
+        proposal = request(port, "/api/propose", {"message": "Une proposition invalide"})
+        assert any("missing" in error for error in proposal["errors"])
+        request(port, "/api/approve", {"proposal_id": proposal["proposal_id"]}, 400)
+        result = request(port, "/api/refuse", {"proposal_id": proposal["proposal_id"]})
+        assert result["workflows"] == []
+        FakeModel.responses = [VALID]
+        proposal = request(port, "/api/propose", {"message": "Une proposition valide"})
+        result = request(port, "/api/refuse", {"proposal_id": proposal["proposal_id"]})
+        assert result["workflows"] == []
+        result = request(port, "/api/run", {"kind": "invoice", "payload": {"amount": 125, "vendor": "Acme"}})
+        assert result["workflows"] == [] and result["outbox"] == [] and result["tasks"] == []
+    finally:
+        stop(proc)
+        model.shutdown()
+    print("PASS: no model, retry, approve/run, invalid refusal, valid refusal, and secret exclusion")
+
+
+if __name__ == "__main__":
+    main()

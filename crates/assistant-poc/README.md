@@ -1,9 +1,20 @@
 # PROTOTYPE — WithNav Assistant
 
-Run with `cargo run -p assistant-poc`, then open `http://127.0.0.1:8787/` (or the configured port). The server binds only to loopback and has no authentication; do not expose it beyond your machine. Restarting wipes the in-memory state. This is a prototype, not a production workflow format. The bundled editable examples are `workflows/invoice.json` and `workflows/receipt.json`.
+This throwaway prototype proposes workflows from French requests. It binds only to loopback, has no authentication and must not be exposed beyond your machine. All state is in memory and disappears on restart. Its workflow JSON is not the production format; notifications and tasks are simulated, with no real delivery, filing or payment.
 
-Set `ASSISTANT_POC_PORT=9000` before the command to use a different port.
+Run from the repository root:
 
-Load the **invoice** preset and click **Run request**. It sends a fake notification to the owner and creates an in-memory task. Load the **receipt** preset and click **Run request**; it marks `task-1` done. All three tools are fake; nothing is sent externally or persisted.
+```bash
+ASSISTANT_POC_MODEL_URL='https://your-provider.example/v1/chat/completions' \
+ASSISTANT_POC_API_KEY='your-api-key' \
+ASSISTANT_POC_MODEL='your-model' \
+cargo run -p assistant-poc
+```
 
-`GET /api/state` returns `{workflows,outbox,tasks,trace}`. `POST /api/run` accepts `{"kind":"invoice","payload":{"amount":125,"vendor":"Acme"},"workflows":[...]}`; pass the current editable workflow array in `workflows`. The response is the full state. N0 expressions in arguments use an explicit object, for example `{"n0":"fields.amount + 10"}`. Other JSON values remain literal. Conditions are N0 expressions too. Trace entries include condition text/results, evaluated arguments, fake-tool outputs, errors, and a final state snapshot. Validation or N0 errors stop the remaining effects for that run.
+Open <http://127.0.0.1:8790/>. Set `ASSISTANT_POC_PORT` to change the port. The URL is the full OpenAI-compatible chat-completions endpoint, not just its base URL. The key is read only from the environment. Choose a trusted provider: the request and any validation errors are sent to it. With any model variable absent or empty, the server still starts, but cannot generate proposals.
+
+Describe a workflow in French, inspect the explanation, trigger, each condition, action, arguments and JSON, then approve or refuse. Nothing is active initially. Approval activates the exact validated server-side proposal, replacing an active workflow with the same event kind; refusal discards only the pending proposal. A new request replaces the pending proposal, not active workflows. One correction attempt is made when validation fails; remaining errors are displayed and cannot be approved. Requests are independent: the displayed conversation is not sent as history to the model.
+
+Try an approved workflow using the invoice or receipt preset, or enter a custom event kind and JSON payload. Each action has its own condition. N0 expressions in arguments use `{"n0":"fields.amount"}`; other JSON values are literals. The trace shows conditions, evaluated arguments, fake outputs and errors. The bundled JSON examples in `workflows/` illustrate the format but are not active on startup.
+
+For a local, credential-free check, build the binary and run `python3 crates/assistant-poc/tests/smoke.py`. It starts a scripted model and the prototype on temporary loopback ports. It exercises correction, approval, event execution, invalid and valid refusals, and startup without model configuration.

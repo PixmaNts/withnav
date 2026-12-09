@@ -2,6 +2,7 @@ use std::{
     env,
     net::SocketAddr,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -17,6 +18,7 @@ use serde_json::{Value as JsonValue, json};
 mod engine;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Workflow {
     pub id: String,
     pub name: String,
@@ -26,6 +28,7 @@ pub struct Workflow {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Step {
     pub id: String,
     pub when: Option<String>,
@@ -33,53 +36,296 @@ pub struct Step {
     pub args: JsonValue,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct AppState {
     pub workflows: Vec<Workflow>,
     pub outbox: Vec<JsonValue>,
     pub tasks: Vec<JsonValue>,
     pub trace: Vec<JsonValue>,
-}
-
-impl Default for AppState {
-    fn default() -> Self {
-        Self {
-            workflows: engine::examples(),
-            outbox: vec![],
-            tasks: vec![],
-            trace: vec![],
-        }
-    }
+    pub model_configured: bool,
 }
 
 #[derive(Clone)]
-struct Shared(Arc<Mutex<AppState>>);
+struct Shared {
+    state: Arc<Mutex<ServerState>>,
+    model: Option<Model>,
+}
+
+struct ServerState {
+    app: AppState,
+    generation: u64,
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    id: u64,
+    workflow: Option<Workflow>,
+    valid: bool,
+}
+
+#[derive(Clone)]
+struct Model {
+    url: String,
+    key: String,
+    name: String,
+    client: reqwest::Client,
+}
+
+impl Model {
+    fn from_env() -> Option<Self> {
+        let get = |name| env::var(name).ok().filter(|value| !value.trim().is_empty());
+        Some(Self {
+            url: get("ASSISTANT_POC_MODEL_URL")?,
+            key: get("ASSISTANT_POC_API_KEY")?,
+            name: get("ASSISTANT_POC_MODEL")?,
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(60))
+                .build()
+                .ok()?,
+        })
+    }
+
+    async fn completion(&self, messages: &[JsonValue]) -> Result<String, String> {
+        let response = self
+            .client
+            .post(&self.url)
+            .bearer_auth(&self.key)
+            .json(&json!({"model": self.name, "messages": messages}))
+            .send()
+            .await
+            .map_err(|_| "Impossible de joindre le modèle.".to_owned())?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Le modèle a refusé la requête (HTTP {}).",
+                response.status().as_u16()
+            ));
+        }
+        let value: JsonValue = response
+            .json()
+            .await
+            .map_err(|_| "Réponse du modèle illisible.".to_owned())?;
+        let content = value["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or("La réponse du modèle ne contient pas de texte.")?;
+        // Treat echoed credentials as an error, rather than allowing them into state or the page.
+        if content.contains(&self.key)
+            || serde_json::from_str::<JsonValue>(content)
+                .is_ok_and(|value| contains_secret(&value, &self.key))
+        {
+            return Err(
+                "La réponse du modèle contient une donnée confidentielle et a été rejetée.".into(),
+            );
+        }
+        Ok(content.to_owned())
+    }
+}
 
 #[derive(Deserialize)]
 struct RunRequest {
     kind: String,
     payload: JsonValue,
-    workflows: Vec<Workflow>,
 }
 
 async fn state(State(shared): State<Shared>) -> Json<AppState> {
-    Json(shared.0.lock().expect("state lock poisoned").clone())
+    Json(
+        shared
+            .state
+            .lock()
+            .expect("state lock poisoned")
+            .app
+            .clone(),
+    )
 }
 
-async fn run(State(shared): State<Shared>, Json(request): Json<RunRequest>) -> Json<AppState> {
-    let mut state = shared.0.lock().expect("state lock poisoned");
-    if request.workflows.is_empty() {
-        state.trace.clear();
-        state
-            .trace
-            .push(json!({"status":"error","message":"workflow list must not be empty"}));
-        let snapshot = json!({"status":"final_state","outbox":state.outbox,"tasks":state.tasks});
-        state.trace.push(snapshot);
-    } else {
-        state.workflows = request.workflows;
-        engine::run(&mut state, &request.kind, &request.payload);
+async fn run(
+    State(shared): State<Shared>,
+    Json(request): Json<RunRequest>,
+) -> (StatusCode, Json<JsonValue>) {
+    if shared.model.as_ref().is_some_and(|model| {
+        request.kind.contains(&model.key) || contains_secret(&request.payload, &model.key)
+    }) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"L'événement contient une donnée confidentielle."})),
+        );
     }
-    Json(state.clone())
+    let mut state = shared.state.lock().expect("state lock poisoned");
+    engine::run(&mut state.app, &request.kind, &request.payload);
+    (StatusCode::OK, Json(json!(state.app)))
+}
+
+#[derive(Deserialize)]
+struct ProposeRequest {
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    proposal_id: u64,
+}
+
+const SYSTEM_PROMPT: &str = r#"Tu es l'assistant d'un prototype. Réponds uniquement avec un objet JSON {"explanation":"courte explication en français","workflow":{...}} sans markdown.
+Un workflow a id, name, kind (chaînes), schema (JSON Schema objet de l'événement) et steps (liste non vide). Chaque étape a id, when (expression N0 booléenne ou null), tool et args (objet).
+Les événements de test sont invoice avec amount (nombre en euros) et vendor (chaîne), et receipt avec task_id (chaîne). Un événement personnalisé peut utiliser un autre kind et schéma.
+Outils simulés seulement : notify(owner: chaîne, text: chaîne), create_task(title: chaîne, amount: nombre, vendor: chaîne), complete_task(task_id: chaîne). Les arguments sont des valeurs JSON littérales ou {"n0":"expression"} pour lire l'événement. Exemple : {"n0":"fields.amount"}. Les conditions sont des expressions N0, par exemple fields.amount > 100. Les propriétés utilisées doivent être déclarées et requises dans schema. Les chaînes N0 s'écrivent entre apostrophes. Chaque étape a sa propre condition ; une condition ne s'applique pas aux étapes suivantes.
+Ne prétends pas envoyer, payer ou enregistrer quoi que ce soit : tout est simulé."#;
+
+fn parse_proposal(content: &str) -> (String, Option<Workflow>, Vec<String>) {
+    let text = content.trim();
+    let text = text
+        .strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .unwrap_or(text);
+    let text = text.strip_suffix("```").unwrap_or(text).trim();
+    let value: JsonValue = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                String::new(),
+                None,
+                vec![format!("Réponse JSON invalide : {e}")],
+            );
+        }
+    };
+    let explanation = value["explanation"].as_str().unwrap_or("").to_string();
+    let mut errors = Vec::new();
+    if explanation.trim().is_empty() {
+        errors.push("L'explication est absente.".into());
+    }
+    let workflow = match serde_json::from_value::<Workflow>(value["workflow"].clone()) {
+        Ok(workflow) => {
+            errors.extend(engine::validate(&workflow));
+            Some(workflow)
+        }
+        Err(e) => {
+            errors.push(format!("Workflow invalide : {e}"));
+            None
+        }
+    };
+    (explanation, workflow, errors)
+}
+
+fn contains_secret(value: &JsonValue, secret: &str) -> bool {
+    match value {
+        JsonValue::String(text) => text.contains(secret),
+        JsonValue::Array(items) => items.iter().any(|item| contains_secret(item, secret)),
+        JsonValue::Object(items) => items
+            .iter()
+            .any(|(key, item)| key.contains(secret) || contains_secret(item, secret)),
+        _ => false,
+    }
+}
+
+async fn propose(
+    State(shared): State<Shared>,
+    Json(request): Json<ProposeRequest>,
+) -> (StatusCode, Json<JsonValue>) {
+    let id = {
+        let mut state = shared.state.lock().expect("state lock poisoned");
+        state.generation += 1;
+        state.pending = None;
+        state.generation
+    };
+    let Some(model) = &shared.model else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"Aucun modèle configuré."})),
+        );
+    };
+    if request.message.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"Écrivez une demande."})),
+        );
+    }
+    if request.message.contains(&model.key) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"La demande contient une donnée confidentielle."})),
+        );
+    }
+    let mut messages = vec![
+        json!({"role":"system","content":SYSTEM_PROMPT}),
+        json!({"role":"user","content":request.message}),
+    ];
+    let mut result = (String::new(), None, Vec::new());
+    for attempt in 0..2 {
+        let content = match model.completion(&messages).await {
+            Ok(content) => content,
+            Err(error) => return (StatusCode::BAD_GATEWAY, Json(json!({"error":error}))),
+        };
+        result = parse_proposal(&content);
+        if result.2.is_empty() || attempt == 1 {
+            break;
+        }
+        messages.push(json!({"role":"assistant","content":content}));
+        messages.push(json!({"role":"user","content":format!("Corrige le workflow. Erreurs : {}", result.2.join("; "))}));
+    }
+    let (explanation, workflow, errors) = result;
+    let mut state = shared.state.lock().expect("state lock poisoned");
+    if state.generation != id {
+        return (
+            StatusCode::CONFLICT,
+            Json(
+                json!({"error":"Cette proposition a été remplacée par une demande plus récente."}),
+            ),
+        );
+    }
+    state.pending = Some(Pending {
+        id,
+        workflow: workflow.clone(),
+        valid: errors.is_empty(),
+    });
+    (
+        StatusCode::OK,
+        Json(
+            json!({"explanation":explanation,"workflow":workflow,"errors":errors,"proposal_id":id}),
+        ),
+    )
+}
+
+async fn decide(
+    shared: Shared,
+    decision: Decision,
+    approve: bool,
+) -> (StatusCode, Json<JsonValue>) {
+    let mut state = shared.state.lock().expect("state lock poisoned");
+    let Some(pending) = state
+        .pending
+        .as_ref()
+        .filter(|p| p.id == decision.proposal_id)
+    else {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"Cette proposition n'est plus disponible."})),
+        );
+    };
+    if approve && !pending.valid {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"Cette proposition est invalide et ne peut pas être activée."})),
+        );
+    }
+    let pending = state.pending.take().expect("pending proposal was checked");
+    if approve && let Some(workflow) = pending.workflow {
+        state.app.workflows.retain(|w| w.kind != workflow.kind);
+        state.app.workflows.push(workflow);
+    }
+    (StatusCode::OK, Json(json!(state.app)))
+}
+
+async fn approve(
+    State(shared): State<Shared>,
+    Json(decision): Json<Decision>,
+) -> (StatusCode, Json<JsonValue>) {
+    decide(shared, decision, true).await
+}
+async fn refuse(
+    State(shared): State<Shared>,
+    Json(decision): Json<Decision>,
+) -> (StatusCode, Json<JsonValue>) {
+    decide(shared, decision, false).await
 }
 
 async fn page() -> impl IntoResponse {
@@ -96,6 +342,9 @@ fn app(shared: Shared) -> Router {
         .route("/", get(page))
         .route("/api/state", get(state))
         .route("/api/run", post(run))
+        .route("/api/propose", post(propose))
+        .route("/api/approve", post(approve))
+        .route("/api/refuse", post(refuse))
         .with_state(shared)
 }
 
@@ -104,17 +353,27 @@ async fn main() {
     let port = env::var("ASSISTANT_POC_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(8787);
+        .unwrap_or(8790);
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("bind loopback listener");
-    axum::serve(
-        listener,
-        app(Shared(Arc::new(Mutex::new(AppState::default())))),
-    )
-    .await
-    .expect("serve prototype");
+    let model = Model::from_env();
+    let app_state = AppState {
+        model_configured: model.is_some(),
+        ..AppState::default()
+    };
+    let shared = Shared {
+        state: Arc::new(Mutex::new(ServerState {
+            app: app_state,
+            generation: 0,
+            pending: None,
+        })),
+        model,
+    };
+    axum::serve(listener, app(shared))
+        .await
+        .expect("serve prototype");
 }
 
 #[cfg(test)]
@@ -122,7 +381,10 @@ mod tests {
     use super::*;
     #[test]
     fn invoice_then_receipt_smoke() {
-        let mut state = AppState::default();
+        let mut state = AppState {
+            workflows: engine::examples(),
+            ..AppState::default()
+        };
         engine::run(
             &mut state,
             "invoice",

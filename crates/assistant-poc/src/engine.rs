@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use assistant_core::n0::{
     check::{Scope, check, check_condition},
     eval::{Env, Limits, evaluate},
-    schema::from_schema,
+    schema::{Type, from_schema},
     syntax::{Limits as ParseLimits, parse},
     value::Value,
 };
@@ -11,6 +11,7 @@ use serde_json::{Value as JsonValue, json};
 
 use crate::{AppState, Step, Workflow};
 
+#[cfg(test)]
 pub fn examples() -> Vec<Workflow> {
     [
         include_str!("../workflows/invoice.json"),
@@ -19,6 +20,120 @@ pub fn examples() -> Vec<Workflow> {
     .into_iter()
     .map(|text| serde_json::from_str(text).expect("bundled workflow JSON is valid"))
     .collect()
+}
+
+// Check every step before approval, including steps whose condition might be false at runtime.
+pub fn validate(workflow: &Workflow) -> Vec<String> {
+    let mut errors = Vec::new();
+    if workflow.id.trim().is_empty()
+        || workflow.name.trim().is_empty()
+        || workflow.kind.trim().is_empty()
+    {
+        errors.push("id, name et kind doivent être renseignés".into());
+    }
+    if workflow.steps.is_empty() {
+        errors.push("le workflow doit contenir au moins une action".into());
+    }
+    let ty = match from_schema(&workflow.schema) {
+        Ok(ty @ Type::Object(_)) => ty,
+        Ok(_) => {
+            errors.push("le schéma de l'événement doit être un objet".into());
+            return errors;
+        }
+        Err(e) => {
+            errors.push(format!("schéma : {e}"));
+            return errors;
+        }
+    };
+    let scope = Scope::new(BTreeMap::from([("fields".into(), ty)]))
+        .expect("fields is not a reserved N0 name");
+    for step in &workflow.steps {
+        if step.id.trim().is_empty() {
+            errors.push("une action n'a pas d'identifiant".into());
+        }
+        if let Some(condition) = &step.when {
+            let checked = parse(condition, &ParseLimits::default())
+                .and_then(|expr| check_condition(&expr, &scope));
+            if let Err(e) = checked {
+                errors.push(format!("action {} condition : {e}", step.id));
+            }
+        }
+        let expected: &[(&str, bool)] = match step.tool.as_str() {
+            "notify" => &[("owner", false), ("text", false)],
+            "create_task" => &[("title", false), ("amount", true), ("vendor", false)],
+            "complete_task" => &[("task_id", false)],
+            _ => {
+                errors.push(format!("action {} : outil inconnu {}", step.id, step.tool));
+                continue;
+            }
+        };
+        let Some(args) = step.args.as_object() else {
+            errors.push(format!("action {} : args doit être un objet", step.id));
+            continue;
+        };
+        for (name, numeric) in expected {
+            let Some(arg) = args.get(*name) else {
+                errors.push(format!("action {} : argument {name} manquant", step.id));
+                continue;
+            };
+            let valid = if let Some(expr) = arg
+                .as_object()
+                .filter(|o| o.len() == 1 && o.contains_key("n0"))
+            {
+                match expr["n0"].as_str() {
+                    Some(text) => match parse(text, &ParseLimits::default())
+                        .and_then(|expr| check(&expr, &scope))
+                    {
+                        Ok(ty) => {
+                            if *numeric {
+                                matches!(ty, Type::Int | Type::Number)
+                            } else {
+                                matches!(ty, Type::Str | Type::Enum(_))
+                            }
+                        }
+                        Err(e) => {
+                            errors.push(format!("action {} argument {name} : {e}", step.id));
+                            continue;
+                        }
+                    },
+                    None => false,
+                }
+            } else if *numeric {
+                arg.is_number()
+            } else {
+                arg.is_string()
+            };
+            if !valid {
+                errors.push(format!(
+                    "action {} : argument {name} doit être {}",
+                    step.id,
+                    if *numeric { "un nombre" } else { "une chaîne" }
+                ));
+            }
+        }
+        // Even unused arguments are evaluated by the engine, so validate their expressions too.
+        for (name, arg) in args {
+            if expected.iter().any(|(key, _)| *key == name) {
+                continue;
+            }
+            if let Some(expr) = arg
+                .as_object()
+                .filter(|o| o.len() == 1 && o.contains_key("n0"))
+            {
+                match expr["n0"].as_str() {
+                    Some(text) => {
+                        if let Err(e) = parse(text, &ParseLimits::default())
+                            .and_then(|expr| check(&expr, &scope))
+                        {
+                            errors.push(format!("action {} argument {name} : {e}", step.id));
+                        }
+                    }
+                    None => errors.push(format!("action {} : expression {name} invalide", step.id)),
+                }
+            }
+        }
+    }
+    errors
 }
 
 pub fn run(state: &mut AppState, kind: &str, payload: &JsonValue) {

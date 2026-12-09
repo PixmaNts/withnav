@@ -354,7 +354,7 @@ fn checkpoint_survives_process_stop_before_and_after_commit() {
     if let Some(path) = std::env::var_os(CHILD_PATH) {
         let path = std::path::PathBuf::from(path);
         let stage = std::env::var(CHILD_STAGE).unwrap();
-        crate::store::crash_fixture::child(&path, &stage);
+        crate::store::crash_fixture::child(&path, &stage, 0);
         return;
     }
 
@@ -377,7 +377,7 @@ fn checkpoint_survives_process_stop_before_and_after_commit() {
         let expected = if stage == "before" {
             ("first".into(), 0, 50, vec![])
         } else {
-            ("second".into(), 0, 40, vec!["first".into()])
+            ("second".into(), 1, 46, vec!["first".into()])
         };
         let recovered = crate::store::crash_fixture::snapshot(&path);
         assert_eq!(

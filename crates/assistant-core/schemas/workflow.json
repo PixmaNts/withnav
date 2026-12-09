@@ -36,12 +36,30 @@
     "step": {
       "$comment": "Closed registry: only step formats whose illustrative keys can be projected are enabled. All other specified node kinds are refused pending their syntax and executor contracts.",
       "oneOf": [
+        { "$ref": "#/$defs/conditionStep" },
+        { "$ref": "#/$defs/loopStep" },
+        { "$ref": "#/$defs/transformStep" },
         { "$ref": "#/$defs/decideStep" },
+        { "$ref": "#/$defs/llmStep" },
+        { "$ref": "#/$defs/agentStep" },
+        { "$ref": "#/$defs/toolStep" },
+        { "$ref": "#/$defs/callWorkflowStep" },
+        { "$ref": "#/$defs/taskStep" },
+        { "$ref": "#/$defs/scheduleStep" },
         { "$ref": "#/$defs/askStep" },
         { "$ref": "#/$defs/findTasksStep" },
         { "$ref": "#/$defs/outputStep" }
       ]
     },
+    "conditionStep": { "$comment": "Condition or branch: syntax unsettled.", "not": {} },
+    "loopStep": { "$comment": "Bounded loop: syntax unsettled.", "not": {} },
+    "transformStep": { "$comment": "N1 transform: syntax unsettled.", "not": {} },
+    "llmStep": { "$comment": "LLM step: syntax unsettled.", "not": {} },
+    "agentStep": { "$comment": "Agent step: syntax unsettled.", "not": {} },
+    "toolStep": { "$comment": "Actuator or extension: syntax unsettled.", "not": {} },
+    "callWorkflowStep": { "$comment": "Workflow call: syntax unsettled.", "not": {} },
+    "taskStep": { "$comment": "Task mutation: syntax unsettled.", "not": {} },
+    "scheduleStep": { "$comment": "Scheduled event: syntax unsettled.", "not": {} },
     "decideStep": {
       "type": "object", "additionalProperties": false, "required": ["id", "decide"],
       "properties": {

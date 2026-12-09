@@ -7,6 +7,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import type { Mail } from "../api"
 import { Page, useHashArg } from "../app"
 import { useStore } from "../store"
+import { AskCard } from "./ask"
 import { H1, H2, More, Pill, StatusLine, mailDate, mailIdOf, money, plural, stamp } from "../ui"
 
 const FIELDS = { days: { label: "Derniers jours", min: 1, max: 90, start: "7" }, limit: { label: "Maximum par dossier", min: 1, max: 30, start: "30" } } as const
@@ -59,6 +60,8 @@ export function Mails() {
         {!app.model_configured && <p className="m-0 text-meta text-destructive">Aucun modèle configuré : le serveur refusera la lecture (HTTP 503).</p>}
         <StatusLine note={mail.note} />
       </form>
+
+      <AskCard />
 
       <section aria-labelledby="m-list" className="flex flex-col gap-3">
         <H2 id="m-list" count={app.mails.length}>Mails lus et leur classement</H2>

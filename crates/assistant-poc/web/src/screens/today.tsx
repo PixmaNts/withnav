@@ -8,6 +8,7 @@ import { Callout, H1, H2, More, Pill, StatusLine, When, money, plural, stamp } f
 import { AccountChip, Subject, isMasked } from "./mails"
 import { TaskCard } from "./tasks"
 import { DigestCard } from "./digest"
+import { AskCard } from "./ask"
 
 const READ_DAYS = 7
 const READ_LIMIT = 30
@@ -41,7 +42,7 @@ export function Today() {
   const active = app.mails.length > 0 || app.tasks.length > 0 || app.outbox.length > 0
   const latest = latestInvoices(app.mails, 3)
   const running = app.workflows.filter(isEnabled).length
-  const digest = <DigestCard modelConfigured={app.model_configured} />
+  const digest = <><DigestCard modelConfigured={app.model_configured} /><AskCard /></>
 
   const needs = (
     <section aria-labelledby="t-needs" className="flex flex-col gap-3">

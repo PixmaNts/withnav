@@ -251,6 +251,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "assistant-poc"
+version = "0.1.0"
+dependencies = [
+ "assistant-core",
+ "axum",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+]
+
+[[package]]
 name = "async-compression"
 version = "0.4.52"
 source = "registry+https://github.com/rust-lang/crates.io-index"

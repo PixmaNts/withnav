@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WithNav Assistant — PROTOTYPE</title>
+<style>
+  :root { color-scheme: light dark; --warn: #b3261e; --ok: #146c2e; --line: #767676; }
+  body { font: 1rem/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 75rem; padding: 1rem; }
+  h1 { font-size: 1.4rem; margin: 0 0 .5rem; }
+  h2 { font-size: 1.15rem; margin: 1.5rem 0 .5rem; }
+  h3 { font-size: 1rem; margin: .75rem 0 .25rem; }
+  .banner { border: 3px solid var(--warn); padding: .5rem 1rem; margin-block-end: 1rem; }
+  .banner strong { color: var(--warn); }
+  .banner ul { margin: .25rem 0; padding-inline-start: 1.25rem; }
+  .grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); }
+  .field { display: flex; flex-direction: column; gap: .25rem; margin-block-end: 1rem; }
+  .hint { font-size: .9rem; opacity: .85; }
+  input, textarea, button { font: inherit; font-size: max(1rem, 1em); }
+  input, textarea { padding: .5rem; border: 1px solid var(--line); border-radius: 4px; box-sizing: border-box; width: 100%; }
+  textarea { font-family: ui-monospace, monospace; font-size: .9rem; min-height: 10rem; resize: vertical; }
+  #workflows { min-height: 18rem; }
+  input:focus-visible, textarea:focus-visible, button:focus-visible { outline: 3px solid #0b57d0; outline-offset: 2px; }
+  [aria-invalid="true"] { border: 2px solid var(--warn); }
+  button { padding: .5rem 1rem; min-height: 44px; cursor: pointer; }
+  fieldset { border: 1px solid var(--line); padding: .5rem 1rem; margin: 0 0 1rem; }
+  .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+  .errors { border: 2px solid var(--warn); padding: .5rem 1rem; margin-block-end: 1rem; }
+  .errors h2 { color: var(--warn); margin-top: 0; }
+  .errors pre { white-space: pre-wrap; }
+  #status { font-weight: 600; }
+  #status[data-tone="ok"] { color: var(--ok); }
+  #status[data-tone="error"] { color: var(--warn); }
+  pre { background: color-mix(in srgb, currentColor 7%, transparent); padding: .5rem; overflow-x: auto; margin: .25rem 0; font-size: .85rem; }
+  ol.trace > li { border-inline-start: 3px solid var(--line); padding-inline-start: .75rem; margin-block-end: 1rem; }
+  .empty { font-style: italic; opacity: .8; }
+  .trace-error { color: var(--warn); font-weight: 600; white-space: pre-wrap; }
+  .visually-hidden { position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; white-space: nowrap; }
+</style>
+</head>
+<body>
+<header class="banner" role="note" aria-label="Prototype warning">
+  <h1>WithNav Assistant — <strong>PROTOTYPE</strong></h1>
+  <ul>
+    <li>Loopback only, <strong>no authentication</strong>. Do not expose this port.</li>
+    <li><strong>Fake tools only</strong>: nothing is really sent, paid or filed.</li>
+    <li>All state lives in memory and is <strong>reset on restart</strong>.</li>
+    <li>The JSON format is <strong>temporary</strong> and is <strong>not</strong> the production schema.</li>
+  </ul>
+</header>
+
+<main>
+  <p id="status" role="status" aria-live="polite">Loading state…</p>
+
+  <section id="errors" class="errors" tabindex="-1" aria-labelledby="errors-title" hidden>
+    <h2 id="errors-title">Errors</h2>
+    <ul id="error-list"></ul>
+  </section>
+
+  <form id="run-form" aria-labelledby="run-title" novalidate>
+    <h2 id="run-title">Run a request</h2>
+    <div class="grid">
+      <div>
+        <fieldset>
+          <legend>Presets (fill kind and payload)</legend>
+          <div class="row" id="preset-buttons"></div>
+          <p class="hint">Run the invoice first: it creates <code>task-1</code>, which the receipt then closes.</p>
+        </fieldset>
+
+        <div class="field">
+          <label for="kind">Kind <span aria-hidden="true">*</span></label>
+          <input id="kind" name="kind" type="text" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="kind-hint" data-error="kind-error">
+          <span id="kind-hint" class="hint">Request kind, for example <code>invoice</code> or <code>receipt</code>.</span>
+          <span id="kind-error" class="hint" hidden></span>
+        </div>
+
+        <div class="field">
+          <label for="payload">Payload (JSON object) <span aria-hidden="true">*</span></label>
+          <textarea id="payload" name="payload" required spellcheck="false" aria-describedby="payload-hint" data-error="payload-error"></textarea>
+          <span id="payload-hint" class="hint">Must be a JSON object: <code>{ … }</code>.</span>
+          <span id="payload-error" class="hint" hidden></span>
+        </div>
+      </div>
+
+      <div>
+        <div class="field">
+          <label for="workflows">Workflows (JSON array, sent with every run) <span aria-hidden="true">*</span></label>
+          <textarea id="workflows" name="workflows" required spellcheck="false" aria-describedby="workflows-hint" data-error="workflows-error"></textarea>
+          <span id="workflows-hint" class="hint">Loaded from <code>GET /api/state</code>. Edit freely; your edits are kept after a run.</span>
+          <span id="workflows-error" class="hint" hidden></span>
+        </div>
+        <div class="row">
+          <button type="button" id="reload">Reload workflows from server</button>
+          <button type="button" id="format">Format JSON fields</button>
+        </div>
+      </div>
+    </div>
+    <button type="submit" id="submit">Run request</button>
+  </form>
+
+  <section aria-labelledby="trace-title">
+    <h2 id="trace-title">Trace of the last run</h2>
+    <p class="hint">Every value below is shown exactly as the server reported it.</p>
+    <ol class="trace" id="trace"></ol>
+  </section>
+
+  <div class="grid">
+    <section aria-labelledby="outbox-title">
+      <h2 id="outbox-title">Outbox</h2>
+      <ol id="outbox"></ol>
+    </section>
+    <section aria-labelledby="tasks-title">
+      <h2 id="tasks-title">Tasks</h2>
+      <ol id="tasks"></ol>
+    </section>
+  </div>
+
+  <section aria-labelledby="raw-title">
+    <h2 id="raw-title">Raw last response</h2>
+    <details>
+      <summary>Show full JSON</summary>
+      <pre id="raw"></pre>
+    </details>
+  </section>
+</main>
+
+<script>
+// Example requests matching the bundled invoice and receipt workflows.
+const PRESETS = {
+  invoice: { kind: "invoice", payload: { amount: 125, vendor: "Acme" } },
+  receipt: { kind: "receipt", payload: { task_id: "task-1" } }
+};
+
+const $ = (id) => document.getElementById(id);
+const form = $("run-form");
+const fields = { kind: $("kind"), payload: $("payload"), workflows: $("workflows") };
+const pretty = (v) => JSON.stringify(v, null, 2);
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+function setStatus(text, tone) {
+  $("status").textContent = text;
+  $("status").dataset.tone = tone || "";
+}
+
+function setFieldError(el, msg) {
+  const err = $(el.dataset.error);
+  const ids = (el.getAttribute("aria-describedby") || "").split(/\s+/).filter((i) => i && i !== err.id);
+  if (msg) { ids.push(err.id); err.textContent = "Error: " + msg; err.hidden = false; }
+  else { err.textContent = ""; err.hidden = true; }
+  el.setAttribute("aria-invalid", msg ? "true" : "false");
+  el.setAttribute("aria-describedby", ids.join(" "));
+}
+
+// Errors are shown as plain text, never parsed into HTML.
+function showErrors(list) {
+  const box = $("errors"), ul = $("error-list");
+  ul.replaceChildren();
+  if (!list.length) { box.hidden = true; return; }
+  for (const e of list) {
+    const li = document.createElement("li");
+    if (typeof e === "string") li.textContent = e;
+    else { const pre = document.createElement("pre"); pre.textContent = pretty(e); li.append(pre); }
+    ul.append(li);
+  }
+  box.hidden = false;
+}
+
+function parseJson(el, label, check) {
+  let v;
+  try { v = JSON.parse(el.value); }
+  catch (e) { setFieldError(el, label + " is not valid JSON (" + e.message + ")"); return { ok: false }; }
+  const problem = check(v);
+  if (problem) { setFieldError(el, label + " " + problem); return { ok: false }; }
+  setFieldError(el, "");
+  return { ok: true, value: v };
+}
+
+function block(parent, label, value, asJson = true) {
+  const p = document.createElement("p");
+  const b = document.createElement("strong");
+  b.textContent = label;
+  p.append(b);
+  if (asJson) {
+    const pre = document.createElement("pre");
+    pre.textContent = pretty(value);
+    parent.append(p, pre);
+  } else {
+    p.append(": " + value);
+    parent.append(p);
+  }
+}
+
+function renderList(el, items, emptyText) {
+  el.replaceChildren();
+  if (!Array.isArray(items) || !items.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = emptyText;
+    el.append(li);
+    return;
+  }
+  for (const it of items) {
+    const li = document.createElement("li");
+    const pre = document.createElement("pre");
+    pre.textContent = pretty(it);
+    li.append(pre);
+    el.append(li);
+  }
+}
+
+// Server trace entries, rendered as reported (nothing is inferred by the page):
+//   {step, status:"condition", condition, condition_result:true, args:null, output:null}
+//   {step, status:"skipped",   condition, condition_result:false, args:null, output:null}
+//   {step, status:"completed", tool, condition, condition_result, args, output}
+//   {status:"error", stage:"validation"|"evaluation"|"tool", step|null, message}
+//   {status:"error", message, kind?}   (no workflow for kind, empty workflow list)
+//   {status:"final_state", outbox, tasks}
+const STAGE_LABELS = {
+  validation: "Validation error (N0 check: payload, schema or expression)",
+  evaluation: "Evaluation error (N0 expression could not be evaluated)",
+  tool: "Fake tool error"
+};
+const STATUS_TITLES = {
+  condition: "condition checked",
+  skipped: "skipped",
+  completed: "completed",
+  error: "ERROR",
+  final_state: "final state"
+};
+
+function errorText(entry) {
+  const where = entry.step ? "step \"" + entry.step + "\"" : (entry.kind ? "kind \"" + entry.kind + "\"" : "run");
+  const stage = entry.stage ? STAGE_LABELS[entry.stage] || entry.stage + " error" : "Error";
+  return stage + " — " + where + ": " + (entry.message ?? "(no message)");
+}
+
+// Show a field only when the server sent it; null is shown as null, never replaced.
+function field(li, entry, key, label, asJson) {
+  if (key in entry) block(li, label, asJson ? entry[key] : String(entry[key]), asJson);
+}
+
+function renderTrace(state) {
+  const el = $("trace");
+  el.replaceChildren();
+  const trace = Array.isArray(state.trace) ? state.trace : [];
+  if (!trace.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "No trace yet. Run a request.";
+    el.append(li);
+    return;
+  }
+  for (const entry of trace) {
+    const li = document.createElement("li");
+    if (!isObject(entry)) { block(li, "Entry", entry); el.append(li); continue; }
+    const status = entry.status ?? "unknown";
+    const h = document.createElement("h3");
+    const who = entry.step ? "Step \"" + entry.step + "\"" : "Run";
+    h.textContent = who + " — " + (STATUS_TITLES[status] ?? status);
+    li.append(h);
+
+    const known = new Set(["step", "status"]);
+    if (status === "error") {
+      const p = document.createElement("p");
+      p.className = "trace-error";
+      p.textContent = errorText(entry);
+      li.append(p);
+      ["stage", "message", "kind"].forEach((k) => known.add(k));
+    } else if (status === "final_state") {
+      field(li, entry, "outbox", "Final outbox", true);
+      field(li, entry, "tasks", "Final tasks", true);
+      ["outbox", "tasks"].forEach((k) => known.add(k));
+    } else {
+      field(li, entry, "tool", "Tool", false);
+      field(li, entry, "condition", "Condition", true);
+      field(li, entry, "condition_result", "Condition result", true);
+      field(li, entry, "args", "Arguments", true);
+      field(li, entry, "output", "Output", true);
+      ["tool", "condition", "condition_result", "args", "output"].forEach((k) => known.add(k));
+    }
+    const other = Object.fromEntries(Object.entries(entry).filter(([k]) => !known.has(k)));
+    if (Object.keys(other).length) block(li, "Other fields", other);
+    el.append(li);
+  }
+}
+
+function traceErrors(state) {
+  return (Array.isArray(state?.trace) ? state.trace : [])
+    .filter((e) => isObject(e) && e.status === "error")
+    .map(errorText);
+}
+
+function renderState(state) {
+  $("raw").textContent = pretty(state);
+  renderTrace(state);
+  renderList($("outbox"), state.outbox, "Outbox is empty.");
+  renderList($("tasks"), state.tasks, "No tasks.");
+  return traceErrors(state);
+}
+
+async function readResponse(res) {
+  const text = await res.text();
+  try { return { json: JSON.parse(text), text }; } catch { return { json: null, text }; }
+}
+
+// Fills the workflows field only when asked (page load, reload button), so edits survive runs and errors.
+async function loadState({ fillWorkflows }) {
+  setStatus("Loading state…");
+  try {
+    const res = await fetch("/api/state");
+    const { json, text } = await readResponse(res);
+    if (!res.ok || !isObject(json)) {
+      showErrors(["GET /api/state failed (HTTP " + res.status + "): " + text]);
+      setStatus("Could not load state.", "error");
+      return;
+    }
+    if (fillWorkflows) {
+      fields.workflows.value = pretty(json.workflows ?? []);
+      setFieldError(fields.workflows, "");
+    }
+    showErrors(renderState(json));
+    setStatus("State loaded.", "ok");
+  } catch (e) {
+    showErrors(["Network error: " + e.message + ". Is the prototype server running?"]);
+    setStatus("Could not load state.", "error");
+  }
+}
+
+form.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const problems = [];
+  const kind = fields.kind.value.trim();
+  if (!kind) { setFieldError(fields.kind, "Kind is required."); problems.push(fields.kind); }
+  else setFieldError(fields.kind, "");
+  const payload = parseJson(fields.payload, "Payload", (v) => isObject(v) ? null : "must be a JSON object.");
+  if (!payload.ok) problems.push(fields.payload);
+  const workflows = parseJson(fields.workflows, "Workflows", (v) => Array.isArray(v) ? null : "must be a JSON array.");
+  if (!workflows.ok) problems.push(fields.workflows);
+  if (problems.length) {
+    showErrors(problems.map((el) => $(el.dataset.error).textContent));
+    setStatus("Fix the highlighted fields.", "error");
+    problems[0].focus();
+    return;
+  }
+
+  const btn = $("submit");
+  btn.disabled = true;
+  setStatus("Running…");
+  try {
+    const res = await fetch("/api/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, payload: payload.value, workflows: workflows.value })
+    });
+    const { json, text } = await readResponse(res);
+    if (!res.ok || !isObject(json)) {
+      // The server rejects request bodies that do not match its workflow shape
+      // (missing id, name, kind, schema or steps) with a plain-text message.
+      showErrors(["Request rejected (HTTP " + res.status + "): " + (text || "no details")]);
+      setStatus("Run rejected. Your workflows are unchanged in the editor.", "error");
+      $("errors").focus();
+      return;
+    }
+    const errs = renderState(json);
+    showErrors(errs);
+    if (errs.length) { setStatus("Run finished with errors.", "error"); $("errors").focus(); }
+    else setStatus("Run finished.", "ok");
+  } catch (e) {
+    showErrors(["Network error: " + e.message]);
+    setStatus("Run failed.", "error");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Clear a field's error as soon as the user edits it.
+for (const el of Object.values(fields)) {
+  el.setAttribute("aria-invalid", "false");
+  el.addEventListener("input", () => { if (el.getAttribute("aria-invalid") === "true") setFieldError(el, ""); });
+}
+
+for (const [name, preset] of Object.entries(PRESETS)) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = "Load " + name + " example";
+  b.addEventListener("click", () => {
+    fields.kind.value = preset.kind;
+    fields.payload.value = pretty(preset.payload);
+    setFieldError(fields.kind, "");
+    setFieldError(fields.payload, "");
+    setStatus("Loaded " + name + " example.");
+  });
+  $("preset-buttons").append(b);
+}
+
+$("reload").addEventListener("click", () => loadState({ fillWorkflows: true }));
+$("format").addEventListener("click", () => {
+  for (const el of [fields.payload, fields.workflows]) {
+    try { el.value = pretty(JSON.parse(el.value)); } catch { /* leave invalid JSON as typed */ }
+  }
+});
+
+fields.kind.value = PRESETS.invoice.kind;
+fields.payload.value = pretty(PRESETS.invoice.payload);
+renderState({ trace: [], outbox: [], tasks: [] });
+loadState({ fillWorkflows: true });
+</script>
+</body>
+</html>

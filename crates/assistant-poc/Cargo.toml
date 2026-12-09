@@ -1,0 +1,13 @@
+[package]
+name = "assistant-poc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+assistant-core = { path = "../assistant-core" }
+axum = "0.8.9"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
+time.workspace = true

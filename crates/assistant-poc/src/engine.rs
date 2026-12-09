@@ -1,0 +1,235 @@
+use std::collections::BTreeMap;
+
+use assistant_core::n0::{
+    check::{Scope, check, check_condition},
+    eval::{Env, Limits, evaluate},
+    schema::from_schema,
+    syntax::{Limits as ParseLimits, parse},
+    value::Value,
+};
+use serde_json::{Value as JsonValue, json};
+
+use crate::{AppState, Step, Workflow};
+
+pub fn examples() -> Vec<Workflow> {
+    [
+        include_str!("../workflows/invoice.json"),
+        include_str!("../workflows/receipt.json"),
+    ]
+    .into_iter()
+    .map(|text| serde_json::from_str(text).expect("bundled workflow JSON is valid"))
+    .collect()
+}
+
+pub fn run(state: &mut AppState, kind: &str, payload: &JsonValue) {
+    state.trace.clear();
+    run_inner(state, kind, payload);
+    finish(state);
+}
+
+fn run_inner(state: &mut AppState, kind: &str, payload: &JsonValue) {
+    let Some(workflow) = state.workflows.iter().find(|w| w.kind == kind).cloned() else {
+        state.trace.push(
+            json!({"status":"error","kind":kind,"message":"no workflow handles this event kind"}),
+        );
+        return;
+    };
+    let ty = match from_schema(&workflow.schema) {
+        Ok(ty) => ty,
+        Err(e) => {
+            state.trace.push(error("validation", None, e.to_string()));
+            return;
+        }
+    };
+    let fields = match Value::from_json(payload, &ty) {
+        Ok(v) => v,
+        Err(e) => {
+            state.trace.push(error("validation", None, e.to_string()));
+            return;
+        }
+    };
+    let env = Env::new(
+        BTreeMap::from([("fields".into(), fields)]),
+        time::OffsetDateTime::now_utc(),
+    );
+    for step in workflow.steps {
+        if let Some(condition) = &step.when {
+            let expression = match parse(condition, &ParseLimits::default()) {
+                Ok(e) => e,
+                Err(e) => {
+                    state
+                        .trace
+                        .push(error("validation", Some(&step.id), e.to_string()));
+                    break;
+                }
+            };
+            let scope = match Scope::new(BTreeMap::from([("fields".into(), ty.clone())])) {
+                Ok(s) => s,
+                Err(e) => {
+                    state
+                        .trace
+                        .push(error("validation", Some(&step.id), e.to_string()));
+                    break;
+                }
+            };
+            if let Err(e) = check_condition(&expression, &scope) {
+                state
+                    .trace
+                    .push(error("validation", Some(&step.id), e.to_string()));
+                break;
+            }
+            let condition_result = match evaluate(&expression, &env, &Limits::default()) {
+                Ok(Value::Bool(result)) => {
+                    if !result {
+                        state.trace.push(json!({"step":step.id,"status":"skipped","condition":condition,"condition_result":false,"args":null,"output":null}));
+                        continue;
+                    }
+                    result
+                }
+                Ok(_) => {
+                    state.trace.push(error(
+                        "evaluation",
+                        Some(&step.id),
+                        "condition did not produce boolean".into(),
+                    ));
+                    break;
+                }
+                Err(e) => {
+                    state
+                        .trace
+                        .push(error("evaluation", Some(&step.id), e.to_string()));
+                    break;
+                }
+            };
+            state.trace.push(json!({"step":step.id,"status":"condition","condition":condition,"condition_result":condition_result,"args":null,"output":null}));
+        }
+        let condition_result = step.when.as_ref().map(|_| true);
+        let args = match evaluated_args(&step, &ty, &env) {
+            Ok(v) => v,
+            Err(message) => {
+                state
+                    .trace
+                    .push(error("validation", Some(&step.id), message));
+                break;
+            }
+        };
+        let condition = step.when.as_deref();
+        match step.tool.as_str() {
+            "notify" => {
+                if !args["owner"].is_string() || !args["text"].is_string() {
+                    state.trace.push(error(
+                        "validation",
+                        Some(&step.id),
+                        "notify requires string owner and text".into(),
+                    ));
+                    break;
+                }
+                let result = json!({"delivered":true,"owner":args["owner"],"text":args["text"]});
+                state.outbox.push(result.clone());
+                let trace = tool_trace(&step, condition, condition_result, args, result);
+                state.trace.push(trace);
+            }
+            "create_task" => {
+                if !args["title"].is_string()
+                    || !args["amount"].is_number()
+                    || !args["vendor"].is_string()
+                {
+                    state.trace.push(error(
+                        "validation",
+                        Some(&step.id),
+                        "create_task requires string title, numeric amount and string vendor"
+                            .into(),
+                    ));
+                    break;
+                }
+                let result = json!({"id":format!("task-{}",state.tasks.len()+1),"status":"open"});
+                state.tasks.push(json!({"id":result["id"],"title":args["title"],"amount":args["amount"],"vendor":args["vendor"],"status":"open"}));
+                state
+                    .trace
+                    .push(tool_trace(&step, condition, condition_result, args, result));
+            }
+            "complete_task" => {
+                if !args["task_id"].is_string() {
+                    state.trace.push(error(
+                        "validation",
+                        Some(&step.id),
+                        "complete_task requires string task_id".into(),
+                    ));
+                    break;
+                }
+                let id = &args["task_id"];
+                if let Some(task) = state.tasks.iter_mut().find(|t| t["id"] == *id) {
+                    task["status"] = json!("done");
+                    let result = json!({"id":id,"status":"done"});
+                    state
+                        .trace
+                        .push(tool_trace(&step, condition, condition_result, args, result));
+                } else {
+                    state.trace.push(error(
+                        "tool",
+                        Some(&step.id),
+                        format!("task {id} was not found"),
+                    ));
+                    break;
+                }
+            }
+            tool => {
+                state.trace.push(error(
+                    "tool",
+                    Some(&step.id),
+                    format!("unknown fake tool `{tool}`"),
+                ));
+                break;
+            }
+        }
+    }
+}
+
+fn tool_trace(
+    step: &Step,
+    condition: Option<&str>,
+    condition_result: Option<bool>,
+    args: JsonValue,
+    output: JsonValue,
+) -> JsonValue {
+    json!({"step":step.id,"status":"completed","tool":step.tool,"condition":condition,"condition_result":condition_result,"args":args,"output":output})
+}
+fn finish(state: &mut AppState) {
+    let snapshot = json!({"status":"final_state","outbox":state.outbox,"tasks":state.tasks});
+    state.trace.push(snapshot);
+}
+
+fn evaluated_args(
+    step: &Step,
+    ty: &assistant_core::n0::schema::Type,
+    env: &Env,
+) -> Result<JsonValue, String> {
+    let scope =
+        Scope::new(BTreeMap::from([("fields".into(), ty.clone())])).map_err(|e| e.to_string())?;
+    let mut out = serde_json::Map::new();
+    for (key, value) in step.args.as_object().ok_or("step args must be an object")? {
+        if let Some(object) = value
+            .as_object()
+            .filter(|o| o.len() == 1 && o.contains_key("n0"))
+        {
+            let text = object["n0"]
+                .as_str()
+                .ok_or("n0 expression must be a string")?;
+            let expr = parse(text, &ParseLimits::default()).map_err(|e| e.to_string())?;
+            check(&expr, &scope).map_err(|e| e.to_string())?;
+            out.insert(
+                key.clone(),
+                evaluate(&expr, env, &Limits::default())
+                    .and_then(|v| v.to_json())
+                    .map_err(|e| e.to_string())?,
+            );
+        } else {
+            out.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(JsonValue::Object(out))
+}
+
+fn error(stage: &str, step: Option<&str>, message: String) -> JsonValue {
+    json!({"status":"error","stage":stage,"step":step,"message":message})
+}

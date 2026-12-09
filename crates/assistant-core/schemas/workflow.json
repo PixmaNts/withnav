@@ -34,7 +34,7 @@
     },
     "block": { "type": "array", "items": { "$ref": "#/$defs/step" } },
     "step": {
-      "$comment": "Closed registry: only step formats whose illustrative keys can be projected are enabled. All other specified node kinds are refused pending their syntax and executor contracts.",
+      "$comment": "Closed provisional registry: the unmodelled step shapes below are always refused; the illustrative shapes are not approval evidence until the runtime executor registry and validator are integrated.",
       "oneOf": [
         { "$ref": "#/$defs/conditionStep" },
         { "$ref": "#/$defs/loopStep" },

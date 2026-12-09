@@ -4,6 +4,7 @@ import { go, Page } from "../app"
 import { useStore } from "../store"
 import { Callout, H1, H2, Pill, StatusLine, When, money, plural, stamp } from "../ui"
 import { TaskCard } from "./tasks"
+import { DigestCard } from "./digest"
 
 const READ_DAYS = 7
 const READ_LIMIT = 30
@@ -41,6 +42,8 @@ export function Today() {
               <p className="m-0">Sans modèle, l’assistant ne peut ni proposer de règle ni classer de mail. Définissez ASSISTANT_POC_MODEL_URL, ASSISTANT_POC_API_KEY et ASSISTANT_POC_MODEL puis redémarrez le serveur.</p>
             </Callout>
           )}
+
+          <DigestCard modelConfigured={app.model_configured} />
 
           <section aria-labelledby="t-needs" className="flex flex-col gap-3">
             <H2 id="t-needs" count={needYou}>À voir</H2>

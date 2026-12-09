@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { api, type AppState, type Json, type Proposal, type Workflow } from "./api"
+import { api, type AppState, type Digest, type DigestFailure, type Json, type Proposal, type Workflow } from "./api"
 
 export type Tone = "ok" | "bad" | "info" | "muted"
 export type Note = { text: string; tone: Tone }
@@ -24,6 +24,9 @@ export type Card = {
 
 type Activity = { busy: boolean; note: Note | null }
 
+/** The latest digest asked from this tab; kept here so it survives a change of screen, never saved. */
+export type DigestView = { busy: boolean; result: { ok: true; value: Digest; at: number } | (DigestFailure & { at: number }) | null }
+
 type Store = {
   app: AppState | null
   load: "loading" | "ready" | "error"
@@ -47,6 +50,8 @@ type Store = {
   runReplay: () => Promise<void>
   event: Activity
   runEvent: (kind: string, payload: { [key: string]: Json }) => Promise<boolean>
+  digest: DigestView
+  runDigest: () => Promise<void>
 }
 
 const Ctx = createContext<Store | null>(null)
@@ -69,6 +74,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [mail, setMail] = useState<Store["mail"]>({ busy: false, note: null, read: false })
   const [replay, setReplay] = useState<Activity>({ busy: false, note: null })
   const [event, setEvent] = useState<Activity>({ busy: false, note: null })
+  const [digest, setDigest] = useState<DigestView>({ busy: false, result: null })
+  const digestRef = useRef(false)
   const seq = useRef(0)
   // Refs hold the truth between awaits: two clicks in one frame must not both pass the guards.
   const currentRef = useRef<number | null>(null)
@@ -245,10 +252,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return true
   }, [unknownOutcome])
 
+  const runDigest = useCallback(async () => {
+    if (digestRef.current) return
+    digestRef.current = true
+    setDigest((d) => ({ ...d, busy: true }))
+    const r = await api.digest()
+    digestRef.current = false
+    setDigest({ busy: false, result: { ...r, at: Date.now() } })
+  }, [])
+
   const value = useMemo<Store>(() => ({
     app, load, loadError, refreshing, refresh, messages, cards, current, serverMayHold, proposing, deciding, propose, decide,
-    approvedHere, mail, readMail, replay, runReplay, event, runEvent,
+    approvedHere, mail, readMail, replay, runReplay, event, runEvent, digest, runDigest,
   }), [app, load, loadError, refreshing, refresh, messages, cards, current, serverMayHold, proposing, deciding, propose, decide,
-    approvedHere, mail, readMail, replay, runReplay, event, runEvent])
+    approvedHere, mail, readMail, replay, runReplay, event, runEvent, digest, runDigest])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

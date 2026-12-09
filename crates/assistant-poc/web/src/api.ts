@@ -75,6 +75,38 @@ export type AppState = {
   mails: Mail[]
 }
 
+/** What POST /api/digest answered. sent_to_model is the exact request body the server posted to the model, if any. */
+export type Digest = { summary: string; window: { start: string; end: string } | null; sent_to_model: Json | undefined }
+/** A failed digest; a 502 still carries the request that was sent, so it can be inspected. */
+export type DigestFailure = Failure & { sent_to_model?: Json }
+
+/**
+ * The completeness flag sits inside the user message the model received ("…:\n{json}"), not at the top of the answer.
+ * "unknown" when that message can't be found or read: completeness is never assumed.
+ */
+export type History = { state: "complete" | "incomplete"; trackingSince: string | null } | { state: "unknown" }
+
+/** The JSON object after the prefix of the user message, or null when it isn't there or isn't valid JSON. */
+export function factsOf(sent: Json | undefined): Record<string, unknown> | null {
+  if (!isObject(sent) || !Array.isArray(sent.messages)) return null
+  const user = sent.messages.find((m) => isObject(m) && m.role === "user")
+  const content = isObject(user) && typeof user.content === "string" ? user.content : ""
+  const start = content.indexOf("{")
+  if (start < 0) return null
+  try {
+    const facts: unknown = JSON.parse(content.slice(start))
+    return isObject(facts) ? facts : null
+  } catch { return null }
+}
+
+export function historyOf(sent: Json | undefined): History {
+  const facts = factsOf(sent)
+  if (!facts || typeof facts.history_complete !== "boolean") return { state: "unknown" }
+  return { state: facts.history_complete ? "complete" : "incomplete", trackingSince: typeof facts.tracking_since === "string" ? facts.tracking_since : null }
+}
+
+export const windowOf = (v: unknown) => (isObject(v) && typeof v.start === "string" && typeof v.end === "string" ? { start: v.start, end: v.end } : null)
+
 export type Proposal = { explanation: string; workflow: Workflow | null; errors: string[]; proposal_id: number }
 export type ReplayResult = { app: AppState; runs: number; errors: number }
 
@@ -82,7 +114,7 @@ export type ReplayResult = { app: AppState; runs: number; errors: number }
  * A failure. "uncertain": no complete HTTP answer came back (network error or a lost body), so the request may or
  * may not have been handled; the caller must not treat it as refused, nor retry it as if nothing happened.
  */
-export type Failure = { ok: false; error: string; status?: number; uncertain?: boolean }
+export type Failure = { ok: false; error: string; status?: number; uncertain?: boolean; body?: Record<string, unknown> }
 export type Result<T> = { ok: true; value: T } | Failure
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
@@ -119,7 +151,7 @@ async function call(path: string, init?: RequestInit): Promise<Result<Record<str
   if (!res.ok || !isObject(json)) {
     // Server errors are {error: string}; otherwise the raw text, always shown as plain text.
     const detail = isObject(json) && typeof json.error === "string" ? json.error : text.trim().slice(0, 300) || "aucun détail"
-    return { ok: false, status: res.status, error: `${detail} (HTTP ${res.status})` }
+    return { ok: false, status: res.status, error: `${detail} (HTTP ${res.status})`, ...(isObject(json) ? { body: json } : {}) }
   }
   return { ok: true, value: json }
 }
@@ -152,6 +184,14 @@ export const api = {
         proposal_id: v.proposal_id,
       },
     }
+  },
+  /** Sends the logged last 24 hours to the configured model; nothing is saved and the state does not change. */
+  async digest(): Promise<{ ok: true; value: Digest } | DigestFailure> {
+    const r = await post("/api/digest")
+    if (!r.ok) return r.body && "sent_to_model" in r.body ? { ...r, sent_to_model: r.body.sent_to_model as Json } : r
+    const v = r.value
+    if (typeof v.summary !== "string") return { ok: false, error: "Réponse inattendue du serveur : pas de résumé.", sent_to_model: v.sent_to_model as Json | undefined }
+    return { ok: true, value: { summary: v.summary, window: windowOf(v.window), sent_to_model: v.sent_to_model as Json | undefined } }
   },
   /** No body: the server replays only the most recently approved workflow on the mails already read. */
   async replay(): Promise<Result<ReplayResult>> {

@@ -20,11 +20,21 @@ const ITEMS: Item[] = [
   { id: "workflows", label: "Workflows", tab: "Workflows", icon: FlowArrowIcon },
 ]
 
-// Hash routes (#mails, #taches…), so a screen survives a reload and the back button works.
+// Hash routes (#mails, #taches…), so a screen survives a reload and the back button works. "#mails/<id>" opens the
+// Mails screen on one mail; the id is the server's own, percent-encoded, and is never guessed.
+const part = (i: number) => {
+  const raw = location.hash.slice(1)
+  const cut = raw.indexOf("/")
+  const piece = i === 0 ? (cut < 0 ? raw : raw.slice(0, cut)) : (cut < 0 ? "" : raw.slice(cut + 1))
+  try { return decodeURIComponent(piece) } catch { return "" }
+}
 const readHash = (): ScreenId => {
-  const h = decodeURIComponent(location.hash.slice(1))
+  const h = part(0)
   return (ITEMS.find((i) => i.id === h)?.id ?? "aujourdhui")
 }
+const readArg = () => part(1)
+/** What follows the screen in the hash ("" when nothing does). */
+export const useHashArg = () => useSyncExternalStore(subscribeHash, readArg, () => "")
 const subscribeHash = (cb: () => void) => { window.addEventListener("hashchange", cb); return () => window.removeEventListener("hashchange", cb) }
 export const useScreen = () => useSyncExternalStore(subscribeHash, readHash, () => "aujourdhui" as ScreenId)
 export const go = (id: ScreenId) => { location.hash = id }
@@ -93,10 +103,12 @@ function Brand() {
 }
 
 function RefreshButton({ compact }: { compact?: boolean }) {
-  const { refresh, refreshing, loadError, load } = useStore()
+  const { refresh, refreshing, loadError, load, routes, recheck } = useStore()
+  // Route checks that got no clear answer are asked again too (OPTIONS only, and only without a capabilities field).
+  const again = () => { void refresh(); const vague = (Object.keys(routes) as (keyof typeof routes)[]).filter((r) => routes[r] === "unknown"); if (vague.length) void recheck(vague) }
   return (
     <div className="flex flex-col gap-1">
-      <Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={refreshing} className={cn(!compact && "w-full justify-start")}>
+      <Button variant="ghost" size="sm" onClick={again} disabled={refreshing} className={cn(!compact && "w-full justify-start")}>
         <ArrowClockwiseIcon aria-hidden className={cn(refreshing && "animate-spin motion-reduce:animate-none")} />{refreshing ? "Actualisation…" : "Actualiser"}
       </Button>
       {load === "ready" && loadError && !compact && <p role="status" className="m-0 px-2 text-meta text-destructive [overflow-wrap:anywhere]">Dernière actualisation échouée : {loadError}. L’écran montre l’état lu avant.</p>}
@@ -153,6 +165,7 @@ function NarrowHeader() {
 
 function PrototypeBanner() {
   const [open, setOpen] = useState(false)
+  const { transcript } = useStore()
   return (
     <aside aria-label="Avertissement prototype" className="shrink-0 border-b bg-warn/8 px-4 py-2 text-meta">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -163,7 +176,9 @@ function PrototypeBanner() {
       <ul id="proto-details" hidden={!open} className="m-0 mt-1 flex list-disc flex-col gap-0.5 pl-6 text-muted-foreground">
         <li>Boucle locale uniquement, <strong className="text-foreground">sans authentification</strong> : n’exposez pas ce port.</li>
         <li>Notifications et tâches viennent d’outils factices.</li>
-        <li>Règles approuvées, mails lus, tâches, notifications et dernière trace sont enregistrés sur disque et rechargés au redémarrage. La proposition en attente ne vit que dans la mémoire du serveur, la conversation que dans cet onglet : un redémarrage ou un rechargement les efface.</li>
+        <li>Règles approuvées, mails lus, tâches, notifications et dernière trace sont enregistrés sur disque et rechargés au redémarrage. {transcript.status === "ready"
+          ? "La conversation est enregistrée aussi. La proposition en attente ne vit que dans la mémoire du serveur : un redémarrage l’efface."
+          : "La proposition en attente ne vit que dans la mémoire du serveur, la conversation que dans cet onglet : un redémarrage ou un rechargement les efface."}</li>
         <li>Le format JSON est temporaire ; ce n’est pas le schéma de production.</li>
       </ul>
     </aside>

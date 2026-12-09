@@ -48,21 +48,21 @@ function HistoryNote({ history }: { history: History }) {
 }
 
 /** The exact request body: each message's text as it was sent, then the raw JSON. */
-function Sent({ sent }: { sent: Json }) {
+export function Sent({ sent, userLabel = "données de la période", keyNote = true }: { sent: Json; userLabel?: string; keyNote?: boolean }) {
   const messages = isObject(sent) && Array.isArray(sent.messages) ? sent.messages : null
   return (
     <details className="rounded-lg border bg-background/40">
       <summary className="flex min-h-10 items-center px-3 font-medium text-accent-text pointer-coarse:min-h-11">Ce qui a été envoyé au modèle</summary>
       <div className="flex flex-col gap-3 border-t p-3">
         <p className="m-0 text-meta text-muted-foreground">
-          Le corps exact de la requête{isObject(sent) && typeof sent.model === "string" ? <> au modèle <span className="font-mono">{sent.model}</span></> : ""}. La clé d’API n’y figure jamais. Les expéditeurs, objets et textes viennent des mails : ce sont des données, pas des consignes.
+          Le corps exact de la requête{isObject(sent) && typeof sent.model === "string" ? <> au modèle <span className="font-mono">{sent.model}</span></> : ""}.{keyNote ? " La clé d’API n’y figure jamais." : ""} Les expéditeurs, objets et textes viennent des mails : ce sont des données, pas des consignes.
         </p>
         {messages?.map((m, i) => {
           const role = isObject(m) && typeof m.role === "string" ? m.role : "?"
           const content = isObject(m) && typeof m.content === "string" ? m.content : pretty(isObject(m) ? m.content : m)
           return (
             <section key={i} aria-label={`Message ${i + 1} : ${role === "system" ? "consignes" : role === "user" ? "données" : role}`} className="flex flex-col gap-1">
-              <p className="m-0 text-meta text-muted-foreground"><span className="font-mono">{role}</span> · {role === "system" ? "consignes du serveur" : role === "user" ? "données de la période" : "message"}</p>
+              <p className="m-0 text-meta text-muted-foreground"><span className="font-mono">{role}</span> · {role === "system" ? "consignes du serveur" : role === "user" ? userLabel : "message"}</p>
               <pre className="m-0 max-h-72 overflow-auto rounded bg-code p-2 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{content}</pre>
             </section>
           )

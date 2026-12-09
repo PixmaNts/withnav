@@ -1,10 +1,11 @@
 import type { ReactNode } from "react"
-import { KanbanIcon } from "@phosphor-icons/react"
+import { ArrowSquareOutIcon, ArrowCounterClockwiseIcon, CheckIcon, KanbanIcon } from "@phosphor-icons/react"
+import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import type { Task } from "../api"
 import { Page } from "../app"
 import { useStore } from "../store"
-import { Facts, H1, H2, Observed, Pill, money, stamp } from "../ui"
+import { Facts, H1, H2, Observed, Pill, StatusLine, Unverified, mailHref, mailIdOf, money, stamp } from "../ui"
 
 export function Tasks() {
   const { app } = useStore()
@@ -13,8 +14,9 @@ export function Tasks() {
   const done = app.tasks.filter((t) => t.status === "done")
   return (
     <Page wide>
-      <H1 sub="Créées et clôturées par les règles approuvées, avec des outils simulés." more={<>
+      <H1 sub="Créées par les règles approuvées, avec des outils simulés. Vous pouvez les clôturer ou les rouvrir." more={<>
         <p>Elles sont enregistrées et conservées au redémarrage, dans l’ordre de création.</p>
+        <p>« Marquer terminée » et « Rouvrir » changent seulement l’état de la tâche dans le prototype : rien n’est payé ni envoyé. L’écran suit la réponse du serveur, jamais l’inverse.</p>
         <p>Une date n’apparaît que si le serveur l’a transmise.</p>
       </>}>Tâches</H1>
       {app.tasks.length === 0 ? (
@@ -28,7 +30,7 @@ export function Tasks() {
       ) : (
         <div className="grid gap-6 @3xl:grid-cols-2">
           <Column id="k-open" title="Ouvertes" tasks={open} empty="Aucune tâche ouverte." />
-          <Column id="k-done" title="Terminées" tasks={done} empty="Aucune tâche terminée. Une règle avec complete_task, sur un reçu qui correspond, en clôturerait une." />
+          <Column id="k-done" title="Terminées" tasks={done} empty="Aucune tâche terminée." />
         </div>
       )}
     </Page>
@@ -42,6 +44,42 @@ function Column({ id, title, tasks, empty }: { id: string; title: string; tasks:
       {tasks.length === 0 ? <p className="m-0 rounded-xl border border-dashed p-4 text-muted-foreground">{empty}</p>
         : <ul className="m-0 flex list-none flex-col gap-3 p-0">{tasks.map((t) => <li key={t.id}><TaskCard task={t} /></li>)}</ul>}
     </section>
+  )
+}
+
+/** Where the task came from: a link only when its source_mail_id matches a saved mail's id exactly. */
+function Source({ task }: { task: Task }) {
+  const { app } = useStore()
+  const id = task.source_mail_id
+  if (id === undefined || id === null) return null
+  if (typeof id !== "string" || !id) return <p className="m-0 text-meta text-destructive">Identifiant de mail source illisible : {JSON.stringify(id)}.</p>
+  const found = app?.mails.some((m) => mailIdOf(m) === id)
+  return found
+    ? <a href={mailHref(id)} className="inline-flex min-h-7 items-center gap-1 self-start text-meta text-accent-text underline underline-offset-4 pointer-coarse:min-h-11">Voir le mail source<ArrowSquareOutIcon aria-hidden className="size-3.5" /></a>
+    : <p className="m-0 text-meta text-muted-foreground">Mail source introuvable dans les mails enregistrés.</p>
+}
+
+/** Close or reopen, only on a click; the card shows the server's answer, never a guess. */
+function TaskActions({ task }: { task: Task }) {
+  const { has, missing, routes, recheck, taskOps, setTask } = useStore()
+  const id = String(task.id)
+  const op = taskOps[id]
+  const done = task.status === "done"
+  const route = done ? "reopen" : "done"
+  const busy = op?.busy === true
+  return (
+    <div className="flex flex-col gap-1.5">
+      {!has(route) ? (missing[route] ? <p className="m-0 text-meta text-muted-foreground">{done ? "Réouverture" : "Clôture"} manuelle indisponible sur ce serveur.</p>
+        : routes[route] === "unknown" && <Unverified what={done ? "Réouverture manuelle" : "Clôture manuelle"} checking={false} onRetry={() => void recheck([route])} />) : (
+        <Button variant={done ? "ghost" : "outline"} size="sm" className="self-start" disabled={busy} aria-describedby={`task-${id}-op`}
+          onClick={() => void setTask(id, !done)}>
+          {done ? <ArrowCounterClockwiseIcon aria-hidden /> : <CheckIcon aria-hidden />}
+          {busy ? "Envoi…" : done ? "Rouvrir" : "Marquer terminée"}
+          <span className="sr-only"> : {String(task.title ?? "tâche sans titre")}</span>
+        </Button>
+      )}
+      <StatusLine note={op?.note ?? null} className="text-meta" id={`task-${id}-op`} />
+    </div>
   )
 }
 
@@ -71,7 +109,10 @@ export function TaskCard({ task }: { task: Task }) {
             <span className="block font-medium">{task.subject ? String(task.subject) : "(sans objet)"}</span>
             <span className="block text-meta text-muted-foreground">de {task.sender ? String(task.sender) : "(expéditeur inconnu)"}</span>
           </Observed>
-        : <p className="m-0 text-meta text-muted-foreground">Pas de mail source : créée par un événement qui n’était pas un mail.</p>}
+        : task.source_mail_id == null && <p className="m-0 text-meta text-muted-foreground">Pas de mail source : créée par un événement qui n’était pas un mail.</p>}
+      <Source task={task} />
+      {fromMail && task.source_mail_id === undefined && <p className="m-0 text-meta text-muted-foreground">Lien vers le mail indisponible : ce serveur ne transmet pas son identifiant.</p>}
+      <TaskActions task={task} />
     </article>
   )
 }

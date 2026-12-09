@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { api, type AppState, type Digest, type DigestFailure, type Json, type Proposal, type Workflow } from "./api"
+import { api, probe, type Support, type Answer, type AppState, type AskFailure, type ConversationLine, type Digest, type DigestFailure, type Json, type Proposal, type Workflow } from "./api"
 
 export type Tone = "ok" | "bad" | "info" | "muted"
 export type Note = { text: string; tone: Tone }
@@ -24,6 +24,37 @@ export type Card = {
 
 type Activity = { busy: boolean; note: Note | null }
 
+/**
+ * Routes a newer server adds. When the state carries a capabilities list, it alone decides and no OPTIONS request is
+ * sent; an empty list means none. Without that field, each route is checked with OPTIONS, which never runs a handler:
+ * no decision, question or model call is sent to find out. A control shows only after a "yes". An inconclusive check
+ * ("unknown") keeps the control hidden and the screen offers to check again. A 404 or 405 without a handler's {error}
+ * body on the owner's own click still hides that route's control; a handler's own 404, a 5xx or a lost answer stays a
+ * visible error.
+ */
+export type Route = "done" | "reopen" | "enable" | "disable" | "ask" | "conversation"
+const PROBES: Record<Route, { path: string; method: "GET" | "POST"; capability: string }> = {
+  // Any id matches the route pattern; OPTIONS never reaches the handler, so no task or workflow is touched.
+  done: { path: "/api/tasks/_/done", method: "POST", capability: "task_actions" },
+  reopen: { path: "/api/tasks/_/reopen", method: "POST", capability: "task_actions" },
+  enable: { path: "/api/workflows/_/enable", method: "POST", capability: "workflow_toggle" },
+  disable: { path: "/api/workflows/_/disable", method: "POST", capability: "workflow_toggle" },
+  ask: { path: "/api/ask", method: "POST", capability: "ask" },
+  conversation: { path: "/api/conversation", method: "GET", capability: "conversation" },
+}
+const ROUTES = Object.keys(PROBES) as Route[]
+export type Routes = Record<Route, Support | "checking">
+
+/**
+ * The saved transcript, read with a GET once the server is known to keep one. "unavailable": it keeps none (no
+ * capability, or its route is absent), so the conversation lives in this tab only, as before. "unverified": the
+ * OPTIONS check was inconclusive. "error": the read answered with another failure or not at all.
+ */
+export type Transcript = { status: "loading" | "ready" | "unavailable" | "unverified" | "error"; lines: ConversationLine[]; error: string }
+
+/** The latest question asked from this tab; kept here so it survives a change of screen, never saved. */
+export type AskView = { busy: boolean; question: string; result: { ok: true; value: Answer } | AskFailure | null }
+
 /** The latest digest asked from this tab; kept here so it survives a change of screen, never saved. */
 export type DigestView = { busy: boolean; result: { ok: true; value: Digest; at: number } | (DigestFailure & { at: number }) | null }
 
@@ -46,8 +77,22 @@ type Store = {
   approvedHere: { name: string; kind: string } | null
   mail: Activity & { read: boolean }
   readMail: (days: number, limit: number) => Promise<void>
-  replay: Activity
-  runReplay: () => Promise<void>
+  /** target: the workflow replayed alone, or null for all of them. */
+  replay: Activity & { target: string | null }
+  runReplay: (workflowId?: string) => Promise<void>
+  missing: Partial<Record<Route, true>>
+  /** What the OPTIONS check found; use has() to decide whether to show a control. */
+  routes: Routes
+  has: (route: Route) => boolean
+  recheck: (routes: Route[]) => Promise<void>
+  taskOps: Record<string, Activity>
+  setTask: (id: string, done: boolean) => Promise<void>
+  workflowOps: Record<string, Activity>
+  setWorkflow: (id: string, enabled: boolean) => Promise<void>
+  transcript: Transcript
+  loadTranscript: () => Promise<void>
+  ask: AskView
+  runAsk: (question: string) => Promise<void>
   event: Activity
   runEvent: (kind: string, payload: { [key: string]: Json }) => Promise<boolean>
   digest: DigestView
@@ -72,7 +117,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [proposing, setProposing] = useState(false)
   const [approvedHere, setApprovedHere] = useState<Store["approvedHere"]>(null)
   const [mail, setMail] = useState<Store["mail"]>({ busy: false, note: null, read: false })
-  const [replay, setReplay] = useState<Activity>({ busy: false, note: null })
+  const [replay, setReplay] = useState<Store["replay"]>({ busy: false, note: null, target: null })
+  const [missing, setMissing] = useState<Store["missing"]>({})
+  // OPTIONS results, used only while the state has no capabilities field.
+  const [probed, setProbed] = useState<Routes>(() => Object.fromEntries(ROUTES.map((r) => [r, "checking"])) as Routes)
+  const [taskOps, setTaskOps] = useState<Record<string, Activity>>({})
+  const [workflowOps, setWorkflowOps] = useState<Record<string, Activity>>({})
+  const [transcript, setTranscript] = useState<Transcript>({ status: "loading", lines: [], error: "" })
+  const transcriptRef = useRef<Transcript["status"]>("loading")
+  transcriptRef.current = transcript.status
+  const [ask, setAsk] = useState<AskView>({ busy: false, question: "", result: null })
+  const busyItems = useRef(new Set<string>())
+  const askRef = useRef(false)
   const [event, setEvent] = useState<Activity>({ busy: false, note: null })
   const [digest, setDigest] = useState<DigestView>({ busy: false, result: null })
   const digestRef = useRef(false)
@@ -102,8 +158,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
   useEffect(() => { void refresh() }, [refresh])
 
+  const caps = app?.capabilities
+  // undefined: the state isn't read yet; null: no capabilities field, so OPTIONS decides.
+  const routes = useMemo<Routes>(() => (caps === undefined ? probed
+    : caps === null ? probed
+      : Object.fromEntries(ROUTES.map((r) => [r, caps.includes(PROBES[r].capability) ? "yes" : "no"])) as Routes), [caps, probed])
+  const fallback = caps === null
+  const fallbackRef = useRef(fallback)
+  fallbackRef.current = fallback
+  const checkRoutes = useCallback(async (list: Route[]) => {
+    setProbed((r) => ({ ...r, ...Object.fromEntries(list.map((x) => [x, "checking"])) }))
+    const found = await Promise.all(list.map(async (x) => [x, await probe(PROBES[x].path, PROBES[x].method)] as const))
+    setProbed((r) => ({ ...r, ...Object.fromEntries(found) }))
+  }, [])
+  // Checked once the state is read and only if it has no capabilities field; never when it does.
+  const probedOnce = useRef(false)
+  useEffect(() => {
+    if (!fallback || probedOnce.current) return
+    probedOnce.current = true
+    void checkRoutes(ROUTES)
+  }, [fallback, checkRoutes])
+  const has = useCallback((route: Route) => !missing[route] && routes[route] === "yes", [missing, routes])
+  /** Asks OPTIONS again for routes whose check was not conclusive; never sends the action, and never with capabilities. */
+  const recheck = useCallback(async (list: Route[]) => { if (fallbackRef.current) await checkRoutes(list) }, [checkRoutes])
+
   const propose = useCallback(async (message: string) => {
-    if (proposingRef.current || decidingRef.current) return false
+    // Until the saved conversation is read, a new message could be counted twice: once in it, once in this tab.
+    if (proposingRef.current || decidingRef.current || transcriptRef.current === "loading") return false
     proposingRef.current = true
     const before = currentRef.current
     setCurrent(null)
@@ -211,24 +292,108 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     })
   }, [unknownOutcome])
 
-  const runReplay = useCallback(async () => {
-    setReplay({ busy: true, note: { tone: "info", text: "Rejeu du dernier workflow approuvé sur tous les mails enregistrés…" } })
-    const r = await api.replay()
+  const runReplay = useCallback(async (workflowId?: string) => {
+    const target = workflowId ?? null
+    setReplay({ busy: true, target, note: { tone: "info", text: target === null ? "Rejeu des workflows actifs sur tous les mails enregistrés…" : "Rejeu de ce workflow sur tous les mails enregistrés…" } })
+    const r = await api.replay(workflowId)
     if (!r.ok) {
-      setReplay({ busy: false, note: r.uncertain ? await unknownOutcome("Rejeu", r.error) : { tone: "bad", text: `Rejeu impossible : ${r.error}` } })
+      setReplay({ busy: false, target, note: r.uncertain ? await unknownOutcome("Rejeu", r.error) : { tone: "bad", text: `Rejeu impossible : ${r.error}` } })
       return
     }
     setApp(r.value.app)
-    const { runs, errors } = r.value
+    const { runs, errors, workflows } = r.value
+    const names = new Map(r.value.app.workflows.map((w) => [String(w.id), String(w.name)]))
+    const detail = workflows && workflows.length > 1
+      ? ` Détail : ${workflows.map((w) => `« ${names.get(w.id) ?? w.kind} » ${w.runs}${w.errors ? ` (${w.errors} en erreur)` : ""}`).join(", ")}.`
+      : ""
     setReplay({
       busy: false,
+      target,
       note: errors
-        ? { tone: "bad", text: `Rejeu terminé : ${runs} exécution${s(runs)}, dont ${errors} en erreur. La trace ne montre que la dernière.` }
+        ? { tone: "bad", text: `Rejeu terminé : ${runs} exécution${s(runs)}, dont ${errors} en erreur. La trace ne montre que la dernière.${detail}` }
         : runs
-          ? { tone: "ok", text: `Rejeu terminé : ${runs} exécution${s(runs)} sans erreur.` }
-          : { tone: "muted", text: "Rejeu terminé : aucun mail à traiter (déjà traités par cette règle, sans correspondance, ou aucun mail lu)." },
+          ? { tone: "ok", text: `Rejeu terminé : ${runs} exécution${s(runs)} sans erreur.${detail}` }
+          : { tone: "muted", text: "Rejeu terminé : aucun mail à traiter (déjà traités, sans correspondance, workflow en pause, ou aucun mail lu)." },
     })
   }, [unknownOutcome])
+
+  /**
+   * One click on an action route. The screen changes only from the server's answer, never ahead of it; a 404 or 405
+   * hides that route's controls, any other failure stays visible on the item.
+   */
+  const act = useCallback(async (
+    route: Route, key: string, set: typeof setTaskOps, call: () => ReturnType<typeof api.taskDone>,
+    what: string, check: (fresh: AppState) => Note,
+  ) => {
+    if (busyItems.current.has(key)) return
+    busyItems.current.add(key)
+    set((o) => ({ ...o, [key.slice(key.indexOf(":") + 1)]: { busy: true, note: { tone: "info", text: `${what}…` } } }))
+    const r = await call()
+    let note: Note
+    if (r.ok) { setApp(r.value); note = check(r.value) }
+    else if (r.unsupported) {
+      setMissing((m) => ({ ...m, [route]: true }))
+      note = { tone: "muted", text: `Ce serveur ne connaît pas encore cette action (HTTP ${r.status}) : rien n’a changé, le bouton est masqué.` }
+    } else if (r.uncertain) note = await unknownOutcome(what, r.error)
+    else if (r.status === 404) {
+      // The handler's own 404: this item is no longer on the server. The state is read again so the screen matches it.
+      const fresh = await refresh()
+      note = { tone: "bad", text: `${what} impossible : ${r.error} ${fresh ? "État relu." : "L’état n’a pas pu être relu ; réessayez « Actualiser »."}` }
+    } else note = { tone: "bad", text: `${what} impossible : ${r.error}` }
+    busyItems.current.delete(key)
+    set((o) => ({ ...o, [key.slice(key.indexOf(":") + 1)]: { busy: false, note } }))
+  }, [unknownOutcome, refresh])
+
+  const setTask = useCallback((id: string, done: boolean) => act(done ? "done" : "reopen", `task:${id}`, setTaskOps,
+    () => (done ? api.taskDone(id) : api.taskReopen(id)), done ? "Clôture de la tâche" : "Réouverture de la tâche", (fresh) => {
+      const t = fresh.tasks.find((x) => String(x.id) === id)
+      if (!t) return { tone: "bad", text: "Le serveur a répondu, mais cette tâche n’est plus dans son état." }
+      if ((t.status === "done") !== done) return { tone: "bad", text: `Le serveur a répondu, mais la tâche est toujours « ${t.status === "done" ? "terminée" : String(t.status)} ».` }
+      return { tone: "ok", text: done ? "Marquée terminée." : "Rouverte." }
+    }), [act])
+
+  const setWorkflow = useCallback((id: string, enabled: boolean) => act(enabled ? "enable" : "disable", `workflow:${id}`, setWorkflowOps,
+    () => (enabled ? api.workflowEnable(id) : api.workflowDisable(id)), enabled ? "Réactivation" : "Mise en pause", (fresh) => {
+      const w = fresh.workflows.find((x) => String(x.id) === id)
+      if (!w) return { tone: "bad", text: "Le serveur a répondu, mais ce workflow n’est plus dans son état." }
+      if (w.enabled === undefined) return { tone: "bad", text: "Le serveur a répondu sans dire si ce workflow est actif : état inconnu." }
+      if ((w.enabled !== false) !== enabled) return { tone: "bad", text: `Le serveur a répondu, mais le workflow est toujours ${w.enabled === false ? "en pause" : "actif"}.` }
+      return enabled ? { tone: "ok", text: "Réactivé : il s’applique aux prochains mails lus et aux rejeux." } : { tone: "ok", text: "En pause : lectures et rejeux l’ignorent jusqu’à sa réactivation." }
+    }), [act])
+
+  const loadTranscript = useCallback(async () => {
+    setTranscript((t) => ({ ...t, status: "loading", error: "" }))
+    const before = seq.current
+    const r = await api.conversation()
+    if (r.ok) {
+      // The server already holds what this tab said before the read: keep only this tab's own notes from then.
+      setMessages((l) => l.filter((m) => m.id > before || m.who === "system"))
+      setTranscript({ status: "ready", lines: r.value, error: "" })
+    } else if (r.unsupported) {
+      setMissing((m) => ({ ...m, conversation: true }))
+      setTranscript({ status: "unavailable", lines: [], error: "" })
+    } else setTranscript((t) => ({ status: "error", lines: t.lines, error: r.error }))
+  }, [])
+  // Read only once the server is known to keep a conversation; an older server gets no GET it doesn't know.
+  const conversationRoute = missing.conversation ? "no" : routes.conversation
+  const loadedOnce = useRef(false)
+  useEffect(() => {
+    if (conversationRoute === "yes") {
+      if (!loadedOnce.current) { loadedOnce.current = true; void loadTranscript() }
+    } else if (conversationRoute === "no") setTranscript({ status: "unavailable", lines: [], error: "" })
+    else if (conversationRoute === "unknown") setTranscript((t) => ({ ...t, status: "unverified" }))
+    else if (!loadedOnce.current) setTranscript((t) => ({ ...t, status: "loading" }))
+  }, [conversationRoute, loadTranscript])
+
+  const runAsk = useCallback(async (question: string) => {
+    if (askRef.current) return
+    askRef.current = true
+    setAsk((a) => ({ ...a, busy: true, question }))
+    const r = await api.ask(question)
+    askRef.current = false
+    if (!r.ok && r.unsupported) setMissing((m) => ({ ...m, ask: true }))
+    setAsk({ busy: false, question, result: r })
+  }, [])
 
   const runEvent = useCallback(async (kind: string, payload: { [key: string]: Json }) => {
     setEvent({ busy: true, note: { tone: "info", text: `Envoi de l’événement simulé « ${kind} »…` } })
@@ -264,7 +429,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Store>(() => ({
     app, load, loadError, refreshing, refresh, messages, cards, current, serverMayHold, proposing, deciding, propose, decide,
     approvedHere, mail, readMail, replay, runReplay, event, runEvent, digest, runDigest,
+    missing, routes, has, recheck, taskOps, setTask, workflowOps, setWorkflow, transcript, loadTranscript, ask, runAsk,
   }), [app, load, loadError, refreshing, refresh, messages, cards, current, serverMayHold, proposing, deciding, propose, decide,
-    approvedHere, mail, readMail, replay, runReplay, event, runEvent, digest, runDigest])
+    approvedHere, mail, readMail, replay, runReplay, event, runEvent, digest, runDigest,
+    missing, routes, has, recheck, taskOps, setTask, workflowOps, setWorkflow, transcript, loadTranscript, ask, runAsk])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

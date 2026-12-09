@@ -4,24 +4,31 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
+import { ArrowClockwiseIcon } from "@phosphor-icons/react"
+import type { ConversationLine } from "../api"
 import { useStore, type Card, type Msg } from "../store"
-import { Pill, WorkflowSteps, plural } from "../ui"
+import { Loading, Pill, Unverified, WorkflowSteps, plural, stamp } from "../ui"
 
 export function Conversation() {
-  const { app, messages, cards, current, proposing, deciding, serverMayHold, propose } = useStore()
+  const { app, messages, cards, current, proposing, deciding, serverMayHold, propose, transcript, loadTranscript, recheck } = useStore()
   const [text, setText] = useState("")
   const [error, setError] = useState("")
   const input = useRef<HTMLTextAreaElement>(null)
   const end = useRef<HTMLDivElement>(null)
-  useEffect(() => { end.current?.scrollIntoView({ block: "end" }) }, [messages.length, proposing])
+  useEffect(() => { end.current?.scrollIntoView({ block: "end" }) }, [messages.length, proposing, transcript.lines.length])
   if (!app) return null
   const noModel = !app.model_configured
   const pending = current !== null && cards[current]?.state === "pending"
+  const reading = transcript.status === "loading"
+  const saved = transcript.status === "ready"
+  const history = saved ? transcript.lines : []
+  // A live card is shown once: under this tab's own message when there is one, else under the saved line.
+  const liveIds = new Set(messages.flatMap((m) => (m.proposal !== undefined ? [m.proposal] : [])))
 
   const send = async () => {
     const t = text.trim()
     if (!t) { setError("Écrivez une demande avant d’envoyer."); input.current?.focus(); return }
-    if (proposing || deciding) return
+    if (proposing || deciding || reading) return
     setError("")
     const ok = await propose(t)
     if (ok) setText("")
@@ -36,9 +43,30 @@ export function Conversation() {
       {noModel && <p role="alert" className="m-0 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />Aucun modèle configuré : le serveur refusera toute demande (HTTP 503).</p>}
       <div role="log" aria-label="Conversation avec l’assistant" aria-busy={proposing}
         className="flex min-h-48 flex-1 flex-col gap-4 overflow-auto rounded-xl border bg-card p-3 @lg:p-4">
-        {messages.length === 0 ? (
-          <p className="m-auto max-w-sm text-center text-muted-foreground">Aucun message. Décrivez une règle ; rien ne s’active sans votre approbation. La conversation n’est gardée que dans cet onglet. Le serveur garde en mémoire la dernière proposition en attente, sans l’enregistrer : elle disparaît s’il redémarre. Une règle approuvée, elle, est enregistrée.</p>
-        ) : messages.map((m) => <Message key={m.id} m={m} card={m.proposal !== undefined ? cards[m.proposal] : undefined} />)}
+        {reading ? <Loading rows={2} label="Lecture de la conversation enregistrée" /> : <>
+          {transcript.status === "unverified" && (
+            <div className="self-center"><Unverified what="Conversation enregistrée" checking={false} onRetry={() => void recheck(["conversation"])} /></div>
+          )}
+          {transcript.status === "error" && (
+            <div role="alert" className="flex flex-col items-start gap-2 self-center rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]">
+              <span className="flex items-start gap-2"><WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive" />Conversation enregistrée illisible : {transcript.error} Les messages d’avant ne sont pas affichés.</span>
+              <Button variant="outline" size="sm" onClick={() => void loadTranscript()}><ArrowClockwiseIcon aria-hidden />Relire</Button>
+            </div>
+          )}
+          {history.length > 0 && <p className="m-0 self-center text-meta text-muted-foreground">Conversation enregistrée par le serveur</p>}
+          {history.map((l, i) => {
+            const card = l.proposal_id !== null && !liveIds.has(l.proposal_id) ? cards[l.proposal_id] : undefined
+            return <SavedLine key={`h-${i}`} line={l} card={card} />
+          })}
+          {history.length > 0 && messages.length > 0 && <p className="m-0 self-center text-meta text-muted-foreground">Dans cet onglet</p>}
+          {history.length === 0 && messages.length === 0 ? (
+            <p className="m-auto max-w-sm text-center text-muted-foreground">{saved
+              ? "Aucun message. Décrivez une règle ; rien ne s’active sans votre approbation. Le serveur enregistre la conversation, mais garde la proposition en attente en mémoire seulement : elle disparaît s’il redémarre. Une règle approuvée, elle, est enregistrée."
+              : transcript.status === "unverified" || transcript.status === "error"
+                ? "Aucun message dans cet onglet. Décrivez une règle ; rien ne s’active sans votre approbation."
+                : "Aucun message. Décrivez une règle ; rien ne s’active sans votre approbation. La conversation n’est gardée que dans cet onglet. Le serveur garde en mémoire la dernière proposition en attente, sans l’enregistrer : elle disparaît s’il redémarre. Une règle approuvée, elle, est enregistrée."}</p>
+          ) : messages.map((m) => <Message key={m.id} m={m} card={m.proposal !== undefined ? cards[m.proposal] : undefined} />)}
+        </>}
         {proposing && <p className="shimmer m-0 text-muted-foreground">L’assistant prépare une proposition… (jusqu’à deux appels au modèle)</p>}
         <div ref={end} />
       </div>
@@ -52,13 +80,35 @@ export function Conversation() {
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }}
             placeholder={noModel ? "Indisponible sans modèle" : pending ? "Précisez la proposition en attente…" : "Quand un mail est une facture…"}
             className="min-h-11 flex-1 resize-y" enterKeyHint="send" />
-          <Button type="submit" size="icon-lg" aria-label="Envoyer la demande" disabled={noModel || proposing || deciding} className="size-11 shrink-0"><PaperPlaneRightIcon aria-hidden /></Button>
+          <Button type="submit" size="icon-lg" aria-label="Envoyer la demande" disabled={noModel || proposing || deciding || reading} className="size-11 shrink-0"><PaperPlaneRightIcon aria-hidden /></Button>
         </div>
         {error && <p id="composer-error" role="alert" className="m-0 text-meta text-destructive">{error}</p>}
         <p id="composer-hint" className="m-0 text-meta text-muted-foreground">
-          <span className="@max-xl:hidden">Entrée pour envoyer, Maj+Entrée pour aller à la ligne. </span>{deciding ? "Envoi impossible pendant qu’une réponse à une proposition est en cours." : pending ? "Votre message modifie la proposition en attente, et la retire même s’il échoue." : serverMayHold ? "Une réponse s’est perdue : si le serveur garde encore une proposition, votre message la précisera ; sinon il en crée une nouvelle." : "Sans proposition en attente, votre message en crée une nouvelle."}
+          <span className="@max-xl:hidden">Entrée pour envoyer, Maj+Entrée pour aller à la ligne. </span>{reading ? "Envoi possible une fois la conversation enregistrée relue." : deciding ? "Envoi impossible pendant qu’une réponse à une proposition est en cours." : pending ? "Votre message modifie la proposition en attente, et la retire même s’il échoue." : serverMayHold ? "Une réponse s’est perdue : si le serveur garde encore une proposition, votre message la précisera ; sinon il en crée une nouvelle." : "Sans proposition en attente, votre message en crée une nouvelle."}
         </p>
       </form>
+    </div>
+  )
+}
+
+/**
+ * A line of the saved conversation. Only text and a proposal number were saved, never the rule or its status, so a
+ * saved proposal is shown as history and cannot be approved from here, unless this tab received it itself.
+ */
+function SavedLine({ line, card }: { line: ConversationLine; card?: Card }) {
+  const mine = line.role === "owner"
+  const at = stamp(line.at)
+  return (
+    <div className={cn("flex max-w-[92%] flex-col gap-1", mine ? "items-end self-end" : "w-full self-start")}>
+      <span className="text-meta text-muted-foreground">{mine ? "Vous" : "Assistant"}{at && <> · <time dateTime={at.iso}>{at.label}</time></>}</span>
+      <div className={cn("rounded-xl px-3.5 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]", mine ? "bg-tint/70" : "border bg-background")}>{line.text}</div>
+      {card ? <ProposalCard card={card} />
+        : line.proposal_id !== null && (
+          <p className="m-0 flex flex-wrap items-center gap-2 rounded-md bg-muted/60 px-3 py-2 text-meta text-muted-foreground">
+            <Pill>Proposition #{line.proposal_id}</Pill>
+            <span>Historique : la règle et sa décision ne sont pas enregistrées ici, elle ne peut pas être approuvée depuis cette ligne. Voir les <a className="text-accent-text underline underline-offset-4" href="#workflows">workflows actifs</a>.</span>
+          </p>
+        )}
     </div>
   )
 }

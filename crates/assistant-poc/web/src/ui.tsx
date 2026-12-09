@@ -84,9 +84,9 @@ const NOTE_ICON: Record<Tone, ReactNode> = {
   muted: <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />,
 }
 /** A polite live region that is always mounted, so screen readers hear each change. */
-export function StatusLine({ note, className }: { note: Note | null; className?: string }) {
+export function StatusLine({ note, className, id }: { note: Note | null; className?: string; id?: string }) {
   return (
-    <p role="status" className={cn("m-0 flex items-start gap-2 [overflow-wrap:anywhere]", note?.tone === "bad" && "text-destructive", className)}>
+    <p id={id} role="status" className={cn("m-0 flex items-start gap-2 [overflow-wrap:anywhere]", note?.tone === "bad" && "text-destructive", className)}>
       {note && <>{NOTE_ICON[note.tone]}<span>{note.text}</span></>}
     </p>
   )
@@ -100,6 +100,11 @@ export function Callout({ tone = "muted", title, children, className }: { tone?:
     </div>
   )
 }
+
+/** A mail's public id as the server sent it; null from an older server. Never derived from anything else. */
+export const mailIdOf = (m: { id?: Json }) => (typeof m.id === "string" && m.id !== "" ? m.id : null)
+/** The hash that opens the Mails screen on exactly that mail. */
+export const mailHref = (id: string) => `#mails/${encodeURIComponent(id)}`
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
@@ -189,5 +194,19 @@ export function WorkflowSteps({ workflow }: { workflow: Workflow }) {
         <pre className="m-0 max-h-80 overflow-auto border-t bg-code p-3 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{pretty(workflow)}</pre>
       </details>
     </div>
+  )
+}
+
+/**
+ * Said when the OPTIONS check of an action was not conclusive: the control stays hidden rather than offered on a guess,
+ * and "Vérifier de nouveau" only asks OPTIONS again.
+ */
+export function Unverified({ what, checking, onRetry }: { what: string; checking: boolean; onRetry: () => void }) {
+  return (
+    <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
+      <span>{what} : impossible de vérifier que ce serveur la propose.</span>
+      <button type="button" onClick={onRetry} disabled={checking}
+        className="min-h-7 rounded px-1 text-accent-text underline underline-offset-4 disabled:opacity-60 pointer-coarse:min-h-11">{checking ? "Vérification…" : "Vérifier de nouveau"}</button>
+    </p>
   )
 }

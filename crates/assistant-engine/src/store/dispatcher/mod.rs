@@ -23,6 +23,19 @@ pub(crate) trait Policy: Send + Sync {
 }
 
 impl Store {
+    /// Mark the reserved generation started only while its task lock is live.
+    pub(crate) async fn mark_started(
+        &self,
+        reservation: Reservation,
+        clock: Arc<dyn Clock>,
+    ) -> Result<bool, StoreError> {
+        self.write(move |tx| {
+            let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let generation = i64::try_from(reservation.generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            Ok(tx.execute("UPDATE dispatcher_reservation SET started=1 WHERE task_id=?1 AND generation=?2 AND session_id=?3 AND persona_id=?4 AND started=0 AND EXISTS(SELECT 1 FROM task WHERE id=?1 AND state='running' AND lock_owner=?3 AND last_lock_generation=?2 AND lock_expiry>?5)", params![reservation.task_id,generation,reservation.session_id,reservation.persona_id,now])? == 1)
+        }).await
+    }
+
     pub(crate) async fn reserve_task(
         &self,
         request: Request,
@@ -65,9 +78,15 @@ impl Store {
         policy: Arc<dyn Policy>,
         sessions: &S,
     ) -> Result<Decision, StoreError> {
-        let decision = self.reserve_task(request, clock, policy).await?;
+        let decision = self.reserve_task(request, clock.clone(), policy).await?;
         if let Decision::Reserved(reservation) = &decision {
-            let _ = sessions.start(reservation.clone()).await;
+            if !self.mark_started(reservation.clone(), clock).await? {
+                return Ok(Decision::NotEligible);
+            }
+            sessions
+                .start(reservation.clone())
+                .await
+                .map_err(|_| StoreError::WriterStopped)?;
         }
         Ok(decision)
     }

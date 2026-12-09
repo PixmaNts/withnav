@@ -4,6 +4,7 @@
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::{ports::clock::Clock, run::clock_ms};
+use assistant_api::input::Admission;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
 
@@ -37,18 +38,33 @@ trait Policy: Send + Sync {
         tx: &Transaction<'_>,
         source: &str,
         event: &ParsedEvent,
-    ) -> rusqlite::Result<bool>;
+    ) -> rusqlite::Result<Vec<String>>;
     fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
     Unauthorized,
-    InvalidNew,
+    InvalidNew(Vec<String>),
     NewIdentity,
     Admitted(i64),
     Duplicate(i64),
     Conflict(i64),
+}
+
+/// Only committed outcomes may be returned to the caller. The identity-only
+/// intermediate never has an acknowledgement representation.
+fn api_outcome(outcome: &Outcome) -> Option<Admission<String>> {
+    match outcome {
+        Outcome::Unauthorized => Some(Admission::Unauthorized),
+        Outcome::InvalidNew(errors) => Some(Admission::Invalid {
+            errors: errors.clone(),
+        }),
+        Outcome::NewIdentity => None,
+        Outcome::Admitted(id) => Some(Admission::Admitted { admission_id: *id }),
+        Outcome::Duplicate(id) => Some(Admission::Duplicate { admission_id: *id }),
+        Outcome::Conflict(_) => Some(Admission::Conflict),
+    }
 }
 
 fn persist_new(
@@ -146,8 +162,9 @@ fn resolve_identity(
         )?;
         return Ok(Outcome::Conflict(id));
     }
-    if !policy.accepts_new(tx, &proof.source_id, event)? {
-        return Ok(Outcome::InvalidNew);
+    let errors = policy.accepts_new(tx, &proof.source_id, event)?;
+    if !errors.is_empty() {
+        return Ok(Outcome::InvalidNew(errors));
     }
     // The caller must insert the event and its runs in this same transaction.
     Ok(Outcome::NewIdentity)
@@ -163,14 +180,21 @@ impl Store {
         acknowledge: F,
     ) -> Result<(), BatchError>
     where
-        F: FnOnce(&[Outcome]) + Send + 'static,
+        F: FnOnce(&[Admission<String>]) + Send + 'static,
     {
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,
                 Err(error) => return Ok(Err(BatchError::Clock(error))),
             };
-            apply_batch(tx, &proof, &events, now, policy.as_ref()).map(Ok)
+            apply_batch(tx, &proof, &events, now, policy.as_ref())
+                .and_then(|outcomes| {
+                    outcomes
+                        .iter()
+                        .map(|outcome| api_outcome(outcome).ok_or(rusqlite::Error::InvalidQuery))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .map(Ok)
         })
         .await
         .map_err(BatchError::Store)?

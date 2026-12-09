@@ -163,6 +163,7 @@ function NarrowHeader() {
 
 function PrototypeBanner() {
   const [open, setOpen] = useState(false)
+  const { transcript } = useStore()
   return (
     <aside aria-label="Avertissement prototype" className="shrink-0 border-b bg-warn/8 px-4 py-2 text-meta">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -173,7 +174,9 @@ function PrototypeBanner() {
       <ul id="proto-details" hidden={!open} className="m-0 mt-1 flex list-disc flex-col gap-0.5 pl-6 text-muted-foreground">
         <li>Boucle locale uniquement, <strong className="text-foreground">sans authentification</strong> : n’exposez pas ce port.</li>
         <li>Notifications et tâches viennent d’outils factices.</li>
-        <li>Règles approuvées, mails lus, tâches, notifications et dernière trace sont enregistrés sur disque et rechargés au redémarrage. La proposition en attente ne vit que dans la mémoire du serveur, la conversation que dans cet onglet : un redémarrage ou un rechargement les efface.</li>
+        <li>Règles approuvées, mails lus, tâches, notifications et dernière trace sont enregistrés sur disque et rechargés au redémarrage. {transcript.status === "ready"
+          ? "La conversation est enregistrée aussi. La proposition en attente ne vit que dans la mémoire du serveur : un redémarrage l’efface."
+          : "La proposition en attente ne vit que dans la mémoire du serveur, la conversation que dans cet onglet : un redémarrage ou un rechargement les efface."}</li>
         <li>Le format JSON est temporaire ; ce n’est pas le schéma de production.</li>
       </ul>
     </aside>

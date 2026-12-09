@@ -4,8 +4,10 @@ pub mod declarations;
 pub mod expressions;
 pub mod outputs;
 pub mod references;
+pub mod schema_validation;
 pub mod scope;
 pub mod shape;
+pub mod validator;
 
 use crate::canonical::{self, Canonical};
 use serde_json::Value;

@@ -17,6 +17,6 @@ pub use guard::Permit;
 
 // Cargo's dev-derived profiles are not necessarily tests or non-production.
 // Production builds must not enable test-support, regardless of profile.
-#[cfg(all(feature = "test-support", assistant_test_support))]
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 #[doc(hidden)]
 pub mod test_support;

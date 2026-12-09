@@ -91,7 +91,7 @@ pub fn parse(bytes: &[u8]) -> Result<Value, serde_json::Error> {
 }
 
 /// The input must have passed the relevant domain validation first.
-pub(crate) fn encode(value: &Value) -> Result<Canonical, serde_json::Error> {
+pub fn encode(value: &Value) -> Result<Canonical, serde_json::Error> {
     let bytes = serde_json_canonicalizer::to_vec(value)?;
     let sha256 = Sha256::digest(&bytes).into();
     Ok(Canonical { bytes, sha256 })

@@ -17,6 +17,7 @@ rusqlite = { version = "0.42", features = ["bundled", "hooks"] }
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 thiserror.workspace = true
+time.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

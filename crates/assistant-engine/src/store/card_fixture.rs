@@ -1,0 +1,148 @@
+//! Test-only card fixture: the real card schema and store operations in a child process that the
+//! shared crash driver kills at a commit boundary.
+
+use super::{Store, open_writer};
+use crate::cards::{self, Answer, Answering, CardRules, NewCard, Subject, Surface};
+use crate::test_support::{clock::ControlledClock, crash_points::park};
+use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Card schema and its parents, one run and one proposed change.
+pub(crate) fn seed(writer: &rusqlite::Connection) {
+    for sql in [
+        include_str!("migrations/event_workflow_run.sql"),
+        include_str!("migrations/definition_grant_settings.sql"),
+        include_str!("migrations/card.sql"),
+    ] {
+        writer.execute_batch(sql).unwrap();
+    }
+    writer
+        .execute_batch(
+            "INSERT INTO definition_version VALUES ('workflow', 'wf', 1, 'fixture', '{}');
+             INSERT INTO workflow (id, mode, state, active_version) VALUES ('wf', 'parallel', 'enabled', 1);
+             INSERT INTO run (id, workflow_id, definition_version, state, admission_sequence, remaining_allowance_ms)
+             VALUES ('run', 'wf', 1, 'waiting', 1, 180000);
+             INSERT INTO definition_change VALUES ('change', 'workflow', 'wf', 1, 'hash', '{}');",
+        )
+        .unwrap();
+}
+
+/// 2026-12-09 10:00 in Paris (UTC+1), outside quiet hours.
+pub(crate) fn morning() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_796_806_800)
+}
+
+pub(crate) fn step_card(id: &str, request: &str) -> NewCard {
+    NewCard {
+        id: id.into(),
+        request_id: request.into(),
+        subject: Subject::Step {
+            run_id: "run".into(),
+            node_id: "confirm".into(),
+            iteration: 0,
+        },
+        request: serde_json::json!({"shown": "Pay EDF 82.00 EUR?"}),
+        options: vec!["pay".into(), "later".into()],
+        urgent: false,
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn rules() -> CardRules {
+    CardRules {
+        quiet: DEFAULT,
+        zone: Arc::new(PARIS),
+    }
+}
+
+/// Create the schema and one pending card, `card`, at 10:00 Paris time.
+pub(crate) fn seed_card(path: &Path) {
+    let writer = open_writer(path).unwrap();
+    seed(&writer);
+    let store = Store::start_writer(path.to_owned(), writer, 4).unwrap();
+    let clock = ControlledClock::new(morning());
+    runtime().block_on(async {
+        let created = cards::create(&store, &clock, &rules(), step_card("card", "request")).await;
+        assert!(matches!(created, Ok(cards::CreateOutcome::Created { .. })));
+    });
+}
+
+/// One stage in a separate process. `answer-web*` approves on the web, `answer-telegram*` refuses
+/// on Telegram, `withdraw*` withdraws the card as for a cancelled run and `apply*` claims the
+/// application; `*-before` parks inside the writer transaction,
+/// `*-after` parks once it committed, and the plain stage prints its outcome and exits.
+pub(crate) fn child(path: &Path, stage: &str) {
+    let mut writer = open_writer(path).unwrap();
+    if stage.ends_with("-before") {
+        writer
+            .update_hook(Some(
+                |action: rusqlite::hooks::Action, database: &str, table: &str, _: i64| {
+                    if action == rusqlite::hooks::Action::SQLITE_UPDATE
+                        && database == "main"
+                        && table == "card"
+                    {
+                        park("CARD_BEFORE_COMMIT").unwrap();
+                    }
+                },
+            ))
+            .unwrap();
+    }
+    let store = Store::start_writer(path.to_owned(), writer, 4).unwrap();
+    // `*-late` answers two hours after creation, past the one-hour deadline.
+    let elapsed = if stage.contains("-late") { 7200 } else { 60 };
+    let clock = ControlledClock::new(morning() + Duration::from_secs(elapsed));
+    let binding = cards::binding(&step_card("card", "request")).unwrap();
+    runtime().block_on(async {
+        let outcome = if stage.starts_with("card-withdraw") {
+            format!("{:?}", store.withdraw_card("card".into()).await.unwrap())
+        } else if stage.starts_with("card-apply") {
+            format!(
+                "{:?}",
+                store
+                    .claim_card_application("card".into(), 1)
+                    .await
+                    .unwrap()
+            )
+        } else {
+            let (answer, surface) = if stage.starts_with("card-answer-web") {
+                (Answer::Option("pay".into()), Surface::Web)
+            } else {
+                (Answer::Refuse, Surface::Telegram)
+            };
+            let answering = Answering {
+                card_id: "card".into(),
+                binding,
+                answer,
+                surface,
+            };
+            format!(
+                "{:?}",
+                cards::answer(&store, &clock, answering).await.unwrap()
+            )
+        };
+        if stage.ends_with("-after") {
+            park("CARD_AFTER_COMMIT").unwrap();
+        }
+        println!("OUTCOME {outcome}");
+    });
+}
+
+/// The card's state, answer, surface and whether it was applied, read after reopening.
+pub(crate) fn snapshot(path: &Path) -> (String, Option<String>, Option<String>, bool) {
+    let reader = open_writer(path).unwrap();
+    reader
+        .query_row(
+            "SELECT state, answer, surface, applied_at IS NOT NULL FROM card WHERE id='card'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap()
+}

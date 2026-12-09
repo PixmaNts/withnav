@@ -208,3 +208,6 @@ fn apply_with_before_commit(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod event_schema_tests;

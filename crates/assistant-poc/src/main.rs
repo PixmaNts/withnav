@@ -18,6 +18,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
+mod digest;
 mod engine;
 mod mail;
 mod persist;
@@ -67,7 +68,12 @@ struct ServerState {
     latest_approved: Option<(String, u64)>,
     /// `None` only in tests that do not exercise persistence; `main` always opens the store.
     store: Option<assistant_poc_store::Store>,
+    /// The time stamped on logged events and used as the end of the digest window; the system
+    /// clock outside tests.
+    clock: Clock,
 }
+
+type Clock = Arc<dyn Fn() -> time::OffsetDateTime + Send + Sync>;
 
 struct Pending {
     id: u64,
@@ -109,7 +115,7 @@ async fn run(
     let mut state = shared.state.lock().expect("state lock poisoned");
     let checkpoint = state.checkpoint();
     engine::run(&mut state.app, &request.kind, &request.payload);
-    if let Err(error) = state.persist(checkpoint) {
+    if let Err(error) = state.persist(checkpoint, "manual", Vec::new()) {
         return persist_failed(error);
     }
     (StatusCode::OK, Json(json!(state.app)))
@@ -263,7 +269,7 @@ async fn decide(
         state.app.workflows.push(workflow.clone());
         state.revisions.insert(kind.clone(), pending.id);
         state.latest_approved = Some((kind, pending.id));
-        if let Err(error) = state.persist(checkpoint) {
+        if let Err(error) = state.persist(checkpoint, "approval", Vec::new()) {
             // Keep the proposal so that approval can be retried once the file is writable again.
             state.pending = Some(Pending {
                 id: pending.id,
@@ -315,6 +321,7 @@ fn app(shared: Shared) -> Router {
         .route("/api/refuse", post(refuse))
         .route("/api/read-mail", post(mail::read_mail))
         .route("/api/replay", post(mail::replay))
+        .route("/api/digest", post(digest::digest))
         .layer(middleware::from_fn(no_store))
         .with_state(shared)
 }
@@ -374,7 +381,7 @@ mod tests {
         let mut state = ServerState::restore(store, false).unwrap();
         let checkpoint = state.checkpoint();
         state.app.workflows = engine::examples();
-        state.persist(checkpoint).unwrap();
+        state.persist(checkpoint, "manual", Vec::new()).unwrap();
         let shared = Shared {
             state: Arc::new(Mutex::new(state)),
             model: None,

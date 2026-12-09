@@ -9,6 +9,8 @@ use std::{env, time::Duration};
 
 use serde_json::{Value, json};
 
+pub mod digest;
+
 /// Environment variables read by [`Model::from_env`].
 pub const URL_ENV: &str = "ASSISTANT_POC_MODEL_URL";
 pub const KEY_ENV: &str = "ASSISTANT_POC_API_KEY";
@@ -155,8 +157,8 @@ pub fn parse_json(content: &str) -> Result<Value, serde_json::Error> {
     serde_json::from_str(strip_code_fence(content))
 }
 
-#[cfg(test)]
-pub(crate) mod fake {
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake {
     //! A loopback OpenAI-compatible endpoint that records every request body and answers with
     //! scripted contents.
 
@@ -214,7 +216,7 @@ pub(crate) mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fake::Fake;
+    use crate::fake::Fake;
 
     const KEY: &str = "test-only-key";
 

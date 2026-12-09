@@ -61,9 +61,12 @@ The server saves its state to `~/.local/share/withnav-assistant-poc/state.sqlite
 
 - approved workflows, with the revision that keeps replay from acting twice, and the latest approval, which replay applies;
 - the mails already read, accumulated across reads: their identity, the account they were read from, sender, subject, date, the first 2,000 body characters (the `mail` event that replay sends needs them), the model's classification or error;
-- the simulated tasks and notifications, the last trace, and which mail each approved workflow already processed.
+- the simulated tasks and notifications, the last trace, and which mail each approved workflow already processed;
+- an append-only log of time-stamped events, written in the same transaction as the change it describes: each mail read (headers and classification, never the body; a mail read again logs a new read), each task opened or closed, each notification, tagged with what caused it (`mail`, `manual` for `/api/run`, `replay`). The morning digest reads it.
 
 The full mail body and the exact model input are not saved: after a restart each mail shows that the model input was not kept. A pending proposal is not saved; ask again after a restart. Stored workflows and classifications are validated again at start, and the server refuses to start if the file cannot be opened or holds invalid data. If a save fails, the request returns an error and the change is undone in memory as well.
+
+A file written before the event log (schema version 2) is upgraded in place at start, in one transaction, keeping all its data. Its mails, tasks and notifications have no recorded time and get none: the log starts at the upgrade, and a digest whose window begins earlier says that the activity before that point is unknown. A new file starts its log when it is created.
 
 A file written before accounts were recorded (schema version 1) is upgraded in place at start, in one transaction: each mail keeps its data and gains the account read from its stored Thunderbird name, mails and replay marks are renamed to the RFC Message-ID identity so that a workflow that already acted on a mail does not act again, and mails whose name cannot be parsed keep it with `account_id: null`.
 
@@ -85,6 +88,7 @@ All routes take and return JSON on `127.0.0.1`, unauthenticated, with `Cache-Con
 | `POST /api/approve`, `POST /api/refuse` | `{"proposal_id"}` | the state |
 | `POST /api/read-mail` | `{"days": 1–90, "limit": 1–30}` | the state, with every mail read so far |
 | `POST /api/replay` | — | `{"app": state, "runs", "errors"}` |
+| `POST /api/digest` | — | `{"summary", "window", "sent_to_model"}` |
 
 The state is `{"workflows", "outbox", "tasks", "trace", "model_configured", "mails"}`. Each entry of `mails` is:
 
@@ -106,11 +110,26 @@ Additions for multi-account reading, compatible with existing clients:
 - `mails` now holds every mail read so far, oldest first in the order first seen, rather than only the last read; a mail read again is updated in place.
 - A mail that contained the model credential keeps only `account_id`, `date` and `error`, and no workflow sees it.
 
-`date` is the reception time. Tasks, notifications and trace entries carry no timestamp of their own.
+`date` is the reception time. Tasks, notifications and trace entries carry no timestamp of their own; their times are in the event log, which only the digest reads.
+
+### Morning digest
+
+`POST /api/digest` (no body) asks the configured model for a short French summary of the last 24 hours. Nothing is saved, and the state does not change.
+
+- **Window**: from 24 hours before the request to the request, both ends included, on the server's clock.
+- **Grounding**: the model sees one JSON object built from the saved state file only, never from memory, so a change whose save failed never appears. It holds `window`, `tracking_since` (start of the event log), `history_complete` (`false` when the log starts inside the window: earlier activity is unknown, not absent), `mails_read` (one entry per mail read in the window, with its latest read time and number of reads, headers and classification but no body), `invoices_found` (those classified as invoices), `tasks_opened`, `tasks_closed` and `notifications` in the window with their time and cause, and `open_tasks_now`, the tasks open at the time of the request whatever their age. Senders, subjects, titles and notification texts can come from mail; the system prompt tells the model they are untrusted data.
+- **Answer**: `summary` is the model's text; `window` is `{"start", "end"}` in RFC 3339 UTC; `sent_to_model` is the exact JSON body posted to the model (`model` and the system and user `messages`). The API key is never in it.
+
+| Status | When | Body |
+| --- | --- | --- |
+| 503 | no model configured | `{"error"}` |
+| 502 | model unreachable, HTTP error, unreadable, empty, or echoing the key | `{"error", "sent_to_model"}` |
+| 500 | state file unreadable, or the digest data would contain the key (nothing is sent) | `{"error"}` |
 
 ## Limits and checks
 
 - This is a best-effort recent-date snapshot, not a lossless arrival cursor. Old-dated mail, concurrent mailbox changes and messages outside the selected page can be missed. Thunderbird may refresh an IMAP folder internally while searching, even though this prototype calls only the four read tools and refuses all other tool names.
 - Mail bodies larger than 256 KiB or withheld as encrypted fail the read; attachments are not saved or analysed. Text extraction can differ from the original HTML. Model classifications can be wrong; missing amount or vendor cannot create or match a task. Matching does not distinguish equal amounts in different currencies or multiple identical invoices.
 - Processed mail identities are saved, so a restart does not repeat an action already taken. The same receipt can be matched only to an open task already present when processed.
+- The digest tests (`cargo test -p assistant-poc digest`) use a loopback fake model that records the request, fake mails through the real classification path, a fixed clock and a temporary state file.
 - Model failures and invalid structured outputs appear per mail. No real model or real mail is needed for `python3 crates/assistant-poc/tests/smoke.py`, the scripted mail smoke test `mail_smoke.py` (one-account config) and `mail_accounts_smoke.py` (two accounts, a shared message, restart, legacy and invalid config) after building `assistant-poc`.

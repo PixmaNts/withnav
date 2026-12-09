@@ -6,6 +6,12 @@
 //! (see [`default_path`]) wipes everything the prototype remembers. The store knows nothing of the
 //! server's types: workflows, classifications, tasks, notifications and trace entries are kept as
 //! the JSON the server hands over, and the server validates them again when it loads them.
+//!
+//! Next to that snapshot the store keeps an append-only log of time-stamped [`Event`]s (a mail
+//! read, a task opened or closed, a notification), written in the same transaction as the change
+//! they describe. The log starts when the file is created or upgraded to version 3
+//! ([`Store::tracking_since_ms`]): nothing that happened before has a known time, and the store
+//! never makes one up.
 
 use std::{
     ffi::OsString,
@@ -13,7 +19,7 @@ use std::{
     io,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -26,7 +32,7 @@ pub const DIR_NAME: &str = "withnav-assistant-poc";
 /// File name of the state database inside [`DIR_NAME`].
 pub const FILE_NAME: &str = "state.sqlite3";
 
-const SCHEMA_VERSION: &str = "2";
+const SCHEMA_VERSION: &str = "3";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -54,6 +60,13 @@ CREATE TABLE IF NOT EXISTS processed (
 CREATE TABLE IF NOT EXISTS tasks (position INTEGER PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS notifications (position INTEGER PRIMARY KEY, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS trace (position INTEGER PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_at ON events (at_ms);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -70,6 +83,19 @@ pub enum StoreError {
     Version(String),
     #[error("state database holds a negative or oversized counter")]
     Range,
+    #[error("state database has no event log start")]
+    NoTrackingStart,
+}
+
+/// Something that happened, at a known time: kept in the event log, never rewritten.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    /// Milliseconds since the Unix epoch, UTC.
+    pub at_ms: i64,
+    /// What happened, e.g. `mail_read`, `task_opened`, `task_closed`, `notification`.
+    pub kind: String,
+    /// The details the server recorded, as JSON.
+    pub data: Value,
 }
 
 /// A workflow the owner approved, with the proposal id it was approved under.
@@ -149,6 +175,15 @@ impl Store {
     /// `0600`, and an existing file is narrowed to `0600`, because it holds mail senders, subjects
     /// and body excerpts. SQLite gives its journal the database file's mode.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        Self::open_at(path, now)
+    }
+
+    /// [`Store::open`], with `now_ms` as the start of the event log if this open creates the file
+    /// or upgrades it to version 3.
+    pub fn open_at(path: &Path, now_ms: i64) -> Result<Self, StoreError> {
         let io_error = |source| StoreError::Io {
             path: path.to_owned(),
             source,
@@ -186,13 +221,23 @@ impl Store {
         let mut conn = conn;
         match version.as_deref() {
             None => {
-                conn.execute(
+                let tx = conn.transaction()?;
+                tx.execute(
                     "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)",
                     [SCHEMA_VERSION],
                 )?;
+                tx.execute(
+                    "INSERT INTO meta (key, value) VALUES ('events_since_ms', ?1)",
+                    [now_ms.to_string()],
+                )?;
+                tx.commit()?;
             }
             Some(SCHEMA_VERSION) => {}
-            Some("1") => migrate_from_v1(&mut conn)?,
+            Some("2") => migrate_from_v2(&mut conn, now_ms)?,
+            Some("1") => {
+                migrate_from_v1(&mut conn)?;
+                migrate_from_v2(&mut conn, now_ms)?;
+            }
             Some(other) => return Err(StoreError::Version(other.to_owned())),
         }
         Ok(Self { conn })
@@ -274,10 +319,55 @@ impl Store {
         })
     }
 
-    /// Replaces the saved state with `snapshot` in one transaction: after a failure the file still
-    /// holds the previous state in full.
-    pub fn save(&mut self, snapshot: &Snapshot) -> Result<(), StoreError> {
+    /// The start of the event log, in milliseconds since the Unix epoch: events before it were not
+    /// recorded, so their time is unknown.
+    pub fn tracking_since_ms(&self) -> Result<i64, StoreError> {
+        self.conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'events_since_ms'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .ok_or(StoreError::NoTrackingStart)?
+            .parse()
+            .map_err(|_| StoreError::Range)
+    }
+
+    /// The logged events with `start_ms <= at_ms <= end_ms`, oldest first, in the order recorded.
+    pub fn events_between(&self, start_ms: i64, end_ms: i64) -> Result<Vec<Event>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT at_ms, kind, data FROM events WHERE at_ms >= ?1 AND at_ms <= ?2
+             ORDER BY at_ms, id",
+        )?;
+        let mut rows = stmt.query([start_ms, end_ms])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(Event {
+                at_ms: row.get(0)?,
+                kind: row.get(1)?,
+                data: serde_json::from_str(&row.get::<_, String>(2)?)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The saved simulated tasks, without loading the rest of the state.
+    pub fn tasks(&self) -> Result<Vec<Value>, StoreError> {
+        self.json_list("tasks")
+    }
+
+    /// Replaces the saved state with `snapshot` and appends `events` to the log, in one
+    /// transaction: after a failure the file still holds the previous state in full and none of
+    /// `events`.
+    pub fn save(&mut self, snapshot: &Snapshot, events: &[Event]) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
+        for event in events {
+            tx.execute(
+                "INSERT INTO events (at_ms, kind, data) VALUES (?1, ?2, ?3)",
+                params![event.at_ms, event.kind, event.data.to_string()],
+            )?;
+        }
         for table in [
             "workflows",
             "mails",
@@ -402,6 +492,23 @@ fn migrate_from_v1(conn: &mut Connection) -> Result<(), StoreError> {
         )?;
     }
     tx.execute(
+        "UPDATE meta SET value = '2' WHERE key = 'schema_version'",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Version 3 adds the event log. A version 2 file keeps all its data; its mails, tasks and
+/// notifications have no recorded time, so the log starts at `now_ms` instead of pretending to
+/// know when they happened.
+fn migrate_from_v2(conn: &mut Connection, now_ms: i64) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('events_since_ms', ?1)",
+        [now_ms.to_string()],
+    )?;
+    tx.execute(
         "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
         [SCHEMA_VERSION],
     )?;
@@ -519,7 +626,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite3");
         let snapshot = sample();
-        Store::open(&path).unwrap().save(&snapshot).unwrap();
+        Store::open(&path).unwrap().save(&snapshot, &[]).unwrap();
         let loaded = Store::open(&path).unwrap().load().unwrap();
         assert_eq!(loaded, snapshot);
         let classification = loaded.mails[0].classification.as_ref().unwrap();
@@ -532,13 +639,13 @@ mod tests {
     fn save_replaces_the_previous_state() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("s.sqlite3")).unwrap();
-        store.save(&sample()).unwrap();
+        store.save(&sample(), &[]).unwrap();
         let smaller = Snapshot {
             generation: 8,
             trace: vec![json!({"status":"final_state"})],
             ..Snapshot::default()
         };
-        store.save(&smaller).unwrap();
+        store.save(&smaller, &[]).unwrap();
         assert_eq!(store.load().unwrap(), smaller);
     }
 
@@ -555,7 +662,7 @@ mod tests {
         let path = dir
             .path()
             .join("nested/withnav-assistant-poc/state.sqlite3");
-        Store::open(&path).unwrap().save(&sample()).unwrap();
+        Store::open(&path).unwrap().save(&sample(), &[]).unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(path.parent().unwrap()), 0o700);
@@ -633,7 +740,10 @@ mod tests {
             .unwrap()
             .execute_batch(V1_SCHEMA)
             .unwrap();
-        let loaded = Store::open(&path).unwrap().load().unwrap();
+        let store = Store::open_at(&path, 42).unwrap();
+        assert_eq!(store.tracking_since_ms().unwrap(), 42);
+        assert!(store.events_between(i64::MIN, i64::MAX).unwrap().is_empty());
+        let loaded = store.load().unwrap();
         let mails: Vec<_> = loaded
             .mails
             .iter()
@@ -684,7 +794,7 @@ mod tests {
         assert_eq!(loaded.tasks, [json!({"id": "task-1"})]);
         assert_eq!(loaded.notifications, [json!({"text": "n"})]);
         assert_eq!(loaded.trace, [json!({"status": "final_state"})]);
-        // The file now carries version 2 and opens again without migrating twice.
+        // The file now carries version 3 and opens again without migrating twice.
         let again = Store::open(&path).unwrap().load().unwrap();
         assert_eq!(again, loaded);
         let version: String = Connection::open(&path)
@@ -696,6 +806,97 @@ mod tests {
             )
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    fn event(at_ms: i64, kind: &str) -> Event {
+        Event {
+            at_ms,
+            kind: kind.into(),
+            data: json!({"at": at_ms}),
+        }
+    }
+
+    #[test]
+    fn events_are_selected_within_inclusive_bounds_and_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sqlite3");
+        let mut store = Store::open_at(&path, 500).unwrap();
+        assert_eq!(store.tracking_since_ms().unwrap(), 500);
+        store
+            .save(
+                &sample(),
+                &[event(999, "a"), event(1000, "b"), event(1500, "c")],
+            )
+            .unwrap();
+        store
+            .save(&sample(), &[event(2000, "d"), event(2001, "e")])
+            .unwrap();
+        drop(store);
+        // A later open neither moves the log start nor loses events.
+        let store = Store::open_at(&path, 9_999).unwrap();
+        assert_eq!(store.tracking_since_ms().unwrap(), 500);
+        let kinds =
+            |events: Vec<Event>| -> Vec<String> { events.into_iter().map(|e| e.kind).collect() };
+        assert_eq!(
+            kinds(store.events_between(1000, 2000).unwrap()),
+            ["b", "c", "d"]
+        );
+        assert_eq!(
+            store.events_between(1000, 1000).unwrap(),
+            [event(1000, "b")]
+        );
+        assert!(store.events_between(2002, 3000).unwrap().is_empty());
+        assert_eq!(store.tasks().unwrap(), sample().tasks);
+    }
+
+    #[test]
+    fn a_failed_save_records_no_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open_at(&dir.path().join("s.sqlite3"), 0).unwrap();
+        store.save(&sample(), &[event(1, "kept")]).unwrap();
+        let mut broken = sample();
+        // Inserted after the events, so the transaction fails once they are already written.
+        broken.workflows[0].revision = u64::MAX;
+        assert!(matches!(
+            store.save(&broken, &[event(2, "lost")]),
+            Err(StoreError::Range)
+        ));
+        assert_eq!(store.events_between(0, 10).unwrap(), [event(1, "kept")]);
+        assert_eq!(store.load().unwrap(), sample());
+    }
+
+    #[test]
+    fn version_2_file_is_upgraded_without_loss_and_without_invented_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sqlite3");
+        // A version 2 file: the version 1 layout with accounts recorded.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(V1_SCHEMA).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE mails ADD COLUMN account_id TEXT;
+             UPDATE mails SET account_id = 'account1' WHERE position = 0;
+             UPDATE meta SET value = '2' WHERE key = 'schema_version';",
+        )
+        .unwrap();
+        let before: Vec<String> = conn
+            .prepare("SELECT message_id FROM mails ORDER BY position")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        drop(conn);
+        let store = Store::open_at(&path, 1_765_000_000_000).unwrap();
+        let loaded = store.load().unwrap();
+        // Version 2 names are not renamed again.
+        let after: Vec<_> = loaded.mails.iter().map(|m| m.message_id.clone()).collect();
+        assert_eq!(after, before);
+        assert_eq!(loaded.mails[0].account_id.as_deref(), Some("account1"));
+        assert_eq!(loaded.tasks, [json!({"id": "task-1"})]);
+        assert_eq!(loaded.notifications, [json!({"text": "n"})]);
+        assert_eq!(loaded.processed.len(), 2);
+        assert_eq!(store.tracking_since_ms().unwrap(), 1_765_000_000_000);
+        assert!(store.events_between(i64::MIN, i64::MAX).unwrap().is_empty());
     }
 
     #[test]

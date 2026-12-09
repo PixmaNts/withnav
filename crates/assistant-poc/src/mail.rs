@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use assistant_poc_mail::{MailConfig, read_recent, upsert};
+use assistant_poc_mail::{AccountMail, MailConfig, read_recent, upsert};
+use assistant_poc_model::Model;
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -212,6 +213,20 @@ pub async fn read_mail(
             );
         }
     };
+    if let Err(error) = ingest(&shared, model, mails).await {
+        return persist_failed(error);
+    }
+    let state = shared.state.lock().expect("state lock poisoned");
+    (StatusCode::OK, Json(json!(state.app)))
+}
+
+/// Classifies each mail just read with `model`, then records it (see [`record`]). Stops at the
+/// first failed save, which it returns; the mails recorded before it stay saved.
+pub(crate) async fn ingest(
+    shared: &Shared,
+    model: &Model,
+    mails: Vec<AccountMail>,
+) -> Result<(), String> {
     for entry in mails {
         let mail = entry.mail;
         let date = mail.received_at.format(&Rfc3339).unwrap_or_default();
@@ -264,19 +279,17 @@ pub async fn read_mail(
             }
         };
         let mut state = shared.state.lock().expect("state lock poisoned");
-        if let Err(error) = record(&mut state, row) {
-            return persist_failed(error);
-        }
+        record(&mut state, row)?;
     }
-    let state = shared.state.lock().expect("state lock poisoned");
-    (StatusCode::OK, Json(json!(state.app)))
+    Ok(())
 }
 
 /// Adds a mail just read, or replaces in place the entry with the same identity, runs the
 /// approved workflows on it and saves. The mail and the actions it triggers are saved in one
 /// transaction: a crash or a failed save never leaves an action whose mail is missing, nor a
 /// processed mark without its mail. The processed marks keep a mail read again, from the same
-/// account or another, from making its workflows act twice.
+/// account or another, from making its workflows act twice. Every read, repeated or not, logs a
+/// `mail_read` event with the headers and classification, never the body.
 fn record(state: &mut ServerState, row: MailResult) -> Result<(), String> {
     let checkpoint = state.checkpoint();
     let index = upsert(&mut state.app.mails, row, |m| m.id.as_str());
@@ -286,7 +299,13 @@ fn record(state: &mut ServerState, row: MailResult) -> Result<(), String> {
             run_event(state, &row, kind);
         }
     }
-    state.persist(checkpoint)
+    let c = row.classification.as_ref();
+    let read = json!({"message_id": row.id, "account_id": row.account_id, "sender": row.sender,
+        "subject": row.subject, "received_at": row.date, "is_invoice": c.map(|c| c.is_invoice),
+        "is_payment_receipt": c.map(|c| c.is_payment_receipt),
+        "vendor": c.and_then(|c| c.vendor.as_ref()), "amount": c.and_then(|c| c.amount),
+        "currency": c.and_then(|c| c.currency.as_ref()), "error": row.error});
+    state.persist(checkpoint, "mail", vec![("mail_read", read)])
 }
 
 fn run_event(state: &mut ServerState, mail: &MailResult, kind: &str) -> Option<bool> {
@@ -368,7 +387,7 @@ pub async fn replay(State(shared): State<Shared>) -> (StatusCode, Json<Value>) {
             errors += usize::from(error);
         }
     }
-    if let Err(error) = state.persist(checkpoint) {
+    if let Err(error) = state.persist(checkpoint, "replay", Vec::new()) {
         return persist_failed(error);
     }
     (
@@ -457,7 +476,7 @@ mod tests {
                 sent_to_model: "full body sent to the model".into(),
                 error: None,
             }];
-            state.persist(checkpoint).unwrap();
+            state.persist(checkpoint, "manual", Vec::new()).unwrap();
         }
         assert_eq!(replay_runs(&first).await, 1);
         drop(first);

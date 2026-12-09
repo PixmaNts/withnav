@@ -1,9 +1,15 @@
 //! Wiring between the server state and `assistant-poc-store`: what is saved, how it is restored,
-//! and how a failed save is undone so that memory never runs ahead of the file.
+//! how a failed save is undone so that memory never runs ahead of the file, and which time-stamped
+//! events each change adds to the log the morning digest reads.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
-use assistant_poc_store::{Approved, Snapshot, Store, StoredWorkflow};
+use assistant_poc_store::{Approved, Event, Snapshot, Store, StoredWorkflow};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
 
 use crate::{AppState, ServerState, Workflow, engine, mail};
 
@@ -56,6 +62,7 @@ impl ServerState {
             revisions,
             latest_approved: snapshot.latest_approved.map(|a| (a.kind, a.revision)),
             store: Some(store),
+            clock: Arc::new(OffsetDateTime::now_utc),
         })
     }
 
@@ -68,14 +75,36 @@ impl ServerState {
         }
     }
 
-    /// Saves the current state. On failure the state goes back to `checkpoint`, and the returned
-    /// message is meant for the page.
-    pub fn persist(&mut self, checkpoint: Checkpoint) -> Result<(), String> {
+    /// Saves the current state and logs, in the same transaction, what changed since `checkpoint`
+    /// (tasks opened or closed, notifications) plus `extra` events, all stamped with the clock's
+    /// current time and tagged with `source` (`manual`, `mail`, `replay`, `approval`). On failure
+    /// the state goes back to `checkpoint`, no event is logged, and the returned message is meant
+    /// for the page.
+    pub fn persist(
+        &mut self,
+        checkpoint: Checkpoint,
+        source: &str,
+        extra: Vec<(&str, Value)>,
+    ) -> Result<(), String> {
         let snapshot = self.snapshot();
+        let at_ms = unix_ms((self.clock)());
+        let mut changes = extra;
+        changes.extend(changes_since(&checkpoint.app, &self.app));
+        let events: Vec<Event> = changes
+            .into_iter()
+            .map(|(kind, mut data)| {
+                data["source"] = json!(source);
+                Event {
+                    at_ms,
+                    kind: kind.to_owned(),
+                    data,
+                }
+            })
+            .collect();
         let Some(store) = self.store.as_mut() else {
             return Ok(());
         };
-        if let Err(error) = store.save(&snapshot) {
+        if let Err(error) = store.save(&snapshot, &events) {
             self.app = checkpoint.app;
             self.processed = checkpoint.processed;
             self.revisions = checkpoint.revisions;
@@ -118,4 +147,35 @@ impl ServerState {
             trace: self.app.trace.clone(),
         }
     }
+}
+
+/// Milliseconds since the Unix epoch, as the event log keeps time.
+pub fn unix_ms(time: OffsetDateTime) -> i64 {
+    i64::try_from(time.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX)
+}
+
+/// The events that describe going from `before` to `after`: tasks and notifications are only ever
+/// appended, and a task only ever goes from open to done, so a positional comparison is exact.
+fn changes_since(before: &AppState, after: &AppState) -> Vec<(&'static str, Value)> {
+    let task = |t: &Value| {
+        json!({"task_id": t["id"], "title": t["title"], "vendor": t.get("vendor"),
+            "amount": t.get("amount"), "currency": t.get("currency")})
+    };
+    let mut out = Vec::new();
+    for (index, now) in after.tasks.iter().enumerate() {
+        let was = before.tasks.get(index);
+        if was.is_none() {
+            out.push(("task_opened", task(now)));
+        }
+        if now["status"] == "done" && was.is_none_or(|t| t["status"] != "done") {
+            out.push(("task_closed", task(now)));
+        }
+    }
+    for notification in after.outbox.iter().skip(before.outbox.len()) {
+        out.push((
+            "notification",
+            json!({"owner": notification["owner"], "text": notification["text"]}),
+        ));
+    }
+    out
 }

@@ -789,7 +789,10 @@ the later 0.6 scope, not this contract.
   `~/.local/share/withnav-assistant-poc/`, apart from WithNav's databases), which knows nothing of
   the server's types. Its mail reading lives in `crates/assistant-poc-mail` (mail config, reading
   several accounts through the assistant's read-only Thunderbird source, de-duplication by message
-  id). New prototype capabilities go in their own `assistant-poc-*` crate.
+  id). The model client (OpenAI-compatible chat call, key leak checks, JSON extraction) and the
+  morning digest prompt and facts live in `crates/assistant-poc-model`; the store also keeps the
+  time-stamped event log the digest reads. New prototype capabilities go in their own
+  `assistant-poc-*` crate.
 
 - Personal mail handling belongs in `crates/assistant`: `mailbox.rs` reads the fixture source,
   `host.rs` sends mail as an external observation, and `facts.rs` validates the model's answer.

@@ -97,7 +97,8 @@ pub enum StoreError {
 pub struct Event {
     /// Milliseconds since the Unix epoch, UTC.
     pub at_ms: i64,
-    /// What happened, e.g. `mail_read`, `task_opened`, `task_closed`, `notification`.
+    /// What happened, e.g. `mail_read`, `task_opened`, `task_closed`, `task_reopened`,
+    /// `notification`.
     pub kind: String,
     /// The details the server recorded, as JSON.
     pub data: Value,

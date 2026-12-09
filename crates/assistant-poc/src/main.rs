@@ -8,8 +8,7 @@ use std::{
 use assistant_poc_model::Model;
 use axum::{
     Json, Router,
-    extract::Request,
-    extract::State,
+    extract::{Path, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::IntoResponse,
@@ -40,13 +39,19 @@ pub struct AppState {
     pub times: assistant_poc_store::Times,
 }
 
+/// The optional features this server implements, listed in every state response so the page shows
+/// a control only when the server behind it supports it (an older server sends no list, which the
+/// page reads as none). Only ever extended: removing an entry hides a control existing pages rely on.
+pub const CAPABILITIES: &[&str] = &["task_actions"];
+
 impl AppState {
-    /// The state as every route returns it: the saved entries plus the times the event log
-    /// recorded for them (see [`assistant_poc_store::Times`]).
+    /// The state as every route returns it: the saved entries, the times the event log recorded
+    /// for them (see [`assistant_poc_store::Times`]) and the server's [`CAPABILITIES`].
     pub fn view(&self) -> JsonValue {
         let mut view = serde_json::to_value(self).expect("state is serializable");
         let ids: Vec<&str> = self.mails.iter().map(mail::MailResult::id).collect();
         self.times.annotate(&mut view, &ids);
+        view["capabilities"] = json!(CAPABILITIES);
         view
     }
 }
@@ -111,6 +116,35 @@ async fn run(
         return persist_failed(error);
     }
     (StatusCode::OK, Json(state.app.view()))
+}
+
+/// `POST /api/tasks/{id}/done` and `/reopen`: the owner closes or reopens a task by hand. Asking
+/// for the status the task already has changes and logs nothing, so the first close keeps its
+/// time; each real change is saved with its time, tagged `owner`.
+async fn set_task(shared: Shared, id: String, done: bool) -> (StatusCode, Json<JsonValue>) {
+    let mut state = shared.state.lock().expect("state lock poisoned");
+    let checkpoint = state.checkpoint();
+    match engine::set_task_done(&mut state.app.engine, &id, done) {
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"Cette tâche n'existe pas."})),
+        ),
+        Some(false) => (StatusCode::OK, Json(state.app.view())),
+        Some(true) => {
+            if let Err(error) = state.persist(checkpoint, "owner", Vec::new()) {
+                return persist_failed(error);
+            }
+            (StatusCode::OK, Json(state.app.view()))
+        }
+    }
+}
+
+async fn task_done(State(shared): State<Shared>, Path(id): Path<String>) -> impl IntoResponse {
+    set_task(shared, id, true).await
+}
+
+async fn task_reopen(State(shared): State<Shared>, Path(id): Path<String>) -> impl IntoResponse {
+    set_task(shared, id, false).await
 }
 
 #[derive(Deserialize)]
@@ -328,6 +362,8 @@ fn app(shared: Shared) -> Router {
         .route("/api/read-mail", post(mail::read_mail))
         .route("/api/replay", post(mail::replay))
         .route("/api/digest", post(digest::digest))
+        .route("/api/tasks/{id}/done", post(task_done))
+        .route("/api/tasks/{id}/reopen", post(task_reopen))
         .layer(middleware::from_fn(no_store))
         .with_state(shared)
 }

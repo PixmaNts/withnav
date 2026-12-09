@@ -69,17 +69,25 @@ impl Times {
         let at = event.at_ms;
         let data = &event.data;
         match event.kind.as_str() {
-            "task_opened" | "task_closed" => {
+            "task_opened" | "task_closed" | "task_reopened" => {
                 let Some(id) = data["task_id"].as_str() else {
                     return;
                 };
-                let map = if event.kind == "task_opened" {
-                    &mut self.task_opened
-                } else {
-                    &mut self.task_closed
-                };
-                // A task opens and closes once; keep the first time if a log repeats it.
-                map.entry(id.to_owned()).or_insert(at);
+                let id = id.to_owned();
+                match event.kind.as_str() {
+                    // A task is created once; keep the first time if a log repeats it.
+                    "task_opened" => {
+                        self.task_opened.entry(id).or_insert(at);
+                    }
+                    // The owner can close a task, reopen it and close it again: the latest close
+                    // in recording order is the one that holds, even if the clock went back.
+                    "task_closed" => {
+                        self.task_closed.insert(id, at);
+                    }
+                    _ => {
+                        self.task_closed.remove(&id);
+                    }
+                }
             }
             "notification" => {
                 let position = data["position"]
@@ -239,6 +247,33 @@ mod tests {
         assert_eq!(view["tasks"][0]["closed_at"], Value::Null);
         assert_eq!(view["tasks"][1]["created_at"], "1970-01-01T00:00:01Z");
         assert_eq!(view["tasks"][1]["closed_at"], "1970-01-01T00:00:03Z");
+    }
+
+    #[test]
+    fn the_latest_close_in_recording_order_holds_and_a_reopen_clears_it() {
+        let closed = |events: &[Event], status: &str| {
+            let times = Times::from_log(events, 0, HashSet::new());
+            let mut view = json!({"tasks": [{"id": "task-1", "status": status}]});
+            times.annotate(&mut view, &[]);
+            view["tasks"][0]["closed_at"].clone()
+        };
+        let mut events = vec![
+            event(1_000, "task_opened", json!({"task_id": "task-1"})),
+            event(2_000, "task_closed", json!({"task_id": "task-1"})),
+            event(3_000, "task_reopened", json!({"task_id": "task-1"})),
+        ];
+        assert_eq!(closed(&events, "open"), Value::Null);
+        // Closed again with the clock set back: still the latest close.
+        events.push(event(1_500, "task_closed", json!({"task_id": "task-1"})));
+        assert_eq!(closed(&events, "done"), "1970-01-01T00:00:01.5Z");
+        events.push(event(4_000, "task_reopened", json!({"task_id": "task-1"})));
+        assert_eq!(closed(&events, "open"), Value::Null);
+        // A task closed before the log, reopened then closed after it.
+        let late = [
+            event(5_000, "task_reopened", json!({"task_id": "task-1"})),
+            event(6_000, "task_closed", json!({"task_id": "task-1"})),
+        ];
+        assert_eq!(closed(&late, "done"), "1970-01-01T00:00:06Z");
     }
 
     #[test]

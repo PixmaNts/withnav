@@ -46,6 +46,19 @@ pub struct State {
     pub trace: Vec<JsonValue>,
 }
 
+/// The owner marks the task `id` done (`done`) or open again, outside any workflow run: no
+/// trace entry, no notification. `None` when no task has that id; otherwise whether its status
+/// changed, so that asking for the status it already has is a no-op the caller does not log.
+pub fn set_task_done(state: &mut State, id: &str, done: bool) -> Option<bool> {
+    let task = state.tasks.iter_mut().find(|t| t["id"] == id)?;
+    let status = if done { "done" } else { "open" };
+    if task["status"] == status {
+        return Some(false);
+    }
+    task["status"] = json!(status);
+    Some(true)
+}
+
 /// The bundled invoice and receipt workflows.
 #[cfg(any(test, feature = "test-support"))]
 pub fn examples() -> Vec<Workflow> {
@@ -477,6 +490,30 @@ mod tests {
         assert_eq!(state.trace[0]["status"], "error");
         assert_eq!(state.trace[0]["kind"], "mail");
         assert_eq!(state.trace[1]["status"], "final_state");
+    }
+
+    #[test]
+    fn owner_closes_and_reopens_tasks_idempotently() {
+        let mut state = with_examples();
+        run(
+            &mut state,
+            "invoice",
+            &json!({"amount": 125, "vendor": "Acme"}),
+        );
+        let trace = state.trace.clone();
+        let outbox = state.outbox.len();
+        assert_eq!(set_task_done(&mut state, "task-1", true), Some(true));
+        assert_eq!(state.tasks[0]["status"], "done");
+        assert_eq!(set_task_done(&mut state, "task-1", true), Some(false));
+        assert_eq!(set_task_done(&mut state, "task-1", false), Some(true));
+        assert_eq!(state.tasks[0]["status"], "open");
+        assert_eq!(set_task_done(&mut state, "task-1", false), Some(false));
+        assert_eq!(set_task_done(&mut state, "task-9", true), None);
+        assert_eq!(state.trace, trace);
+        assert_eq!(state.outbox.len(), outbox);
+        // A reopened task can still be completed by a workflow.
+        run(&mut state, "receipt", &json!({"task_id": "task-1"}));
+        assert_eq!(state.tasks[0]["status"], "done");
     }
 
     #[test]

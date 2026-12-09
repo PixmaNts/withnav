@@ -84,9 +84,9 @@ impl ServerState {
 
     /// Saves the current state and logs, in the same transaction, what changed since `checkpoint`
     /// (tasks opened or closed, notifications) plus `extra` events, all stamped with the clock's
-    /// current time and tagged with `source` (`manual`, `mail`, `replay`, `approval`). On failure
-    /// the state goes back to `checkpoint`, no event is logged, and the returned message is meant
-    /// for the page.
+    /// current time and tagged with `source` (`manual`, `mail`, `replay`, `approval`, `owner`).
+    /// On failure the state goes back to `checkpoint`, no event is logged, and the returned
+    /// message is meant for the page.
     pub fn persist(
         &mut self,
         checkpoint: Checkpoint,
@@ -167,7 +167,9 @@ pub fn unix_ms(time: OffsetDateTime) -> i64 {
 }
 
 /// The events that describe going from `before` to `after`: tasks and notifications are only ever
-/// appended, and a task only ever goes from open to done, so a positional comparison is exact.
+/// appended, so a positional comparison is exact. A task goes from open to done (a workflow or the
+/// owner) and back to open (the owner only); only a change of status is logged, so asking again
+/// for the status a task already has logs nothing.
 fn changes_since(before: &AppState, after: &AppState) -> Vec<(&'static str, Value)> {
     let task = |t: &Value| {
         json!({"task_id": t["id"], "title": t["title"], "vendor": t.get("vendor"),
@@ -181,6 +183,9 @@ fn changes_since(before: &AppState, after: &AppState) -> Vec<(&'static str, Valu
         }
         if now["status"] == "done" && was.is_none_or(|t| t["status"] != "done") {
             out.push(("task_closed", task(now)));
+        }
+        if now["status"] != "done" && was.is_some_and(|t| t["status"] == "done") {
+            out.push(("task_reopened", task(now)));
         }
     }
     // The position tells identical notifications apart when their times are read back.

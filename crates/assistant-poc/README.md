@@ -62,7 +62,7 @@ The server saves its state to `~/.local/share/withnav-assistant-poc/state.sqlite
 - approved workflows, with the revision that keeps replay from acting twice, and the latest approval;
 - the mails already read, accumulated across reads: their identity, the account they were read from, sender, subject, date, the first 2,000 body characters (the `mail` event that replay sends needs them), the model's classification or error;
 - the simulated tasks and notifications, the last trace, and which mail each approved workflow already processed;
-- an append-only log of time-stamped events, written in the same transaction as the change it describes: each mail read (headers and classification, never the body; a mail read again logs a new read), each task opened or closed, each notification, tagged with what caused it (`mail`, `manual` for `/api/run`, `replay`); a notification also records its position, which tells identical notifications apart. The morning digest reads it, and the times the state shows come from it (see [Times](#times)).
+- an append-only log of time-stamped events, written in the same transaction as the change it describes: each mail read (headers and classification, never the body; a mail read again logs a new read), each task opened, closed or reopened, each notification, tagged with what caused it (`mail`, `manual` for `/api/run`, `replay`, `owner` for a task closed or reopened by hand); a notification also records its position, which tells identical notifications apart. The morning digest reads it, and the times the state shows come from it (see [Times](#times)).
 - which mails may have been read before that log started, whose first read and number of reads are therefore unknown.
 
 The full mail body and the exact model input are not saved: after a restart each mail shows that the model input was not kept. A pending proposal is not saved; ask again after a restart. Stored workflows and classifications are validated again at start, and the server refuses to start if the file cannot be opened or holds invalid data. If a save fails, the request returns an error and the change is undone in memory as well.
@@ -90,8 +90,9 @@ All routes take and return JSON on `127.0.0.1`, unauthenticated, with `Cache-Con
 | `POST /api/read-mail` | `{"days": 1–90, "limit": 1–30}` | the state, with every mail read so far |
 | `POST /api/replay` | none, `{}` or `{"workflow_id"}` | `{"app": state, "runs", "errors", "workflows"}` (see [Replay](#replay)) |
 | `POST /api/digest` | — | `{"summary", "window", "sent_to_model"}` |
+| `POST /api/tasks/{id}/done`, `POST /api/tasks/{id}/reopen` | — | the state (see [Tasks](#tasks)) |
 
-The state is `{"workflows", "outbox", "tasks", "trace", "model_configured", "mails"}`. Each entry of `mails` is:
+The state is `{"workflows", "outbox", "tasks", "trace", "model_configured", "mails", "capabilities"}`. Each entry of `mails` is:
 
 ```json
 {
@@ -119,9 +120,9 @@ Additions for multi-account reading, compatible with existing clients:
 
 ### Times
 
-Additions, compatible with existing clients: every route that returns the state (`GET /api/state`, `/api/run`, `/api/approve`, `/api/refuse`, `/api/read-mail`, and `app` in `/api/replay`) adds these fields, all RFC 3339 UTC text or `null`:
+Additions, compatible with existing clients: every route that returns the state (`GET /api/state`, `/api/run`, `/api/approve`, `/api/refuse`, `/api/read-mail`, `/api/tasks/{id}/done` and `/reopen`, and `app` in `/api/replay`) adds these fields, all RFC 3339 UTC text or `null`:
 
-- each task: `created_at`, when it was opened, and `closed_at`, when it was closed; `closed_at` is `null` unless `status` is `done`;
+- each task: `created_at`, when it was opened, and `closed_at`, when it was last closed; `closed_at` is `null` unless `status` is `done`;
 - each notification of `outbox`: `sent_at`;
 - each mail: `first_read_at` and `last_read_at`, the times of the first and latest reads this server recorded (in recording order, even if the clock was set back between them), `read_count`, how many reads it logged (a mail read again counts again), and `read_history_complete`, `false` when reads before the log may be missing (then `first_read_at` and `read_count` are `null`).
 
@@ -131,6 +132,20 @@ They come from the saved event log only, never from guesses, and are the same ri
 - a mail that may have been read before the log has `first_read_at: null`, `read_count: null` and `read_history_complete: false`, even after it is read again, since the reads before the log are unknown; `last_read_at` is the latest read logged since, or `null` if none.
 
 Which mails may predate the log is recorded once in the state file, by identity, and kept across restarts: none for a new file, every mail of a version 2 file when it is upgraded. A version 3 file written by an older server did not record it, and nothing in it tells a mail first read before its log from one read after: the first time this server opens it, every mail it already holds is counted as possibly read before, including mails actually read only after the log started. Mails read for the first time after that are fully tracked.
+
+### Capabilities
+
+Every state response (`GET /api/state`, every route that answers the state, and `app` in `/api/replay`) carries `capabilities`, an array of strings naming the optional features this server implements, each listed once. A page shows a control only when its capability is listed; a state without the field (an older server) means none. Entries are only ever added:
+
+- `task_actions`: `POST /api/tasks/{id}/done` and `/reopen` (see [Tasks](#tasks)).
+
+### Tasks
+
+`POST /api/tasks/{id}/done` marks the task `id` done, `POST /api/tasks/{id}/reopen` marks it open again; both take no body and answer the state. They are owner actions: no workflow runs, and no trace entry or notification is added. 404 when no task has that id.
+
+Each is idempotent: asking for the status the task already has changes nothing and logs nothing, so a task closed twice keeps its first close time. Each real change is logged with its time, tagged `owner` (`task_closed` or `task_reopened`), in the same transaction as the save; if the save fails, the request returns 500 and the task keeps its previous status.
+
+A task can be closed and reopened any number of times, by the owner or, for closing, by a workflow (`complete_task` still closes a reopened task). `closed_at` is the time of the latest close in recording order, even if the clock was set back, and `null` while the task is open. A task saved before the event log keeps `created_at: null`; it gets a `closed_at` only once it is closed again after the log started.
 
 ### Replay
 
@@ -149,7 +164,7 @@ Idempotence: each approved workflow revision records the mails it processed, in 
 `POST /api/digest` (no body) asks the configured model for a short French summary of the last 24 hours. Nothing is saved, and the state does not change.
 
 - **Window**: from 24 hours before the request to the request, both ends included, on the server's clock.
-- **Grounding**: the model sees one JSON object built from the saved state file only, never from memory, so a change whose save failed never appears. It holds `window`, `tracking_since` (start of the event log), `history_complete` (`false` when the log starts inside the window: earlier activity is unknown, not absent), `mails_read` (one entry per mail read in the window, with its latest read time and number of reads, headers and classification but no body), `invoices_found` (those classified as invoices), `tasks_opened`, `tasks_closed` and `notifications` in the window with their time and cause, and `open_tasks_now`, the tasks open at the time of the request whatever their age. Senders, subjects, titles and notification texts can come from mail; the system prompt tells the model they are untrusted data.
+- **Grounding**: the model sees one JSON object built from the saved state file only, never from memory, so a change whose save failed never appears. It holds `window`, `tracking_since` (start of the event log), `history_complete` (`false` when the log starts inside the window: earlier activity is unknown, not absent), `mails_read` (one entry per mail read in the window, with its latest read time and number of reads, headers and classification but no body), `invoices_found` (those classified as invoices), `tasks_opened`, `tasks_closed`, `tasks_reopened` and `notifications` in the window with their time and cause, and `open_tasks_now`, the tasks open at the time of the request whatever their age. Senders, subjects, titles and notification texts can come from mail; the system prompt tells the model they are untrusted data.
 - **Answer**: `summary` is the model's text; `window` is `{"start", "end"}` in RFC 3339 UTC; `sent_to_model` is the exact JSON body posted to the model (`model` and the system and user `messages`). The API key is never in it.
 
 | Status | When | Body |

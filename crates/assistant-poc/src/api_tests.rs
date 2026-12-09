@@ -549,3 +549,223 @@ async fn mail_reads_keep_their_order_when_the_clock_went_back() {
     check(&after);
     assert_eq!(timed(&after), timed(&live));
 }
+
+/// The owner events logged for `task_id`, in recording order: `(kind, at_ms, source)`.
+fn task_events(path: &std::path::Path, task_id: &str) -> Vec<(String, i64, String)> {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .prepare(
+            "SELECT kind, at_ms, json_extract(data, '$.source') FROM events
+             WHERE kind LIKE 'task_%' AND json_extract(data, '$.task_id') = ?1 ORDER BY id",
+        )
+        .unwrap()
+        .query_map([task_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn ms(time: OffsetDateTime) -> i64 {
+    crate::persist::unix_ms(time)
+}
+
+#[tokio::test]
+async fn the_owner_closes_and_reopens_tasks_idempotently_and_it_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    h.approve(invoice_workflow()).await;
+    h.approve(receipt_workflow()).await;
+    let opened = NOW - Duration::hours(8);
+    h.at(opened);
+    h.read(vec![(
+        account_mail("i@acme", "Facture Acme", NOW - Duration::hours(9), ""),
+        invoice("Acme", 42.0),
+    )])
+    .await;
+    let base = serve(&h).await;
+    let task = |state: &Value| state["tasks"][0].clone();
+
+    // Unknown ids answer 404 and change nothing; the routes take no body.
+    let before = get_state(&base).await;
+    for path in ["/api/tasks/task-9/done", "/api/tasks/task-9/reopen"] {
+        let (status, body) = post(&base, path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body["error"].is_string());
+    }
+    assert_eq!(get_state(&base).await, before);
+
+    // Closed once; closing again keeps the first close time and logs nothing.
+    let closed = NOW - Duration::hours(6);
+    h.at(closed);
+    let (status, state) = post(&base, "/api/tasks/task-1/done", None).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(task(&state)["status"], "done");
+    assert_eq!(task(&state)["created_at"], rfc(opened));
+    assert_eq!(task(&state)["closed_at"], rfc(closed));
+    h.at(NOW - Duration::hours(5));
+    let (status, again) = post(&base, "/api/tasks/task-1/done", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again, state);
+
+    // Reopened: open with no close time; reopening again logs nothing.
+    let reopened = NOW - Duration::hours(4);
+    h.at(reopened);
+    let (status, state) = post(&base, "/api/tasks/task-1/reopen", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(task(&state)["status"], "open");
+    assert_eq!(task(&state)["closed_at"], Value::Null);
+    assert_eq!(task(&state)["created_at"], rfc(opened));
+    h.at(NOW - Duration::hours(3));
+    let (_, again) = post(&base, "/api/tasks/task-1/reopen", None).await;
+    assert_eq!(again, state);
+
+    // Closed again with the clock set back before the reopen: the latest close holds.
+    let closed_again = NOW - Duration::hours(7);
+    h.at(closed_again);
+    let (_, state) = post(&base, "/api/tasks/task-1/done", None).await;
+    assert_eq!(task(&state)["closed_at"], rfc(closed_again));
+
+    // Reopened by the owner, then completed by the receipt workflow as before.
+    h.at(NOW - Duration::hours(2));
+    post(&base, "/api/tasks/task-1/reopen", None).await;
+    let paid = NOW - Duration::hours(1);
+    h.at(paid);
+    h.read(vec![(
+        account_mail("r@acme", "Reçu Acme", NOW - Duration::hours(1), ""),
+        receipt("Acme", 42.0),
+    )])
+    .await;
+    let live = get_state(&base).await;
+    assert_eq!(task(&live)["status"], "done");
+    assert_eq!(task(&live)["closed_at"], rfc(paid));
+    // Owner actions add no trace entry or notification.
+    assert_eq!(live["outbox"].as_array().unwrap().len(), 1);
+
+    let owner = |t: OffsetDateTime, kind: &str| (kind.to_owned(), ms(t), "owner".to_owned());
+    assert_eq!(
+        task_events(&path, "task-1"),
+        [
+            ("task_opened".to_owned(), ms(opened), "mail".to_owned()),
+            owner(closed, "task_closed"),
+            owner(reopened, "task_reopened"),
+            owner(closed_again, "task_closed"),
+            owner(NOW - Duration::hours(2), "task_reopened"),
+            ("task_closed".to_owned(), ms(paid), "mail".to_owned()),
+        ]
+    );
+
+    // A restart gives back the same tasks and times; an open task reopened stays without close.
+    drop(h);
+    let again = Harness::new(&path, NOW).await;
+    let base = serve(&again).await;
+    let after = get_state(&base).await;
+    assert_eq!(after["tasks"], live["tasks"]);
+    let (_, state) = post(&base, "/api/tasks/task-1/reopen", None).await;
+    assert_eq!(task(&state)["closed_at"], Value::Null);
+    drop(again);
+    let third = Harness::new(&path, NOW).await;
+    let after = get_state(&serve(&third).await).await;
+    assert_eq!(after["tasks"], state["tasks"]);
+}
+
+#[tokio::test]
+async fn a_task_saved_before_the_log_gets_only_logged_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    // A version 2 file with one done task, saved before the event log existed.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta VALUES ('schema_version', '2');
+             CREATE TABLE tasks (position INTEGER PRIMARY KEY, body TEXT NOT NULL);
+             INSERT INTO tasks VALUES (0, '{\"id\":\"task-1\",\"title\":\"Ancienne\",\"status\":\"done\"}');",
+        )
+        .unwrap();
+    let h = Harness::new(&path, NOW - Duration::hours(3)).await;
+    let base = serve(&h).await;
+    // Already done: closing it again records nothing, and its close time stays unknown.
+    let (status, state) = post(&base, "/api/tasks/task-1/done", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["tasks"][0]["closed_at"], Value::Null);
+    let (_, state) = post(&base, "/api/tasks/task-1/reopen", None).await;
+    assert_eq!(state["tasks"][0]["status"], "open");
+    assert_eq!(state["tasks"][0]["created_at"], Value::Null);
+    assert_eq!(state["tasks"][0]["closed_at"], Value::Null);
+    let closed = NOW - Duration::hours(1);
+    h.at(closed);
+    let (_, state) = post(&base, "/api/tasks/task-1/done", None).await;
+    assert_eq!(state["tasks"][0]["created_at"], Value::Null);
+    assert_eq!(state["tasks"][0]["closed_at"], rfc(closed));
+    assert_eq!(task_events(&path, "task-1").len(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_task_change_is_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("state");
+    let path = folder.join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    h.approve(invoice_workflow()).await;
+    assert_eq!(
+        h.run("invoice", json!({"amount": 5, "vendor": "Acme"}))
+            .await,
+        StatusCode::OK
+    );
+    let base = serve(&h).await;
+    let before = get_state(&base).await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(folder.join("probe"), b"").is_ok() {
+        // Running as root: directory permissions do not apply, nothing to observe.
+        return;
+    }
+    let (status, body) = post(&base, "/api/tasks/task-1/done", None).await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(get_state(&base).await, before);
+    assert_eq!(task_events(&path, "task-1").len(), 1);
+    // Retried once the file is writable: closed, with the time of the successful save.
+    let (status, state) = post(&base, "/api/tasks/task-1/done", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["tasks"][0]["closed_at"], rfc(NOW));
+}
+
+#[tokio::test]
+async fn every_state_response_lists_task_actions_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    h.approve(invoice_workflow()).await;
+    let base = serve(&h).await;
+    let check = |state: &Value| {
+        let capabilities: Vec<&str> = state["capabilities"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no capabilities in {state}"))
+            .iter()
+            .map(|c| c.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            capabilities
+                .iter()
+                .filter(|c| **c == "task_actions")
+                .count(),
+            1
+        );
+    };
+    check(&get_state(&base).await);
+    let (_, state) = post(
+        &base,
+        "/api/run",
+        Some(r#"{"kind":"invoice","payload":{"amount":5,"vendor":"Acme"}}"#),
+    )
+    .await;
+    check(&state);
+    for path in ["/api/tasks/task-1/done", "/api/tasks/task-1/reopen"] {
+        let (status, state) = post(&base, path, None).await;
+        assert_eq!(status, StatusCode::OK);
+        check(&state);
+    }
+    let (status, body) = post(&base, "/api/replay", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    check(&body["app"]);
+}

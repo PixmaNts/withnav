@@ -143,6 +143,16 @@ def main():
         result = request(port, "/api/run", {"kind": "invoice", "payload": {"amount": 125, "vendor": "Acme"}})
         assert len(result["outbox"]) == 1 and result["tasks"][0]["title"] == "Payer la facture"
         request(port, "/api/approve", {"proposal_id": proposal["proposal_id"]}, 409)
+        # The owner closes and reopens the task by hand; repeating an action changes nothing.
+        closed = request(port, "/api/tasks/task-1/done", {})
+        assert closed["tasks"][0]["status"] == "done" and closed["tasks"][0]["closed_at"]
+        assert closed["capabilities"].count("task_actions") == 1
+        assert request(port, "/api/tasks/task-1/done", {}) == closed
+        request(port, "/api/tasks/task-9/done", {}, 404)
+        reopened = request(port, "/api/tasks/task-1/reopen", {})
+        assert reopened["tasks"][0]["status"] == "open" and reopened["tasks"][0]["closed_at"] is None
+        assert request(port, "/api/tasks/task-1/reopen", {}) == reopened
+        closed = request(port, "/api/tasks/task-1/done", {})
     finally:
         stop(proc)
 
@@ -155,6 +165,8 @@ def main():
         assert restored["workflows"] == [VALID]
         assert restored["tasks"][0]["title"] == "Payer la facture" and len(restored["outbox"]) == 1
         assert restored["trace"][-1]["status"] == "final_state"
+        assert restored["tasks"] == closed["tasks"]
+        assert restored["capabilities"].count("task_actions") == 1
     finally:
         stop(proc)
 
@@ -176,7 +188,7 @@ def main():
     finally:
         stop(proc)
         model.shutdown()
-    print("PASS: no model, retry, approve/run, restart restore, invalid refusal, valid refusal, and secret exclusion")
+    print("PASS: no model, retry, approve/run, task done/reopen, restart restore, invalid refusal, valid refusal, and secret exclusion")
 
 
 if __name__ == "__main__":

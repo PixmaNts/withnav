@@ -1,8 +1,7 @@
 /// Proof that the guard committed an effect's dispatch record.
 ///
-/// The guard transaction is not implemented yet. There is deliberately no
-/// constructor, including in test-support, until it can issue this proof only
-/// after checking live rights and the claim or lock fence in the transaction.
+/// The guard transaction is not implemented yet. Its constructor requires a
+/// commit witness that cannot be created outside tests until the transaction exists.
 /// The permit is bound to one effect key and is consumed by an actuator call.
 ///
 /// It cannot be constructed by a caller:
@@ -36,6 +35,30 @@ impl Permit {
     pub fn effect_key(&self) -> &str {
         &self.effect_key
     }
+
+    /// Convert a committed dispatch witness into its single-use permit.
+    #[allow(dead_code)] // The dispatch transaction is not implemented yet.
+    pub(crate) fn issue(committed: Dispatching) -> Self {
+        Self {
+            effect_key: committed.effect_key,
+        }
+    }
+}
+
+/// Witness that a dispatch transaction committed `dispatching` for this effect.
+/// It has no production constructor. Only the transaction's owning module may
+/// create it after commit; a snapshot decision cannot authorize dispatch.
+pub(crate) struct Dispatching {
+    effect_key: String,
+}
+
+#[cfg(test)]
+impl Dispatching {
+    pub(crate) fn fake(effect_key: &str) -> Self {
+        Self {
+            effect_key: effect_key.to_owned(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -45,7 +68,7 @@ mod tests {
     use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
 
-    use super::Permit;
+    use super::{Dispatching, Permit};
     use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
 
     struct RecordingActuator(Mutex<Vec<(String, String)>>);
@@ -82,10 +105,7 @@ mod tests {
     #[test]
     fn headless_actuator_uses_owned_permit() {
         let actuator = RecordingActuator(Mutex::new(Vec::new()));
-        // Only this unit test can construct a permit; there is no test issuer.
-        let permit = Permit {
-            effect_key: "effect-1".into(),
-        };
+        let permit = Permit::issue(Dispatching::fake("effect-1"));
         let mut call = pin!(actuator.perform(permit, "send".into()));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(matches!(
@@ -118,9 +138,7 @@ mod tests {
                 EffectOutcome::Failed("rejected before application"),
             ),
         ] {
-            let permit = Permit {
-                effect_key: request.into(),
-            };
+            let permit = Permit::issue(Dispatching::fake(request));
             let mut call = actuator.perform(permit, request.into());
             assert_eq!(call.as_mut().poll(&mut cx), Poll::Ready(expected));
         }

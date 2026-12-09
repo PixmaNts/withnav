@@ -38,3 +38,58 @@ pub async fn execute_tool<A: Actuator>(
 ) -> EffectOutcome<A::Response, A::Error> {
     actuator.perform(permit, request).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guard::Dispatching;
+    use crate::ports::actuator::{ActuatorFuture, EffectClass};
+    use std::sync::Mutex;
+
+    struct FakeActuator(Mutex<Vec<(String, String)>>);
+
+    impl Actuator for FakeActuator {
+        type Request = String;
+        type Response = String;
+        type Error = ();
+
+        fn effect_class(&self, _: &String) -> EffectClass {
+            EffectClass::NonIdempotent
+        }
+
+        fn perform(&self, permit: Permit, request: String) -> ActuatorFuture<'_, String, ()> {
+            Box::pin(async move {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((permit.effect_key().to_owned(), request.clone()));
+                match request.as_str() {
+                    "failed" => EffectOutcome::Failed(()),
+                    "doubt" => EffectOutcome::InDoubt,
+                    _ => EffectOutcome::Succeeded(request),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_permit_reaches_actuator_through_tool_seam() {
+        let fake = FakeActuator(Mutex::new(Vec::new()));
+        for (request, expected) in [
+            ("request", EffectOutcome::Succeeded("request".to_owned())),
+            ("failed", EffectOutcome::Failed(())),
+            ("doubt", EffectOutcome::InDoubt),
+        ] {
+            let permit = Permit::issue(Dispatching::fake("effect-1"));
+            assert_eq!(execute_tool(&fake, permit, request.into()).await, expected);
+        }
+        assert_eq!(
+            *fake.0.lock().unwrap(),
+            [
+                ("effect-1".into(), "request".into()),
+                ("effect-1".into(), "failed".into()),
+                ("effect-1".into(), "doubt".into())
+            ]
+        );
+    }
+}

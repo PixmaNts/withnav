@@ -51,6 +51,11 @@ pub enum Code {
     Comment,
     Name,
     Schema,
+    ReservedName,
+    UnknownName,
+    UnknownField,
+    Type,
+    Unguarded,
 }
 
 impl Code {
@@ -80,6 +85,11 @@ impl Code {
             Self::Comment => "n0.comment",
             Self::Name => "n0.name",
             Self::Schema => "n0.schema",
+            Self::ReservedName => "n0.reserved_name",
+            Self::UnknownName => "n0.unknown_name",
+            Self::UnknownField => "n0.unknown_field",
+            Self::Type => "n0.type",
+            Self::Unguarded => "n0.unguarded_optional",
         }
     }
 }

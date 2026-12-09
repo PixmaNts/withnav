@@ -30,6 +30,7 @@ impl Deadline {
     }
 }
 
+#[derive(Clone)]
 pub struct ControlledClock(Arc<Mutex<State>>);
 
 impl ControlledClock {
@@ -137,5 +138,27 @@ impl Clock for ControlledClock {
             deadline: Deadline::Monotonic(deadline),
             id: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::clock::Clock;
+
+    #[test]
+    fn shared_clock_implements_unified_port() {
+        let clock = ControlledClock::new(SystemTime::UNIX_EPOCH);
+        let cloned = clock.clone();
+        let before = cloned.monotonic_now();
+        clock.advance(Duration::from_millis(125));
+        assert_eq!(
+            cloned.now(),
+            SystemTime::UNIX_EPOCH + Duration::from_millis(125)
+        );
+        assert_eq!(
+            cloned.monotonic_now().duration_since(before),
+            Duration::from_millis(125)
+        );
     }
 }

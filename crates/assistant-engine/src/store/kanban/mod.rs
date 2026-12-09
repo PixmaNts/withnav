@@ -7,6 +7,8 @@ use assistant_core::kanban::{Actor, TaskState, may_transition, task::next_revisi
 use rusqlite::{OptionalExtension, Transaction, params};
 
 mod records;
+#[cfg(test)]
+mod waiting;
 
 fn state_name(state: TaskState) -> &'static str {
     match state {

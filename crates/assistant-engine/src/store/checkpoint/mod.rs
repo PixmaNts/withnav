@@ -8,24 +8,24 @@ use rusqlite::params;
 use super::{Store, StoreError};
 
 /// Trusted clock source; future integration owns the binding, not worker input.
-trait Clock: Send + Sync {
+pub(crate) trait Clock: Send + Sync {
     /// Unix milliseconds. Called on the writer thread after transaction acquisition.
     fn now_ms(&self) -> i64;
 }
 
-struct Checkpoint {
-    run_id: String,
-    owner: String,
-    generation: u64,
-    node_id: String,
-    iteration: i64,
-    result: String,
-    next_node: String,
-    remaining_ms: i64,
+pub(super) struct Checkpoint {
+    pub(super) run_id: String,
+    pub(super) owner: String,
+    pub(super) generation: u64,
+    pub(super) node_id: String,
+    pub(super) iteration: i64,
+    pub(super) result: String,
+    pub(super) next_node: String,
+    pub(super) remaining_ms: i64,
 }
 
 #[derive(Debug, thiserror::Error)]
-enum CheckpointError {
+pub(super) enum CheckpointError {
     #[error("claim generation exceeds SQLite's signed integer range")]
     GenerationExhausted,
     #[error(transparent)]
@@ -36,7 +36,7 @@ fn stored_generation(generation: u64) -> std::result::Result<i64, CheckpointErro
     i64::try_from(generation).map_err(|_| CheckpointError::GenerationExhausted)
 }
 
-fn next_generation(current: i64) -> std::result::Result<i64, CheckpointError> {
+pub(super) fn next_generation(current: i64) -> std::result::Result<i64, CheckpointError> {
     let current = u64::try_from(current).map_err(|_| CheckpointError::GenerationExhausted)?;
     stored_generation(
         current
@@ -47,7 +47,7 @@ fn next_generation(current: i64) -> std::result::Result<i64, CheckpointError> {
 
 impl Store {
     /// `false` means the claim, generation, state, or node iteration no longer matches.
-    async fn checkpoint(
+    pub(super) async fn checkpoint(
         &self,
         request: Checkpoint,
         clock: Arc<dyn Clock>,

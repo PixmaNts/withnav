@@ -15,6 +15,7 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 
 mod checkpoint;
+mod claim;
 mod disk;
 mod migrations;
 

@@ -214,3 +214,6 @@ mod event_schema_tests;
 
 #[cfg(test)]
 mod effect_schema_tests;
+
+#[cfg(test)]
+mod definition_schema_tests;

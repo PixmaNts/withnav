@@ -2,3 +2,4 @@
 
 pub mod clock;
 pub mod definition_loader;
+pub mod ports;

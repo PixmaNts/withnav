@@ -65,46 +65,15 @@ impl Dispatching {
 mod tests {
     use std::future::Future;
     use std::pin::pin;
-    use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
 
     use super::{Dispatching, Permit};
-    use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
-
-    struct RecordingActuator(Mutex<Vec<(String, String)>>);
-
-    impl Actuator for RecordingActuator {
-        type Request = String;
-        type Response = ();
-        type Error = &'static str;
-
-        fn effect_class(&self, request: &String) -> EffectClass {
-            if request == "verified-account" {
-                EffectClass::Verifiable
-            } else {
-                EffectClass::NonIdempotent
-            }
-        }
-
-        fn perform(&self, permit: Permit, request: String) -> ActuatorFuture<'_, (), &'static str> {
-            Box::pin(async move {
-                let outcome = match request.as_str() {
-                    "reset" | "timeout" => EffectOutcome::InDoubt,
-                    "rejected" => EffectOutcome::Failed("rejected before application"),
-                    _ => EffectOutcome::Succeeded(()),
-                };
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push((permit.effect_key().to_owned(), request));
-                outcome
-            })
-        }
-    }
+    use crate::ports::actuator::{Actuator, EffectClass, EffectOutcome};
+    use crate::test_support::ports::{ActuatorMode, RecordingActuator};
 
     #[test]
     fn headless_actuator_uses_owned_permit() {
-        let actuator = RecordingActuator(Mutex::new(Vec::new()));
+        let actuator = RecordingActuator::new(EffectClass::NonIdempotent, [ActuatorMode::Success]);
         let permit = Permit::issue(Dispatching::fake("effect-1"));
         let mut call = pin!(actuator.perform(permit, "send".into()));
         let mut cx = Context::from_waker(Waker::noop());
@@ -112,22 +81,22 @@ mod tests {
             call.as_mut().poll(&mut cx),
             Poll::Ready(EffectOutcome::Succeeded(()))
         ));
-        assert_eq!(
-            *actuator.0.lock().unwrap(),
-            vec![("effect-1".into(), "send".into())]
-        );
+        assert_eq!(actuator.calls(), vec![("effect-1".into(), "send".into())]);
     }
 
     #[test]
-    fn actuator_distinguishes_uncertainty_and_request_class() {
-        let actuator = RecordingActuator(Mutex::new(Vec::new()));
+    fn actuator_distinguishes_uncertain_and_definite_outcomes() {
+        let actuator = RecordingActuator::new(
+            EffectClass::Verifiable,
+            [
+                ActuatorMode::Timeout,
+                ActuatorMode::AcceptedThenTimeout,
+                ActuatorMode::Failure,
+            ],
+        );
         assert_eq!(
             actuator.effect_class(&"verified-account".into()),
             EffectClass::Verifiable
-        );
-        assert_eq!(
-            actuator.effect_class(&"other-account".into()),
-            EffectClass::NonIdempotent
         );
         let mut cx = Context::from_waker(Waker::noop());
         for (request, expected) in [

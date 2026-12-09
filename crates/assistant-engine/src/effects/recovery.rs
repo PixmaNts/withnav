@@ -53,84 +53,78 @@ pub fn on_verification(
 mod tests {
     use super::*;
 
-    /// Decision-driven fake receiver; not the real actuator or guard port.
-    struct FakeRemote {
-        class: EffectClass,
-        mutations: usize,
-        calls: usize,
-        searchable: bool,
-    }
+    use crate::Permit;
+    use crate::guard::Dispatching;
+    use crate::ports::actuator::{Actuator, EffectOutcome};
+    use crate::test_support::ports::{ActuatorMode, RecordingActuator};
 
-    impl FakeRemote {
-        fn call(&mut self, accepted: bool) {
-            self.calls += 1;
-            if accepted
-                && self.class != EffectClass::Read
-                && (self.class != EffectClass::Idempotent || self.mutations == 0)
-            {
-                self.mutations += 1;
-            }
-        }
-
-        fn verify(&self) -> Verification {
-            if !self.searchable {
-                Verification::Inconclusive
-            } else if self.mutations > 0 {
-                Verification::ConfirmedSent
-            } else {
-                Verification::ConfirmedNotSent
-            }
-        }
-    }
-
-    #[test]
-    fn fake_recovery_decisions_limit_remote_mutations() {
+    #[tokio::test]
+    async fn fake_doubt_recovery_follows_class_decisions() {
         for class in [
             EffectClass::Read,
             EffectClass::Idempotent,
             EffectClass::Verifiable,
             EffectClass::NonIdempotent,
         ] {
-            for accepted in [false, true] {
+            for mode in [ActuatorMode::Timeout, ActuatorMode::AcceptedThenTimeout] {
                 for searchable in [false, true] {
-                    let mut remote = FakeRemote {
-                        class,
-                        mutations: 0,
-                        calls: 0,
-                        searchable,
-                    };
-                    remote.call(accepted); // Response lost, irrespective of acceptance.
+                    let fake = RecordingActuator::new(class, [mode, ActuatorMode::Success]);
+                    let permit = || Permit::issue(Dispatching::fake("effect"));
+                    assert_eq!(
+                        fake.perform(permit(), "request".into()).await,
+                        EffectOutcome::InDoubt
+                    );
                     match on_doubt(class) {
-                        RecoveryDecision::RetryWithGuard => remote.call(true), // Fake guard allows.
+                        RecoveryDecision::RetryWithGuard => {
+                            // A fake guard allows the retry; no real authorization is exercised.
+                            assert_eq!(
+                                fake.perform(permit(), "request".into()).await,
+                                EffectOutcome::Succeeded(())
+                            );
+                        }
                         RecoveryDecision::Verify => {
-                            match on_verification(class, remote.verify()).unwrap() {
-                                RecoveryDecision::RecordFailed => remote.call(true), // Fake guard allows.
+                            let verified = if !searchable {
+                                Verification::Inconclusive
+                            } else if fake.deliveries() > 0 {
+                                Verification::ConfirmedSent
+                            } else {
+                                Verification::ConfirmedNotSent
+                            };
+                            match on_verification(class, verified).unwrap() {
+                                RecoveryDecision::RecordFailed => assert_eq!(
+                                    fake.perform(permit(), "request".into()).await,
+                                    EffectOutcome::Succeeded(())
+                                ),
                                 RecoveryDecision::RecordSent
                                 | RecoveryDecision::RecordUnknownAndIncident => {}
-                                other => panic!("unexpected verification decision: {other:?}"),
+                                other => panic!("unexpected verification: {other:?}"),
                             }
                         }
                         RecoveryDecision::RecordUnknownAndIncident => {}
-                        other => panic!("unexpected recovery decision: {other:?}"),
+                        other => panic!("unexpected decision: {other:?}"),
                     }
                     assert!(
-                        remote.mutations <= 1,
-                        "{class:?} accepted={accepted} searchable={searchable}"
+                        fake.deliveries() <= 1,
+                        "{class:?} {mode:?} searchable={searchable}"
                     );
                     if class == EffectClass::Read {
-                        assert_eq!(remote.mutations, 0);
+                        assert_eq!(fake.deliveries(), 0);
                     }
                     if matches!(class, EffectClass::Read | EffectClass::Idempotent) {
-                        assert_eq!(remote.calls, 2);
+                        assert_eq!(fake.calls().len(), 2);
                     }
-                    if class == EffectClass::Verifiable && !accepted && searchable {
-                        assert_eq!(remote.mutations, 1);
-                        assert_eq!(remote.calls, 2);
+                    if class == EffectClass::Verifiable
+                        && mode == ActuatorMode::Timeout
+                        && searchable
+                    {
+                        assert_eq!(fake.calls().len(), 2);
+                        assert_eq!(fake.deliveries(), 1);
                     }
                     if class == EffectClass::NonIdempotent
-                        || (class == EffectClass::Verifiable && (accepted || !searchable))
+                        || (class == EffectClass::Verifiable
+                            && (mode == ActuatorMode::AcceptedThenTimeout || !searchable))
                     {
-                        assert_eq!(remote.calls, 1);
+                        assert_eq!(fake.calls().len(), 1);
                     }
                 }
             }

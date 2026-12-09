@@ -74,6 +74,7 @@ pub enum RunError {
     InvalidExpiry,
     GenerationExhausted,
     StaleClaim,
+    IterationMismatch,
     InvalidClock,
     StoreBusy,
     Store,

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
 use crate::{
@@ -18,6 +18,25 @@ pub(crate) struct Checkpoint {
     pub(crate) result: String,
     pub(crate) next_node: String,
     pub(crate) remaining_ms: i64,
+}
+
+/// A refusal must be handled before the worker advances the run.
+#[must_use]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CheckpointOutcome {
+    Committed,
+    StaleFence,
+    IterationMismatch,
+}
+
+impl CheckpointOutcome {
+    pub(crate) fn into_run_result(self) -> Result<(), RunError> {
+        match self {
+            Self::Committed => Ok(()),
+            Self::StaleFence => Err(RunError::StaleClaim),
+            Self::IterationMismatch => Err(RunError::IterationMismatch),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -38,12 +57,12 @@ impl From<CheckpointError> for RunError {
 }
 
 impl Store {
-    /// `false` means the claim, generation, state, or node iteration no longer matches.
+    /// Refusals distinguish an expired/superseded fence from an iteration mismatch.
     pub(crate) async fn checkpoint(
         &self,
         request: Checkpoint,
         clock: Arc<dyn Clock>,
-    ) -> std::result::Result<bool, CheckpointError> {
+    ) -> std::result::Result<CheckpointOutcome, CheckpointError> {
         let generation = request
             .token
             .stored_generation()
@@ -68,7 +87,13 @@ impl Store {
                 ],
             )?;
             if changed == 0 {
-                return Ok(Ok(false));
+                let iteration: Option<i64> = tx.query_row(
+                    "SELECT iteration FROM run WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4",
+                    params![request.token.run_id(), request.token.owner(), generation, now],
+                    |row| row.get(0),
+                ).optional()?;
+                let outcome = if iteration.is_some() { CheckpointOutcome::IterationMismatch } else { CheckpointOutcome::StaleFence };
+                return Ok(Ok(outcome));
             }
             tx.execute(
                 "INSERT INTO node_result (run_id,node_id,iteration,result) VALUES (?1,?2,?3,?4)",
@@ -79,7 +104,7 @@ impl Store {
                     request.result
                 ],
             )?;
-            Ok(Ok(true))
+            Ok(Ok(CheckpointOutcome::Committed))
         })
         .await
         .map_err(CheckpointError::from)?

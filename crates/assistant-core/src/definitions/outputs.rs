@@ -115,7 +115,12 @@ fn walk<'a>(
 
 /// Integer values can be used where a JSON Schema number is expected.
 pub fn compatible(actual: &Type, expected: &Type) -> bool {
-    actual == expected || matches!((actual, expected), (Type::Integer, Type::Number))
+    match (actual, expected) {
+        (Type::Object | Type::Unsupported, _) | (_, Type::Object | Type::Unsupported) => false,
+        (Type::Array(a), Type::Array(b)) => compatible(a, b) && a == b,
+        (Type::Integer, Type::Number) => true,
+        _ => actual == expected,
+    }
 }
 
 #[cfg(test)]
@@ -197,5 +202,20 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn unmodelled_schema_types_cannot_be_accepted_as_equal() {
+        for value in [
+            Type::Object,
+            Type::Unsupported,
+            Type::Array(Box::new(Type::Object)),
+        ] {
+            assert!(!compatible(&value, &value));
+        }
+        assert!(!compatible(
+            &Type::Array(Box::new(Type::Integer)),
+            &Type::Array(Box::new(Type::Number))
+        ));
     }
 }

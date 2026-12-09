@@ -1,8 +1,11 @@
 use super::*;
+use crate::ports::clock::{Clock, Wait};
+use crate::run::{ClaimToken, RunError, next_generation};
 use crate::store::{open_reader, open_writer};
 use assistant_core::execution::Claim;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct ControlledClock {
     now: AtomicI64,
@@ -10,17 +13,24 @@ struct ControlledClock {
 }
 
 impl Clock for ControlledClock {
-    fn now_ms(&self) -> i64 {
+    fn now(&self) -> SystemTime {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.now.load(Ordering::SeqCst)
+        UNIX_EPOCH + Duration::from_millis(self.now.load(Ordering::SeqCst) as u64)
+    }
+    fn wait_until(&self, _: SystemTime) -> Wait<'_> {
+        Box::pin(std::future::pending())
+    }
+    fn monotonic_now(&self) -> Instant {
+        Instant::now()
+    }
+    fn wait_until_monotonic(&self, _: Instant) -> Wait<'_> {
+        Box::pin(std::future::pending())
     }
 }
 
 fn request(owner: &str, generation: u64, node: &str, next: &str, remaining_ms: i64) -> Checkpoint {
     Checkpoint {
-        run_id: "run".into(),
-        owner: owner.into(),
-        generation,
+        token: ClaimToken::new("run".into(), owner.into(), generation).unwrap(),
         node_id: node.into(),
         iteration: 0,
         result: format!("result-{node}"),
@@ -87,15 +97,10 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
         expires_at: 100,
     };
 
-    assert!(matches!(
-        store
-            .checkpoint(
-                request("worker", i64::MAX as u64 + 1, "invalid", "bad", 1),
-                clock.clone()
-            )
-            .await,
-        Err(CheckpointError::GenerationExhausted)
-    ));
+    assert_eq!(
+        ClaimToken::new("run".into(), "worker".into(), i64::MAX as u64 + 1),
+        Err(RunError::GenerationExhausted)
+    );
     assert_eq!(clock.calls.load(Ordering::SeqCst), 0);
     assert_eq!(snapshot(&observer), ("first".into(), 0, 50, vec![]));
 
@@ -264,7 +269,7 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
             .unwrap()
     );
     let mut wrong_run = request("worker", 2, "foreign", "bad", 1);
-    wrong_run.run_id = "missing".into();
+    wrong_run.token = ClaimToken::new("missing".into(), "worker".into(), 2).unwrap();
     assert!(!store.checkpoint(wrong_run, clock.clone()).await.unwrap());
     assert_eq!(snapshot(&observer), final_snapshot);
     assert_eq!(
@@ -289,20 +294,15 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
 
 #[test]
 fn generation_boundaries_do_not_wrap() {
-    assert_eq!(stored_generation(i64::MAX as u64).unwrap(), i64::MAX);
-    assert!(matches!(
-        stored_generation(i64::MAX as u64 + 1),
-        Err(CheckpointError::GenerationExhausted)
-    ));
-    assert_eq!(next_generation(i64::MAX - 1).unwrap(), i64::MAX);
-    assert!(matches!(
-        next_generation(i64::MAX),
-        Err(CheckpointError::GenerationExhausted)
-    ));
-    assert!(matches!(
-        next_generation(-1),
-        Err(CheckpointError::GenerationExhausted)
-    ));
+    assert_eq!(next_generation(i64::MAX as u64 - 1), Ok(i64::MAX as u64));
+    assert_eq!(
+        next_generation(i64::MAX as u64),
+        Err(RunError::GenerationExhausted)
+    );
+    assert_eq!(
+        ClaimToken::new("run".into(), "worker".into(), i64::MAX as u64 + 1),
+        Err(RunError::GenerationExhausted)
+    );
 }
 
 #[test]

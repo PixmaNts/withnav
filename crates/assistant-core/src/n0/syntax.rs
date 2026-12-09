@@ -189,7 +189,7 @@ const DATES: &[Entry] = &[
 const CALLS: &str = "calls are limited to len, abs, round, str, int, any, all, the string methods \
     lower, upper, startswith, endswith, and dates.day, dates.days_between, dates.weekday, dates.hour";
 
-const KEYWORDS: &[&str] = &[
+pub(crate) const KEYWORDS: &[&str] = &[
     "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
     "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
     "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",

@@ -50,6 +50,7 @@ pub enum Code {
     String,
     Comment,
     Name,
+    Schema,
 }
 
 impl Code {
@@ -78,6 +79,7 @@ impl Code {
             Self::String => "n0.string",
             Self::Comment => "n0.comment",
             Self::Name => "n0.name",
+            Self::Schema => "n0.schema",
         }
     }
 }

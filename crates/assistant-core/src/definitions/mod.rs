@@ -1,6 +1,7 @@
 //! Definition envelope normalization, not workflow or expression validation.
 
 pub mod declarations;
+pub mod expressions;
 pub mod outputs;
 pub mod references;
 pub mod scope;

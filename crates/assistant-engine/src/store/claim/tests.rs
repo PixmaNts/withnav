@@ -1,7 +1,10 @@
 #![allow(clippy::disallowed_macros)]
 use super::*;
 use crate::ports::clock::Wait;
-use crate::store::{checkpoint::Checkpoint, open_reader, open_writer};
+use crate::store::{
+    checkpoint::{Checkpoint, CheckpointOutcome},
+    open_reader, open_writer,
+};
 use crate::workers::claim::claim_loop;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -134,21 +137,24 @@ async fn claim_generation_fences_superseded_worker() {
         token: token.clone(),
         node_id: "first".into(),
         iteration: 0,
+        next_iteration: 0,
         result: "{}".into(),
         next_node: "second".into(),
         remaining_ms: 90,
     };
-    assert!(
-        !store
+    assert_eq!(
+        store
             .checkpoint(checkpoint(&old.token), clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        CheckpointOutcome::StaleFence
     );
-    assert!(
+    assert_eq!(
         store
             .checkpoint(checkpoint(&new.token), clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        CheckpointOutcome::Committed
     );
     let reader = open_reader(&store.path).unwrap();
     assert_eq!(
@@ -272,11 +278,15 @@ async fn generation_limit_is_shared_by_claim_and_checkpoint() {
         token: claimed.token.clone(),
         node_id: "first".into(),
         iteration: 0,
+        next_iteration: 0,
         result: "{}".into(),
         next_node: "next".into(),
         remaining_ms: 90,
     };
-    assert!(store.checkpoint(checkpoint, clock.clone()).await.unwrap());
+    assert_eq!(
+        store.checkpoint(checkpoint, clock.clone()).await.unwrap(),
+        CheckpointOutcome::Committed
+    );
     store
         .write(|tx| {
             tx.execute(

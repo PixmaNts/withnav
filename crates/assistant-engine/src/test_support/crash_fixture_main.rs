@@ -7,8 +7,18 @@ fn main() {
         .expect("stage")
         .into_string()
         .expect("UTF-8 stage");
+    let boundary = args
+        .next()
+        .map(|value| {
+            value
+                .into_string()
+                .expect("UTF-8 boundary")
+                .parse()
+                .expect("numeric boundary")
+        })
+        .unwrap_or(0);
     assert!(args.next().is_none());
-    assistant_engine::test_support::crash_points::checkpoint_child(&path, &stage);
+    assistant_engine::test_support::crash_points::checkpoint_child(&path, &stage, boundary);
 }
 
 #[cfg(not(assistant_test_support))]

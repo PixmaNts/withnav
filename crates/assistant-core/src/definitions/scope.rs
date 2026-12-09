@@ -15,6 +15,8 @@ pub enum Type {
     Null,
     /// A schema type that the expression checker cannot yet represent.
     Unsupported,
+    /// Complete N0 type, including object fields and optional values.
+    N0(crate::n0::schema::Type),
 }
 
 /// Scope of known values for the independent N0 expression checker.
@@ -24,6 +26,13 @@ pub struct Expression<'a> {
     pub text: &'a str,
     pub path: &'a str,
     pub step_id: &'a str,
+    pub kind: ExpressionKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExpressionKind {
+    Condition,
+    Value,
 }
 
 /// An N0 checker must return diagnostics when it cannot validate an expression; no default
@@ -142,6 +151,7 @@ mod tests {
             text: name,
             path,
             step_id: "consumer",
+            kind: ExpressionKind::Value,
         })
     }
     fn define(name: &'static str, value_type: Type) -> Operation<'static> {

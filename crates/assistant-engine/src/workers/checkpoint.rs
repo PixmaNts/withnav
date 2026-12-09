@@ -1,0 +1,75 @@
+//! Commit completed node work before advancing the worker's local run position.
+#![forbid(clippy::disallowed_types, clippy::disallowed_macros)]
+#![allow(dead_code)] // The execution driver is not connected yet.
+
+use std::{sync::Arc, time::Instant};
+
+use crate::{
+    ports::clock::Clock,
+    run::{ClaimToken, Run, RunError, RunPosition},
+    store::{Store, checkpoint::Checkpoint},
+};
+
+/// The worker supplies the validated next position and its elapsed active time.
+pub(crate) struct CompletedNode {
+    pub(crate) node_id: String,
+    pub(crate) result: String,
+    pub(crate) next_node: String,
+    pub(crate) next_iteration: u64,
+}
+
+/// Reconstruct the in-memory run only from a currently fenced stored position.
+pub(crate) async fn resume(
+    store: &Store,
+    token: &ClaimToken,
+    expires_at: i64,
+    clock: Arc<dyn Clock>,
+) -> Result<Run, RunError> {
+    let position = store.checkpoint_position(token.clone(), clock).await?;
+    Ok(Run::from_claim(token, expires_at, position))
+}
+
+/// `started` anchors active work since the preceding committed checkpoint.
+/// After any error or cancellation, reload the position before executing more work.
+pub(crate) async fn checkpoint(
+    store: &Store,
+    run: &mut Run,
+    token: &ClaimToken,
+    completed: CompletedNode,
+    started: Instant,
+    clock: Arc<dyn Clock>,
+) -> Result<(), RunError> {
+    let current = run.take_checkpoint_position(token)?;
+    if completed.node_id != current.next_node {
+        return Err(RunError::InvalidTransition);
+    }
+    let elapsed = clock
+        .monotonic_now()
+        .checked_duration_since(started)
+        .ok_or(RunError::InvalidClock)?;
+    let elapsed_ms = elapsed.as_nanos().div_ceil(1_000_000);
+    let remaining = u128::try_from(current.remaining_ms)
+        .map_err(|_| RunError::InvalidTransition)?
+        .saturating_sub(elapsed_ms);
+    let position = RunPosition {
+        next_node: completed.next_node,
+        iteration: i64::try_from(completed.next_iteration)
+            .map_err(|_| RunError::IterationMismatch)?,
+        remaining_ms: i64::try_from(remaining).map_err(|_| RunError::InvalidTransition)?,
+    };
+    let request = Checkpoint {
+        token: token.clone(),
+        node_id: completed.node_id,
+        iteration: current.iteration,
+        next_iteration: position.iteration,
+        result: completed.result,
+        next_node: position.next_node.clone(),
+        remaining_ms: position.remaining_ms,
+    };
+    store
+        .checkpoint(request, clock)
+        .await
+        .map_err(RunError::from)?
+        .into_run_result()?;
+    run.checkpoint_committed(token, position)
+}

@@ -14,6 +14,7 @@ use std::{
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 
+mod admission;
 pub(crate) mod checkpoint;
 pub(crate) mod claim;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]

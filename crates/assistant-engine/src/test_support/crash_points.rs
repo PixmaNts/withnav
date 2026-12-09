@@ -81,7 +81,12 @@ pub fn snapshot(path: &Path) -> (String, i64, i64, Vec<String>) {
     crate::store::crash_fixture::snapshot(path)
 }
 
-/// Child fixture: execute a checkpoint and park before or after commit.
-pub fn checkpoint_child(path: &Path, stage: &str) {
-    crate::store::crash_fixture::child(path, stage);
+/// Child fixture: run worker checkpoints to a stop point, or resume to completion.
+pub fn checkpoint_child(path: &Path, stage: &str, boundary: usize) {
+    crate::store::crash_fixture::child(path, stage, boundary);
+}
+
+/// Reopen and read the committed node results in iteration order.
+pub fn results(path: &Path) -> Vec<(String, i64, String)> {
+    crate::store::crash_fixture::results(path)
 }

@@ -6,7 +6,7 @@ import { count, isEnabled, type TraceEntry, type Workflow } from "../api"
 import { go, Page } from "../app"
 import { useStore } from "../store"
 import { ManualEvent } from "./manual-event"
-import { Callout, H1, H2, Pill, StatusLine, WorkflowSteps, kindLabel, plural, pretty, stamp, toolLabel } from "../ui"
+import { Callout, H1, H2, Pill, StatusLine, Unverified, WorkflowSteps, kindLabel, plural, pretty, stamp, toolLabel } from "../ui"
 
 export function Workflows() {
   const { app, replay, runReplay } = useStore()
@@ -71,7 +71,7 @@ export function Workflows() {
 
 /** One approved workflow: its state, its last run when the server sends it, its own replay and on/off control. */
 function WorkflowCard({ w, i }: { w: Workflow; i: number }) {
-  const { has, replay, runReplay, workflowOps, setWorkflow, app } = useStore()
+  const { has, routes, recheck, replay, runReplay, workflowOps, setWorkflow, app } = useStore()
   const id = String(w.id)
   const on = isEnabled(w)
   const op = workflowOps[id]
@@ -107,6 +107,7 @@ function WorkflowCard({ w, i }: { w: Workflow; i: number }) {
         <Button variant="outline" size="sm" onClick={() => void runReplay(id)} disabled={replay.busy || !on || shared} aria-describedby={`wf-${i}-replay`}>
           <ArrowCounterClockwiseIcon aria-hidden />{replay.busy && mine ? "Rejeu en cours…" : "Rejouer celui-ci"}<span className="sr-only"> : {String(w.name)}</span>
         </Button>
+        {!has(route) && routes[route] === "unknown" && <Unverified what={on ? "Mise en pause" : "Réactivation"} checking={false} onRetry={() => void recheck([route])} />}
         {!on ? <span className="text-meta text-muted-foreground">En pause : il ne se rejoue pas.</span>
           : shared && <span className="text-meta text-muted-foreground">Identifiant partagé avec un autre workflow : rejouez-les tous.</span>}
       </div>

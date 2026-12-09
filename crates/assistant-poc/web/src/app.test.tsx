@@ -215,34 +215,85 @@ describe("newer server", () => {
 })
 
 describe("route check not conclusive", () => {
-  /** OPTIONS answered by something that says nothing (500, no Allow): the controls show, the click decides. */
-  const vague: Handler = (c) => (c.method === "OPTIONS" ? { status: 500, raw: "" } : undefined)
+  /** OPTIONS answered by something that says nothing (500, no Allow). */
+  let conclusive = false
+  const vague: Handler = (c) => (c.method !== "OPTIONS" ? undefined
+    : conclusive && NEW_POST.test(c.path) ? { status: 405, allow: "POST" } : { status: 500, raw: "" })
 
-  it("hides a control after a 404 without a handler body, without claiming success", async () => {
-    serve((c) => vague(c) ?? (c.method === "POST" ? { status: 404, raw: "" } : oldServer(c)))
+  it("keeps the control hidden, says so, and re-checks with OPTIONS only", async () => {
+    conclusive = false
+    serve((c) => vague(c) ?? oldServer(c))
+    await open("taches")
+    expect(screen.queryByRole("button", { name: /Marquer terminée/ })).toBeNull()
+    expect(screen.getByText(/Clôture manuelle : impossible de vérifier que ce serveur la propose/)).toBeTruthy()
+    conclusive = true
+    fireEvent.click(screen.getByRole("button", { name: "Vérifier de nouveau" }))
+    await settle()
+    expect(posts()).toEqual([])
+    expect(screen.getByRole("button", { name: /Marquer terminée/ })).toBeTruthy()
+  })
+
+  it("says the question box could not be checked, and sends no POST", async () => {
+    conclusive = false
+    serve((c) => vague(c) ?? oldServer(c))
+    await open("mails")
+    expect(screen.getByText(/Question sur mes mails : impossible de vérifier/)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Demander" })).toBeNull()
+    expect(posts()).toEqual([])
+  })
+})
+
+describe("answers to the owner's click", () => {
+  const yes: Handler = (c) => (c.method === "OPTIONS" && NEW_POST.test(c.path) ? { status: 405, allow: "POST" } : undefined)
+  const withPost = (r: Reply | "throw"): Handler => (c) => {
+    if (c.method === "POST" && c.path.startsWith("/api/tasks/")) {
+      if (r === "throw") throw new TypeError("network")
+      return r
+    }
+    return yes(c) ?? oldServer(c)
+  }
+  const click = async () => {
     await open("taches")
     fireEvent.click(screen.getByRole("button", { name: /Marquer terminée/ }))
     await settle()
+    await settle()
+  }
+
+  it("hides the control after a 404 without a handler body, without claiming success", async () => {
+    serve(withPost({ status: 404, raw: "" }))
+    await click()
     expect(posts()).toHaveLength(1)
     expect(screen.queryByRole("button", { name: /Marquer terminée/ })).toBeNull()
     expect(screen.getByText(/Clôture manuelle indisponible sur ce serveur/)).toBeTruthy()
     expect(screen.queryByText("Marquée terminée.")).toBeNull()
   })
 
-  it("hides the control after a 405 too", async () => {
-    serve((c) => vague(c) ?? (c.method === "POST" && c.path.startsWith("/api/tasks/") ? { status: 405, raw: "" } : oldServer(c)))
-    await open("taches")
-    fireEvent.click(screen.getByRole("button", { name: /Marquer terminée/ }))
-    await settle()
+  it("hides the control after a 405", async () => {
+    serve(withPost({ status: 405, raw: "" }))
+    await click()
     expect(screen.queryByRole("button", { name: /Marquer terminée/ })).toBeNull()
   })
 
-  it("keeps the control when the handler itself answers 404 for a missing task", async () => {
-    serve((c) => vague(c) ?? (c.method === "POST" ? { status: 404, body: { error: "Tâche inconnue." } } : oldServer(c)))
-    await open("taches")
-    fireEvent.click(screen.getByRole("button", { name: /Marquer terminée/ }))
-    await settle()
+  it("keeps the control and the error when the handler answers 404 for a missing task", async () => {
+    serve(withPost({ status: 404, body: { error: "Tâche inconnue." } }))
+    await click()
     expect(screen.getByText(/Clôture de la tâche impossible : Tâche inconnue/)).toBeTruthy()
+    expect(screen.getByRole("button", { name: /Marquer terminée/ })).toBeTruthy()
+  })
+
+  it("keeps the control and shows a 5xx", async () => {
+    serve(withPost({ status: 500, body: { error: "Enregistrement impossible." } }))
+    await click()
+    expect(screen.getByText(/Clôture de la tâche impossible : Enregistrement impossible\. \(HTTP 500\)/)).toBeTruthy()
+    expect(screen.getByRole("button", { name: /Marquer terminée/ })).toBeTruthy()
+  })
+
+  it("reports a lost answer as unknown, re-reads the state, and keeps the control", async () => {
+    serve(withPost("throw"))
+    await click()
+    expect(screen.getByText(/Clôture de la tâche : résultat inconnu/)).toBeTruthy()
+    expect(calls.filter((c) => c.path === "/api/state").length).toBe(2)
+    expect(posts()).toHaveLength(1)
     expect(screen.getByRole("button", { name: /Marquer terminée/ })).toBeTruthy()
   })
 })

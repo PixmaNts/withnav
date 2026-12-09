@@ -196,3 +196,17 @@ export function WorkflowSteps({ workflow }: { workflow: Workflow }) {
     </div>
   )
 }
+
+/**
+ * Said when the OPTIONS check of an action was not conclusive: the control stays hidden rather than offered on a guess,
+ * and "Vérifier de nouveau" only asks OPTIONS again.
+ */
+export function Unverified({ what, checking, onRetry }: { what: string; checking: boolean; onRetry: () => void }) {
+  return (
+    <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
+      <span>{what} : impossible de vérifier que ce serveur la propose.</span>
+      <button type="button" onClick={onRetry} disabled={checking}
+        className="min-h-7 rounded px-1 text-accent-text underline underline-offset-4 disabled:opacity-60 pointer-coarse:min-h-11">{checking ? "Vérification…" : "Vérifier de nouveau"}</button>
+    </p>
+  )
+}

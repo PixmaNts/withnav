@@ -27,9 +27,10 @@ type Activity = { busy: boolean; note: Note | null }
 /**
  * Routes a newer server adds. Whether they exist is learnt without running them: an OPTIONS request, which axum
  * answers with 405 and "Allow: POST" on a registered POST route and with 404 on an unknown path (checked on the
- * 2026-12 router), so no decision, question or model call is ever sent to find out. Until that answer the controls
- * stay hidden. When it is not conclusive ("unknown"), they show, and a 404 or 405 without a handler's {error} body on
- * the owner's own click hides that route's controls.
+ * 2026-12 router), so no decision, question or model call is ever sent to find out. A control shows only after a
+ * "yes". When the answer is not conclusive ("unknown"), the control stays hidden and the screen says it could not be
+ * checked, with a button that asks OPTIONS again. A 404 or 405 without a handler's {error} body on the owner's own
+ * click still hides that route's control; a handler's own 404, a 5xx or a lost answer stays a visible error.
  */
 export type Route = "done" | "reopen" | "enable" | "disable" | "ask"
 const PROBES: Record<Route, string> = {
@@ -77,6 +78,7 @@ type Store = {
   /** What the OPTIONS check found; use has() to decide whether to show a control. */
   routes: Routes
   has: (route: Route) => boolean
+  recheck: (routes: Route[]) => Promise<void>
   taskOps: Record<string, Activity>
   setTask: (id: string, done: boolean) => Promise<void>
   workflowOps: Record<string, Activity>
@@ -112,8 +114,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [replay, setReplay] = useState<Store["replay"]>({ busy: false, note: null, target: null })
   const [missing, setMissing] = useState<Store["missing"]>({})
   const [routes, setRoutes] = useState<Routes>({ done: "checking", reopen: "checking", enable: "checking", disable: "checking", ask: "checking" })
-  const routesRef = useRef(routes)
-  routesRef.current = routes
   const [taskOps, setTaskOps] = useState<Record<string, Activity>>({})
   const [workflowOps, setWorkflowOps] = useState<Record<string, Activity>>({})
   const [transcript, setTranscript] = useState<Transcript>({ status: "loading", lines: [], error: "" })
@@ -158,7 +158,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     return () => { live = false }
   }, [])
-  const has = useCallback((route: Route) => !missing[route] && (routes[route] === "yes" || routes[route] === "unknown"), [missing, routes])
+  const has = useCallback((route: Route) => !missing[route] && routes[route] === "yes", [missing, routes])
+  /** Asks OPTIONS again for routes whose check was not conclusive; never sends the action itself. */
+  const recheck = useCallback(async (list: Route[]) => {
+    setRoutes((r) => ({ ...r, ...Object.fromEntries(list.map((x) => [x, "checking"])) }))
+    const found = await Promise.all(list.map(async (x) => [x, await probe(PROBES[x])] as const))
+    setRoutes((r) => ({ ...r, ...Object.fromEntries(found) }))
+  }, [])
 
   const propose = useCallback(async (message: string) => {
     // Until the saved conversation is read, a new message could be counted twice: once in it, once in this tab.
@@ -309,7 +315,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const r = await call()
     let note: Note
     if (r.ok) { setApp(r.value); note = check(r.value) }
-    else if (r.unsupported && routesRef.current[route] !== "yes") {
+    else if (r.unsupported) {
       setMissing((m) => ({ ...m, [route]: true }))
       note = { tone: "muted", text: `Ce serveur ne connaît pas encore cette action (HTTP ${r.status}) : rien n’a changé, le bouton est masqué.` }
     } else if (r.uncertain) note = await unknownOutcome(what, r.error)
@@ -354,7 +360,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setAsk((a) => ({ ...a, busy: true, question }))
     const r = await api.ask(question)
     askRef.current = false
-    if (!r.ok && r.unsupported && routesRef.current.ask !== "yes") setMissing((m) => ({ ...m, ask: true }))
+    if (!r.ok && r.unsupported) setMissing((m) => ({ ...m, ask: true }))
     setAsk({ busy: false, question, result: r })
   }, [])
 
@@ -392,9 +398,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Store>(() => ({
     app, load, loadError, refreshing, refresh, messages, cards, current, serverMayHold, proposing, deciding, propose, decide,
     approvedHere, mail, readMail, replay, runReplay, event, runEvent, digest, runDigest,
-    missing, routes, has, taskOps, setTask, workflowOps, setWorkflow, transcript, loadTranscript, ask, runAsk,
+    missing, routes, has, recheck, taskOps, setTask, workflowOps, setWorkflow, transcript, loadTranscript, ask, runAsk,
   }), [app, load, loadError, refreshing, refresh, messages, cards, current, serverMayHold, proposing, deciding, propose, decide,
     approvedHere, mail, readMail, replay, runReplay, event, runEvent, digest, runDigest,
-    missing, routes, has, taskOps, setTask, workflowOps, setWorkflow, transcript, loadTranscript, ask, runAsk])
+    missing, routes, has, recheck, taskOps, setTask, workflowOps, setWorkflow, transcript, loadTranscript, ask, runAsk])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

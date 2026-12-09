@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import type { Mail } from "../api"
 import { useStore } from "../store"
-import { More, StatusLine, mailHref, mailIdOf } from "../ui"
+import { More, StatusLine, Unverified, mailHref, mailIdOf } from "../ui"
 import { Sent } from "./digest"
 import { Subject, isMasked } from "./mails"
 
@@ -14,11 +14,16 @@ import { Subject, isMasked } from "./mails"
  * only when the server has POST /api/ask (see the route check in the store).
  */
 export function AskCard() {
-  const { app, has, ask, runAsk } = useStore()
+  const { app, has, routes, recheck, ask, runAsk } = useStore()
   const [text, setText] = useState("")
   const [error, setError] = useState("")
   const uid = useId()
-  if (!app || !has("ask")) return null
+  if (!app) return null
+  if (!has("ask")) {
+    return routes.ask === "unknown"
+      ? <section aria-label="Question sur mes mails" className="rounded-xl border border-dashed p-4"><Unverified what="Question sur mes mails" checking={false} onRetry={() => void recheck(["ask"])} /></section>
+      : null
+  }
   const noModel = !app.model_configured
   const r = ask.result
 

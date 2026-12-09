@@ -5,7 +5,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import type { Task } from "../api"
 import { Page } from "../app"
 import { useStore } from "../store"
-import { Facts, H1, H2, Observed, Pill, StatusLine, mailHref, mailIdOf, money, stamp } from "../ui"
+import { Facts, H1, H2, Observed, Pill, StatusLine, Unverified, mailHref, mailIdOf, money, stamp } from "../ui"
 
 export function Tasks() {
   const { app } = useStore()
@@ -61,7 +61,7 @@ function Source({ task }: { task: Task }) {
 
 /** Close or reopen, only on a click; the card shows the server's answer, never a guess. */
 function TaskActions({ task }: { task: Task }) {
-  const { has, missing, taskOps, setTask } = useStore()
+  const { has, missing, routes, recheck, taskOps, setTask } = useStore()
   const id = String(task.id)
   const op = taskOps[id]
   const done = task.status === "done"
@@ -69,7 +69,8 @@ function TaskActions({ task }: { task: Task }) {
   const busy = op?.busy === true
   return (
     <div className="flex flex-col gap-1.5">
-      {!has(route) ? (missing[route] && <p className="m-0 text-meta text-muted-foreground">{done ? "Réouverture" : "Clôture"} manuelle indisponible sur ce serveur.</p>) : (
+      {!has(route) ? (missing[route] ? <p className="m-0 text-meta text-muted-foreground">{done ? "Réouverture" : "Clôture"} manuelle indisponible sur ce serveur.</p>
+        : routes[route] === "unknown" && <Unverified what={done ? "Réouverture manuelle" : "Clôture manuelle"} checking={false} onRetry={() => void recheck([route])} />) : (
         <Button variant={done ? "ghost" : "outline"} size="sm" className="self-start" disabled={busy} aria-describedby={`task-${id}-op`}
           onClick={() => void setTask(id, !done)}>
           {done ? <ArrowCounterClockwiseIcon aria-hidden /> : <CheckIcon aria-hidden />}

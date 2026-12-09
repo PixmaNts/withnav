@@ -14,6 +14,7 @@ use std::{
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 
+mod admission;
 mod checkpoint;
 mod claim;
 mod disk;

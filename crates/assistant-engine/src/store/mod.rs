@@ -16,6 +16,8 @@ use tokio::sync::{mpsc, oneshot};
 
 pub(crate) mod checkpoint;
 pub(crate) mod claim;
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+pub(crate) mod crash_fixture;
 mod disk;
 mod migrations;
 

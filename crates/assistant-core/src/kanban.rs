@@ -1,5 +1,7 @@
 //! Pure task creation and state transition rules.
 
+pub mod task;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Assignee {
     Owner,

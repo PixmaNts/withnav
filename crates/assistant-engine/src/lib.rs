@@ -6,8 +6,8 @@
 
 mod guard;
 pub mod ports;
-mod store;
 pub mod run;
+mod store;
 
 pub use guard::Permit;
 

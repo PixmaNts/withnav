@@ -1,5 +1,6 @@
 use super::*;
 use crate::store::{open_reader, open_writer};
+use assistant_core::execution::Claim;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
@@ -80,6 +81,11 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
         now: AtomicI64::new(99),
         calls: AtomicUsize::new(0),
     });
+    let first_claim = Claim {
+        owner: "worker".into(),
+        generation: 1,
+        expires_at: 100,
+    };
 
     assert!(matches!(
         store
@@ -93,11 +99,12 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
     assert_eq!(clock.calls.load(Ordering::SeqCst), 0);
     assert_eq!(snapshot(&observer), ("first".into(), 0, 50, vec![]));
 
-    assert!(
+    assert_eq!(
         store
             .checkpoint(request("worker", 1, "first", "second", 40), clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        first_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst))
     );
     let first = snapshot(&observer);
     assert_eq!(first, ("second".into(), 0, 40, vec!["first".into()]));
@@ -138,11 +145,12 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
     assert!(!queued.await.unwrap().unwrap());
     assert_eq!(clock.calls.load(Ordering::SeqCst), 2);
     assert_eq!(snapshot(&observer), first);
-    assert!(
-        !store
+    assert_eq!(
+        store
             .checkpoint(request("worker", 1, "expired", "bad", 1), clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        first_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst))
     );
     assert_eq!(snapshot(&observer), first);
 
@@ -169,17 +177,24 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
     );
     tx.commit().unwrap();
 
-    assert!(
-        !store
+    let current_claim = Claim {
+        owner: "worker".into(),
+        generation: 2,
+        expires_at: 200,
+    };
+    assert_eq!(
+        store
             .checkpoint(request("worker", 1, "stale", "bad", 1), clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        current_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst))
     );
-    assert!(
-        !store
+    assert_eq!(
+        store
             .checkpoint(request("other", 2, "wrong-owner", "bad", 1), clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        current_claim.permits("other", 2, clock.now.load(Ordering::SeqCst))
     );
     let mut wrong_iteration = request("worker", 2, "wrong-iteration", "bad", 1);
     wrong_iteration.iteration = 1;
@@ -191,11 +206,12 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
     );
     assert_eq!(snapshot(&observer), first);
 
-    assert!(
+    assert_eq!(
         store
             .checkpoint(request("worker", 2, "second", "third", 30), clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        current_claim.permits("worker", 2, clock.now.load(Ordering::SeqCst))
     );
     let second = snapshot(&observer);
     assert_eq!(

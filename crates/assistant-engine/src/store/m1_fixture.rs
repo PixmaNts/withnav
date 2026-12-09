@@ -117,13 +117,28 @@ pub(crate) fn child(path: &Path, stage: &str, boundary: usize) {
     let store = Store::start_writer(path.to_owned(), writer, 4).unwrap();
     let clock = Arc::new(ControlledClock::new(
         UNIX_EPOCH
-            + Duration::from_millis(if stage == "m1-resume" || boundary == 6 {
-                10000
-            } else {
-                10
-            }),
+            + Duration::from_millis(
+                if stage == "m1-resume" || stage == "m1-audit" || boundary == 6 {
+                    10000
+                } else {
+                    10
+                },
+            ),
     ));
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        if stage == "m1-audit" {
+            let ids = store.timed_out_with_dispatching_effects(10).await.unwrap();
+            for id in ids {
+                if let Some(request) = store.recover_timed_out_effect(id.clone(), "coordinator".into()).await.unwrap() {
+                    use crate::{ports::verification::Verifier, test_support::ports::ScriptedVerifier};
+                    let verifier=ScriptedVerifier::new([assistant_core::execution::Verification::ConfirmedNotSent]);
+                    let effect_id=request.effect_id.clone();
+                    let result=verifier.verify(request).await;
+                    store.resolve_timed_out_verification(id,effect_id,result,"coordinator".into()).await.unwrap();
+                }
+            }
+            return;
+        }
         let outcomes = Arc::new(Mutex::new(Vec::new()));
         let captured = outcomes.clone();
         let event = ParsedEvent::parse(br#"{"id":"event","kind":"mail.received@1","occurred":"2026-12-03T13:02:00Z","payload":{"a":1}}"#).unwrap();
@@ -160,17 +175,26 @@ pub(crate) fn child(path: &Path, stage: &str, boundary: usize) {
         if stage == "m1-after" && boundary == 1 { park("M1_AFTER_COMMIT").unwrap(); }
         let position = store.checkpoint_position(claimed.token.clone(), clock.clone()).await.unwrap();
         if position.next_node == "effect" {
-            let request = BeginEffect { token: claimed.token.clone(), id:"effect".into(), node_id:"effect".into(), iteration:0, attempt:0, class:EffectClass::NonIdempotent, message_id:None, sending_account:None, checkpoint:EffectCheckpoint { result:"sent".into(), next_node:"done".into(), next_iteration:1, remaining_ms:40 } };
+            let class = if stage == "m1-timeout-verify" { EffectClass::Verifiable } else { EffectClass::NonIdempotent };
+            let request = BeginEffect { token: claimed.token.clone(), id:"effect".into(), node_id:"effect".into(), iteration:0, attempt:0, class, message_id:None, sending_account:None, checkpoint:EffectCheckpoint { result:"sent".into(), next_node:"done".into(), next_iteration:1, remaining_ms:40 } };
             armed.store(stage == "m1-before" && boundary == 2, Ordering::SeqCst);
             let permit = store.begin_effect(request, Permit::issue(Dispatching::fake("effect")), clock.clone()).await.unwrap();
             armed.store(false, Ordering::SeqCst);
             if stage == "m1-after" && boundary == 2 { park("M1_AFTER_COMMIT").unwrap(); }
+            if matches!(stage, "m1-timeout" | "m1-timeout-verify") {
+                store.finish_run(claimed.token.clone(), super::runs::FinishOutcome::TimedOut, "effect".into(), 0, "coordinator".into(), clock.clone()).await.unwrap();
+                park("M1_TIMEOUT_COMMITTED").unwrap();
+            }
+            use crate::ports::clock::Clock;
             let actuator = RecordingActuator::new(EffectClass::NonIdempotent, [ActuatorMode::Success]);
+            let started = clock.monotonic_now();
             assert_eq!(actuator.perform(permit, "send".into()).await, EffectOutcome::Succeeded(()));
+            clock.advance(Duration::from_millis(4));
+            let elapsed = clock.monotonic_now().checked_duration_since(started).unwrap();
             let mut log = std::fs::OpenOptions::new().create(true).append(true).open(path.with_extension("deliveries")).unwrap();
             writeln!(log, "delivery").unwrap(); log.sync_all().unwrap();
             armed.store(stage == "m1-before" && boundary == 3, Ordering::SeqCst);
-            store.settle_sent(claimed.token.clone(), "effect".into(), "sent".into(), clock.clone()).await.unwrap();
+            store.settle_sent(claimed.token.clone(), "effect".into(), "sent".into(), elapsed, clock.clone()).await.unwrap();
             armed.store(false, Ordering::SeqCst);
             if stage == "m1-after" && boundary == 3 { park("M1_AFTER_COMMIT").unwrap(); }
         }

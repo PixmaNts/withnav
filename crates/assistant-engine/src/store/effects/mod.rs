@@ -58,11 +58,40 @@ pub(super) fn record_unknown(
         &format!("run={run_id} effect={effect_id}"),
     )?;
     if tx.execute("UPDATE effect SET state='unknown',incident_task_id=?1 WHERE id=?2 AND run_id=?3 AND state='dispatching'", params![incident,effect_id,run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
-    if tx.execute("UPDATE run SET state='stopped',claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state='running'", [run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    // Pilot timeout ruling: a timed-out run remains terminal while its effect is resolved.
+    if tx.execute("UPDATE run SET state=CASE WHEN state='timed_out' THEN state ELSE 'stopped' END,claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state IN ('running','timed_out')", [run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
     Ok(())
 }
 
 impl Store {
+    /// Pilot timeout ruling: audit a verifiable effect without resuming its timed-out run.
+    pub(crate) async fn resolve_timed_out_verification(
+        &self,
+        run_id: String,
+        effect_id: String,
+        verification: assistant_core::execution::Verification,
+        coordinator: String,
+    ) -> Result<(), RunError> {
+        if coordinator.is_empty() {
+            return Err(RunError::InvalidTransition);
+        }
+        self.write(move |tx| {
+            let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM effect e JOIN run r ON r.id=e.run_id WHERE r.id=?1 AND r.state='timed_out' AND e.id=?2 AND e.state='dispatching' AND e.effect_class='verifiable')", params![run_id,effect_id], |r| r.get(0))?;
+            if !valid { return Ok(Err(RunError::InvalidTransition)); }
+            match verification {
+                assistant_core::execution::Verification::ConfirmedSent => {
+                    if tx.execute("UPDATE effect SET state='sent',outcome='verified sent after timeout' WHERE id=?1 AND state='dispatching'", [&effect_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+                }
+                assistant_core::execution::Verification::ConfirmedNotSent => {
+                    super::effects::record_unknown(tx,&run_id,&effect_id,&coordinator,"verified not sent after timeout; retry withheld")?;
+                }
+                assistant_core::execution::Verification::Inconclusive => {
+                    super::effects::record_unknown(tx,&run_id,&effect_id,&coordinator,"verification inconclusive after timeout")?;
+                }
+            }
+            Ok(Ok(()))
+        }).await.map_err(map_store_error)?
+    }
     /// Consumes a caller's permit only after checking that it names this exact effect.
     /// No production issuer exists until the authoritative guard is wired.
     pub(crate) async fn begin_effect(
@@ -99,15 +128,19 @@ impl Store {
         token: ClaimToken,
         effect_id: String,
         outcome: String,
+        active_elapsed: std::time::Duration,
         clock: Arc<dyn Clock>,
     ) -> Result<(), RunError> {
         let generation = token.stored_generation()?;
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
-            let row: Option<(String,i64,String,String,i64,i64)> = tx.query_row("SELECT e.node_id,e.iteration,c.node_result,c.next_node,c.next_iteration,c.remaining_ms FROM effect e JOIN effect_checkpoint c ON c.effect_id=e.id JOIN run r ON r.id=e.run_id WHERE e.id=?1 AND e.run_id=?2 AND e.state='dispatching' AND r.state='running' AND r.claim_owner=?3 AND r.claim_generation=?4 AND r.claim_expiry>?5 AND r.next_node=e.node_id AND r.iteration=e.iteration", params![effect_id,token.run_id(),token.owner(),generation,now], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
-            let Some((node, iteration, result, next, next_iteration, remaining)) = row else { return Ok(Err(RunError::StaleClaim)); };
+            let row: Option<(String,i64,String,String,i64,i64,i64)> = tx.query_row("SELECT e.node_id,e.iteration,c.node_result,c.next_node,c.next_iteration,c.remaining_ms,r.remaining_allowance_ms FROM effect e JOIN effect_checkpoint c ON c.effect_id=e.id JOIN run r ON r.id=e.run_id WHERE e.id=?1 AND e.run_id=?2 AND e.state='dispatching' AND r.state='running' AND r.claim_owner=?3 AND r.claim_generation=?4 AND r.claim_expiry>?5 AND r.next_node=e.node_id AND r.iteration=e.iteration", params![effect_id,token.run_id(),token.owner(),generation,now], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional()?;
+            let Some((node, iteration, result, next, next_iteration, remaining, current)) = row else { return Ok(Err(RunError::StaleClaim)); };
             tx.execute("UPDATE effect SET state='sent',outcome=?1 WHERE id=?2 AND state='dispatching'", params![outcome,effect_id])?;
-            tx.execute("UPDATE run SET next_node=?1,iteration=?2,remaining_allowance_ms=?3 WHERE id=?4", params![next,next_iteration,remaining,token.run_id()])?;
+            // Pilot: charge measured active time, rounding up; crash reservations remain separate.
+            let remaining = u128::try_from(remaining.min(current)).unwrap_or(0).saturating_sub(active_elapsed.as_nanos().div_ceil(1_000_000));
+            let remaining = i64::try_from(remaining).unwrap_or(0);
+            tx.execute("UPDATE run SET next_node=?1,iteration=?2,remaining_allowance_ms=MIN(remaining_allowance_ms,?3) WHERE id=?4", params![next,next_iteration,remaining,token.run_id()])?;
             tx.execute("INSERT INTO node_result(run_id,node_id,iteration,result) VALUES (?1,?2,?3,?4)", params![token.run_id(),node,iteration,result])?;
             tx.execute("DELETE FROM effect_checkpoint WHERE effect_id=?1", [&effect_id])?;
             Ok(Ok(()))

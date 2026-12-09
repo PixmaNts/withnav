@@ -68,6 +68,16 @@ const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.rema
     ORDER BY r.admission_sequence, r.id";
 
 impl Store {
+    /// Bounded discovery for terminal runs whose effect audit was interrupted.
+    pub(crate) async fn timed_out_with_dispatching_effects(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<String>, RunError> {
+        self.write(move |tx| {
+            let mut statement = tx.prepare("SELECT r.id FROM run r WHERE r.state='timed_out' AND EXISTS (SELECT 1 FROM effect e WHERE e.run_id=r.id AND e.state='dispatching') ORDER BY r.id LIMIT ?1")?;
+            statement.query_map([limit], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()
+        }).await.map_err(map_store_error)
+    }
     /// Discover expired claims in bounded batches; reclaim rechecks under the writer lock.
     pub(crate) async fn expired_runs(
         &self,
@@ -79,6 +89,24 @@ impl Store {
             let mut statement = tx.prepare("SELECT id FROM run WHERE state='running' AND claim_expiry<=?1 ORDER BY claim_expiry,id LIMIT ?2")?;
             let ids = statement.query_map(params![now, limit], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(Ok(ids))
+        }).await.map_err(map_store_error)?
+    }
+
+    /// Pilot: timed-out runs remain terminal while unresolved effects are inspected.
+    pub(crate) async fn recover_timed_out_effect(
+        &self,
+        run_id: String,
+        coordinator: String,
+    ) -> Result<Option<crate::ports::verification::VerificationRequest>, RunError> {
+        if coordinator.is_empty() {
+            return Err(RunError::InvalidTransition);
+        }
+        self.write(move |tx| {
+            let row: Option<(String,String,Option<String>,Option<String>)> = tx.query_row("SELECT e.id,e.effect_class,e.message_id,e.sending_account FROM effect e JOIN run r ON r.id=e.run_id WHERE r.id=?1 AND r.state='timed_out' AND e.state='dispatching'", [&run_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+            let Some((id,class,message_id,sending_account)) = row else { return Ok(Ok(None)); };
+            if class == "verifiable" { return Ok(Ok(Some(crate::ports::verification::VerificationRequest { effect_id:id, message_id, sending_account }))); }
+            super::effects::record_unknown(tx,&run_id,&id,&coordinator,"effect in doubt after timeout")?;
+            Ok(Ok(None))
         }).await.map_err(map_store_error)?
     }
     /// Recover one expired run; effect transitions and queue/incident changes commit together.

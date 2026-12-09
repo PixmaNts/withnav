@@ -102,6 +102,7 @@ async fn begin_and_settle_share_fence_and_atomic_checkpoint() {
                 ClaimToken::new("run".into(), "old".into(), 1).unwrap(),
                 "effect".into(),
                 "sent".into(),
+                Duration::ZERO,
                 clock.clone()
             )
             .await,
@@ -115,13 +116,29 @@ async fn begin_and_settle_share_fence_and_atomic_checkpoint() {
         0
     );
     store
-        .settle_sent(token, "effect".into(), "sent".into(), clock)
+        .write(|tx| {
+            tx.execute(
+                "UPDATE run SET remaining_allowance_ms=20 WHERE id='run'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    store
+        .settle_sent(
+            token,
+            "effect".into(),
+            "sent".into(),
+            Duration::from_micros(1),
+            clock,
+        )
         .await
         .unwrap();
     let row: (String,String,i64,i64,String) = reader.query_row("SELECT e.state,r.next_node,r.iteration,r.remaining_allowance_ms,n.result FROM effect e JOIN run r ON r.id=e.run_id JOIN node_result n ON n.run_id=r.id WHERE e.id='effect'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
     assert_eq!(
         row,
-        ("sent".into(), "second".into(), 1, 40, "result".into())
+        ("sent".into(), "second".into(), 1, 19, "result".into())
     );
 }
 
@@ -358,4 +375,66 @@ async fn idempotent_reclaim_reuses_effect_key_and_failure_is_fenced() {
             .await
             .unwrap(),
     );
+}
+
+#[tokio::test]
+async fn timed_out_effect_recovery_never_resumes_run() {
+    use crate::store::runs::FinishOutcome;
+    use assistant_core::execution::Verification;
+    for class in ["non_idempotent", "verifiable"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timeout.db");
+        let writer = open_writer(&path).unwrap();
+        for sql in [
+            include_str!("../migrations/event_workflow_run.sql"),
+            include_str!("../migrations/node_effect_output.sql"),
+            include_str!("../migrations/definition_grant_settings.sql"),
+            include_str!("../migrations/task.sql"),
+        ] {
+            writer.execute_batch(sql).unwrap();
+        }
+        writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',50);").unwrap();
+        writer.execute("INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state) VALUES ('effect','run','first',0,0,?1,'dispatching')",[class]).unwrap();
+        let store = Store::start_writer(path.clone(), writer, 4).unwrap();
+        let clock = Arc::new(ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10)));
+        store
+            .finish_run(
+                ClaimToken::new("run".into(), "worker".into(), 1).unwrap(),
+                FinishOutcome::TimedOut,
+                "first".into(),
+                0,
+                "coordinator".into(),
+                clock,
+            )
+            .await
+            .unwrap();
+        let request = store
+            .recover_timed_out_effect("run".into(), "coordinator".into())
+            .await
+            .unwrap();
+        if class == "verifiable" {
+            assert!(request.is_some());
+            store
+                .resolve_timed_out_verification(
+                    "run".into(),
+                    "effect".into(),
+                    Verification::ConfirmedSent,
+                    "coordinator".into(),
+                )
+                .await
+                .unwrap();
+        } else {
+            assert!(request.is_none());
+        }
+        let reader = open_reader(&path).unwrap();
+        let row:(String,String,i64)=reader.query_row("SELECT r.state,e.state,(SELECT count(*) FROM task WHERE kind='incident') FROM run r JOIN effect e ON e.run_id=r.id",[],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(
+            row,
+            if class == "verifiable" {
+                ("timed_out".into(), "sent".into(), 0)
+            } else {
+                ("timed_out".into(), "unknown".into(), 1)
+            }
+        );
+    }
 }

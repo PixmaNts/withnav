@@ -186,3 +186,34 @@ fn entry_and_incident_transactions_survive_process_stop() {
         );
     }
 }
+
+#[test]
+fn timeout_effect_audit_survives_restart_without_resuming_run() {
+    for stage in ["m1-timeout", "m1-timeout-verify"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timeout.db");
+        m1_seed(&path);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_assistant-crash-fixture"));
+        child.arg(&path).arg(stage);
+        common::process::kill_at_marker(&mut child, "M1_TIMEOUT_COMMITTED");
+        let snap = m1_snapshot(&path);
+        assert_eq!(
+            (snap.1.as_str(), snap.2.as_str(), snap.3),
+            ("timed_out", "dispatching", 0)
+        );
+        run(&path, "m1-audit");
+        run(&path, "m1-audit");
+        let snap = m1_snapshot(&path);
+        assert_eq!(
+            (snap.1.as_str(), snap.2.as_str(), snap.3),
+            ("timed_out", "unknown", 1)
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.with_extension("deliveries"))
+                .unwrap_or_default()
+                .lines()
+                .count(),
+            0
+        );
+    }
+}

@@ -115,3 +115,18 @@ pub fn m1_snapshot(path: &Path) -> (i64, String, String, i64, String) {
 pub fn m1_counts(path: &Path) -> (i64, i64, i64, i64) {
     crate::store::m1_fixture::counts(path)
 }
+
+/// Create the card schema and one pending card in a fresh database.
+pub fn card_seed(path: &Path) {
+    crate::store::card_fixture::seed_card(path);
+}
+
+/// Run one card stage (answer or apply) in a separate process.
+pub fn card_child(path: &Path, stage: &str) {
+    crate::store::card_fixture::child(path, stage);
+}
+
+/// Read the card's state, answer, surface and application after reopening.
+pub fn card_snapshot(path: &Path) -> (String, Option<String>, Option<String>, bool) {
+    crate::store::card_fixture::snapshot(path)
+}

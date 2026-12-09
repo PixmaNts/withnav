@@ -5,6 +5,7 @@
 )]
 
 mod admission;
+pub mod dispatcher;
 pub mod effects;
 mod guard;
 pub mod history;

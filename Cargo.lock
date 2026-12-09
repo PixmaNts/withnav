@@ -257,6 +257,7 @@ dependencies = [
  "assistant",
  "assistant-core",
  "assistant-poc-mail",
+ "assistant-poc-model",
  "assistant-poc-store",
  "axum",
  "reqwest",
@@ -276,6 +277,16 @@ dependencies = [
  "serde_json",
  "thiserror",
  "time",
+]
+
+[[package]]
+name = "assistant-poc-model"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "reqwest",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

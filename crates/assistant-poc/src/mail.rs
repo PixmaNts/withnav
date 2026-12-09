@@ -217,9 +217,9 @@ pub async fn read_mail(
         let date = mail.received_at.format(&Rfc3339).unwrap_or_default();
         let row = if [&entry.key, &mail.sender, &mail.subject, &mail.body]
             .iter()
-            .any(|text| text.contains(&model.key))
+            .any(|text| model.leaks(text))
         {
-            if entry.key.contains(&model.key) {
+            if model.leaks(&entry.key) {
                 // Not even the identity can be kept; there is nothing to show or remember.
                 continue;
             }

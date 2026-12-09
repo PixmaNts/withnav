@@ -3,9 +3,9 @@ use std::{
     env,
     net::SocketAddr,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
+use assistant_poc_model::Model;
 use axum::{
     Json, Router,
     extract::Request,
@@ -75,76 +75,6 @@ struct Pending {
     valid: bool,
 }
 
-#[derive(Clone)]
-struct Model {
-    url: String,
-    key: String,
-    name: String,
-    client: reqwest::Client,
-}
-
-impl Model {
-    fn from_env() -> Option<Self> {
-        let get = |name| env::var(name).ok().filter(|value| !value.trim().is_empty());
-        Some(Self {
-            url: get("ASSISTANT_POC_MODEL_URL")?,
-            key: get("ASSISTANT_POC_API_KEY")?,
-            name: get("ASSISTANT_POC_MODEL")?,
-            client: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(60))
-                .build()
-                .ok()?,
-        })
-    }
-
-    async fn completion(&self, messages: &[JsonValue]) -> Result<String, String> {
-        self.completion_schema(messages, None).await
-    }
-
-    async fn completion_schema(
-        &self,
-        messages: &[JsonValue],
-        schema: Option<JsonValue>,
-    ) -> Result<String, String> {
-        let mut request = json!({"model": self.name, "messages": messages});
-        if let Some(schema) = schema {
-            request["response_format"] = json!({"type":"json_schema", "json_schema":{"name":"mail_extraction","strict":true,"schema":schema}});
-        }
-        let response = self
-            .client
-            .post(&self.url)
-            .bearer_auth(&self.key)
-            .json(&request)
-            .send()
-            .await
-            .map_err(|_| "Impossible de joindre le modèle.".to_owned())?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "Le modèle a refusé la requête (HTTP {}).",
-                response.status().as_u16()
-            ));
-        }
-        let value: JsonValue = response
-            .json()
-            .await
-            .map_err(|_| "Réponse du modèle illisible.".to_owned())?;
-        let content = value["choices"][0]["message"]["content"]
-            .as_str()
-            .ok_or("La réponse du modèle ne contient pas de texte.")?;
-        // Treat echoed credentials as an error, rather than allowing them into state or the page.
-        if content.contains(&self.key)
-            || serde_json::from_str::<JsonValue>(content)
-                .is_ok_and(|value| contains_secret(&value, &self.key))
-        {
-            return Err(
-                "La réponse du modèle contient une donnée confidentielle et a été rejetée.".into(),
-            );
-        }
-        Ok(content.to_owned())
-    }
-}
-
 #[derive(Deserialize)]
 struct RunRequest {
     kind: String,
@@ -166,9 +96,11 @@ async fn run(
     State(shared): State<Shared>,
     Json(request): Json<RunRequest>,
 ) -> (StatusCode, Json<JsonValue>) {
-    if shared.model.as_ref().is_some_and(|model| {
-        request.kind.contains(&model.key) || contains_secret(&request.payload, &model.key)
-    }) {
+    if shared
+        .model
+        .as_ref()
+        .is_some_and(|model| model.leaks(&request.kind) || model.leaks_json(&request.payload))
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"error":"L'événement contient une donnée confidentielle."})),
@@ -200,13 +132,7 @@ Outils simulés seulement : notify(owner: chaîne, text: chaîne), create_task(t
 Ne prétends pas envoyer, payer ou enregistrer quoi que ce soit : tout est simulé."#;
 
 fn parse_proposal(content: &str) -> (String, Option<Workflow>, Vec<String>) {
-    let text = content.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .unwrap_or(text);
-    let text = text.strip_suffix("```").unwrap_or(text).trim();
-    let value: JsonValue = match serde_json::from_str(text) {
+    let value = match assistant_poc_model::parse_json(content) {
         Ok(v) => v,
         Err(e) => {
             return (
@@ -234,17 +160,6 @@ fn parse_proposal(content: &str) -> (String, Option<Workflow>, Vec<String>) {
     (explanation, workflow, errors)
 }
 
-fn contains_secret(value: &JsonValue, secret: &str) -> bool {
-    match value {
-        JsonValue::String(text) => text.contains(secret),
-        JsonValue::Array(items) => items.iter().any(|item| contains_secret(item, secret)),
-        JsonValue::Object(items) => items
-            .iter()
-            .any(|(key, item)| key.contains(secret) || contains_secret(item, secret)),
-        _ => false,
-    }
-}
-
 async fn propose(
     State(shared): State<Shared>,
     Json(request): Json<ProposeRequest>,
@@ -267,7 +182,7 @@ async fn propose(
             Json(json!({"error":"Écrivez une demande."})),
         );
     }
-    if request.message.contains(&model.key) {
+    if model.leaks(&request.message) {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"error":"La demande contient une donnée confidentielle."})),

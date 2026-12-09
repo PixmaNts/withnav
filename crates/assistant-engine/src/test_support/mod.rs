@@ -1,3 +1,6 @@
-//! Isolated fixtures for dev-derived profiles with the `test-support` feature.
+//! Isolated fixtures for unit tests and feature-enabled dev-derived profiles.
 
+pub mod clock;
+pub mod crash_points;
 pub mod definition_loader;
+pub mod ports;

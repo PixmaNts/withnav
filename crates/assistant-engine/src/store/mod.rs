@@ -15,9 +15,12 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 
 mod admission;
-mod checkpoint;
-mod claim;
+pub(crate) mod checkpoint;
+pub(crate) mod claim;
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+pub(crate) mod crash_fixture;
 mod disk;
+pub(crate) mod kanban;
 mod migrations;
 
 const QUEUE_CAPACITY: usize = 64;

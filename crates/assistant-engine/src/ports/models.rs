@@ -102,35 +102,7 @@ mod tests {
     use super::*;
     use std::task::{Context, Poll, Waker};
 
-    struct ScriptedModels;
-
-    impl Models for ScriptedModels {
-        fn decide(&self, _: DecideRequest) -> ModelFuture<'_, Decision> {
-            Box::pin(async {
-                ModelCall {
-                    result: Ok(Decision::Unsure),
-                    usage: Usage {
-                        input_tokens: Some(12),
-                        output_tokens: Some(3),
-                    },
-                    elapsed: Duration::from_millis(4),
-                }
-            })
-        }
-
-        fn complete(&self, _: CompleteRequest) -> ModelFuture<'_, Value> {
-            Box::pin(async {
-                ModelCall {
-                    result: Ok(serde_json::json!({"matched": true})),
-                    usage: Usage {
-                        input_tokens: Some(0),
-                        output_tokens: None,
-                    },
-                    elapsed: Duration::from_millis(7),
-                }
-            })
-        }
-    }
+    use crate::test_support::ports::ScriptedModels;
 
     fn bounds() -> OutputBounds {
         OutputBounds {
@@ -151,7 +123,23 @@ mod tests {
 
     #[test]
     fn headless_model_port_returns_reported_usage() {
-        let models = ScriptedModels;
+        let models = ScriptedModels::default();
+        models.push_decision(ModelCall {
+            result: Ok(Decision::Unsure),
+            usage: Usage {
+                input_tokens: Some(12),
+                output_tokens: Some(3),
+            },
+            elapsed: Duration::from_millis(4),
+        });
+        models.push_completion(ModelCall {
+            result: Ok(serde_json::json!({"matched": true})),
+            usage: Usage {
+                input_tokens: Some(0),
+                output_tokens: None,
+            },
+            elapsed: Duration::from_millis(7),
+        });
         let request = DecideRequest {
             model: "decision".into(),
             question: "Receipt?".into(),

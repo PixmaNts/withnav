@@ -1,8 +1,11 @@
 use super::*;
+use crate::ports::clock::{Clock, Wait};
+use crate::run::{ClaimToken, RunError, next_generation};
 use crate::store::{open_reader, open_writer};
 use assistant_core::execution::Claim;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct ControlledClock {
     now: AtomicI64,
@@ -10,19 +13,27 @@ struct ControlledClock {
 }
 
 impl Clock for ControlledClock {
-    fn now_ms(&self) -> i64 {
+    fn now(&self) -> SystemTime {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.now.load(Ordering::SeqCst)
+        UNIX_EPOCH + Duration::from_millis(self.now.load(Ordering::SeqCst) as u64)
+    }
+    fn wait_until(&self, _: SystemTime) -> Wait<'_> {
+        Box::pin(std::future::pending())
+    }
+    fn monotonic_now(&self) -> Instant {
+        Instant::now()
+    }
+    fn wait_until_monotonic(&self, _: Instant) -> Wait<'_> {
+        Box::pin(std::future::pending())
     }
 }
 
 fn request(owner: &str, generation: u64, node: &str, next: &str, remaining_ms: i64) -> Checkpoint {
     Checkpoint {
-        run_id: "run".into(),
-        owner: owner.into(),
-        generation,
+        token: ClaimToken::new("run".into(), owner.into(), generation).unwrap(),
         node_id: node.into(),
         iteration: 0,
+        next_iteration: 0,
         result: format!("result-{node}"),
         next_node: next.into(),
         remaining_ms,
@@ -87,15 +98,10 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
         expires_at: 100,
     };
 
-    assert!(matches!(
-        store
-            .checkpoint(
-                request("worker", i64::MAX as u64 + 1, "invalid", "bad", 1),
-                clock.clone()
-            )
-            .await,
-        Err(CheckpointError::GenerationExhausted)
-    ));
+    assert_eq!(
+        ClaimToken::new("run".into(), "worker".into(), i64::MAX as u64 + 1),
+        Err(RunError::GenerationExhausted)
+    );
     assert_eq!(clock.calls.load(Ordering::SeqCst), 0);
     assert_eq!(snapshot(&observer), ("first".into(), 0, 50, vec![]));
 
@@ -104,7 +110,11 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
             .checkpoint(request("worker", 1, "first", "second", 40), clock.clone())
             .await
             .unwrap(),
-        first_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst))
+        if first_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst)) {
+            CheckpointOutcome::Committed
+        } else {
+            CheckpointOutcome::StaleFence
+        }
     );
     let first = snapshot(&observer);
     assert_eq!(first, ("second".into(), 0, 40, vec!["first".into()]));
@@ -142,7 +152,10 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
     clock.now.store(100, Ordering::SeqCst);
     release_tx.send(()).unwrap();
     blocker.await.unwrap().unwrap();
-    assert!(!queued.await.unwrap().unwrap());
+    assert_eq!(
+        queued.await.unwrap().unwrap(),
+        CheckpointOutcome::StaleFence
+    );
     assert_eq!(clock.calls.load(Ordering::SeqCst), 2);
     assert_eq!(snapshot(&observer), first);
     assert_eq!(
@@ -150,7 +163,11 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
             .checkpoint(request("worker", 1, "expired", "bad", 1), clock.clone())
             .await
             .unwrap(),
-        first_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst))
+        if first_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst)) {
+            CheckpointOutcome::Committed
+        } else {
+            CheckpointOutcome::StaleFence
+        }
     );
     assert_eq!(snapshot(&observer), first);
 
@@ -187,22 +204,40 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
             .checkpoint(request("worker", 1, "stale", "bad", 1), clock.clone())
             .await
             .unwrap(),
-        current_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst))
+        if current_claim.permits("worker", 1, clock.now.load(Ordering::SeqCst)) {
+            CheckpointOutcome::Committed
+        } else {
+            CheckpointOutcome::StaleFence
+        }
     );
     assert_eq!(
         store
             .checkpoint(request("other", 2, "wrong-owner", "bad", 1), clock.clone())
             .await
             .unwrap(),
-        current_claim.permits("other", 2, clock.now.load(Ordering::SeqCst))
+        if current_claim.permits("other", 2, clock.now.load(Ordering::SeqCst)) {
+            CheckpointOutcome::Committed
+        } else {
+            CheckpointOutcome::StaleFence
+        }
     );
     let mut wrong_iteration = request("worker", 2, "wrong-iteration", "bad", 1);
     wrong_iteration.iteration = 1;
-    assert!(
-        !store
+    assert_eq!(
+        store
             .checkpoint(wrong_iteration, clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        CheckpointOutcome::IterationMismatch
+    );
+    let mut stale_wrong_iteration = request("worker", 1, "stale-iteration", "bad", 1);
+    stale_wrong_iteration.iteration = 1;
+    assert_eq!(
+        store
+            .checkpoint(stale_wrong_iteration, clock.clone())
+            .await
+            .unwrap(),
+        CheckpointOutcome::StaleFence
     );
     assert_eq!(snapshot(&observer), first);
 
@@ -211,7 +246,11 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
             .checkpoint(request("worker", 2, "second", "third", 30), clock.clone())
             .await
             .unwrap(),
-        current_claim.permits("worker", 2, clock.now.load(Ordering::SeqCst))
+        if current_claim.permits("worker", 2, clock.now.load(Ordering::SeqCst)) {
+            CheckpointOutcome::Committed
+        } else {
+            CheckpointOutcome::StaleFence
+        }
     );
     let second = snapshot(&observer);
     assert_eq!(
@@ -226,11 +265,12 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
         matches!(error, CheckpointError::Store(StoreError::Sqlite(rusqlite::Error::SqliteFailure(ref e, _))) if e.code == ErrorCode::ConstraintViolation && e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY)
     );
     assert_eq!(snapshot(&observer), second);
-    assert!(
+    assert_eq!(
         store
             .checkpoint(request("worker", 2, "third", "fourth", 20), clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        CheckpointOutcome::Committed
     );
     let final_snapshot = snapshot(&observer);
     assert_eq!(
@@ -245,11 +285,12 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
     competing
         .execute("UPDATE run SET state='stopped' WHERE id='run'", [])
         .unwrap();
-    assert!(
-        !store
+    assert_eq!(
+        store
             .checkpoint(request("worker", 2, "stopped", "bad", 1), clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        CheckpointOutcome::StaleFence
     );
     competing
         .execute(
@@ -257,15 +298,19 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
             [],
         )
         .unwrap();
-    assert!(
-        !store
+    assert_eq!(
+        store
             .checkpoint(request("worker", 2, "unclaimed", "bad", 1), clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        CheckpointOutcome::StaleFence
     );
     let mut wrong_run = request("worker", 2, "foreign", "bad", 1);
-    wrong_run.run_id = "missing".into();
-    assert!(!store.checkpoint(wrong_run, clock.clone()).await.unwrap());
+    wrong_run.token = ClaimToken::new("missing".into(), "worker".into(), 2).unwrap();
+    assert_eq!(
+        store.checkpoint(wrong_run, clock.clone()).await.unwrap(),
+        CheckpointOutcome::StaleFence
+    );
     assert_eq!(snapshot(&observer), final_snapshot);
     assert_eq!(
         observer
@@ -289,143 +334,269 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
 
 #[test]
 fn generation_boundaries_do_not_wrap() {
-    assert_eq!(stored_generation(i64::MAX as u64).unwrap(), i64::MAX);
-    assert!(matches!(
-        stored_generation(i64::MAX as u64 + 1),
-        Err(CheckpointError::GenerationExhausted)
-    ));
-    assert_eq!(next_generation(i64::MAX - 1).unwrap(), i64::MAX);
-    assert!(matches!(
-        next_generation(i64::MAX),
-        Err(CheckpointError::GenerationExhausted)
-    ));
-    assert!(matches!(
-        next_generation(-1),
-        Err(CheckpointError::GenerationExhausted)
-    ));
+    assert_eq!(next_generation(i64::MAX as u64 - 1), Ok(i64::MAX as u64));
+    assert_eq!(
+        next_generation(i64::MAX as u64),
+        Err(RunError::GenerationExhausted)
+    );
+    assert_eq!(
+        ClaimToken::new("run".into(), "worker".into(), i64::MAX as u64 + 1),
+        Err(RunError::GenerationExhausted)
+    );
 }
 
 #[test]
 fn checkpoint_survives_process_stop_before_and_after_commit() {
-    use std::{
-        io::{BufRead, BufReader, Write},
-        process::{Command, Stdio},
-        sync::mpsc,
-        time::Duration,
-    };
+    use std::process::Command;
     const CHILD_PATH: &str = "ASSISTANT_CHECKPOINT_STOP_PATH";
     const CHILD_STAGE: &str = "ASSISTANT_CHECKPOINT_STOP_STAGE";
 
     if let Some(path) = std::env::var_os(CHILD_PATH) {
         let path = std::path::PathBuf::from(path);
         let stage = std::env::var(CHILD_STAGE).unwrap();
-        let mut writer = open_writer(&path).unwrap();
-        if stage == "before" {
-            writer
-                .update_hook(Some(
-                    |action: rusqlite::hooks::Action, database: &str, table: &str, _: i64| {
-                        if action == rusqlite::hooks::Action::SQLITE_INSERT
-                            && database == "main"
-                            && table == "node_result"
-                        {
-                            println!("CHECKPOINT_BEFORE_COMMIT");
-                            std::io::stdout().flush().unwrap();
-                            let mut line = String::new();
-                            std::io::stdin().read_line(&mut line).unwrap();
-                        }
-                    },
-                ))
-                .unwrap();
-        }
-        let store = Store::start_writer(path, writer, 4).unwrap();
-        let clock = Arc::new(ControlledClock {
-            now: AtomicI64::new(99),
-            calls: AtomicUsize::new(0),
-        });
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        assert!(
-            runtime
-                .block_on(store.checkpoint(request("worker", 1, "first", "second", 40), clock))
-                .unwrap()
-        );
-        assert_eq!(stage, "after", "before-commit child was not stopped");
-        println!("CHECKPOINT_AFTER_COMMIT");
-        std::io::stdout().flush().unwrap();
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line).unwrap();
+        crate::store::crash_fixture::child(&path, &stage, 0);
         return;
-    }
-
-    struct ChildGuard(std::process::Child);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
     }
 
     for stage in ["before", "after"] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("engine.db");
-        drop(seeded_database(&path));
-        let child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "store::checkpoint::tests::checkpoint_survives_process_stop_before_and_after_commit", "--nocapture"])
-            .env(CHILD_PATH, &path).env(CHILD_STAGE, stage)
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
-            .spawn().unwrap();
-        let mut child = ChildGuard(child);
-        let stdout = child.0.stdout.take().unwrap();
-        let (signal_tx, signal_rx) = mpsc::channel();
-        let reader = std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                match line {
-                    Ok(line) if line.contains("CHECKPOINT_") => {
-                        let marker = line[line.find("CHECKPOINT_").unwrap()..].to_owned();
-                        let _ = signal_tx.send(marker);
-                        return;
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        let _ = signal_tx.send(format!("read error: {error}"));
-                        return;
-                    }
-                }
-            }
-        });
-        let marker = signal_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("child did not reach checkpoint stop point");
-        assert_eq!(
-            marker,
+        crate::store::crash_fixture::seed(&path);
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "store::checkpoint::tests::checkpoint_survives_process_stop_before_and_after_commit", "--nocapture"])
+            .env(CHILD_PATH, &path).env(CHILD_STAGE, stage);
+        crate::test_support::crash_points::kill_at_marker(
+            &mut child,
             if stage == "before" {
                 "CHECKPOINT_BEFORE_COMMIT"
             } else {
                 "CHECKPOINT_AFTER_COMMIT"
-            }
+            },
         );
-        child.0.kill().unwrap();
-        let status = child.0.wait().unwrap();
-        assert!(!status.success(), "child must be killed, not exit normally");
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::ExitStatusExt;
-            assert_eq!(status.signal(), Some(9), "child must receive SIGKILL");
-        }
-        reader.join().unwrap();
 
-        let reopened = open_writer(&path).unwrap();
         let expected = if stage == "before" {
             ("first".into(), 0, 50, vec![])
         } else {
-            ("second".into(), 0, 40, vec!["first".into()])
+            ("second".into(), 1, 46, vec!["first".into()])
         };
-        let recovered = snapshot(&reopened);
+        let recovered = crate::store::crash_fixture::snapshot(&path);
         assert_eq!(
             recovered, expected,
             "{stage} commit: restart resumes at the stored next node"
         );
     }
+}
+
+#[test]
+fn checkpoint_outcomes_map_to_runtime_results() {
+    assert_eq!(CheckpointOutcome::Committed.into_run_result(), Ok(()));
+    assert_eq!(
+        CheckpointOutcome::StaleFence.into_run_result(),
+        Err(RunError::StaleClaim)
+    );
+    assert_eq!(
+        CheckpointOutcome::IterationMismatch.into_run_result(),
+        Err(RunError::IterationMismatch)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_resumes_each_checkpoint_in_process() {
+    use crate::test_support::clock::ControlledClock as TestClock;
+    use crate::workers::checkpoint::{self as worker, CompletedNode};
+
+    for stop_after in 0..=3 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resume.db");
+        let writer = seeded_database(&path);
+        writer
+            .execute("UPDATE run SET claim_expiry=10000 WHERE id='run'", [])
+            .unwrap();
+        let store = Store::start_writer(path.clone(), writer, 4).unwrap();
+        let clock = Arc::new(TestClock::new(UNIX_EPOCH + Duration::from_millis(99)));
+        let old = ClaimToken::new("run".into(), "worker".into(), 1).unwrap();
+        let mut run = worker::resume(&store, &old, 10000, clock.clone())
+            .await
+            .unwrap();
+        let nodes = ["first", "second", "third", "done"];
+        let mut executed = Vec::new();
+        for i in 0..stop_after {
+            let started = clock.monotonic_now();
+            clock.advance(Duration::from_millis(4));
+            worker::checkpoint(
+                &store,
+                &mut run,
+                &old,
+                CompletedNode {
+                    node_id: nodes[i].into(),
+                    result: format!("result-{i}"),
+                    next_node: nodes[i + 1].into(),
+                    next_iteration: (i + 1) as u64,
+                },
+                started,
+                clock.clone(),
+            )
+            .await
+            .unwrap();
+            executed.push(nodes[i]);
+        }
+        drop(run);
+        drop(store);
+        // Store drops its sender before the detached writer has closed its connection.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let reopened = loop {
+            match open_writer(&path) {
+                Ok(writer) => break writer,
+                Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(ref e, _)))
+                    if e.code == ErrorCode::DatabaseBusy
+                        && std::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("reopen failed: {error}"),
+            }
+        };
+        let stored = snapshot(&reopened);
+        assert_eq!(stored.0, nodes[stop_after]);
+        assert_eq!(stored.1, stop_after as i64);
+        assert_eq!(stored.2, 50 - 4 * stop_after as i64);
+        // Model recovery only: the real reclaimer must classify in-flight effects first.
+        reopened.execute("UPDATE run SET claim_owner='replacement', claim_generation=2, claim_expiry=10000 WHERE id='run'", []).unwrap();
+        let store = Store::start_writer(path.clone(), reopened, 4).unwrap();
+        let replacement = ClaimToken::new("run".into(), "replacement".into(), 2).unwrap();
+        assert_eq!(
+            worker::resume(&store, &old, 10000, clock.clone())
+                .await
+                .unwrap_err(),
+            RunError::StaleClaim
+        );
+        let mut run = worker::resume(&store, &replacement, 10000, clock.clone())
+            .await
+            .unwrap();
+        assert_eq!(run.position().unwrap().iteration, stop_after as i64);
+        while run.position().unwrap().next_node != "done" {
+            let i = nodes
+                .iter()
+                .position(|node| *node == run.position().unwrap().next_node)
+                .unwrap();
+            let started = clock.monotonic_now();
+            clock.advance(Duration::from_millis(4));
+            worker::checkpoint(
+                &store,
+                &mut run,
+                &replacement,
+                CompletedNode {
+                    node_id: nodes[i].into(),
+                    result: format!("result-{i}"),
+                    next_node: nodes[i + 1].into(),
+                    next_iteration: (i + 1) as u64,
+                },
+                started,
+                clock.clone(),
+            )
+            .await
+            .unwrap();
+            executed.push(nodes[i]);
+        }
+        assert_eq!(executed, nodes[..3]);
+        let position = run.position().unwrap();
+        assert_eq!(
+            (
+                position.next_node.as_str(),
+                position.iteration,
+                position.remaining_ms
+            ),
+            ("done", 3, 38)
+        );
+        let reader = open_reader(&path).unwrap();
+        assert_eq!(
+            snapshot(&reader),
+            (
+                "done".into(),
+                3,
+                38,
+                vec!["first".into(), "second".into(), "third".into()]
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn worker_refusals_invalidate_uncertain_position_and_never_write_foreign_run() {
+    use crate::test_support::clock::ControlledClock as TestClock;
+    use crate::workers::checkpoint::{self as worker, CompletedNode};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("refusal.db");
+    let writer = seeded_database(&path);
+    writer
+        .execute("UPDATE run SET claim_expiry=10000 WHERE id='run'", [])
+        .unwrap();
+    let store = Store::start_writer(path.clone(), writer, 4).unwrap();
+    let clock = Arc::new(TestClock::new(UNIX_EPOCH + Duration::from_millis(99)));
+    let token = ClaimToken::new("run".into(), "worker".into(), 1).unwrap();
+    let foreign = ClaimToken::new("other-run".into(), "worker".into(), 2).unwrap();
+    let mut run = worker::resume(&store, &token, 10000, clock.clone())
+        .await
+        .unwrap();
+    let completed = || CompletedNode {
+        node_id: "first".into(),
+        result: "{}".into(),
+        next_node: "second".into(),
+        next_iteration: 0,
+    };
+    assert_eq!(
+        worker::checkpoint(
+            &store,
+            &mut run,
+            &foreign,
+            completed(),
+            clock.monotonic_now(),
+            clock.clone()
+        )
+        .await,
+        Err(RunError::StaleClaim)
+    );
+    assert_eq!(
+        snapshot(&open_reader(&path).unwrap()),
+        ("first".into(), 0, 50, vec![])
+    );
+    assert!(run.position().is_some());
+
+    store.write(|tx| {
+        tx.execute("INSERT INTO node_result (run_id,node_id,iteration,result) VALUES ('run','first',0,'existing')", [])?;
+        Ok(())
+    }).await.unwrap();
+    assert_eq!(
+        worker::checkpoint(
+            &store,
+            &mut run,
+            &token,
+            completed(),
+            clock.monotonic_now(),
+            clock.clone()
+        )
+        .await,
+        Err(RunError::Store)
+    );
+    assert!(run.position().is_none());
+    assert_eq!(
+        worker::checkpoint(
+            &store,
+            &mut run,
+            &token,
+            completed(),
+            clock.monotonic_now(),
+            clock.clone()
+        )
+        .await,
+        Err(RunError::InvalidTransition)
+    );
+    let reloaded = worker::resume(&store, &token, 10000, clock).await.unwrap();
+    assert_eq!(
+        (
+            reloaded.position().unwrap().next_node.as_str(),
+            reloaded.position().unwrap().remaining_ms
+        ),
+        ("first", 50)
+    );
 }

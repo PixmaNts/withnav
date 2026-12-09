@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [features]
-test-support = []
+test-support = ["tokio/rt"]
 
 [dependencies]
 assistant-api = { path = "../assistant-api" }
@@ -22,3 +22,8 @@ thiserror.workspace = true
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tracing-subscriber = "0.3"
+
+[[bin]]
+name = "assistant-crash-fixture"
+path = "src/test_support/crash_fixture_main.rs"
+required-features = ["test-support"]

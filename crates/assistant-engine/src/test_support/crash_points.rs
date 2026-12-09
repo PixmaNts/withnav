@@ -1,0 +1,92 @@
+//! Controlled process stop points for test fixtures, not production hooks.
+
+use std::io::{self, Write};
+use std::path::Path;
+
+/// Run a child to a named marker, then kill and reap it. On Unix require SIGKILL.
+pub fn kill_at_marker(command: &mut std::process::Command, expected: &str) {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let mut child = ChildGuard(
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn fixture"),
+    );
+    let stdout = child.0.stdout.take().expect("fixture stdout");
+    let (tx, rx) = mpsc::channel();
+    let expected_marker = expected.to_owned();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            match line {
+                Ok(line) if line.contains(&expected_marker) => {
+                    let _ = tx.send(expected_marker);
+                    return;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let _ = tx.send(format!("read error: {error}"));
+                    return;
+                }
+            }
+        }
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("child did not reach stop point"),
+        expected
+    );
+    child.0.kill().expect("kill fixture");
+    let status = child.0.wait().expect("reap fixture");
+    assert!(!status.success());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(status.signal(), Some(9));
+    }
+    reader.join().expect("join output reader");
+}
+
+/// A child reports a boundary and waits for the parent to kill it.
+pub fn park(marker: &str) -> io::Result<()> {
+    println!("{marker}");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Err(io::Error::other(
+        "park released without process termination",
+    ))
+}
+
+/// Initialize the isolated real-schema checkpoint fixture.
+pub fn seed(path: &Path) {
+    crate::store::crash_fixture::seed(path);
+}
+
+/// Read state after reopening the same database.
+pub fn snapshot(path: &Path) -> (String, i64, i64, Vec<String>) {
+    crate::store::crash_fixture::snapshot(path)
+}
+
+/// Child fixture: run worker checkpoints to a stop point, or resume to completion.
+pub fn checkpoint_child(path: &Path, stage: &str, boundary: usize) {
+    crate::store::crash_fixture::child(path, stage, boundary);
+}
+
+/// Reopen and read the committed node results in iteration order.
+pub fn results(path: &Path) -> Vec<(String, i64, String)> {
+    crate::store::crash_fixture::results(path)
+}

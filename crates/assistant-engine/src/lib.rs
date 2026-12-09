@@ -5,15 +5,20 @@
 )]
 
 mod admission;
+pub mod effects;
 mod guard;
+pub mod history;
+pub mod kanban;
 pub mod ports;
 pub mod run;
+pub mod steps;
 mod store;
+pub mod workers;
 
 pub use guard::Permit;
 
 // Cargo's dev-derived profiles are not necessarily tests or non-production.
 // Production builds must not enable test-support, regardless of profile.
-#[cfg(all(feature = "test-support", assistant_test_support))]
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 #[doc(hidden)]
 pub mod test_support;

@@ -36,6 +36,29 @@ pub struct Request<'a> {
     pub claim_generation: u64,
     /// For a workflow effect, whether its pinned definition declares the actuator.
     pub actuator_declared: bool,
+    /// Trusted classification of the actual invocation and its applicable declarations.
+    pub context: CallContext<'a>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CallContext<'a> {
+    Direct,
+    /// A workflow agent or tool-enabled LLM step.
+    AgentStep(AgentStep<'a>),
+    PersonaExtension(ExtensionAccess<'a>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentStep<'a> {
+    pub tool: &'a str,
+    pub declared_tools: &'a [String],
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtensionAccess<'a> {
+    pub tool: &'a str,
+    pub allowed_personas: &'a [String],
+    pub persona_tools: &'a [String],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,12 +66,16 @@ pub enum Refusal {
     FixedFloor,
     StaleFence,
     UndeclaredActuator,
+    UndeclaredStepTool,
+    ExtensionNotAllowed,
     Revoked,
     Expired,
     NoActiveGrant,
 }
 
 /// This does not create a permit: the engine must recheck inside its dispatch transaction.
+/// The caller supplies the actual requested tool and the declarations from the corresponding
+/// pinned definition, and must classify agent-step and extension calls without omissions.
 pub fn decide(request: &Request<'_>, grants: &[Grant]) -> Result<(), Refusal> {
     if !request
         .claim
@@ -61,6 +88,26 @@ pub fn decide(request: &Request<'_>, grants: &[Grant]) -> Result<(), Refusal> {
     }
     if matches!(request.holder, Holder::Workflow { .. }) && !request.actuator_declared {
         return Err(Refusal::UndeclaredActuator);
+    }
+    if let CallContext::AgentStep(step) = &request.context {
+        if !matches!(request.holder, Holder::Workflow { .. })
+            || !step.declared_tools.iter().any(|tool| tool == step.tool)
+        {
+            return Err(Refusal::UndeclaredStepTool);
+        }
+    }
+    if let CallContext::PersonaExtension(extension) = &request.context {
+        let Holder::Persona(persona) = request.holder else {
+            return Err(Refusal::ExtensionNotAllowed);
+        };
+        if !extension.allowed_personas.contains(persona)
+            || !extension
+                .persona_tools
+                .iter()
+                .any(|tool| tool == extension.tool)
+        {
+            return Err(Refusal::ExtensionNotAllowed);
+        }
     }
     let relevant = |grant: &&Grant| {
         &grant.holder == request.holder
@@ -128,6 +175,7 @@ mod tests {
             claim_owner: "worker",
             claim_generation: 4,
             actuator_declared: true,
+            context: CallContext::Direct,
         };
         assert_eq!(decide(&request, std::slice::from_ref(&grant)), Ok(()));
         request.now = 100;
@@ -211,6 +259,7 @@ mod tests {
             claim_owner: "worker",
             claim_generation: 1,
             actuator_declared: false,
+            context: CallContext::Direct,
         };
         assert_eq!(
             decide(&request, std::slice::from_ref(&grant)),
@@ -257,6 +306,7 @@ mod tests {
             claim_owner: "worker",
             claim_generation: 1,
             actuator_declared: true,
+            context: CallContext::Direct,
         };
         assert_eq!(decide(&request, std::slice::from_ref(&grant)), Ok(()));
         request.holder = &old;
@@ -305,9 +355,140 @@ mod tests {
             claim_owner: "worker",
             claim_generation: 1,
             actuator_declared: false,
+            context: CallContext::Direct,
         };
         assert_eq!(decide(&request, &[revoked, grant]), Ok(()));
         request.now = 100;
         assert_eq!(decide(&request, &[]), Err(Refusal::StaleFence));
+    }
+
+    #[test]
+    fn agent_step_requires_workflow_right_and_declared_tool() {
+        let workflow = Holder::Workflow {
+            id: "invoices".into(),
+            version: 3,
+        };
+        let persona = Holder::Persona("budget".into());
+        let claim = Claim {
+            owner: "worker".into(),
+            generation: 1,
+            expires_at: 100,
+        };
+        let grant = Grant {
+            holder: workflow.clone(),
+            resource: "mail".into(),
+            action: "send".into(),
+            revoked: false,
+            expires_at: None,
+            task: None,
+        };
+        let declared = vec!["mail.send".to_owned()];
+        let mut request = Request {
+            holder: &workflow,
+            resource: "mail",
+            action: "send",
+            task: None,
+            task_ever_terminal: false,
+            now: 10,
+            floor_respected: true,
+            claim: &claim,
+            claim_owner: "worker",
+            claim_generation: 1,
+            actuator_declared: true,
+            context: CallContext::AgentStep(AgentStep {
+                tool: "mail.send",
+                declared_tools: &declared,
+            }),
+        };
+        assert_eq!(decide(&request, std::slice::from_ref(&grant)), Ok(()));
+        request.context = CallContext::AgentStep(AgentStep {
+            tool: "mail.delete",
+            declared_tools: &declared,
+        });
+        assert_eq!(
+            decide(&request, std::slice::from_ref(&grant)),
+            Err(Refusal::UndeclaredStepTool)
+        );
+        request.context = CallContext::AgentStep(AgentStep {
+            tool: "mail.send",
+            declared_tools: &declared,
+        });
+        assert_eq!(decide(&request, &[]), Err(Refusal::NoActiveGrant));
+        request.holder = &persona;
+        assert_eq!(decide(&request, &[grant]), Err(Refusal::UndeclaredStepTool));
+    }
+
+    #[test]
+    fn extension_tool_requires_persona_and_both_declarations_and_grant() {
+        let holder = Holder::Persona("budget".into());
+        let claim = Claim {
+            owner: "worker".into(),
+            generation: 1,
+            expires_at: 100,
+        };
+        let grant = Grant {
+            holder: holder.clone(),
+            resource: "extension".into(),
+            action: "call".into(),
+            revoked: false,
+            expires_at: None,
+            task: None,
+        };
+        let personas = vec!["budget".to_owned()];
+        let tools = vec!["extension.tool".to_owned()];
+        let empty = vec![];
+        let mut request = Request {
+            holder: &holder,
+            resource: "extension",
+            action: "call",
+            task: None,
+            task_ever_terminal: false,
+            now: 10,
+            floor_respected: true,
+            claim: &claim,
+            claim_owner: "worker",
+            claim_generation: 1,
+            actuator_declared: false,
+            context: CallContext::PersonaExtension(ExtensionAccess {
+                tool: "extension.tool",
+                allowed_personas: &personas,
+                persona_tools: &tools,
+            }),
+        };
+        assert_eq!(decide(&request, std::slice::from_ref(&grant)), Ok(()));
+        request.context = CallContext::PersonaExtension(ExtensionAccess {
+            tool: "extension.tool",
+            allowed_personas: &empty,
+            persona_tools: &tools,
+        });
+        assert_eq!(
+            decide(&request, std::slice::from_ref(&grant)),
+            Err(Refusal::ExtensionNotAllowed)
+        );
+        request.context = CallContext::PersonaExtension(ExtensionAccess {
+            tool: "extension.tool",
+            allowed_personas: &personas,
+            persona_tools: &empty,
+        });
+        assert_eq!(
+            decide(&request, std::slice::from_ref(&grant)),
+            Err(Refusal::ExtensionNotAllowed)
+        );
+        request.context = CallContext::PersonaExtension(ExtensionAccess {
+            tool: "extension.tool",
+            allowed_personas: &personas,
+            persona_tools: &tools,
+        });
+        assert_eq!(decide(&request, &[]), Err(Refusal::NoActiveGrant));
+        let mut revoked = grant;
+        revoked.revoked = true;
+        assert_eq!(decide(&request, &[revoked]), Err(Refusal::Revoked));
+        let workflow = Holder::Workflow {
+            id: "invoices".into(),
+            version: 1,
+        };
+        request.holder = &workflow;
+        request.actuator_declared = true;
+        assert_eq!(decide(&request, &[]), Err(Refusal::ExtensionNotAllowed));
     }
 }

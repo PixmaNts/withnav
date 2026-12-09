@@ -1,13 +1,24 @@
 #![allow(clippy::disallowed_macros)]
-use super::worker::claim_loop;
 use super::*;
+use crate::ports::clock::Wait;
 use crate::store::{checkpoint::Checkpoint, open_reader, open_writer};
+use crate::workers::claim::claim_loop;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct Time(AtomicI64);
 impl Clock for Time {
-    fn now_ms(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
+    fn now(&self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(self.0.load(Ordering::SeqCst) as u64)
+    }
+    fn wait_until(&self, _: SystemTime) -> Wait<'_> {
+        Box::pin(std::future::pending())
+    }
+    fn monotonic_now(&self) -> Instant {
+        Instant::now()
+    }
+    fn wait_until_monotonic(&self, _: Instant) -> Wait<'_> {
+        Box::pin(std::future::pending())
     }
 }
 struct Limit;
@@ -43,8 +54,11 @@ async fn claim_generation_fences_superseded_worker() {
         store.claim_next("b".into(), 10, clock.clone(), limits.clone())
     );
     let mut claims = [a.unwrap().unwrap(), b.unwrap().unwrap()];
-    claims.sort_by(|a, b| a.run_id.cmp(&b.run_id));
-    assert_eq!((&*claims[0].run_id, &*claims[1].run_id), ("r1", "r2"));
+    claims.sort_by(|a, b| a.token.run_id().cmp(b.token.run_id()));
+    assert_eq!(
+        (claims[0].token.run_id(), claims[1].token.run_id()),
+        ("r1", "r2")
+    );
     assert!(
         store
             .claim_next("c".into(), 10, clock.clone(), limits.clone())
@@ -53,13 +67,14 @@ async fn claim_generation_fences_superseded_worker() {
             .is_none()
     );
     let old = claims[0].clone();
-    assert_eq!((old.claim.generation, old.claim.expires_at), (1, 20));
+    assert_eq!((old.token.generation(), old.expires_at), (1, 20));
     clock.0.store(11, Ordering::SeqCst);
-    assert!(
+    assert_eq!(
         store
-            .renew_claim(old.run_id.clone(), old.claim.clone(), 5, clock.clone())
+            .renew_claim(old.token.clone(), 5, clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        20
     );
     assert_eq!(
         open_reader(&store.path)
@@ -69,11 +84,12 @@ async fn claim_generation_fences_superseded_worker() {
             .unwrap(),
         20
     );
-    assert!(
+    assert_eq!(
         store
-            .renew_claim(old.run_id.clone(), old.claim.clone(), 20, clock.clone())
+            .renew_claim(old.token.clone(), 20, clock.clone())
             .await
-            .unwrap()
+            .unwrap(),
+        31
     );
     assert_eq!(
         open_reader(&store.path)
@@ -84,6 +100,12 @@ async fn claim_generation_fences_superseded_worker() {
         31
     );
     clock.0.store(31, Ordering::SeqCst);
+    assert_eq!(
+        store
+            .renew_claim(old.token.clone(), 20, clock.clone())
+            .await,
+        Err(RunError::StaleClaim)
+    );
     // Recovery must classify in-flight effects before it requeues an expired run.
     // This fixture has no effects; production recovery belongs to its own lane.
     store
@@ -101,21 +123,15 @@ async fn claim_generation_fences_superseded_worker() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!((new.run_id.as_str(), new.claim.generation), ("r1", 2));
-    assert!(
-        !new.claim
-            .permits(&old.claim.owner, old.claim.generation, 31)
+    assert_eq!((new.token.run_id(), new.token.generation()), ("r1", 2));
+    assert_eq!(
+        store
+            .renew_claim(old.token.clone(), 20, clock.clone())
+            .await,
+        Err(RunError::StaleClaim)
     );
-    assert!(
-        !store
-            .renew_claim(old.run_id.clone(), old.claim.clone(), 20, clock.clone())
-            .await
-            .unwrap()
-    );
-    let checkpoint = |claim: &Claim| Checkpoint {
-        run_id: "r1".into(),
-        owner: claim.owner.clone(),
-        generation: claim.generation,
+    let checkpoint = |token: &ClaimToken| Checkpoint {
+        token: token.clone(),
         node_id: "first".into(),
         iteration: 0,
         result: "{}".into(),
@@ -124,13 +140,13 @@ async fn claim_generation_fences_superseded_worker() {
     };
     assert!(
         !store
-            .checkpoint(checkpoint(&old.claim), clock.clone())
+            .checkpoint(checkpoint(&old.token), clock.clone())
             .await
             .unwrap()
     );
     assert!(
         store
-            .checkpoint(checkpoint(&new.claim), clock.clone())
+            .checkpoint(checkpoint(&new.token), clock.clone())
             .await
             .unwrap()
     );
@@ -168,7 +184,7 @@ async fn worker_loop_obeys_queued_turn_and_stops_when_none_eligible() {
         clock.clone(),
         Arc::new(Limit),
         move |claim| {
-            out.lock().unwrap().push(claim.run_id);
+            out.lock().unwrap().push(claim.token.run_id().to_owned());
             async {}
         },
     )
@@ -184,7 +200,7 @@ async fn worker_loop_obeys_queued_turn_and_stops_when_none_eligible() {
         .unwrap();
     let out = seen.clone();
     claim_loop(&store, "worker", 10, clock, Arc::new(Limit), move |claim| {
-        out.lock().unwrap().push(claim.run_id);
+        out.lock().unwrap().push(claim.token.run_id().to_owned());
         async {}
     })
     .await
@@ -193,7 +209,7 @@ async fn worker_loop_obeys_queued_turn_and_stops_when_none_eligible() {
 }
 
 #[tokio::test]
-async fn unavailable_limits_and_exhausted_generations_do_not_starve_other_workflows() {
+async fn unavailable_limits_are_skipped_and_exhausted_generation_is_reported() {
     struct Selective;
     impl Limits for Selective {
         fn parallel_limit(&self, workflow: &str) -> Option<u32> {
@@ -211,16 +227,168 @@ async fn unavailable_limits_and_exhausted_generations_do_not_starve_other_workfl
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(selected.run_id, "other");
+    assert_eq!(selected.token.run_id(), "other");
     store.write(|tx| {
         tx.execute("UPDATE run SET claim_generation=?1 WHERE id IN ('r1','r2','r3')", [i64::MAX])?;
         tx.execute("UPDATE run SET state='queued', claim_owner=NULL, claim_expiry=NULL WHERE id='other'", [])?;
         Ok(())
     }).await.unwrap();
     let selected = store
-        .claim_next("w".into(), 10, clock, Arc::new(Limit))
+        .claim_next("w".into(), 10, clock.clone(), Arc::new(Limit))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(selected.run_id, "other");
+    assert_eq!(selected.token.run_id(), "other");
+    assert_eq!(
+        store
+            .claim_next("w".into(), 10, clock, Arc::new(Limit))
+            .await
+            .unwrap_err(),
+        RunError::GenerationExhausted
+    );
+}
+
+#[tokio::test]
+async fn generation_limit_is_shared_by_claim_and_checkpoint() {
+    let (_dir, store) = fixture();
+    store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE run SET claim_generation=?1 WHERE id='r1'",
+                [i64::MAX - 1],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    let claimed = store
+        .claim_next("worker".into(), 10, clock.clone(), Arc::new(Limit))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.token.generation(), i64::MAX as u64);
+    let checkpoint = Checkpoint {
+        token: claimed.token.clone(),
+        node_id: "first".into(),
+        iteration: 0,
+        result: "{}".into(),
+        next_node: "next".into(),
+        remaining_ms: 90,
+    };
+    assert!(store.checkpoint(checkpoint, clock.clone()).await.unwrap());
+    store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE run SET state='queued', claim_owner=NULL, claim_expiry=NULL WHERE id='r1'",
+                [],
+            )?;
+            tx.execute(
+                "UPDATE run SET state='succeeded' WHERE id IN ('r2','r3')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .claim_next("worker".into(), 10, clock, Arc::new(Limit))
+            .await
+            .unwrap_err(),
+        RunError::GenerationExhausted
+    );
+    let reader = open_reader(&store.path).unwrap();
+    let row: (String, i64, Option<String>) = reader
+        .query_row(
+            "SELECT state, claim_generation, claim_owner FROM run WHERE id='r1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("queued".into(), i64::MAX, None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_renewal_samples_time_after_writer_lock() {
+    let (_dir, store) = fixture();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    let claimed = store
+        .claim_next("worker".into(), 10, clock.clone(), Arc::new(Limit))
+        .await
+        .unwrap()
+        .unwrap();
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let blocker_store = store.clone();
+    let blocker = tokio::spawn(async move {
+        blocker_store
+            .write(move |_| {
+                let _ = entered_tx.send(());
+                release_rx.recv().unwrap();
+                Ok(())
+            })
+            .await
+    });
+    entered_rx.await.unwrap();
+    let queued_store = store.clone();
+    let queued_clock = clock.clone();
+    let queued = tokio::spawn(async move {
+        queued_store
+            .renew_claim(claimed.token, 10, queued_clock)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while store.sender.capacity() == store.sender.max_capacity() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    clock.0.store(20, Ordering::SeqCst);
+    release_tx.send(()).unwrap();
+    blocker.await.unwrap().unwrap();
+    assert_eq!(queued.await.unwrap(), Err(RunError::StaleClaim));
+}
+
+#[tokio::test]
+async fn busy_writer_and_invalid_lease_are_reported_without_changing_claim() {
+    let (_dir, store) = fixture();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    assert_eq!(
+        store
+            .claim_next("worker".into(), 0, clock.clone(), Arc::new(Limit))
+            .await
+            .unwrap_err(),
+        RunError::InvalidExpiry
+    );
+    let claimed = store
+        .claim_next("worker".into(), 10, clock.clone(), Arc::new(Limit))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .renew_claim(claimed.token.clone(), -1, clock.clone())
+            .await,
+        Err(RunError::InvalidExpiry)
+    );
+    let mut competing = open_writer(&store.path).unwrap();
+    let tx = competing
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(
+        store
+            .renew_claim(claimed.token.clone(), 10, clock.clone())
+            .await,
+        Err(RunError::StoreBusy)
+    );
+    drop(tx);
+    let expiry: i64 = open_reader(&store.path)
+        .unwrap()
+        .query_row("SELECT claim_expiry FROM run WHERE id='r1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(expiry, 20);
 }

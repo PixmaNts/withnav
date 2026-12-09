@@ -4,6 +4,10 @@
 //! byte span inside the expression text, so the author (a model or the owner) can fix the exact
 //! construct. Code strings are an author-facing contract: prompts and fixtures quote them, so a
 //! rename is a breaking change.
+//!
+//! Validation refusals and run-time errors share this type. A run-time error (division by zero, an
+//! index out of range, an evaluation over its budget) fails the step, which takes its failure
+//! branch (technical specification 05 §1.4).
 
 use std::fmt;
 
@@ -56,6 +60,15 @@ pub enum Code {
     UnknownField,
     Type,
     Unguarded,
+    Input,
+    ZeroDivision,
+    Index,
+    ValueError,
+    Overflow,
+    Unsupported,
+    LimitSteps,
+    LimitSize,
+    Unchecked,
 }
 
 impl Code {
@@ -90,6 +103,15 @@ impl Code {
             Self::UnknownField => "n0.unknown_field",
             Self::Type => "n0.type",
             Self::Unguarded => "n0.unguarded_optional",
+            Self::Input => "n0.input",
+            Self::ZeroDivision => "n0.zero_division",
+            Self::Index => "n0.index",
+            Self::ValueError => "n0.value",
+            Self::Overflow => "n0.overflow",
+            Self::Unsupported => "n0.unsupported",
+            Self::LimitSteps => "n0.limit.steps",
+            Self::LimitSize => "n0.limit.size",
+            Self::Unchecked => "n0.unchecked",
         }
     }
 }

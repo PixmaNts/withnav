@@ -1,0 +1,71 @@
+C01	ACCEPT
+C02	ACCEPT
+C03	ACCEPT
+C04	ACCEPT
+C05	ACCEPT
+C06	ACCEPT
+C07	ACCEPT
+C08	ACCEPT
+C09	ACCEPT
+C10	ACCEPT
+C11	ACCEPT
+C12	ACCEPT
+C13	ACCEPT
+C14	REFUSE	n0.collection at [51..72]: list, dict and set displays are not supported
+C15	REFUSE	n0.collection at [51..72]: list, dict and set displays are not supported
+C16	ACCEPT
+C17	ACCEPT
+C18	ACCEPT
+C19	ACCEPT
+C20	ACCEPT
+C21	ACCEPT
+C22	ACCEPT
+C23	ACCEPT
+C24	ACCEPT
+C25	ACCEPT
+C26	ACCEPT
+C27	ACCEPT
+C28	ACCEPT
+C29	ACCEPT
+C30	ACCEPT
+accepted 28/30
+
+C01	PARSED	BoolOp
+C02	PARSED	BoolOp
+C03	PARSED	BoolOp
+C04	PARSED	Compare
+C05	PARSED	Compare
+C06	PARSED	BoolOp
+C07	PARSED	BoolOp
+C08	PARSED	BoolOp
+C09	PARSED	BoolOp
+C10	PARSED	BoolOp
+C11	PARSED	BoolOp
+C12	PARSED	BoolOp
+C13	PARSED	BoolOp
+C14	PARSED	BoolOp
+C15	PARSED	BoolOp
+C16	PARSED	BoolOp
+C17	PARSED	BoolOp
+C18	PARSED	BoolOp
+C19	PARSED	BoolOp
+C20	PARSED	BoolOp
+C21	PARSED	BoolOp
+C22	PARSED	BoolOp
+C23	PARSED	BoolOp
+C24	PARSED	BoolOp
+C25	PARSED	BoolOp
+C26	PARSED	BoolOp
+C27	PARSED	BoolOp
+C28	PARSED	BoolOp
+C29	PARSED	BoolOp
+C30	PARSED	BoolOp
+X1	ERROR	Unexpected token at the end of an expression at byte range 2..3
+X2	PARSED	Lambda
+X3	ERROR	Unexpected token at the end of an expression at byte range 1..2
+X4	ERROR	Expected an expression at byte range 0..1
+X5	PARSED	Name
+X6	PARSED	ListComp
+X7	PARSED	BinOp
+X8	PARSED	BinOp
+parsed 35/38

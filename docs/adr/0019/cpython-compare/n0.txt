@@ -1,0 +1,59 @@
+ACCEPT	(And (cmp (attr (name fields) amount_cents) IsNot None) (cmp (attr (name fields) amount_cents) Gt 10000))
+ACCEPT	(cmp (attr (name fields) supplier) IsNot None)
+ACCEPT	(And (cmp (attr (name fields) reference) IsNot None) (call StartsWith (attr (name fields) reference) "F-2026"))
+ACCEPT	(And (cmp (attr (name fields) due_date) IsNot None) (cmp (call DatesDay (attr (name fields) due_date)) Eq (call DatesDay (name now))))
+ACCEPT	(And (And (cmp (attr (name fields) due_date) IsNot None) (cmp 0 LtE (call DatesDaysBetween (call DatesDay (name now)) (call DatesDay (attr (name fields) due_date))))) (cmp (call DatesDaysBetween (call DatesDay (name now)) (call DatesDay (attr (name fields) due_date))) LtE 2))
+ACCEPT	(And (cmp (attr (name fields) items) IsNot None) (all (cmp (attr (name item) tax) Eq "TVA20") item (attr (name fields) items)))
+ACCEPT	(And (cmp (attr (name fields) items) IsNot None) (any (cmp (attr (name item) tax) Eq "TVA20") item (attr (name fields) items)))
+ACCEPT	(And (cmp (attr (name fields) currency) IsNot None) (cmp (attr (name fields) currency) In (list "EUR" "CHF" "USD")))
+ACCEPT	(And (And (And (cmp (attr (attr (name fields) event) start) IsNot None) (cmp (call DatesDay (attr (attr (name fields) event) start)) Eq (call DatesDay (name now)))) (cmp (attr (attr (name fields) event) all_day) IsNot None)) (not (attr (attr (name fields) event) all_day)))
+ACCEPT	(And (And (cmp (attr (attr (name fields) event) organizer) IsNot None) (cmp (attr (attr (name fields) event) attendees) IsNot None)) (cmp (attr (attr (name fields) event) organizer) In (attr (attr (name fields) event) attendees)))
+ACCEPT	(And (cmp (attr (attr (name fields) event) start) IsNot None) (cmp (call DatesHour (attr (attr (name fields) event) start)) Lt 10))
+ACCEPT	(And (cmp (attr (attr (name fields) event) weekday_declared) IsNot None) (cmp (attr (attr (name fields) event) weekday_declared) Eq (call DatesWeekday (name now))))
+ACCEPT	(And (And (And (cmp (index (name fields) "from") IsNot None) (cmp (index (name fields) "from") Eq "digest@news.example")) (cmp (attr (name fields) subject) IsNot None)) (cmp "AI news" In (attr (name fields) subject)))
+ACCEPT	(And (cmp (attr (name fields) subject) IsNot None) (call EndsWith (attr (name fields) subject) "news"))
+ACCEPT	(And (cmp (attr (name fields) subject) IsNot None) (cmp "AI" In (attr (name fields) subject)))
+ACCEPT	(And (And (And (And (cmp (attr (attr (name fields) service) state) IsNot None) (cmp (attr (attr (name fields) service) state) Eq "down")) (cmp (attr (attr (name fields) service) last_seen) IsNot None)) (cmp (call DatesDay (attr (attr (name fields) service) last_seen)) Eq (call DatesDay (name now)))) (cmp (call DatesHour (attr (attr (name fields) service) last_seen)) Lt 18))
+ACCEPT	(And (cmp (attr (attr (name fields) service) state) IsNot None) (cmp (attr (attr (name fields) service) state) Eq "down"))
+ACCEPT	(And (cmp (attr (name fields) alerts) IsNot None) (any (cmp (attr (name alert) severity) Eq "crit") alert (attr (name fields) alerts)))
+ACCEPT	(cmp (name x) In (list "a" 1))
+ACCEPT	(cmp (name x) NotIn (list 1 (neg 2) True None))
+ACCEPT	(And (cmp "a" In (list "a")) (name b))
+ACCEPT	(if (name c) (cmp (name x) In (list "a")) (name d))
+ACCEPT	(not (cmp (name x) In (list "EUR")))
+ACCEPT	(Or (cmp (name x) In (list "a")) (cmp (name y) In (list 1 2 3)))
+ACCEPT	(cmp (name a) Lt (name b) Lt (name c))
+ACCEPT	(cmp 0 Lt (name x) Lt 10 Eq (name y))
+ACCEPT	(Or (name a) (And (name b) (name c)))
+ACCEPT	(not (cmp (name a) Eq (name b)))
+ACCEPT	(FloorDiv (neg 7) 2)
+ACCEPT	(Sub (Add (Div 7 2) (Mod (Mul 3 4) 5)) 1)
+ACCEPT	(if (name b) (name a) (if (name d) (name c) (name e)))
+ACCEPT	(cmp (name x) IsNot None)
+ACCEPT	(call StartsWith (call Lower (name s)) "inv")
+ACCEPT	(cmp (call DatesDaysBetween (name now) (attr (name f) due)) LtE 3)
+ACCEPT	(any (attr (name t) paid) t (name tasks))
+ACCEPT	(all (not (attr (name t) late)) t (name tasks))
+ACCEPT	(call EndsWith (index (name mail) "from") "@x")
+ACCEPT	(attr (index (attr (name match) tasks) 0) title)
+ACCEPT	(neg (neg (name x)))
+ACCEPT	(index (name x) (neg 1))
+ACCEPT	(cmp "tab\t" Eq "it's\n")
+ACCEPT	(name a)
+ACCEPT	(And (name a) (name b))
+ACCEPT	(cmp (name x) In (list (neg 0)))
+REFUSE	n0.collection
+REFUSE	n0.collection
+REFUSE	n0.collection
+REFUSE	n0.collection
+REFUSE	n0.collection
+REFUSE	n0.collection
+REFUSE	n0.collection
+REFUSE	n0.collection
+REFUSE	n0.chained_comparison
+REFUSE	n0.collection
+REFUSE	n0.collection
+ACCEPT	(cmp (name x) In (list 1 (neg 2) None))
+REFUSE	n0.statement
+REFUSE	n0.collection
+REFUSE	n0.collection

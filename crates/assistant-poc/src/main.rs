@@ -306,6 +306,15 @@ async fn page() -> impl IntoResponse {
     (
         StatusCode::OK,
         [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        include_str!("../web/dist-single/index.html"),
+    )
+        .into_response()
+}
+
+async fn legacy_page() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
         include_str!("page.html"),
     )
         .into_response()
@@ -314,6 +323,7 @@ async fn page() -> impl IntoResponse {
 fn app(shared: Shared) -> Router {
     Router::new()
         .route("/", get(page))
+        .route("/legacy", get(legacy_page))
         .route("/api/state", get(state))
         .route("/api/run", post(run))
         .route("/api/propose", post(propose))

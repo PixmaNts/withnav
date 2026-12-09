@@ -109,6 +109,13 @@ def main():
     port = free_port()
     proc = start(port)
     try:
+        with urlopen(f"http://127.0.0.1:{port}/", timeout=4) as response:
+            page = response.read().decode()
+            assert response.headers.get_content_type() == "text/html"
+        assert page == (ROOT / "crates/assistant-poc/web/dist-single/index.html").read_text()
+        assert "/api/state" in page
+        with urlopen(f"http://127.0.0.1:{port}/legacy", timeout=4) as response:
+            assert response.read().decode() == (ROOT / "crates/assistant-poc/src/page.html").read_text()
         assert not request(port, "/api/state")["model_configured"]
         request(port, "/api/propose", {"message": "Bonjour"}, 503)
     finally:

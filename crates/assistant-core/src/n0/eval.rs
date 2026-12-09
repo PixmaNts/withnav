@@ -14,11 +14,13 @@
 //! CPython integers are unbounded; N0 holds 64 bits and fails the step on overflow instead of
 //! computing a different value.
 
+use super::dates::{self, PARIS, Zone};
 use super::diagnostics::{Code, Diagnostic, Span};
 use super::syntax::{BinOp, CmpOp, Expr, Function, Kind, Logic};
 use super::value::Value;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use time::OffsetDateTime;
 
 /// Evaluation bounds. A caller may lower them, never raise them.
@@ -39,17 +41,27 @@ impl Default for Limits {
     }
 }
 
-/// The values an expression may read: the visible results and `now`, the trigger time.
+/// The values an expression may read: the visible results and `now`, the trigger time, plus the
+/// configured time zone of the `dates` functions (Europe/Paris unless set).
 #[derive(Clone, Debug)]
 pub struct Env {
     values: BTreeMap<String, Value>,
+    zone: Arc<dyn Zone>,
 }
 
 impl Env {
     pub fn new(results: BTreeMap<String, Value>, now: OffsetDateTime) -> Self {
         let mut values = results;
         values.insert("now".into(), Value::DateTime(now));
-        Self { values }
+        Self {
+            values,
+            zone: Arc::new(PARIS),
+        }
+    }
+
+    pub fn with_zone(mut self, zone: Arc<dyn Zone>) -> Self {
+        self.zone = zone;
+        self
     }
 }
 
@@ -333,6 +345,15 @@ impl Evaluator<'_> {
         args: Vec<Value>,
         span: Span,
     ) -> Result<Value, Diagnostic> {
+        if matches!(
+            function,
+            Function::DatesDay
+                | Function::DatesDaysBetween
+                | Function::DatesWeekday
+                | Function::DatesHour
+        ) {
+            return dates::call(function, &args, self.env.zone.as_ref(), span);
+        }
         let mut args = receiver.into_iter().chain(args);
         let subject = args.next().unwrap_or(Value::None);
         let second = args.next();
@@ -354,8 +375,22 @@ impl Evaluator<'_> {
             (Function::Int, Value::Int(n)) => Value::Int(n),
             (Function::Int, Value::Float(f)) => Value::Int(float_to_int(f.trunc(), span)?),
             (Function::Int, Value::Str(s)) => Value::Int(parse_int(&s, span)?),
-            (Function::Lower, Value::Str(s)) => self.string(s.to_lowercase(), span)?,
-            (Function::Upper, Value::Str(s)) => self.string(s.to_uppercase(), span)?,
+            (function @ (Function::Lower | Function::Upper), Value::Str(s)) => {
+                // Scanning and mapping are paid by the input's size before they run.
+                self.charge(1 + s.len() / 64, span)?;
+                let sigma = function == Function::Lower && sigma_divergent(&s);
+                if case_divergent(&s) || sigma {
+                    let message =
+                        "this text holds a character whose case mapping differs from CPython";
+                    return Err(error(Code::Unsupported, message, span));
+                }
+                let mapped = if function == Function::Lower {
+                    s.to_lowercase()
+                } else {
+                    s.to_uppercase()
+                };
+                self.string(mapped, span)?
+            }
             (Function::StartsWith, Value::Str(s)) => match second {
                 Some(Value::Str(prefix)) => Value::Bool(s.starts_with(&prefix)),
                 _ => return Err(unchecked(span, "a non-string prefix")),
@@ -364,19 +399,101 @@ impl Evaluator<'_> {
                 Some(Value::Str(suffix)) => Value::Bool(s.ends_with(&suffix)),
                 _ => return Err(unchecked(span, "a non-string suffix")),
             },
-            (
-                Function::DatesDay
-                | Function::DatesDaysBetween
-                | Function::DatesWeekday
-                | Function::DatesHour,
-                _,
-            ) => {
-                let message = "the dates module is not available yet";
-                return Err(error(Code::Unsupported, message, span));
-            }
             _ => return Err(unchecked(span, "this argument")),
         })
     }
+}
+
+/// Code points whose single-character `upper()` or `lower()` differs between Rust's standard
+/// library and CPython 3.14.10, measured over every code point on 2026-12-09 with rustc 1.100.1:
+/// the toolchain carries Unicode 18.0 tables and CPython 16.0, so newer case pairs (U+A7CE,
+/// U+16EA0...) and two older letters Rust now uppercases (U+0277, U+027C) map differently.
+/// Case-mapping text containing one would return a different string from CPython, so it fails the
+/// step instead. Inclusive ranges, sorted; `tests/n0` checks the list against CPython's mapping of
+/// every code point.
+const CASE_DIVERGENT: &[(char, char)] = &[
+    ('\u{277}', '\u{277}'),
+    ('\u{27c}', '\u{27c}'),
+    ('\u{a7ce}', '\u{a7cf}'),
+    ('\u{a7d2}', '\u{a7d5}'),
+    ('\u{a7dd}', '\u{a7dd}'),
+    ('\u{a7e2}', '\u{a7e2}'),
+    ('\u{ab4b}', '\u{ab4c}'),
+    ('\u{ab6c}', '\u{ab6d}'),
+    ('\u{16ea0}', '\u{16eb8}'),
+    ('\u{16ebb}', '\u{16ed3}'),
+    ('\u{1df40}', '\u{1df41}'),
+    ('\u{1df48}', '\u{1df4b}'),
+    ('\u{1df4d}', '\u{1df4e}'),
+    ('\u{1df51}', '\u{1df52}'),
+    ('\u{1df68}', '\u{1df6f}'),
+    ('\u{1df72}', '\u{1df7f}'),
+    ('\u{1df95}', '\u{1df95}'),
+];
+
+/// Code points whose Cased or Case_Ignorable property differs between the same two Unicode
+/// versions. `lower()` writes a capital sigma as a final `ς` or a medial `σ` depending on the
+/// letters around it (`"ʕΣ".lower()` is `ʕς` in CPython 3.14.10, `ʕσ` in Rust 1.100.1), so text
+/// holding Σ and one of these may differ. Measured 2026-12-09 over every code point placed before
+/// and after Σ; `tests/n0` checks the list.
+const SIGMA_DIVERGENT: &[(char, char)] = &[
+    ('\u{295}', '\u{295}'),
+    ('\u{558}', '\u{558}'),
+    ('\u{58b}', '\u{58c}'),
+    ('\u{5c8}', '\u{5c9}'),
+    ('\u{b53}', '\u{b54}'),
+    ('\u{1acf}', '\u{1af0}'),
+    ('\u{208f}', '\u{208f}'),
+    ('\u{209d}', '\u{209f}'),
+    ('\u{a7ce}', '\u{a7cf}'),
+    ('\u{a7d2}', '\u{a7d2}'),
+    ('\u{a7d4}', '\u{a7d4}'),
+    ('\u{a7dd}', '\u{a7dd}'),
+    ('\u{a7e2}', '\u{a7e2}'),
+    ('\u{a7f1}', '\u{a7f1}'),
+    ('\u{ab6c}', '\u{ab6d}'),
+    ('\u{107bb}', '\u{107bf}'),
+    ('\u{10ec5}', '\u{10ec5}'),
+    ('\u{10ec9}', '\u{10ecf}'),
+    ('\u{10ef0}', '\u{10efb}'),
+    ('\u{11b60}', '\u{11b60}'),
+    ('\u{11b62}', '\u{11b64}'),
+    ('\u{11b66}', '\u{11b66}'),
+    ('\u{11dd9}', '\u{11dd9}'),
+    ('\u{11df0}', '\u{11df0}'),
+    ('\u{16ea0}', '\u{16eb8}'),
+    ('\u{16ebb}', '\u{16ed3}'),
+    ('\u{16ff2}', '\u{16ff3}'),
+    ('\u{1d127}', '\u{1d128}'),
+    ('\u{1d25b}', '\u{1d25c}'),
+    ('\u{1d6a6}', '\u{1d6a6}'),
+    ('\u{1df1f}', '\u{1df24}'),
+    ('\u{1df2b}', '\u{1df7f}'),
+    ('\u{1df90}', '\u{1df96}'),
+    ('\u{1dfcd}', '\u{1dfff}'),
+    ('\u{1e6e3}', '\u{1e6e3}'),
+    ('\u{1e6e6}', '\u{1e6e6}'),
+    ('\u{1e6ee}', '\u{1e6ef}'),
+    ('\u{1e6f5}', '\u{1e6f5}'),
+    ('\u{1e6ff}', '\u{1e6ff}'),
+];
+
+fn sigma_divergent(text: &str) -> bool {
+    text.contains('\u{3a3}')
+        && text.chars().any(|c| {
+            SIGMA_DIVERGENT
+                .iter()
+                .any(|(low, high)| (*low..=*high).contains(&c))
+        })
+}
+
+fn case_divergent(text: &str) -> bool {
+    text.chars().any(|c| {
+        c >= CASE_DIVERGENT[0].0
+            && CASE_DIVERGENT
+                .iter()
+                .any(|(low, high)| (*low..=*high).contains(&c))
+    })
 }
 
 fn base_span(expr: &Expr) -> Span {

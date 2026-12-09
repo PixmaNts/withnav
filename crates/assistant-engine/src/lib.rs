@@ -5,6 +5,7 @@
 )]
 
 mod admission;
+pub mod cards;
 pub mod effects;
 mod guard;
 pub mod history;

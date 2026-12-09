@@ -1,12 +1,13 @@
 /* The mail table: sticky headers while it scrolls, and a stacked card per mail when its own width is narrow
    (container query, so it follows the space it really has, not the device). */
 .mail-table table { inline-size: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fs-body); }
-.mail-table table { min-inline-size: 68rem; }
+.mail-table table { min-inline-size: 76rem; }
 .mail-table :is(th, td) { padding: 0.5rem 0.75rem; text-align: start; vertical-align: top; border-block-end: 1px solid var(--border); overflow-wrap: break-word; }
-.mail-table td:nth-child(2) { min-inline-size: 12rem; max-inline-size: 18rem; overflow-wrap: anywhere; }
-.mail-table td:nth-child(6) { min-inline-size: 8rem; }
-.mail-table td:nth-child(8) { min-inline-size: 12rem; }
-.mail-table td:nth-child(9) { min-inline-size: 9rem; }
+.mail-table td.c-sender { min-inline-size: 12rem; max-inline-size: 18rem; overflow-wrap: anywhere; }
+.mail-table td.c-vendor { min-inline-size: 8rem; }
+.mail-table td.c-account { min-inline-size: 8rem; max-inline-size: 12rem; }
+.mail-table td.c-error { min-inline-size: 12rem; }
+.mail-table td.c-sent { min-inline-size: 11rem; }
 .mail-table thead th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--muted); color: var(--muted-foreground); font-size: var(--fs-meta); font-weight: 500; white-space: nowrap; }
 .mail-table tbody th { min-inline-size: 14rem; max-inline-size: 22rem; position: sticky; inset-inline-start: 0; background: var(--card); box-shadow: inset -1px 0 var(--border); }
 .mail-table thead th:first-child { inset-inline-start: 0; z-index: 2; }
@@ -16,7 +17,7 @@
 @container (width < 44rem) {
   .mail-table :is(table, thead, tbody, tr, th, td) { display: block; }
   .mail-table table { min-inline-size: 0; }
-  .mail-table :is(th, td):is(*, :nth-child(n)) { min-inline-size: 0; max-inline-size: none; }
+  .mail-table :is(th, td):is(*, [class]) { min-inline-size: 0; max-inline-size: none; }
   .mail-table thead { display: none; }
   .mail-table tbody tr { padding: 0.75rem 1rem; border-block-end: 1px solid var(--border); }
   .mail-table tbody tr:last-child { border-block-end: 0; }

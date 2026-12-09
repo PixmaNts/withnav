@@ -75,6 +75,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const proposingRef = useRef(false)
   const decidingRef = useRef(false)
   const cardsRef = useRef(cards)
+  const mailCountRef = useRef(0)
+  mailCountRef.current = app?.mails.length ?? 0
   currentRef.current = current
   cardsRef.current = cards
   const deciding = Object.values(cards).some((c) => c.state === "sending")
@@ -179,7 +181,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [refresh])
 
   const readMail = useCallback(async (days: number, limit: number) => {
-    setMail((m) => ({ ...m, busy: true, note: { tone: "info", text: `Lecture des mails des ${days} derniers jours (${limit} au plus), puis classement par le modèle, un mail à la fois…` } }))
+    setMail((m) => ({ ...m, busy: true, note: { tone: "info", text: `Lecture des mails des ${days} derniers jours (${limit} au plus par compte et par dossier), puis classement par le modèle, un mail à la fois…` } }))
+    const before = mailCountRef.current
     const r = await api.readMail(days, limit)
     if (!r.ok) {
       const note = r.uncertain ? await unknownOutcome("Lecture des mails", r.error) : { tone: "bad" as const, text: `Lecture impossible : ${r.error}` }
@@ -187,16 +190,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return
     }
     setApp(r.value)
+    // The answer holds every mail saved so far, not only this read: a mail read again is updated in place.
     const n = r.value.mails.length
+    const added = Math.max(0, n - before)
     const failed = r.value.mails.filter((x) => x.error).length
+    const total = `${n} mail${s(n)} enregistré${s(n)} au total`
     setMail({
       busy: false,
       read: true,
       note: !n
-        ? { tone: "ok", text: "Aucun mail trouvé sur cette période." }
-        : failed
-          ? { tone: "bad", text: `${n} mail${s(n)} lu${s(n)}, dont ${failed} en erreur (voir la colonne Erreur).` }
-          : { tone: "ok", text: `${n} mail${s(n)} lu${s(n)} et classé${s(n)}.` },
+        ? { tone: "ok", text: "Lecture terminée : aucun mail trouvé sur cette période." }
+        : { tone: failed ? "bad" : "ok", text: `Lecture terminée : ${added ? `${added} nouveau${added > 1 ? "x" : ""}` : "aucun nouveau mail"}, ${total}${failed ? `, dont ${failed} en erreur (voir la colonne Erreur)` : ""}. Les mails relus sont mis à jour à leur place.` },
     })
   }, [unknownOutcome])
 

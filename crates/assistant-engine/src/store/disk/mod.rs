@@ -2,6 +2,8 @@
 
 use std::{io, path::Path};
 
+pub(crate) mod real;
+
 /// 500 MB, with one MB equal to 1,000,000 bytes.
 const MINIMUM_FREE_BYTES: u128 = 500_000_000;
 
@@ -43,7 +45,7 @@ impl DiskFloor {
     }
 
     /// Sample at the boundary where a decision is needed; do not cache this result.
-    pub(crate) fn check(probe: &impl DiskProbe, database: &Path) -> Self {
+    pub(crate) fn check(probe: &(impl DiskProbe + ?Sized), database: &Path) -> Self {
         match probe.sample(database) {
             Ok(sample) => {
                 let required_bytes = MINIMUM_FREE_BYTES.max(u128::from(sample.database_bytes) * 3);
@@ -66,3 +68,34 @@ impl DiskFloor {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod real_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn filesystem_probe_counts_wal_and_reports_user_available_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.db");
+        std::fs::write(&path, [0; 7]).unwrap();
+        let mut wal = std::fs::File::create(dir.path().join("engine.db-wal")).unwrap();
+        wal.write_all(&[0; 11]).unwrap();
+        let sample = real::FilesystemProbe.sample(&path).unwrap();
+        assert_eq!(sample.database_bytes, 18);
+        assert!(sample.available_bytes > 0);
+        std::os::unix::fs::symlink(&path, dir.path().join("link.db")).unwrap();
+        assert_eq!(
+            real::FilesystemProbe
+                .sample(&dir.path().join("link.db"))
+                .unwrap()
+                .database_bytes,
+            18
+        );
+        assert!(
+            real::FilesystemProbe
+                .sample(&dir.path().join("missing"))
+                .is_err()
+        );
+    }
+}

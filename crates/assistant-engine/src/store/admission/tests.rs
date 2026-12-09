@@ -1,5 +1,60 @@
 #![allow(clippy::disallowed_macros)]
 use super::*;
+struct Plenty;
+impl DiskProbe for Plenty {
+    fn sample(&self, _: &std::path::Path) -> std::io::Result<super::super::disk::DiskSample> {
+        Ok(super::super::disk::DiskSample {
+            database_bytes: 1,
+            available_bytes: u64::MAX,
+        })
+    }
+}
+
+#[tokio::test]
+async fn disk_floor_refuses_before_event_or_callback() {
+    struct Probe(bool);
+    impl DiskProbe for Probe {
+        fn sample(&self, _: &std::path::Path) -> std::io::Result<super::super::disk::DiskSample> {
+            if self.0 {
+                Err(std::io::Error::other("probe failed"))
+            } else {
+                Ok(super::super::disk::DiskSample {
+                    database_bytes: 1,
+                    available_bytes: 499_999_999,
+                })
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
+        .unwrap();
+    db.execute_batch("CREATE TABLE fixture_credentials(id TEXT, version INTEGER, source_id TEXT, active INTEGER, accepts_new INTEGER); INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO fixture_credentials VALUES('key',1,'s',1,1);").unwrap();
+    let store = Store::start_writer(path, db, 4).unwrap();
+    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for fail in [false, true] {
+        let flag = called.clone();
+        let result = store
+            .admit_batch_with_probe(
+                proof(),
+                vec![ParsedEvent::parse(EVENT).unwrap()],
+                Arc::new(TestClock(AtomicI64::new(1_000_000))),
+                Arc::new(TestPolicy),
+                Arc::new(Probe(fail)),
+                move |_| flag.store(true, Ordering::SeqCst),
+            )
+            .await;
+        assert!(matches!(result, Err(BatchError::DiskFloor(_))));
+    }
+    assert!(!called.load(Ordering::SeqCst));
+    let db = open_reader(&store.path).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM event", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
 
 #[test]
 fn internal_admission_outcomes_map_without_leaking_conflict_id() {
@@ -58,11 +113,12 @@ async fn admission_callback_preserves_validation_errors() {
     let results = Arc::new(std::sync::Mutex::new(Vec::new()));
     let saved = results.clone();
     store
-        .admit_batch(
+        .admit_batch_with_probe(
             proof(),
             vec![ParsedEvent::parse(EVENT).unwrap()],
             Arc::new(TestClock(AtomicI64::new(1_000_000))),
             Arc::new(InvalidPolicy),
+            Arc::new(Plenty),
             move |out| *saved.lock().unwrap() = out.to_vec(),
         )
         .await
@@ -369,7 +425,7 @@ async fn admission_fans_out_and_releases_held() {
     let ack = Arc::new(std::sync::Mutex::new(Vec::new()));
     let result = ack.clone();
     store
-        .admit_batch(
+        .admit_batch_with_probe(
             proof(),
             vec![
                 ParsedEvent::parse(EVENT).unwrap(),
@@ -377,6 +433,7 @@ async fn admission_fans_out_and_releases_held() {
             ],
             Arc::new(TestClock(AtomicI64::new(1_000_000))),
             Arc::new(TestPolicy),
+            Arc::new(Plenty),
             move |outcomes| *result.lock().unwrap() = outcomes.to_vec(),
         )
         .await
@@ -479,7 +536,7 @@ async fn failed_batch_rolls_back_events_and_skips_callback() {
         br#"{"id":"new","kind":"mail.received@1","occurred":"2026-12-03T13:02:00Z","payload":{}}"#;
     assert!(
         store
-            .admit_batch(
+            .admit_batch_with_probe(
                 proof(),
                 vec![
                     ParsedEvent::parse(EVENT).unwrap(),
@@ -487,6 +544,7 @@ async fn failed_batch_rolls_back_events_and_skips_callback() {
                 ],
                 Arc::new(TestClock(AtomicI64::new(1_000_000))),
                 Arc::new(FailSecond),
+                Arc::new(Plenty),
                 move |_| {
                     flag.store(true, Ordering::SeqCst);
                 }
@@ -521,11 +579,12 @@ async fn admission_sequence_survives_deleting_newest_event() {
     let result = Arc::new(std::sync::Mutex::new(Vec::new()));
     let saved = result.clone();
     store
-        .admit_batch(
+        .admit_batch_with_probe(
             proof(),
             vec![ParsedEvent::parse(EVENT).unwrap()],
             Arc::new(TestClock(AtomicI64::new(1_000_000))),
             Arc::new(TestPolicy),
+            Arc::new(Plenty),
             move |out| *saved.lock().unwrap() = out.to_vec(),
         )
         .await
@@ -575,11 +634,12 @@ fn admission_atomic_across_process_stop() {
             .build()
             .unwrap();
         runtime
-            .block_on(store.admit_batch(
+            .block_on(store.admit_batch_with_probe(
                 proof(),
                 vec![ParsedEvent::parse(EVENT).unwrap()],
                 Arc::new(TestClock(AtomicI64::new(1_000_000))),
                 Arc::new(TestPolicy),
+                Arc::new(Plenty),
                 |_| {
                     park("ADMISSION_AFTER_COMMIT").unwrap();
                 },
@@ -633,11 +693,12 @@ fn admission_atomic_across_process_stop() {
         let ack = Arc::new(std::sync::Mutex::new(Vec::new()));
         let saved = ack.clone();
         runtime
-            .block_on(store.admit_batch(
+            .block_on(store.admit_batch_with_probe(
                 proof(),
                 vec![ParsedEvent::parse(EVENT).unwrap()],
                 Arc::new(TestClock(AtomicI64::new(1_000_000))),
                 Arc::new(TestPolicy),
+                Arc::new(Plenty),
                 move |results| *saved.lock().unwrap() = results.to_vec(),
             ))
             .unwrap();

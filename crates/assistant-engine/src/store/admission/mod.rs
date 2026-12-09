@@ -202,14 +202,40 @@ impl Store {
     where
         F: FnOnce(&[Admission<String>]) + Send + 'static,
     {
+        #[cfg(not(unix))]
         let path = self.path.clone();
+        #[cfg(unix)]
+        let identity = self.disk_identity.clone();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,
                 Err(error) => return Ok(Err(BatchError::Clock(error))),
             };
             // Low space blocks the whole admission boundary, including retries.
-            let floor = DiskFloor::check(probe.as_ref(), &path);
+            #[cfg(unix)]
+            let identity_check = || {
+                identity
+                    .as_ref()
+                    .map_err(|error| {
+                        std::io::Error::other(format!(
+                            "open database identity unavailable: {error}"
+                        ))
+                    })?
+                    .check(tx)
+            };
+            #[cfg(unix)]
+            if let Err(error) = identity_check() {
+                return Ok(Err(BatchError::DiskFloor(DiskFloor::Unavailable(error))));
+            }
+            #[cfg(unix)]
+            let measured_path = identity.as_ref().expect("checked identity").original_path();
+            #[cfg(not(unix))]
+            let measured_path = path.as_path();
+            let floor = DiskFloor::check(probe.as_ref(), measured_path);
+            #[cfg(unix)]
+            if let Err(error) = identity_check() {
+                return Ok(Err(BatchError::DiskFloor(DiskFloor::Unavailable(error))));
+            }
             if !floor.is_sufficient() {
                 return Ok(Err(BatchError::DiskFloor(floor)));
             }

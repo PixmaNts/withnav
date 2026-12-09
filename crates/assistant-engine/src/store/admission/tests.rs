@@ -140,6 +140,107 @@ const EVENT: &[u8] = br#"{"id":"id1","kind":"mail.received@1","occurred":"2026-1
 const SAME: &[u8] = br#"{"payload":{"a":1,"b":2},"occurred":"2026-12-03T13:02:00Z","kind":"mail.received@1","id":"id1"}"#;
 const CHANGED: &[u8] = br#"{"id":"id1","kind":"mail.received@1","occurred":"2026-12-03T13:02:00Z","payload":{"b":3,"a":1}}"#;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn disk_floor_refuses_changed_open_writer_identity_and_counts_real_wal() {
+    use crate::store::disk::{DiskProbe, real::FilesystemProbe};
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    for case in ["file-link", "replacement", "directory-link"] {
+        let root = dir.path().join(case);
+        std::fs::create_dir_all(root.join("original")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        let target = root.join("original/engine.db");
+        let other = root.join("other/engine.db");
+        let initial = open_writer(&target).unwrap();
+        initial
+            .execute_batch(
+                "CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('original');",
+            )
+            .unwrap();
+        let other_db = open_writer(&other).unwrap();
+        other_db
+            .execute_batch(
+                "CREATE TABLE marker(value TEXT); INSERT INTO marker VALUES ('replacement');",
+            )
+            .unwrap();
+        drop(other_db);
+        let path = match case {
+            "file-link" => {
+                let p = root.join("engine.db");
+                symlink(&target, &p).unwrap();
+                p
+            }
+            "directory-link" => {
+                let link = root.join("current");
+                symlink(root.join("original"), &link).unwrap();
+                link.join("engine.db")
+            }
+            _ => target.clone(),
+        };
+        drop(initial);
+        let db = open_writer(&path).unwrap();
+        db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
+            .unwrap();
+        db.execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
+            .unwrap();
+        db.execute_batch("INSERT INTO source(id,kind) VALUES ('s','webhook');")
+            .unwrap();
+        let resolved = std::fs::canonicalize(&path).unwrap();
+        let wal = resolved.with_file_name("engine.db-wal");
+        assert!(
+            std::fs::metadata(&wal).unwrap().len() > 0,
+            "real SQLite WAL missing for {case}"
+        );
+        let sample = FilesystemProbe.sample(&path).unwrap();
+        assert_eq!(
+            sample.database_bytes,
+            std::fs::metadata(&resolved).unwrap().len() + std::fs::metadata(&wal).unwrap().len()
+        );
+        let store = Store::start_writer(path.clone(), db, 4).unwrap();
+        match case {
+            "file-link" => {
+                std::fs::remove_file(&path).unwrap();
+                symlink(&other, &path).unwrap();
+            }
+            "directory-link" => {
+                let link = root.join("current");
+                std::fs::remove_file(&link).unwrap();
+                symlink(root.join("other"), link).unwrap();
+            }
+            _ => {
+                std::fs::rename(&target, root.join("original/saved.db")).unwrap();
+                std::fs::rename(&other, &target).unwrap();
+            }
+        }
+        let result = store
+            .admit_batch_with_probe(
+                proof(),
+                vec![ParsedEvent::parse(EVENT).unwrap()],
+                Arc::new(TestClock(AtomicI64::new(1_000_000))),
+                Arc::new(TestPolicy),
+                Arc::new(FilesystemProbe),
+                |_| panic!("changed path must not acknowledge"),
+            )
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(BatchError::DiskFloor(DiskFloor::Unavailable(_)))
+            ),
+            "{case}: {result:?}"
+        );
+        let marker: String = store
+            .write(|tx| tx.query_row("SELECT value FROM marker", [], |row| row.get(0)))
+            .await
+            .unwrap();
+        assert_eq!(
+            marker, "original",
+            "writer must remain attached to the original file"
+        );
+    }
+}
+
 struct TestClock(AtomicI64);
 impl Clock for TestClock {
     fn now(&self) -> std::time::SystemTime {

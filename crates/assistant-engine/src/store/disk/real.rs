@@ -5,6 +5,83 @@ use super::{DiskProbe, DiskSample};
 use std::fs;
 use std::{io, path::Path};
 
+#[cfg(unix)]
+use std::{os::unix::fs::MetadataExt, path::PathBuf};
+
+/// Best-effort pathname identity checked against SQLite's open file at startup.
+/// These path checks are not atomic with filesystem changes; a privileged actor
+/// can swap and restore paths during sampling. This is not a filesystem lock.
+#[cfg(unix)]
+#[derive(Clone)]
+pub(crate) struct DatabaseIdentity {
+    original: PathBuf,
+    resolved: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+#[cfg(unix)]
+fn unchanged(connection: &rusqlite::Connection) -> io::Result<()> {
+    let mut moved = -1;
+    connection
+        .file_control(
+            Some(rusqlite::MAIN_DB),
+            rusqlite::FileControl::HasMoved(&mut moved),
+        )
+        .map_err(io::Error::other)?;
+    if moved != 0 {
+        return Err(io::Error::other(
+            "open database identity unavailable or changed",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+impl DatabaseIdentity {
+    pub(crate) fn original_path(&self) -> &Path {
+        &self.original
+    }
+    pub(crate) fn capture(connection: &rusqlite::Connection, original: &Path) -> io::Result<Self> {
+        let original = if original.is_absolute() {
+            original.to_owned()
+        } else {
+            std::env::current_dir()?.join(original)
+        };
+        let resolved = fs::canonicalize(&original)?;
+        let sqlite_path = connection
+            .path()
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| io::Error::other("SQLite database path unavailable"))?;
+        if fs::canonicalize(sqlite_path)? != resolved {
+            return Err(io::Error::other(
+                "SQLite and requested database paths differ",
+            ));
+        }
+        unchanged(connection)?;
+        let metadata = fs::metadata(&resolved)?;
+        unchanged(connection)?;
+        Ok(Self {
+            original,
+            resolved,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    pub(crate) fn check(&self, connection: &rusqlite::Connection) -> io::Result<()> {
+        unchanged(connection)?;
+        if fs::canonicalize(&self.original)? != self.resolved {
+            return Err(io::Error::other("database path changed"));
+        }
+        let metadata = fs::metadata(&self.resolved)?;
+        if metadata.dev() != self.device || metadata.ino() != self.inode {
+            return Err(io::Error::other("database file identity changed"));
+        }
+        unchanged(connection)
+    }
+}
+
 pub(crate) struct FilesystemProbe;
 
 impl DiskProbe for FilesystemProbe {

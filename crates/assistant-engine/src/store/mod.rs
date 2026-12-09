@@ -67,6 +67,8 @@ struct Metrics {
 #[derive(Clone)]
 pub(crate) struct Store {
     path: Arc<PathBuf>,
+    #[cfg(unix)]
+    disk_identity: std::result::Result<disk::real::DatabaseIdentity, String>,
     sender: mpsc::Sender<Job>,
     metrics: Arc<Metrics>,
 }
@@ -85,6 +87,9 @@ impl Store {
     }
 
     fn start_writer(path: PathBuf, connection: Connection, capacity: usize) -> Result<Self> {
+        #[cfg(unix)]
+        let disk_identity = disk::real::DatabaseIdentity::capture(&connection, &path)
+            .map_err(|error| error.to_string());
         drop(open_reader(&path)?);
         let (sender, mut receiver) = mpsc::channel::<Job>(capacity);
         let metrics = Arc::new(Metrics::default());
@@ -105,6 +110,8 @@ impl Store {
             .map_err(StoreError::Thread)?;
         Ok(Self {
             path: Arc::new(path),
+            #[cfg(unix)]
+            disk_identity,
             sender,
             metrics,
         })

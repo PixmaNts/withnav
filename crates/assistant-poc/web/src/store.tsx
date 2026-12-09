@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { api, type AppState, type Json, type Proposal, type Workflow } from "./api"
+import { api, type AppState, type Digest, type DigestFailure, type Json, type Proposal, type Workflow } from "./api"
 
 export type Tone = "ok" | "bad" | "info" | "muted"
 export type Note = { text: string; tone: Tone }
@@ -24,6 +24,9 @@ export type Card = {
 
 type Activity = { busy: boolean; note: Note | null }
 
+/** The latest digest asked from this tab; kept here so it survives a change of screen, never saved. */
+export type DigestView = { busy: boolean; result: { ok: true; value: Digest; at: number } | (DigestFailure & { at: number }) | null }
+
 type Store = {
   app: AppState | null
   load: "loading" | "ready" | "error"
@@ -47,6 +50,8 @@ type Store = {
   runReplay: () => Promise<void>
   event: Activity
   runEvent: (kind: string, payload: { [key: string]: Json }) => Promise<boolean>
+  digest: DigestView
+  runDigest: () => Promise<void>
 }
 
 const Ctx = createContext<Store | null>(null)
@@ -69,12 +74,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [mail, setMail] = useState<Store["mail"]>({ busy: false, note: null, read: false })
   const [replay, setReplay] = useState<Activity>({ busy: false, note: null })
   const [event, setEvent] = useState<Activity>({ busy: false, note: null })
+  const [digest, setDigest] = useState<DigestView>({ busy: false, result: null })
+  const digestRef = useRef(false)
   const seq = useRef(0)
   // Refs hold the truth between awaits: two clicks in one frame must not both pass the guards.
   const currentRef = useRef<number | null>(null)
   const proposingRef = useRef(false)
   const decidingRef = useRef(false)
   const cardsRef = useRef(cards)
+  const mailCountRef = useRef(0)
+  mailCountRef.current = app?.mails.length ?? 0
   currentRef.current = current
   cardsRef.current = cards
   const deciding = Object.values(cards).some((c) => c.state === "sending")
@@ -179,7 +188,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [refresh])
 
   const readMail = useCallback(async (days: number, limit: number) => {
-    setMail((m) => ({ ...m, busy: true, note: { tone: "info", text: `Lecture des mails des ${days} derniers jours (${limit} au plus), puis classement par le modèle, un mail à la fois…` } }))
+    setMail((m) => ({ ...m, busy: true, note: { tone: "info", text: `Lecture des mails des ${days} derniers jours (${limit} au plus par compte et par dossier), puis classement par le modèle, un mail à la fois…` } }))
+    const before = mailCountRef.current
     const r = await api.readMail(days, limit)
     if (!r.ok) {
       const note = r.uncertain ? await unknownOutcome("Lecture des mails", r.error) : { tone: "bad" as const, text: `Lecture impossible : ${r.error}` }
@@ -187,21 +197,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return
     }
     setApp(r.value)
+    // The answer holds every mail saved so far, not only this read: a mail read again is updated in place.
     const n = r.value.mails.length
+    const added = Math.max(0, n - before)
     const failed = r.value.mails.filter((x) => x.error).length
+    const total = `${n} mail${s(n)} enregistré${s(n)} au total`
     setMail({
       busy: false,
       read: true,
       note: !n
-        ? { tone: "ok", text: "Aucun mail trouvé sur cette période." }
-        : failed
-          ? { tone: "bad", text: `${n} mail${s(n)} lu${s(n)}, dont ${failed} en erreur (voir la colonne Erreur).` }
-          : { tone: "ok", text: `${n} mail${s(n)} lu${s(n)} et classé${s(n)}.` },
+        ? { tone: "ok", text: "Lecture terminée : aucun mail trouvé sur cette période." }
+        : { tone: failed ? "bad" : "ok", text: `Lecture terminée : ${added ? `${added} nouveau${added > 1 ? "x" : ""}` : "aucun nouveau mail"}, ${total}${failed ? `, dont ${failed} en erreur (voir la colonne Erreur)` : ""}. Les mails relus sont mis à jour à leur place.` },
     })
   }, [unknownOutcome])
 
   const runReplay = useCallback(async () => {
-    setReplay({ busy: true, note: { tone: "info", text: "Rejeu du dernier workflow approuvé sur les mails du dernier lot…" } })
+    setReplay({ busy: true, note: { tone: "info", text: "Rejeu du dernier workflow approuvé sur tous les mails enregistrés…" } })
     const r = await api.replay()
     if (!r.ok) {
       setReplay({ busy: false, note: r.uncertain ? await unknownOutcome("Rejeu", r.error) : { tone: "bad", text: `Rejeu impossible : ${r.error}` } })
@@ -241,10 +252,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return true
   }, [unknownOutcome])
 
+  const runDigest = useCallback(async () => {
+    if (digestRef.current) return
+    digestRef.current = true
+    setDigest((d) => ({ ...d, busy: true }))
+    const r = await api.digest()
+    digestRef.current = false
+    setDigest({ busy: false, result: { ...r, at: Date.now() } })
+  }, [])
+
   const value = useMemo<Store>(() => ({
     app, load, loadError, refreshing, refresh, messages, cards, current, serverMayHold, proposing, deciding, propose, decide,
-    approvedHere, mail, readMail, replay, runReplay, event, runEvent,
+    approvedHere, mail, readMail, replay, runReplay, event, runEvent, digest, runDigest,
   }), [app, load, loadError, refreshing, refresh, messages, cards, current, serverMayHold, proposing, deciding, propose, decide,
-    approvedHere, mail, readMail, replay, runReplay, event, runEvent])
+    approvedHere, mail, readMail, replay, runReplay, event, runEvent, digest, runDigest])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

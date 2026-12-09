@@ -81,7 +81,7 @@ export function ManualEvent() {
       </div>
       <p className="m-0 text-muted-foreground">
         Un événement écrit à la main passe par le workflow actif de son type, comme un mail lu. Ses outils sont factices : rien ne sort de la machine,
-        mais les tâches et notifications qu’ils créent s’ajoutent réellement à l’état en mémoire du serveur. La trace remplace celle de la dernière exécution.
+        mais les tâches et notifications qu’ils créent s’ajoutent réellement à l’état enregistré du serveur. La trace remplace celle de la dernière exécution.
       </p>
       <form noValidate onSubmit={(e) => void submit(e)} aria-labelledby={`${id}-title`} className="flex flex-col gap-4">
         <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">

@@ -14,12 +14,15 @@ export function Workflows() {
   const none = app.workflows.length === 0
   return (
     <Page>
-      <H1 sub="Les règles approuvées, une par type d’événement : en approuver une nouvelle remplace celle du même type. Leurs outils sont simulés. Vous pouvez les rejouer sur les mails lus, ou tester un événement écrit à la main.">Workflows</H1>
+      <H1 sub="Les règles approuvées, une par type d’événement. Leurs outils sont simulés." more={<>
+        <p>En approuver une nouvelle remplace celle du même type.</p>
+        <p>Vous pouvez les rejouer sur les mails lus, ou tester un événement écrit à la main.</p>
+      </>}>Workflows</H1>
 
       <section aria-labelledby="w-replay" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
         <h2 id="w-replay" className="m-0 font-heading text-lead font-semibold tracking-tight">Rejouer sur les mails déjà lus</h2>
         <p className="m-0 text-muted-foreground">
-          Le serveur rejoue <strong className="text-foreground">uniquement le workflow approuvé le plus récemment</strong>{approvedHere ? ` (dans cet onglet : « ${approvedHere.name} »)` : ""}, sur les mails du dernier lot lu.
+          Le serveur rejoue <strong className="text-foreground">uniquement le workflow approuvé le plus récemment</strong>{approvedHere ? ` (dans cet onglet : « ${approvedHere.name} »)` : ""}, sur tous les mails enregistrés, de toutes les lectures.
           Les mails déjà traités par cette version de la règle sont ignorés. Rien n’est lancé sans votre clic.
         </p>
         <div className="flex flex-wrap items-center gap-3">
@@ -63,8 +66,8 @@ export function Workflows() {
 
       <section aria-labelledby="w-trace" className="flex flex-col gap-3">
         <H2 id="w-trace" count={app.trace.length} aside="la toute dernière seulement">Dernière exécution</H2>
-        <p className="m-0 text-meta text-muted-foreground">Le serveur ne garde que la trace de la dernière exécution : après une lecture de mails, c’est celle du dernier événement du lot. Chaque valeur est montrée telle que le serveur l’a envoyée.</p>
-        {app.trace.length === 0 ? <Callout><p className="m-0">Aucune exécution depuis le démarrage du serveur.</p></Callout>
+        <p className="m-0 text-meta text-muted-foreground">Le serveur ne garde que la trace de la dernière exécution, enregistrée avec l’état : après une lecture de mails ou un rejeu, c’est celle du dernier événement traité. Chaque valeur est montrée telle que le serveur l’a envoyée.</p>
+        {app.trace.length === 0 ? <Callout><p className="m-0">Aucune exécution enregistrée.</p></Callout>
           : <ol className="m-0 flex list-none flex-col gap-2 p-0">{app.trace.map((e, i) => <TraceItem key={i} e={e} />)}</ol>}
       </section>
     </Page>

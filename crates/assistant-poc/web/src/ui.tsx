@@ -5,13 +5,27 @@ import { Skeleton } from "@/components/ui/skeleton"
 import type { Json, Step, Workflow } from "./api"
 import type { Note, Tone } from "./store"
 
-export function H1({ children, sub, meta }: { children: ReactNode; sub?: ReactNode; meta?: ReactNode }) {
+/** A screen title, one short line of help, and the longer explanation behind "Détails". */
+export function H1({ children, sub, more }: { children: ReactNode; sub?: ReactNode; more?: ReactNode }) {
   return (
     <header className="flex flex-col gap-1">
-      {meta && <p className="text-meta text-muted-foreground">{meta}</p>}
       <h1 className="font-heading text-title font-semibold tracking-tight">{children}</h1>
-      {sub && <p className="max-w-prose text-muted-foreground">{sub}</p>}
+      {sub && <p className="m-0 max-w-prose text-muted-foreground">{sub}</p>}
+      {more && <More>{more}</More>}
     </header>
+  )
+}
+
+/**
+ * The longer explanation of a section (privacy, read-only, what goes to the model), one click away: a native
+ * disclosure, so it is keyboard-operable and announced as a button with its state.
+ */
+export function More({ children, label = "Détails", className }: { children: ReactNode; label?: string; className?: string }) {
+  return (
+    <details className={cn("more max-w-prose text-meta text-muted-foreground", className)}>
+      <summary className="inline-flex min-h-7 items-center gap-1 rounded text-accent-text underline-offset-4 hover:underline pointer-coarse:min-h-11">{label}</summary>
+      <div className="flex flex-col gap-1.5 pt-1 pb-1 [&_p]:m-0 [&_ul]:m-0 [&_ul]:flex [&_ul]:list-disc [&_ul]:flex-col [&_ul]:gap-1 [&_ul]:pl-5">{children}</div>
+    </details>
   )
 }
 
@@ -103,6 +117,23 @@ export function mailDate(raw: string) {
   const d = new Date(raw)
   if (!raw || Number.isNaN(d.getTime())) return raw || "—"
   return new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeStyle: "short" }).format(d)
+}
+
+/**
+ * An optional time from the server, or null when there is none or it can't be read: never a made-up date. Accepts an
+ * RFC 3339 string or Unix milliseconds.
+ */
+export function stamp(raw: unknown): { iso: string; label: string } | null {
+  const d = typeof raw === "string" && raw.trim() ? new Date(raw)
+    : typeof raw === "number" && Number.isFinite(raw) && raw > 1e11 ? new Date(raw) : null
+  if (!d || Number.isNaN(d.getTime())) return null
+  return { iso: d.toISOString(), label: new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeStyle: "short" }).format(d) }
+}
+
+/** " · <label> <time>" when the server sent a readable time; nothing at all otherwise. */
+export function When({ label, raw }: { label: string; raw: unknown }) {
+  const t = stamp(raw)
+  return t ? <> · {label} <time dateTime={t.iso}>{t.label}</time></> : null
 }
 
 export const show = (v: Json | undefined): string => (v === undefined ? "—" : v === null ? "null" : typeof v === "string" ? v : JSON.stringify(v))

@@ -1,9 +1,10 @@
+import type { ReactNode } from "react"
 import { KanbanIcon } from "@phosphor-icons/react"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import type { Task } from "../api"
 import { Page } from "../app"
 import { useStore } from "../store"
-import { Facts, H1, H2, Observed, Pill, money } from "../ui"
+import { Facts, H1, H2, Observed, Pill, money, stamp } from "../ui"
 
 export function Tasks() {
   const { app } = useStore()
@@ -12,7 +13,10 @@ export function Tasks() {
   const done = app.tasks.filter((t) => t.status === "done")
   return (
     <Page wide>
-      <H1 sub="Créées et clôturées par les règles approuvées, avec des outils simulés. Une tâche n’a ni date ni heure : l’ordre est celui de création.">Tâches</H1>
+      <H1 sub="Créées et clôturées par les règles approuvées, avec des outils simulés." more={<>
+        <p>Elles sont enregistrées et conservées au redémarrage, dans l’ordre de création.</p>
+        <p>Une date n’apparaît que si le serveur l’a transmise.</p>
+      </>}>Tâches</H1>
       {app.tasks.length === 0 ? (
         <Empty className="border">
           <EmptyHeader>
@@ -44,9 +48,14 @@ function Column({ id, title, tasks, empty }: { id: string; title: string; tasks:
 /** One task with what a person needs to act on it: amount, vendor and the mail it came from. */
 export function TaskCard({ task }: { task: Task }) {
   const done = task.status === "done"
-  const rows: [string, string][] = []
+  const rows: [string, ReactNode][] = []
   if (typeof task.amount === "number") rows.push(["Montant", money(task.amount, task.currency)])
   if (task.vendor) rows.push(["Fournisseur", String(task.vendor)])
+  const created = stamp(task.created_at)
+  const closed = stamp(task.closed_at)
+  const dates: [string, ReactNode][] = []
+  if (created) dates.push(["Créée le", <time dateTime={created.iso}>{created.label}</time>])
+  if (closed) dates.push(["Clôturée le", <time dateTime={closed.iso}>{closed.label}</time>])
   const fromMail = task.subject !== undefined || task.sender !== undefined
   return (
     <article aria-labelledby={`task-${task.id}`} className="flex flex-col gap-3 rounded-xl border bg-card p-4">
@@ -56,7 +65,7 @@ export function TaskCard({ task }: { task: Task }) {
         <span>· simulée</span>
       </div>
       <h3 id={`task-${task.id}`} className={done ? "m-0 text-lead font-semibold text-muted-foreground [overflow-wrap:anywhere]" : "m-0 text-lead font-semibold [overflow-wrap:anywhere]"}>{String(task.title ?? "(sans titre)")}</h3>
-      {rows.length > 0 && <Facts rows={rows} />}
+      {rows.length + dates.length > 0 && <Facts rows={[...rows, ...dates]} />}
       {fromMail
         ? <Observed label="Mail source">
             <span className="block font-medium">{task.subject ? String(task.subject) : "(sans objet)"}</span>

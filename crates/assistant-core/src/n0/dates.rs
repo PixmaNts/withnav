@@ -15,59 +15,8 @@
 use super::diagnostics::{Code, Diagnostic, Span};
 use super::syntax::Function;
 use super::value::Value;
-use std::fmt::Debug;
+use crate::time::zone::{self, Zone, ZoneError};
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset, Weekday};
-
-/// A time zone: the offset from UTC in force at an instant, given in UTC. `None` when the zone
-/// cannot answer for that instant, which fails the step rather than guess.
-pub trait Zone: Debug + Send + Sync {
-    fn offset_at(&self, utc: OffsetDateTime) -> Option<UtcOffset>;
-}
-
-/// A zone following the European Union's summer-time rule, in force since 1996: summer time from
-/// 01:00 UTC on the last Sunday of March to 01:00 UTC on the last Sunday of October. Instants
-/// before 1996 are refused: Europe/Paris followed other rules then (summer time ended in
-/// September until 1995), and only the tz database records them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EuSummerTime {
-    pub standard: UtcOffset,
-    pub summer: UtcOffset,
-}
-
-/// Europe/Paris, the default configured zone: UTC+1, UTC+2 in summer.
-pub const PARIS: EuSummerTime = EuSummerTime {
-    standard: hours(1),
-    summer: hours(2),
-};
-
-const fn hours(h: i8) -> UtcOffset {
-    match UtcOffset::from_hms(h, 0, 0) {
-        Ok(offset) => offset,
-        Err(_) => panic!("offset in range"),
-    }
-}
-
-fn last_sunday_at_one_utc(year: i32, month: Month) -> Option<OffsetDateTime> {
-    let last = Date::from_calendar_date(year, month, month.length(year)).ok()?;
-    let back = last.weekday().number_days_from_sunday();
-    let sunday = last.checked_sub(time::Duration::days(i64::from(back)))?;
-    Some(sunday.with_time(Time::from_hms(1, 0, 0).ok()?).assume_utc())
-}
-
-impl Zone for EuSummerTime {
-    fn offset_at(&self, utc: OffsetDateTime) -> Option<UtcOffset> {
-        if utc.year() < 1996 {
-            return None;
-        }
-        let start = last_sunday_at_one_utc(utc.year(), Month::March)?;
-        let end = last_sunday_at_one_utc(utc.year(), Month::October)?;
-        Some(if start <= utc && utc < end {
-            self.summer
-        } else {
-            self.standard
-        })
-    }
-}
 
 /// A parsed date argument: a calendar day, or an instant.
 enum Moment {
@@ -170,19 +119,15 @@ fn local(
     zone: &dyn Zone,
     span: Span,
 ) -> Result<OffsetDateTime, Diagnostic> {
-    let overflow = || Diagnostic::new(Code::Overflow, "dates: local date out of range", span);
-    // `to_offset` panics past year 9999 (`9999-12-31T23:30-01:00` is in year 10000 in UTC).
-    let utc = instant
-        .checked_to_offset(UtcOffset::UTC)
-        .ok_or_else(overflow)?;
-    let offset = zone.offset_at(utc).ok_or_else(|| {
-        let message = "dates: the configured time zone has no rule for this instant";
-        Diagnostic::new(Code::Unsupported, message, span)
-    })?;
-    instant
-        .checked_to_offset(offset)
-        .filter(|t| (1..=9999).contains(&t.year()))
-        .ok_or_else(overflow)
+    zone::to_local(instant, zone).map_err(|e| match e {
+        ZoneError::NoRule => {
+            let message = "dates: the configured time zone has no rule for this instant";
+            Diagnostic::new(Code::Unsupported, message, span)
+        }
+        ZoneError::OutOfRange => {
+            Diagnostic::new(Code::Overflow, "dates: local date out of range", span)
+        }
+    })
 }
 
 fn moment(value: &Value, span: Span) -> Result<Moment, Diagnostic> {
@@ -241,6 +186,7 @@ pub fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::zone::PARIS;
 
     fn run(function: Function, args: &[&str]) -> Result<Value, Diagnostic> {
         let args: Vec<Value> = args.iter().map(|s| Value::Str((*s).into())).collect();

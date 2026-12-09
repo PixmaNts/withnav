@@ -18,7 +18,11 @@ fn main() {
         })
         .unwrap_or(0);
     assert!(args.next().is_none());
-    assistant_engine::test_support::crash_points::checkpoint_child(&path, &stage, boundary);
+    if stage.starts_with("m1-") {
+        assistant_engine::test_support::crash_points::m1_child(&path, &stage, boundary);
+    } else {
+        assistant_engine::test_support::crash_points::checkpoint_child(&path, &stage, boundary);
+    }
 }
 
 #[cfg(not(assistant_test_support))]

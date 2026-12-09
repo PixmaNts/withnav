@@ -26,7 +26,7 @@ impl SourceProof {
 
 /// Implementations execute only store-owned, transaction-local reads; failed
 /// checks must never be interpreted as permission. No production adapter exists yet.
-trait Policy: Send + Sync {
+pub(super) trait Policy: Send + Sync {
     fn recheck(
         &self,
         tx: &Transaction<'_>,
@@ -171,7 +171,7 @@ fn resolve_identity(
 }
 
 impl Store {
-    async fn admit_batch<F>(
+    pub(super) async fn admit_batch<F>(
         &self,
         proof: SourceProof,
         events: Vec<ParsedEvent>,
@@ -217,7 +217,7 @@ impl Store {
 }
 
 #[derive(Debug)]
-enum BatchError {
+pub(super) enum BatchError {
     Store(StoreError),
     Clock(crate::run::RunError),
 }

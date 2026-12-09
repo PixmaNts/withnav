@@ -95,3 +95,23 @@ pub fn results(path: &Path) -> Vec<(String, i64, String)> {
 pub fn recovery_snapshot(path: &Path) -> (String, String, i64) {
     crate::store::crash_fixture::recovery_snapshot(path)
 }
+
+/// Run the headless journey fixture in a separate process.
+pub fn m1_child(path: &Path, stage: &str, boundary: usize) {
+    crate::store::m1_fixture::child(path, stage, boundary);
+}
+
+/// Create the unregistered test schema and minimal fixture configuration.
+pub fn m1_seed(path: &Path) {
+    crate::store::m1_fixture::seed(path);
+}
+
+/// Observe event, run, effect and incident counts after reopening.
+pub fn m1_snapshot(path: &Path) -> (i64, String, String, i64, String) {
+    crate::store::m1_fixture::snapshot(path)
+}
+
+/// Count run, effect, node-result and live-claim rows.
+pub fn m1_counts(path: &Path) -> (i64, i64, i64, i64) {
+    crate::store::m1_fixture::counts(path)
+}

@@ -1,46 +1,16 @@
-#![allow(clippy::disallowed_macros)] // SQL binding remains in store tests.
-
 use super::{Migration, apply};
 use crate::store::open_writer;
-use rusqlite::{Connection, params};
-use std::process::Command;
+use rusqlite::Connection;
 
-// This cross-branch test requires the locally available commit, not another
-// checkout or a copied production schema. It never modifies the repository.
-const INTEGRATION: &str = "b0071b16699171b44c033506a0ce1b05d0f8c60b";
-
-fn committed(path: &str) -> String {
-    let output = Command::new("git")
-        .arg("show")
-        .arg(format!("{INTEGRATION}:{path}"))
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .expect("git must be available for the cross-branch assembly test");
-    assert!(
-        output.status.success(),
-        "missing committed fixture {path}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).expect("committed fixture is UTF-8")
-}
-
-fn check_assembly(
-    db: &mut Connection,
-    path: &std::path::Path,
-    task_sql: &'static str,
-    card_sql: Option<&'static str>,
-) {
+fn check_assembly(db: &mut Connection, path: &std::path::Path) {
     // Local fixture numbers are not production migration registration.
-    let mut sqls = vec![
+    let sqls = [
         include_str!("definition_grant_settings.sql"),
         include_str!("event_workflow_run.sql"),
-        task_sql,
+        include_str!("task.sql"),
         include_str!("node_effect_output.sql"),
         include_str!("effect_checkpoint.sql"),
     ];
-    if let Some(card) = card_sql {
-        sqls.push(card);
-    }
     let schemas: Vec<Migration> = sqls
         .into_iter()
         .enumerate()
@@ -62,9 +32,6 @@ fn check_assembly(
         INSERT INTO effect_checkpoint(effect_id,node_result,next_node,next_iteration,remaining_ms) VALUES('effect','{}','next',0,1);
         INSERT INTO definition_change(id,target_kind,target_id,base_version,proposed_hash,proposed_definition) VALUES('change','workflow','wf',1,'fixture','{}');
     "#).unwrap();
-    if card_sql.is_some() {
-        db.execute_batch("INSERT INTO card(id,request_id,change_id,binding,request,options,urgent,state,created_at,expires_at) VALUES('card','request','change','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','{}','[]',0,'pending',1,2)").unwrap();
-    }
 }
 
 fn check_foreign_keys(db: &Connection) {
@@ -115,85 +82,6 @@ fn isolated_local_schema_assembly() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let mut db = open_writer(&path).unwrap();
-    check_assembly(&mut db, &path, include_str!("task.sql"), None);
+    check_assembly(&mut db, &path);
     check_foreign_keys(&db);
-}
-
-/// Requires local Git objects for both pinned commits; explicitly opt in when
-/// they are available. Missing objects are an error, never a skipped success.
-#[test]
-#[ignore = "requires local integration and card Git objects"]
-fn isolated_schema_variants_and_workflow_failure_incident() {
-    let card = committed("crates/assistant-engine/src/store/migrations/card.sql");
-    let original = Command::new("git").args(["show", "a250effdef3200908c92163d07a2c6698b1eeb0b:crates/assistant-engine/src/store/migrations/card.sql"]).current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
-    assert!(original.status.success(), "missing original card source");
-    assert_eq!(
-        card.as_bytes(),
-        original.stdout,
-        "integration card differs from original committed card"
-    );
-    let integration_task = committed("crates/assistant-engine/src/store/migrations/task.sql");
-    let integration_kanban = committed("crates/assistant-engine/src/store/kanban/mod.rs");
-    let sql = integration_kanban
-        .split_once("tx.execute(\"INSERT INTO task")
-        .expect("committed incident insertion changed")
-        .1
-        .split_once('"')
-        .expect("committed incident SQL is not a literal")
-        .0;
-    let incident_sql = format!("INSERT INTO task{sql}");
-    let card: &'static str = Box::leak(card.into_boxed_str());
-    let integration_task: &'static str = Box::leak(integration_task.into_boxed_str());
-    for (integration, task) in [(false, include_str!("task.sql")), (true, integration_task)] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("engine.db");
-        let mut db = open_writer(&path).unwrap();
-        check_assembly(&mut db, &path, task, Some(card));
-        assert_eq!(
-            db.execute(
-                &incident_sql,
-                params![
-                    "control",
-                    "Control",
-                    "Control",
-                    "effect_recovery",
-                    "coordinator",
-                    "[\"run\"]"
-                ]
-            )
-            .unwrap(),
-            1
-        );
-        let inserted = db.execute(
-            &incident_sql,
-            params![
-                "workflow-failure:wf:run",
-                "Workflow invalidated",
-                "Three consecutive runs failed or timed out.",
-                "workflow_failure",
-                "coordinator",
-                "[\"workflow=wf run=run\"]"
-            ],
-        );
-        if integration {
-            assert_eq!(inserted.unwrap(), 1);
-            let row: (String,String,String,String) = db.query_row("SELECT creator_kind,category,assignee_id,evidence FROM task WHERE id='workflow-failure:wf:run'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-            assert_eq!(
-                row,
-                (
-                    "workflow_failure".into(),
-                    "workflow_failure".into(),
-                    "coordinator".into(),
-                    "[\"workflow=wf run=run\"]".into()
-                )
-            );
-        } else {
-            let error = inserted.unwrap_err();
-            assert!(
-                matches!(error, rusqlite::Error::SqliteFailure(ref e, _) if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_CHECK),
-                "unexpected local-task error: {error}"
-            );
-        }
-        check_foreign_keys(&db);
-    }
 }

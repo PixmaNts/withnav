@@ -3,8 +3,8 @@
 //! What an accepted expression computes is what CPython computes; anything whose result cannot be
 //! guaranteed identical is refused at validation. Stages: `syntax` parses text to the subset AST with
 //! a refusal code per construct outside the subset; `schema` turns declared JSON Schema types into
-//! the types the checker reasons with; `check` refuses unknown names and fields, type mismatches
-//! and reads of values that may be `None`. The evaluator builds on the checked AST.
+//! checker types; `check` refuses unknown names and fields, type mismatches and unguarded reads of
+//! values that may be `None`. The evaluator builds on the checked AST.
 
 pub mod check;
 pub mod diagnostics;

@@ -7,12 +7,15 @@
 //! `None` raises as soon as it is compared or computed with. Refusing at validation turns those
 //! run-time failures into diagnostics the author fixes before any card.
 //!
-//! Every read of a value that may be `None` is refused; only `is None` and `is not None` may
-//! test it.
+//! Guards: a read of a value that may be `None` is accepted only where a test has proven it is
+//! not: on the right of `and` after `x is not None`, on the right of `or` after `x is None`, and in
+//! the matching branch of a conditional expression. Proofs attach to access paths
+//! (`fields.amount`, `mail["from"]`, `tasks[0].due`), which are stable because N0 values never
+//! change during an evaluation.
 
 use super::diagnostics::{Code, Diagnostic, Span};
 use super::schema::Type;
-use super::syntax::{CmpOp, Expr, Function, KEYWORDS, Kind};
+use super::syntax::{CmpOp, Expr, Function, KEYWORDS, Kind, Logic};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Names the parser resolves itself, so a visible result cannot take them: CPython would read
@@ -120,6 +123,26 @@ fn is_identifier(key: &str) -> bool {
         && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !key.starts_with("__")
         && !KEYWORDS.contains(&key)
+}
+
+/// Paths proven not `None` when `expr` evaluates to `truth`.
+fn proven(expr: &Expr, truth: bool) -> Facts {
+    match &expr.kind {
+        Kind::Compare(left, rest) => match &rest[..] {
+            [(op @ (CmpOp::Is | CmpOp::IsNot), right)] if right.kind == Kind::None => {
+                if (*op == CmpOp::IsNot) == truth {
+                    path(left).into_iter().collect()
+                } else {
+                    Facts::new()
+                }
+            }
+            _ => Facts::new(),
+        },
+        Kind::Not(inner) => proven(inner, !truth),
+        Kind::Logic(Logic::And, a, b) if truth => &proven(a, true) | &proven(b, true),
+        Kind::Logic(Logic::Or, a, b) if !truth => &proven(a, false) | &proven(b, false),
+        _ => Facts::new(),
+    }
 }
 
 fn mismatch(span: Span, what: &str, got: &Type) -> Diagnostic {
@@ -243,9 +266,10 @@ impl Checker {
                     Type::Int
                 }
             }
-            Kind::Logic(_, a, b) => {
+            Kind::Logic(op, a, b) => {
                 self.boolean(a, facts)?;
-                self.boolean(b, facts)?
+                let after = &proven(a, *op == Logic::And) | facts;
+                self.boolean(b, &after)?
             }
             Kind::Compare(first, rest) => {
                 let mut left = &**first;
@@ -257,8 +281,8 @@ impl Checker {
             }
             Kind::IfElse { test, body, orelse } => {
                 self.boolean(test, facts)?;
-                let body_ty = self.ty(body, facts)?;
-                let else_ty = self.ty(orelse, facts)?;
+                let body_ty = self.ty(body, &(&proven(test, true) | facts))?;
+                let else_ty = self.ty(orelse, &(&proven(test, false) | facts))?;
                 join(body_ty, else_ty).ok_or_else(|| {
                     let message = "both branches of a conditional must have the same type";
                     Diagnostic::new(Code::Type, message, span)
@@ -286,14 +310,19 @@ impl Checker {
                     names: self.names.clone(),
                 };
                 inner.names.insert(var.clone(), item);
-                inner.boolean(element, facts)?
+                let root = Segment::Key(var.clone());
+                let outer: Facts = facts.iter().filter(|p| p[0] != root).cloned().collect();
+                inner.boolean(element, &outer)?
             }
             Kind::List(_) => {
                 let message = "a list is only allowed right after `in`";
                 return Err(Diagnostic::new(Code::Type, message, span));
             }
         };
-        Ok(ty)
+        Ok(match ty {
+            Type::Optional(inner) if path(expr).is_some_and(|p| facts.contains(&p)) => *inner,
+            ty => ty,
+        })
     }
 
     fn boolean(&self, expr: &Expr, facts: &Facts) -> Result<Type, Diagnostic> {
@@ -552,6 +581,83 @@ mod tests {
     }
 
     #[test]
+    fn n0_guarded_optional() {
+        for text in [
+            "fields.amount_cents is not None and fields.amount_cents > 10000",
+            "fields.supplier is None or fields.supplier.startswith('EDF')",
+            "not fields.supplier is None and len(fields.supplier) > 0",
+            "fields.event is not None and fields.event.start is not None \
+                and dates.day(fields.event.start) == dates.day(now)",
+            "fields.amount_cents > 0 if fields.amount_cents is not None else False",
+            "False if fields.amount_cents is None else fields.amount_cents > 0",
+            "(fields.ratio is not None and fields.paid is not None) and fields.ratio > 1 and fields.paid",
+            "fields.currency is not None and fields.currency in ['EUR', 'CHF']",
+            "fields['from'] == 'a@b' and fields.supplier is not None and 'x' in fields.supplier",
+            "all(i.net is not None and i.net > 0 for i in fields.items)",
+            "fields.amount_cents is not None",
+        ] {
+            run(text).unwrap_or_else(|d| panic!("{text}: {d}"));
+        }
+        for (text, read) in [
+            ("fields.amount_cents > 10000", 0..19),
+            (
+                "fields.amount_cents > 0 and fields.amount_cents is not None",
+                0..19,
+            ),
+            (
+                "fields.amount_cents is not None or fields.amount_cents > 0",
+                35..54,
+            ),
+            (
+                "fields.amount_cents is None and fields.amount_cents > 0",
+                32..51,
+            ),
+            (
+                "fields.amount_cents > 0 if fields.amount_cents is None else True",
+                0..19,
+            ),
+            ("fields.event.start is not None", 0..12),
+            ("fields.supplier.lower() == 'x'", 0..15),
+            ("fields.currency in ['EUR']", 0..15),
+            ("all(i.net > 0 for i in fields.items)", 4..9),
+            (
+                "any(t.title is not None and any(t.title == 'x' for t in tasks) for t in tasks)",
+                32..39,
+            ),
+            (
+                "tasks[0].title is not None and tasks[-1].title == 'x'",
+                31..46,
+            ),
+            (
+                "(fields.amount_cents is not None or fields.paid is not None) \
+                    and fields.amount_cents > 0",
+                65..84,
+            ),
+            (
+                "not (fields.amount_cents is not None and fields.paid is not None) \
+                    and fields.amount_cents > 0",
+                70..89,
+            ),
+            (
+                "(fields.amount_cents is not None and tasks[0].late) or fields.amount_cents > 0",
+                55..74,
+            ),
+            (
+                "fields.paid is not None and (fields.supplier if fields.paid else 'x') == 'y'",
+                28..69,
+            ),
+        ] {
+            let diagnostic = run(text).expect_err(text);
+            assert_eq!(diagnostic.code, Code::Unguarded, "{text}: {diagnostic}");
+            assert_eq!(
+                diagnostic.span,
+                Span::new(read.start, read.end),
+                "{text}: {diagnostic}"
+            );
+        }
+    }
+
+    #[test]
     fn n0_unknown_or_type_path() {
         for (text, code, message) in [
             ("field.paid", Code::UnknownName, "unknown name `field`"),
@@ -665,7 +771,7 @@ mod tests {
         assert_eq!(positioned.span, Span::new(28, 41));
         assert_eq!(positioned.path, "steps[2].when");
         for text in [
-            "abs(-1) == 1",
+            "abs(-fields.ratio) <= 1 if fields.ratio is not None else True",
             "-7 // 2 == -4 and 7 / 2 > 3 and 2 * 3 % 4 == 2",
             "fields.state < 'm' and fields.state in 'updown' and fields.state == 'up'",
             "fields.state in ['up'] and fields.state != 'down'",
@@ -693,7 +799,7 @@ mod tests {
             &Limits::default(),
         )
         .unwrap();
-        assert_eq!(check(&expr, &scope()).unwrap(), Type::Number.optional());
+        assert_eq!(check(&expr, &scope()).unwrap(), Type::Number);
         let expr = parse("fields.supplier", &Limits::default()).unwrap();
         assert_eq!(check(&expr, &scope()).unwrap(), Type::Str.optional());
     }

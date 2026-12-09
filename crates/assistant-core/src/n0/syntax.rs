@@ -86,6 +86,8 @@ pub enum Kind {
         receiver: Option<Box<Expr>>,
         args: Vec<Expr>,
     },
+    /// A non-empty list of literals; only ever the right operand of `in` or `not in`.
+    List(Vec<Expr>),
     /// `any(element for var in iter)`, or `all(...)` when `all` is set.
     Quantifier {
         all: bool,
@@ -156,6 +158,7 @@ impl Expr {
                 receiver.iter().map(|r| &**r).chain(args).collect()
             }
             Kind::Quantifier { element, iter, .. } => vec![&**element, &**iter],
+            Kind::List(items) => items.iter().collect(),
         }
     }
 }
@@ -283,7 +286,9 @@ fn lex(text: &str, limits: &Limits) -> Result<Vec<Token>, Diagnostic> {
                 continue;
             }
             '\n' | '\r'
-                if open.is_empty() && rest.trim_end_matches([' ', '\t', '\r', '\n']).is_empty() =>
+                if open.is_empty()
+                    && rest.trim_end_matches([' ', '\t', '\r', '\n']).is_empty()
+                    && rest.ends_with(['\n', '\r']) =>
             {
                 break;
             }
@@ -625,7 +630,12 @@ impl Parser<'_> {
                 CmpOp::Is if self.eat_kw("not").is_some() => CmpOp::IsNot,
                 op => op,
             };
-            rest.push((op, self.arith()?));
+            let operand = if matches!(op, CmpOp::In | CmpOp::NotIn) && self.at_op("[") {
+                self.literal_list()?
+            } else {
+                self.arith()?
+            };
+            rest.push((op, operand));
         }
         let Some((_, last)) = rest.last() else {
             return Ok(first);
@@ -843,6 +853,57 @@ impl Parser<'_> {
         Ok(node(kind, token.span))
     }
 
+    /// `[literal, ...]` right after `in` or `not in`: the only list display N0 accepts. The 30
+    /// model-written trial conditions of 2026-12-08 wrote membership in a fixed set this way
+    /// (`fields.currency in ["EUR", "CHF", "USD"]`). Elements are literals, so the list is a
+    /// constant and membership compares each element with `==` as CPython does; element types are
+    /// the checker's concern. Parentheses around an element (`[(1)]`) do not change CPython's tree
+    /// and are accepted. The list must be the whole operand: `[1] + y` or `[1][0]` would make
+    /// CPython compute a different operand.
+    fn literal_list(&mut self) -> Parsed {
+        let start = self.bump().span;
+        let mut items = Vec::new();
+        while !self.at_op("]") {
+            let item = self.expr()?;
+            if self.at_kw("for") {
+                let message = "comprehensions are not supported";
+                return Err(Diagnostic::new(
+                    Code::Comprehension,
+                    message,
+                    self.peek().span,
+                ));
+            }
+            let literal = match &item.kind {
+                Kind::None | Kind::Bool(_) | Kind::Int(_) | Kind::Str(_) => true,
+                Kind::Neg(inner) => matches!(inner.kind, Kind::Int(_)),
+                _ => false,
+            };
+            if !literal {
+                let message = "list elements after `in` must be literals: strings, integers, \
+                    True, False or None";
+                return Err(Diagnostic::new(Code::Collection, message, item.span));
+            }
+            items.push(item);
+            if self.eat_op(",").is_none() {
+                break;
+            }
+        }
+        let span = start.to(self.expect_op("]")?);
+        if items.is_empty() {
+            let message = "membership in an empty list is constant; remove the test";
+            return Err(Diagnostic::new(Code::Collection, message, span));
+        }
+        let next = self.peek();
+        if matches!(
+            next.tok,
+            Tok::Op("." | "[" | "(" | "+" | "-" | "*" | "/" | "//" | "%")
+        ) {
+            let message = "a list after `in` must be the whole right operand";
+            return Err(Diagnostic::new(Code::Collection, message, next.span));
+        }
+        Ok(node(Kind::List(items), span))
+    }
+
     /// `[` or `{` opens a list, dict or set display; a `for` directly inside makes it a
     /// comprehension. The lexer has already checked that the brackets balance.
     fn display(&self) -> Diagnostic {
@@ -866,7 +927,8 @@ impl Parser<'_> {
                 _ => {}
             }
         }
-        let message = "list, dict and set displays are not supported";
+        let message = "list, dict and set displays are not supported, except a list of literals \
+            right after `in`";
         Diagnostic::new(Code::Collection, message, self.peek().span.to(end))
     }
 }
@@ -903,6 +965,10 @@ mod tests {
             "'it\\'s\\n' == \"tab\\t\"",
             "a\n",
             "a \r\n\n",
+            "fields.currency is not None and fields.currency in [\"EUR\", \"CHF\", \"USD\"]",
+            "x not in [1, -2, True, None,] and 'a' in ['a']",
+            "x in ['a'] if c else d",
+            "x in [(1), -(2), (None)]",
         ] {
             ok(text);
         }
@@ -932,6 +998,12 @@ mod tests {
         assert!(
             matches!(&negated.kind, Kind::Not(inner) if matches!(inner.kind, Kind::Compare(..)))
         );
+        let list = ok("x in ['a', 1]");
+        assert!(matches!(
+            &list.kind,
+            Kind::Compare(_, rest) if matches!(&rest[..], [(CmpOp::In, item)]
+                if matches!(&item.kind, Kind::List(items) if items.len() == 2))
+        ));
         let method = ok("s.lower()");
         assert!(matches!(
             method.kind,
@@ -964,6 +1036,28 @@ mod tests {
             ("any(t for t in a for u in b)", Code::Comprehension),
             ("any(t for t, u in pairs)", Code::Comprehension),
             ("[1, 2]", Code::Collection),
+            ("x == [1]", Code::Collection),
+            ("[1] == x", Code::Collection),
+            ("x in []", Code::Collection),
+            ("x in [y]", Code::Collection),
+            ("x in [[1]]", Code::Collection),
+            ("x in [--1]", Code::Collection),
+            ("x in [1] + y", Code::Collection),
+            ("x in [1][0]", Code::Collection),
+            ("x in ['a'].count", Code::Collection),
+            ("x in ('a', 'b')", Code::Collection),
+            ("x in {'a'}", Code::Collection),
+            ("any(t for t in [1, 2])", Code::Collection),
+            ("x in [t for t in xs]", Code::Comprehension),
+            ("x in [1] in y", Code::ChainedComparison),
+            ("x in [1] ** 2", Code::Power),
+            ("x in ['a' 'b']", Code::Syntax),
+            ("x in [-x]", Code::Collection),
+            ("x not in []", Code::Collection),
+            ("x in [1] if c else [2]", Code::Collection),
+            ("a\n ", Code::Statement),
+            ("a\r ", Code::Statement),
+            ("(a)\n\t", Code::Statement),
             ("{'a': 1}", Code::Collection),
             ("(a, b)", Code::Collection),
             ("a, b", Code::Collection),

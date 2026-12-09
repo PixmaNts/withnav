@@ -14,6 +14,7 @@ use std::{
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 
+mod checkpoint;
 mod disk;
 mod migrations;
 
@@ -68,6 +69,10 @@ impl Store {
         let path = path.as_ref().to_owned();
         let mut connection = open_writer(&path)?;
         migrations::migrate(&mut connection, &path)?;
+        Self::start_writer(path, connection, capacity)
+    }
+
+    fn start_writer(path: PathBuf, connection: Connection, capacity: usize) -> Result<Self> {
         drop(open_reader(&path)?);
         let (sender, mut receiver) = mpsc::channel::<Job>(capacity);
         let metrics = Arc::new(Metrics::default());

@@ -219,6 +219,61 @@ pub(crate) fn parse_surface(text: &str) -> Option<Surface> {
     }
 }
 
+/// The settings card deadlines depend on.
+#[derive(Clone, Debug)]
+pub struct CardRules {
+    pub quiet: QuietHours,
+    pub zone: std::sync::Arc<dyn Zone>,
+}
+
+/// Time a new card from the clock and record it; the store validates and binds it.
+pub(crate) async fn create(
+    store: &crate::store::Store,
+    clock: &dyn crate::ports::clock::Clock,
+    rules: &CardRules,
+    card: NewCard,
+) -> Result<CreateOutcome, crate::store::StoreError> {
+    match deadline_ms(clock.now(), card.urgent, &rules.quiet, rules.zone.as_ref()) {
+        Ok((created, expires)) => store.create_card(card, None, created, expires).await,
+        Err(reason) => Ok(CreateOutcome::Invalid(reason)),
+    }
+}
+
+/// Replace a pending card by a new one, for a change edited before its answer: the old card is
+/// withdrawn and points to the new one in the same transaction, so no moment exists where the
+/// old one still takes an answer after the new one was recorded.
+pub(crate) async fn replace(
+    store: &crate::store::Store,
+    clock: &dyn crate::ports::clock::Clock,
+    rules: &CardRules,
+    old: String,
+    card: NewCard,
+) -> Result<CreateOutcome, crate::store::StoreError> {
+    match deadline_ms(clock.now(), card.urgent, &rules.quiet, rules.zone.as_ref()) {
+        Ok((created, expires)) => store.create_card(card, Some(old), created, expires).await,
+        Err(reason) => Ok(CreateOutcome::Invalid(reason)),
+    }
+}
+
+/// Record an answer at the clock's current time. The time is read when the answer is submitted;
+/// it reaches the writer after at most the queue delay, so a card can take an answer submitted
+/// just before its deadline and written just after it.
+pub(crate) async fn answer(
+    store: &crate::store::Store,
+    clock: &dyn crate::ports::clock::Clock,
+    answering: Answering,
+) -> Result<AnswerOutcome, crate::store::StoreError> {
+    let now = clock
+        .now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok());
+    match now {
+        Some(now) => store.answer_card(answering, now).await,
+        None => Ok(AnswerOutcome::InvalidClock),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

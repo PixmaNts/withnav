@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 /// Nesting bound for schemas, so a hostile definition cannot drive unbounded recursion.
 pub const MAX_SCHEMA_DEPTH: usize = 32;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
     None,
     Bool,

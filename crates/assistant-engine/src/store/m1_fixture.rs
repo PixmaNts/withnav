@@ -82,13 +82,23 @@ pub(crate) fn child(path: &Path, stage: &str, boundary: usize) {
     let mut writer = open_writer(path).unwrap();
     if stage == "m1-before" {
         let armed_hook = armed.clone();
-        let table = ["event", "run", "effect", "node_result", "run"][boundary];
+        let table = [
+            "event",
+            "run",
+            "effect",
+            "node_result",
+            "run",
+            "run",
+            "task",
+        ][boundary];
         let action = [
             rusqlite::hooks::Action::SQLITE_INSERT,
             rusqlite::hooks::Action::SQLITE_UPDATE,
             rusqlite::hooks::Action::SQLITE_INSERT,
             rusqlite::hooks::Action::SQLITE_INSERT,
             rusqlite::hooks::Action::SQLITE_UPDATE,
+            rusqlite::hooks::Action::SQLITE_UPDATE,
+            rusqlite::hooks::Action::SQLITE_INSERT,
         ][boundary];
         writer
             .update_hook(Some(
@@ -106,7 +116,12 @@ pub(crate) fn child(path: &Path, stage: &str, boundary: usize) {
     }
     let store = Store::start_writer(path.to_owned(), writer, 4).unwrap();
     let clock = Arc::new(ControlledClock::new(
-        UNIX_EPOCH + Duration::from_millis(if stage == "m1-resume" { 10000 } else { 10 }),
+        UNIX_EPOCH
+            + Duration::from_millis(if stage == "m1-resume" || boundary == 6 {
+                10000
+            } else {
+                10
+            }),
     ));
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
         let outcomes = Arc::new(Mutex::new(Vec::new()));
@@ -115,17 +130,24 @@ pub(crate) fn child(path: &Path, stage: &str, boundary: usize) {
         armed.store(stage == "m1-before" && boundary == 0, Ordering::SeqCst);
         store.admit_batch(SourceProof { source_id:"source".into(), credential_id:"fixture".into(), credential_version:1, signed_at_seconds:None }, vec![event], clock.clone(), Arc::new(FixturePolicy), move |out| *captured.lock().unwrap()=out.to_vec()).await.unwrap();
         armed.store(false, Ordering::SeqCst);
-        if stage == "m1-resume" {
+        if stage == "m1-resume" || boundary == 6 {
             assert!(matches!(outcomes.lock().unwrap().as_slice(), [assistant_api::input::Admission::Admitted { admission_id: 1 } | assistant_api::input::Admission::Duplicate { admission_id: 1 }]));
         } else {
             assert_eq!(*outcomes.lock().unwrap(), vec![assistant_api::input::Admission::Admitted { admission_id: 1 }]);
         }
         if stage == "m1-after" && boundary == 0 { park("M1_AFTER_COMMIT").unwrap(); }
         // Fan-out has no definition-to-entry-node adapter yet.
+        armed.store(stage == "m1-before" && boundary == 5, Ordering::SeqCst);
         store.write(|tx| { tx.execute("UPDATE run SET next_node='effect' WHERE next_node IS NULL", [])?; Ok(()) }).await.unwrap();
-        if stage == "m1-resume" {
+        armed.store(false, Ordering::SeqCst);
+        if stage == "m1-after" && boundary == 5 { park("M1_AFTER_COMMIT").unwrap(); }
+        if stage == "m1-resume" || (matches!(stage, "m1-before" | "m1-after") && boundary == 6) {
+            armed.store(stage == "m1-before" && boundary == 6, Ordering::SeqCst);
             match store.reclaim_expired("event:1:wf".into(), "recovery".into(), 100, clock.clone(), "coordinator".into()).await.unwrap() {
-                ReclaimOutcome::Stopped => return,
+                ReclaimOutcome::Stopped => {
+                    if stage == "m1-after" && boundary == 6 { park("M1_AFTER_COMMIT").unwrap(); }
+                    return;
+                },
                 ReclaimOutcome::Absent | ReclaimOutcome::Queued => {},
                 ReclaimOutcome::Verify { .. } => panic!("unexpected verification"),
             }

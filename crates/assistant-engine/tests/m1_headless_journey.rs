@@ -129,3 +129,60 @@ fn journey_recovers_at_each_transaction_boundary() {
         }
     }
 }
+
+#[test]
+fn entry_and_incident_transactions_survive_process_stop() {
+    for stage in ["m1-before", "m1-after"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("entry.db");
+        m1_seed(&path);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_assistant-crash-fixture"));
+        child.arg(&path).arg(stage).arg("5");
+        common::process::kill_at_marker(
+            &mut child,
+            if stage == "m1-before" {
+                "M1_BEFORE_COMMIT"
+            } else {
+                "M1_AFTER_COMMIT"
+            },
+        );
+        assert_eq!(
+            m1_snapshot(&path).4,
+            if stage == "m1-before" { "" } else { "effect" }
+        );
+        run(&path, "m1-resume");
+        assert_eq!(m1_snapshot(&path).1, "succeeded");
+
+        let path = dir.path().join("incident.db");
+        m1_seed(&path);
+        let mut initial = Command::new(env!("CARGO_BIN_EXE_assistant-crash-fixture"));
+        initial.arg(&path).arg("m1-after").arg("2");
+        common::process::kill_at_marker(&mut initial, "M1_AFTER_COMMIT");
+        let mut recovery = Command::new(env!("CARGO_BIN_EXE_assistant-crash-fixture"));
+        recovery.arg(&path).arg(stage).arg("6");
+        common::process::kill_at_marker(
+            &mut recovery,
+            if stage == "m1-before" {
+                "M1_BEFORE_COMMIT"
+            } else {
+                "M1_AFTER_COMMIT"
+            },
+        );
+        let snap = m1_snapshot(&path);
+        assert_eq!(
+            (snap.1.as_str(), snap.2.as_str(), snap.3),
+            if stage == "m1-before" {
+                ("running", "dispatching", 0)
+            } else {
+                ("stopped", "unknown", 1)
+            }
+        );
+        run(&path, "m1-resume");
+        run(&path, "m1-resume");
+        let snap = m1_snapshot(&path);
+        assert_eq!(
+            (snap.1.as_str(), snap.2.as_str(), snap.3),
+            ("stopped", "unknown", 1)
+        );
+    }
+}

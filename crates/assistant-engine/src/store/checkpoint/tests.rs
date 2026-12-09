@@ -460,17 +460,40 @@ async fn restart_resumes_each_checkpoint_in_process() {
         assert_eq!(stored.0, nodes[stop_after]);
         assert_eq!(stored.1, stop_after as i64);
         assert_eq!(stored.2, 50 - 4 * stop_after as i64);
-        // Model recovery only: the real reclaimer must classify in-flight effects first.
-        reopened.execute("UPDATE run SET claim_owner='replacement', claim_generation=2, claim_expiry=10000 WHERE id='run'", []).unwrap();
         let store = Store::start_writer(path.clone(), reopened, 4).unwrap();
-        let replacement = ClaimToken::new("run".into(), "replacement".into(), 2).unwrap();
+        clock.set_wall(UNIX_EPOCH + Duration::from_millis(10000));
+        assert!(matches!(
+            store
+                .reclaim_expired(
+                    "run".into(),
+                    "recovery".into(),
+                    1000,
+                    clock.clone(),
+                    "coordinator".into()
+                )
+                .await
+                .unwrap(),
+            crate::store::claim::ReclaimOutcome::Queued
+        ));
+        struct Limit;
+        impl crate::store::claim::Limits for Limit {
+            fn parallel_limit(&self, _: &str) -> Option<u32> {
+                Some(2)
+            }
+        }
+        let replacement = store
+            .claim_next("replacement".into(), 1000, clock.clone(), Arc::new(Limit))
+            .await
+            .unwrap()
+            .unwrap()
+            .token;
         assert_eq!(
             worker::resume(&store, &old, 10000, clock.clone())
                 .await
                 .unwrap_err(),
             RunError::StaleClaim
         );
-        let mut run = worker::resume(&store, &replacement, 10000, clock.clone())
+        let mut run = worker::resume(&store, &replacement, 11000, clock.clone())
             .await
             .unwrap();
         assert_eq!(run.position().unwrap().iteration, stop_after as i64);

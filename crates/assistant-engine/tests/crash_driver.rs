@@ -103,3 +103,45 @@ fn restart_resumes_each_checkpoint() {
         }
     }
 }
+
+#[test]
+fn accepted_then_timeout_is_not_resent_after_sigkill() {
+    use assistant_engine::test_support::crash_points::recovery_snapshot;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("effect.db");
+    seed(&path);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_assistant-crash-fixture"));
+    child.arg(&path).arg("effect");
+    common::process::kill_at_marker(&mut child, "EFFECT_ACCEPTED_TIMEOUT");
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_assistant-crash-fixture"))
+            .arg(&path)
+            .arg("effect-resume")
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        recovery_snapshot(&path),
+        ("stopped".into(), "unknown".into(), 1)
+    );
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_assistant-crash-fixture"))
+            .arg(&path)
+            .arg("effect-resume")
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        recovery_snapshot(&path),
+        ("stopped".into(), "unknown".into(), 1)
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.with_extension("deliveries"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}

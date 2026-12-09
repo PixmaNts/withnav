@@ -90,3 +90,8 @@ pub fn checkpoint_child(path: &Path, stage: &str, boundary: usize) {
 pub fn results(path: &Path) -> Vec<(String, i64, String)> {
     crate::store::crash_fixture::results(path)
 }
+
+/// Read the run, effect and incident state after recovery.
+pub fn recovery_snapshot(path: &Path) -> (String, String, i64) {
+    crate::store::crash_fixture::recovery_snapshot(path)
+}

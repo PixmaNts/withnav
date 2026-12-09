@@ -1,7 +1,10 @@
 //! Transactional admission identity and fan-out; transport remains separate.
 #![allow(clippy::disallowed_macros)]
 
-use super::{Store, StoreError};
+use super::{
+    Store, StoreError,
+    disk::{DiskFloor, DiskProbe},
+};
 use crate::admission::ParsedEvent;
 use crate::{ports::clock::Clock, run::clock_ms};
 use assistant_api::input::Admission;
@@ -182,11 +185,34 @@ impl Store {
     where
         F: FnOnce(&[Admission<String>]) + Send + 'static,
     {
+        let probe: Arc<dyn DiskProbe> = Arc::new(super::disk::real::FilesystemProbe);
+        self.admit_batch_with_probe(proof, events, clock, policy, probe, acknowledge)
+            .await
+    }
+
+    async fn admit_batch_with_probe<F>(
+        &self,
+        proof: SourceProof,
+        events: Vec<ParsedEvent>,
+        clock: Arc<dyn Clock>,
+        policy: Arc<dyn Policy>,
+        probe: Arc<dyn DiskProbe>,
+        acknowledge: F,
+    ) -> Result<(), BatchError>
+    where
+        F: FnOnce(&[Admission<String>]) + Send + 'static,
+    {
+        let path = self.path.clone();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,
                 Err(error) => return Ok(Err(BatchError::Clock(error))),
             };
+            // Low space blocks the whole admission boundary, including retries.
+            let floor = DiskFloor::check(probe.as_ref(), &path);
+            if !floor.is_sufficient() {
+                return Ok(Err(BatchError::DiskFloor(floor)));
+            }
             apply_batch(tx, &proof, &events, now, policy.as_ref())
                 .and_then(|outcomes| {
                     outcomes
@@ -220,6 +246,7 @@ impl Store {
 pub(super) enum BatchError {
     Store(StoreError),
     Clock(crate::run::RunError),
+    DiskFloor(DiskFloor),
 }
 
 #[cfg(test)]

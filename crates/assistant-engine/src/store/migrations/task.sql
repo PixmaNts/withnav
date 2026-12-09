@@ -26,16 +26,22 @@ CREATE TABLE task (
     last_lock_generation INTEGER NOT NULL DEFAULT 0 CHECK (last_lock_generation >= 0),
     ever_terminal INTEGER NOT NULL DEFAULT 0 CHECK (ever_terminal IN (0, 1)),
     revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
-    incident_key TEXT UNIQUE,
+    interrupted_task_id TEXT REFERENCES task(id),
+    interrupted_generation INTEGER CHECK (interrupted_generation > 0),
     CHECK ((assignee_kind = 'persona') = (assignee_id IS NOT NULL)),
     CHECK ((lock_owner IS NULL) = (lock_expiry IS NULL)),
     CHECK (state NOT IN ('done', 'failure', 'cancelled') OR ever_terminal = 1),
     CHECK (lock_owner IS NULL OR (state = 'running' AND last_lock_generation > 0)),
     CHECK ((kind = 'incident') = (creator_kind IN ('watchdog', 'effect_recovery'))),
     CHECK ((creator_kind IN ('persona', 'workflow')) = (creator_id IS NOT NULL)),
-    CHECK (incident_key IS NULL OR (kind = 'incident' AND length(incident_key) > 0)),
+    CHECK ((interrupted_task_id IS NULL) = (interrupted_generation IS NULL)),
+    CHECK (creator_kind <> 'watchdog' OR interrupted_task_id IS NOT NULL),
+    CHECK (interrupted_task_id IS NULL OR (kind = 'incident' AND creator_kind = 'watchdog' AND interrupted_task_id <> id)),
     CHECK (kind = 'suggestion' OR expires_at IS NULL)
 ) STRICT;
+
+CREATE UNIQUE INDEX task_interruption_incident ON task(interrupted_task_id, interrupted_generation)
+WHERE interrupted_task_id IS NOT NULL;
 
 CREATE TRIGGER task_monotonic_fields BEFORE UPDATE ON task
 WHEN NEW.ever_terminal < OLD.ever_terminal OR NEW.last_lock_generation < OLD.last_lock_generation OR NEW.revision < OLD.revision

@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod grants;
+
 /// Proof that the guard committed an effect's dispatch record.
 ///
 /// The guard transaction is not implemented yet. Its constructor requires a

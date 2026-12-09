@@ -333,6 +333,154 @@ async fn admission_deduplicates_and_conflicts() {
     );
 }
 
+#[tokio::test]
+async fn committed_duplicate_survives_policy_change_but_not_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
+        .unwrap();
+    db.execute_batch("CREATE TABLE fixture_credentials(id TEXT, version INTEGER, source_id TEXT, active INTEGER, accepts_new INTEGER); INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO fixture_credentials VALUES('key',1,'s',1,1);").unwrap();
+    db.execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
+        .unwrap();
+    let store = Store::start_writer(path.clone(), db, 4).unwrap();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_000_000)));
+    let policy = Arc::new(TestPolicy);
+    let acknowledgements = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    let received = acknowledgements.clone();
+    let inspect = path.clone();
+    store
+        .admit_batch_with_probe(
+            proof(),
+            vec![ParsedEvent::parse(EVENT).unwrap()],
+            clock.clone(),
+            policy.clone(),
+            Arc::new(Plenty),
+            move |outcomes| {
+                let db = open_reader(&inspect).unwrap();
+                assert_eq!(
+                    db.query_row(
+                        "SELECT count(*) FROM event WHERE source_id='s' AND event_id='id1'",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                    1
+                );
+                received.lock().unwrap().extend_from_slice(outcomes);
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *acknowledgements.lock().unwrap(),
+        vec![Admission::Admitted { admission_id: 1 }]
+    );
+
+    store
+        .write(|tx| {
+            tx.execute("UPDATE fixture_credentials SET accepts_new=0", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let received = acknowledgements.clone();
+    let inspect = path.clone();
+    let fresh = br#"{"id":"fresh","kind":"mail.received@1","occurred":"2026-12-03T13:02:00Z","payload":{}}"#;
+    store
+        .admit_batch_with_probe(
+            proof(),
+            vec![
+                ParsedEvent::parse(SAME).unwrap(),
+                ParsedEvent::parse(fresh).unwrap(),
+            ],
+            clock.clone(),
+            policy.clone(),
+            Arc::new(Plenty),
+            move |outcomes| {
+                let db = open_reader(&inspect).unwrap();
+                let changed: i64 = db
+                    .query_row(
+                        "SELECT accepts_new FROM fixture_credentials WHERE id='key'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    changed, 0,
+                    "policy change is committed before acknowledgement"
+                );
+                received.lock().unwrap().extend_from_slice(outcomes);
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *acknowledgements.lock().unwrap(),
+        vec![
+            Admission::Admitted { admission_id: 1 },
+            Admission::Duplicate { admission_id: 1 },
+            Admission::Invalid {
+                errors: vec!["invalid_new_event".into()]
+            }
+        ]
+    );
+
+    store
+        .write(|tx| {
+            tx.execute("UPDATE fixture_credentials SET active=0", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let received = acknowledgements.clone();
+    let inspect = path.clone();
+    store
+        .admit_batch_with_probe(
+            proof(),
+            vec![ParsedEvent::parse(SAME).unwrap()],
+            clock,
+            policy,
+            Arc::new(Plenty),
+            move |outcomes| {
+                let db = open_reader(&inspect).unwrap();
+                let active: i64 = db
+                    .query_row(
+                        "SELECT active FROM fixture_credentials WHERE id='key'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(active, 0, "revocation is committed before acknowledgement");
+                received.lock().unwrap().extend_from_slice(outcomes);
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *acknowledgements.lock().unwrap(),
+        vec![
+            Admission::Admitted { admission_id: 1 },
+            Admission::Duplicate { admission_id: 1 },
+            Admission::Invalid {
+                errors: vec!["invalid_new_event".into()]
+            },
+            Admission::Unauthorized
+        ]
+    );
+    let db = open_reader(&path).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT (SELECT count(*) FROM event), (SELECT count(*) FROM event_conflict)",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        )
+        .unwrap(),
+        (1, 0)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revocation_committed_ahead_of_queued_retry_denies_it() {
     let dir = tempfile::tempdir().unwrap();

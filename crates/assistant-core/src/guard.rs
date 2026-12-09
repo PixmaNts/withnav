@@ -89,12 +89,11 @@ pub fn decide(request: &Request<'_>, grants: &[Grant]) -> Result<(), Refusal> {
     if matches!(request.holder, Holder::Workflow { .. }) && !request.actuator_declared {
         return Err(Refusal::UndeclaredActuator);
     }
-    if let CallContext::AgentStep(step) = &request.context {
-        if !matches!(request.holder, Holder::Workflow { .. })
-            || !step.declared_tools.iter().any(|tool| tool == step.tool)
-        {
-            return Err(Refusal::UndeclaredStepTool);
-        }
+    if let CallContext::AgentStep(step) = &request.context
+        && (!matches!(request.holder, Holder::Workflow { .. })
+            || !step.declared_tools.iter().any(|tool| tool == step.tool))
+    {
+        return Err(Refusal::UndeclaredStepTool);
     }
     if let CallContext::PersonaExtension(extension) = &request.context {
         let Holder::Persona(persona) = request.holder else {

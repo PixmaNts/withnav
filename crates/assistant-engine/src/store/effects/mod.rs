@@ -39,6 +39,17 @@ fn class_name(class: EffectClass) -> &'static str {
     }
 }
 
+type ExistingEffect = (
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
 /// Must share the caller's transaction with stopping the run and changing the effect.
 pub(super) fn record_unknown(
     tx: &Transaction<'_>,
@@ -110,10 +121,10 @@ impl Store {
             if !valid { return Ok(Err(RunError::StaleClaim)); }
             let conflicting: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM effect WHERE run_id=?1 AND id<>?2 AND (state='dispatching' OR (node_id=?3 AND iteration=?4 AND state NOT IN ('failed','refused'))))", params![request.token.run_id(), request.id, request.node_id, request.iteration], |r| r.get(0))?;
             if conflicting { return Ok(Err(RunError::InvalidTransition)); }
-            let existing: Option<(String,String,String,i64,i64,String)> = tx.query_row("SELECT state,run_id,node_id,iteration,attempt,effect_class FROM effect WHERE id=?1", [&request.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
-            if let Some((state, run, node, iteration, attempt, class)) = existing.as_ref() {
-                if !matches!(state.as_str(), "intent" | "failed") || run != request.token.run_id() || node != &request.node_id || *iteration != request.iteration || *attempt != request.attempt || class != class_name(request.class) { return Ok(Err(RunError::InvalidTransition)); }
-                tx.execute("UPDATE effect SET state='dispatching',message_id=?1,sending_account=?2,outcome=NULL WHERE id=?3", params![request.message_id,request.sending_account,request.id])?;
+            let existing: Option<ExistingEffect> = tx.query_row("SELECT state,run_id,node_id,iteration,attempt,effect_class,message_id,sending_account FROM effect WHERE id=?1", [&request.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional()?;
+            if let Some((state, run, node, iteration, attempt, class, message_id, sending_account)) = existing.as_ref() {
+                if !matches!(state.as_str(), "intent" | "failed") || run != request.token.run_id() || node != &request.node_id || *iteration != request.iteration || *attempt != request.attempt || class != class_name(request.class) || message_id != &request.message_id || sending_account != &request.sending_account { return Ok(Err(RunError::InvalidTransition)); }
+                tx.execute("UPDATE effect SET state='dispatching',outcome=NULL WHERE id=?1", [&request.id])?;
             } else {
                 tx.execute("INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state,message_id,sending_account) VALUES (?1,?2,?3,?4,?5,?6,'dispatching',?7,?8)", params![request.id, request.token.run_id(), request.node_id, request.iteration, request.attempt, class_name(request.class), request.message_id, request.sending_account])?;
             }
@@ -195,3 +206,6 @@ impl Store {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod retry_identity_tests;

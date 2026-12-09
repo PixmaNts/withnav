@@ -5,7 +5,7 @@
 //! Core holds no tz database. The built-in rule is the European Union's, enough for the default
 //! Europe/Paris; another zone is supplied by the engine through the `Zone` trait.
 
-use ::time::{Date, Month, OffsetDateTime, Time, UtcOffset};
+use ::time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 use std::fmt::Debug;
 
 /// A time zone: the offset from UTC in force at an instant, given in UTC. `None` when the zone
@@ -40,7 +40,7 @@ const fn hours(h: i8) -> UtcOffset {
 fn last_sunday_at_one_utc(year: i32, month: Month) -> Option<OffsetDateTime> {
     let last = Date::from_calendar_date(year, month, month.length(year)).ok()?;
     let back = last.weekday().number_days_from_sunday();
-    let sunday = last.checked_sub(::time::Duration::days(i64::from(back)))?;
+    let sunday = last.checked_sub(Duration::days(i64::from(back)))?;
     Some(sunday.with_time(Time::from_hms(1, 0, 0).ok()?).assume_utc())
 }
 
@@ -79,4 +79,73 @@ pub fn to_local(instant: OffsetDateTime, zone: &dyn Zone) -> Result<OffsetDateTi
         .checked_to_offset(offset)
         .filter(|t| (1..=9999).contains(&t.year()))
         .ok_or(ZoneError::OutOfRange)
+}
+
+/// The instants at which a local wall time occurs on its day.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Resolved {
+    One(OffsetDateTime),
+    /// The wall time occurs twice when clocks go back (02:30 on the last Sunday of October in
+    /// Paris); earlier instant first.
+    Twice(OffsetDateTime, OffsetDateTime),
+    /// The wall time does not exist when clocks go forward (02:30 on the last Sunday of March in
+    /// Paris). `next` is the instant the clocks change, 03:00 local: the product specification
+    /// runs a 02:30 schedule at 03:00 on that day.
+    Skipped {
+        next: OffsetDateTime,
+    },
+}
+
+/// The instants of a local wall time. Assumes the zone changes offset at most once within a day
+/// of it, which holds for every zone in the tz database.
+pub fn resolve(local: PrimitiveDateTime, zone: &dyn Zone) -> Result<Resolved, ZoneError> {
+    let day = Duration::days(1);
+    let naive = local.assume_utc();
+    let around = |t: Option<OffsetDateTime>| t.ok_or(ZoneError::OutOfRange);
+    let before = zone
+        .offset_at(around(naive.checked_sub(day))?)
+        .ok_or(ZoneError::NoRule)?;
+    let after = zone
+        .offset_at(around(naive.checked_add(day))?)
+        .ok_or(ZoneError::NoRule)?;
+    let instant = |offset: UtcOffset| {
+        local
+            .assume_offset(offset)
+            .checked_to_offset(UtcOffset::UTC)
+            .ok_or(ZoneError::OutOfRange)
+    };
+    let mut valid = Vec::new();
+    for offset in if before == after {
+        vec![before]
+    } else {
+        vec![before, after]
+    } {
+        let t = instant(offset)?;
+        if zone.offset_at(t).ok_or(ZoneError::NoRule)? == offset {
+            valid.push(t);
+        }
+    }
+    valid.sort();
+    Ok(match valid[..] {
+        [t] => Resolved::One(t),
+        [a, b] => Resolved::Twice(a, b),
+        _ => {
+            // In the gap, the wall time read with the new offset falls before the change and read
+            // with the old one after it: search between them, to the second.
+            let at = |seconds: i64| {
+                OffsetDateTime::from_unix_timestamp(seconds).map_err(|_| ZoneError::OutOfRange)
+            };
+            let mut low = instant(after)?.unix_timestamp();
+            let mut high = instant(before)?.unix_timestamp();
+            while high - low > 1 {
+                let middle = low + (high - low) / 2;
+                if zone.offset_at(at(middle)?).ok_or(ZoneError::NoRule)? == before {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            Resolved::Skipped { next: at(high)? }
+        }
+    })
 }

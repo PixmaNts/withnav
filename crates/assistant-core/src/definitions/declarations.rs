@@ -9,15 +9,12 @@ pub struct Location<'a> {
 
 pub struct Actuator<'a> {
     pub tool: &'a str,
-    pub declared: bool,
-    pub authorized: bool,
     pub location: Location<'a>,
 }
 
 pub struct Subscription<'a> {
-    /// Exact versioned kind; the caller resolves this against approved definitions.
+    /// Exact versioned kind, checked against the supplied approved catalogue.
     pub kind: &'a str,
-    pub approved: bool,
     pub location: Location<'a>,
 }
 
@@ -27,16 +24,24 @@ pub struct LoopLimit<'a> {
 }
 pub struct ModelLimit<'a> {
     pub budget: Option<u64>,
-    pub model_priced: bool,
+    pub model: &'a str,
     pub location: Location<'a>,
 }
 
-/// Does not authenticate the snapshot, check the kind grammar or prove the projection complete.
+pub struct Catalogue<'a> {
+    pub declared_tools: &'a [&'a str],
+    pub authorized_tools: &'a [&'a str],
+    pub approved_kinds: &'a [&'a str],
+    pub priced_models: &'a [&'a str],
+}
+
+/// Does not authenticate the snapshot, fully validate kind grammar or prove projection completeness.
 pub fn check(
     actuators: &[Actuator<'_>],
     subscriptions: &[Subscription<'_>],
     loops: &[LoopLimit<'_>],
     models: &[ModelLimit<'_>],
+    catalogue: &Catalogue<'_>,
 ) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     fn push(
@@ -53,7 +58,7 @@ pub fn check(
         });
     }
     for actuator in actuators {
-        if !actuator.declared {
+        if !catalogue.declared_tools.contains(&actuator.tool) {
             push(
                 &mut errors,
                 "undeclared_actuator",
@@ -61,7 +66,7 @@ pub fn check(
                 format!("tool {:?} is not declared", actuator.tool),
             );
         }
-        if !actuator.authorized {
+        if !catalogue.authorized_tools.contains(&actuator.tool) {
             push(
                 &mut errors,
                 "unauthorized_actuator",
@@ -71,7 +76,16 @@ pub fn check(
         }
     }
     for subscription in subscriptions {
-        if !subscription.approved {
+        let versioned = subscription
+            .kind
+            .rsplit_once('@')
+            .is_some_and(|(name, version)| {
+                !name.is_empty()
+                    && !version.is_empty()
+                    && version.bytes().all(|b| b.is_ascii_digit())
+                    && version.bytes().any(|b| b != b'0')
+            });
+        if !versioned || !catalogue.approved_kinds.contains(&subscription.kind) {
             push(
                 &mut errors,
                 "unapproved_subscription",
@@ -102,7 +116,7 @@ pub fn check(
                 "model step requires a budget".into(),
             );
         }
-        if !model.model_priced {
+        if !catalogue.priced_models.contains(&model.model) {
             push(
                 &mut errors,
                 "unpriced_model",
@@ -129,13 +143,10 @@ mod tests {
         let errors = check(
             &[Actuator {
                 tool: "mail",
-                declared: false,
-                authorized: false,
                 location: loc("/steps/0"),
             }],
             &[Subscription {
                 kind: "mail.received",
-                approved: false,
                 location: Location {
                     path: "/subscribe/0",
                     step_id: None,
@@ -147,9 +158,15 @@ mod tests {
             }],
             &[ModelLimit {
                 budget: None,
-                model_priced: false,
+                model: "local",
                 location: loc("/steps/2"),
             }],
+            &Catalogue {
+                declared_tools: &[],
+                authorized_tools: &[],
+                approved_kinds: &["mail.received"],
+                priced_models: &[],
+            },
         );
         assert_eq!(
             errors
@@ -171,25 +188,75 @@ mod tests {
         let errors = check(
             &[Actuator {
                 tool: "mail",
-                declared: true,
-                authorized: true,
                 location: loc("/tool"),
             }],
             &[Subscription {
                 kind: "mail.received@1",
-                approved: true,
                 location: loc("/subscription"),
             }],
             &[LoopLimit {
-                maximum: Some(0),
+                maximum: Some(1),
                 location: loc("/loop"),
             }],
             &[ModelLimit {
-                budget: Some(0),
-                model_priced: true,
+                budget: Some(1),
+                model: "local",
                 location: loc("/model"),
             }],
+            &Catalogue {
+                declared_tools: &["mail"],
+                authorized_tools: &["mail"],
+                approved_kinds: &["mail.received@1"],
+                priced_models: &["local"],
+            },
         );
         assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn exact_catalogue_membership_does_not_widen_authority() {
+        let catalogue = Catalogue {
+            declared_tools: &["read"],
+            authorized_tools: &["send"],
+            approved_kinds: &["mail.received", "mail.received@1"],
+            priced_models: &[],
+        };
+        let errors = check(
+            &[
+                Actuator {
+                    tool: "read",
+                    location: loc("/read"),
+                },
+                Actuator {
+                    tool: "send",
+                    location: loc("/send"),
+                },
+            ],
+            &[
+                Subscription {
+                    kind: "mail.received",
+                    location: loc("/bare"),
+                },
+                Subscription {
+                    kind: "mail.received@2",
+                    location: loc("/v2"),
+                },
+            ],
+            &[],
+            &[],
+            &catalogue,
+        );
+        assert_eq!(
+            errors
+                .iter()
+                .map(|e| (e.code, e.path.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("unauthorized_actuator", "/read"),
+                ("undeclared_actuator", "/send"),
+                ("unapproved_subscription", "/bare"),
+                ("unapproved_subscription", "/v2")
+            ]
+        );
     }
 }

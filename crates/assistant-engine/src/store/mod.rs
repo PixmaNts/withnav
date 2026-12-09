@@ -22,6 +22,8 @@ pub(crate) mod crash_fixture;
 mod disk;
 pub(crate) mod effects;
 pub(crate) mod kanban;
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+pub(crate) mod m1_fixture;
 mod migrations;
 
 const QUEUE_CAPACITY: usize = 64;

@@ -8,6 +8,7 @@
 .mail-table td.c-account { min-inline-size: 8rem; max-inline-size: 12rem; }
 .mail-table td.c-error { min-inline-size: 12rem; }
 .mail-table td.c-sent { min-inline-size: 11rem; }
+.mail-table td.c-reads { min-inline-size: 11rem; }
 .mail-table thead th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--muted); color: var(--muted-foreground); font-size: var(--fs-meta); font-weight: 500; white-space: nowrap; }
 .mail-table tbody th { min-inline-size: 14rem; max-inline-size: 22rem; position: sticky; inset-inline-start: 0; background: var(--card); box-shadow: inset -1px 0 var(--border); }
 .mail-table thead th:first-child { inset-inline-start: 0; z-index: 2; }

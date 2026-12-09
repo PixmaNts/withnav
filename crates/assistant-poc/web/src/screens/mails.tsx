@@ -87,6 +87,28 @@ const FILTERS = {
 } as const
 type Filter = keyof typeof FILTERS
 
+/** A read count the server sent: a whole number of at least one, or nothing. */
+const readCount = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : null)
+const hasReads = (m: Mail) => !!(stamp(m.first_read_at) || stamp(m.last_read_at) || readCount(m.read_count))
+
+/** When the assistant read the mail, from the server's fields only; one line per known fact, nothing guessed. */
+function Reads({ m }: { m: Mail }) {
+  const first = stamp(m.first_read_at)
+  const last = stamp(m.last_read_at)
+  const count = readCount(m.read_count)
+  if (!first && !last && !count) return <span className="text-muted-foreground">non enregistrée <span className="text-meta">(lu avant le suivi des lectures)</span></span>
+  const once = first && last && first.iso === last.iso
+  return (
+    <span className="flex flex-col gap-0.5">
+      {once ? <span><time dateTime={first.iso}>{first.label}</time></span> : <>
+        {first && <span><span className="text-meta text-muted-foreground">1re : </span><time dateTime={first.iso}>{first.label}</time></span>}
+        {last && <span><span className="text-meta text-muted-foreground">dernière : </span><time dateTime={last.iso}>{last.label}</time></span>}
+      </>}
+      {count && <span className="text-meta text-muted-foreground">{count === 1 ? "lu 1 fois" : `lu ${count} fois`}</span>}
+    </span>
+  )
+}
+
 function Account({ id }: { id: string | null | undefined }) {
   if (id === null) return <span className="text-muted-foreground">non enregistré <span className="text-meta">(lu avant l’ajout des comptes)</span></span>
   if (id === undefined || id === "") return <span className="text-muted-foreground">—</span>
@@ -110,7 +132,7 @@ function MailTable({ mails }: { mails: Mail[] }) {
   const failed = mails.filter((m) => m.error).length
   const shown = mails.map((m, i) => ({ m, i })).filter(({ m }) => FILTERS[filter].keep(m))
   // Only a time the server sends is shown; the mail's own date is when it was received, not when it was read.
-  const readTimes = mails.some((m) => stamp(m.read_at))
+  const readTimes = mails.some(hasReads)
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -125,7 +147,9 @@ function MailTable({ mails }: { mails: Mail[] }) {
       </div>
       <p id="mail-filter-count" role="status" className="m-0 text-meta text-muted-foreground">
         {filter === "all" ? `${plural(mails.length, "mail")} affichés.` : `${shown.length} sur ${mails.length} : ${FILTERS[filter].label.toLowerCase()}.`}
-        {readTimes ? "" : " Heure de lecture par l’assistant : non disponible, le serveur ne la transmet pas. « Reçu le » est la date portée par le mail."}
+        {readTimes
+          ? " « Reçu le » est la date portée par le mail ; « Lu par l’assistant » donne la première et la dernière lecture enregistrées."
+          : " Heure de lecture par l’assistant : non disponible, le serveur ne la transmet pas pour ces mails. « Reçu le » est la date portée par le mail."}
       </p>
       {shown.length === 0 ? <p className="m-0 rounded-xl border border-dashed p-4 text-muted-foreground">Aucun mail dans cette catégorie.</p> : (
       <div role="region" aria-labelledby="m-caption" tabIndex={0} className="mail-table @container max-h-[70dvh] overflow-auto rounded-xl border bg-card">
@@ -147,14 +171,13 @@ function MailTable({ mails }: { mails: Mail[] }) {
               const rejected = typeof m.error === "string" && /^mail rejeté/i.test(m.error)
               const sentText = typeof m.sent_to_model === "string" ? m.sent_to_model : ""
               const hidden = rejected || (!m.sender && !m.subject && (!sentText || NOT_KEPT.test(sentText)))
-              const read = stamp(m.read_at)
               return (
                 <tr key={i}>
                   <th scope="row" className="font-medium">{hidden ? <span className="text-muted-foreground">(masqué)</span> : m.subject || <span className="text-muted-foreground">(sans objet)</span>}</th>
                   <td data-label="Expéditeur" className="c-sender">{hidden ? "(masqué)" : m.sender || "—"}</td>
                   <td data-label="Compte" className="c-account"><Account id={m.account_id} /></td>
                   <td data-label="Reçu le" className="whitespace-nowrap">{m.date ? <time dateTime={m.date}>{mailDate(m.date)}</time> : <span className="text-muted-foreground">—</span>}</td>
-                  {readTimes && <td data-label="Lu par l’assistant" className="whitespace-nowrap">{read ? <time dateTime={read.iso}>{read.label}</time> : <span className="text-muted-foreground">non transmise</span>}</td>}
+                  {readTimes && <td data-label="Lu par l’assistant" className="c-reads"><Reads m={m} /></td>}
                   <td data-label="Classement">
                     {c ? <span className="inline-flex flex-wrap gap-1">
                       {c.is_invoice && <Pill tone="accent">Facture</Pill>}

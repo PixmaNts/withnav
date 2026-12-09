@@ -35,13 +35,16 @@ export type Classification = {
   due_date: string | null
 }
 /**
- * One mail of the saved list. date is the reception time the mail itself carries. The server sends no read time today;
- * read_at is shown only if it ever does. sent_to_model is a "not kept" sentence for mails restored after a restart.
+ * One mail of the saved list. date is the reception time the mail itself carries, never a read time. first_read_at,
+ * last_read_at and read_count say when the assistant read it; they are null for mail saved before reads were recorded
+ * and absent from an older server. sent_to_model is a "not kept" sentence for mails restored after a restart.
  */
 export type Mail = {
   /** null for a mail saved before accounts were recorded; absent from an older server. */
   account_id?: string | null
-  read_at?: Json
+  first_read_at?: Json
+  last_read_at?: Json
+  read_count?: Json
   sender: string
   subject: string
   date: string

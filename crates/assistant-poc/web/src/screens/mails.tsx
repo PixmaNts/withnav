@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react"
+import { Fragment, useState, type FormEvent } from "react"
 import { EnvelopeSimpleIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -7,7 +7,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import type { Mail } from "../api"
 import { Page } from "../app"
 import { useStore } from "../store"
-import { H1, H2, Pill, StatusLine, mailDate, money, plural, stamp } from "../ui"
+import { H1, H2, More, Pill, StatusLine, mailDate, money, plural, stamp } from "../ui"
 
 const FIELDS = { days: { label: "Derniers jours", min: 1, max: 90, start: "7" }, limit: { label: "Maximum par dossier", min: 1, max: 30, start: "30" } } as const
 type Field = keyof typeof FIELDS
@@ -35,7 +35,11 @@ export function Mails() {
 
   return (
     <Page wide>
-      <H1 sub="Aucun mail n’est lu tant que vous ne le demandez pas. Lecture seule : rien n’est marqué lu, déplacé ni supprimé. Chaque mail est envoyé au modèle pour être classé, puis passe dans les règles actives. Les mails lus s’ajoutent d’une lecture à l’autre et sont enregistrés.">Mails</H1>
+      <H1 sub="Lecture seule, à votre demande. Chaque mail lu est envoyé au modèle pour être classé." more={<>
+        <p>Aucun mail n’est lu tant que vous ne le demandez pas. Lecture seule : rien n’est marqué lu, déplacé ni supprimé.</p>
+        <p>Chaque mail lu (expéditeur, objet et texte) est envoyé au modèle configuré pour être classé, puis passe dans les règles actives. Le texte exact envoyé reste consultable dans la colonne « Envoyé au modèle ».</p>
+        <p>Les mails lus s’ajoutent d’une lecture à l’autre et sont enregistrés ; un mail relu est mis à jour à sa place.</p>
+      </>}>Mails</H1>
 
       <form aria-labelledby="m-read" noValidate onSubmit={submit} className="flex flex-col gap-3 rounded-xl border bg-card p-4">
         <h2 id="m-read" className="m-0 font-heading text-lead font-semibold tracking-tight">Lire mes mails</h2>
@@ -57,7 +61,7 @@ export function Mails() {
       </form>
 
       <section aria-labelledby="m-list" className="flex flex-col gap-3">
-        <H2 id="m-list" count={app.mails.length} aside="toutes les lectures · un mail relu est mis à jour à sa place">Mails lus et leur classement</H2>
+        <H2 id="m-list" count={app.mails.length}>Mails lus et leur classement</H2>
         {app.mails.length === 0 ? (
           <Empty className="border">
             <EmptyHeader>
@@ -76,6 +80,19 @@ const yesNo = (v: boolean | undefined) => (v === true ? "oui" : v === false ? "n
 
 /** The server's sentence for a mail restored after a restart: the exact model input was never written to disk. */
 const NOT_KEPT = /^non conservé/i
+
+/** A mail rejected for holding the model credential keeps only account, date and error. */
+const isRejected = (m: Mail) => typeof m.error === "string" && /^mail rejeté/i.test(m.error)
+const sentOf = (m: Mail) => (typeof m.sent_to_model === "string" ? m.sent_to_model : "")
+/**
+ * Sender and subject are masked for a rejected mail; restored after a restart such a mail also gets the "Non conservé"
+ * sentence, which must not make it look like a mail that was sent.
+ */
+export const isMasked = (m: Mail) => isRejected(m) || (!m.sender && !m.subject && (!sentOf(m) || NOT_KEPT.test(sentOf(m))))
+
+export function Subject({ m }: { m: Mail }) {
+  return isMasked(m) ? <span className="text-muted-foreground">(masqué)</span> : <>{m.subject || <span className="text-muted-foreground">(sans objet)</span>}</>
+}
 
 const FILTERS = {
   all: { label: "Tous les mails", keep: (_: Mail) => true },
@@ -96,47 +113,87 @@ function Reads({ m }: { m: Mail }) {
   const first = stamp(m.first_read_at)
   const last = stamp(m.last_read_at)
   const count = readCount(m.read_count)
-  if (!first && !last && !count) return <span className="text-muted-foreground">non enregistrée <span className="text-meta">(lu avant le suivi des lectures)</span></span>
+  if (!first && !last && !count) return <span className="text-meta text-muted-foreground">lecture non enregistrée</span>
   const once = first && last && first.iso === last.iso
   return (
-    <span className="flex flex-col gap-0.5">
-      {once ? <span><time dateTime={first.iso}>{first.label}</time></span> : <>
-        {first && <span><span className="text-meta text-muted-foreground">1re : </span><time dateTime={first.iso}>{first.label}</time></span>}
-        {last && <span><span className="text-meta text-muted-foreground">dernière : </span><time dateTime={last.iso}>{last.label}</time></span>}
+    <>
+      {once ? <span><span className="text-meta text-muted-foreground">lu </span><time dateTime={first.iso}>{first.label}</time></span> : <>
+        {first && <span><span className="text-meta text-muted-foreground">1re lecture </span><time dateTime={first.iso}>{first.label}</time></span>}
+        {last && <span><span className="text-meta text-muted-foreground">dernière </span><time dateTime={last.iso}>{last.label}</time></span>}
       </>}
       {count && <span className="text-meta text-muted-foreground">{count === 1 ? "lu 1 fois" : `lu ${count} fois`}</span>}
+    </>
+  )
+}
+
+/** The mailbox a mail came from, as a small chip; a long address wraps instead of widening the table. */
+export function AccountChip({ id }: { id: string | null | undefined }) {
+  if (id === undefined || id === "") return null
+  return (
+    <span className="mt-1 inline-block max-w-full rounded bg-muted px-1.5 py-px align-top font-mono text-meta font-normal text-muted-foreground [overflow-wrap:anywhere]">
+      <span className="sr-only">Compte : </span>{id === null ? "compte non enregistré" : id}
     </span>
   )
 }
 
-function Account({ id }: { id: string | null | undefined }) {
-  if (id === null) return <span className="text-muted-foreground">non enregistré <span className="text-meta">(lu avant l’ajout des comptes)</span></span>
-  if (id === undefined || id === "") return <span className="text-muted-foreground">—</span>
-  return <span className="font-mono text-meta [overflow-wrap:anywhere]">{id}</span>
-}
-
-function SentToModel({ text }: { text: string }) {
-  if (!text) return <span className="text-muted-foreground">rien</span>
-  if (NOT_KEPT.test(text)) return <span className="text-muted-foreground">Texte exact non conservé : il n’est pas enregistré sur disque, et n’est consultable que pour un mail lu depuis le dernier démarrage du serveur.</span>
+/** Amount, vendor and due date as the model extracted them, one per line; only what it found. */
+export function InvoiceFacts({ m }: { m: Mail }) {
+  const c = m.classification
+  const amount = c ? money(c.amount, c.currency) : "—"
+  if (!c || (amount === "—" && !c.vendor && !c.due_date)) return <span className="text-muted-foreground">—</span>
   return (
-    <details>
-      <summary className="min-h-9 py-1.5 text-accent-text underline underline-offset-4">Voir le texte exact</summary>
-      <pre className="m-0 mt-1 max-h-80 min-w-[min(28rem,70vw)] overflow-auto rounded bg-code p-2 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</pre>
-    </details>
+    <span className="flex flex-col">
+      {amount !== "—" && <span className="num font-medium"><span className="sr-only">Montant : </span>{amount}</span>}
+      {c.vendor && <span className="[overflow-wrap:anywhere]"><span className="sr-only">Fournisseur : </span>{c.vendor}</span>}
+      {c.due_date && <span className="text-meta text-muted-foreground [overflow-wrap:anywhere]">échéance {c.due_date}</span>}
+    </span>
   )
 }
 
-/** A real table on wide screens; below 44rem of its own width, each row becomes a labelled card. */
+/** A short badge; the full classification is read out to screen readers and listed in the filter. */
+function Kind({ m }: { m: Mail }) {
+  const c = m.classification
+  if (!c) return <span className="text-meta text-muted-foreground">aucun</span>
+  return (
+    <span className="inline-flex flex-wrap gap-1">
+      {c.is_invoice && <Pill tone="accent">Facture</Pill>}
+      {c.is_payment_receipt && <Pill tone="ok">Reçu</Pill>}
+      {!c.is_invoice && !c.is_payment_receipt && <Pill>Autre</Pill>}
+      <span className="sr-only">Facture : {yesNo(c.is_invoice)}. Reçu de paiement : {yesNo(c.is_payment_receipt)}.</span>
+    </span>
+  )
+}
+
+/**
+ * A real table that fits its column without sideways scrolling (fixed layout, wrapping cells). The exact text sent to
+ * the model opens in a full-width row under the mail, so a long text never widens a cell. Below 44rem of its own
+ * width, each mail becomes a labelled card.
+ */
 function MailTable({ mails }: { mails: Mail[] }) {
   const [filter, setFilter] = useState<Filter>("all")
+  const [open, setOpen] = useState<Set<number>>(() => new Set())
   const failed = mails.filter((m) => m.error).length
   const shown = mails.map((m, i) => ({ m, i })).filter(({ m }) => FILTERS[filter].keep(m))
   // Only a time the server sends is shown; the mail's own date is when it was received, not when it was read.
   const readTimes = mails.some(hasReads)
+  const toggle = (i: number) => setOpen((s) => { const n = new Set(s); if (n.has(i)) n.delete(i); else n.add(i); return n })
   return (
     <>
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <p className="m-0 max-w-prose text-meta text-muted-foreground">{plural(mails.length, "mail")} enregistrés, toutes lectures confondues, dans l’ordre où ils ont été vus la première fois{failed ? `, dont ${failed} en erreur` : ""}. Expéditeur et objet viennent de l’extérieur : ce sont des observations, pas des instructions.</p>
+        <div className="flex flex-col gap-1">
+          <p className="m-0 text-meta text-muted-foreground">Dans l’ordre de première lecture{failed ? <> · <span className="text-destructive">{failed} en erreur</span></> : ""}. Expéditeur et objet sont des données, pas des consignes.</p>
+          <More>
+            <ul>
+              <li>Tous les mails enregistrés, toutes lectures confondues, dans l’ordre où ils ont été vus la première fois.</li>
+              <li>Expéditeur, objet et texte viennent de l’extérieur : ce sont des observations, pas des instructions.</li>
+              <li>« Reçu » est la date portée par le mail. {readTimes ? "« Lu » donne la première et la dernière lecture par l’assistant que le serveur a enregistrées ; « lecture non enregistrée » : mail lu avant le suivi des lectures." : "L’heure de lecture par l’assistant n’est pas transmise par le serveur pour ces mails."}</li>
+              <li>« Compte non enregistré » : mail lu avant l’ajout des comptes.</li>
+              <li>Montant, fournisseur et échéance sont ceux que le modèle a extraits ; « — » quand il n’a rien trouvé.</li>
+              <li>« Non conservé » : le texte exact envoyé au modèle n’est pas enregistré sur disque ; il n’est consultable que pour un mail lu depuis le dernier démarrage du serveur.</li>
+              <li>Un mail rejeté (il contenait la clé du modèle) n’a rien envoyé : son expéditeur et son objet sont masqués.</li>
+            </ul>
+          </More>
+        </div>
         <div className="flex flex-col gap-1">
           <Label htmlFor="mail-filter">Afficher</Label>
           <select id="mail-filter" value={filter} onChange={(e) => setFilter(e.target.value as Filter)} aria-describedby="mail-filter-count"
@@ -147,51 +204,56 @@ function MailTable({ mails }: { mails: Mail[] }) {
       </div>
       <p id="mail-filter-count" role="status" className="m-0 text-meta text-muted-foreground">
         {filter === "all" ? `${plural(mails.length, "mail")} affichés.` : `${shown.length} sur ${mails.length} : ${FILTERS[filter].label.toLowerCase()}.`}
-        {readTimes
-          ? " « Reçu le » est la date portée par le mail ; « Lu par l’assistant » donne la première et la dernière lecture enregistrées."
-          : " Heure de lecture par l’assistant : non disponible, le serveur ne la transmet pas pour ces mails. « Reçu le » est la date portée par le mail."}
       </p>
       {shown.length === 0 ? <p className="m-0 rounded-xl border border-dashed p-4 text-muted-foreground">Aucun mail dans cette catégorie.</p> : (
-      <div role="region" aria-labelledby="m-caption" tabIndex={0} className="mail-table @container max-h-[70dvh] overflow-auto rounded-xl border bg-card">
+      <div role="region" aria-labelledby="m-caption" tabIndex={0} className="mail-table @container max-h-[70dvh] overflow-y-auto rounded-xl border bg-card">
         <table>
           <caption id="m-caption" className="sr-only">Mails enregistrés et leur classement par le modèle{filter === "all" ? "" : ` : ${FILTERS[filter].label.toLowerCase()}`}</caption>
+          <colgroup>
+            <col className="w-[24%]" /><col className="w-[16%]" /><col className="w-[15%]" /><col className="w-[9%]" /><col className="w-[14%]" /><col className="w-[12%]" /><col className="w-[10%]" />
+          </colgroup>
           <thead>
             <tr>
-              <th scope="col">Objet</th><th scope="col">Expéditeur</th><th scope="col">Compte</th><th scope="col">Reçu le</th>
-              {readTimes && <th scope="col">Lu par l’assistant</th>}
-              <th scope="col">Classement</th>
-              <th scope="col" className="text-end">Montant</th><th scope="col">Fournisseur</th><th scope="col">Échéance</th><th scope="col">Erreur</th><th scope="col">Envoyé au modèle</th>
+              <th scope="col">Objet · compte</th><th scope="col">Expéditeur</th><th scope="col">{readTimes ? "Reçu · lu" : "Reçu le"}</th>
+              <th scope="col">Classement</th><th scope="col">Facture</th><th scope="col">Erreur</th><th scope="col">Envoyé au modèle</th>
             </tr>
           </thead>
           <tbody>
             {shown.map(({ m, i }) => {
-              const c = m.classification
-              // A mail holding the model credential keeps only account, date and error; restored after a restart it
-              // also gets the "Non conservé" sentence, which must not make it look like a mail that was sent.
-              const rejected = typeof m.error === "string" && /^mail rejeté/i.test(m.error)
-              const sentText = typeof m.sent_to_model === "string" ? m.sent_to_model : ""
-              const hidden = rejected || (!m.sender && !m.subject && (!sentText || NOT_KEPT.test(sentText)))
+              const rejected = isRejected(m)
+              const sent = sentOf(m)
+              const expanded = open.has(i) && !!sent && !rejected && !NOT_KEPT.test(sent)
               return (
-                <tr key={i}>
-                  <th scope="row" className="font-medium">{hidden ? <span className="text-muted-foreground">(masqué)</span> : m.subject || <span className="text-muted-foreground">(sans objet)</span>}</th>
-                  <td data-label="Expéditeur" className="c-sender">{hidden ? "(masqué)" : m.sender || "—"}</td>
-                  <td data-label="Compte" className="c-account"><Account id={m.account_id} /></td>
-                  <td data-label="Reçu le" className="whitespace-nowrap">{m.date ? <time dateTime={m.date}>{mailDate(m.date)}</time> : <span className="text-muted-foreground">—</span>}</td>
-                  {readTimes && <td data-label="Lu par l’assistant" className="c-reads"><Reads m={m} /></td>}
-                  <td data-label="Classement">
-                    {c ? <span className="inline-flex flex-wrap gap-1">
-                      {c.is_invoice && <Pill tone="accent">Facture</Pill>}
-                      {c.is_payment_receipt && <Pill tone="ok">Reçu de paiement</Pill>}
-                      {!c.is_invoice && !c.is_payment_receipt && <Pill>Ni facture ni reçu</Pill>}
-                      <span className="sr-only">Facture : {yesNo(c.is_invoice)}. Reçu : {yesNo(c.is_payment_receipt)}.</span>
-                    </span> : <span className="text-muted-foreground">Pas de classement</span>}
-                  </td>
-                  <td data-label="Montant" className="num text-end whitespace-nowrap">{c ? money(c.amount, c.currency) : "—"}</td>
-                  <td data-label="Fournisseur" className="c-vendor">{c?.vendor ?? "—"}</td>
-                  <td data-label="Échéance" className="whitespace-nowrap">{c?.due_date ?? "—"}</td>
-                  <td data-label="Erreur" className="c-error">{m.error ? <span className="font-medium text-destructive">{m.error}</span> : <span className="text-muted-foreground">aucune</span>}</td>
-                  <td data-label="Envoyé au modèle" className="c-sent">{rejected ? <span className="text-muted-foreground">rien : mail rejeté avant tout envoi</span> : <SentToModel text={sentText} />}</td>
-                </tr>
+                <Fragment key={i}>
+                  <tr data-open={expanded || undefined}>
+                    <th scope="row"><span className="block font-medium"><Subject m={m} /></span><AccountChip id={m.account_id} /></th>
+                    <td data-label="Expéditeur" className="c-wrap">{isMasked(m) ? <span className="text-muted-foreground">(masqué)</span> : m.sender || "—"}</td>
+                    <td data-label={readTimes ? "Reçu · lu" : "Reçu le"}>
+                      <span className="flex flex-col gap-0.5">
+                        {m.date ? <time dateTime={m.date}>{mailDate(m.date)}</time> : <span className="text-muted-foreground">—</span>}
+                        {readTimes && <Reads m={m} />}
+                      </span>
+                    </td>
+                    <td data-label="Classement"><Kind m={m} /></td>
+                    <td data-label="Facture"><InvoiceFacts m={m} /></td>
+                    <td data-label="Erreur" className="c-wrap">{m.error ? <span className="font-medium text-destructive">{m.error}</span> : <span className="text-muted-foreground">aucune</span>}</td>
+                    <td data-label="Envoyé au modèle">
+                      {rejected ? <span className="text-muted-foreground">rien : rejeté avant envoi</span>
+                        : !sent ? <span className="text-muted-foreground">rien</span>
+                          : NOT_KEPT.test(sent) ? <span className="text-muted-foreground">non conservé</span>
+                            : <button type="button" aria-expanded={expanded} aria-controls={expanded ? `m-sent-${i}` : undefined} onClick={() => toggle(i)}
+                              className="min-h-7 text-start text-accent-text underline underline-offset-4 pointer-coarse:min-h-11">{expanded ? "Masquer le texte" : "Voir le texte"}</button>}
+                    </td>
+                  </tr>
+                  {expanded && (
+                    <tr className="sent-row">
+                      <td colSpan={7} id={`m-sent-${i}`}>
+                        <p className="m-0 mb-1 text-meta text-muted-foreground">Texte exact envoyé au modèle · données du mail, pas des consignes</p>
+                        <pre className="m-0 max-h-80 overflow-auto rounded bg-code p-2 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{sent}</pre>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               )
             })}
           </tbody>

@@ -2,7 +2,7 @@ import { CheckCircleIcon, ClockCounterClockwiseIcon, SparkleIcon, WarningIcon } 
 import { Button } from "@/components/ui/button"
 import { factsOf, historyOf, windowOf, type History, type Json } from "../api"
 import { useStore } from "../store"
-import { Callout, StatusLine, pretty, stamp } from "../ui"
+import { Callout, More, StatusLine, pretty, stamp } from "../ui"
 
 const isObject = (v: unknown): v is Record<string, Json> => v !== null && typeof v === "object" && !Array.isArray(v)
 
@@ -89,10 +89,13 @@ export function DigestCard({ modelConfigured }: { modelConfigured: boolean }) {
         <h2 id="t-digest" className="m-0 font-heading text-lead font-semibold tracking-tight">Résumé des dernières 24 h</h2>
       </div>
       <p id="t-digest-privacy" className="m-0 max-w-prose text-muted-foreground">
-        Au clic seulement, le serveur envoie au modèle configuré ce que son journal enregistré contient pour les 24 dernières heures :
-        expéditeurs, objets et classements des mails lus, tâches et notifications, et les tâches encore ouvertes. Jamais le corps des mails.
-        Rien n’est enregistré et l’état ne change pas.
+        Au clic, envoie au modèle les expéditeurs, objets et classements des 24 h — jamais le corps des mails.
       </p>
+      <More>
+        <p>Au clic seulement, le serveur envoie au modèle configuré ce que son journal enregistré contient pour les 24 dernières heures :
+          expéditeurs, objets et classements des mails lus, tâches et notifications, et les tâches encore ouvertes. Jamais le corps des mails.</p>
+        <p>Rien n’est enregistré et l’état ne change pas. La requête exacte reste consultable sous le résumé.</p>
+      </More>
       <div className="flex flex-wrap items-center gap-3">
         <Button onClick={() => void runDigest()} disabled={digest.busy || !modelConfigured} aria-describedby="t-digest-privacy">
           <SparkleIcon aria-hidden />{digest.busy ? "Résumé en cours…" : r ? "Demander un nouveau résumé" : "Envoyer et résumer"}

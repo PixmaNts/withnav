@@ -13,7 +13,10 @@ export function Tasks() {
   const done = app.tasks.filter((t) => t.status === "done")
   return (
     <Page wide>
-      <H1 sub="Créées et clôturées par les règles approuvées, avec des outils simulés. Elles sont enregistrées et conservées au redémarrage, dans l’ordre de création. Une date n’apparaît que si le serveur l’a transmise.">Tâches</H1>
+      <H1 sub="Créées et clôturées par les règles approuvées, avec des outils simulés." more={<>
+        <p>Elles sont enregistrées et conservées au redémarrage, dans l’ordre de création.</p>
+        <p>Une date n’apparaît que si le serveur l’a transmise.</p>
+      </>}>Tâches</H1>
       {app.tasks.length === 0 ? (
         <Empty className="border">
           <EmptyHeader>

@@ -28,6 +28,7 @@ pub(crate) enum CheckpointOutcome {
     Committed,
     StaleFence,
     IterationMismatch,
+    EffectInFlight,
 }
 
 impl CheckpointOutcome {
@@ -36,6 +37,7 @@ impl CheckpointOutcome {
             Self::Committed => Ok(()),
             Self::StaleFence => Err(RunError::StaleClaim),
             Self::IterationMismatch => Err(RunError::IterationMismatch),
+            Self::EffectInFlight => Err(RunError::InvalidTransition),
         }
     }
 }
@@ -97,7 +99,8 @@ impl Store {
             let changed = tx.execute(
                 "UPDATE run SET next_node=?1, remaining_allowance_ms=?2, iteration=?8
                  WHERE id=?3 AND state='running' AND claim_owner=?4
-                   AND claim_generation=?5 AND claim_expiry>?6 AND iteration=?7",
+                   AND claim_generation=?5 AND claim_expiry>?6 AND iteration=?7
+                   AND NOT EXISTS (SELECT 1 FROM effect WHERE run_id=?3 AND state='dispatching')",
                 params![
                     request.next_node,
                     request.remaining_ms,
@@ -115,7 +118,11 @@ impl Store {
                     params![request.token.run_id(), request.token.owner(), generation, now],
                     |row| row.get(0),
                 ).optional()?;
-                let outcome = if iteration.is_some() { CheckpointOutcome::IterationMismatch } else { CheckpointOutcome::StaleFence };
+                let outcome = match iteration {
+                    None => CheckpointOutcome::StaleFence,
+                    Some(current) if current != request.iteration => CheckpointOutcome::IterationMismatch,
+                    Some(_) => CheckpointOutcome::EffectInFlight,
+                };
                 return Ok(Ok(outcome));
             }
             tx.execute(

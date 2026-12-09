@@ -1,0 +1,162 @@
+import type { ReactNode } from "react"
+import { QuotesIcon, CheckCircleIcon, WarningIcon, InfoIcon, SpinnerGapIcon } from "@phosphor-icons/react"
+import { cn } from "cn"
+import { Skeleton } from "@/components/ui/skeleton"
+import type { Json, Step, Workflow } from "./api"
+import type { Note, Tone } from "./store"
+
+export function H1({ children, sub, meta }: { children: ReactNode; sub?: ReactNode; meta?: ReactNode }) {
+  return (
+    <header className="flex flex-col gap-1">
+      {meta && <p className="text-meta text-muted-foreground">{meta}</p>}
+      <h1 className="font-heading text-title font-semibold tracking-tight">{children}</h1>
+      {sub && <p className="max-w-prose text-muted-foreground">{sub}</p>}
+    </header>
+  )
+}
+
+export function H2({ children, id, count, aside }: { children: ReactNode; id?: string; count?: number; aside?: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+      <h2 id={id} className="font-heading text-lead font-semibold tracking-tight">{children}</h2>
+      {count !== undefined && <span className="num text-meta text-muted-foreground">{count}</span>}
+      {aside && <div className="ml-auto text-meta text-muted-foreground">{aside}</div>}
+    </div>
+  )
+}
+
+const PILL: Record<Tone | "accent" | "warn", string> = {
+  muted: "bg-muted text-muted-foreground", accent: "bg-tint text-accent-text", ok: "bg-ok/12 text-ok",
+  warn: "bg-warn/14 text-warn", bad: "bg-destructive/12 text-destructive", info: "bg-info/12 text-info",
+}
+/** State is always written in words, never colour alone. */
+export function Pill({ children, tone = "muted", icon, className }: { children: ReactNode; tone?: keyof typeof PILL; icon?: ReactNode; className?: string }) {
+  return <span className={cn("inline-flex min-h-5 shrink-0 items-center gap-1 rounded-full px-2 text-meta font-medium whitespace-nowrap", PILL[tone], className)}>{icon}{children}</span>
+}
+
+/** Mail text comes from outside: shown quoted, as an observation, never as an instruction. */
+export function Observed({ children, label }: { children: ReactNode; label: string }) {
+  return (
+    <figure className="m-0 flex gap-2 rounded-md border-l-2 border-muted-foreground/40 bg-muted/50 px-3 py-2">
+      <QuotesIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+      <div className="min-w-0">
+        <figcaption className="text-meta text-muted-foreground">{label} · observation, pas une instruction</figcaption>
+        <blockquote className="m-0 [overflow-wrap:anywhere]">{children}</blockquote>
+      </div>
+    </figure>
+  )
+}
+
+export function Facts({ rows }: { rows: [string, ReactNode][] }) {
+  return (
+    <dl className="m-0 grid grid-cols-[minmax(6rem,auto)_minmax(0,1fr)] gap-x-4 gap-y-1.5">
+      {rows.map(([k, v]) => <div key={k} className="contents"><dt className="text-muted-foreground">{k}</dt><dd className="m-0 min-w-0 [overflow-wrap:anywhere]">{v}</dd></div>)}
+    </dl>
+  )
+}
+
+export function Loading({ rows = 4, label = "Chargement" }: { rows?: number; label?: string }) {
+  return (
+    <div role="status" aria-label={label} className="flex flex-col gap-3">
+      {Array.from({ length: rows }, (_, i) => <Skeleton key={i} className="h-16 w-full rounded-xl" />)}
+    </div>
+  )
+}
+
+const NOTE_ICON: Record<Tone, ReactNode> = {
+  ok: <CheckCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-ok" />,
+  bad: <WarningIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-destructive" />,
+  info: <SpinnerGapIcon aria-hidden className="mt-0.5 size-4 shrink-0 animate-spin text-info motion-reduce:animate-none" />,
+  muted: <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />,
+}
+/** A polite live region that is always mounted, so screen readers hear each change. */
+export function StatusLine({ note, className }: { note: Note | null; className?: string }) {
+  return (
+    <p role="status" className={cn("m-0 flex min-h-5 items-start gap-2 [overflow-wrap:anywhere]", note?.tone === "bad" && "text-destructive", className)}>
+      {note && <>{NOTE_ICON[note.tone]}<span>{note.text}</span></>}
+    </p>
+  )
+}
+
+export function Callout({ tone = "muted", title, children, className }: { tone?: "muted" | "warn" | "bad"; title?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <div className={cn("flex gap-3 rounded-xl border p-4", tone === "warn" && "border-warn/50 bg-warn/6", tone === "bad" && "border-destructive/50 bg-destructive/6", tone === "muted" && "border-dashed text-muted-foreground", className)}>
+      {tone !== "muted" && <WarningIcon aria-hidden className={cn("mt-0.5 size-5 shrink-0", tone === "warn" ? "text-warn" : "text-destructive")} />}
+      <div className="flex min-w-0 flex-col gap-1">{title && <p className="m-0 font-medium text-foreground">{title}</p>}{children}</div>
+    </div>
+  )
+}
+
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** Amounts as the model extracted them: the currency only when it is a valid ISO code, the raw number otherwise. */
+export function money(amount: number | null | undefined, currency?: string | null) {
+  if (typeof amount !== "number" || !Number.isFinite(amount)) return "—"
+  if (currency && /^[A-Z]{3}$/.test(currency)) {
+    try { return new Intl.NumberFormat("fr-FR", { style: "currency", currency }).format(amount) } catch { /* unknown code */ }
+  }
+  return `${new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 }).format(amount)}${currency ? ` ${currency}` : ""}`
+}
+
+/** A mail date in local time; the server's value is kept when it can't be read. */
+export function mailDate(raw: string) {
+  const d = new Date(raw)
+  if (!raw || Number.isNaN(d.getTime())) return raw || "—"
+  return new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeStyle: "short" }).format(d)
+}
+
+export const show = (v: Json | undefined): string => (v === undefined ? "—" : v === null ? "null" : typeof v === "string" ? v : JSON.stringify(v))
+export const pretty = (v: unknown) => JSON.stringify(v, null, 2)
+
+const TOOL_FR: Record<string, string> = {
+  notify: "Notification simulée (rien n'est envoyé)",
+  create_task: "Créer une tâche simulée",
+  complete_task: "Clôturer une tâche simulée",
+}
+export const toolLabel = (tool: string) => TOOL_FR[tool] ?? `Outil inconnu « ${tool} »`
+const ARG_FR: Record<string, string> = { owner: "destinataire", text: "texte", title: "titre", amount: "montant", vendor: "fournisseur", task_id: "tâche" }
+const KIND_FR: Record<string, string> = { mail: "chaque mail lu", invoice: "chaque mail classé facture", receipt: "chaque mail classé reçu de paiement" }
+export const kindLabel = (kind: string) => KIND_FR[kind] ?? `événement « ${kind} »`
+
+function Arg({ name, value }: { name: string; value: Json }) {
+  const expr = value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 1 && typeof value.n0 === "string" ? value.n0 : null
+  return (
+    <li className="[overflow-wrap:anywhere]">
+      <span className="text-muted-foreground">{ARG_FR[name] ?? name} : </span>
+      {expr !== null ? <><span className="text-muted-foreground">lu dans l'événement </span><code className="rounded bg-code px-1 font-mono text-meta">{expr}</code></> : <span>{show(value)}</span>}
+    </li>
+  )
+}
+
+function StepView({ step, i }: { step: Step; i: number }) {
+  const args = step.args !== null && typeof step.args === "object" && !Array.isArray(step.args) ? step.args : null
+  return (
+    <li className="flex gap-3">
+      <span aria-hidden className="num flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-meta text-muted-foreground">{i + 1}</span>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <p className="m-0 font-medium">{toolLabel(step.tool)} <span className="font-mono text-meta font-normal text-muted-foreground">{step.id}</span></p>
+        <p className="m-0 text-meta [overflow-wrap:anywhere]">
+          {step.when == null ? <span className="text-muted-foreground">Toujours</span> : <><span className="text-muted-foreground">Seulement si </span><code className="rounded bg-code px-1 font-mono">{step.when}</code></>}
+        </p>
+        {args ? (Object.keys(args).length > 0 && <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-meta">{Object.entries(args).map(([k, v]) => <Arg key={k} name={k} value={v} />)}</ul>)
+          : <p className="m-0 text-meta text-destructive">Arguments dans un format inattendu : {show(step.args)}</p>}
+      </div>
+    </li>
+  )
+}
+
+/** A workflow in plain French: what starts it, then each simulated tool call with its condition and arguments. */
+export function WorkflowSteps({ workflow }: { workflow: Workflow }) {
+  const steps = Array.isArray(workflow.steps) ? workflow.steps : []
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="m-0"><span className="text-muted-foreground">Se déclenche sur </span>{kindLabel(String(workflow.kind))}<span className="text-muted-foreground"> · </span><span className="font-mono text-meta text-muted-foreground">{String(workflow.id)}</span></p>
+      {steps.length ? <ol className="m-0 flex list-none flex-col gap-3 p-0">{steps.map((s, i) => <StepView key={`${s.id}-${i}`} step={s} i={i} />)}</ol>
+        : <p className="m-0 text-muted-foreground">Aucune étape.</p>}
+      <details className="rounded-lg border">
+        <summary className="flex min-h-9 items-center px-3 text-meta font-medium">JSON exact</summary>
+        <pre className="m-0 max-h-80 overflow-auto border-t bg-code p-3 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{pretty(workflow)}</pre>
+      </details>
+    </div>
+  )
+}

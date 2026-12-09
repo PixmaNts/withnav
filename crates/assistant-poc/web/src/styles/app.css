@@ -1,0 +1,30 @@
+/* The mail table: sticky headers while it scrolls, and a stacked card per mail when its own width is narrow
+   (container query, so it follows the space it really has, not the device). */
+.mail-table table { inline-size: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fs-body); }
+.mail-table :is(th, td) { padding: 0.5rem 0.75rem; text-align: start; vertical-align: top; border-block-end: 1px solid var(--border); overflow-wrap: anywhere; }
+.mail-table thead th { position: sticky; inset-block-start: 0; z-index: 1; background: var(--muted); color: var(--muted-foreground); font-size: var(--fs-meta); font-weight: 500; white-space: nowrap; }
+.mail-table tbody th { min-inline-size: 12rem; }
+.mail-table tbody tr:last-child :is(th, td) { border-block-end: 0; }
+.mail-table tbody tr:hover :is(th, td) { background: color-mix(in srgb, var(--muted) 50%, transparent); }
+.mail-table td.text-end, .mail-table th.text-end { text-align: end; }
+
+@container (width < 44rem) {
+  .mail-table :is(table, thead, tbody, tr, th, td) { display: block; }
+  .mail-table thead { display: none; }
+  .mail-table tbody tr { padding: 0.75rem 1rem; border-block-end: 1px solid var(--border); }
+  .mail-table tbody tr:last-child { border-block-end: 0; }
+  .mail-table tbody th { min-inline-size: 0; padding: 0 0 0.5rem; border: 0; font-size: var(--fs-lead); }
+  .mail-table td { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 0.75rem; padding: 0.25rem 0; border: 0; text-align: start; white-space: normal; }
+  .mail-table td.text-end { text-align: start; }
+  .mail-table td::before { content: attr(data-label); color: var(--muted-foreground); font-size: var(--fs-meta); padding-block-start: 0.1rem; }
+  .mail-table tbody tr:hover :is(th, td) { background: none; }
+}
+
+/* A shimmer for "the assistant is writing"; still text when motion is reduced. */
+.shimmer { background: linear-gradient(90deg, var(--muted-foreground) 40%, var(--foreground) 50%, var(--muted-foreground) 60%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 1.8s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .shimmer { animation: none; color: var(--muted-foreground); background: none; } }
+
+@media (forced-colors: active) {
+  [aria-current="page"] { outline: 2px solid CanvasText; outline-offset: -2px; }
+}

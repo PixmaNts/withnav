@@ -1,8 +1,9 @@
-//! Admission identity, isolated from source transport and later fan-out.
+//! Transactional admission identity and fan-out; transport remains separate.
 #![allow(clippy::disallowed_macros)]
 
-use super::{Store, StoreError, checkpoint::Clock};
+use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
+use crate::{ports::clock::Clock, run::clock_ms};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
 
@@ -37,15 +38,84 @@ trait Policy: Send + Sync {
         source: &str,
         event: &ParsedEvent,
     ) -> rusqlite::Result<bool>;
+    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64>;
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
     Unauthorized,
     InvalidNew,
     NewIdentity,
+    Admitted(i64),
     Duplicate(i64),
     Conflict(i64),
+}
+
+fn persist_new(
+    tx: &Transaction<'_>,
+    proof: &SourceProof,
+    event: &ParsedEvent,
+    now: i64,
+    policy: &dyn Policy,
+) -> rusqlite::Result<i64> {
+    let (kind, version) = event.kind();
+    let payload = serde_json::to_string(&event.envelope().payload)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let evidence = event.envelope().evidence.as_ref().and_then(|e| e.as_ref());
+    let previous: i64 = tx.query_row("SELECT max(COALESCE((SELECT seq FROM sqlite_sequence WHERE name='event'),0), COALESCE((SELECT max(admission_sequence) FROM event),0), COALESCE((SELECT max(admission_sequence) FROM run),0))", [], |r| r.get(0))?;
+    let sequence = previous
+        .checked_add(1)
+        .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, previous))?;
+    tx.execute("INSERT INTO event (admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload,evidence) VALUES (?1,?2,?3,?4,?5,'external',?6,?7,?1,?8,?9,?10)", params![sequence,proof.source_id,event.envelope().id,kind,version,event.envelope().occurred,now,event.digest(),payload,evidence])?;
+    let id = sequence;
+    let mut query = tx.prepare("SELECT w.id,w.state,w.active_version,p.state FROM subscription s JOIN workflow w ON w.id=s.workflow_id LEFT JOIN persona p ON p.id=w.persona_id WHERE s.kind=?1 AND s.kind_version=?2 ORDER BY w.id")?;
+    let mut rows = query.query(params![kind, version])?;
+    while let Some(row) = rows.next()? {
+        let workflow: String = row.get(0)?;
+        let state: String = row.get(1)?;
+        let version: Option<i64> = row.get(2)?;
+        let persona: Option<String> = row.get(3)?;
+        let held = state != "enabled" || persona.as_deref() == Some("paused") || version.is_none();
+        let allowance = if held {
+            None
+        } else {
+            Some(policy.allowance_ms(tx, &workflow)?)
+        };
+        let run_id = format!("event:{id}:{workflow}");
+        tx.execute("INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms) VALUES (?1,?2,?3,?4,?5,?6,?7)", params![run_id,id,workflow,if held {None} else {version},if held {"held"} else {"queued"},sequence,allowance])?;
+    }
+    Ok(id)
+}
+
+fn apply_batch(
+    tx: &Transaction<'_>,
+    proof: &SourceProof,
+    events: &[ParsedEvent],
+    now: i64,
+    policy: &dyn Policy,
+) -> rusqlite::Result<Vec<Outcome>> {
+    events
+        .iter()
+        .map(|event| {
+            let result = resolve_identity(tx, proof, event, now, policy)?;
+            if result == Outcome::NewIdentity {
+                persist_new(tx, proof, event, now, policy).map(Outcome::Admitted)
+            } else {
+                Ok(result)
+            }
+        })
+        .collect()
+}
+
+fn release_held(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    allowance_ms: i64,
+) -> rusqlite::Result<usize> {
+    if allowance_ms < 0 {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    tx.execute("UPDATE run SET state='queued', definition_version=(SELECT active_version FROM workflow WHERE id=run.workflow_id), remaining_allowance_ms=?1 WHERE workflow_id=?2 AND state='held' AND EXISTS (SELECT 1 FROM workflow w LEFT JOIN persona p ON p.id=w.persona_id WHERE w.id=run.workflow_id AND w.state='enabled' AND w.active_version IS NOT NULL AND (w.persona_id IS NULL OR p.state='enabled')) AND EXISTS (SELECT 1 FROM event e JOIN subscription s ON s.kind=e.kind AND s.kind_version=e.kind_version AND s.workflow_id=run.workflow_id WHERE e.admission_id=run.event_admission_id)", params![allowance_ms,workflow_id])
 }
 
 fn resolve_identity(
@@ -79,11 +149,34 @@ fn resolve_identity(
     if !policy.accepts_new(tx, &proof.source_id, event)? {
         return Ok(Outcome::InvalidNew);
     }
-    // Fan-out must insert the event and runs together in the same transaction.
+    // The caller must insert the event and its runs in this same transaction.
     Ok(Outcome::NewIdentity)
 }
 
 impl Store {
+    async fn admit_batch<F>(
+        &self,
+        proof: SourceProof,
+        events: Vec<ParsedEvent>,
+        clock: Arc<dyn Clock>,
+        policy: Arc<dyn Policy>,
+        acknowledge: F,
+    ) -> Result<(), BatchError>
+    where
+        F: FnOnce(&[Outcome]) + Send + 'static,
+    {
+        self.write(move |tx| {
+            let now = match clock_ms(clock.as_ref()) {
+                Ok(now) => now,
+                Err(error) => return Ok(Err(BatchError::Clock(error))),
+            };
+            apply_batch(tx, &proof, &events, now, policy.as_ref()).map(Ok)
+        })
+        .await
+        .map_err(BatchError::Store)?
+        .map(|outcomes| acknowledge(&outcomes))
+    }
+    #[cfg(test)]
     async fn admit_identity(
         &self,
         proof: SourceProof,
@@ -91,9 +184,18 @@ impl Store {
         clock: Arc<dyn Clock>,
         policy: Arc<dyn Policy>,
     ) -> Result<Outcome, StoreError> {
-        self.write(move |tx| resolve_identity(tx, &proof, &event, clock.now_ms(), policy.as_ref()))
-            .await
+        self.write(move |tx| {
+            let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            resolve_identity(tx, &proof, &event, now, policy.as_ref())
+        })
+        .await
     }
+}
+
+#[derive(Debug)]
+enum BatchError {
+    Store(StoreError),
+    Clock(crate::run::RunError),
 }
 
 #[cfg(test)]

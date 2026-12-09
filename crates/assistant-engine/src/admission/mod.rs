@@ -19,6 +19,9 @@ impl ParsedEvent {
     pub(crate) fn digest(&self) -> &str {
         &self.digest
     }
+    pub(crate) fn kind(&self) -> (&str, i64) {
+        (&self.kind_name, self.kind_version)
+    }
     pub(crate) fn parse(body: &[u8]) -> Result<Self, assistant_core::input::Error> {
         let (envelope, canonical) = assistant_core::input::parse(body)?;
         let (name, version) =

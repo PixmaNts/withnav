@@ -1,7 +1,10 @@
 #![allow(clippy::disallowed_macros)]
 use super::*;
+use crate::ports::clock::Wait;
 use crate::store::{open_reader, open_writer};
+use std::future::pending;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const EVENT: &[u8] = br#"{"id":"id1","kind":"mail.received@1","occurred":"2026-12-03T13:02:00Z","payload":{"b":2,"a":1}}"#;
 const SAME: &[u8] = br#"{"payload":{"a":1,"b":2},"occurred":"2026-12-03T13:02:00Z","kind":"mail.received@1","id":"id1"}"#;
@@ -9,12 +12,24 @@ const CHANGED: &[u8] = br#"{"id":"id1","kind":"mail.received@1","occurred":"2026
 
 struct TestClock(AtomicI64);
 impl Clock for TestClock {
-    fn now_ms(&self) -> i64 {
-        self.0.load(Ordering::SeqCst)
+    fn now(&self) -> std::time::SystemTime {
+        UNIX_EPOCH + Duration::from_millis(self.0.load(Ordering::SeqCst) as u64)
+    }
+    fn monotonic_now(&self) -> Instant {
+        Instant::now()
+    }
+    fn wait_until(&self, _: std::time::SystemTime) -> Wait<'_> {
+        Box::pin(pending())
+    }
+    fn wait_until_monotonic(&self, _: Instant) -> Wait<'_> {
+        Box::pin(pending())
     }
 }
 struct TestPolicy;
 impl Policy for TestPolicy {
+    fn allowance_ms(&self, _: &Transaction<'_>, _: &str) -> rusqlite::Result<i64> {
+        Ok(180_000)
+    }
     fn recheck(
         &self,
         tx: &Transaction<'_>,
@@ -259,4 +274,305 @@ fn conflict_rolls_back_with_its_caller_transaction() {
             .unwrap(),
         0
     );
+}
+
+#[tokio::test]
+async fn admission_fans_out_and_releases_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
+        .unwrap();
+    db.execute_batch("CREATE TABLE fixture_credentials(id TEXT, version INTEGER, source_id TEXT, active INTEGER, accepts_new INTEGER); INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO fixture_credentials VALUES('key',1,'s',1,1); INSERT INTO definition_version VALUES ('event_kind','mail.received',1,'fixture','{}'),('workflow','active',1,'fixture','{}'),('workflow','disabled',1,'fixture','{}'),('workflow','paused',1,'fixture','{}'); INSERT INTO persona(id,state) VALUES ('p','paused'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('active','parallel','enabled',1),('disabled','parallel','disabled',1); INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('paused','p','parallel','enabled',1); INSERT INTO subscription(kind,kind_version,workflow_id) VALUES ('mail.received',1,'active'),('mail.received',1,'disabled'),('mail.received',1,'paused');").unwrap();
+    let store = Store::start_writer(path, db, 4).unwrap();
+    let ack = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let result = ack.clone();
+    store
+        .admit_batch(
+            proof(),
+            vec![
+                ParsedEvent::parse(EVENT).unwrap(),
+                ParsedEvent::parse(SAME).unwrap(),
+            ],
+            Arc::new(TestClock(AtomicI64::new(1_000_000))),
+            Arc::new(TestPolicy),
+            move |outcomes| *result.lock().unwrap() = outcomes.to_vec(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *ack.lock().unwrap(),
+        vec![Outcome::Admitted(1), Outcome::Duplicate(1)]
+    );
+    let reader = open_reader(&store.path).unwrap();
+    let rows = reader
+        .prepare("SELECT workflow_id,state,definition_version FROM run ORDER BY workflow_id")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("active".into(), "queued".into(), Some(1)),
+            ("disabled".into(), "held".into(), None),
+            ("paused".into(), "held".into(), None)
+        ]
+    );
+    store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE workflow SET state='enabled' WHERE id='disabled'",
+                [],
+            )?;
+            assert_eq!(release_held(tx, "disabled", 180_000)?, 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        reader
+            .query_row(
+                "SELECT state FROM run WHERE workflow_id='disabled'",
+                [],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+        "queued"
+    );
+    assert_eq!(reader.query_row("SELECT definition_version,remaining_allowance_ms FROM run WHERE workflow_id='disabled'", [], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap(), (1,180_000));
+    store
+        .write(|tx| {
+            assert_eq!(release_held(tx, "paused", 100)?, 0);
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn failed_batch_rolls_back_events_and_skips_callback() {
+    struct FailSecond;
+    impl Policy for FailSecond {
+        fn recheck(&self, _: &Transaction<'_>, _: &SourceProof, _: i64) -> rusqlite::Result<bool> {
+            Ok(true)
+        }
+        fn accepts_new(
+            &self,
+            _: &Transaction<'_>,
+            _: &str,
+            event: &ParsedEvent,
+        ) -> rusqlite::Result<bool> {
+            if event.envelope().id == "new" {
+                Err(rusqlite::Error::InvalidQuery)
+            } else {
+                Ok(true)
+            }
+        }
+        fn allowance_ms(&self, _: &Transaction<'_>, _: &str) -> rusqlite::Result<i64> {
+            Ok(100)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
+        .unwrap();
+    db.execute_batch("INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO definition_version VALUES ('event_kind','mail.received',1,'fixture','{}'),('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO subscription(kind,kind_version,workflow_id) VALUES ('mail.received',1,'wf');").unwrap();
+    let store = Store::start_writer(path, db, 4).unwrap();
+    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = called.clone();
+    let new =
+        br#"{"id":"new","kind":"mail.received@1","occurred":"2026-12-03T13:02:00Z","payload":{}}"#;
+    assert!(
+        store
+            .admit_batch(
+                proof(),
+                vec![
+                    ParsedEvent::parse(EVENT).unwrap(),
+                    ParsedEvent::parse(new).unwrap()
+                ],
+                Arc::new(TestClock(AtomicI64::new(1_000_000))),
+                Arc::new(FailSecond),
+                move |_| {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            )
+            .await
+            .is_err()
+    );
+    assert!(!called.load(Ordering::SeqCst));
+    let db = open_reader(&store.path).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT (SELECT count(*) FROM event),(SELECT count(*) FROM run)",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        )
+        .unwrap(),
+        (0, 0)
+    );
+}
+
+#[tokio::test]
+async fn admission_sequence_survives_deleting_newest_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
+        .unwrap();
+    db.execute_batch("CREATE TABLE fixture_credentials(id TEXT, version INTEGER, source_id TEXT, active INTEGER, accepts_new INTEGER); INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO fixture_credentials VALUES('key',1,'s',1,1); INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash) VALUES (10,'s','old','mail.received',1,'external','old',1,10,'digest'); DELETE FROM event WHERE admission_id=10;").unwrap();
+    let store = Store::start_writer(path, db, 4).unwrap();
+    let result = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let saved = result.clone();
+    store
+        .admit_batch(
+            proof(),
+            vec![ParsedEvent::parse(EVENT).unwrap()],
+            Arc::new(TestClock(AtomicI64::new(1_000_000))),
+            Arc::new(TestPolicy),
+            move |out| *saved.lock().unwrap() = out.to_vec(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(*result.lock().unwrap(), vec![Outcome::Admitted(11)]);
+    let db = open_reader(&store.path).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT admission_sequence FROM event WHERE admission_id=11",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        11
+    );
+}
+
+#[test]
+fn admission_atomic_across_process_stop() {
+    use crate::test_support::crash_points::{kill_at_marker, park};
+    use std::process::Command;
+    const PATH: &str = "ASSISTANT_ADMISSION_CRASH_PATH";
+    const STAGE: &str = "ASSISTANT_ADMISSION_CRASH_STAGE";
+    if let Some(path) = std::env::var_os(PATH) {
+        let path = std::path::PathBuf::from(path);
+        let stage = std::env::var(STAGE).unwrap();
+        let mut db = open_writer(&path).unwrap();
+        if stage == "before" {
+            db.update_hook(Some(
+                |action: rusqlite::hooks::Action, db: &str, table: &str, _: i64| {
+                    if action == rusqlite::hooks::Action::SQLITE_INSERT
+                        && db == "main"
+                        && table == "run"
+                    {
+                        park("ADMISSION_BEFORE_COMMIT").unwrap();
+                    }
+                },
+            ))
+            .unwrap();
+        }
+        let store = Store::start_writer(path, db, 4).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime
+            .block_on(store.admit_batch(
+                proof(),
+                vec![ParsedEvent::parse(EVENT).unwrap()],
+                Arc::new(TestClock(AtomicI64::new(1_000_000))),
+                Arc::new(TestPolicy),
+                |_| {
+                    park("ADMISSION_AFTER_COMMIT").unwrap();
+                },
+            ))
+            .unwrap();
+        panic!("fixture was not stopped");
+    }
+    for stage in ["before", "after"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.db");
+        let db = open_writer(&path).unwrap();
+        db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
+            .unwrap();
+        db.execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
+            .unwrap();
+        db.execute_batch("CREATE TABLE fixture_credentials(id TEXT, version INTEGER, source_id TEXT, active INTEGER, accepts_new INTEGER); INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO fixture_credentials VALUES('key',1,'s',1,1); INSERT INTO definition_version VALUES ('event_kind','mail.received',1,'fixture','{}'),('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO subscription(kind,kind_version,workflow_id) VALUES ('mail.received',1,'wf');").unwrap();
+        drop(db);
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "store::admission::tests::admission_atomic_across_process_stop",
+                "--nocapture",
+            ])
+            .env(PATH, &path)
+            .env(STAGE, stage);
+        kill_at_marker(
+            &mut child,
+            if stage == "before" {
+                "ADMISSION_BEFORE_COMMIT"
+            } else {
+                "ADMISSION_AFTER_COMMIT"
+            },
+        );
+        let db = open_writer(&path).unwrap();
+        let counts = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM event),(SELECT count(*) FROM run)",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, if stage == "before" { (0, 0) } else { (1, 1) });
+        drop(db);
+        let db = open_writer(&path).unwrap();
+        let store = Store::start_writer(path, db, 4).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let ack = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saved = ack.clone();
+        runtime
+            .block_on(store.admit_batch(
+                proof(),
+                vec![ParsedEvent::parse(EVENT).unwrap()],
+                Arc::new(TestClock(AtomicI64::new(1_000_000))),
+                Arc::new(TestPolicy),
+                move |results| *saved.lock().unwrap() = results.to_vec(),
+            ))
+            .unwrap();
+        assert_eq!(
+            *ack.lock().unwrap(),
+            vec![if stage == "before" {
+                Outcome::Admitted(1)
+            } else {
+                Outcome::Duplicate(1)
+            }]
+        );
+        let db = open_reader(&store.path).unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT (SELECT count(*) FROM event),(SELECT count(*) FROM run)",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            )
+            .unwrap(),
+            (1, 1)
+        );
+    }
 }

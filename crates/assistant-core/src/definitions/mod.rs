@@ -1,5 +1,7 @@
 //! Definition envelope normalization, not workflow or expression validation.
 
+pub mod shape;
+
 use crate::canonical::{self, Canonical};
 use serde_json::Value;
 

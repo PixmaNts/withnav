@@ -193,6 +193,122 @@ pub fn check(steps: &[Step<'_>], policy: &Policy<'_>) -> Vec<Diagnostic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::definitions;
+    use serde_json::Value;
+
+    // The full schema is not specified yet. This fixture adapter models only the explicit
+    // example shape used below; it is not a production definition validator.
+    fn check_fixture_document(value: &Value) -> Vec<Diagnostic> {
+        struct OwnedStep<'a> {
+            path: String,
+            id: &'a str,
+            kind: &'a str,
+            answers_path: String,
+            branches: Vec<&'a str>,
+        }
+        fn collect<'a>(steps: &'a [Value], path: &str, out: &mut Vec<OwnedStep<'a>>) {
+            for (i, step) in steps.iter().enumerate() {
+                let location = format!("{path}/{i}");
+                let kind = step
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .find(|key| *key != "id")
+                    .expect("fixture kind")
+                    .as_str();
+                let answers_path = format!("{location}/decide/answers");
+                let answers = step
+                    .get("decide")
+                    .and_then(|v| v.get("answers"))
+                    .and_then(Value::as_object);
+                out.push(OwnedStep {
+                    path: location,
+                    id: step.get("id").and_then(Value::as_str).unwrap_or(""),
+                    kind,
+                    answers_path: answers_path.clone(),
+                    branches: answers
+                        .map(|a| a.keys().map(String::as_str).collect())
+                        .unwrap_or_default(),
+                });
+                if let Some(answers) = answers {
+                    for (name, branch) in answers {
+                        let escaped = name.replace('~', "~0").replace('/', "~1");
+                        collect(
+                            branch.as_array().expect("fixture branch"),
+                            &format!("{answers_path}/{escaped}"),
+                            out,
+                        );
+                    }
+                }
+            }
+        }
+        let mut owned = Vec::new();
+        collect(
+            value["steps"].as_array().expect("fixture steps"),
+            "/steps",
+            &mut owned,
+        );
+        let projected: Vec<_> = owned
+            .iter()
+            .map(|node| Step {
+                path: &node.path,
+                id: node.id,
+                kind: node.kind,
+                outcomes: if node.kind == "decide" {
+                    Outcomes::Decision {
+                        branches: &node.branches,
+                        path: &node.answers_path,
+                    }
+                } else {
+                    Outcomes::None
+                },
+                children: &[],
+            })
+            .collect();
+        check(
+            &projected,
+            &Policy {
+                supported_kinds: &[("decide", OutcomeKind::Decision)],
+                reserved_ids: &["event"],
+            },
+        )
+    }
+
+    #[test]
+    fn parsed_document_unique_and_reserved_step_ids() {
+        let (document, _) = definitions::parse(br#"{"lang":1,"kind":"workflow","id":"w","steps":[{"id":"same","decide":{"answers":{"yes":[{"id":"same","decide":{"answers":{"unsure":[]}}}],"unsure":[]}}},{"id":"event","decide":{"answers":{"unsure":[]}}}]}"#).unwrap();
+        let errors = check_fixture_document(&document);
+        assert_eq!(
+            errors
+                .iter()
+                .map(|e| (e.code, e.path.as_str(), e.step_id.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "duplicate_step_id",
+                    "/steps/0/decide/answers/yes/0",
+                    Some("same")
+                ),
+                ("reserved_step_id", "/steps/1", Some("event"))
+            ]
+        );
+    }
+
+    #[test]
+    fn parsed_document_validation_counterexamples_have_locations() {
+        let (document, _) = definitions::parse(br#"{"lang":1,"kind":"workflow","id":"w","steps":[{"id":"choice","decide":{"answers":{"yes":[]}}},{"id":"future","teleport":{}}]}"#).unwrap();
+        let errors = check_fixture_document(&document);
+        assert_eq!(
+            errors
+                .iter()
+                .map(|e| (e.code, e.path.as_str(), e.step_id.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("missing_unsure", "/steps/0/decide/answers", Some("choice")),
+                ("unsupported_step_kind", "/steps/1", Some("future"))
+            ]
+        );
+    }
 
     fn step<'a>(
         path: &'a str,

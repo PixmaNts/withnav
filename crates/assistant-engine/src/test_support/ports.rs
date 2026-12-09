@@ -10,6 +10,39 @@ use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcom
 use crate::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
 };
+use crate::ports::verification::{VerificationFuture, VerificationRequest, Verifier};
+use assistant_core::execution::Verification;
+
+/// A scripted read-only verification endpoint.
+pub struct ScriptedVerifier {
+    results: Mutex<VecDeque<Verification>>,
+    calls: Mutex<Vec<VerificationRequest>>,
+}
+
+impl ScriptedVerifier {
+    pub fn new(results: impl IntoIterator<Item = Verification>) -> Self {
+        Self {
+            results: Mutex::new(results.into_iter().collect()),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+    pub fn calls(&self) -> Vec<VerificationRequest> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl Verifier for ScriptedVerifier {
+    fn verify(&self, request: VerificationRequest) -> VerificationFuture<'_> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(request);
+            self.results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Verification::Inconclusive)
+        })
+    }
+}
 
 #[derive(Default)]
 pub struct ScriptedModels {
@@ -140,6 +173,25 @@ impl Actuator for RecordingActuator {
 mod tests {
     use super::*;
     use crate::guard::Dispatching;
+
+    #[tokio::test]
+    async fn scripted_verifier_tracks_requests_and_defaults_to_inconclusive() {
+        let verifier = ScriptedVerifier::new([Verification::ConfirmedSent]);
+        let request = VerificationRequest {
+            effect_id: "effect".into(),
+            message_id: Some("message".into()),
+            sending_account: None,
+        };
+        assert_eq!(
+            verifier.verify(request.clone()).await,
+            Verification::ConfirmedSent
+        );
+        assert_eq!(
+            verifier.verify(request.clone()).await,
+            Verification::Inconclusive
+        );
+        assert_eq!(verifier.calls(), vec![request.clone(), request]);
+    }
 
     #[tokio::test]
     async fn recording_actuator_distinguishes_ambiguous_delivery() {

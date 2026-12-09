@@ -3,3 +3,4 @@
 pub mod actuator;
 pub mod clock;
 pub mod models;
+pub mod verification;

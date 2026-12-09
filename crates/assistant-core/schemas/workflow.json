@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Derived from the illustrative JSON of the technical specification; normative only after owner review. Unsettled constructs are refused, not represented as accepted syntax.",
+  "title": "Provisional workflow definition",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["lang", "kind", "id", "persona", "mode", "sensitivity", "inputs", "subscribe", "limits", "outputs", "steps"],
+  "properties": {
+    "lang": { "const": 1 },
+    "kind": { "const": "workflow" },
+    "id": { "type": "string", "minLength": 1 },
+    "persona": { "type": "string", "minLength": 1 },
+    "mode": { "enum": ["parallel", "queued"] },
+    "sensitivity": { "type": "string", "minLength": 1 },
+    "inputs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "subscribe": { "type": "array", "items": { "$ref": "#/$defs/subscription" } },
+    "limits": { "$ref": "#/$defs/limits" },
+    "outputs": { "type": "object", "additionalProperties": { "$ref": "#/$defs/outputSchema" } },
+    "steps": { "$ref": "#/$defs/block" }
+  },
+  "$defs": {
+    "subscription": {
+      "type": "object", "additionalProperties": false, "required": ["event"],
+      "properties": { "event": { "type": "string", "minLength": 1 } }
+    },
+    "limits": {
+      "type": "object", "additionalProperties": false, "required": ["allowance_s"],
+      "properties": { "allowance_s": { "type": "integer", "minimum": 0 } }
+    },
+    "outputSchema": {
+      "$comment": "Only the primitive type subset shown in the illustrative example is admitted; field optionality and richer schemas remain unsettled.",
+      "type": "object", "additionalProperties": false, "required": ["type"],
+      "properties": { "type": { "enum": ["boolean", "integer", "number", "string"] } }
+    },
+    "block": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+    "step": {
+      "$comment": "Closed registry: only step formats whose illustrative keys can be projected are enabled. All other specified node kinds are refused pending their syntax and executor contracts.",
+      "oneOf": [
+        { "$ref": "#/$defs/decideStep" },
+        { "$ref": "#/$defs/askStep" },
+        { "$ref": "#/$defs/findTasksStep" },
+        { "$ref": "#/$defs/outputStep" }
+      ]
+    },
+    "decideStep": {
+      "type": "object", "additionalProperties": false, "required": ["id", "decide"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "decide": {
+          "type": "object", "additionalProperties": false, "required": ["model", "question", "answers"],
+          "properties": {
+            "model": { "type": "string", "minLength": 1 },
+            "question": { "type": "string", "minLength": 1 },
+            "answers": { "type": "object", "required": ["unsure"], "additionalProperties": { "$ref": "#/$defs/block" } }
+          }
+        }
+      }
+    },
+    "askStep": {
+      "type": "object", "additionalProperties": false, "required": ["id", "ask"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "ask": {
+          "type": "object", "additionalProperties": false, "required": ["context", "options", "on_answer", "on_refused"],
+          "properties": {
+            "context": { "type": "string" },
+            "options": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+            "urgent": { "type": "boolean" },
+            "on_answer": { "type": "object", "additionalProperties": { "$ref": "#/$defs/block" } },
+            "on_refused": { "$ref": "#/$defs/block" }
+          }
+        }
+      }
+    },
+    "findTasksStep": {
+      "type": "object", "additionalProperties": false, "required": ["id", "find_tasks"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "find_tasks": {
+          "type": "object", "additionalProperties": false, "required": ["where", "none", "one", "several"],
+          "properties": {
+            "where": { "type": "string" },
+            "none": { "$ref": "#/$defs/block" },
+            "one": { "$ref": "#/$defs/block" },
+            "several": { "$ref": "#/$defs/block" }
+          }
+        }
+      }
+    },
+    "outputStep": {
+      "type": "object", "additionalProperties": false, "required": ["id", "output"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "output": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    }
+  }
+}

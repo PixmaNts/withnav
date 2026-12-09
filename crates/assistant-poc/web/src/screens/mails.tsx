@@ -95,7 +95,7 @@ function Account({ id }: { id: string | null | undefined }) {
 
 function SentToModel({ text }: { text: string }) {
   if (!text) return <span className="text-muted-foreground">rien</span>
-  if (NOT_KEPT.test(text)) return <span className="text-muted-foreground">Non conservé : ce texte n’est pas enregistré sur disque, il n’est visible que pour les mails lus depuis le dernier démarrage du serveur.</span>
+  if (NOT_KEPT.test(text)) return <span className="text-muted-foreground">Texte exact non conservé : il n’est pas enregistré sur disque, et n’est consultable que pour un mail lu depuis le dernier démarrage du serveur.</span>
   return (
     <details>
       <summary className="min-h-9 py-1.5 text-accent-text underline underline-offset-4">Voir le texte exact</summary>
@@ -142,7 +142,11 @@ function MailTable({ mails }: { mails: Mail[] }) {
           <tbody>
             {shown.map(({ m, i }) => {
               const c = m.classification
-              const hidden = !m.sender && !m.subject && !m.sent_to_model
+              // A mail holding the model credential keeps only account, date and error; restored after a restart it
+              // also gets the "Non conservé" sentence, which must not make it look like a mail that was sent.
+              const rejected = typeof m.error === "string" && /^mail rejeté/i.test(m.error)
+              const sentText = typeof m.sent_to_model === "string" ? m.sent_to_model : ""
+              const hidden = rejected || (!m.sender && !m.subject && (!sentText || NOT_KEPT.test(sentText)))
               const read = stamp(m.read_at)
               return (
                 <tr key={i}>
@@ -163,7 +167,7 @@ function MailTable({ mails }: { mails: Mail[] }) {
                   <td data-label="Fournisseur" className="c-vendor">{c?.vendor ?? "—"}</td>
                   <td data-label="Échéance" className="whitespace-nowrap">{c?.due_date ?? "—"}</td>
                   <td data-label="Erreur" className="c-error">{m.error ? <span className="font-medium text-destructive">{m.error}</span> : <span className="text-muted-foreground">aucune</span>}</td>
-                  <td data-label="Envoyé au modèle" className="c-sent"><SentToModel text={typeof m.sent_to_model === "string" ? m.sent_to_model : ""} /></td>
+                  <td data-label="Envoyé au modèle" className="c-sent">{rejected ? <span className="text-muted-foreground">rien : mail rejeté avant tout envoi</span> : <SentToModel text={sentText} />}</td>
                 </tr>
               )
             })}

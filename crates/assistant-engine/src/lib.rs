@@ -7,6 +7,7 @@
 pub mod effects;
 mod guard;
 pub mod history;
+pub mod kanban;
 pub mod ports;
 pub mod run;
 pub mod steps;

@@ -1,0 +1,96 @@
+//! Task persistence primitives. Caller authority and task fencing are not wired.
+#![allow(clippy::disallowed_macros)]
+
+use super::{Store, StoreError};
+use crate::kanban::{StateUpdate, UpdateResult};
+use assistant_core::kanban::{Actor, TaskState, may_transition, task::next_revision};
+use rusqlite::{OptionalExtension, Transaction, params};
+
+fn state_name(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Todo => "todo",
+        TaskState::Running => "running",
+        TaskState::Waiting => "waiting",
+        TaskState::Blocked => "blocked",
+        TaskState::Done => "done",
+        TaskState::Failure => "failure",
+        TaskState::Cancelled => "cancelled",
+    }
+}
+
+fn parse_state(state: &str) -> Option<TaskState> {
+    match state {
+        "todo" => Some(TaskState::Todo),
+        "running" => Some(TaskState::Running),
+        "waiting" => Some(TaskState::Waiting),
+        "blocked" => Some(TaskState::Blocked),
+        "done" => Some(TaskState::Done),
+        "failure" => Some(TaskState::Failure),
+        "cancelled" => Some(TaskState::Cancelled),
+        _ => None,
+    }
+}
+
+impl Store {
+    /// Internal primitive only. The caller must authenticate the actor.
+    /// Running session and recovery writes are refused until fencing is wired.
+    pub(crate) async fn update_task_state(
+        &self,
+        update: StateUpdate,
+    ) -> Result<UpdateResult, StoreError> {
+        self.write(move |tx| apply_state_update(tx, update)).await
+    }
+}
+
+/// This partial operation rejects running session/recovery writes even when a
+/// caller has checked a fence. Future fenced operations must replace that check.
+fn apply_state_update(tx: &Transaction<'_>, update: StateUpdate) -> rusqlite::Result<UpdateResult> {
+    let row: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT state, revision FROM task WHERE id=?1",
+            [&update.task_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((state, current)) = row else {
+        return Ok(UpdateResult::Missing);
+    };
+    let current =
+        u64::try_from(current).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, current))?;
+    if current != update.expected_revision {
+        return Ok(UpdateResult::Stale);
+    }
+    let Ok(next) = next_revision(current, update.expected_revision) else {
+        return Ok(UpdateResult::RevisionExhausted);
+    };
+    let Ok(next_stored) = i64::try_from(next) else {
+        return Ok(UpdateResult::RevisionExhausted);
+    };
+    let Some(from) = parse_state(&state) else {
+        return Err(rusqlite::Error::InvalidQuery);
+    };
+    if update.target == TaskState::Running
+        || update.target == TaskState::Blocked
+        || (from == TaskState::Running
+            && matches!(update.actor, Actor::AssignedPersona | Actor::Recovery))
+        || !may_transition(update.actor, from, update.target)
+    {
+        return Ok(UpdateResult::Refused);
+    }
+    let changed = tx.execute(
+                "UPDATE task SET state=?1, revision=?4,
+                    ever_terminal=CASE WHEN ?1 IN ('done','failure','cancelled') THEN 1 ELSE ever_terminal END,
+                    lock_owner=CASE WHEN state='running' THEN NULL ELSE lock_owner END,
+                    lock_expiry=CASE WHEN state='running' THEN NULL ELSE lock_expiry END
+                 WHERE id=?2 AND revision=?3",
+                params![state_name(update.target), update.task_id, i64::try_from(current).expect("stored revision"), next_stored],
+            )?;
+    Ok(if changed == 1 {
+        UpdateResult::Applied { revision: next }
+    } else {
+        UpdateResult::Stale
+    })
+}
+
+#[cfg(test)]
+mod tests;

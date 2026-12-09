@@ -6,6 +6,8 @@ use crate::kanban::{StateUpdate, UpdateResult};
 use assistant_core::kanban::{Actor, TaskState, may_transition, task::next_revision};
 use rusqlite::{OptionalExtension, Transaction, params};
 
+mod records;
+
 fn state_name(state: TaskState) -> &'static str {
     match state {
         TaskState::Todo => "todo",

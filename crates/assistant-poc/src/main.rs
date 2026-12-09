@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     env,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -7,8 +8,10 @@ use std::{
 
 use axum::{
     Json, Router,
+    extract::Request,
     extract::State,
-    http::StatusCode,
+    http::{StatusCode, header},
+    middleware::{self, Next},
     response::IntoResponse,
     routing::{get, post},
 };
@@ -16,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
 mod engine;
+mod mail;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,25 +40,28 @@ pub struct Step {
     pub args: JsonValue,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct AppState {
     pub workflows: Vec<Workflow>,
     pub outbox: Vec<JsonValue>,
     pub tasks: Vec<JsonValue>,
     pub trace: Vec<JsonValue>,
     pub model_configured: bool,
+    pub mails: Vec<mail::MailResult>,
 }
 
 #[derive(Clone)]
 struct Shared {
     state: Arc<Mutex<ServerState>>,
     model: Option<Model>,
+    mail_config: Option<assistant::mail::ThunderbirdConfig>,
 }
 
 struct ServerState {
     app: AppState,
     generation: u64,
     pending: Option<Pending>,
+    processed: HashSet<String>,
 }
 
 struct Pending {
@@ -87,11 +94,23 @@ impl Model {
     }
 
     async fn completion(&self, messages: &[JsonValue]) -> Result<String, String> {
+        self.completion_schema(messages, None).await
+    }
+
+    async fn completion_schema(
+        &self,
+        messages: &[JsonValue],
+        schema: Option<JsonValue>,
+    ) -> Result<String, String> {
+        let mut request = json!({"model": self.name, "messages": messages});
+        if let Some(schema) = schema {
+            request["response_format"] = json!({"type":"json_schema", "json_schema":{"name":"mail_extraction","strict":true,"schema":schema}});
+        }
         let response = self
             .client
             .post(&self.url)
             .bearer_auth(&self.key)
-            .json(&json!({"model": self.name, "messages": messages}))
+            .json(&request)
             .send()
             .await
             .map_err(|_| "Impossible de joindre le modèle.".to_owned())?;
@@ -167,7 +186,7 @@ struct Decision {
 
 const SYSTEM_PROMPT: &str = r#"Tu es l'assistant d'un prototype. Réponds uniquement avec un objet JSON {"explanation":"courte explication en français","workflow":{...}} sans markdown.
 Un workflow a id, name, kind (chaînes), schema (JSON Schema objet de l'événement) et steps (liste non vide). Chaque étape a id, when (expression N0 booléenne ou null), tool et args (objet).
-Les événements de test sont invoice avec amount (nombre en euros) et vendor (chaîne), et receipt avec task_id (chaîne). Un événement personnalisé peut utiliser un autre kind et schéma.
+Les événements de mail sont invoice avec amount (nombre), vendor (chaîne), currency (chaîne ou null), subject et sender, et receipt avec task_id (chaîne), amount, vendor, currency, subject et sender. Pour les montants utilise le type JSON Schema number. Si aucun paiement ne correspond à une tâche, task_id est une chaîne vide. Un événement personnalisé peut utiliser un autre kind et schéma.
 Outils simulés seulement : notify(owner: chaîne, text: chaîne), create_task(title: chaîne, amount: nombre, vendor: chaîne), complete_task(task_id: chaîne). Les arguments sont des valeurs JSON littérales ou {"n0":"expression"} pour lire l'événement. Exemple : {"n0":"fields.amount"}. Les conditions sont des expressions N0, par exemple fields.amount > 100. Les propriétés utilisées doivent être déclarées et requises dans schema. Les chaînes N0 s'écrivent entre apostrophes. Chaque étape a sa propre condition ; une condition ne s'applique pas aux étapes suivantes.
 Ne prétends pas envoyer, payer ou enregistrer quoi que ce soit : tout est simulé."#;
 
@@ -221,11 +240,11 @@ async fn propose(
     State(shared): State<Shared>,
     Json(request): Json<ProposeRequest>,
 ) -> (StatusCode, Json<JsonValue>) {
-    let id = {
+    let (id, previous) = {
         let mut state = shared.state.lock().expect("state lock poisoned");
         state.generation += 1;
-        state.pending = None;
-        state.generation
+        let previous = state.pending.take().and_then(|pending| pending.workflow);
+        (state.generation, previous)
     };
     let Some(model) = &shared.model else {
         return (
@@ -245,10 +264,15 @@ async fn propose(
             Json(json!({"error":"La demande contient une donnée confidentielle."})),
         );
     }
-    let mut messages = vec![
-        json!({"role":"system","content":SYSTEM_PROMPT}),
-        json!({"role":"user","content":request.message}),
-    ];
+    let mut messages = vec![json!({"role":"system","content":SYSTEM_PROMPT})];
+    if let Some(previous) = previous {
+        messages.push(json!({"role":"user","content":format!(
+            "Voici la proposition actuelle : {}\nModifie-la selon cette demande, en conservant le reste : {}",
+            serde_json::to_string(&previous).expect("workflow is serializable"), request.message
+        )}));
+    } else {
+        messages.push(json!({"role":"user","content":request.message}));
+    }
     let mut result = (String::new(), None, Vec::new());
     for attempt in 0..2 {
         let content = match model.completion(&messages).await {
@@ -345,7 +369,18 @@ fn app(shared: Shared) -> Router {
         .route("/api/propose", post(propose))
         .route("/api/approve", post(approve))
         .route("/api/refuse", post(refuse))
+        .route("/api/read-mail", post(mail::read_mail))
+        .layer(middleware::from_fn(no_store))
         .with_state(shared)
+}
+
+async fn no_store(request: Request, next: Next) -> impl IntoResponse {
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 #[tokio::main]
@@ -368,8 +403,10 @@ async fn main() {
             app: app_state,
             generation: 0,
             pending: None,
+            processed: HashSet::new(),
         })),
         model,
+        mail_config: mail::config_from_env(),
     };
     axum::serve(listener, app(shared))
         .await

@@ -38,6 +38,25 @@
   ol.trace > li { border-inline-start: 3px solid var(--line); padding-inline-start: .75rem; margin-block-end: 1rem; }
   .empty { font-style: italic; opacity: .8; }
   .trace-error { color: var(--warn); font-weight: 600; white-space: pre-wrap; }
+  .mail-form .row { align-items: flex-end; }
+  .mail-form .field { margin-block-end: 0; width: 9rem; }
+  #mail-status[data-tone="error"] { color: var(--warn); font-weight: 600; }
+  #mail-status[data-tone="ok"] { color: var(--ok); }
+  .table-scroll { overflow-x: auto; margin-block: .5rem 1rem; }
+  .table-scroll:focus-visible { outline: 3px solid #0b57d0; outline-offset: 2px; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+  caption { text-align: start; font-weight: 600; padding-block-end: .25rem; }
+  th, td { border: 1px solid var(--line); padding: .35rem .5rem; text-align: start; vertical-align: top; }
+  thead th { background: color-mix(in srgb, currentColor 7%, transparent); white-space: nowrap; }
+  td.num { text-align: end; font-variant-numeric: tabular-nums; }
+  td details pre { white-space: pre-wrap; max-height: 20rem; overflow: auto; min-width: 20rem; }
+  .mail-error { color: var(--warn); font-weight: 600; white-space: pre-wrap; }
+  .kanban { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
+  .kanban section { border: 1px solid var(--line); padding: .25rem .75rem; }
+  .kanban h3 { margin-top: .25rem; }
+  .kanban ul { list-style: none; padding: 0; margin: 0; }
+  .card { border: 1px solid var(--line); border-radius: 4px; padding: .4rem .6rem; margin-block-end: .5rem; }
+  .card p { margin: .1rem 0; overflow-wrap: anywhere; }
   .visually-hidden { position: absolute; clip-path: inset(50%); overflow: hidden; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; white-space: nowrap; }
 </style>
 </head>
@@ -68,7 +87,7 @@
       <div class="field">
         <label for="message">Votre demande <span aria-hidden="true">*</span></label>
         <textarea id="message" name="message" required aria-describedby="message-hint" data-error="message-error"></textarea>
-        <span id="message-hint" class="hint">Décrivez en français le workflow souhaité. Une nouvelle demande annule la proposition en attente.</span>
+        <span id="message-hint" class="hint">Décrivez en français le workflow souhaité. Si une proposition est en attente, votre message la précise (par exemple « seulement au-dessus de 100 € ») au lieu de repartir de zéro.</span>
         <span id="message-error" class="hint" hidden></span>
       </div>
       <button type="submit" id="send">Envoyer</button>
@@ -83,6 +102,50 @@
       </div>
     </section>
     <p id="proposal-status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section id="mail" lang="fr" aria-labelledby="mail-title">
+    <h2 id="mail-title">Mes mails</h2>
+    <p class="hint">Aucun mail n'est lu tant que vous n'appuyez pas sur « Lire mes mails ». Chaque mail lu est envoyé au modèle pour être classé ; le détail de chaque ligne montre exactement ce qui lui a été envoyé.</p>
+    <form id="mail-form" class="mail-form" novalidate>
+      <div class="row">
+        <div class="field">
+          <label for="mail-days">Derniers jours <span aria-hidden="true">*</span></label>
+          <input id="mail-days" name="days" type="number" inputmode="numeric" required min="1" max="90" step="1" value="7" aria-describedby="mail-days-hint" data-error="mail-days-error">
+          <span id="mail-days-hint" class="hint">De 1 à 90.</span>
+        </div>
+        <div class="field">
+          <label for="mail-limit">Nombre maximum <span aria-hidden="true">*</span></label>
+          <input id="mail-limit" name="limit" type="number" inputmode="numeric" required min="1" max="30" step="1" value="30" aria-describedby="mail-limit-hint" data-error="mail-limit-error">
+          <span id="mail-limit-hint" class="hint">De 1 à 30.</span>
+        </div>
+        <button type="submit" id="read-mail">Lire mes mails</button>
+      </div>
+      <span id="mail-days-error" class="hint" hidden></span>
+      <span id="mail-limit-error" class="hint" hidden></span>
+    </form>
+    <p id="mail-status" role="status" aria-live="polite">Aucun mail lu pour l'instant.</p>
+    <div id="mail-table-wrap" class="table-scroll" role="region" tabindex="0" aria-labelledby="mail-caption" hidden>
+      <table>
+        <caption id="mail-caption">Mails lus et leur classement</caption>
+        <thead>
+          <tr>
+            <th scope="col">Expéditeur</th>
+            <th scope="col">Objet</th>
+            <th scope="col">Date</th>
+            <th scope="col">Facture ?</th>
+            <th scope="col">Reçu de paiement ?</th>
+            <th scope="col">Montant</th>
+            <th scope="col">Devise</th>
+            <th scope="col">Fournisseur</th>
+            <th scope="col">Échéance</th>
+            <th scope="col">Erreur</th>
+            <th scope="col">Envoyé au modèle</th>
+          </tr>
+        </thead>
+        <tbody id="mail-rows"></tbody>
+      </table>
+    </div>
   </section>
 
   <section aria-labelledby="active-title">
@@ -132,7 +195,16 @@
     </section>
     <section aria-labelledby="tasks-title">
       <h2 id="tasks-title">Tasks</h2>
-      <ol id="tasks"></ol>
+      <div class="kanban">
+        <section aria-labelledby="tasks-open-title">
+          <h3 id="tasks-open-title">Open <span id="tasks-open-count"></span></h3>
+          <ul id="tasks-open"></ul>
+        </section>
+        <section aria-labelledby="tasks-done-title">
+          <h3 id="tasks-done-title">Done <span id="tasks-done-count"></span></h3>
+          <ul id="tasks-done"></ul>
+        </section>
+      </div>
     </section>
   </div>
 
@@ -461,13 +533,107 @@ function showProposal(r) {
     : "Proposition non approuvable" + (errors.length ? " (" + errors.length + " erreur(s))." : ".");
 }
 
+// Server values are untrusted: every cell is filled with textContent, never parsed as HTML.
+const shown = (v) => v === undefined ? "—" : v === null ? "null" : typeof v === "string" ? v : JSON.stringify(v);
+const yesNo = (v) => v === true ? "oui" : v === false ? "non" : shown(v);
+
+function cell(tr, text, cls) {
+  const td = document.createElement("td");
+  td.textContent = text;
+  if (cls) td.className = cls;
+  tr.append(td);
+  return td;
+}
+
+// Mail shape from the server: {sender, subject, date, classification: {...}|null, sent_to_model, error|null}.
+function renderMails(mails) {
+  const body = $("mail-rows");
+  body.replaceChildren();
+  $("mail-table-wrap").hidden = !mails.length;
+  let failed = 0;
+  for (const m of mails) {
+    const mail = isObject(m) ? m : {};
+    const c = isObject(mail.classification) ? mail.classification : null;
+    const tr = document.createElement("tr");
+    cell(tr, shown(mail.sender));
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.textContent = shown(mail.subject);
+    tr.append(th);
+    cell(tr, shown(mail.date));
+    if (c) {
+      cell(tr, yesNo(c.is_invoice));
+      cell(tr, yesNo(c.is_payment_receipt));
+      cell(tr, shown(c.amount), "num");
+      cell(tr, shown(c.currency));
+      cell(tr, shown(c.vendor));
+      cell(tr, shown(c.due_date));
+    } else {
+      const td = cell(tr, "Pas de classement");
+      td.colSpan = 6;
+      td.className = "empty";
+    }
+    if (mail.error != null && mail.error !== "") {
+      failed++;
+      cell(tr, String(mail.error), "mail-error");
+    } else cell(tr, "aucune");
+    const td = document.createElement("td");
+    const d = document.createElement("details");
+    const s = document.createElement("summary");
+    s.textContent = "Voir le texte exact";
+    const pre = document.createElement("pre");
+    pre.textContent = typeof mail.sent_to_model === "string" ? mail.sent_to_model : shown(mail.sent_to_model);
+    d.append(s, pre);
+    td.append(d);
+    tr.append(td);
+    body.append(tr);
+  }
+  return failed;
+}
+
+// Tasks carry {title, subject, sender, amount, vendor, status}; only status "done" goes to Done.
+function renderKanban(tasks) {
+  const cols = { open: $("tasks-open"), done: $("tasks-done") };
+  const counts = { open: 0, done: 0 };
+  cols.open.replaceChildren();
+  cols.done.replaceChildren();
+  for (const t of Array.isArray(tasks) ? tasks : []) {
+    const task = isObject(t) ? t : { title: t };
+    const col = task.status === "done" ? "done" : "open";
+    counts[col]++;
+    const li = document.createElement("li");
+    li.className = "card";
+    const title = document.createElement("strong");
+    title.textContent = shown(task.title);
+    li.append(title);
+    for (const [key, label] of [["subject", "Subject"], ["sender", "Sender"], ["amount", "Amount"], ["vendor", "Vendor"], ["status", "Status"]]) {
+      if (!(key in task)) continue;
+      const p = document.createElement("p");
+      p.textContent = label + ": " + shown(task[key]);
+      li.append(p);
+    }
+    cols[col].append(li);
+  }
+  for (const col of ["open", "done"]) {
+    $("tasks-" + col + "-count").textContent = "(" + counts[col] + ")";
+    if (!counts[col]) {
+      const li = document.createElement("li");
+      li.className = "empty";
+      li.textContent = col === "open" ? "No open task." : "No done task.";
+      cols[col].append(li);
+    }
+  }
+}
+
 function renderState(state) {
   $("raw").textContent = pretty(state);
   renderModel(state);
   renderActive(state);
   renderTrace(state);
   renderList($("outbox"), state.outbox, "Outbox is empty.");
-  renderList($("tasks"), state.tasks, "No tasks.");
+  renderKanban(state.tasks);
+  // Responses without a mails field (runs, approvals) keep the last mail table.
+  if (Array.isArray(state.mails)) renderMails(state.mails);
   return traceErrors(state);
 }
 
@@ -579,8 +745,9 @@ $("chat-form").addEventListener("submit", async (ev) => {
     return;
   }
   setFieldError(fields.message, "");
-  // The server invalidates the pending proposal on any new request; mirror that here.
-  clearProposal("Envoi de la demande…");
+  // A follow-up refines the pending proposal on the server; block decisions until the new one arrives.
+  $("proposal-status").textContent = "Envoi de la demande…";
+  $("approve").disabled = $("refuse").disabled = true;
   say("Vous", message);
   $("send").disabled = true;
   try {
@@ -588,7 +755,7 @@ $("chat-form").addEventListener("submit", async (ev) => {
     if (!res.ok || !isObject(json)) {
       const msg = "Échec de la demande (" + failure(res, json, text) + ")";
       say("Assistant", msg);
-      $("proposal-status").textContent = msg;
+      clearProposal(msg);
       return;
     }
     fields.message.value = "";
@@ -598,9 +765,63 @@ $("chat-form").addEventListener("submit", async (ev) => {
   } catch (e) {
     const msg = "Erreur réseau : " + e.message;
     say("Assistant", msg);
-    $("proposal-status").textContent = msg;
+    clearProposal(msg);
   } finally {
     $("send").disabled = false;
+    $("refuse").disabled = pendingId === null;
+    $("approve").disabled = !canApprove;
+  }
+});
+
+const mailFields = { days: $("mail-days"), limit: $("mail-limit") };
+const mailLabels = { days: "le nombre de jours", limit: "le nombre maximum" };
+
+function setMailStatus(text, tone) {
+  $("mail-status").textContent = text;
+  $("mail-status").dataset.tone = tone || "";
+}
+
+// Native constraints (required, min, max, step) are the source of truth; the message is ours, in French.
+function checkMailField(name) {
+  const el = mailFields[name];
+  if (el.checkValidity()) { setFieldError(el, ""); return Number(el.value); }
+  setFieldError(el, mailLabels[name] + " doit être un entier entre " + el.min + " et " + el.max + ".");
+  return null;
+}
+
+for (const el of Object.values(mailFields)) {
+  el.setAttribute("aria-invalid", "false");
+  el.addEventListener("input", () => { if (el.getAttribute("aria-invalid") === "true") setFieldError(el, ""); });
+}
+
+$("mail-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const days = checkMailField("days");
+  const limit = checkMailField("limit");
+  if (days === null || limit === null) {
+    setMailStatus("Corrigez les champs signalés.", "error");
+    (days === null ? mailFields.days : mailFields.limit).focus();
+    return;
+  }
+  const btn = $("read-mail");
+  btn.disabled = true;
+  setMailStatus("Lecture des mails des " + days + " derniers jours (" + limit + " au plus)…");
+  try {
+    const { res, json, text } = await postJson("/api/read-mail", { days, limit });
+    if (!res.ok || !isObject(json)) {
+      setMailStatus("Lecture impossible (" + failure(res, json, text) + ").", "error");
+      return;
+    }
+    showErrors(renderState(json));
+    const mails = Array.isArray(json.mails) ? json.mails : [];
+    const failed = mails.filter((m) => isObject(m) && m.error != null && m.error !== "").length;
+    if (!mails.length) setMailStatus("Aucun mail trouvé sur cette période.", "ok");
+    else if (failed) setMailStatus(mails.length + " mail(s) lu(s), dont " + failed + " en erreur (voir la colonne Erreur).", "error");
+    else setMailStatus(mails.length + " mail(s) lu(s) et classé(s).", "ok");
+  } catch (e) {
+    setMailStatus("Erreur réseau : " + e.message, "error");
+  } finally {
+    btn.disabled = false;
   }
 });
 

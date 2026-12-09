@@ -254,6 +254,7 @@ dependencies = [
 name = "assistant-poc"
 version = "0.1.0"
 dependencies = [
+ "assistant",
  "assistant-core",
  "axum",
  "reqwest",

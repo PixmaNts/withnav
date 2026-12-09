@@ -76,6 +76,15 @@ enum ReadTool {
 }
 
 impl ReadTool {
+    fn read_only(name: &str) -> Option<Self> {
+        match name {
+            "listAccounts" => Some(Self::Accounts),
+            "listFolders" => Some(Self::Folders),
+            "searchMessages" => Some(Self::Search),
+            "getMessage" => Some(Self::Message),
+            _ => None,
+        }
+    }
     fn name(self) -> &'static str {
         match self {
             Self::Accounts => "listAccounts",
@@ -138,6 +147,124 @@ impl ThunderbirdSource {
 
     pub async fn shutdown(&self) {
         self.mcp.shutdown().await;
+    }
+
+    /// Read a bounded recent page without calling refresh or any mail mutation tool.
+    /// Results are a best-effort snapshot of one folder, not a lossless arrival stream.
+    pub async fn recent_read_only(
+        &self,
+        now: OffsetDateTime,
+        days: u16,
+        limit: usize,
+    ) -> Result<Vec<Mail>, MailError> {
+        if !(1..=90).contains(&days) || !(1..=30).contains(&limit) {
+            return Err(MailError::Configuration);
+        }
+        let inventory = self.inventory().await?;
+        Self::check_tools(
+            &inventory,
+            &[
+                ReadTool::Accounts,
+                ReadTool::Folders,
+                ReadTool::Search,
+                ReadTool::Message,
+            ],
+        )?;
+        let accounts: Vec<Account> = self.call_read_only("listAccounts", json!({})).await?;
+        if accounts
+            .iter()
+            .filter(|a| a.id == self.config.account_id)
+            .count()
+            != 1
+        {
+            return Err(MailError::Scope);
+        }
+        let folders: Vec<Folder> = self
+            .call_read_only("listFolders", json!({"folderPath":self.config.folder_path}))
+            .await?;
+        if folders
+            .iter()
+            .filter(|f| f.path == self.config.folder_path)
+            .count()
+            != 1
+            || !folders.iter().any(|f| {
+                f.path == self.config.folder_path && f.account_id == self.config.account_id
+            })
+        {
+            return Err(MailError::Scope);
+        }
+        let start = now
+            .checked_sub(Duration::days(days.into()))
+            .ok_or(MailError::Configuration)?;
+        let from = start
+            .format(&Rfc3339)
+            .map_err(|_| MailError::Configuration)?;
+        let through = now.format(&Rfc3339).map_err(|_| MailError::Configuration)?;
+        let page: Page = self
+            .call_read_only(
+                "searchMessages",
+                json!({
+                    "query":"", "folderPath":self.config.folder_path, "startDate":from,
+                    "endDate":through, "offset":0, "maxResults":limit, "sortOrder":"desc",
+                    "includeSubfolders":false, "searchBody":false, "dedupByMessageId":false
+                }),
+            )
+            .await?;
+        if page.truncated
+            || page.offset != 0
+            || page.limit != limit
+            || page.messages.len() != limit.min(page.total_matches)
+            || page.has_more != (page.messages.len() < page.total_matches)
+        {
+            return Err(MailError::Incomplete);
+        }
+        let mut mails = Vec::with_capacity(page.messages.len());
+        let mut seen = HashSet::new();
+        for header in page.messages {
+            let received_at =
+                OffsetDateTime::parse(&header.date, &Rfc3339).map_err(|_| MailError::Incomplete)?;
+            let identity = header.identity().ok_or(MailError::Incomplete)?;
+            if header.folder_path != self.config.folder_path
+                || received_at < start
+                || received_at > now
+                || !seen.insert(identity.clone())
+            {
+                return Err(MailError::Incomplete);
+            }
+            let locator = header
+                .id
+                .as_deref()
+                .filter(|id| valid_id(id))
+                .or_else(|| header.message_id.as_deref().filter(|id| valid_id(id)))
+                .ok_or(MailError::Incomplete)?;
+            let detail: Message = self.call_read_only("getMessage", json!({
+                "messageId":locator, "folderPath":self.config.folder_path, "saveAttachments":false,
+                "includeInlineImages":false, "bodyFormat":"text", "rawSource":false
+            })).await?;
+            if detail.id != locator
+                || detail.encrypted_content_withheld
+                || detail.body.len() > 256 * 1024
+            {
+                return Err(MailError::Response("getMessage"));
+            }
+            mails.push(Mail {
+                message_id: format!("{}{identity}", self.prefix()),
+                received_at,
+                sender: header.author,
+                subject: header.subject,
+                body: detail.body,
+            });
+        }
+        Ok(mails)
+    }
+
+    async fn call_read_only<T: serde::de::DeserializeOwned>(
+        &self,
+        name: &str,
+        args: Value,
+    ) -> Result<T, MailError> {
+        let tool = ReadTool::read_only(name).ok_or(MailError::Request("tool not allowed"))?;
+        self.call(tool, args).await
     }
 
     async fn inventory(&self) -> Result<Vec<withnav_harness::mcp::McpTool>, MailError> {
@@ -690,4 +817,30 @@ struct Message {
     body: String,
     #[serde(default)]
     encrypted_content_withheld: bool,
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::ReadTool;
+
+    #[test]
+    fn rejects_mail_mutations_and_refresh() {
+        for name in [
+            "updateMessage",
+            "deleteMessages",
+            "sendMail",
+            "refreshFolder",
+            "markRead",
+        ] {
+            assert!(ReadTool::read_only(name).is_none());
+        }
+        for name in [
+            "listAccounts",
+            "listFolders",
+            "searchMessages",
+            "getMessage",
+        ] {
+            assert!(ReadTool::read_only(name).is_some());
+        }
+    }
 }

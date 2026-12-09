@@ -6,9 +6,10 @@ publish = false
 
 [dependencies]
 assistant-core = { path = "../assistant-core" }
+assistant = { path = "../assistant" }
 axum = "0.8.9"
 reqwest = { workspace = true, features = ["rustls", "json"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
-time.workspace = true
+time = { workspace = true, features = ["formatting", "parsing"] }

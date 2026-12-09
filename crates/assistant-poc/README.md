@@ -1,20 +1,49 @@
 # PROTOTYPE — WithNav Assistant
 
-This throwaway prototype proposes workflows from French requests. It binds only to loopback, has no authentication and must not be exposed beyond your machine. All state is in memory and disappears on restart. Its workflow JSON is not the production format; notifications and tasks are simulated, with no real delivery, filing or payment.
+This throwaway prototype reads one Thunderbird folder on demand and proposes workflows from French requests. It binds to `127.0.0.1` without authentication: do not expose the port. State, mail and tasks are held in memory and vanish on restart. Notifications and tasks are simulated; nothing is sent, paid, filed, or written back to mail. The workflow JSON is not the production format.
 
-Run from the repository root:
+## Set up Thunderbird
+
+1. Open Thunderbird, configure the mailbox and leave it running. Install the Thunderbird MCP extension if needed: in Thunderbird, Tools → Add-ons → Install from File, select `~/.local/share/thunderbird-mcp/dist/thunderbird-mcp.xpi`, then restart Thunderbird. In its Options allow access to the selected account and the `listAccounts`, `listFolders`, `searchMessages`, and `getMessage` tools. Provider consent and extension permissions remain yours to manage.
+2. Create a private JSON file outside this repository, e.g. `~/.config/withnav-assistant/poc-mail.json`, containing the exact Thunderbird account ID and inbox folder URI:
+
+   ```json
+   {
+     "account_id": "ACCOUNT_ID",
+     "folder_path": "FOLDER_URI",
+     "mcp": { "command": ["node", "/home/pixma/.local/share/thunderbird-mcp/mcp-bridge.cjs"] }
+   }
+   ```
+
+   The harness starts the installed Node bridge over stdio. The bridge discovers Thunderbird's session connection file and token, normally `/tmp/thunderbird-mcp/connection.json`; do not copy its token into the config. Thunderbird's extension listens on a loopback port in 8765–8774. Account IDs and folder URIs can be obtained via the existing assistant's [Thunderbird capability probe](../assistant/README.md#thunderbird-capability-probe); its output contains private identifiers and its search can access message headers.
+
+## Launch
+
+From the repository root, with the existing server stopped by its operator:
 
 ```bash
-ASSISTANT_POC_MODEL_URL='https://your-provider.example/v1/chat/completions' \
-ASSISTANT_POC_API_KEY='your-api-key' \
-ASSISTANT_POC_MODEL='your-model' \
+ASSISTANT_POC_MAIL_CONFIG="$HOME/.config/withnav-assistant/poc-mail.json" \
+ASSISTANT_POC_MODEL_URL='http://YOUR-OMNIROUTE/v1/chat/completions' \
+ASSISTANT_POC_API_KEY='YOUR-API-KEY' \
+ASSISTANT_POC_MODEL='YOUR-LOCAL-MODEL' \
 cargo run -p assistant-poc
 ```
 
-Open <http://127.0.0.1:8790/>. Set `ASSISTANT_POC_PORT` to change the port. The URL is the full OpenAI-compatible chat-completions endpoint, not just its base URL. The key is read only from the environment. Choose a trusted provider: the request and any validation errors are sent to it. With any model variable absent or empty, the server still starts, but cannot generate proposals.
+Open <http://127.0.0.1:8790/>. `ASSISTANT_POC_PORT` changes the port. The model URL is the complete OpenAI-compatible chat-completions endpoint. Each manual mail read sends the sender, subject, date and body to that model; choose and trust the configured endpoint. The exact messages sent are shown per mail. No background polling occurs.
 
-Describe a workflow in French, inspect the explanation, trigger, each condition, action, arguments and JSON, then approve or refuse. Nothing is active initially. Approval activates the exact validated server-side proposal, replacing an active workflow with the same event kind; refusal discards only the pending proposal. A new request replaces the pending proposal, not active workflows. One correction attempt is made when validation fails; remaining errors are displayed and cannot be approved. Requests are independent: the displayed conversation is not sent as history to the model.
+## Try it
 
-Try an approved workflow using the invoice or receipt preset, or enter a custom event kind and JSON payload. Each action has its own condition. N0 expressions in arguments use `{"n0":"fields.amount"}`; other JSON values are literals. The trace shows conditions, evaluated arguments, fake outputs and errors. The bundled JSON examples in `workflows/` illustrate the format but are not active on startup.
+1. Ask in French for an invoice workflow that creates a task; inspect and approve it.
+2. Ask for a receipt workflow that completes a task; inspect and approve it.
+3. Select a period (default seven days) and limit (default and maximum 30).
+4. Click **Lire mes mails** and inspect the classifications and model input.
+5. See simulated tasks in Open and Done; a matching receipt can close an open task.
 
-For a local, credential-free check, build the binary and run `python3 crates/assistant-poc/tests/smoke.py`. It starts a scripted model and the prototype on temporary loopback ports. It exercises correction, approval, event execution, invalid and valid refusals, and startup without model configuration.
+A follow-up chat message refines the pending proposal; approval always activates only the exact validated proposal. A receipt is matched by vendor (case-insensitive, trimmed) and amount and passed to the approved receipt workflow with the matching task ID. The workflow controls the actual simulated action. No workflow is active initially.
+
+## Limits and checks
+
+- This is a best-effort recent-date snapshot, not a lossless arrival cursor. Old-dated mail, concurrent mailbox changes and messages outside the selected page can be missed. Thunderbird may refresh an IMAP folder internally while searching, even though this prototype calls only the four read tools and refuses all other tool names.
+- Mail bodies larger than 256 KiB or withheld as encrypted fail the read; attachments are not saved or analysed. Text extraction can differ from the original HTML. Model classifications can be wrong; missing amount or vendor cannot create or match a task. Matching does not distinguish equal amounts in different currencies or multiple identical invoices.
+- Processed mail identities prevent duplicate actions during one run only. Restart clears them. The same receipt can be matched only to an open task already present when processed.
+- Model failures and invalid structured outputs appear per mail. No real model or real mail is needed for `python3 crates/assistant-poc/tests/smoke.py` and the scripted mail smoke test after building `assistant-poc`.

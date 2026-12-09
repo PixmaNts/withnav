@@ -2,10 +2,12 @@
 #![allow(clippy::disallowed_macros)]
 
 use super::{Store, StoreError};
+use crate::effects::recovery::{RecoveryDecision, on_doubt};
 use crate::{
     ports::clock::Clock,
     run::{ClaimToken, RunError, clock_ms, next_generation},
 };
+use assistant_core::execution::EffectClass;
 use rusqlite::{OptionalExtension, params};
 use std::sync::Arc;
 
@@ -26,6 +28,28 @@ pub(crate) struct ClaimedRun {
     pub(crate) remaining_ms: i64,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum ReclaimOutcome {
+    Absent,
+    Queued,
+    Stopped,
+    Verify {
+        hold: RecoveryHold,
+        expires_at: i64,
+        request: crate::ports::verification::VerificationRequest,
+    },
+}
+
+/// A verification hold cannot be used to dispatch or settle an ordinary effect.
+#[derive(Debug, Clone)]
+pub(crate) struct RecoveryHold(ClaimToken);
+
+impl RecoveryHold {
+    pub(super) fn token(&self) -> &ClaimToken {
+        &self.0
+    }
+}
+
 /// Limits come from validated configuration, never from the definition's provisional hash.
 pub(crate) trait Limits: Send + Sync {
     fn parallel_limit(&self, workflow_id: &str) -> Option<u32>;
@@ -44,6 +68,57 @@ const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.rema
     ORDER BY r.admission_sequence, r.id";
 
 impl Store {
+    /// Discover expired claims in bounded batches; reclaim rechecks under the writer lock.
+    pub(crate) async fn expired_runs(
+        &self,
+        limit: u32,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Vec<String>, RunError> {
+        self.write(move |tx| {
+            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
+            let mut statement = tx.prepare("SELECT id FROM run WHERE state='running' AND claim_expiry<=?1 ORDER BY claim_expiry,id LIMIT ?2")?;
+            let ids = statement.query_map(params![now, limit], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(Ok(ids))
+        }).await.map_err(map_store_error)?
+    }
+    /// Recover one expired run; effect transitions and queue/incident changes commit together.
+    pub(crate) async fn reclaim_expired(
+        &self,
+        run_id: String,
+        owner: String,
+        lease_ms: i64,
+        clock: Arc<dyn Clock>,
+        coordinator: String,
+    ) -> Result<ReclaimOutcome, RunError> {
+        if lease_ms <= 0 || owner.is_empty() || coordinator.is_empty() {
+            return Err(RunError::InvalidExpiry);
+        }
+        self.write(move |tx| {
+            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
+            let Some(expiry) = now.checked_add(lease_ms) else { return Ok(Err(RunError::InvalidExpiry)); };
+            let generation: Option<i64> = tx.query_row("SELECT claim_generation FROM run WHERE id=?1 AND state='running' AND claim_expiry<=?2", params![run_id,now], |r| r.get(0)).optional()?;
+            let Some(generation) = generation else { return Ok(Ok(ReclaimOutcome::Absent)); };
+            let mut statement = tx.prepare("SELECT id,effect_class,message_id,sending_account FROM effect WHERE run_id=?1 AND state='dispatching' ORDER BY id")?;
+            let effects = statement.query_map([&run_id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(statement);
+            let decision = |class: &str| on_doubt(match class { "read" => EffectClass::Read, "idempotent" => EffectClass::Idempotent, "verifiable" => EffectClass::Verifiable, _ => EffectClass::NonIdempotent });
+            let uncertain = effects.iter().find(|(_,class,_,_)| decision(class) == RecoveryDecision::RecordUnknownAndIncident);
+            if let Some((id,_,_,_)) = uncertain {
+                super::effects::record_unknown(tx, &run_id, id, &coordinator, "non-idempotent effect in doubt")?;
+                return Ok(Ok(ReclaimOutcome::Stopped));
+            }
+            if let Some((id,_,message_id,account)) = effects.iter().find(|(_,class,_,_)| decision(class) == RecoveryDecision::Verify) {
+                if effects.len() != 1 { return Err(rusqlite::Error::InvalidQuery); }
+                let next = match u64::try_from(generation).ok().and_then(|n| next_generation(n).ok()) { Some(next) => next, None => return Ok(Err(RunError::GenerationExhausted)) };
+                let token = match ClaimToken::new(run_id.clone(), owner.clone(), next) { Ok(token) => token, Err(error) => return Ok(Err(error)) };
+                if tx.execute("UPDATE run SET claim_owner=?1,claim_generation=?2,claim_expiry=?3 WHERE id=?4 AND state='running' AND claim_generation=?5 AND claim_expiry<=?6", params![owner,token.stored_generation().expect("validated"),expiry,run_id,generation,now])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+                return Ok(Ok(ReclaimOutcome::Verify { hold: RecoveryHold(token), expires_at: expiry, request: crate::ports::verification::VerificationRequest { effect_id: id.clone(), message_id: message_id.clone(), sending_account: account.clone() } }));
+            }
+            tx.execute("UPDATE effect SET state='intent' WHERE run_id=?1 AND state='dispatching' AND effect_class IN ('read','idempotent')", [&run_id])?;
+            if tx.execute("UPDATE run SET state='queued',claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state='running' AND claim_generation=?2 AND claim_expiry<=?3", params![run_id,generation,now])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+            Ok(Ok(ReclaimOutcome::Queued))
+        }).await.map_err(map_store_error)?
+    }
     /// Once admitted to the writer, cancellation cannot undo the claim. A caller
     /// that abandons its future must rely on the later expired-claim recovery.
     /// Recovery must settle in-flight effects atomically before requeue and

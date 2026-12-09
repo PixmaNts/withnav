@@ -8,7 +8,7 @@ use crate::{
     run::{ClaimToken, RunError, clock_ms},
 };
 use assistant_core::execution::EffectClass;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
 
 pub(crate) struct EffectCheckpoint {
@@ -37,6 +37,23 @@ fn class_name(class: EffectClass) -> &'static str {
         EffectClass::Verifiable => "verifiable",
         EffectClass::NonIdempotent => "non_idempotent",
     }
+}
+
+/// Must share the caller's transaction with stopping the run and changing the effect.
+pub(super) fn record_unknown(
+    tx: &Transaction<'_>,
+    run_id: &str,
+    effect_id: &str,
+    coordinator: &str,
+    reason: &str,
+) -> rusqlite::Result<()> {
+    let incident = format!("effect-recovery:{effect_id}");
+    let evidence =
+        serde_json::json!({"run_id":run_id,"effect_id":effect_id,"reason":reason}).to_string();
+    tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,incident_key) VALUES (?1,'Effect outcome unknown',?2,'incident','effect_recovery','todo','persona',?3,'effect_recovery','[]',?4,?1)", params![incident,reason,coordinator,evidence])?;
+    if tx.execute("UPDATE effect SET state='unknown',incident_task_id=?1 WHERE id=?2 AND run_id=?3 AND state='dispatching'", params![incident,effect_id,run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    if tx.execute("UPDATE run SET state='stopped',claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state='running'", [run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    Ok(())
 }
 
 impl Store {
@@ -86,6 +103,52 @@ impl Store {
             tx.execute("UPDATE effect SET state='sent',outcome=?1 WHERE id=?2 AND state='dispatching'", params![outcome,effect_id])?;
             tx.execute("UPDATE run SET next_node=?1,iteration=?2,remaining_allowance_ms=?3 WHERE id=?4", params![next,next_iteration,remaining,token.run_id()])?;
             tx.execute("INSERT INTO node_result(run_id,node_id,iteration,result) VALUES (?1,?2,?3,?4)", params![token.run_id(),node,iteration,result])?;
+            tx.execute("DELETE FROM effect_checkpoint WHERE effect_id=?1", [&effect_id])?;
+            Ok(Ok(()))
+        }).await.map_err(map_store_error)?
+    }
+
+    /// A definite failure can be retried only after a new authorization decision.
+    pub(crate) async fn settle_failed(
+        &self,
+        token: ClaimToken,
+        effect_id: String,
+        outcome: String,
+        clock: Arc<dyn Clock>,
+    ) -> Result<(), RunError> {
+        let generation = token.stored_generation()?;
+        self.write(move |tx| {
+            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
+            let changed = tx.execute("UPDATE effect SET state='failed',outcome=?1 WHERE id=?2 AND run_id=?3 AND state='dispatching' AND EXISTS(SELECT 1 FROM run WHERE id=?3 AND state='running' AND claim_owner=?4 AND claim_generation=?5 AND claim_expiry>?6)", params![outcome,effect_id,token.run_id(),token.owner(),generation,now])?;
+            Ok(if changed == 1 { Ok(()) } else { Err(RunError::StaleClaim) })
+        }).await.map_err(map_store_error)?
+    }
+
+    /// A negative verification remains in doubt until process ownership is fenced.
+    pub(crate) async fn resolve_verified(
+        &self,
+        hold: super::claim::RecoveryHold,
+        effect_id: String,
+        verification: assistant_core::execution::Verification,
+        coordinator: String,
+        clock: Arc<dyn Clock>,
+    ) -> Result<(), RunError> {
+        let token = hold.token().clone();
+        let generation = token.stored_generation()?;
+        self.write(move |tx| {
+            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
+            let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM run r JOIN effect e ON e.run_id=r.id WHERE r.id=?1 AND r.state='running' AND r.claim_owner=?2 AND r.claim_generation=?3 AND r.claim_expiry>?4 AND e.id=?5 AND e.state='dispatching' AND e.effect_class='verifiable')", params![token.run_id(),token.owner(),generation,now,effect_id], |r| r.get(0))?;
+            if !valid { return Ok(Err(RunError::StaleClaim)); }
+            if verification == assistant_core::execution::Verification::ConfirmedSent {
+                let row: Option<(String,i64,String,String,i64,i64)> = tx.query_row("SELECT e.node_id,e.iteration,c.node_result,c.next_node,c.next_iteration,c.remaining_ms FROM effect e JOIN effect_checkpoint c ON c.effect_id=e.id JOIN run r ON r.id=e.run_id WHERE e.id=?1 AND r.next_node=e.node_id AND r.iteration=e.iteration", [&effect_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
+                let Some((node, iteration, result, next, next_iteration, remaining)) = row else { return Ok(Err(RunError::InvalidTransition)); };
+                tx.execute("UPDATE effect SET state='sent',outcome='verified sent' WHERE id=?1 AND state='dispatching'", [&effect_id])?;
+                tx.execute("UPDATE run SET state='queued',claim_owner=NULL,claim_expiry=NULL,next_node=?1,iteration=?2,remaining_allowance_ms=?3 WHERE id=?4", params![next,next_iteration,remaining,token.run_id()])?;
+                tx.execute("INSERT INTO node_result(run_id,node_id,iteration,result) VALUES (?1,?2,?3,?4)", params![token.run_id(),node,iteration,result])?;
+                tx.execute("DELETE FROM effect_checkpoint WHERE effect_id=?1", [&effect_id])?;
+                return Ok(Ok(()));
+            }
+            record_unknown(tx, token.run_id(), &effect_id, &coordinator, "verification did not establish a safe outcome")?;
             Ok(Ok(()))
         }).await.map_err(map_store_error)?
     }

@@ -109,18 +109,19 @@ async fn claim_generation_fences_superseded_worker() {
             .await,
         Err(RunError::StaleClaim)
     );
-    // Recovery must classify in-flight effects before it requeues an expired run.
-    // This fixture has no effects; production recovery belongs to its own lane.
-    store
-        .write(|tx| {
-            tx.execute(
-                "UPDATE run SET state='queued', claim_owner=NULL, claim_expiry=NULL WHERE id='r1'",
-                [],
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
+    assert!(matches!(
+        store
+            .reclaim_expired(
+                "r1".into(),
+                "recovery".into(),
+                10,
+                clock.clone(),
+                "coordinator".into()
+            )
+            .await
+            .unwrap(),
+        ReclaimOutcome::Queued
+    ));
     let new = store
         .claim_next("a".into(), 10, clock.clone(), limits.clone())
         .await

@@ -49,6 +49,23 @@ pub fn on_verification(
     }
 }
 
+/// Perform the connector check outside the store transaction and commit its fenced result.
+#[allow(dead_code)] // Recovery scheduling is not wired yet.
+pub(crate) async fn verify_reclaimed(
+    store: &crate::store::Store,
+    hold: crate::store::claim::RecoveryHold,
+    request: crate::ports::verification::VerificationRequest,
+    verifier: &dyn crate::ports::verification::Verifier,
+    coordinator: String,
+    clock: std::sync::Arc<dyn crate::ports::clock::Clock>,
+) -> Result<(), crate::run::RunError> {
+    let effect_id = request.effect_id.clone();
+    let result = verifier.verify(request).await;
+    store
+        .resolve_verified(hold, effect_id, result, coordinator, clock)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

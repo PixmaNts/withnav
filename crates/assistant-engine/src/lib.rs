@@ -4,6 +4,7 @@
     doc = "Test support is unavailable without its feature.\n\n```compile_fail\nuse assistant_engine::test_support::definition_loader::DefinitionFixtures;\n```"
 )]
 
+pub mod effects;
 mod guard;
 pub mod history;
 pub mod ports;

@@ -139,6 +139,11 @@ def main():
         assert "missing" in FakeModel.requests[-1]["messages"][-1]["content"]
         before = request(port, "/api/run", {"kind": "invoice", "payload": {"amount": 125, "vendor": "Acme"}, "workflows": [VALID]})
         assert not before["tasks"] and not before["outbox"]
+        conversation = request(port, "/api/conversation")["messages"]
+        assert [(m["role"], m.get("proposal_id")) for m in conversation[-2:]] == [
+            ("owner", None), ("assistant", proposal["proposal_id"])]
+        assert conversation[-2]["text"] == "Préviens-moi pour une facture de plus de 100 €"
+        assert not any(KEY in m["text"] for m in conversation)
         request(port, "/api/approve", {"proposal_id": proposal["proposal_id"]})
         result = request(port, "/api/run", {"kind": "invoice", "payload": {"amount": 125, "vendor": "Acme"}})
         assert len(result["outbox"]) == 1 and result["tasks"][0]["title"] == "Payer la facture"
@@ -180,6 +185,8 @@ def main():
         assert restored["trace"][-1]["status"] == "final_state"
         assert restored["tasks"] == closed["tasks"]
         assert restored["workflows"] == off["workflows"]
+        assert request(port, "/api/conversation")["messages"] == conversation
+        assert "conversation" in restored["capabilities"]
         assert restored["capabilities"].count("task_actions") == 1
     finally:
         stop(proc)
@@ -202,7 +209,7 @@ def main():
     finally:
         stop(proc)
         model.shutdown()
-    print("PASS: no model, retry, approve/run, task done/reopen, workflow disable/enable, restart restore, invalid refusal, valid refusal, and secret exclusion")
+    print("PASS: no model, retry, approve/run, task done/reopen, workflow disable/enable, conversation, restart restore, invalid refusal, valid refusal, and secret exclusion")
 
 
 if __name__ == "__main__":

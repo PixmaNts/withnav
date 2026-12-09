@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use assistant_poc_store::{Approved, Event, Snapshot, Store, StoredWorkflow, Times};
+use assistant_poc_store::{Approved, Event, Message, Role, Snapshot, Store, StoredWorkflow, Times};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
@@ -75,6 +75,23 @@ impl ServerState {
         };
         state.app.times = Times::from_log(&events, state.app.engine.outbox.len(), untracked_mails);
         Ok(state)
+    }
+
+    /// Appends a conversation message stamped with the clock's current time; the message is for
+    /// the page if the write fails. Without a store (tests only) nothing is kept.
+    pub fn say(&self, role: Role, text: &str, proposal_id: Option<u64>) -> Result<(), String> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let message = Message {
+            at_ms: unix_ms((self.clock)()),
+            role,
+            text: text.to_owned(),
+            proposal_id,
+        };
+        store
+            .append_message(&message)
+            .map_err(|error| format!("Le message n'a pas pu être enregistré : {error}"))
     }
 
     pub fn checkpoint(&self) -> Checkpoint {

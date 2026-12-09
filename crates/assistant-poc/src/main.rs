@@ -6,6 +6,7 @@ use std::{
 };
 
 use assistant_poc_model::Model;
+use assistant_poc_store::Role;
 use axum::{
     Json, Router,
     extract::{Path, Request, State},
@@ -46,7 +47,7 @@ pub struct AppState {
 /// The optional features this server implements, listed in every state response so the page shows
 /// a control only when the server behind it supports it (an older server sends no list, which the
 /// page reads as none). Only ever extended: removing an entry hides a control existing pages rely on.
-pub const CAPABILITIES: &[&str] = &["task_actions", "workflow_toggle"];
+pub const CAPABILITIES: &[&str] = &["task_actions", "workflow_toggle", "conversation"];
 
 impl AppState {
     /// The state as every route returns it: the saved entries, the owner's switch on each
@@ -235,34 +236,48 @@ fn parse_proposal(content: &str) -> (String, Option<Workflow>, Vec<String>) {
     (explanation, workflow, errors)
 }
 
+/// `POST /api/propose`. A valid request (a model is configured, the message is not empty and
+/// holds no credential) is appended to the conversation as the owner's message before the model
+/// is asked, in the same lock as the generation that supersedes older requests, so messages keep
+/// the order of the requests. The reply is appended once the model answered, only if no newer
+/// request superseded this one: the proposal's explanation with its `proposal_id`, or the
+/// model's error message (fixed French text that never quotes the model). A request refused
+/// before reaching the model stores nothing. A failed write answers 500 and changes nothing more.
 async fn propose(
     State(shared): State<Shared>,
     Json(request): Json<ProposeRequest>,
 ) -> (StatusCode, Json<JsonValue>) {
+    let refused = match &shared.model {
+        None => Some((StatusCode::SERVICE_UNAVAILABLE, "Aucun modèle configuré.")),
+        Some(_) if request.message.trim().is_empty() => {
+            Some((StatusCode::BAD_REQUEST, "Écrivez une demande."))
+        }
+        Some(model) if model.leaks(&request.message) => Some((
+            StatusCode::BAD_REQUEST,
+            "La demande contient une donnée confidentielle.",
+        )),
+        Some(_) => None,
+    };
     let (id, previous) = {
         let mut state = shared.state.lock().expect("state lock poisoned");
+        if refused.is_none()
+            && let Err(error) = state.say(Role::Owner, &request.message, None)
+        {
+            return persist_failed(error);
+        }
+        // Any request, even a refused one, supersedes the pending proposal, as before the
+        // conversation was kept.
         state.generation += 1;
         let previous = state.pending.take().and_then(|pending| pending.workflow);
         (state.generation, previous)
     };
-    let Some(model) = &shared.model else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"Aucun modèle configuré."})),
-        );
-    };
-    if request.message.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"Écrivez une demande."})),
-        );
+    if let Some((status, error)) = refused {
+        return (status, Json(json!({ "error": error })));
     }
-    if model.leaks(&request.message) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"La demande contient une donnée confidentielle."})),
-        );
-    }
+    let model = shared
+        .model
+        .as_ref()
+        .expect("a refused request returned above");
     let mut messages = vec![json!({"role":"system","content":SYSTEM_PROMPT})];
     if let Some(previous) = previous {
         messages.push(json!({"role":"user","content":format!(
@@ -276,7 +291,16 @@ async fn propose(
     for attempt in 0..2 {
         let content = match model.completion(&messages).await {
             Ok(content) => content,
-            Err(error) => return (StatusCode::BAD_GATEWAY, Json(json!({"error":error}))),
+            Err(error) => {
+                let state = shared.state.lock().expect("state lock poisoned");
+                if state.generation == id
+                    && !model.leaks(&error)
+                    && let Err(failure) = state.say(Role::Assistant, &error, None)
+                {
+                    return persist_failed(failure);
+                }
+                return (StatusCode::BAD_GATEWAY, Json(json!({"error":error})));
+            }
         };
         result = parse_proposal(&content);
         if result.2.is_empty() || attempt == 1 {
@@ -295,6 +319,16 @@ async fn propose(
             ),
         );
     }
+    // The model's answers were already checked for the credential; the explanation is the only
+    // part kept, never the workflow or the messages sent.
+    let reply = if explanation.trim().is_empty() {
+        INVALID_REPLY
+    } else {
+        explanation.as_str()
+    };
+    if let Err(error) = state.say(Role::Assistant, reply, Some(id)) {
+        return persist_failed(error);
+    }
     state.pending = Some(Pending {
         id,
         workflow: workflow.clone(),
@@ -306,6 +340,37 @@ async fn propose(
             json!({"explanation":explanation,"workflow":workflow,"errors":errors,"proposal_id":id}),
         ),
     )
+}
+
+/// The assistant's message for a proposal that came without an explanation.
+const INVALID_REPLY: &str = "Proposition sans explication ; voir les erreurs de la proposition.";
+
+/// `GET /api/conversation`: every message, oldest first, as the state file holds them.
+async fn conversation(State(shared): State<Shared>) -> (StatusCode, Json<JsonValue>) {
+    let state = shared.state.lock().expect("state lock poisoned");
+    let Some(store) = &state.store else {
+        return (StatusCode::OK, Json(json!({"messages": []})));
+    };
+    match store.conversation() {
+        Ok(messages) => {
+            let messages: Vec<JsonValue> = messages
+                .into_iter()
+                .map(|m| {
+                    let mut message = json!({"role": m.role.as_str(), "text": m.text,
+                        "at": assistant_poc_model::digest::rfc3339(m.at_ms)});
+                    if let Some(id) = m.proposal_id {
+                        message["proposal_id"] = json!(id);
+                    }
+                    message
+                })
+                .collect();
+            (StatusCode::OK, Json(json!({ "messages": messages })))
+        }
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("La conversation n'a pas pu être lue : {error}")})),
+        ),
+    }
 }
 
 async fn decide(
@@ -458,6 +523,7 @@ fn app(shared: Shared) -> Router {
         .route("/api/state", get(state))
         .route("/api/run", post(run))
         .route("/api/propose", post(propose))
+        .route("/api/conversation", get(conversation))
         .route("/api/approve", post(approve))
         .route("/api/refuse", post(refuse))
         .route("/api/read-mail", post(mail::read_mail))

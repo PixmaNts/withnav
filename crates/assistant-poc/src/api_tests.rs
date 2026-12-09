@@ -1048,3 +1048,236 @@ async fn a_proposal_cannot_switch_itself_off_or_on() {
             .is_empty()
     );
 }
+
+async fn get_conversation(base: &str) -> Value {
+    let text = reqwest::get(format!("{base}/api/conversation"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!text.contains(KEY), "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+fn proposal_answer(explanation: &str) -> String {
+    json!({"explanation": explanation, "workflow": invoice_workflow()}).to_string()
+}
+
+#[tokio::test]
+async fn the_conversation_keeps_each_exchange_in_order_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    assert!(
+        get_state(&base).await["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("conversation"))
+    );
+    assert_eq!(get_conversation(&base).await, json!({"messages": []}));
+    // A mail whose body must never reach the conversation.
+    let body = "Corps privé du mail IBAN FR76";
+    h.at(NOW - Duration::hours(5));
+    h.read(vec![(
+        account_mail("i@acme", "Facture Acme", NOW - Duration::hours(6), body),
+        invoice("Acme", 42.0),
+    )])
+    .await;
+
+    // Refused before the model: nothing is stored.
+    for bad in [r#"{"message":"  "}"#, &format!(r#"{{"message":"{KEY}"}}"#)] {
+        let (status, _) = post(&base, "/api/propose", Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(get_conversation(&base).await["messages"], json!([]));
+
+    // One exchange: the answer keeps its shape; both messages are stored with their times.
+    let t1 = NOW - Duration::hours(4);
+    h.at(t1);
+    h.fake
+        .answer(&proposal_answer("Je crée une tâche par facture."));
+    let (status, proposal) = post(
+        &base,
+        "/api/propose",
+        Some(r#"{"message":"Préviens-moi des factures"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{proposal}");
+    let mut keys: Vec<_> = proposal.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["errors", "explanation", "proposal_id", "workflow"]);
+    let first = proposal["proposal_id"].clone();
+
+    // A refinement, then a model failure: the error is the assistant's reply, with no proposal.
+    let t2 = NOW - Duration::hours(3);
+    h.at(t2);
+    h.fake.answer(&proposal_answer("J'ajoute le fournisseur."));
+    let (status, refined) = post(
+        &base,
+        "/api/propose",
+        Some(r#"{"message":"Ajoute le fournisseur"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let sent = h
+        .fake
+        .requests
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .1
+        .to_string();
+    assert!(sent.contains("Voici la proposition actuelle"), "{sent}");
+    let t3 = NOW - Duration::hours(2);
+    h.at(t3);
+    h.fake
+        .answers
+        .lock()
+        .unwrap()
+        .push((500, json!({"error": "upstream"})));
+    let (status, failed) = post(&base, "/api/propose", Some(r#"{"message":"Encore"}"#)).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+
+    let conversation = get_conversation(&base).await;
+    assert_eq!(
+        conversation,
+        json!({"messages": [
+            {"role": "owner", "text": "Préviens-moi des factures", "at": rfc(t1)},
+            {"role": "assistant", "text": "Je crée une tâche par facture.", "at": rfc(t1),
+                "proposal_id": first},
+            {"role": "owner", "text": "Ajoute le fournisseur", "at": rfc(t2)},
+            {"role": "assistant", "text": "J'ajoute le fournisseur.", "at": rfc(t2),
+                "proposal_id": refined["proposal_id"]},
+            {"role": "owner", "text": "Encore", "at": rfc(t3)},
+            {"role": "assistant", "text": failed["error"], "at": rfc(t3)},
+        ]})
+    );
+    // Reading is idempotent, and no mail content, model request or workflow is kept.
+    assert_eq!(get_conversation(&base).await, conversation);
+    let text = conversation.to_string();
+    for leaked in [
+        body,
+        "Facture Acme",
+        "i@acme",
+        "Payer la facture",
+        "Tu es l'assistant",
+    ] {
+        assert!(!text.contains(leaked), "{leaked}");
+    }
+    let stored: String = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT group_concat(text, '|') FROM conversation",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!stored.contains(body) && !stored.contains(KEY));
+
+    drop(h);
+    let again = Harness::new(&path, NOW).await;
+    assert_eq!(get_conversation(&serve(&again).await).await, conversation);
+}
+
+#[tokio::test]
+async fn a_failed_write_stores_nothing_and_asks_no_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("state");
+    let h = Harness::new(&folder.join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(folder.join("probe"), b"").is_ok() {
+        // Running as root: directory permissions do not apply, nothing to observe.
+        return;
+    }
+    let (status, body) = post(&base, "/api/propose", Some(r#"{"message":"Bonjour"}"#)).await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(h.fake.requests.lock().unwrap().is_empty());
+    assert_eq!(get_conversation(&base).await["messages"], json!([]));
+}
+
+/// A model endpoint that holds its first answer until `release` is notified, so that a second
+/// request can overtake the first.
+async fn gated_model(
+    release: std::sync::Arc<tokio::sync::Notify>,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let seen = Arc::new(AtomicUsize::new(0));
+    let counter = seen.clone();
+    let router = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move || {
+            let release = release.clone();
+            let counter = counter.clone();
+            async move {
+                let n = counter.fetch_add(1, Ordering::SeqCst);
+                let explanation = if n == 0 {
+                    release.notified().await;
+                    "Réponse dépassée"
+                } else {
+                    "Réponse récente"
+                };
+                axum::Json(
+                    json!({"choices": [{"message": {"content": proposal_answer(explanation)}}]}),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (url, seen)
+}
+
+#[tokio::test]
+async fn a_superseded_request_keeps_its_question_but_not_its_stale_answer() {
+    use std::sync::{Arc, atomic::Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (url, seen) = gated_model(release.clone()).await;
+    let mut shared = h.shared.clone();
+    shared.model = Some(assistant_poc_model::Model::new(&url, KEY, "gated").unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = crate::app(shared);
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let (old_at, new_at) = (NOW - Duration::hours(2), NOW - Duration::hours(1));
+    h.at(old_at);
+    let slow = {
+        let base = base.clone();
+        tokio::spawn(async move {
+            post(&base, "/api/propose", Some(r#"{"message":"Première"}"#)).await
+        })
+    };
+    while seen.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    h.at(new_at);
+    let (status, recent) = post(&base, "/api/propose", Some(r#"{"message":"Seconde"}"#)).await;
+    assert_eq!(status, StatusCode::OK);
+    release.notify_one();
+    let (status, _) = slow.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        get_conversation(&base).await,
+        json!({"messages": [
+            {"role": "owner", "text": "Première", "at": rfc(old_at)},
+            {"role": "owner", "text": "Seconde", "at": rfc(new_at)},
+            {"role": "assistant", "text": "Réponse récente", "at": rfc(new_at),
+                "proposal_id": recent["proposal_id"]},
+        ]})
+    );
+}

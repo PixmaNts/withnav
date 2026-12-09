@@ -12,6 +12,9 @@
 //! they describe. The log starts when the file is created or upgraded to version 3
 //! ([`Store::tracking_since_ms`]): nothing that happened before has a known time, and the store
 //! never makes one up.
+//!
+//! The conversation with the assistant (see [`Message`]) is kept in its own append-only table,
+//! written when a message is sent or answered, never by a state save.
 
 use std::{
     collections::HashSet,
@@ -73,6 +76,13 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_at ON events (at_ms);
 CREATE TABLE IF NOT EXISTS untracked_mails (message_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS conversation (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at_ms INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    proposal_id INTEGER
+);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -103,6 +113,43 @@ pub struct Event {
     pub kind: String,
     /// The details the server recorded, as JSON.
     pub data: Value,
+}
+
+/// Who wrote a conversation message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Owner,
+    Assistant,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Assistant => "assistant",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "owner" => Some(Self::Owner),
+            "assistant" => Some(Self::Assistant),
+            _ => None,
+        }
+    }
+}
+
+/// One message of the conversation with the assistant: what the owner asked or what the
+/// assistant answered, as text only. The caller keeps mail bodies, model requests and workflow
+/// definitions out of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    /// Milliseconds since the Unix epoch, UTC.
+    pub at_ms: i64,
+    pub role: Role,
+    pub text: String,
+    /// The proposal an assistant answer presented, if any.
+    pub proposal_id: Option<u64>,
 }
 
 /// A workflow the owner approved, with the proposal id it was approved under.
@@ -478,6 +525,43 @@ impl Store {
         insert_json_list(&tx, "trace", &snapshot.trace)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Appends `message` to the conversation, durably, on its own: it does not touch the saved
+    /// state. Messages keep the order they were appended in, whatever their times.
+    pub fn append_message(&self, message: &Message) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO conversation (at_ms, role, text, proposal_id) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                message.at_ms,
+                message.role.as_str(),
+                message.text,
+                message.proposal_id.map(to_i64).transpose()?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The whole conversation, in the order it was appended. A message with a role this build
+    /// does not know (written by a newer one) is left out rather than shown under a wrong role.
+    pub fn conversation(&self) -> Result<Vec<Message>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT at_ms, role, text, proposal_id FROM conversation ORDER BY id")?;
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let Some(role) = Role::parse(&row.get::<_, String>(1)?) else {
+                continue;
+            };
+            out.push(Message {
+                at_ms: row.get(0)?,
+                role,
+                text: row.get(2)?,
+                proposal_id: row.get::<_, Option<i64>>(3)?.map(to_u64).transpose()?,
+            });
+        }
+        Ok(out)
     }
 
     fn json_list(&self, table: &str) -> Result<Vec<Value>, StoreError> {
@@ -1132,6 +1216,64 @@ mod tests {
             store.untracked_mails().unwrap(),
             ["rfc:a@test".to_string()].into()
         );
+    }
+
+    #[test]
+    fn the_conversation_keeps_its_order_across_saves_and_reopens_and_skips_unknown_roles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sqlite3");
+        let mut store = Store::open_at(&path, 0).unwrap();
+        assert!(store.conversation().unwrap().is_empty());
+        let owner = Message {
+            at_ms: 5_000,
+            role: Role::Owner,
+            text: "Préviens-moi".into(),
+            proposal_id: None,
+        };
+        // Answered with the clock set back: still after the question.
+        let answer = Message {
+            at_ms: 4_000,
+            role: Role::Assistant,
+            text: "Voici".into(),
+            proposal_id: Some(3),
+        };
+        store.append_message(&owner).unwrap();
+        store.append_message(&answer).unwrap();
+        // Saving the state neither drops nor duplicates the conversation.
+        store.save(&sample(), &[]).unwrap();
+        drop(store);
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO conversation (at_ms, role, text) VALUES (6000, 'system', 'x')",
+                [],
+            )
+            .unwrap();
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.conversation().unwrap(), [owner, answer]);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn an_older_file_gains_an_empty_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sqlite3");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(V1_SCHEMA)
+            .unwrap();
+        let store = Store::open_at(&path, 1).unwrap();
+        assert!(store.conversation().unwrap().is_empty());
+        let message = Message {
+            at_ms: 2,
+            role: Role::Owner,
+            text: "Bonjour".into(),
+            proposal_id: None,
+        };
+        store.append_message(&message).unwrap();
+        assert_eq!(store.load().unwrap().tasks, [json!({"id": "task-1"})]);
+        assert_eq!(store.conversation().unwrap(), [message]);
     }
 
     #[test]

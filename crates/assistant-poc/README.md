@@ -63,7 +63,8 @@ The server saves its state to `~/.local/share/withnav-assistant-poc/state.sqlite
 - the mails already read, accumulated across reads: their identity, the account they were read from, sender, subject, date, the first 2,000 body characters (the `mail` event that replay sends needs them), the model's classification or error;
 - the simulated tasks and notifications, the last trace, and which mail each approved workflow already processed;
 - an append-only log of time-stamped events, written in the same transaction as the change it describes: each mail read (headers and classification, never the body; a mail read again logs a new read), each task opened, closed or reopened, each notification, each workflow run, each workflow enabled or disabled, tagged with what caused it (`mail`, `manual` for `/api/run`, `replay`, `owner` for a task closed or reopened or a workflow switched by hand); a notification also records its position, which tells identical notifications apart. The morning digest reads it, and the times the state shows come from it (see [Times](#times)).
-- which mails may have been read before that log started, whose first read and number of reads are therefore unknown.
+- which mails may have been read before that log started, whose first read and number of reads are therefore unknown;
+- the conversation with the assistant: each request to `/api/propose` and its answer, as text only (see [Conversation](#conversation)).
 
 The full mail body and the exact model input are not saved: after a restart each mail shows that the model input was not kept. A pending proposal is not saved; ask again after a restart. Stored workflows and classifications are validated again at start, and the server refuses to start if the file cannot be opened or holds invalid data. If a save fails, the request returns an error and the change is undone in memory as well.
 
@@ -85,7 +86,8 @@ All routes take and return JSON on `127.0.0.1`, unauthenticated, with `Cache-Con
 | --- | --- | --- |
 | `GET /api/state` | — | the state below |
 | `POST /api/run` | `{"kind", "payload"}` | the state after running the workflow of that kind |
-| `POST /api/propose` | `{"message"}` | `{"explanation", "workflow", "errors", "proposal_id"}` |
+| `POST /api/propose` | `{"message"}` | `{"explanation", "workflow", "errors", "proposal_id"}` (also kept in the conversation) |
+| `GET /api/conversation` | — | `{"messages": [{"role", "text", "at", "proposal_id"?}]}` (see [Conversation](#conversation)) |
 | `POST /api/approve`, `POST /api/refuse` | `{"proposal_id"}` | the state |
 | `POST /api/read-mail` | `{"days": 1–90, "limit": 1–30}` | the state, with every mail read so far |
 | `POST /api/replay` | none, `{}` or `{"workflow_id"}` | `{"app": state, "runs", "errors", "workflows"}` (see [Replay](#replay)) |
@@ -141,6 +143,21 @@ Every state response (`GET /api/state`, every route that answers the state, and 
 
 - `task_actions`: `POST /api/tasks/{id}/done` and `/reopen` (see [Tasks](#tasks)).
 - `workflow_toggle`: `POST /api/workflows/{id}/enable` and `/disable`, and `enabled`, `last_run_at` and `run_count` on each workflow (see [Enabling and disabling workflows](#enabling-and-disabling-workflows)).
+- `conversation`: `GET /api/conversation` (see [Conversation](#conversation)).
+
+### Conversation
+
+`GET /api/conversation` answers `{"messages": [...]}`, oldest first, read from the state file, so it is the same after a restart. Each message is `{"role": "owner" | "assistant", "text", "at"}`, `at` in RFC 3339 UTC; an assistant answer that presented a proposal also has `proposal_id`, the id `/api/propose` returned. The response of `/api/propose` itself is unchanged.
+
+What `/api/propose` keeps:
+
+- a request refused before the model (no model configured, empty message, message holding the model credential, malformed body): nothing; the error tells the page, and the text stays on its side;
+- an accepted request: the owner's message, written before the model is asked; if that write fails the answer is 500 and the model is not called;
+- the model's proposal: the assistant's message, its `explanation` (or a fixed note if it gave none) with the `proposal_id`, written before the proposal can be approved; if that write fails the answer is 500 and the proposal is not kept;
+- a model failure (unreachable, HTTP error, unreadable answer, credential echoed): the assistant's message is the French error text `/api/propose` returns, which never quotes the model, without `proposal_id`;
+- a request superseded by a newer one before its answer came back (409): its owner message stays, without an answer; its stale answer is not kept.
+
+Messages are in the order the requests were accepted, whatever the clock says. Only the texts typed by the owner and the model's explanations are kept: no mail, no model request, no workflow definition, never the credential.
 
 ### Tasks
 

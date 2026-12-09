@@ -114,6 +114,8 @@ pub enum RunEvent {
     TimeOut,
     OutcomeUnknown,
     Cancel,
+    /// The database was restored from a backup; old side effects may already exist.
+    Restore,
 }
 
 pub fn run_transition(state: RunState, event: RunEvent) -> Option<RunState> {
@@ -131,6 +133,7 @@ pub fn run_transition(state: RunState, event: RunEvent) -> Option<RunState> {
         (S::Running, E::TimeOut) => Some(S::TimedOut),
         (S::Running, E::OutcomeUnknown) => Some(S::Stopped),
         (S::Running | S::Waiting, E::Cancel) => Some(S::Cancelled),
+        (S::Held | S::Queued | S::Running | S::Waiting, E::Restore) => Some(S::Stopped),
         _ => None,
     }
 }
@@ -332,5 +335,66 @@ mod tests {
             run_transition(RunState::Running, RunEvent::Reclaim),
             Some(RunState::Queued)
         );
+    }
+
+    #[test]
+    fn run_transition_table_is_exhaustive() {
+        use RunEvent as E;
+        use RunState as S;
+        let states = [
+            S::Held,
+            S::Queued,
+            S::Running,
+            S::Waiting,
+            S::Succeeded,
+            S::Failed,
+            S::TimedOut,
+            S::Stopped,
+            S::Cancelled,
+        ];
+        let events = [
+            E::Release,
+            E::Claim,
+            E::Checkpoint,
+            E::Reclaim,
+            E::Wait,
+            E::Resume,
+            E::Succeed,
+            E::Fail,
+            E::TimeOut,
+            E::OutcomeUnknown,
+            E::Cancel,
+            E::Restore,
+        ];
+        let permitted = [
+            (S::Held, E::Release, S::Queued),
+            (S::Queued, E::Claim, S::Running),
+            (S::Running, E::Checkpoint, S::Running),
+            (S::Running, E::Reclaim, S::Queued),
+            (S::Running, E::Wait, S::Waiting),
+            (S::Waiting, E::Resume, S::Queued),
+            (S::Running, E::Succeed, S::Succeeded),
+            (S::Running, E::Fail, S::Failed),
+            (S::Running, E::TimeOut, S::TimedOut),
+            (S::Running, E::OutcomeUnknown, S::Stopped),
+            (S::Running, E::Cancel, S::Cancelled),
+            (S::Waiting, E::Cancel, S::Cancelled),
+            (S::Held, E::Restore, S::Stopped),
+            (S::Queued, E::Restore, S::Stopped),
+            (S::Running, E::Restore, S::Stopped),
+            (S::Waiting, E::Restore, S::Stopped),
+        ];
+        for state in states {
+            for event in events {
+                let expected = permitted.iter().find_map(|&(from, action, to)| {
+                    (from == state && action == event).then_some(to)
+                });
+                assert_eq!(
+                    run_transition(state, event),
+                    expected,
+                    "{state:?} {event:?}"
+                );
+            }
+        }
     }
 }

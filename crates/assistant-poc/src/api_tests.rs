@@ -1,0 +1,551 @@
+//! End-to-end checks of the times added to the state and of `POST /api/replay`, through the real
+//! routes, a fake model, fake mails, a fixed clock and a temporary state file.
+
+use std::os::unix::fs::PermissionsExt;
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use time::{Duration, OffsetDateTime};
+
+use crate::digest::tests::{
+    Harness, KEY, NOW, account_mail, invoice, invoice_workflow, receipt, receipt_workflow,
+};
+
+fn rfc(time: OffsetDateTime) -> Value {
+    json!(
+        time.format(&time::format_description::well_known::Rfc3339)
+            .unwrap()
+    )
+}
+
+/// Serves the harness's state on an ephemeral loopback port; returns its base URL.
+async fn serve(h: &Harness) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = crate::app(h.shared.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    base
+}
+
+/// Posts `body` as raw bytes (`None`: no body at all) and returns the status and JSON answer,
+/// checking that no answer ever carries the model key.
+async fn post(base: &str, path: &str, body: Option<&str>) -> (StatusCode, Value) {
+    let client = reqwest::Client::new();
+    let mut request = client.post(format!("{base}{path}"));
+    if let Some(body) = body {
+        request = request
+            .header("content-type", "application/json")
+            .body(body.to_owned());
+    }
+    let response = request.send().await.unwrap();
+    let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+    let text = response.text().await.unwrap();
+    assert!(!text.contains(KEY), "{text}");
+    (status, serde_json::from_str(&text).unwrap())
+}
+
+/// The tasks, notifications and the read times of the mails: what a restart must give back as it
+/// was (the model input shown per mail is not kept on disk, so whole mails differ).
+fn timed(state: &Value) -> Value {
+    let mails: Vec<_> = state["mails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            json!([
+                m["subject"],
+                m["first_read_at"],
+                m["last_read_at"],
+                m["read_count"],
+                m["read_history_complete"]
+            ])
+        })
+        .collect();
+    json!({"tasks": state["tasks"], "outbox": state["outbox"], "mails": mails})
+}
+
+async fn get_state(base: &str) -> Value {
+    let text = reqwest::get(format!("{base}/api/state"))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!text.contains(KEY));
+    serde_json::from_str(&text).unwrap()
+}
+
+#[tokio::test]
+async fn times_come_from_the_log_and_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    h.approve(invoice_workflow()).await;
+    h.approve(receipt_workflow()).await;
+    let (t1, t2, t3, t4, t5) = (
+        NOW - Duration::hours(6),
+        NOW - Duration::hours(5),
+        NOW - Duration::hours(4),
+        NOW - Duration::hours(3),
+        NOW - Duration::hours(2),
+    );
+    h.at(t1);
+    let bill = || account_mail("a@acme", "Facture Acme", NOW - Duration::hours(7), "");
+    h.read(vec![(bill(), invoice("Acme", 42.0))]).await;
+    h.at(t2);
+    let paid = account_mail("b@acme", "Reçu Acme", NOW - Duration::hours(6), "");
+    h.read(vec![(paid, receipt("Acme", 42.0))]).await;
+    h.at(t3);
+    h.read(vec![(bill(), invoice("Acme", 42.0))]).await;
+    // Two manual runs that write the same notification text as the mail did: three identical
+    // notifications, each with its own time.
+    h.at(t4);
+    assert_eq!(
+        h.run("invoice", json!({"amount": 5, "vendor": "Acme"}))
+            .await,
+        StatusCode::OK
+    );
+    h.at(t5);
+    assert_eq!(
+        h.run("invoice", json!({"amount": 5, "vendor": "Acme"}))
+            .await,
+        StatusCode::OK
+    );
+
+    let base = serve(&h).await;
+    let state = get_state(&base).await;
+    let tasks = state["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 3, "{tasks:?}");
+    assert_eq!(tasks[0]["status"], "done");
+    assert_eq!(tasks[0]["created_at"], rfc(t1));
+    assert_eq!(tasks[0]["closed_at"], rfc(t2));
+    assert_eq!(tasks[1]["created_at"], rfc(t4));
+    assert_eq!(tasks[1]["closed_at"], Value::Null);
+    assert_eq!(tasks[2]["created_at"], rfc(t5));
+    let outbox = state["outbox"].as_array().unwrap();
+    assert_eq!(outbox.len(), 3);
+    assert!(outbox.iter().all(|n| n["text"] == "Acme"));
+    let sent: Vec<_> = outbox.iter().map(|n| n["sent_at"].clone()).collect();
+    assert_eq!(sent, [rfc(t1), rfc(t4), rfc(t5)]);
+    let mails = state["mails"].as_array().unwrap();
+    assert_eq!(mails[0]["subject"], "Facture Acme");
+    assert_eq!(mails[0]["first_read_at"], rfc(t1));
+    assert_eq!(mails[0]["last_read_at"], rfc(t3));
+    assert_eq!(mails[0]["read_count"], 2);
+    assert_eq!(mails[0]["date"], rfc(NOW - Duration::hours(7)));
+    assert_eq!(mails[1]["first_read_at"], rfc(t2));
+    assert_eq!(mails[1]["read_count"], 1);
+
+    // A mutation answers with the same view, the new entries already timed.
+    h.at(NOW);
+    let (status, body) = post(
+        &base,
+        "/api/run",
+        Some(r#"{"kind":"invoice","payload":{"amount":5,"vendor":"Acme"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["outbox"][3]["sent_at"], rfc(NOW));
+    assert_eq!(body["tasks"][3]["created_at"], rfc(NOW));
+    let (status, replayed) = post(&base, "/api/replay", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let before = get_state(&base).await;
+    assert_eq!(replayed["app"], before);
+    assert_eq!(body["tasks"], before["tasks"]);
+
+    // A restart rebuilds the same times from the file.
+    drop(h);
+    let again = Harness::new(&path, NOW).await;
+    let after = get_state(&serve(&again).await).await;
+    assert_eq!(timed(&after), timed(&before));
+}
+
+#[tokio::test]
+async fn entries_saved_before_the_log_get_null_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    // A version 2 file with one task, one notification and one mail, none of them timed.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta VALUES ('schema_version', '2');
+             CREATE TABLE mails (position INTEGER PRIMARY KEY, message_id TEXT NOT NULL,
+                 sender TEXT NOT NULL, subject TEXT NOT NULL, date TEXT NOT NULL,
+                 body_excerpt TEXT NOT NULL, classification TEXT, error TEXT, account_id TEXT);
+             INSERT INTO mails VALUES (0, 'rfc:old@acme', 'billing@acme.test', 'Ancienne',
+                 '2026-11-01T10:00:00Z', '', NULL, NULL, 'account1');
+             CREATE TABLE tasks (position INTEGER PRIMARY KEY, body TEXT NOT NULL);
+             INSERT INTO tasks VALUES (0, '{\"id\":\"task-1\",\"title\":\"Ancienne\",\"status\":\"done\"}');
+             CREATE TABLE notifications (position INTEGER PRIMARY KEY, body TEXT NOT NULL);
+             INSERT INTO notifications VALUES (0, '{\"delivered\":true,\"owner\":\"owner\",\"text\":\"Acme\"}');",
+        )
+        .unwrap();
+    let h = Harness::new(&path, NOW - Duration::hours(3)).await;
+    h.approve(invoice_workflow()).await;
+    let base = serve(&h).await;
+    let state = get_state(&base).await;
+    assert_eq!(state["tasks"][0]["created_at"], Value::Null);
+    assert_eq!(state["tasks"][0]["closed_at"], Value::Null);
+    assert_eq!(state["outbox"][0]["sent_at"], Value::Null);
+    let old = &state["mails"][0];
+    assert_eq!(old["first_read_at"], Value::Null);
+    assert_eq!(old["last_read_at"], Value::Null);
+    assert_eq!(old["read_count"], Value::Null);
+    assert_eq!(old["read_history_complete"], false);
+
+    // Read again after the upgrade: the latest read is known, the first one and the count are not.
+    // A new mail and a new identical notification are fully timed.
+    let t1 = NOW - Duration::hours(2);
+    h.at(t1);
+    let reread = account_mail("old@acme", "Ancienne", NOW - Duration::days(30), "");
+    let fresh = account_mail("new@acme", "Facture", NOW - Duration::days(1), "");
+    h.read(vec![
+        (
+            reread,
+            json!({"is_invoice": false, "is_payment_receipt": false, "amount": null,
+            "currency": null, "vendor": null, "due_date": null}),
+        ),
+        (fresh, invoice("Acme", 42.0)),
+    ])
+    .await;
+    let state = get_state(&base).await;
+    let old = &state["mails"][0];
+    assert_eq!(old["first_read_at"], Value::Null);
+    assert_eq!(old["last_read_at"], rfc(t1));
+    assert_eq!(old["read_count"], Value::Null);
+    assert_eq!(old["read_history_complete"], false);
+    let new = &state["mails"][1];
+    assert_eq!(new["first_read_at"], rfc(t1));
+    assert_eq!(new["read_count"], 1);
+    assert_eq!(new["read_history_complete"], true);
+    assert_eq!(state["outbox"][0]["sent_at"], Value::Null);
+    assert_eq!(state["outbox"][1]["text"], "Acme");
+    assert_eq!(state["outbox"][1]["sent_at"], rfc(t1));
+    assert_eq!(state["tasks"][1]["created_at"], rfc(t1));
+
+    drop(h);
+    let again = Harness::new(&path, NOW).await;
+    let after = get_state(&serve(&again).await).await;
+    assert_eq!(timed(&after), timed(&state));
+}
+
+#[tokio::test]
+async fn replay_takes_no_body_or_a_workflow_id_and_never_acts_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    let (status, body) = post(&base, "/api/replay", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // Read before any approval, the receipt first: only the reception dates order the replay.
+    h.at(NOW - Duration::hours(2));
+    h.read(vec![
+        (
+            account_mail("r@acme", "Reçu", NOW - Duration::hours(3), ""),
+            receipt("Acme", 42.0),
+        ),
+        (
+            account_mail("i@acme", "Facture", NOW - Duration::hours(4), ""),
+            invoice("Acme", 42.0),
+        ),
+    ])
+    .await;
+    h.approve(receipt_workflow()).await;
+    h.approve(invoice_workflow()).await;
+    let any_mail = json!({"id": "every-mail", "name": "Tout mail", "kind": "mail",
+        "schema": {"type": "object", "required": ["subject"],
+            "properties": {"subject": {"type": "string"}}},
+        "steps": [{"id": "tell", "when": null, "tool": "notify",
+            "args": {"owner": "owner", "text": {"n0": "fields.subject"}}}]});
+    h.approve(any_mail.clone()).await;
+
+    // Malformed bodies and unknown ids change nothing.
+    for bad in ["{", r#"{"workflow":"x"}"#, r#"{"workflow_id":3}"#, "null"] {
+        let (status, _) = post(&base, "/api/replay", Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let (status, _) = post(&base, "/api/replay", Some(r#"{"workflow_id":"nope"}"#)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        get_state(&base).await["tasks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Targeted: only the mail workflow runs, on both mails.
+    let (status, body) = post(
+        &base,
+        "/api/replay",
+        Some(r#"{"workflow_id":"every-mail"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["runs"], 2);
+    assert_eq!(
+        body["workflows"],
+        json!([{"id": "every-mail", "kind": "mail", "runs": 2, "errors": 0}])
+    );
+    assert!(body["app"]["tasks"].as_array().unwrap().is_empty());
+    assert_eq!(body["app"]["outbox"].as_array().unwrap().len(), 2);
+
+    // No body: every active workflow, invoice before receipt, so the receipt closes the task.
+    let (status, body) = post(&base, "/api/replay", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids: Vec<_> = body["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["id"].clone(), w["runs"].clone()))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            (json!("every-mail"), json!(0)),
+            (json!("invoice"), json!(1)),
+            (json!("receipt"), json!(1))
+        ]
+    );
+    let tasks = body["app"]["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["status"], "done");
+    // The invoice workflow notified once: two mail notifications plus one.
+    assert_eq!(body["app"]["outbox"].as_array().unwrap().len(), 3);
+
+    // Again, with {} and by id: nothing left to do.
+    for again in [Some("{}"), Some(" "), Some(r#"{"workflow_id":null}"#), None] {
+        let (status, body) = post(&base, "/api/replay", again).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["runs"], 0, "{again:?}");
+    }
+    let (_, body) = post(&base, "/api/replay", Some(r#"{"workflow_id":"invoice"}"#)).await;
+    assert_eq!(body["runs"], 0);
+
+    // Two active workflows sharing an id: naming it is refused rather than guessing.
+    let mut twin = any_mail;
+    twin["id"] = json!("invoice");
+    h.approve(twin).await;
+    let (status, body) = post(&base, "/api/replay", Some(r#"{"workflow_id":"invoice"}"#)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["kinds"], json!(["mail", "invoice"]));
+    // The replacement is a new revision of the mail workflow: replaying all runs it once.
+    let (_, body) = post(&base, "/api/replay", Some("{}")).await;
+    assert_eq!(body["runs"], 2);
+    assert_eq!(body["app"]["outbox"].as_array().unwrap().len(), 5);
+    assert_eq!(body["app"]["tasks"].as_array().unwrap().len(), 1);
+
+    // After a restart the marks still hold.
+    drop(h);
+    let again = Harness::new(&path, NOW).await;
+    let base = serve(&again).await;
+    let (_, body) = post(&base, "/api/replay", None).await;
+    assert_eq!(body["runs"], 0);
+    assert_eq!(body["app"]["outbox"].as_array().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn a_run_that_failed_after_acting_is_not_repeated() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    // Notifies, then fails: the task to complete does not exist.
+    h.approve(json!({"id": "half", "name": "Moitié", "kind": "mail",
+        "schema": {"type": "object", "required": ["subject"],
+            "properties": {"subject": {"type": "string"}}},
+        "steps": [
+            {"id": "tell", "when": null, "tool": "notify",
+                "args": {"owner": "owner", "text": {"n0": "fields.subject"}}},
+            {"id": "close", "when": null, "tool": "complete_task", "args": {"task_id": "task-9"}}]}))
+        .await;
+    let mail = || account_mail("m@acme", "Bonjour", NOW - Duration::hours(2), "");
+    let nothing = json!({"is_invoice": false, "is_payment_receipt": false, "amount": null,
+        "currency": null, "vendor": null, "due_date": null});
+    h.read(vec![(mail(), nothing.clone())]).await;
+    let base = serve(&h).await;
+    let state = get_state(&base).await;
+    assert_eq!(state["outbox"].as_array().unwrap().len(), 1);
+    assert_eq!(state["trace"][1]["status"], "error");
+    let (_, body) = post(&base, "/api/replay", None).await;
+    assert_eq!(body["runs"], 0);
+    h.read(vec![(mail(), nothing)]).await;
+    drop(h);
+    let again = Harness::new(&path, NOW).await;
+    let base = serve(&again).await;
+    let (_, body) = post(&base, "/api/replay", None).await;
+    assert_eq!(body["runs"], 0);
+    assert_eq!(body["app"]["outbox"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_save_leaves_no_time_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("state");
+    let h = Harness::new(&folder.join("s.sqlite3"), NOW - Duration::days(1)).await;
+    h.approve(invoice_workflow()).await;
+    let base = serve(&h).await;
+    let before = get_state(&base).await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(folder.join("probe"), b"").is_ok() {
+        // Running as root: directory permissions do not apply, nothing to observe.
+        return;
+    }
+    let status = h
+        .run("invoice", json!({"amount": 5, "vendor": "Acme"}))
+        .await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(get_state(&base).await, before);
+    // The next successful run takes the next position and gets its own time only.
+    assert_eq!(
+        h.run("invoice", json!({"amount": 5, "vendor": "Acme"}))
+            .await,
+        StatusCode::OK
+    );
+    let state = get_state(&base).await;
+    assert_eq!(state["outbox"].as_array().unwrap().len(), 1);
+    assert_eq!(state["outbox"][0]["sent_at"], rfc(NOW));
+    assert_eq!(state["tasks"][0]["created_at"], rfc(NOW));
+}
+
+/// Turns `path` back into a version 3 file as written before the server recorded which mails
+/// predate the log, and before notification events carried their position.
+fn forget_untracked_record_and_positions(path: &std::path::Path) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM untracked_mails;
+             DELETE FROM meta WHERE key = 'untracked_recorded';
+             UPDATE events SET data = json_remove(data, '$.position') WHERE kind = 'notification';",
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_mail_from_an_older_version_3_file_never_gets_a_guessed_first_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let nothing = || {
+        json!({"is_invoice": false, "is_payment_receipt": false, "amount": null,
+            "currency": null, "vendor": null, "due_date": null})
+    };
+    let old = || account_mail("old@acme", "Ancienne", NOW - Duration::days(30), "");
+    // The only saved mail, read again after the log started: the file cannot say whether its
+    // first read predates the log.
+    let h = Harness::new(&path, NOW - Duration::days(2)).await;
+    h.at(NOW - Duration::hours(10));
+    h.read(vec![(old(), nothing())]).await;
+    drop(h);
+    forget_untracked_record_and_positions(&path);
+
+    let h = Harness::new(&path, NOW).await;
+    let base = serve(&h).await;
+    let state = get_state(&base).await;
+    let row = &state["mails"][0];
+    assert_eq!(row["subject"], "Ancienne");
+    assert_eq!(row["first_read_at"], Value::Null);
+    assert_eq!(row["read_count"], Value::Null);
+    assert_eq!(row["last_read_at"], rfc(NOW - Duration::hours(10)));
+    assert_eq!(row["read_history_complete"], false);
+
+    // A new mail is fully tracked; reading the old one again still gives it no first read.
+    let t1 = NOW - Duration::hours(2);
+    h.at(t1);
+    let fresh = account_mail("new@acme", "Nouvelle", NOW - Duration::days(1), "");
+    h.read(vec![(fresh, nothing()), (old(), nothing())]).await;
+    let state = get_state(&base).await;
+    let mails = state["mails"].as_array().unwrap();
+    assert_eq!(mails.len(), 2);
+    assert_eq!(mails[0]["first_read_at"], Value::Null);
+    assert_eq!(mails[0]["read_count"], Value::Null);
+    assert_eq!(mails[0]["last_read_at"], rfc(t1));
+    assert_eq!(mails[0]["read_history_complete"], false);
+    assert_eq!(mails[1]["first_read_at"], rfc(t1));
+    assert_eq!(mails[1]["last_read_at"], rfc(t1));
+    assert_eq!(mails[1]["read_count"], 1);
+    assert_eq!(mails[1]["read_history_complete"], true);
+
+    // The record survives a restart, and no mail or event is lost.
+    drop(h);
+    let again = Harness::new(&path, NOW).await;
+    let after = get_state(&serve(&again).await).await;
+    assert_eq!(timed(&after), timed(&state));
+    let events: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE kind = 'mail_read'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(events, 3);
+}
+
+#[tokio::test]
+async fn identical_notifications_keep_their_times_when_the_clock_went_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    h.approve(invoice_workflow()).await;
+    let (later, earlier) = (NOW - Duration::hours(1), NOW - Duration::hours(5));
+    h.at(later);
+    let manual = json!({"amount": 5, "vendor": "Acme"});
+    assert_eq!(h.run("invoice", manual.clone()).await, StatusCode::OK);
+    // The clock is set back before the second, identical, notification.
+    h.at(earlier);
+    assert_eq!(h.run("invoice", manual).await, StatusCode::OK);
+    let expected = [rfc(later), rfc(earlier)];
+    let sent = |state: &Value| -> Vec<Value> {
+        state["outbox"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["sent_at"].clone())
+            .collect()
+    };
+    assert_eq!(sent(&get_state(&serve(&h).await).await), expected);
+    drop(h);
+    // Without logged positions, the recording order still tells them apart after a restart.
+    forget_untracked_record_and_positions(&path);
+    let again = Harness::new(&path, NOW).await;
+    let state = get_state(&serve(&again).await).await;
+    assert_eq!(sent(&state), expected);
+    assert_eq!(state["tasks"][0]["created_at"], rfc(later));
+    assert_eq!(state["tasks"][1]["created_at"], rfc(earlier));
+}
+
+#[tokio::test]
+async fn mail_reads_keep_their_order_when_the_clock_went_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, OffsetDateTime::UNIX_EPOCH).await;
+    let nothing = || {
+        json!({"is_invoice": false, "is_payment_receipt": false, "amount": null,
+            "currency": null, "vendor": null, "due_date": null})
+    };
+    let mail = || account_mail("m@acme", "Bonjour", NOW - Duration::days(1), "");
+    let (first, second) = (
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(9),
+        OffsetDateTime::UNIX_EPOCH + Duration::seconds(4),
+    );
+    h.at(first);
+    h.read(vec![(mail(), nothing())]).await;
+    // The clock is set back before the second read.
+    h.at(second);
+    h.read(vec![(mail(), nothing())]).await;
+    let check = |state: &Value| {
+        let row = &state["mails"][0];
+        assert_eq!(row["first_read_at"], rfc(first));
+        assert_eq!(row["last_read_at"], rfc(second));
+        assert_eq!(row["read_count"], 2);
+        assert_eq!(row["read_history_complete"], true);
+    };
+    let live = get_state(&serve(&h).await).await;
+    check(&live);
+    drop(h);
+    let again = Harness::new(&path, NOW).await;
+    let after = get_state(&serve(&again).await).await;
+    check(&after);
+    assert_eq!(timed(&after), timed(&live));
+}

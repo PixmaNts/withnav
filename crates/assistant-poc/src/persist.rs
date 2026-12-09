@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use assistant_poc_store::{Approved, Event, Snapshot, Store, StoredWorkflow};
+use assistant_poc_store::{Approved, Event, Snapshot, Store, StoredWorkflow, Times};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
@@ -47,7 +47,9 @@ impl ServerState {
             .into_iter()
             .map(mail::MailResult::from_stored)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
+        let events = store.events_in_log_order().map_err(|e| e.to_string())?;
+        let untracked_mails = store.untracked_mails().map_err(|e| e.to_string())?;
+        let mut state = Self {
             app: AppState {
                 engine: engine::State {
                     workflows,
@@ -57,6 +59,7 @@ impl ServerState {
                 },
                 model_configured,
                 mails,
+                times: Times::default(),
             },
             generation: snapshot.generation,
             pending: None,
@@ -65,7 +68,9 @@ impl ServerState {
             latest_approved: snapshot.latest_approved.map(|a| (a.kind, a.revision)),
             store: Some(store),
             clock: Arc::new(OffsetDateTime::now_utc),
-        })
+        };
+        state.app.times = Times::from_log(&events, state.app.engine.outbox.len(), untracked_mails);
+        Ok(state)
     }
 
     pub fn checkpoint(&self) -> Checkpoint {
@@ -114,6 +119,10 @@ impl ServerState {
             return Err(format!(
                 "L'état n'a pas pu être enregistré ; l'action est annulée : {error}"
             ));
+        }
+        // Only what the file now holds gets a time.
+        for event in &events {
+            self.app.times.record(event, None);
         }
         Ok(())
     }
@@ -174,10 +183,18 @@ fn changes_since(before: &AppState, after: &AppState) -> Vec<(&'static str, Valu
             out.push(("task_closed", task(now)));
         }
     }
-    for notification in after.engine.outbox.iter().skip(before.engine.outbox.len()) {
+    // The position tells identical notifications apart when their times are read back.
+    for (position, notification) in after
+        .engine
+        .outbox
+        .iter()
+        .enumerate()
+        .skip(before.engine.outbox.len())
+    {
         out.push((
             "notification",
-            json!({"owner": notification["owner"], "text": notification["text"]}),
+            json!({"owner": notification["owner"], "text": notification["text"],
+                "position": position}),
         ));
     }
     out

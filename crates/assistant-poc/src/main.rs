@@ -20,6 +20,8 @@ use serde_json::{Value as JsonValue, json};
 
 use assistant_poc_engine::{self as engine, Workflow};
 
+#[cfg(test)]
+mod api_tests;
 mod digest;
 mod mail;
 mod persist;
@@ -32,6 +34,21 @@ pub struct AppState {
     pub engine: engine::State,
     pub model_configured: bool,
     pub mails: Vec<mail::MailResult>,
+    /// Kept beside the entries rather than in them, so that the saved tasks and notifications
+    /// (which the digest reads) stay as the engine wrote them; [`AppState::view`] adds them.
+    #[serde(skip)]
+    pub times: assistant_poc_store::Times,
+}
+
+impl AppState {
+    /// The state as every route returns it: the saved entries plus the times the event log
+    /// recorded for them (see [`assistant_poc_store::Times`]).
+    pub fn view(&self) -> JsonValue {
+        let mut view = serde_json::to_value(self).expect("state is serializable");
+        let ids: Vec<&str> = self.mails.iter().map(mail::MailResult::id).collect();
+        self.times.annotate(&mut view, &ids);
+        view
+    }
 }
 
 #[derive(Clone)]
@@ -69,15 +86,8 @@ struct RunRequest {
     payload: JsonValue,
 }
 
-async fn state(State(shared): State<Shared>) -> Json<AppState> {
-    Json(
-        shared
-            .state
-            .lock()
-            .expect("state lock poisoned")
-            .app
-            .clone(),
-    )
+async fn state(State(shared): State<Shared>) -> Json<JsonValue> {
+    Json(shared.state.lock().expect("state lock poisoned").app.view())
 }
 
 async fn run(
@@ -100,7 +110,7 @@ async fn run(
     if let Err(error) = state.persist(checkpoint, "manual", Vec::new()) {
         return persist_failed(error);
     }
-    (StatusCode::OK, Json(json!(state.app)))
+    (StatusCode::OK, Json(state.app.view()))
 }
 
 #[derive(Deserialize)]
@@ -265,7 +275,7 @@ async fn decide(
             return persist_failed(error);
         }
     }
-    (StatusCode::OK, Json(json!(state.app)))
+    (StatusCode::OK, Json(state.app.view()))
 }
 
 fn persist_failed(error: String) -> (StatusCode, Json<JsonValue>) {

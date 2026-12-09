@@ -14,6 +14,7 @@
 //! never makes one up.
 
 use std::{
+    collections::HashSet,
     ffi::OsString,
     fs::{DirBuilder, OpenOptions, Permissions},
     io,
@@ -21,6 +22,9 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+mod times;
+pub use times::Times;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -67,6 +71,7 @@ CREATE TABLE IF NOT EXISTS events (
     data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_at ON events (at_ms);
+CREATE TABLE IF NOT EXISTS untracked_mails (message_id TEXT PRIMARY KEY);
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -230,9 +235,14 @@ impl Store {
                     "INSERT INTO meta (key, value) VALUES ('events_since_ms', ?1)",
                     [now_ms.to_string()],
                 )?;
+                record_untracked_mails(&tx)?;
                 tx.commit()?;
             }
-            Some(SCHEMA_VERSION) => {}
+            Some(SCHEMA_VERSION) => {
+                let tx = conn.transaction()?;
+                record_untracked_mails(&tx)?;
+                tx.commit()?;
+            }
             Some("2") => migrate_from_v2(&mut conn, now_ms)?,
             Some("1") => {
                 migrate_from_v1(&mut conn)?;
@@ -334,13 +344,42 @@ impl Store {
             .map_err(|_| StoreError::Range)
     }
 
+    /// The identities of the mails that may have been read before the event log started: their
+    /// first read and number of reads are unknown. Recorded once, when the file is created (none),
+    /// upgraded from version 2 (every mail it held), or first opened by a build that records them
+    /// (every mail it held, since such a file cannot tell which mails predate its log).
+    pub fn untracked_mails(&self) -> Result<HashSet<String>, StoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT message_id FROM untracked_mails")?;
+        let ids = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(ids)
+    }
+
+    /// Every logged event in the order it was recorded, which a clock set back cannot reorder;
+    /// [`Store::events_between`] orders by time instead.
+    pub fn events_in_log_order(&self) -> Result<Vec<Event>, StoreError> {
+        self.query_events("SELECT at_ms, kind, data FROM events ORDER BY id", [])
+    }
+
     /// The logged events with `start_ms <= at_ms <= end_ms`, oldest first, in the order recorded.
     pub fn events_between(&self, start_ms: i64, end_ms: i64) -> Result<Vec<Event>, StoreError> {
-        let mut stmt = self.conn.prepare(
+        self.query_events(
             "SELECT at_ms, kind, data FROM events WHERE at_ms >= ?1 AND at_ms <= ?2
              ORDER BY at_ms, id",
-        )?;
-        let mut rows = stmt.query([start_ms, end_ms])?;
+            [start_ms, end_ms],
+        )
+    }
+
+    fn query_events(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<Event>, StoreError> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let mut rows = stmt.query(params)?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             out.push(Event {
@@ -499,6 +538,46 @@ fn migrate_from_v1(conn: &mut Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Records, once per file and in the caller's transaction, which saved mails may predate the event
+/// log. A file created with the log has none. A version 2 file being upgraded has all of its mails.
+/// A version 3 file opened for the first time by a build that records them may hold mails read
+/// both before and after its log started, with nothing telling them apart: all of them are
+/// recorded, so that no mail is ever shown a first read time or count it may not have. A file that
+/// kept only the number of such leading mails has that prefix recorded by identity.
+fn record_untracked_mails(tx: &Transaction) -> Result<(), StoreError> {
+    let meta = |key: &str| -> Result<Option<String>, StoreError> {
+        Ok(tx
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
+    };
+    if meta("untracked_recorded")?.is_some() {
+        return Ok(());
+    }
+    match meta("untracked_mails")? {
+        Some(count) => {
+            let count: i64 = count.parse().map_err(|_| StoreError::Range)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO untracked_mails (message_id)
+                 SELECT message_id FROM mails WHERE position < ?1 AND message_id != ''",
+                [count],
+            )?;
+        }
+        None => {
+            tx.execute(
+                "INSERT OR IGNORE INTO untracked_mails (message_id)
+                 SELECT message_id FROM mails WHERE message_id != ''",
+                [],
+            )?;
+        }
+    }
+    tx.execute("DELETE FROM meta WHERE key = 'untracked_mails'", [])?;
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES ('untracked_recorded', '1')",
+        [],
+    )?;
+    Ok(())
+}
+
 /// Version 3 adds the event log. A version 2 file keeps all its data; its mails, tasks and
 /// notifications have no recorded time, so the log starts at `now_ms` instead of pretending to
 /// know when they happened.
@@ -508,6 +587,7 @@ fn migrate_from_v2(conn: &mut Connection, now_ms: i64) -> Result<(), StoreError>
         "INSERT OR REPLACE INTO meta (key, value) VALUES ('events_since_ms', ?1)",
         [now_ms.to_string()],
     )?;
+    record_untracked_mails(&tx)?;
     tx.execute(
         "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
         [SCHEMA_VERSION],
@@ -822,6 +902,8 @@ mod tests {
         let path = dir.path().join("s.sqlite3");
         let mut store = Store::open_at(&path, 500).unwrap();
         assert_eq!(store.tracking_since_ms().unwrap(), 500);
+        // A new file logs every read of every mail it will hold.
+        assert!(store.untracked_mails().unwrap().is_empty());
         store
             .save(
                 &sample(),
@@ -897,6 +979,23 @@ mod tests {
         assert_eq!(loaded.processed.len(), 2);
         assert_eq!(store.tracking_since_ms().unwrap(), 1_765_000_000_000);
         assert!(store.events_between(i64::MIN, i64::MAX).unwrap().is_empty());
+        // Every mail of the upgraded file predates the log; one with no identity cannot be named.
+        let untracked: HashSet<String> =
+            before.iter().filter(|id| !id.is_empty()).cloned().collect();
+        assert_eq!(untracked.len(), 2);
+        assert_eq!(store.untracked_mails().unwrap(), untracked);
+        drop(store);
+        // Opening again keeps the set instead of adding mails read since the upgrade.
+        let mut store = Store::open_at(&path, 1_765_000_000_999).unwrap();
+        let mut grown = loaded.clone();
+        grown.mails.push(StoredMail {
+            message_id: "rfc:new@test".into(),
+            ..loaded.mails[0].clone()
+        });
+        store.save(&grown, &[]).unwrap();
+        drop(store);
+        let store = Store::open_at(&path, 1_765_000_001_000).unwrap();
+        assert_eq!(store.untracked_mails().unwrap(), untracked);
     }
 
     #[test]
@@ -921,5 +1020,107 @@ mod tests {
             PathBuf::from("/home/u/.local/share/withnav-assistant-poc/state.sqlite3")
         );
         assert!(matches!(resolve_path(None, None), Err(StoreError::NoPath)));
+    }
+
+    fn mail(id: &str) -> StoredMail {
+        StoredMail {
+            message_id: id.into(),
+            account_id: Some("account1".into()),
+            sender: "s@test".into(),
+            subject: "S".into(),
+            date: "2026-12-01T10:00:00Z".into(),
+            body_excerpt: String::new(),
+            classification: None,
+            error: None,
+        }
+    }
+
+    /// A version 3 file as written before the untracked mails were recorded: one mail, read once
+    /// before the log started and once after, with nothing telling the two reads apart.
+    fn version_3_without_untracked(path: &Path) {
+        let mut store = Store::open_at(path, 1_000).unwrap();
+        let snapshot = Snapshot {
+            mails: vec![mail("rfc:old@test")],
+            ..Snapshot::default()
+        };
+        let read = Event {
+            at_ms: 2_000,
+            kind: "mail_read".into(),
+            data: json!({"message_id": "rfc:old@test"}),
+        };
+        store.save(&snapshot, &[read]).unwrap();
+        drop(store);
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "DELETE FROM untracked_mails;
+             DELETE FROM meta WHERE key IN ('untracked_recorded', 'untracked_mails');",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_version_3_file_without_the_record_counts_every_mail_as_untracked_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sqlite3");
+        version_3_without_untracked(&path);
+        let mut store = Store::open_at(&path, 3_000).unwrap();
+        let old: HashSet<String> = ["rfc:old@test".to_string()].into();
+        assert_eq!(store.untracked_mails().unwrap(), old);
+        // Later mails are not added, across saves and reopens; nothing else is lost.
+        let mut snapshot = store.load().unwrap();
+        snapshot.mails.push(mail("rfc:new@test"));
+        store.save(&snapshot, &[]).unwrap();
+        drop(store);
+        let store = Store::open_at(&path, 4_000).unwrap();
+        assert_eq!(store.untracked_mails().unwrap(), old);
+        assert_eq!(store.load().unwrap(), snapshot);
+        assert_eq!(store.tracking_since_ms().unwrap(), 1_000);
+        assert_eq!(store.events_in_log_order().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_recorded_count_of_leading_mails_becomes_their_identities() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sqlite3");
+        let mut store = Store::open_at(&path, 1_000).unwrap();
+        let snapshot = Snapshot {
+            mails: vec![mail("rfc:a@test"), mail("rfc:b@test")],
+            ..Snapshot::default()
+        };
+        store.save(&snapshot, &[]).unwrap();
+        drop(store);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM untracked_mails;
+                 DELETE FROM meta WHERE key = 'untracked_recorded';
+                 INSERT INTO meta VALUES ('untracked_mails', '1');",
+            )
+            .unwrap();
+        let store = Store::open_at(&path, 2_000).unwrap();
+        assert_eq!(
+            store.untracked_mails().unwrap(),
+            ["rfc:a@test".to_string()].into()
+        );
+    }
+
+    #[test]
+    fn log_order_survives_a_clock_set_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sqlite3");
+        let mut store = Store::open_at(&path, 0).unwrap();
+        store.save(&sample(), &[event(5_000, "first")]).unwrap();
+        store.save(&sample(), &[event(4_000, "second")]).unwrap();
+        let kinds =
+            |events: Vec<Event>| -> Vec<String> { events.into_iter().map(|e| e.kind).collect() };
+        assert_eq!(
+            kinds(store.events_in_log_order().unwrap()),
+            ["first", "second"]
+        );
+        // The digest's query stays chronological.
+        assert_eq!(
+            kinds(store.events_between(0, 10_000).unwrap()),
+            ["second", "first"]
+        );
     }
 }

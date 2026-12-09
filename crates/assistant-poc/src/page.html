@@ -104,7 +104,7 @@
     <p id="proposal-status" role="status" aria-live="polite"></p>
     <div class="row" id="replay-row" hidden>
       <button type="button" id="replay" aria-describedby="replay-hint" disabled>Rejouer sur les mails déjà lus</button>
-      <span id="replay-hint" class="hint">Applique le dernier workflow approuvé aux mails déjà lus. Rien n'est lancé sans votre clic.</span>
+      <span id="replay-hint" class="hint">Applique les workflows actifs aux mails déjà lus, sans agir deux fois sur un même mail. Rien n'est lancé sans votre clic.</span>
     </div>
   </section>
 
@@ -857,7 +857,7 @@ async function decide(url, verb) {
 $("approve").addEventListener("click", () => decide("/api/approve", "approuver"));
 $("refuse").addEventListener("click", () => decide("/api/refuse", "refuser"));
 
-// Enabled only once this page has approved a workflow; the server replays the most recent one.
+// Enabled only once this page has approved a workflow; the server replays every active workflow.
 // Response shape: {app: <AppState>, runs: number, errors: number}.
 let hasApproved = false;
 $("replay").addEventListener("click", async () => {

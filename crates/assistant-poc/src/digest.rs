@@ -71,7 +71,7 @@ pub async fn digest(State(shared): State<Shared>) -> (StatusCode, Json<Value>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::{Arc, Mutex};
 
     use assistant_poc_mail::AccountMail;
@@ -83,12 +83,12 @@ mod tests {
     use super::*;
     use crate::{Decision, Pending, ServerState, Workflow, decide, mail, run};
 
-    const KEY: &str = "digest-test-only-key";
+    pub(crate) const KEY: &str = "digest-test-only-key";
     /// The morning the digests below are asked for.
-    const NOW: OffsetDateTime = datetime!(2026-12-09 08:00 UTC);
+    pub(crate) const NOW: OffsetDateTime = datetime!(2026-12-09 08:00 UTC);
 
-    struct Harness {
-        shared: Shared,
+    pub(crate) struct Harness {
+        pub(crate) shared: Shared,
         fake: Fake,
         clock: Arc<Mutex<OffsetDateTime>>,
     }
@@ -96,7 +96,7 @@ mod tests {
     impl Harness {
         /// A server on the state file `path`, whose log starts at `tracking_since` if the file is
         /// new, with a fake model and a clock set to `now`.
-        async fn new(path: &std::path::Path, tracking_since: OffsetDateTime) -> Self {
+        pub(crate) async fn new(path: &std::path::Path, tracking_since: OffsetDateTime) -> Self {
             let fake = Fake::default();
             let model = Model::new(&fake.start().await, KEY, "fake-model").unwrap();
             let store = Store::open_at(path, unix_ms(tracking_since)).unwrap();
@@ -115,11 +115,11 @@ mod tests {
             }
         }
 
-        fn at(&self, time: OffsetDateTime) {
+        pub(crate) fn at(&self, time: OffsetDateTime) {
             *self.clock.lock().unwrap() = time;
         }
 
-        async fn approve(&self, workflow: Value) {
+        pub(crate) async fn approve(&self, workflow: Value) {
             let workflow: Workflow = serde_json::from_value(workflow).unwrap();
             let id = {
                 let mut state = self.shared.state.lock().unwrap();
@@ -135,7 +135,7 @@ mod tests {
             assert_eq!(status, StatusCode::OK);
         }
 
-        async fn run(&self, kind: &str, payload: Value) -> StatusCode {
+        pub(crate) async fn run(&self, kind: &str, payload: Value) -> StatusCode {
             let request = serde_json::from_value(json!({"kind": kind, "payload": payload}));
             run(State(self.shared.clone()), Json(request.unwrap()))
                 .await
@@ -144,7 +144,7 @@ mod tests {
 
         /// Reads `mails` through the real classification path; the fake model answers each with
         /// the matching classification.
-        async fn read(&self, mails: Vec<(AccountMail, Value)>) {
+        pub(crate) async fn read(&self, mails: Vec<(AccountMail, Value)>) {
             let model = self.shared.model.clone().unwrap();
             let mut entries = Vec::new();
             for (mail, classification) in mails {
@@ -171,7 +171,12 @@ mod tests {
         serde_json::from_str(user.split_once('\n').unwrap().1).unwrap()
     }
 
-    fn account_mail(id: &str, subject: &str, received: OffsetDateTime, body: &str) -> AccountMail {
+    pub(crate) fn account_mail(
+        id: &str,
+        subject: &str,
+        received: OffsetDateTime,
+        body: &str,
+    ) -> AccountMail {
         AccountMail {
             account_id: "account1".into(),
             key: format!("rfc:{id}"),
@@ -185,17 +190,17 @@ mod tests {
         }
     }
 
-    fn invoice(vendor: &str, amount: f64) -> Value {
+    pub(crate) fn invoice(vendor: &str, amount: f64) -> Value {
         json!({"is_invoice": true, "is_payment_receipt": false, "amount": amount,
             "currency": "EUR", "vendor": vendor, "due_date": null})
     }
 
-    fn receipt(vendor: &str, amount: f64) -> Value {
+    pub(crate) fn receipt(vendor: &str, amount: f64) -> Value {
         json!({"is_invoice": false, "is_payment_receipt": true, "amount": amount,
             "currency": "EUR", "vendor": vendor, "due_date": null})
     }
 
-    fn invoice_workflow() -> Value {
+    pub(crate) fn invoice_workflow() -> Value {
         json!({"id": "invoice", "name": "Factures", "kind": "invoice",
             "schema": {"type": "object", "required": ["amount", "vendor"],
                 "properties": {"amount": {"type": "number"}, "vendor": {"type": "string"}}},
@@ -207,7 +212,7 @@ mod tests {
                         "vendor": {"n0": "fields.vendor"}}}]})
     }
 
-    fn receipt_workflow() -> Value {
+    pub(crate) fn receipt_workflow() -> Value {
         json!({"id": "receipt", "name": "Reçus", "kind": "receipt",
             "schema": {"type": "object", "required": ["task_id"],
                 "properties": {"task_id": {"type": "string"}}},
@@ -385,7 +390,8 @@ mod tests {
         // Approved after the reads, the workflow acts on the saved mail only through replay.
         h.at(NOW - Duration::hours(3));
         h.approve(invoice_workflow()).await;
-        let (status, Json(body)) = mail::replay(State(h.shared.clone())).await;
+        let (status, Json(body)) =
+            mail::replay(State(h.shared.clone()), axum::body::Bytes::new()).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["runs"], 1);
         h.at(NOW);

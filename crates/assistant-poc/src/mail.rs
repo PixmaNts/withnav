@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use assistant_poc_mail::{AccountMail, MailConfig, read_recent, upsert};
 use assistant_poc_model::Model;
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{Json, body::Bytes, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::{Date, OffsetDateTime, format_description::well_known::Rfc3339};
@@ -30,6 +30,9 @@ pub struct MailResult {
     sent_to_model: String,
     error: Option<String>,
 }
+
+/// The event kinds a mail emits, in the order its workflows run.
+const KINDS: [&str; 3] = ["mail", "invoice", "receipt"];
 
 /// The error of a mail that held the model credential: nothing else about it is kept, and no
 /// workflow sees it.
@@ -78,6 +81,11 @@ impl MailResult {
             sent_to_model: NOT_KEPT.into(),
             error: stored.error,
         })
+    }
+
+    /// The de-duplication identity; empty only for a mail rejected by a version 1 server.
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     /// Whether workflows may see this mail: not a rejected one, nor one with no identity.
@@ -217,7 +225,7 @@ pub async fn read_mail(
         return persist_failed(error);
     }
     let state = shared.state.lock().expect("state lock poisoned");
-    (StatusCode::OK, Json(json!(state.app)))
+    (StatusCode::OK, Json(state.app.view()))
 }
 
 /// Classifies each mail just read with `model`, then records it (see [`record`]). Stops at the
@@ -295,7 +303,7 @@ fn record(state: &mut ServerState, row: MailResult) -> Result<(), String> {
     let index = upsert(&mut state.app.mails, row, |m| m.id.as_str());
     let row = state.app.mails[index].clone();
     if row.actionable() {
-        for kind in ["mail", "invoice", "receipt"] {
+        for kind in KINDS {
             run_event(state, &row, kind);
         }
     }
@@ -362,39 +370,124 @@ fn run_event(state: &mut ServerState, mail: &MailResult, kind: &str) -> Option<b
         .trace
         .iter()
         .any(|entry| entry["status"] == "error");
-    if !error && (kind != "receipt" || payload["task_id"] != "") {
+    // A run that failed after a step took effect is marked too: running it again would repeat
+    // that notification or task. A run that failed before any effect, or a receipt that matched
+    // no task and did nothing, stays unmarked so that a later read or replay can still act.
+    let acted = state
+        .app
+        .engine
+        .trace
+        .iter()
+        .any(|entry| entry["status"] == "completed");
+    if acted || (!error && (kind != "receipt" || payload["task_id"] != "")) {
         state.processed.insert(key);
     }
     Some(error)
 }
 
-pub async fn replay(State(shared): State<Shared>) -> (StatusCode, Json<Value>) {
+/// The optional body of `POST /api/replay`.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayRequest {
+    workflow_id: Option<String>,
+}
+
+/// `POST /api/replay`: applies the active workflows again to the mails already read, without
+/// reading Thunderbird or calling the model. With `{"workflow_id"}` only the active workflow with
+/// that id runs; with no body, `{}` or a `null` id every active workflow runs. Mails are taken
+/// oldest first by reception date (then in list order), and each mail goes through the `mail`,
+/// `invoice` then `receipt` workflow, as a fresh read would, so that an invoice's task exists
+/// before its receipt is matched. The processed marks keep a workflow revision from acting twice
+/// on a mail, across replays and restarts.
+pub async fn replay(State(shared): State<Shared>, body: Bytes) -> (StatusCode, Json<Value>) {
+    let request = if body.iter().all(u8::is_ascii_whitespace) {
+        ReplayRequest::default()
+    } else {
+        match serde_json::from_slice::<ReplayRequest>(&body) {
+            Ok(request) => request,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(
+                        json!({"error":"Corps invalide : rien, {} ou {\"workflow_id\": \"…\"} attendu."}),
+                    ),
+                );
+            }
+        }
+    };
     let mut state = shared.state.lock().expect("state lock poisoned");
-    let Some((kind, _)) = state.latest_approved.clone() else {
+    if state.app.engine.workflows.is_empty() {
         return (
             StatusCode::CONFLICT,
             Json(json!({"error":"Aucun workflow approuvé."})),
         );
-    };
-    let checkpoint = state.checkpoint();
-    let mails = state.app.mails.clone();
-    let mut runs = 0;
-    let mut errors = 0;
-    for mail in mails {
-        if !mail.actionable() {
-            continue;
+    }
+    let mut selected: Vec<(String, String)> = state
+        .app
+        .engine
+        .workflows
+        .iter()
+        .filter(|w| request.workflow_id.as_ref().is_none_or(|id| *id == w.id))
+        .map(|w| (w.kind.clone(), w.id.clone()))
+        .collect();
+    // One active workflow per kind; a fixed kind order keeps the run order deterministic.
+    selected.sort_by_key(|(kind, _)| KINDS.iter().position(|k| k == kind));
+    if request.workflow_id.is_some() {
+        match selected.len() {
+            0 => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error":"Aucun workflow actif ne porte cet identifiant."})),
+                );
+            }
+            1 => {}
+            _ => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(
+                        json!({"error":"Plusieurs workflows actifs portent cet identifiant ; rejouez-les tous sans workflow_id.",
+                        "kinds": selected.iter().map(|(kind, _)| kind).collect::<Vec<_>>()}),
+                    ),
+                );
+            }
         }
-        if let Some(error) = run_event(&mut state, &mail, &kind) {
-            runs += 1;
-            errors += usize::from(error);
+    }
+    let checkpoint = state.checkpoint();
+    let mut mails: Vec<(usize, MailResult)> = state
+        .app
+        .mails
+        .iter()
+        .filter(|mail| mail.actionable())
+        .cloned()
+        .enumerate()
+        .collect();
+    mails.sort_by_key(|(position, mail)| {
+        (OffsetDateTime::parse(&mail.date, &Rfc3339).ok(), *position)
+    });
+    let mut counts = vec![(0_usize, 0_usize); selected.len()];
+    for (_, mail) in &mails {
+        for ((kind, _), (runs, errors)) in selected.iter().zip(counts.iter_mut()) {
+            if let Some(error) = run_event(&mut state, mail, kind) {
+                *runs += 1;
+                *errors += usize::from(error);
+            }
         }
     }
     if let Err(error) = state.persist(checkpoint, "replay", Vec::new()) {
         return persist_failed(error);
     }
+    let workflows: Vec<Value> = selected
+        .iter()
+        .zip(&counts)
+        .map(
+            |((kind, id), (runs, errors))| json!({"id":id,"kind":kind,"runs":runs,"errors":errors}),
+        )
+        .collect();
+    let runs: usize = counts.iter().map(|(runs, _)| runs).sum();
+    let errors: usize = counts.iter().map(|(_, errors)| errors).sum();
     (
         StatusCode::OK,
-        Json(json!({"app":state.app,"runs":runs,"errors":errors})),
+        Json(json!({"app":state.app.view(),"runs":runs,"errors":errors,"workflows":workflows})),
     )
 }
 
@@ -439,7 +532,7 @@ mod tests {
     }
 
     async fn replay_runs(shared: &Shared) -> u64 {
-        let (status, Json(body)) = replay(State(shared.clone())).await;
+        let (status, Json(body)) = replay(State(shared.clone()), Bytes::new()).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body["runs"].as_u64().unwrap()
     }

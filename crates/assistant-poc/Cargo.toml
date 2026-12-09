@@ -5,8 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
-assistant-core = { path = "../assistant-core" }
 assistant = { path = "../assistant" }
+assistant-poc-engine = { path = "../assistant-poc-engine" }
 assistant-poc-mail = { path = "../assistant-poc-mail" }
 assistant-poc-model = { path = "../assistant-poc-model" }
 assistant-poc-store = { path = "../assistant-poc-store" }
@@ -18,6 +18,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
 time = { workspace = true, features = ["formatting", "parsing"] }
 
 [dev-dependencies]
+assistant-poc-engine = { path = "../assistant-poc-engine", features = ["test-support"] }
 assistant-poc-model = { path = "../assistant-poc-model", features = ["test-support"] }
 # Writes a version 2 state file by hand, to check the upgrade path end to end.
 rusqlite = { version = "0.42", features = ["bundled"] }

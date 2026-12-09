@@ -18,36 +18,18 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
+use assistant_poc_engine::{self as engine, Workflow};
+
 mod digest;
-mod engine;
 mod mail;
 mod persist;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Workflow {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub schema: JsonValue,
-    pub steps: Vec<Step>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Step {
-    pub id: String,
-    pub when: Option<String>,
-    pub tool: String,
-    pub args: JsonValue,
-}
-
 #[derive(Clone, Default, Serialize)]
 pub struct AppState {
-    pub workflows: Vec<Workflow>,
-    pub outbox: Vec<JsonValue>,
-    pub tasks: Vec<JsonValue>,
-    pub trace: Vec<JsonValue>,
+    /// Flattened so that `/api/state` keeps `workflows`, `outbox`, `tasks` and `trace` at the top
+    /// level, where the page and the smoke tests read them.
+    #[serde(flatten)]
+    pub engine: engine::State,
     pub model_configured: bool,
     pub mails: Vec<mail::MailResult>,
 }
@@ -114,7 +96,7 @@ async fn run(
     }
     let mut state = shared.state.lock().expect("state lock poisoned");
     let checkpoint = state.checkpoint();
-    engine::run(&mut state.app, &request.kind, &request.payload);
+    engine::run(&mut state.app.engine, &request.kind, &request.payload);
     if let Err(error) = state.persist(checkpoint, "manual", Vec::new()) {
         return persist_failed(error);
     }
@@ -265,8 +247,12 @@ async fn decide(
     if approve && let Some(workflow) = pending.workflow {
         let checkpoint = state.checkpoint();
         let kind = workflow.kind.clone();
-        state.app.workflows.retain(|w| w.kind != workflow.kind);
-        state.app.workflows.push(workflow.clone());
+        state
+            .app
+            .engine
+            .workflows
+            .retain(|w| w.kind != workflow.kind);
+        state.app.engine.workflows.push(workflow.clone());
         state.revisions.insert(kind.clone(), pending.id);
         state.latest_approved = Some((kind, pending.id));
         if let Err(error) = state.persist(checkpoint, "approval", Vec::new()) {
@@ -390,7 +376,7 @@ mod tests {
         let store = assistant_poc_store::Store::open(&folder.join("state.sqlite3")).unwrap();
         let mut state = ServerState::restore(store, false).unwrap();
         let checkpoint = state.checkpoint();
-        state.app.workflows = engine::examples();
+        state.app.engine.workflows = engine::examples();
         state.persist(checkpoint, "manual", Vec::new()).unwrap();
         let shared = Shared {
             state: Arc::new(Mutex::new(state)),
@@ -415,64 +401,7 @@ mod tests {
             "{body}"
         );
         let state = shared.state.lock().unwrap();
-        assert!(state.app.tasks.is_empty() && state.app.outbox.is_empty());
-        assert!(state.app.trace.is_empty());
-    }
-    #[test]
-    fn invoice_then_receipt_smoke() {
-        let mut state = AppState {
-            workflows: engine::examples(),
-            ..AppState::default()
-        };
-        engine::run(
-            &mut state,
-            "invoice",
-            &json!({"amount": 125, "vendor":"Acme"}),
-        );
-        let notify = state.trace.iter().find(|e| e["tool"] == "notify").unwrap();
-        assert_eq!(notify["condition_result"], true);
-        assert_eq!(notify["condition"], "fields.amount >= 100");
-        assert_eq!(notify["args"]["owner"], "owner");
-        assert_eq!(notify["args"]["text"], "Invoice received");
-        assert_eq!(notify["output"]["delivered"], true);
-        assert_eq!(notify["condition_result"], true);
-        assert_eq!(state.outbox.len(), 1);
-        assert_eq!(state.tasks.len(), 1);
-        assert_eq!(state.tasks[0]["title"], "Invoice review");
-        let create_task = state
-            .trace
-            .iter()
-            .find(|e| e["tool"] == "create_task")
-            .unwrap();
-        assert_eq!(create_task["args"]["title"], "Invoice review");
-        assert_eq!(create_task["output"]["id"], "task-1");
-        assert_eq!(create_task["args"]["vendor"], "Acme");
-        engine::run(
-            &mut state,
-            "invoice",
-            &json!({"amount": 50, "vendor":"Acme"}),
-        );
-        assert_eq!(state.trace[0]["condition_result"], false);
-        assert_eq!(state.trace[0]["status"], "skipped");
-        assert_eq!(state.trace[0]["condition"], "fields.amount >= 100");
-        assert_eq!(state.trace.last().unwrap()["status"], "final_state");
-        assert_eq!(state.outbox.len(), 1);
-        engine::run(
-            &mut state,
-            "invoice",
-            &json!({"amount":"invalid","vendor":"Acme"}),
-        );
-        assert_eq!(state.trace[0]["status"], "error");
-        assert_eq!(state.trace.last().unwrap()["status"], "final_state");
-        let id = state.tasks[0]["id"].clone();
-        engine::run(&mut state, "receipt", &json!({"task_id": id}));
-        assert_eq!(state.tasks[0]["status"], "done");
-        let complete = state
-            .trace
-            .iter()
-            .find(|e| e["status"] == "completed" && e["tool"] == "complete_task")
-            .unwrap();
-        assert_eq!(complete["output"]["status"], "done");
-        assert_eq!(state.trace.last().unwrap()["status"], "final_state");
+        assert!(state.app.engine.tasks.is_empty() && state.app.engine.outbox.is_empty());
+        assert!(state.app.engine.trace.is_empty());
     }
 }

@@ -331,6 +331,7 @@ fn run_event(state: &mut ServerState, mail: &MailResult, kind: &str) -> Option<b
             let (amount, vendor) = (c.amount?, c.vendor.as_ref()?);
             let task_id = state
                 .app
+                .engine
                 .tasks
                 .iter()
                 .find(|task| {
@@ -346,9 +347,9 @@ fn run_event(state: &mut ServerState, mail: &MailResult, kind: &str) -> Option<b
         }
         _ => return None,
     };
-    let before = state.app.tasks.len();
-    engine::run(&mut state.app, kind, &payload);
-    for task in &mut state.app.tasks[before..] {
+    let before = state.app.engine.tasks.len();
+    engine::run(&mut state.app.engine, kind, &payload);
+    for task in &mut state.app.engine.tasks[before..] {
         task["subject"] = json!(mail.subject);
         task["sender"] = json!(mail.sender);
         if kind == "invoice" {
@@ -357,6 +358,7 @@ fn run_event(state: &mut ServerState, mail: &MailResult, kind: &str) -> Option<b
     }
     let error = state
         .app
+        .engine
         .trace
         .iter()
         .any(|entry| entry["status"] == "error");
@@ -503,15 +505,18 @@ mod tests {
 
         // The processed marks survive: the same approval does not act twice on the same mail.
         assert_eq!(replay_runs(&second).await, 0);
-        assert_eq!(second.state.lock().unwrap().app.tasks.len(), 1);
+        assert_eq!(second.state.lock().unwrap().app.engine.tasks.len(), 1);
 
         // A new approval gets a revision above the restored ones, so replay applies it again.
         let next = approve(&second, workflow).await;
         assert!(next > revision);
         assert_eq!(replay_runs(&second).await, 1);
-        assert_eq!(second.state.lock().unwrap().app.tasks.len(), 2);
+        assert_eq!(second.state.lock().unwrap().app.engine.tasks.len(), 2);
         drop(second);
-        assert_eq!(shared(&path).state.lock().unwrap().app.tasks.len(), 2);
+        assert_eq!(
+            shared(&path).state.lock().unwrap().app.engine.tasks.len(),
+            2
+        );
     }
 
     fn invoice_mail(id: &str, account: &str, subject: &str) -> MailResult {
@@ -580,7 +585,7 @@ mod tests {
                     ("rfc:c@acme.test", Some("account2"), "Facture C"),
                 ]
             );
-            assert_eq!(state.app.tasks.len(), 3);
+            assert_eq!(state.app.engine.tasks.len(), 3);
         }
         drop(first);
         let second = shared(&path);
@@ -596,7 +601,7 @@ mod tests {
             invoice_mail("rfc:a@acme.test", "account1", "Facture A"),
         )
         .unwrap();
-        assert_eq!(state.app.tasks.len(), 3);
+        assert_eq!(state.app.engine.tasks.len(), 3);
         assert_eq!(state.app.mails.len(), 3);
     }
 
@@ -631,13 +636,13 @@ mod tests {
         assert!(result.is_err());
         {
             let state = shared.state.lock().unwrap();
-            assert!(state.app.mails.is_empty() && state.app.tasks.is_empty());
+            assert!(state.app.mails.is_empty() && state.app.engine.tasks.is_empty());
             assert!(state.processed.is_empty());
         }
         drop(shared);
         let reopened = super::tests::shared(&path);
         let state = reopened.state.lock().unwrap();
-        assert!(state.app.mails.is_empty() && state.app.tasks.is_empty());
+        assert!(state.app.mails.is_empty() && state.app.engine.tasks.is_empty());
     }
 
     #[tokio::test]
@@ -660,7 +665,7 @@ mod tests {
             record(&mut state, rejected.clone()).unwrap();
             record(&mut state, rejected).unwrap();
             assert_eq!(state.app.mails.len(), 1);
-            assert!(state.app.tasks.is_empty());
+            assert!(state.app.engine.tasks.is_empty());
         }
         assert_eq!(replay_runs(&shared).await, 0);
     }

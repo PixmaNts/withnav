@@ -255,7 +255,7 @@ name = "assistant-poc"
 version = "0.1.0"
 dependencies = [
  "assistant",
- "assistant-core",
+ "assistant-poc-engine",
  "assistant-poc-mail",
  "assistant-poc-model",
  "assistant-poc-store",
@@ -267,6 +267,16 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+]
+
+[[package]]
+name = "assistant-poc-engine"
+version = "0.1.0"
+dependencies = [
+ "assistant-core",
+ "serde",
+ "serde_json",
+ "time",
 ]
 
 [[package]]

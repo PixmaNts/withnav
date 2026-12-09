@@ -49,10 +49,12 @@ impl ServerState {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             app: AppState {
-                workflows,
-                outbox: snapshot.notifications,
-                tasks: snapshot.tasks,
-                trace: snapshot.trace,
+                engine: engine::State {
+                    workflows,
+                    outbox: snapshot.notifications,
+                    tasks: snapshot.tasks,
+                    trace: snapshot.trace,
+                },
                 model_configured,
                 mails,
             },
@@ -127,6 +129,7 @@ impl ServerState {
                 .map(|(kind, revision)| Approved { kind, revision }),
             workflows: self
                 .app
+                .engine
                 .workflows
                 .iter()
                 .map(|workflow| StoredWorkflow {
@@ -142,9 +145,9 @@ impl ServerState {
                 .map(mail::MailResult::to_stored)
                 .collect(),
             processed,
-            tasks: self.app.tasks.clone(),
-            notifications: self.app.outbox.clone(),
-            trace: self.app.trace.clone(),
+            tasks: self.app.engine.tasks.clone(),
+            notifications: self.app.engine.outbox.clone(),
+            trace: self.app.engine.trace.clone(),
         }
     }
 }
@@ -162,8 +165,8 @@ fn changes_since(before: &AppState, after: &AppState) -> Vec<(&'static str, Valu
             "amount": t.get("amount"), "currency": t.get("currency")})
     };
     let mut out = Vec::new();
-    for (index, now) in after.tasks.iter().enumerate() {
-        let was = before.tasks.get(index);
+    for (index, now) in after.engine.tasks.iter().enumerate() {
+        let was = before.engine.tasks.get(index);
         if was.is_none() {
             out.push(("task_opened", task(now)));
         }
@@ -171,7 +174,7 @@ fn changes_since(before: &AppState, after: &AppState) -> Vec<(&'static str, Valu
             out.push(("task_closed", task(now)));
         }
     }
-    for notification in after.outbox.iter().skip(before.outbox.len()) {
+    for notification in after.engine.outbox.iter().skip(before.engine.outbox.len()) {
         out.push((
             "notification",
             json!({"owner": notification["owner"], "text": notification["text"]}),

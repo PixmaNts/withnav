@@ -1,3 +1,10 @@
+//! PROTOTYPE workflow engine for `assistant-poc`: the workflow format, its validation before
+//! approval, and the run of one event through the active workflow with N0 conditions and
+//! arguments, simulated tools (`notify`, `create_task`, `complete_task`) and a step-by-step trace.
+//!
+//! The engine knows nothing of HTTP, mail or persistence: the server hands it a [`State`], and
+//! saves and serves what the run left in it.
+
 use std::collections::BTreeMap;
 
 use assistant_core::n0::{
@@ -7,11 +14,40 @@ use assistant_core::n0::{
     syntax::{Limits as ParseLimits, parse},
     value::Value,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 
-use crate::{AppState, Step, Workflow};
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workflow {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub schema: JsonValue,
+    pub steps: Vec<Step>,
+}
 
-#[cfg(test)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub id: String,
+    pub when: Option<String>,
+    pub tool: String,
+    pub args: JsonValue,
+}
+
+/// What a run reads and changes: the active workflows (one per event kind), the simulated
+/// notifications and tasks, which accumulate across runs, and the trace of the last run only.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct State {
+    pub workflows: Vec<Workflow>,
+    pub outbox: Vec<JsonValue>,
+    pub tasks: Vec<JsonValue>,
+    pub trace: Vec<JsonValue>,
+}
+
+/// The bundled invoice and receipt workflows.
+#[cfg(any(test, feature = "test-support"))]
 pub fn examples() -> Vec<Workflow> {
     [
         include_str!("../workflows/invoice.json"),
@@ -145,13 +181,16 @@ pub fn validate(workflow: &Workflow) -> Vec<String> {
     errors
 }
 
-pub fn run(state: &mut AppState, kind: &str, payload: &JsonValue) {
+/// Runs `payload` as an event of `kind` through the active workflow of that kind. Replaces the
+/// trace with this run's steps, ended by a `final_state` entry; a validation, evaluation or tool
+/// error is traced and stops the run, keeping the effects of the steps before it.
+pub fn run(state: &mut State, kind: &str, payload: &JsonValue) {
     state.trace.clear();
     run_inner(state, kind, payload);
     finish(state);
 }
 
-fn run_inner(state: &mut AppState, kind: &str, payload: &JsonValue) {
+fn run_inner(state: &mut State, kind: &str, payload: &JsonValue) {
     let Some(workflow) = state.workflows.iter().find(|w| w.kind == kind).cloned() else {
         state.trace.push(
             json!({"status":"error","kind":kind,"message":"no workflow handles this event kind"}),
@@ -324,7 +363,7 @@ fn tool_trace(
 ) -> JsonValue {
     json!({"step":step.id,"status":"completed","tool":step.tool,"condition":condition,"condition_result":condition_result,"args":args,"output":output})
 }
-fn finish(state: &mut AppState) {
+fn finish(state: &mut State) {
     let snapshot = json!({"status":"final_state","outbox":state.outbox,"tasks":state.tasks});
     state.trace.push(snapshot);
 }
@@ -362,4 +401,144 @@ fn evaluated_args(
 
 fn error(stage: &str, step: Option<&str>, message: String) -> JsonValue {
     json!({"status":"error","stage":stage,"step":step,"message":message})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_examples() -> State {
+        State {
+            workflows: examples(),
+            ..State::default()
+        }
+    }
+
+    #[test]
+    fn bundled_examples_are_valid() {
+        for workflow in examples() {
+            assert_eq!(validate(&workflow), Vec::<String>::new(), "{}", workflow.id);
+        }
+    }
+
+    #[test]
+    fn validation_reports_kind_tool_and_argument_errors() {
+        let workflow: Workflow = serde_json::from_value(json!({
+            "id": "w", "name": "W", "kind": "other",
+            "schema": {"type":"object","required":["amount"],"properties":{"amount":{"type":"number"}}},
+            "steps": [
+                {"id":"a","when":"fields.amount","tool":"notify","args":{"owner":"me"}},
+                {"id":"b","when":null,"tool":"pay","args":{}},
+                {"id":"c","when":null,"tool":"create_task","args":{"title":{"n0":"fields.amount"}}}
+            ]
+        }))
+        .unwrap();
+        let errors = validate(&workflow);
+        assert!(
+            errors.iter().any(|e| e.starts_with("kind invalide")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.starts_with("action a condition")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.contains(&"action a : argument text manquant".into()),
+            "{errors:?}"
+        );
+        assert!(
+            errors.contains(&"action b : outil inconnu pay".into()),
+            "{errors:?}"
+        );
+        assert!(
+            errors.contains(&"action c : argument title doit être une chaîne".into()),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn non_object_schema_is_refused() {
+        let workflow: Workflow = serde_json::from_value(json!({
+            "id": "w", "name": "W", "kind": "mail", "schema": {"type":"string"},
+            "steps": [{"id":"a","when":null,"tool":"notify","args":{"owner":"o","text":"t"}}]
+        }))
+        .unwrap();
+        assert_eq!(
+            validate(&workflow),
+            vec!["le schéma de l'événement doit être un objet".to_string()]
+        );
+    }
+
+    #[test]
+    fn event_without_workflow_is_traced_as_error() {
+        let mut state = State::default();
+        run(&mut state, "mail", &json!({}));
+        assert_eq!(state.trace.len(), 2);
+        assert_eq!(state.trace[0]["status"], "error");
+        assert_eq!(state.trace[0]["kind"], "mail");
+        assert_eq!(state.trace[1]["status"], "final_state");
+    }
+
+    #[test]
+    fn unknown_task_stops_the_run() {
+        let mut state = with_examples();
+        run(&mut state, "receipt", &json!({"task_id": "task-9"}));
+        assert_eq!(state.trace[0]["stage"], "tool");
+        assert_eq!(state.trace[0]["message"], "task \"task-9\" was not found");
+        assert!(state.tasks.is_empty());
+    }
+
+    #[test]
+    fn invoice_then_receipt_smoke() {
+        let mut state = with_examples();
+        run(
+            &mut state,
+            "invoice",
+            &json!({"amount": 125, "vendor":"Acme"}),
+        );
+        let notify = state.trace.iter().find(|e| e["tool"] == "notify").unwrap();
+        assert_eq!(notify["condition_result"], true);
+        assert_eq!(notify["condition"], "fields.amount >= 100");
+        assert_eq!(notify["args"]["owner"], "owner");
+        assert_eq!(notify["args"]["text"], "Invoice received");
+        assert_eq!(notify["output"]["delivered"], true);
+        assert_eq!(state.outbox.len(), 1);
+        assert_eq!(state.tasks.len(), 1);
+        assert_eq!(state.tasks[0]["title"], "Invoice review");
+        let create_task = state
+            .trace
+            .iter()
+            .find(|e| e["tool"] == "create_task")
+            .unwrap();
+        assert_eq!(create_task["args"]["title"], "Invoice review");
+        assert_eq!(create_task["output"]["id"], "task-1");
+        assert_eq!(create_task["args"]["vendor"], "Acme");
+        run(
+            &mut state,
+            "invoice",
+            &json!({"amount": 50, "vendor":"Acme"}),
+        );
+        assert_eq!(state.trace[0]["condition_result"], false);
+        assert_eq!(state.trace[0]["status"], "skipped");
+        assert_eq!(state.trace[0]["condition"], "fields.amount >= 100");
+        assert_eq!(state.trace.last().unwrap()["status"], "final_state");
+        assert_eq!(state.outbox.len(), 1);
+        run(
+            &mut state,
+            "invoice",
+            &json!({"amount":"invalid","vendor":"Acme"}),
+        );
+        assert_eq!(state.trace[0]["status"], "error");
+        assert_eq!(state.trace.last().unwrap()["status"], "final_state");
+        let id = state.tasks[0]["id"].clone();
+        run(&mut state, "receipt", &json!({"task_id": id}));
+        assert_eq!(state.tasks[0]["status"], "done");
+        let complete = state
+            .trace
+            .iter()
+            .find(|e| e["status"] == "completed" && e["tool"] == "complete_task")
+            .unwrap();
+        assert_eq!(complete["output"]["status"], "done");
+        assert_eq!(state.trace.last().unwrap()["status"], "final_state");
+    }
 }

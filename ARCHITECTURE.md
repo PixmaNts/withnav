@@ -784,8 +784,10 @@ the later 0.6 scope, not this contract.
 
 ## Where new code goes
 
-- The assistant prototype (`crates/assistant-poc`, throwaway) wires crates and serves the page;
-  its saved state lives in `crates/assistant-poc-store` (one private SQLite file under
+- The assistant prototype (`crates/assistant-poc`, throwaway) holds only the HTTP server, its
+  routes, the wiring between crates and the embedded page. Its workflow engine (workflow format,
+  validation before approval, N0 conditions and arguments, simulated tools, run trace) lives in
+  `crates/assistant-poc-engine`, which knows nothing of HTTP, mail or persistence; its saved state lives in `crates/assistant-poc-store` (one private SQLite file under
   `~/.local/share/withnav-assistant-poc/`, apart from WithNav's databases), which knows nothing of
   the server's types. Its mail reading lives in `crates/assistant-poc-mail` (mail config, reading
   several accounts through the assistant's read-only Thunderbird source, de-duplication by message

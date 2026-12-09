@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -61,7 +61,9 @@ struct ServerState {
     app: AppState,
     generation: u64,
     pending: Option<Pending>,
-    processed: HashSet<String>,
+    processed: HashSet<(u64, String)>,
+    revisions: HashMap<String, u64>,
+    latest_approved: Option<(String, u64)>,
 }
 
 struct Pending {
@@ -186,8 +188,8 @@ struct Decision {
 
 const SYSTEM_PROMPT: &str = r#"Tu es l'assistant d'un prototype. Réponds uniquement avec un objet JSON {"explanation":"courte explication en français","workflow":{...}} sans markdown.
 Un workflow a id, name, kind (chaînes), schema (JSON Schema objet de l'événement) et steps (liste non vide). Chaque étape a id, when (expression N0 booléenne ou null), tool et args (objet).
-Les événements de mail sont invoice avec amount (nombre), vendor (chaîne), currency (chaîne ou null), subject et sender, et receipt avec task_id (chaîne), amount, vendor, currency, subject et sender. Pour les montants utilise le type JSON Schema number. Si aucun paiement ne correspond à une tâche, task_id est une chaîne vide. Un événement personnalisé peut utiliser un autre kind et schéma.
-Outils simulés seulement : notify(owner: chaîne, text: chaîne), create_task(title: chaîne, amount: nombre, vendor: chaîne), complete_task(task_id: chaîne). Les arguments sont des valeurs JSON littérales ou {"n0":"expression"} pour lire l'événement. Exemple : {"n0":"fields.amount"}. Les conditions sont des expressions N0, par exemple fields.amount > 100. Les propriétés utilisées doivent être déclarées et requises dans schema. Les chaînes N0 s'écrivent entre apostrophes. Chaque étape a sa propre condition ; une condition ne s'applique pas aux étapes suivantes.
+Les seuls types d'événement émis sont mail, invoice, receipt. Pour tout mail, utilise kind mail, dont les champs sont sender, subject, date, body_excerpt (chaînes), is_invoice, is_payment_receipt (booléens ou null), amount (nombre ou null), currency, vendor, due_date (chaînes ou null). Une facture émet aussi invoice avec amount (nombre), vendor (chaîne), currency (chaîne ou null), subject et sender (chaînes). Un reçu émet aussi receipt avec task_id (chaîne), amount, vendor, currency, subject et sender ; task_id vaut une chaîne vide si aucun paiement ne correspond. Pour les montants utilise le type JSON Schema number. Déclare dans schema les propriétés utilisées et leurs vrais types. Pour filtrer un mail, par exemple "'Relevé de compte disponible' in fields.subject" ou "'banque' in fields.sender.lower()".
+Outils simulés seulement : notify(owner: chaîne, text: chaîne), create_task(title: chaîne, amount: nombre optionnel, vendor: chaîne optionnelle), complete_task(task_id: chaîne). N'invente jamais amount ou vendor lorsqu'ils sont inconnus : omets-les. Les arguments sont des valeurs JSON littérales ou {"n0":"expression"} pour lire l'événement. Exemple : {"n0":"fields.amount"}. Les conditions sont des expressions N0, par exemple fields.amount > 100. Les propriétés utilisées doivent être déclarées et requises dans schema. Les chaînes N0 s'écrivent entre apostrophes. Chaque étape a sa propre condition ; une condition ne s'applique pas aux étapes suivantes.
 Ne prétends pas envoyer, payer ou enregistrer quoi que ce soit : tout est simulé."#;
 
 fn parse_proposal(content: &str) -> (String, Option<Workflow>, Vec<String>) {
@@ -333,8 +335,11 @@ async fn decide(
     }
     let pending = state.pending.take().expect("pending proposal was checked");
     if approve && let Some(workflow) = pending.workflow {
+        let kind = workflow.kind.clone();
         state.app.workflows.retain(|w| w.kind != workflow.kind);
         state.app.workflows.push(workflow);
+        state.revisions.insert(kind.clone(), pending.id);
+        state.latest_approved = Some((kind, pending.id));
     }
     (StatusCode::OK, Json(json!(state.app)))
 }
@@ -370,6 +375,7 @@ fn app(shared: Shared) -> Router {
         .route("/api/approve", post(approve))
         .route("/api/refuse", post(refuse))
         .route("/api/read-mail", post(mail::read_mail))
+        .route("/api/replay", post(mail::replay))
         .layer(middleware::from_fn(no_store))
         .with_state(shared)
 }
@@ -404,6 +410,8 @@ async fn main() {
             generation: 0,
             pending: None,
             processed: HashSet::new(),
+            revisions: HashMap::new(),
+            latest_approved: None,
         })),
         model,
         mail_config: mail::config_from_env(),

@@ -25,6 +25,9 @@ pub fn examples() -> Vec<Workflow> {
 // Check every step before approval, including steps whose condition might be false at runtime.
 pub fn validate(workflow: &Workflow) -> Vec<String> {
     let mut errors = Vec::new();
+    if !["mail", "invoice", "receipt"].contains(&workflow.kind.as_str()) {
+        errors.push("kind invalide : types autorisés : mail, invoice, receipt".into());
+    }
     if workflow.id.trim().is_empty()
         || workflow.name.trim().is_empty()
         || workflow.kind.trim().is_empty()
@@ -58,10 +61,14 @@ pub fn validate(workflow: &Workflow) -> Vec<String> {
                 errors.push(format!("action {} condition : {e}", step.id));
             }
         }
-        let expected: &[(&str, bool)] = match step.tool.as_str() {
-            "notify" => &[("owner", false), ("text", false)],
-            "create_task" => &[("title", false), ("amount", true), ("vendor", false)],
-            "complete_task" => &[("task_id", false)],
+        let expected: &[(&str, bool, bool)] = match step.tool.as_str() {
+            "notify" => &[("owner", false, true), ("text", false, true)],
+            "create_task" => &[
+                ("title", false, true),
+                ("amount", true, false),
+                ("vendor", false, false),
+            ],
+            "complete_task" => &[("task_id", false, true)],
             _ => {
                 errors.push(format!("action {} : outil inconnu {}", step.id, step.tool));
                 continue;
@@ -71,9 +78,11 @@ pub fn validate(workflow: &Workflow) -> Vec<String> {
             errors.push(format!("action {} : args doit être un objet", step.id));
             continue;
         };
-        for (name, numeric) in expected {
+        for (name, numeric, required) in expected {
             let Some(arg) = args.get(*name) else {
-                errors.push(format!("action {} : argument {name} manquant", step.id));
+                if *required {
+                    errors.push(format!("action {} : argument {name} manquant", step.id));
+                }
                 continue;
             };
             let valid = if let Some(expr) = arg
@@ -113,7 +122,7 @@ pub fn validate(workflow: &Workflow) -> Vec<String> {
         }
         // Even unused arguments are evaluated by the engine, so validate their expressions too.
         for (name, arg) in args {
-            if expected.iter().any(|(key, _)| *key == name) {
+            if expected.iter().any(|(key, _, _)| *key == name) {
                 continue;
             }
             if let Some(expr) = arg
@@ -246,19 +255,25 @@ fn run_inner(state: &mut AppState, kind: &str, payload: &JsonValue) {
             }
             "create_task" => {
                 if !args["title"].is_string()
-                    || !args["amount"].is_number()
-                    || !args["vendor"].is_string()
+                    || args.get("amount").is_some_and(|v| !v.is_number())
+                    || args.get("vendor").is_some_and(|v| !v.is_string())
                 {
                     state.trace.push(error(
                         "validation",
                         Some(&step.id),
-                        "create_task requires string title, numeric amount and string vendor"
+                        "create_task requires a string title and optional numeric amount and string vendor"
                             .into(),
                     ));
                     break;
                 }
                 let result = json!({"id":format!("task-{}",state.tasks.len()+1),"status":"open"});
-                state.tasks.push(json!({"id":result["id"],"title":args["title"],"amount":args["amount"],"vendor":args["vendor"],"status":"open"}));
+                let mut task = json!({"id":result["id"],"title":args["title"],"status":"open"});
+                for field in ["amount", "vendor"] {
+                    if let Some(value) = args.get(field) {
+                        task[field] = value.clone();
+                    }
+                }
+                state.tasks.push(task);
                 state
                     .trace
                     .push(tool_trace(&step, condition, condition_result, args, result));

@@ -39,7 +39,7 @@ Open <http://127.0.0.1:8790/>. `ASSISTANT_POC_PORT` changes the port. The model 
 4. Click **Lire mes mails** and inspect the classifications and model input.
 5. See simulated tasks in Open and Done; a matching receipt can close an open task.
 
-A follow-up chat message refines the pending proposal; approval always activates only the exact validated proposal. A receipt is matched by vendor (case-insensitive, trimmed) and amount and passed to the approved receipt workflow with the matching task ID. The workflow controls the actual simulated action. No workflow is active initially.
+A follow-up chat message refines the pending proposal; approval always activates only the exact validated proposal. Each mail generates a `mail` event with sender, subject, date, the first 2,000 body characters and nullable extracted fields. Invoice and receipt events remain available separately; no other event kinds are accepted. After approval, **Rejouer sur les mails déjà lus** applies that workflow to the current in-memory mail list without reading Thunderbird or invoking the model again. A workflow processes each mail at most once per approval; approving a replacement permits a new replay. A receipt is matched by vendor (case-insensitive, trimmed) and amount and passed to the approved receipt workflow with the matching task ID. The workflow controls the actual simulated action. No workflow is active initially.
 
 ## Limits and checks
 

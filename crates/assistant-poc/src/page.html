@@ -102,6 +102,10 @@
       </div>
     </section>
     <p id="proposal-status" role="status" aria-live="polite"></p>
+    <div class="row" id="replay-row" hidden>
+      <button type="button" id="replay" aria-describedby="replay-hint" disabled>Rejouer sur les mails déjà lus</button>
+      <span id="replay-hint" class="hint">Applique le dernier workflow approuvé aux mails déjà lus. Rien n'est lancé sans votre clic.</span>
+    </div>
   </section>
 
   <section id="mail" lang="fr" aria-labelledby="mail-title">
@@ -842,6 +846,8 @@ async function decide(url, verb) {
     clearProposal(done);
     say("Système", done);
     showErrors(renderState(json));
+    // Replay lives outside #proposal so clearing the pending proposal never hides it.
+    if (verb === "approuver") { hasApproved = true; $("replay-row").hidden = false; $("replay").disabled = false; }
   } catch (e) {
     $("proposal-status").textContent = "Erreur réseau : " + e.message;
     $("refuse").disabled = false;
@@ -850,6 +856,36 @@ async function decide(url, verb) {
 }
 $("approve").addEventListener("click", () => decide("/api/approve", "approuver"));
 $("refuse").addEventListener("click", () => decide("/api/refuse", "refuser"));
+
+// Enabled only once this page has approved a workflow; the server replays the most recent one.
+// Response shape: {app: <AppState>, runs: number, errors: number}.
+let hasApproved = false;
+$("replay").addEventListener("click", async () => {
+  if (!hasApproved) return;
+  const btn = $("replay");
+  btn.disabled = true;
+  setStatus("Rejeu du dernier workflow approuvé sur les mails déjà lus…");
+  try {
+    const { res, json, text } = await postJson("/api/replay", {});
+    if (!res.ok || !isObject(json) || !isObject(json.app)) {
+      const msg = "Rejeu impossible (" + failure(res, json, text) + ").";
+      showErrors([msg]);
+      setStatus(msg, "error");
+      $("errors").focus();
+      return;
+    }
+    showErrors(renderState(json.app));
+    const runs = Number.isInteger(json.runs) ? json.runs : 0;
+    const errors = Number.isInteger(json.errors) ? json.errors : 0;
+    if (errors) setStatus("Rejeu terminé : " + runs + " exécution(s), dont " + errors + " en erreur (voir la trace).", "error");
+    else if (!runs) setStatus("Rejeu terminé : aucun mail à traiter (déjà traité, sans correspondance ou aucun mail lu).", "ok");
+    else setStatus("Rejeu terminé : " + runs + " exécution(s) sans erreur.", "ok");
+  } catch (e) {
+    setStatus("Rejeu impossible — erreur réseau : " + e.message, "error");
+  } finally {
+    btn.disabled = !hasApproved;
+  }
+});
 
 fields.kind.value = PRESETS.invoice.kind;
 fields.payload.value = pretty(PRESETS.invoice.payload);

@@ -38,11 +38,15 @@ class Model(BaseHTTPRequestHandler):
         Model.requests.append(req)
         if "response_format" not in req:
             message = req["messages"][-1]["content"]
-            kind = "receipt" if "receipt" in message.lower() else "invoice"
-            if kind == "invoice":
+            kind = "mail" if "bank notification" in message.lower() else ("receipt" if "receipt" in message.lower() else "invoice")
+            if kind == "mail":
+                wf = {"id":"bank-alert", "name":"Bank notification", "kind":"mail", "schema":{"type":"object", "required":["subject", "sender"], "properties":{"subject":{"type":"string"}, "sender":{"type":"string"}}}, "steps":[{"id":"task", "when":"'Relevé de compte disponible' in fields.subject", "tool":"create_task", "args":{"title":"Review bank notification"}}]}
+            elif kind == "invoice":
                 wf = {"id":"invoice", "name":"Invoice", "kind":"invoice", "schema":{"type":"object", "required":["amount", "vendor"], "properties":{"amount":{"type":"number"}, "vendor":{"type":"string"}}}, "steps":[{"id":"task", "when":None, "tool":"create_task", "args":{"title":"Review invoice", "amount":{"n0":"fields.amount"}, "vendor":{"n0":"fields.vendor"}}}]}
             else:
                 wf = {"id":"receipt", "name":"Receipt", "kind":"receipt", "schema":{"type":"object", "required":["task_id"], "properties":{"task_id":{"type":"string"}}}, "steps":[{"id":"complete", "when":None, "tool":"complete_task", "args":{"task_id":{"n0":"fields.task_id"}}}]}
+            if any("unknown kind" in m["content"] for m in req["messages"]):
+                wf["kind"] = "bank_notification"
             if any("forbidden write" in m["content"] for m in req["messages"]):
                 wf["steps"][0]["tool"] = "updateMessage"
             data = {"explanation":"Simulated workflow", "workflow":wf}
@@ -93,7 +97,7 @@ for line in sys.stdin:
   elif n=="refreshFolder": v={"success":True,"status":"loaded","folderPath":folder,"updateConfirmed":True,"totalAfter":3}
   elif n=="searchMessages":
    assert a["sortOrder"]=="desc"
-   v={"messages":[{"id":"unrelated","folderPath":folder,"date":stamp(1),"author":"sender@test","subject":"Unrelated"},{"id":"receipt","folderPath":folder,"date":stamp(2),"author":"sender@test","subject":"Receipt"},{"id":"invoice","folderPath":folder,"date":stamp(3),"author":"sender@test","subject":"Invoice"}],"totalMatches":3,"offset":0,"limit":30,"hasMore":False,"truncated":False,"folderRefresh":{"updateConfirmed":True}}
+   v={"messages":[{"id":"unrelated","folderPath":folder,"date":stamp(1),"author":"sender@test","subject":"La Banque Postale : Relevé de compte disponible"},{"id":"receipt","folderPath":folder,"date":stamp(2),"author":"sender@test","subject":"Receipt"},{"id":"invoice","folderPath":folder,"date":stamp(3),"author":"sender@test","subject":"Invoice"}],"totalMatches":3,"offset":0,"limit":30,"hasMore":False,"truncated":False,"folderRefresh":{"updateConfirmed":True}}
   elif n=="getMessage":
    assert not a.get("rawSource") and not a.get("saveAttachments") and not a.get("includeInlineImages")
    body={"invoice":"INVOICE_FIXTURE "+"PRIVATE_FIXTURE_BODY_MUST_NOT_LEAK_72d91","receipt":"RECEIPT_FIXTURE "+"PRIVATE_FIXTURE_BODY_MUST_NOT_LEAK_72d91","unrelated":"UNRELATED_FIXTURE "+"PRIVATE_FIXTURE_BODY_MUST_NOT_LEAK_72d91"}[a["messageId"]]
@@ -167,8 +171,26 @@ def main():
             assert len(result["tasks"]) == 1 and result["tasks"][0]["vendor"] == "Acme"
             assert result["tasks"][0]["status"] != "open"
             assert all("UNRELATED_FIXTURE" not in row["sent_to_model"] or not row["classification"]["is_invoice"] for row in result["mails"])
+            bank = request(port, "/api/propose", {"message": "Build a bank notification workflow"})
+            assert not bank["errors"] and bank["workflow"]["kind"] == "mail"
+            request(port, "/api/approve", {"proposal_id": bank["proposal_id"]})
+            replay = request(port, "/api/replay", {})
+            tasks = replay["app"]["tasks"]
+            bank_tasks = [task for task in tasks if task.get("title") == "Review bank notification"]
+            assert len(bank_tasks) == 1
+            assert bank_tasks[0]["subject"] == "La Banque Postale : Relevé de compte disponible"
+            assert bank_tasks[0]["sender"] == "sender@test"
+            assert "amount" not in bank_tasks[0] and "vendor" not in bank_tasks[0]
+            request(port, "/api/replay", {})
+            assert len([task for task in request(port, "/api/state")["tasks"] if task.get("title") == "Review bank notification"]) == 1
+            reread = request(port, "/api/read-mail", {"days":7, "limit":30})
+            assert len([task for task in reread["tasks"] if task.get("title") == "Review bank notification"]) == 1
+            unknown = request(port, "/api/propose", {"message":"unknown kind"})
+            assert unknown["errors"] and all(kind in str(unknown["errors"]) for kind in ("mail", "invoice", "receipt"))
+            request(port, "/api/approve", {"proposal_id":unknown["proposal_id"]}, 400)
+            request(port, "/api/refuse", {"proposal_id":unknown["proposal_id"]})
             model_requests = [r for r in Model.requests if "response_format" in r]
-            assert len(model_requests) == 3
+            assert len(model_requests) == 6
             for req in model_requests:
                 assert req["model"] == "fake"
                 assert req["response_format"]["type"] == "json_schema"

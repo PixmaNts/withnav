@@ -6,3 +6,8 @@ CREATE TABLE waiting_task_key (
     PRIMARY KEY (task_id, key)
 ) STRICT;
 CREATE INDEX waiting_task_key_lookup ON waiting_task_key(key, value, task_id);
+CREATE TABLE task_receipt (
+    task_id TEXT NOT NULL REFERENCES task(id),
+    evidence TEXT NOT NULL CHECK (length(evidence) > 0),
+    PRIMARY KEY (task_id, evidence)
+) STRICT;

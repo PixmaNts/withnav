@@ -48,9 +48,15 @@ pub(super) fn record_unknown(
     reason: &str,
 ) -> rusqlite::Result<()> {
     let incident = format!("effect-recovery:{effect_id}");
-    let evidence =
-        serde_json::json!([format!("run={run_id} effect={effect_id}: {reason}")]).to_string();
-    tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence) VALUES (?1,'Effect outcome unknown',?2,'incident','effect_recovery','todo','persona',?3,'effect_recovery','[]',?4)", params![incident,reason,coordinator,evidence])?;
+    super::kanban::insert_incident(
+        tx,
+        &incident,
+        "effect_recovery",
+        coordinator,
+        "Effect outcome unknown",
+        reason,
+        &format!("run={run_id} effect={effect_id}"),
+    )?;
     if tx.execute("UPDATE effect SET state='unknown',incident_task_id=?1 WHERE id=?2 AND run_id=?3 AND state='dispatching'", params![incident,effect_id,run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
     if tx.execute("UPDATE run SET state='stopped',claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state='running'", [run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
     Ok(())

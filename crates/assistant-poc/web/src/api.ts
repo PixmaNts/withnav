@@ -263,9 +263,9 @@ export const api = {
     if (typeof v.summary !== "string") return { ok: false, error: "Réponse inattendue du serveur : pas de résumé.", sent_to_model: v.sent_to_model as Json | undefined }
     return { ok: true, value: { summary: v.summary, window: windowOf(v.window), sent_to_model: v.sent_to_model as Json | undefined } }
   },
-  /** No body: every approved workflow that is not paused, on the mails already read; {workflow_id}: that one only. */
+  /** {}: every approved workflow that is not paused, on the mails already read; {workflow_id}: that one only. */
   async replay(workflowId?: string): Promise<Result<ReplayResult>> {
-    const r = await post("/api/replay", workflowId === undefined ? undefined : { workflow_id: workflowId })
+    const r = await post("/api/replay", workflowId === undefined ? {} : { workflow_id: workflowId })
     if (!r.ok) return r
     if (!isObject(r.value.app)) return { ok: false, uncertain: true, error: "Réponse inattendue du serveur : le rejeu a pu avoir lieu." }
     const per = Array.isArray(r.value.workflows)

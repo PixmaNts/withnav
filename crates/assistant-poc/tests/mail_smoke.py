@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -140,20 +141,31 @@ def main():
         env = {"PATH": os.environ.get("PATH", ""), "HOME": temp,
                "ASSISTANT_POC_PORT": str(port), "ASSISTANT_POC_MAIL_CONFIG": str(config_path),
                "ASSISTANT_POC_MODEL_URL": f"http://127.0.0.1:{model.server_port}/v1/chat/completions",
-               "ASSISTANT_POC_API_KEY": KEY, "ASSISTANT_POC_MODEL": "fake"}
-        proc = subprocess.Popen([str(ROOT / "target/debug/assistant-poc")], cwd=ROOT, env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        try:
+               "ASSISTANT_POC_API_KEY": KEY, "ASSISTANT_POC_MODEL": "fake",
+               "ASSISTANT_POC_STATE_DB": str(Path(temp) / "state" / "state.sqlite3")}
+
+        def start():
+            proc = subprocess.Popen([str(ROOT / "target/debug/assistant-poc")], cwd=ROOT, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             for _ in range(400):
                 try:
                     request(port, "/api/state")
-                    break
+                    return proc
                 except OSError:
                     if proc.poll() is not None:
                         raise RuntimeError("prototype failed to start")
                     time.sleep(.05)
-            else:
-                raise RuntimeError("prototype did not start")
+            proc.terminate()
+            raise RuntimeError("prototype did not start")
+
+        def stop(proc):
+            proc.terminate()
+            stdout, stderr = proc.communicate(timeout=6)
+            assert KEY.encode() not in stdout + stderr
+            assert BODY_MARKER.encode() not in stdout + stderr
+
+        proc = start()
+        try:
             for kind, message in (("invoice", "Build an invoice workflow for Acme"),
                                   ("receipt", "Build a receipt workflow that completes the matching task")):
                 proposal = request(port, "/api/propose", {"message": message})
@@ -183,6 +195,23 @@ def main():
             assert "amount" not in bank_tasks[0] and "vendor" not in bank_tasks[0]
             request(port, "/api/replay", {})
             assert len([task for task in request(port, "/api/state")["tasks"] if task.get("title") == "Review bank notification"]) == 1
+            # Restart: everything comes back from the state file without Thunderbird or the model.
+            before = request(port, "/api/state")
+            stop(proc)
+            state_file = Path(env["ASSISTANT_POC_STATE_DB"])
+            assert stat.S_IMODE(state_file.stat().st_mode) == 0o600
+            assert stat.S_IMODE(state_file.parent.stat().st_mode) == 0o700
+            calls, mcp_lines = len(Model.requests), len(Path(log).read_text().splitlines())
+            proc = start()
+            after = request(port, "/api/state")
+            for field in ("workflows", "tasks", "outbox", "trace"):
+                assert after[field] == before[field], field
+            assert [m["classification"] for m in after["mails"]] == [m["classification"] for m in before["mails"]]
+            assert all(m["classification"] for m in after["mails"])
+            assert all(BODY_MARKER not in m["sent_to_model"] for m in after["mails"])
+            assert request(port, "/api/replay", {})["runs"] == 0
+            assert len([task for task in request(port, "/api/state")["tasks"] if task.get("title") == "Review bank notification"]) == 1
+            assert len(Model.requests) == calls and len(Path(log).read_text().splitlines()) == mcp_lines
             reread = request(port, "/api/read-mail", {"days":7, "limit":30})
             assert len([task for task in reread["tasks"] if task.get("title") == "Review bank notification"]) == 1
             unknown = request(port, "/api/propose", {"message":"unknown kind"})
@@ -209,12 +238,9 @@ def main():
             assert forbidden["errors"]
             request(port, "/api/approve", {"proposal_id": forbidden["proposal_id"]}, 400)
         finally:
-            proc.terminate()
-            stdout, stderr = proc.communicate(timeout=6)
+            stop(proc)
             model.shutdown()
-            assert KEY.encode() not in stdout + stderr
-            assert BODY_MARKER.encode() not in stdout + stderr
-    print("PASS: approved invoice/receipt follow-ups, recent mailbox, strict model schema, read-only MCP, body redaction")
+    print("PASS: approved invoice/receipt follow-ups, recent mailbox, strict model schema, read-only MCP, body redaction, restart restore")
 
 
 if __name__ == "__main__":

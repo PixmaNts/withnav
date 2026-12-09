@@ -784,6 +784,11 @@ the later 0.6 scope, not this contract.
 
 ## Where new code goes
 
+- The assistant prototype (`crates/assistant-poc`, throwaway) wires crates and serves the page;
+  its saved state lives in `crates/assistant-poc-store` (one private SQLite file under
+  `~/.local/share/withnav-assistant-poc/`, apart from WithNav's databases), which knows nothing of
+  the server's types. New prototype capabilities go in their own `assistant-poc-*` crate.
+
 - Personal mail handling belongs in `crates/assistant`: `mailbox.rs` reads the fixture source,
   `host.rs` sends mail as an external observation, and `facts.rs` validates the model's answer.
   `store.rs` keeps cursor, source health, processing and delivery state in `work.db`, apart from

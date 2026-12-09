@@ -256,10 +256,12 @@ version = "0.1.0"
 dependencies = [
  "assistant",
  "assistant-core",
+ "assistant-poc-store",
  "axum",
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "time",
  "tokio",
 ]

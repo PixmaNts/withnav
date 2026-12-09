@@ -2,8 +2,11 @@
 """Exercise the prototype over HTTP with a scripted loopback chat model."""
 import json
 from pathlib import Path
+import os
 import socket
+import stat
 import subprocess
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +15,8 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[3]
 KEY = "smoke-test-only-key"
+# Every server keeps its state here, never in the user's ~/.local/share.
+STATE_DIR = tempfile.TemporaryDirectory(prefix="assistant-poc-smoke-")
 VALID = {
     "id": "invoice-over-100", "name": "Factures", "kind": "invoice",
     "schema": {"type": "object", "required": ["amount", "vendor"], "properties": {
@@ -70,8 +75,11 @@ def request(port, path, body=None, expected=200):
     return json.loads(text)
 
 
-def start(port, model_port=None):
-    env = {"ASSISTANT_POC_PORT": str(port)}
+def start(port, model_port=None, state=None):
+    """Start a server; without `state`, on a fresh state file."""
+    if state is None:
+        state = tempfile.mktemp(dir=STATE_DIR.name, suffix=".sqlite3")
+    env = {"ASSISTANT_POC_PORT": str(port), "ASSISTANT_POC_STATE_DB": state}
     if model_port:
         env.update(ASSISTANT_POC_MODEL_URL=f"http://127.0.0.1:{model_port}/v1/chat/completions",
                    ASSISTANT_POC_API_KEY=KEY, ASSISTANT_POC_MODEL="fake")
@@ -107,7 +115,8 @@ def main():
         stop(proc)
 
     port = free_port()
-    proc = start(port, model.server_port)
+    state = os.path.join(STATE_DIR.name, "restart.sqlite3")
+    proc = start(port, model.server_port, state)
     try:
         assert request(port, "/api/state")["workflows"] == []
         FakeModel.responses = [json.dumps({"explanation": KEY, "workflow": VALID})]
@@ -124,6 +133,18 @@ def main():
         result = request(port, "/api/run", {"kind": "invoice", "payload": {"amount": 125, "vendor": "Acme"}})
         assert len(result["outbox"]) == 1 and result["tasks"][0]["title"] == "Payer la facture"
         request(port, "/api/approve", {"proposal_id": proposal["proposal_id"]}, 409)
+    finally:
+        stop(proc)
+
+    # The approved workflow, its task, notification and trace survive a restart.
+    assert stat.S_IMODE(os.stat(state).st_mode) == 0o600
+    port = free_port()
+    proc = start(port, None, state)
+    try:
+        restored = request(port, "/api/state")
+        assert restored["workflows"] == [VALID]
+        assert restored["tasks"][0]["title"] == "Payer la facture" and len(restored["outbox"]) == 1
+        assert restored["trace"][-1]["status"] == "final_state"
     finally:
         stop(proc)
 
@@ -145,7 +166,7 @@ def main():
     finally:
         stop(proc)
         model.shutdown()
-    print("PASS: no model, retry, approve/run, invalid refusal, valid refusal, and secret exclusion")
+    print("PASS: no model, retry, approve/run, restart restore, invalid refusal, valid refusal, and secret exclusion")
 
 
 if __name__ == "__main__":

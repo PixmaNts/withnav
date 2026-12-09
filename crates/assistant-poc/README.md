@@ -1,6 +1,6 @@
 # PROTOTYPE — WithNav Assistant
 
-This throwaway prototype reads one Thunderbird folder on demand and proposes workflows from French requests. It binds to `127.0.0.1` without authentication: do not expose the port. State, mail and tasks are held in memory and vanish on restart. Notifications and tasks are simulated; nothing is sent, paid, filed, or written back to mail. The workflow JSON is not the production format.
+This throwaway prototype reads one Thunderbird folder on demand and proposes workflows from French requests. It binds to `127.0.0.1` without authentication: do not expose the port. State is kept across restarts in a private SQLite file (see [Saved state](#saved-state)). Notifications and tasks are simulated; nothing is sent, paid, filed, or written back to mail. The workflow JSON is not the production format.
 
 ## Set up Thunderbird
 
@@ -39,11 +39,27 @@ Open <http://127.0.0.1:8790/>. `ASSISTANT_POC_PORT` changes the port. The model 
 4. Click **Lire mes mails** and inspect the classifications and model input.
 5. See simulated tasks in Open and Done; a matching receipt can close an open task.
 
-A follow-up chat message refines the pending proposal; approval always activates only the exact validated proposal. Each mail generates a `mail` event with sender, subject, date, the first 2,000 body characters and nullable extracted fields. Invoice and receipt events remain available separately; no other event kinds are accepted. After approval, **Rejouer sur les mails déjà lus** applies that workflow to the current in-memory mail list without reading Thunderbird or invoking the model again. A workflow processes each mail at most once per approval; approving a replacement permits a new replay. A receipt is matched by vendor (case-insensitive, trimmed) and amount and passed to the approved receipt workflow with the matching task ID. The workflow controls the actual simulated action. No workflow is active initially.
+A follow-up chat message refines the pending proposal; approval always activates only the exact validated proposal. Each mail generates a `mail` event with sender, subject, date, the first 2,000 body characters and nullable extracted fields. Invoice and receipt events remain available separately; no other event kinds are accepted. After approval, **Rejouer sur les mails déjà lus** applies that workflow to the saved mail list without reading Thunderbird or invoking the model again. A workflow processes each mail at most once per approval; approving a replacement permits a new replay. A receipt is matched by vendor (case-insensitive, trimmed) and amount and passed to the approved receipt workflow with the matching task ID. The workflow controls the actual simulated action. No workflow is active initially.
+
+## Saved state
+
+The server saves its state to `~/.local/share/withnav-assistant-poc/state.sqlite3`, or to the path in `ASSISTANT_POC_STATE_DB`, after every change, and reloads it at start. The file is created `0600` in a `0700` directory, and an existing file is narrowed to `0600`. It holds:
+
+- approved workflows, with the revision that keeps replay from acting twice, and the latest approval, which replay applies;
+- the mails already read: sender, subject, date, the first 2,000 body characters (the `mail` event that replay sends needs them), the model's classification or error;
+- the simulated tasks and notifications, the last trace, and which mail each approved workflow already processed.
+
+The full mail body and the exact model input are not saved: after a restart each mail shows that the model input was not kept. A pending proposal is not saved; ask again after a restart. Stored workflows and classifications are validated again at start, and the server refuses to start if the file cannot be opened or holds invalid data. If a save fails, the request returns an error and the change is undone in memory as well.
+
+To wipe everything the prototype remembers, stop the server and delete the file and its directory:
+
+```bash
+rm -r ~/.local/share/withnav-assistant-poc
+```
 
 ## Limits and checks
 
 - This is a best-effort recent-date snapshot, not a lossless arrival cursor. Old-dated mail, concurrent mailbox changes and messages outside the selected page can be missed. Thunderbird may refresh an IMAP folder internally while searching, even though this prototype calls only the four read tools and refuses all other tool names.
 - Mail bodies larger than 256 KiB or withheld as encrypted fail the read; attachments are not saved or analysed. Text extraction can differ from the original HTML. Model classifications can be wrong; missing amount or vendor cannot create or match a task. Matching does not distinguish equal amounts in different currencies or multiple identical invoices.
-- Processed mail identities prevent duplicate actions during one run only. Restart clears them. The same receipt can be matched only to an open task already present when processed.
+- Processed mail identities are saved, so a restart does not repeat an action already taken. The same receipt can be matched only to an open task already present when processed.
 - Model failures and invalid structured outputs appear per mail. No real model or real mail is needed for `python3 crates/assistant-poc/tests/smoke.py` and the scripted mail smoke test after building `assistant-poc`.

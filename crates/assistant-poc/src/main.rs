@@ -20,6 +20,7 @@ use serde_json::{Value as JsonValue, json};
 
 mod engine;
 mod mail;
+mod persist;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,6 +65,8 @@ struct ServerState {
     processed: HashSet<(u64, String)>,
     revisions: HashMap<String, u64>,
     latest_approved: Option<(String, u64)>,
+    /// `None` only in tests that do not exercise persistence; `main` always opens the store.
+    store: Option<assistant_poc_store::Store>,
 }
 
 struct Pending {
@@ -172,7 +175,11 @@ async fn run(
         );
     }
     let mut state = shared.state.lock().expect("state lock poisoned");
+    let checkpoint = state.checkpoint();
     engine::run(&mut state.app, &request.kind, &request.payload);
+    if let Err(error) = state.persist(checkpoint) {
+        return persist_failed(error);
+    }
     (StatusCode::OK, Json(json!(state.app)))
 }
 
@@ -335,13 +342,30 @@ async fn decide(
     }
     let pending = state.pending.take().expect("pending proposal was checked");
     if approve && let Some(workflow) = pending.workflow {
+        let checkpoint = state.checkpoint();
         let kind = workflow.kind.clone();
         state.app.workflows.retain(|w| w.kind != workflow.kind);
-        state.app.workflows.push(workflow);
+        state.app.workflows.push(workflow.clone());
         state.revisions.insert(kind.clone(), pending.id);
         state.latest_approved = Some((kind, pending.id));
+        if let Err(error) = state.persist(checkpoint) {
+            // Keep the proposal so that approval can be retried once the file is writable again.
+            state.pending = Some(Pending {
+                id: pending.id,
+                workflow: Some(workflow),
+                valid: pending.valid,
+            });
+            return persist_failed(error);
+        }
     }
     (StatusCode::OK, Json(json!(state.app)))
+}
+
+fn persist_failed(error: String) -> (StatusCode, Json<JsonValue>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": error })),
+    )
 }
 
 async fn approve(
@@ -400,19 +424,20 @@ async fn main() {
         .await
         .expect("bind loopback listener");
     let model = Model::from_env();
-    let app_state = AppState {
-        model_configured: model.is_some(),
-        ..AppState::default()
-    };
+    // Refuse to start rather than run on state that would vanish or diverge from the file.
+    let state = assistant_poc_store::default_path()
+        .and_then(|path| {
+            eprintln!("assistant-poc: state file {}", path.display());
+            assistant_poc_store::Store::open(&path)
+        })
+        .map_err(|error| error.to_string())
+        .and_then(|store| ServerState::restore(store, model.is_some()))
+        .unwrap_or_else(|error| {
+            eprintln!("assistant-poc: cannot use the state file: {error}");
+            std::process::exit(1);
+        });
     let shared = Shared {
-        state: Arc::new(Mutex::new(ServerState {
-            app: app_state,
-            generation: 0,
-            pending: None,
-            processed: HashSet::new(),
-            revisions: HashMap::new(),
-            latest_approved: None,
-        })),
+        state: Arc::new(Mutex::new(state)),
         model,
         mail_config: mail::config_from_env(),
     };
@@ -424,6 +449,43 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn failed_save_is_reported_and_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("state");
+        let store = assistant_poc_store::Store::open(&folder.join("state.sqlite3")).unwrap();
+        let mut state = ServerState::restore(store, false).unwrap();
+        let checkpoint = state.checkpoint();
+        state.app.workflows = engine::examples();
+        state.persist(checkpoint).unwrap();
+        let shared = Shared {
+            state: Arc::new(Mutex::new(state)),
+            model: None,
+            mail_config: None,
+        };
+        // SQLite cannot create its rollback journal in a read-only directory, so the save fails.
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::write(folder.join("probe"), b"").is_ok() {
+            // Running as root: directory permissions do not apply, nothing to observe.
+            return;
+        }
+        let request = RunRequest {
+            kind: "invoice".into(),
+            payload: json!({"amount": 125, "vendor": "Acme"}),
+        };
+        let (status, Json(body)) = run(State(shared.clone()), Json(request)).await;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            body["error"].as_str().unwrap().contains("annulée"),
+            "{body}"
+        );
+        let state = shared.state.lock().unwrap();
+        assert!(state.app.tasks.is_empty() && state.app.outbox.is_empty());
+        assert!(state.app.trace.is_empty());
+    }
     #[test]
     fn invoice_then_receipt_smoke() {
         let mut state = AppState {

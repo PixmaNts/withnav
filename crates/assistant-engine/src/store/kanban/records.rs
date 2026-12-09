@@ -97,6 +97,7 @@ impl Store {
             Creator::Workflow { linked_persona } => ("workflow", Some(linked_persona.clone())),
             Creator::Watchdog => ("watchdog", None),
             Creator::EffectRecovery => ("effect_recovery", None),
+            Creator::WorkflowFailure => ("workflow_failure", None),
         };
         self.write(move |tx| {
             if tx.query_row("SELECT 1 FROM task WHERE id=?1", [&task.id], |_| Ok(())).optional()?.is_some() { return Ok(CreateResult::DuplicateId); }
@@ -121,7 +122,7 @@ impl Store {
             let assignee_id: Option<String> = row.get(7)?;
             let assignee = match row.get::<_, String>(6)?.as_str() { "owner" => Assignee::Owner, "unassigned" => Assignee::Unassigned, "persona" => Assignee::Persona(assignee_id.ok_or_else(invalid)?), _ => return Err(invalid()) };
             let creator_id: Option<String> = row.get(9)?;
-            let creator = match row.get::<_, String>(8)?.as_str() { "owner" => Creator::Owner, "persona" => Creator::Persona(creator_id.ok_or_else(invalid)?), "workflow" => Creator::Workflow { linked_persona: creator_id.ok_or_else(invalid)? }, "watchdog" => Creator::Watchdog, "effect_recovery" => Creator::EffectRecovery, _ => return Err(invalid()) };
+            let creator = match row.get::<_, String>(8)?.as_str() { "owner" => Creator::Owner, "persona" => Creator::Persona(creator_id.ok_or_else(invalid)?), "workflow" => Creator::Workflow { linked_persona: creator_id.ok_or_else(invalid)? }, "watchdog" => Creator::Watchdog, "effect_recovery" => Creator::EffectRecovery, "workflow_failure" => Creator::WorkflowFailure, _ => return Err(invalid()) };
             let generation = u64::try_from(row.get::<_, i64>(23)?).map_err(|_| invalid())?;
             let lock_owner: Option<String> = row.get(21)?;
             let lock_expiry: Option<i64> = row.get(22)?;

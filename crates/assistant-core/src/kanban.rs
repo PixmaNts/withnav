@@ -16,6 +16,7 @@ pub enum Creator {
     Workflow { linked_persona: String },
     Watchdog,
     EffectRecovery,
+    WorkflowFailure,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,7 +47,11 @@ pub fn may_create(
     if kind == TaskKind::Suggestion && *assignee != Assignee::Owner {
         return false;
     }
-    if kind == TaskKind::Incident && !matches!(creator, Creator::Watchdog | Creator::EffectRecovery)
+    if kind == TaskKind::Incident
+        && !matches!(
+            creator,
+            Creator::Watchdog | Creator::EffectRecovery | Creator::WorkflowFailure
+        )
     {
         return false;
     }
@@ -60,7 +65,7 @@ pub fn may_create(
                     Assignee::Persona(id) => id == linked_persona,
                 }
         }
-        Creator::Watchdog | Creator::EffectRecovery => {
+        Creator::Watchdog | Creator::EffectRecovery | Creator::WorkflowFailure => {
             initial == TaskState::Todo
                 && kind == TaskKind::Incident
                 && matches!(assignee, Assignee::Persona(id) if id == coordinator)

@@ -1,0 +1,91 @@
+//! Fenced completion and workflow streak update.
+#![allow(clippy::disallowed_macros)]
+use super::{Store, claim::map_store_error, kanban::insert_incident};
+use crate::{
+    ports::clock::Clock,
+    run::{ClaimToken, RunError, clock_ms},
+    workers::failure_streak::{self, CompletedRun, Streak},
+};
+use rusqlite::{OptionalExtension, params};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FinishOutcome {
+    Succeeded,
+    FailureBranch,
+    Failed,
+    TimedOut,
+    Cancelled,
+    Revoked,
+    RevokedFailureBranch,
+    OutsideServiceUnavailable,
+}
+
+impl FinishOutcome {
+    fn state(self) -> &'static str {
+        match self {
+            Self::Succeeded | Self::FailureBranch | Self::RevokedFailureBranch => "succeeded",
+            Self::TimedOut => "timed_out",
+            Self::Cancelled => "cancelled",
+            Self::Failed | Self::Revoked | Self::OutsideServiceUnavailable => "failed",
+        }
+    }
+    fn category(self) -> CompletedRun {
+        match self {
+            Self::Succeeded => CompletedRun::Succeeded,
+            Self::FailureBranch => CompletedRun::FailureBranch,
+            Self::Failed => CompletedRun::Failed,
+            Self::TimedOut => CompletedRun::TimedOut,
+            Self::Cancelled => CompletedRun::Cancelled,
+            Self::Revoked | Self::RevokedFailureBranch => CompletedRun::Revoked,
+            Self::OutsideServiceUnavailable => CompletedRun::OutsideServiceUnavailable,
+        }
+    }
+    fn cause(self) -> Option<&'static str> {
+        match self {
+            Self::Failed => Some("failure"),
+            Self::TimedOut => Some("timeout"),
+            Self::Revoked => Some("revoked"),
+            Self::OutsideServiceUnavailable => Some("outside_service_unavailable"),
+            _ => None,
+        }
+    }
+}
+
+impl Store {
+    /// Caller supplies the classified outcome and expected persisted cursor.
+    pub(crate) async fn finish_run(
+        &self,
+        token: ClaimToken,
+        outcome: FinishOutcome,
+        expected_node: String,
+        iteration: i64,
+        coordinator: String,
+        clock: Arc<dyn Clock>,
+    ) -> Result<(), RunError> {
+        if coordinator.is_empty() {
+            return Err(RunError::InvalidTransition);
+        }
+        let generation = token.stored_generation()?;
+        self.write(move |tx| {
+            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
+            let row: Option<(String,i64,String,i64)> = tx.query_row("SELECT r.workflow_id,w.failure_streak,w.state,r.cancel_requested FROM run r JOIN workflow w ON w.id=r.workflow_id WHERE r.id=?1 AND r.state='running' AND r.claim_owner=?2 AND r.claim_generation=?3 AND r.claim_expiry>?4 AND r.next_node=?5 AND r.iteration=?6 AND NOT EXISTS (SELECT 1 FROM effect WHERE run_id=r.id AND state='dispatching')", params![token.run_id(),token.owner(),generation,now,expected_node,iteration], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+            let Some((workflow,streak,state,cancel_requested)) = row else {
+                let live: Option<(Option<String>,i64,bool)> = tx.query_row("SELECT next_node,iteration,EXISTS(SELECT 1 FROM effect WHERE run_id=run.id AND state='dispatching') FROM run WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4",params![token.run_id(),token.owner(),generation,now],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+                return Ok(Err(match live { None => RunError::StaleClaim, Some((node,current,_)) if node.as_deref()!=Some(expected_node.as_str()) || current!=iteration => RunError::IterationMismatch, Some(_) => RunError::InvalidTransition }));
+            };
+            if outcome == FinishOutcome::Cancelled && cancel_requested == 0 { return Ok(Err(RunError::InvalidTransition)); }
+            let streak = if state == "invalid" || streak >= 3 { Streak::Invalid } else { match streak { 0 => Streak::Zero, 1 => Streak::One, 2 => Streak::Two, _ => return Err(rusqlite::Error::InvalidQuery) } };
+            let decision = failure_streak::finish(streak, outcome.category());
+            let next = match decision.streak { Streak::Zero => 0, Streak::One => 1, Streak::Two => 2, Streak::Invalid => 3 };
+            let seq: i64 = tx.query_row("SELECT COALESCE(MAX(finished_sequence),0) + 1 FROM run", [], |r| r.get(0))?;
+            if tx.execute("UPDATE run SET state=?1,claim_owner=NULL,claim_expiry=NULL,finished_at=?2,finished_sequence=?3,failure_cause=?4 WHERE id=?5 AND state='running' AND claim_owner=?6 AND claim_generation=?7 AND claim_expiry>?2", params![outcome.state(),now,seq,outcome.cause(),token.run_id(),token.owner(),generation])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+            if streak != Streak::Invalid { tx.execute("UPDATE workflow SET failure_streak=?1,state=CASE WHEN ?2 THEN 'invalid' ELSE state END WHERE id=?3", params![next,decision.invalidate_and_create_incident,workflow])?; }
+            if decision.invalidate_and_create_incident { insert_incident(tx, &format!("workflow-failure:{}:{}",workflow,token.run_id()), "workflow_failure", &coordinator, "Workflow invalidated", "Three consecutive runs failed or timed out.", &format!("workflow={workflow} run={}",token.run_id()))?; }
+            Ok(Ok(()))
+        }).await.map_err(map_store_error)?
+    }
+}
+
+#[cfg(test)]
+mod tests;

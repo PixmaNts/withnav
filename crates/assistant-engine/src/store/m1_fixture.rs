@@ -18,7 +18,7 @@ use crate::{
         ports::{ActuatorMode, RecordingActuator},
     },
 };
-use rusqlite::{Transaction, params};
+use rusqlite::Transaction;
 use std::{
     path::Path,
     sync::{Arc, Mutex},
@@ -152,9 +152,8 @@ pub(crate) fn child(path: &Path, stage: &str, boundary: usize) {
             armed.store(false, Ordering::SeqCst);
             if stage == "m1-after" && boundary == 3 { park("M1_AFTER_COMMIT").unwrap(); }
         }
-        // No production terminal transaction exists yet.
         armed.store(stage == "m1-before" && boundary == 4, Ordering::SeqCst);
-        store.write(move |tx| { let changed = tx.execute("UPDATE run SET state='succeeded',claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4 AND next_node='done'", params![claimed.token.run_id(),claimed.token.owner(),claimed.token.stored_generation().unwrap(),crate::run::clock_ms(clock.as_ref()).unwrap()])?; if changed != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); } Ok(()) }).await.unwrap();
+        store.finish_run(claimed.token, super::runs::FinishOutcome::Succeeded, "done".into(), 1, "coordinator".into(), clock.clone()).await.unwrap();
         if stage == "m1-after" && boundary == 4 { park("M1_AFTER_COMMIT").unwrap(); }
     });
 }

@@ -4,7 +4,20 @@
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 
 export type Step = { id: string; when: string | null; tool: string; args: Json }
-export type Workflow = { id: string; name: string; kind: string; schema: Json; steps: Step[] }
+/**
+ * An approved workflow. enabled, last_run_at and run_count come from a newer server; absent from an older one, where
+ * every approved workflow runs. A workflow with enabled false is skipped by mail reads and replays.
+ */
+export type Workflow = {
+  id: string
+  name: string
+  kind: string
+  schema: Json
+  steps: Step[]
+  enabled?: Json
+  last_run_at?: Json
+  run_count?: Json
+}
 
 /**
  * A task made by the simulated create_task tool; the mail fields are added when a mail triggered it. The server sends no
@@ -21,6 +34,8 @@ export type Task = {
   sender?: string
   created_at?: Json
   closed_at?: Json
+  /** The id of the mail that created it, matched only exactly against Mail.id; null without one, absent on an older server. */
+  source_mail_id?: Json
 }
 
 /** A notification made by the simulated notify tool. "delivered" is the fake tool's answer: nothing left the machine. */
@@ -40,6 +55,8 @@ export type Classification = {
  * and absent from an older server. sent_to_model is a "not kept" sentence for mails restored after a restart.
  */
 export type Mail = {
+  /** A stable opaque id given by the server, the same one answers cite; absent from an older server. */
+  id?: Json
   /** null for a mail saved before accounts were recorded; absent from an older server. */
   account_id?: string | null
   first_read_at?: Json
@@ -111,13 +128,21 @@ export function historyOf(sent: Json | undefined): History {
 export const windowOf = (v: unknown) => (isObject(v) && typeof v.start === "string" && typeof v.end === "string" ? { start: v.start, end: v.end } : null)
 
 export type Proposal = { explanation: string; workflow: Workflow | null; errors: string[]; proposal_id: number }
-export type ReplayResult = { app: AppState; runs: number; errors: number }
+export type ReplayCount = { id: string; kind: string; runs: number; errors: number }
+export type ReplayResult = { app: AppState; runs: number; errors: number; workflows: ReplayCount[] | null }
+
+/** One line of the saved transcript. It never carries a workflow nor the status of a proposal: only its number. */
+export type ConversationLine = { role: "owner" | "assistant"; text: string; at: string | null; proposal_id: number | null }
+
+/** What POST /api/ask answered: the answer, the mail ids it cites, and the exact request sent to the model. */
+export type Answer = { answer: string; sources: string[]; sent_to_model: Json | undefined }
+export type AskFailure = Failure & { sent_to_model?: Json }
 
 /**
  * A failure. "uncertain": no complete HTTP answer came back (network error or a lost body), so the request may or
  * may not have been handled; the caller must not treat it as refused, nor retry it as if nothing happened.
  */
-export type Failure = { ok: false; error: string; status?: number; uncertain?: boolean; body?: Record<string, unknown> }
+export type Failure = { ok: false; error: string; status?: number; uncertain?: boolean; unsupported?: boolean; body?: Record<string, unknown> }
 export type Result<T> = { ok: true; value: T } | Failure
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
@@ -133,6 +158,20 @@ export function normalize(v: Record<string, unknown>): AppState {
     model_configured: v.model_configured === true,
     mails: list<Mail>(v.mails),
   }
+}
+
+/**
+ * Whether the server has a route, learnt without running it: axum 0.8 answers OPTIONS on a registered path with 405
+ * and an Allow header listing its methods, and with 404 and no Allow on an unknown path (checked on the 2026-12
+ * router). "unknown" when the answer says neither (network error, a proxy, a 2xx without Allow).
+ */
+export type Support = "yes" | "no" | "unknown"
+export async function probe(path: string, method: "POST" | "GET" = "POST"): Promise<Support> {
+  let res: Response
+  try { res = await fetch(path, { method: "OPTIONS", cache: "no-store" }) } catch { return "unknown" }
+  const allow = res.headers.get("allow")
+  if (allow !== null) return allow.split(",").map((m) => m.trim().toUpperCase()).includes(method) ? "yes" : "no"
+  return res.status === 404 ? "no" : "unknown"
 }
 
 async function call(path: string, init?: RequestInit): Promise<Result<Record<string, unknown>>> {
@@ -154,7 +193,10 @@ async function call(path: string, init?: RequestInit): Promise<Result<Record<str
   if (!res.ok || !isObject(json)) {
     // Server errors are {error: string}; otherwise the raw text, always shown as plain text.
     const detail = isObject(json) && typeof json.error === "string" ? json.error : text.trim().slice(0, 300) || "aucun détail"
-    return { ok: false, status: res.status, error: `${detail} (HTTP ${res.status})`, ...(isObject(json) ? { body: json } : {}) }
+    // A route this server doesn't have: 405, or a 404 without the {error} body every handler writes. A handler's own
+    // 404 ("no such task") stays a normal error, so a missing item never hides a control.
+    const unsupported = res.status === 405 || (res.status === 404 && !(isObject(json) && typeof json.error === "string"))
+    return { ok: false, status: res.status, error: `${detail} (HTTP ${res.status})`, ...(unsupported ? { unsupported } : {}), ...(isObject(json) ? { body: json } : {}) }
   }
   return { ok: true, value: json }
 }
@@ -165,6 +207,31 @@ const post = (path: string, body?: unknown) =>
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
 
 const asState = (r: Result<Record<string, unknown>>): Result<AppState> => (r.ok ? { ok: true, value: normalize(r.value) } : r)
+
+/**
+ * The answer of a route that returns the state, as {…state} or {app: state}. A 2xx without the task and workflow lists
+ * leaves the outcome unknown: an empty screen is never shown as the result of a change.
+ */
+const stateOf = (r: Result<Record<string, unknown>>): Result<AppState> => {
+  if (!r.ok) return r
+  const v = isObject(r.value.app) ? r.value.app : r.value
+  if (!Array.isArray(v.tasks) || !Array.isArray(v.workflows)) {
+    return { ok: false, uncertain: true, status: 200, error: "Réponse inattendue du serveur : le changement a pu être fait ou non." }
+  }
+  return { ok: true, value: normalize(v) }
+}
+const seg = (id: string) => encodeURIComponent(id)
+
+/** A count the server sent: a whole number of zero or more, or null. */
+export const count = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null)
+/** enabled as the server sent it; an older server sends nothing and runs every approved workflow. */
+export const isEnabled = (w: Workflow) => w.enabled !== false
+
+function line(v: unknown): ConversationLine | null {
+  if (!isObject(v) || (v.role !== "owner" && v.role !== "assistant") || typeof v.text !== "string") return null
+  const id = typeof v.proposal_id === "number" ? v.proposal_id : typeof v.proposal_id === "string" && /^\d+$/.test(v.proposal_id) ? Number(v.proposal_id) : null
+  return { role: v.role, text: v.text, at: typeof v.at === "string" ? v.at : null, proposal_id: id }
+}
 
 export const api = {
   state: async () => asState(await call("/api/state")),
@@ -196,18 +263,42 @@ export const api = {
     if (typeof v.summary !== "string") return { ok: false, error: "Réponse inattendue du serveur : pas de résumé.", sent_to_model: v.sent_to_model as Json | undefined }
     return { ok: true, value: { summary: v.summary, window: windowOf(v.window), sent_to_model: v.sent_to_model as Json | undefined } }
   },
-  /** No body: the server replays only the most recently approved workflow on the mails already read. */
-  async replay(): Promise<Result<ReplayResult>> {
-    const r = await post("/api/replay")
+  /** No body: every approved workflow that is not paused, on the mails already read; {workflow_id}: that one only. */
+  async replay(workflowId?: string): Promise<Result<ReplayResult>> {
+    const r = await post("/api/replay", workflowId === undefined ? undefined : { workflow_id: workflowId })
     if (!r.ok) return r
     if (!isObject(r.value.app)) return { ok: false, uncertain: true, error: "Réponse inattendue du serveur : le rejeu a pu avoir lieu." }
+    const per = Array.isArray(r.value.workflows)
+      ? r.value.workflows.filter(isObject).map((w) => ({ id: String(w.id ?? ""), kind: String(w.kind ?? ""), runs: count(w.runs) ?? 0, errors: count(w.errors) ?? 0 }))
+      : null
     return {
       ok: true,
       value: {
         app: normalize(r.value.app),
         runs: typeof r.value.runs === "number" ? r.value.runs : 0,
         errors: typeof r.value.errors === "number" ? r.value.errors : 0,
+        workflows: per,
       },
     }
+  },
+  /** Idempotent: marking a done task done again changes nothing. */
+  taskDone: async (id: string) => stateOf(await post(`/api/tasks/${seg(id)}/done`)),
+  taskReopen: async (id: string) => stateOf(await post(`/api/tasks/${seg(id)}/reopen`)),
+  workflowEnable: async (id: string) => stateOf(await post(`/api/workflows/${seg(id)}/enable`)),
+  workflowDisable: async (id: string) => stateOf(await post(`/api/workflows/${seg(id)}/disable`)),
+  /** The saved transcript; read-only, so it is the one route fetched on load to learn whether the server has it. */
+  async conversation(): Promise<Result<ConversationLine[]>> {
+    const r = await call("/api/conversation")
+    if (!r.ok) return r
+    if (!Array.isArray(r.value.messages)) return { ok: false, error: "Réponse inattendue du serveur : pas de liste de messages." }
+    return { ok: true, value: r.value.messages.map(line).filter((m): m is ConversationLine => m !== null) }
+  },
+  /** Sends the saved mail metadata and the question to the model; called only from the owner's click. */
+  async ask(question: string): Promise<{ ok: true; value: Answer } | AskFailure> {
+    const r = await post("/api/ask", { question })
+    if (!r.ok) return r.body && "sent_to_model" in r.body ? { ...r, sent_to_model: r.body.sent_to_model as Json } : r
+    const v = r.value
+    if (typeof v.answer !== "string") return { ok: false, uncertain: true, error: "Réponse inattendue du serveur : pas de réponse.", sent_to_model: v.sent_to_model as Json | undefined }
+    return { ok: true, value: { answer: v.answer, sources: list<unknown>(v.sources).filter((x): x is string => typeof x === "string"), sent_to_model: v.sent_to_model as Json | undefined } }
   },
 }

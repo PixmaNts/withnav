@@ -8,6 +8,8 @@
 .mail-table tbody tr[data-open] :is(th, td) { border-block-end-color: transparent; }
 .mail-table tr.sent-row td { padding-block-start: 0; background: color-mix(in oklab, var(--muted) 35%, transparent); }
 .mail-table tbody tr:last-child :is(th, td) { border-block-end: 0; }
+.mail-table tbody tr[data-selected] :is(th, td) { background: color-mix(in oklab, var(--primary) 9%, transparent); }
+.mail-table tbody tr[data-selected] th { box-shadow: inset 3px 0 0 var(--primary); outline: none; }
 
 @container (width < 44rem) {
   .mail-table :is(table, thead, tbody, tr, th, td) { display: block; }

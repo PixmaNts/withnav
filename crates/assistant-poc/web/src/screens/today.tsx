@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button"
 import { go, Page } from "../app"
 import { useStore } from "../store"
 import { cn } from "cn"
-import type { Mail } from "../api"
+import { isEnabled, type Mail } from "../api"
 import { Callout, H1, H2, More, Pill, StatusLine, When, money, plural, stamp } from "../ui"
 import { AccountChip, Subject, isMasked } from "./mails"
 import { TaskCard } from "./tasks"
@@ -27,7 +27,7 @@ function latestInvoices(mails: Mail[], n: number) {
  * digest, built by the server from its event log.
  */
 export function Today() {
-  const { app, cards, current, mail, readMail, replay, runReplay, approvedHere } = useStore()
+  const { app, cards, current, mail, readMail, replay, runReplay, has } = useStore()
   if (!app) return null
   const open = app.tasks.filter((t) => t.status !== "done")
   const done = app.tasks.filter((t) => t.status === "done")
@@ -40,6 +40,7 @@ export function Today() {
   const dated = app.tasks.some((t) => stamp(t.created_at) || stamp(t.closed_at)) || app.outbox.some((n) => stamp(n.sent_at))
   const active = app.mails.length > 0 || app.tasks.length > 0 || app.outbox.length > 0
   const latest = latestInvoices(app.mails, 3)
+  const running = app.workflows.filter(isEnabled).length
   const digest = <DigestCard modelConfigured={app.model_configured} />
 
   const needs = (
@@ -55,7 +56,9 @@ export function Today() {
       )}
       {open.map((t) => <TaskCard key={t.id} task={t} />)}
       {needYou === 0 && <p className="m-0 rounded-xl border border-dashed px-4 py-3 text-muted-foreground">Aucune tâche ouverte ni proposition en attente.</p>}
-      {open.length > 0 && <More><p>Ces tâches ont été créées par une règle simulée. Le prototype n’a pas de bouton « Terminé » : seule une règle approuvée (outil complete_task) peut en clôturer une.</p></More>}
+      {open.length > 0 && <More><p>{has("done")
+        ? "Ces tâches ont été créées par une règle simulée. « Marquer terminée » ne change que leur état dans le prototype ; une règle approuvée (outil complete_task) peut aussi en clôturer une."
+        : "Ces tâches ont été créées par une règle simulée. Ce serveur n’a pas de bouton « Terminé » : seule une règle approuvée (outil complete_task) peut en clôturer une."}</p></More>}
     </section>
   )
 
@@ -151,11 +154,13 @@ export function Today() {
               <StatusLine note={mail.note} className="text-meta" />
               <hr className="my-1 border-t" />
               <Button variant="outline" onClick={() => go("conversation")} disabled={!app.model_configured} className="justify-start"><ChatsCircleIcon aria-hidden />Demander une règle</Button>
-              <Button variant="outline" onClick={() => void runReplay()} disabled={replay.busy || app.workflows.length === 0} className="justify-start" aria-describedby="t-replay-hint">
-                <ArrowCounterClockwiseIcon aria-hidden />{replay.busy ? "Rejeu en cours…" : "Rejouer le dernier workflow approuvé"}
+              <Button variant="outline" onClick={() => void runReplay()} disabled={replay.busy || running === 0} className="justify-start" aria-describedby="t-replay-hint">
+                <ArrowCounterClockwiseIcon aria-hidden />{replay.busy ? "Rejeu en cours…" : "Rejouer les workflows actifs"}
               </Button>
               <p id="t-replay-hint" className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">
-                {app.workflows.length === 0 ? "Aucun workflow actif : approuvez d’abord une proposition." : `Le plus récent${approvedHere ? ` (« ${approvedHere.name} »)` : ""}, sur tous les mails enregistrés.`}
+                {app.workflows.length === 0 ? "Aucun workflow approuvé : approuvez d’abord une proposition."
+                  : running === 0 ? "Tous les workflows sont en pause : rien à rejouer."
+                    : `${plural(running, "workflow")} sur tous les mails enregistrés${running < app.workflows.length ? ", sauf ceux en pause" : ""}. Un par un dans Workflows.`}
               </p>
               <StatusLine note={replay.note} className="text-meta" />
             </div>

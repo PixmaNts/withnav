@@ -20,11 +20,21 @@ const ITEMS: Item[] = [
   { id: "workflows", label: "Workflows", tab: "Workflows", icon: FlowArrowIcon },
 ]
 
-// Hash routes (#mails, #taches…), so a screen survives a reload and the back button works.
+// Hash routes (#mails, #taches…), so a screen survives a reload and the back button works. "#mails/<id>" opens the
+// Mails screen on one mail; the id is the server's own, percent-encoded, and is never guessed.
+const part = (i: number) => {
+  const raw = location.hash.slice(1)
+  const cut = raw.indexOf("/")
+  const piece = i === 0 ? (cut < 0 ? raw : raw.slice(0, cut)) : (cut < 0 ? "" : raw.slice(cut + 1))
+  try { return decodeURIComponent(piece) } catch { return "" }
+}
 const readHash = (): ScreenId => {
-  const h = decodeURIComponent(location.hash.slice(1))
+  const h = part(0)
   return (ITEMS.find((i) => i.id === h)?.id ?? "aujourdhui")
 }
+const readArg = () => part(1)
+/** What follows the screen in the hash ("" when nothing does). */
+export const useHashArg = () => useSyncExternalStore(subscribeHash, readArg, () => "")
 const subscribeHash = (cb: () => void) => { window.addEventListener("hashchange", cb); return () => window.removeEventListener("hashchange", cb) }
 export const useScreen = () => useSyncExternalStore(subscribeHash, readHash, () => "aujourdhui" as ScreenId)
 export const go = (id: ScreenId) => { location.hash = id }

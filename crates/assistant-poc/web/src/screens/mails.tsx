@@ -1,13 +1,13 @@
-import { Fragment, useState, type FormEvent } from "react"
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react"
 import { EnvelopeSimpleIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import type { Mail } from "../api"
-import { Page } from "../app"
+import { Page, useHashArg } from "../app"
 import { useStore } from "../store"
-import { H1, H2, More, Pill, StatusLine, mailDate, money, plural, stamp } from "../ui"
+import { H1, H2, More, Pill, StatusLine, mailDate, mailIdOf, money, plural, stamp } from "../ui"
 
 const FIELDS = { days: { label: "Derniers jours", min: 1, max: 90, start: "7" }, limit: { label: "Maximum par dossier", min: 1, max: 30, start: "30" } } as const
 type Field = keyof typeof FIELDS
@@ -171,6 +171,16 @@ function Kind({ m }: { m: Mail }) {
  */
 function MailTable({ mails }: { mails: Mail[] }) {
   const [filter, setFilter] = useState<Filter>("all")
+  // A link to one mail ("#mails/<id>") selects the mail whose server id is exactly that; nothing else is matched.
+  const wanted = useHashArg()
+  const selected = wanted ? mails.findIndex((m) => mailIdOf(m) === wanted) : -1
+  const row = useRef<HTMLTableCellElement>(null)
+  useEffect(() => {
+    if (selected < 0) return
+    setFilter("all")
+    // After the filter change has rendered, so the row exists.
+    requestAnimationFrame(() => { row.current?.scrollIntoView({ block: "center" }); row.current?.focus({ preventScroll: true }) })
+  }, [selected, wanted])
   const [open, setOpen] = useState<Set<number>>(() => new Set())
   const failed = mails.filter((m) => m.error).length
   const shown = mails.map((m, i) => ({ m, i })).filter(({ m }) => FILTERS[filter].keep(m))
@@ -202,6 +212,11 @@ function MailTable({ mails }: { mails: Mail[] }) {
           </select>
         </div>
       </div>
+      {wanted && selected < 0 && (
+        <p role="alert" className="m-0 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]">
+          Mail introuvable : aucun mail enregistré ne porte l’identifiant <span className="font-mono">{wanted}</span>.
+        </p>
+      )}
       <p id="mail-filter-count" role="status" className="m-0 text-meta text-muted-foreground">
         {filter === "all" ? `${plural(mails.length, "mail")} affichés.` : `${shown.length} sur ${mails.length} : ${FILTERS[filter].label.toLowerCase()}.`}
       </p>
@@ -225,8 +240,8 @@ function MailTable({ mails }: { mails: Mail[] }) {
               const expanded = open.has(i) && !!sent && !rejected && !NOT_KEPT.test(sent)
               return (
                 <Fragment key={i}>
-                  <tr data-open={expanded || undefined}>
-                    <th scope="row"><span className="block font-medium"><Subject m={m} /></span><AccountChip id={m.account_id} /></th>
+                  <tr data-open={expanded || undefined} data-selected={i === selected || undefined}>
+                    <th scope="row" ref={i === selected ? row : undefined} tabIndex={i === selected ? -1 : undefined}><span className="block font-medium"><Subject m={m} /></span>{i === selected && <span className="sr-only"> (mail sélectionné)</span>}<AccountChip id={m.account_id} /></th>
                     <td data-label="Expéditeur" className="c-wrap">{isMasked(m) ? <span className="text-muted-foreground">(masqué)</span> : m.sender || "—"}</td>
                     <td data-label={readTimes ? "Reçu · lu" : "Reçu le"}>
                       <span className="flex flex-col gap-0.5">

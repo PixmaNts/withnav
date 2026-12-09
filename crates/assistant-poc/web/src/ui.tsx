@@ -84,9 +84,9 @@ const NOTE_ICON: Record<Tone, ReactNode> = {
   muted: <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />,
 }
 /** A polite live region that is always mounted, so screen readers hear each change. */
-export function StatusLine({ note, className }: { note: Note | null; className?: string }) {
+export function StatusLine({ note, className, id }: { note: Note | null; className?: string; id?: string }) {
   return (
-    <p role="status" className={cn("m-0 flex items-start gap-2 [overflow-wrap:anywhere]", note?.tone === "bad" && "text-destructive", className)}>
+    <p id={id} role="status" className={cn("m-0 flex items-start gap-2 [overflow-wrap:anywhere]", note?.tone === "bad" && "text-destructive", className)}>
       {note && <>{NOTE_ICON[note.tone]}<span>{note.text}</span></>}
     </p>
   )
@@ -100,6 +100,11 @@ export function Callout({ tone = "muted", title, children, className }: { tone?:
     </div>
   )
 }
+
+/** A mail's public id as the server sent it; null from an older server. Never derived from anything else. */
+export const mailIdOf = (m: { id?: Json }) => (typeof m.id === "string" && m.id !== "" ? m.id : null)
+/** The hash that opens the Mails screen on exactly that mail. */
+export const mailHref = (id: string) => `#mails/${encodeURIComponent(id)}`
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 

@@ -33,6 +33,7 @@ fn request(owner: &str, generation: u64, node: &str, next: &str, remaining_ms: i
         token: ClaimToken::new("run".into(), owner.into(), generation).unwrap(),
         node_id: node.into(),
         iteration: 0,
+        next_iteration: 0,
         result: format!("result-{node}"),
         next_node: next.into(),
         remaining_ms,
@@ -480,5 +481,206 @@ fn checkpoint_outcomes_map_to_runtime_results() {
     assert_eq!(
         CheckpointOutcome::IterationMismatch.into_run_result(),
         Err(RunError::IterationMismatch)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_resumes_each_checkpoint_in_process() {
+    use crate::test_support::clock::ControlledClock as TestClock;
+    use crate::workers::checkpoint::{self as worker, CompletedNode};
+
+    for stop_after in 0..=3 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resume.db");
+        let writer = seeded_database(&path);
+        writer
+            .execute("UPDATE run SET claim_expiry=10000 WHERE id='run'", [])
+            .unwrap();
+        let store = Store::start_writer(path.clone(), writer, 4).unwrap();
+        let clock = Arc::new(TestClock::new(UNIX_EPOCH + Duration::from_millis(99)));
+        let old = ClaimToken::new("run".into(), "worker".into(), 1).unwrap();
+        let mut run = worker::resume(&store, &old, 10000, clock.clone())
+            .await
+            .unwrap();
+        let nodes = ["first", "second", "third", "done"];
+        let mut executed = Vec::new();
+        for i in 0..stop_after {
+            let started = clock.monotonic_now();
+            clock.advance(Duration::from_millis(4));
+            worker::checkpoint(
+                &store,
+                &mut run,
+                &old,
+                CompletedNode {
+                    node_id: nodes[i].into(),
+                    result: format!("result-{i}"),
+                    next_node: nodes[i + 1].into(),
+                    next_iteration: (i + 1) as u64,
+                },
+                started,
+                clock.clone(),
+            )
+            .await
+            .unwrap();
+            executed.push(nodes[i]);
+        }
+        drop(run);
+        drop(store);
+        // Store drops its sender before the detached writer has closed its connection.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let reopened = loop {
+            match open_writer(&path) {
+                Ok(writer) => break writer,
+                Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(ref e, _)))
+                    if e.code == ErrorCode::DatabaseBusy
+                        && std::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("reopen failed: {error}"),
+            }
+        };
+        let stored = snapshot(&reopened);
+        assert_eq!(stored.0, nodes[stop_after]);
+        assert_eq!(stored.1, stop_after as i64);
+        assert_eq!(stored.2, 50 - 4 * stop_after as i64);
+        // Model recovery only: the real reclaimer must classify in-flight effects first.
+        reopened.execute("UPDATE run SET claim_owner='replacement', claim_generation=2, claim_expiry=10000 WHERE id='run'", []).unwrap();
+        let store = Store::start_writer(path.clone(), reopened, 4).unwrap();
+        let replacement = ClaimToken::new("run".into(), "replacement".into(), 2).unwrap();
+        assert_eq!(
+            worker::resume(&store, &old, 10000, clock.clone())
+                .await
+                .unwrap_err(),
+            RunError::StaleClaim
+        );
+        let mut run = worker::resume(&store, &replacement, 10000, clock.clone())
+            .await
+            .unwrap();
+        assert_eq!(run.position().unwrap().iteration, stop_after as i64);
+        while run.position().unwrap().next_node != "done" {
+            let i = nodes
+                .iter()
+                .position(|node| *node == run.position().unwrap().next_node)
+                .unwrap();
+            let started = clock.monotonic_now();
+            clock.advance(Duration::from_millis(4));
+            worker::checkpoint(
+                &store,
+                &mut run,
+                &replacement,
+                CompletedNode {
+                    node_id: nodes[i].into(),
+                    result: format!("result-{i}"),
+                    next_node: nodes[i + 1].into(),
+                    next_iteration: (i + 1) as u64,
+                },
+                started,
+                clock.clone(),
+            )
+            .await
+            .unwrap();
+            executed.push(nodes[i]);
+        }
+        assert_eq!(executed, nodes[..3]);
+        let position = run.position().unwrap();
+        assert_eq!(
+            (
+                position.next_node.as_str(),
+                position.iteration,
+                position.remaining_ms
+            ),
+            ("done", 3, 38)
+        );
+        let reader = open_reader(&path).unwrap();
+        assert_eq!(
+            snapshot(&reader),
+            (
+                "done".into(),
+                3,
+                38,
+                vec!["first".into(), "second".into(), "third".into()]
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn worker_refusals_invalidate_uncertain_position_and_never_write_foreign_run() {
+    use crate::test_support::clock::ControlledClock as TestClock;
+    use crate::workers::checkpoint::{self as worker, CompletedNode};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("refusal.db");
+    let writer = seeded_database(&path);
+    writer
+        .execute("UPDATE run SET claim_expiry=10000 WHERE id='run'", [])
+        .unwrap();
+    let store = Store::start_writer(path.clone(), writer, 4).unwrap();
+    let clock = Arc::new(TestClock::new(UNIX_EPOCH + Duration::from_millis(99)));
+    let token = ClaimToken::new("run".into(), "worker".into(), 1).unwrap();
+    let foreign = ClaimToken::new("other-run".into(), "worker".into(), 2).unwrap();
+    let mut run = worker::resume(&store, &token, 10000, clock.clone())
+        .await
+        .unwrap();
+    let completed = || CompletedNode {
+        node_id: "first".into(),
+        result: "{}".into(),
+        next_node: "second".into(),
+        next_iteration: 0,
+    };
+    assert_eq!(
+        worker::checkpoint(
+            &store,
+            &mut run,
+            &foreign,
+            completed(),
+            clock.monotonic_now(),
+            clock.clone()
+        )
+        .await,
+        Err(RunError::StaleClaim)
+    );
+    assert_eq!(
+        snapshot(&open_reader(&path).unwrap()),
+        ("first".into(), 0, 50, vec![])
+    );
+    assert!(run.position().is_some());
+
+    store.write(|tx| {
+        tx.execute("INSERT INTO node_result (run_id,node_id,iteration,result) VALUES ('run','first',0,'existing')", [])?;
+        Ok(())
+    }).await.unwrap();
+    assert_eq!(
+        worker::checkpoint(
+            &store,
+            &mut run,
+            &token,
+            completed(),
+            clock.monotonic_now(),
+            clock.clone()
+        )
+        .await,
+        Err(RunError::Store)
+    );
+    assert!(run.position().is_none());
+    assert_eq!(
+        worker::checkpoint(
+            &store,
+            &mut run,
+            &token,
+            completed(),
+            clock.monotonic_now(),
+            clock.clone()
+        )
+        .await,
+        Err(RunError::InvalidTransition)
+    );
+    let reloaded = worker::resume(&store, &token, 10000, clock).await.unwrap();
+    assert_eq!(
+        (
+            reloaded.position().unwrap().next_node.as_str(),
+            reloaded.position().unwrap().remaining_ms
+        ),
+        ("first", 50)
     );
 }

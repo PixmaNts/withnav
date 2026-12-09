@@ -11,7 +11,7 @@
     "id": { "type": "string", "minLength": 1 },
     "persona": { "type": "string", "minLength": 1 },
     "mode": { "enum": ["parallel", "queued"] },
-    "sensitivity": { "type": "string", "minLength": 1 },
+    "sensitivity": { "const": "private" },
     "inputs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "subscribe": { "type": "array", "items": { "$ref": "#/$defs/subscription" } },
     "limits": { "$ref": "#/$defs/limits" },
@@ -25,7 +25,7 @@
     },
     "limits": {
       "type": "object", "additionalProperties": false, "required": ["allowance_s"],
-      "properties": { "allowance_s": { "type": "integer", "minimum": 0 } }
+      "properties": { "allowance_s": { "type": "integer", "minimum": 1 } }
     },
     "outputSchema": {
       "$comment": "Only the primitive type subset shown in the illustrative example is admitted; field optionality and richer schemas remain unsettled.",
@@ -109,7 +109,7 @@
       "type": "object", "additionalProperties": false, "required": ["id", "output"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
-        "output": { "type": "object", "additionalProperties": { "type": "string" } }
+        "output": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string" } }
       }
     }
   }

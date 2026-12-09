@@ -1,5 +1,79 @@
 #![allow(clippy::disallowed_macros)]
 use super::*;
+
+#[test]
+fn internal_admission_outcomes_map_without_leaking_conflict_id() {
+    assert_eq!(api_outcome(&Outcome::NewIdentity), None);
+    assert_eq!(
+        api_outcome(&Outcome::Unauthorized),
+        Some(Admission::Unauthorized)
+    );
+    assert_eq!(
+        api_outcome(&Outcome::InvalidNew(vec!["invalid_new_event".into()])),
+        Some(Admission::Invalid {
+            errors: vec!["invalid_new_event".into()]
+        })
+    );
+    assert_eq!(
+        api_outcome(&Outcome::Conflict(77)),
+        Some(Admission::Conflict)
+    );
+    assert_eq!(
+        api_outcome(&Outcome::Admitted(1)),
+        Some(Admission::Admitted { admission_id: 1 })
+    );
+    assert_eq!(
+        api_outcome(&Outcome::Duplicate(1)),
+        Some(Admission::Duplicate { admission_id: 1 })
+    );
+}
+
+#[tokio::test]
+async fn admission_callback_preserves_validation_errors() {
+    struct InvalidPolicy;
+    impl Policy for InvalidPolicy {
+        fn recheck(&self, _: &Transaction<'_>, _: &SourceProof, _: i64) -> rusqlite::Result<bool> {
+            Ok(true)
+        }
+        fn accepts_new(
+            &self,
+            _: &Transaction<'_>,
+            _: &str,
+            _: &ParsedEvent,
+        ) -> rusqlite::Result<Vec<String>> {
+            Ok(vec!["kind not allowed".into(), "payload mismatch".into()])
+        }
+        fn allowance_ms(&self, _: &Transaction<'_>, _: &str) -> rusqlite::Result<i64> {
+            Ok(1)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
+        .unwrap();
+    db.execute("INSERT INTO source(id,kind) VALUES ('s','webhook')", [])
+        .unwrap();
+    let store = Store::start_writer(path, db, 4).unwrap();
+    let results = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let saved = results.clone();
+    store
+        .admit_batch(
+            proof(),
+            vec![ParsedEvent::parse(EVENT).unwrap()],
+            Arc::new(TestClock(AtomicI64::new(1_000_000))),
+            Arc::new(InvalidPolicy),
+            move |out| *saved.lock().unwrap() = out.to_vec(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *results.lock().unwrap(),
+        vec![Admission::Invalid {
+            errors: vec!["kind not allowed".into(), "payload mismatch".into()]
+        }]
+    );
+}
 use crate::ports::clock::Wait;
 use crate::store::{open_reader, open_writer};
 use std::future::pending;
@@ -45,12 +119,17 @@ impl Policy for TestPolicy {
         tx: &Transaction<'_>,
         source: &str,
         _: &ParsedEvent,
-    ) -> rusqlite::Result<bool> {
-        tx.query_row(
+    ) -> rusqlite::Result<Vec<String>> {
+        let accepted: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM fixture_credentials WHERE source_id=?1 AND accepts_new=1)",
             [source],
             |r| r.get(0),
-        )
+        )?;
+        Ok(if accepted {
+            vec![]
+        } else {
+            vec!["invalid_new_event".into()]
+        })
     }
 }
 fn proof() -> SourceProof {
@@ -174,7 +253,7 @@ async fn admission_deduplicates_and_conflicts() {
             .admit_identity(proof(), admit(new), clock.clone(), policy.clone())
             .await
             .unwrap(),
-        Outcome::InvalidNew
+        Outcome::InvalidNew(vec!["invalid_new_event".into()])
     );
     store
         .write(|tx| {
@@ -304,7 +383,10 @@ async fn admission_fans_out_and_releases_held() {
         .unwrap();
     assert_eq!(
         *ack.lock().unwrap(),
-        vec![Outcome::Admitted(1), Outcome::Duplicate(1)]
+        vec![
+            Admission::Admitted { admission_id: 1 },
+            Admission::Duplicate { admission_id: 1 }
+        ]
     );
     let reader = open_reader(&store.path).unwrap();
     let rows = reader
@@ -371,11 +453,11 @@ async fn failed_batch_rolls_back_events_and_skips_callback() {
             _: &Transaction<'_>,
             _: &str,
             event: &ParsedEvent,
-        ) -> rusqlite::Result<bool> {
+        ) -> rusqlite::Result<Vec<String>> {
             if event.envelope().id == "new" {
                 Err(rusqlite::Error::InvalidQuery)
             } else {
-                Ok(true)
+                Ok(vec![])
             }
         }
         fn allowance_ms(&self, _: &Transaction<'_>, _: &str) -> rusqlite::Result<i64> {
@@ -448,7 +530,10 @@ async fn admission_sequence_survives_deleting_newest_event() {
         )
         .await
         .unwrap();
-    assert_eq!(*result.lock().unwrap(), vec![Outcome::Admitted(11)]);
+    assert_eq!(
+        *result.lock().unwrap(),
+        vec![Admission::Admitted { admission_id: 11 }]
+    );
     let db = open_reader(&store.path).unwrap();
     assert_eq!(
         db.query_row(
@@ -559,9 +644,9 @@ fn admission_atomic_across_process_stop() {
         assert_eq!(
             *ack.lock().unwrap(),
             vec![if stage == "before" {
-                Outcome::Admitted(1)
+                Admission::Admitted { admission_id: 1 }
             } else {
-                Outcome::Duplicate(1)
+                Admission::Duplicate { admission_id: 1 }
             }]
         );
         let db = open_reader(&store.path).unwrap();

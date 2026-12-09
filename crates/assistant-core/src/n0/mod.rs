@@ -8,6 +8,7 @@
 
 pub mod check;
 pub mod diagnostics;
+pub mod eval;
 pub mod schema;
 pub mod syntax;
 pub mod value;

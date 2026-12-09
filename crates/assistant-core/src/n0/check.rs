@@ -90,7 +90,7 @@ fn path(expr: &Expr) -> Option<Path> {
                 Kind::Str(key) => Segment::Key(key.clone()),
                 Kind::Int(i) => Segment::Index(*i),
                 Kind::Neg(inner) => match inner.kind {
-                    Kind::Int(i) => Segment::Index(-i),
+                    Kind::Int(i) => Segment::Index(i.checked_neg()?),
                     _ => return None,
                 },
                 _ => return None,

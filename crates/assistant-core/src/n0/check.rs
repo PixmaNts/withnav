@@ -12,7 +12,7 @@
 
 use super::diagnostics::{Code, Diagnostic, Span};
 use super::schema::Type;
-use super::syntax::{CmpOp, Expr, KEYWORDS, Kind};
+use super::syntax::{CmpOp, Expr, Function, KEYWORDS, Kind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Names the parser resolves itself, so a visible result cannot take them: CPython would read
@@ -135,6 +135,10 @@ fn text(ty: &Type) -> bool {
     matches!(ty, Type::Str | Type::Enum(_))
 }
 
+fn day_like(ty: &Type) -> bool {
+    matches!(ty, Type::Str | Type::Enum(_) | Type::Date | Type::DateTime)
+}
+
 /// Same-type operands, as technical specification 05 §1.3 requires; integers and numbers are
 /// both numbers.
 fn comparable(a: &Type, b: &Type, ordering: bool) -> bool {
@@ -251,9 +255,38 @@ impl Checker {
                 }
                 Type::Bool
             }
-            Kind::IfElse { .. } | Kind::Call { .. } | Kind::Quantifier { .. } => {
-                let message = "calls, conditional expressions and any()/all() are not checked yet";
-                return Err(Diagnostic::new(Code::Type, message, span));
+            Kind::IfElse { test, body, orelse } => {
+                self.boolean(test, facts)?;
+                let body_ty = self.ty(body, facts)?;
+                let else_ty = self.ty(orelse, facts)?;
+                join(body_ty, else_ty).ok_or_else(|| {
+                    let message = "both branches of a conditional must have the same type";
+                    Diagnostic::new(Code::Type, message, span)
+                })?
+            }
+            Kind::Call {
+                function,
+                receiver,
+                args,
+            } => self.call(*function, receiver.as_deref(), args, span, facts)?,
+            Kind::Quantifier {
+                element, var, iter, ..
+            } => {
+                let item = match self.value(iter, facts)? {
+                    Type::List(item) => *item,
+                    other => {
+                        return Err(mismatch(
+                            iter.span,
+                            "any() and all() iterate a list",
+                            &other,
+                        ));
+                    }
+                };
+                let mut inner = Checker {
+                    names: self.names.clone(),
+                };
+                inner.names.insert(var.clone(), item);
+                inner.boolean(element, facts)?
             }
             Kind::List(_) => {
                 let message = "a list is only allowed right after `in`";
@@ -360,6 +393,120 @@ impl Checker {
         }
         Ok(())
     }
+
+    fn call(
+        &self,
+        function: Function,
+        receiver: Option<&Expr>,
+        args: &[Expr],
+        span: Span,
+        facts: &Facts,
+    ) -> Result<Type, Diagnostic> {
+        let accept = |expr: &Expr, ok: fn(&Type) -> bool, what: &str| -> Result<Type, Diagnostic> {
+            let ty = self.value(expr, facts)?;
+            if ok(&ty) {
+                Ok(ty)
+            } else {
+                Err(mismatch(expr.span, what, &ty))
+            }
+        };
+        let subject = receiver
+            .or(args.first())
+            .ok_or_else(|| Diagnostic::new(Code::Call, "missing argument", span))?;
+        Ok(match function {
+            Function::Len => {
+                accept(
+                    subject,
+                    |t| text(t) || matches!(t, Type::List(_)),
+                    "len() needs a str or a list",
+                )?;
+                Type::Int
+            }
+            Function::Abs => accept(subject, numeric, "abs() needs a number")?,
+            Function::Round => {
+                accept(subject, numeric, "round() needs a number")?;
+                Type::Int
+            }
+            Function::Str => {
+                let what = "str() of other values may print differently from CPython; it takes \
+                    a str, an int or a bool";
+                accept(
+                    subject,
+                    |t| text(t) || matches!(t, Type::Int | Type::Bool),
+                    what,
+                )?;
+                Type::Str
+            }
+            Function::Int => {
+                accept(
+                    subject,
+                    |t| text(t) || numeric(t),
+                    "int() needs a str or a number",
+                )?;
+                Type::Int
+            }
+            Function::Lower | Function::Upper => {
+                accept(subject, text, "this method needs a str")?;
+                Type::Str
+            }
+            Function::StartsWith | Function::EndsWith => {
+                accept(subject, text, "this method needs a str")?;
+                for arg in args {
+                    accept(arg, text, "the prefix or suffix must be a str")?;
+                }
+                Type::Bool
+            }
+            Function::DatesDay => {
+                accept(
+                    subject,
+                    day_like,
+                    "dates.day() needs a date, a datetime or an ISO string",
+                )?;
+                Type::Date
+            }
+            Function::DatesDaysBetween | Function::DatesWeekday => {
+                for arg in args {
+                    accept(
+                        arg,
+                        day_like,
+                        "dates functions need a date, a datetime or an ISO string",
+                    )?;
+                }
+                Type::Int
+            }
+            Function::DatesHour => {
+                let ok = |t: &Type| text(t) || *t == Type::DateTime;
+                accept(
+                    subject,
+                    ok,
+                    "dates.hour() needs a datetime or an ISO string",
+                )?;
+                Type::Int
+            }
+        })
+    }
+}
+
+/// The type of a conditional expression whose branches have types `a` and `b`.
+fn join(a: Type, b: Type) -> Option<Type> {
+    let unwrap = |t: Type| match t {
+        Type::Optional(inner) => (*inner, true),
+        Type::None => (Type::None, true),
+        t => (t, false),
+    };
+    let ((a, a_opt), (b, b_opt)) = (unwrap(a), unwrap(b));
+    let joined = match (a, b) {
+        (Type::None, t) | (t, Type::None) => t,
+        (a, b) if a == b => a,
+        (a, b) if numeric(&a) && numeric(&b) => Type::Number,
+        (a, b) if text(&a) && text(&b) => Type::Str,
+        _ => return None,
+    };
+    Some(if a_opt || b_opt {
+        joined.optional()
+    } else {
+        joined
+    })
 }
 
 #[cfg(test)]
@@ -443,6 +590,11 @@ mod tests {
             ),
             ("'a' + 'b' == 'ab'", Code::Type, "arithmetic needs numbers"),
             ("not 1", Code::Type, "need a bool, not int"),
+            (
+                "len(fields.items)",
+                Code::Type,
+                "a condition must be a bool, not int",
+            ),
             ("1 in [True]", Code::Type, "cannot compare int with bool"),
             (
                 "fields.items[0] is fields.items[1]",
@@ -466,9 +618,26 @@ mod tests {
             ),
             ("fields.supplier == None", Code::Type, "using `is None`"),
             (
+                "str(fields.items[0].tax) == str(dates.day(now))",
+                Code::Type,
+                "str() of other values",
+            ),
+            (
+                "dates.hour(dates.day(now)) > 3",
+                Code::Type,
+                "dates.hour() needs",
+            ),
+            (
                 "now > '2026-12-08'",
                 Code::Type,
                 "cannot compare datetime with str",
+            ),
+            ("(1 if tasks else 'a') == 1", Code::Type, "need a bool"),
+            ("(1 if True else 'a') == 1", Code::Type, "same type"),
+            (
+                "any(t for t in tasks)",
+                Code::Type,
+                "need a bool, not object",
             ),
             (
                 "fields.paid in fields.items",
@@ -496,9 +665,14 @@ mod tests {
         assert_eq!(positioned.span, Span::new(28, 41));
         assert_eq!(positioned.path, "steps[2].when");
         for text in [
+            "abs(-1) == 1",
             "-7 // 2 == -4 and 7 / 2 > 3 and 2 * 3 % 4 == 2",
             "fields.state < 'm' and fields.state in 'updown' and fields.state == 'up'",
             "fields.state in ['up'] and fields.state != 'down'",
+            "round(1) == int('1') and str(1) == '1' and fields['from'].upper().endswith('B')",
+            "dates.days_between(now, fields.items[0].tax) <= 3 and dates.weekday(now) < 5",
+            "any(not t.late for t in tasks) and tasks[-1].late",
+            "(fields.supplier if fields.paid is not None else None) is None",
         ] {
             run(text).unwrap_or_else(|d| panic!("{text}: {d}"));
         }
@@ -514,6 +688,12 @@ mod tests {
                 "{name}"
             );
         }
+        let expr = parse(
+            "fields.ratio if fields.ratio is not None else 1",
+            &Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(check(&expr, &scope()).unwrap(), Type::Number.optional());
         let expr = parse("fields.supplier", &Limits::default()).unwrap();
         assert_eq!(check(&expr, &scope()).unwrap(), Type::Str.optional());
     }

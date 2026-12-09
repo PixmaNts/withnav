@@ -153,6 +153,18 @@ def main():
         assert reopened["tasks"][0]["status"] == "open" and reopened["tasks"][0]["closed_at"] is None
         assert request(port, "/api/tasks/task-1/reopen", {}) == reopened
         closed = request(port, "/api/tasks/task-1/done", {})
+        # The owner disables the workflow: it no longer runs, and its runs stay counted.
+        assert "workflow_toggle" in closed["capabilities"]
+        assert closed["workflows"][0]["enabled"] and closed["workflows"][0]["run_count"] == 1
+        off = request(port, "/api/workflows/invoice-over-100/disable", {})
+        assert off["workflows"][0]["enabled"] is False
+        assert request(port, "/api/workflows/invoice-over-100/disable", {}) == off
+        request(port, "/api/workflows/nope/disable", {}, 404)
+        request(port, "/api/run", {"kind": "invoice", "payload": {"amount": 125, "vendor": "Acme"}}, 409)
+        assert request(port, "/api/state") == off
+        on = request(port, "/api/workflows/invoice-over-100/enable", {})
+        assert on["workflows"][0]["enabled"] and on["workflows"][0]["last_run_at"]
+        off = request(port, "/api/workflows/invoice-over-100/disable", {})
     finally:
         stop(proc)
 
@@ -162,10 +174,12 @@ def main():
     proc = start(port, None, state)
     try:
         restored = request(port, "/api/state")
-        assert restored["workflows"] == [VALID]
+        definition = {k: v for k, v in restored["workflows"][0].items() if k not in ("enabled", "last_run_at", "run_count")}
+        assert len(restored["workflows"]) == 1 and definition == VALID
         assert restored["tasks"][0]["title"] == "Payer la facture" and len(restored["outbox"]) == 1
         assert restored["trace"][-1]["status"] == "final_state"
         assert restored["tasks"] == closed["tasks"]
+        assert restored["workflows"] == off["workflows"]
         assert restored["capabilities"].count("task_actions") == 1
     finally:
         stop(proc)
@@ -188,7 +202,7 @@ def main():
     finally:
         stop(proc)
         model.shutdown()
-    print("PASS: no model, retry, approve/run, task done/reopen, restart restore, invalid refusal, valid refusal, and secret exclusion")
+    print("PASS: no model, retry, approve/run, task done/reopen, workflow disable/enable, restart restore, invalid refusal, valid refusal, and secret exclusion")
 
 
 if __name__ == "__main__":

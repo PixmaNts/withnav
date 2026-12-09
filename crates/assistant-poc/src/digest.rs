@@ -89,7 +89,7 @@ pub(crate) mod tests {
 
     pub(crate) struct Harness {
         pub(crate) shared: Shared,
-        fake: Fake,
+        pub(crate) fake: Fake,
         clock: Arc<Mutex<OffsetDateTime>>,
     }
 

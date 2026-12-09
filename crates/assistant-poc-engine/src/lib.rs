@@ -5,7 +5,7 @@
 //! The engine knows nothing of HTTP, mail or persistence: the server hands it a [`State`], and
 //! saves and serves what the run left in it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use assistant_core::n0::{
     check::{Scope, check, check_condition},
@@ -36,7 +36,7 @@ pub struct Step {
     pub args: JsonValue,
 }
 
-/// What a run reads and changes: the active workflows (one per event kind), the simulated
+/// What a run reads and changes: the approved workflows (one per event kind), the simulated
 /// notifications and tasks, which accumulate across runs, and the trace of the last run only.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct State {
@@ -44,6 +44,59 @@ pub struct State {
     pub outbox: Vec<JsonValue>,
     pub tasks: Vec<JsonValue>,
     pub trace: Vec<JsonValue>,
+    /// The event kinds whose workflow the owner disabled. Kept beside the workflows rather than
+    /// in [`Workflow`], whose definition comes from the model: a definition carrying its own
+    /// switch is refused by `deny_unknown_fields`, so only the owner can turn a workflow off or
+    /// on. Not serialized: the server shows it as `enabled` on each workflow.
+    #[serde(skip)]
+    pub disabled: BTreeSet<String>,
+}
+
+/// What [`run`] did with an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The workflow of that kind ran, successfully or not (see the trace).
+    Ran,
+    /// The workflow of that kind is disabled: nothing ran and the state is untouched, trace
+    /// included.
+    Disabled,
+    /// No workflow handles that kind; the trace says so.
+    NoWorkflow,
+}
+
+/// Whether the workflow of `kind` may run: approved workflows are enabled until the owner
+/// disables them.
+pub fn is_enabled(state: &State, kind: &str) -> bool {
+    !state.disabled.contains(kind)
+}
+
+/// The owner turns the workflow of `kind` on or off. Returns whether that changed anything, so
+/// that asking for the current setting is a no-op the caller does not log.
+pub fn set_enabled(state: &mut State, kind: &str, enabled: bool) -> bool {
+    if enabled {
+        state.disabled.remove(kind)
+    } else {
+        state.disabled.insert(kind.to_owned())
+    }
+}
+
+/// Puts `workflow` in place of the one of its kind, if any. A newly approved workflow starts
+/// enabled: approving it is the owner's choice to run it.
+pub fn install(state: &mut State, workflow: Workflow) {
+    state.workflows.retain(|w| w.kind != workflow.kind);
+    state.disabled.remove(&workflow.kind);
+    state.workflows.push(workflow);
+}
+
+/// The kinds of the approved workflows whose `id` is `id`. Ids come from model proposals and
+/// are not unique across kinds, so a caller naming a workflow by id must handle several.
+pub fn kinds_with_id(state: &State, id: &str) -> Vec<String> {
+    state
+        .workflows
+        .iter()
+        .filter(|w| w.id == id)
+        .map(|w| w.kind.clone())
+        .collect()
 }
 
 /// The owner marks the task `id` done (`done`) or open again, outside any workflow run: no
@@ -194,13 +247,23 @@ pub fn validate(workflow: &Workflow) -> Vec<String> {
     errors
 }
 
-/// Runs `payload` as an event of `kind` through the active workflow of that kind. Replaces the
+/// Runs `payload` as an event of `kind` through the approved workflow of that kind. Replaces the
 /// trace with this run's steps, ended by a `final_state` entry; a validation, evaluation or tool
-/// error is traced and stops the run, keeping the effects of the steps before it.
-pub fn run(state: &mut State, kind: &str, payload: &JsonValue) {
+/// error is traced and stops the run, keeping the effects of the steps before it. A disabled
+/// workflow does not run and leaves the state as it was.
+pub fn run(state: &mut State, kind: &str, payload: &JsonValue) -> Outcome {
+    let found = state.workflows.iter().any(|w| w.kind == kind);
+    if found && !is_enabled(state, kind) {
+        return Outcome::Disabled;
+    }
     state.trace.clear();
     run_inner(state, kind, payload);
     finish(state);
+    if found {
+        Outcome::Ran
+    } else {
+        Outcome::NoWorkflow
+    }
 }
 
 fn run_inner(state: &mut State, kind: &str, payload: &JsonValue) {
@@ -514,6 +577,51 @@ mod tests {
         // A reopened task can still be completed by a workflow.
         run(&mut state, "receipt", &json!({"task_id": "task-1"}));
         assert_eq!(state.tasks[0]["status"], "done");
+    }
+
+    #[test]
+    fn a_disabled_workflow_never_runs_and_a_new_approval_enables_it() {
+        let mut state = with_examples();
+        let event = json!({"amount": 125, "vendor": "Acme"});
+        assert_eq!(run(&mut state, "invoice", &event), Outcome::Ran);
+        let before = (
+            state.outbox.clone(),
+            state.tasks.clone(),
+            state.trace.clone(),
+        );
+        assert!(set_enabled(&mut state, "invoice", false));
+        assert!(!set_enabled(&mut state, "invoice", false));
+        assert!(!is_enabled(&state, "invoice") && is_enabled(&state, "receipt"));
+        assert_eq!(run(&mut state, "invoice", &event), Outcome::Disabled);
+        assert_eq!(
+            (
+                state.outbox.clone(),
+                state.tasks.clone(),
+                state.trace.clone()
+            ),
+            before
+        );
+        assert_eq!(run(&mut state, "mail", &json!({})), Outcome::NoWorkflow);
+        assert!(set_enabled(&mut state, "invoice", true));
+        assert!(!set_enabled(&mut state, "invoice", true));
+        assert_eq!(run(&mut state, "invoice", &event), Outcome::Ran);
+        set_enabled(&mut state, "invoice", false);
+        let replacement = state.workflows[0].clone();
+        install(&mut state, replacement);
+        assert_eq!(state.workflows.len(), 2);
+        assert!(is_enabled(&state, "invoice"));
+        assert_eq!(
+            kinds_with_id(&state, &state.workflows[0].id.clone()).len(),
+            1
+        );
+        assert!(kinds_with_id(&state, "nope").is_empty());
+    }
+
+    #[test]
+    fn a_definition_cannot_carry_its_own_switch() {
+        let mut definition = serde_json::to_value(&examples()[0]).unwrap();
+        definition["enabled"] = json!(false);
+        assert!(serde_json::from_value::<Workflow>(definition).is_err());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! events each change adds to the log the morning digest reads.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -17,7 +17,6 @@ use crate::{AppState, ServerState, Workflow, engine, mail};
 pub struct Checkpoint {
     app: AppState,
     processed: HashSet<(u64, String)>,
-    revisions: HashMap<String, u64>,
     latest_approved: Option<(String, u64)>,
 }
 
@@ -28,6 +27,7 @@ impl ServerState {
         let snapshot = store.load().map_err(|e| e.to_string())?;
         let mut workflows = Vec::with_capacity(snapshot.workflows.len());
         let mut revisions = HashMap::new();
+        let mut disabled = BTreeSet::new();
         for stored in snapshot.workflows {
             let workflow: Workflow = serde_json::from_value(stored.definition)
                 .map_err(|e| format!("stored workflow {}: {e}", stored.kind))?;
@@ -40,6 +40,9 @@ impl ServerState {
                 ));
             }
             revisions.insert(workflow.kind.clone(), stored.revision);
+            if !stored.enabled {
+                disabled.insert(workflow.kind.clone());
+            }
             workflows.push(workflow);
         }
         let mails = snapshot
@@ -56,15 +59,16 @@ impl ServerState {
                     outbox: snapshot.notifications,
                     tasks: snapshot.tasks,
                     trace: snapshot.trace,
+                    disabled,
                 },
                 model_configured,
                 mails,
                 times: Times::default(),
+                revisions,
             },
             generation: snapshot.generation,
             pending: None,
             processed: snapshot.processed.into_iter().collect(),
-            revisions,
             latest_approved: snapshot.latest_approved.map(|a| (a.kind, a.revision)),
             store: Some(store),
             clock: Arc::new(OffsetDateTime::now_utc),
@@ -77,7 +81,6 @@ impl ServerState {
         Checkpoint {
             app: self.app.clone(),
             processed: self.processed.clone(),
-            revisions: self.revisions.clone(),
             latest_approved: self.latest_approved.clone(),
         }
     }
@@ -114,7 +117,6 @@ impl ServerState {
         if let Err(error) = store.save(&snapshot, &events) {
             self.app = checkpoint.app;
             self.processed = checkpoint.processed;
-            self.revisions = checkpoint.revisions;
             self.latest_approved = checkpoint.latest_approved;
             return Err(format!(
                 "L'état n'a pas pu être enregistré ; l'action est annulée : {error}"
@@ -143,8 +145,9 @@ impl ServerState {
                 .iter()
                 .map(|workflow| StoredWorkflow {
                     kind: workflow.kind.clone(),
-                    revision: self.revisions.get(&workflow.kind).copied().unwrap_or(0),
+                    revision: self.app.revision(&workflow.kind),
                     definition: serde_json::to_value(workflow).expect("workflow is serializable"),
+                    enabled: engine::is_enabled(&self.app.engine, &workflow.kind),
                 })
                 .collect(),
             mails: self

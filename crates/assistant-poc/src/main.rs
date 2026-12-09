@@ -37,22 +37,61 @@ pub struct AppState {
     /// (which the digest reads) stay as the engine wrote them; [`AppState::view`] adds them.
     #[serde(skip)]
     pub times: assistant_poc_store::Times,
+    /// The revision (proposal id) each approved workflow kind was approved under: it keys the
+    /// replay marks and the run counts, since workflow ids are not unique.
+    #[serde(skip)]
+    pub revisions: HashMap<String, u64>,
 }
 
 /// The optional features this server implements, listed in every state response so the page shows
 /// a control only when the server behind it supports it (an older server sends no list, which the
 /// page reads as none). Only ever extended: removing an entry hides a control existing pages rely on.
-pub const CAPABILITIES: &[&str] = &["task_actions"];
+pub const CAPABILITIES: &[&str] = &["task_actions", "workflow_toggle"];
 
 impl AppState {
-    /// The state as every route returns it: the saved entries, the times the event log recorded
-    /// for them (see [`assistant_poc_store::Times`]) and the server's [`CAPABILITIES`].
+    /// The state as every route returns it: the saved entries, the owner's switch on each
+    /// workflow, the times the event log recorded for them (see [`assistant_poc_store::Times`])
+    /// and the server's [`CAPABILITIES`].
     pub fn view(&self) -> JsonValue {
         let mut view = serde_json::to_value(self).expect("state is serializable");
         let ids: Vec<&str> = self.mails.iter().map(mail::MailResult::id).collect();
-        self.times.annotate(&mut view, &ids);
+        let revisions: Vec<u64> = self
+            .engine
+            .workflows
+            .iter()
+            .map(|w| self.revision(&w.kind))
+            .collect();
+        if let Some(workflows) = view["workflows"].as_array_mut() {
+            for (workflow, served) in self.engine.workflows.iter().zip(workflows) {
+                served["enabled"] = json!(engine::is_enabled(&self.engine, &workflow.kind));
+            }
+        }
+        self.times.annotate(&mut view, &ids, &revisions);
         view["capabilities"] = json!(CAPABILITIES);
         view
+    }
+
+    /// The revision the workflow of `kind` was approved under; 0 only for a workflow saved
+    /// without one, which no proposal id can equal.
+    pub fn revision(&self, kind: &str) -> u64 {
+        self.revisions.get(kind).copied().unwrap_or(0)
+    }
+
+    /// The `workflow_run` event for the run of the workflow of `kind` that just ended: it counts
+    /// every invocation, failed or not, and `error` says which.
+    pub fn run_event(&self, kind: &str) -> (&'static str, JsonValue) {
+        let id = self
+            .engine
+            .workflows
+            .iter()
+            .find(|w| w.kind == kind)
+            .map(|w| w.id.clone());
+        let error = self.engine.trace.iter().any(|e| e["status"] == "error");
+        (
+            "workflow_run",
+            json!({"kind": kind, "revision": self.revision(kind), "workflow_id": id,
+                "error": error}),
+        )
     }
 }
 
@@ -68,7 +107,6 @@ struct ServerState {
     generation: u64,
     pending: Option<Pending>,
     processed: HashSet<(u64, String)>,
-    revisions: HashMap<String, u64>,
     latest_approved: Option<(String, u64)>,
     /// `None` only in tests that do not exercise persistence; `main` always opens the store.
     store: Option<assistant_poc_store::Store>,
@@ -111,8 +149,13 @@ async fn run(
     }
     let mut state = shared.state.lock().expect("state lock poisoned");
     let checkpoint = state.checkpoint();
-    engine::run(&mut state.app.engine, &request.kind, &request.payload);
-    if let Err(error) = state.persist(checkpoint, "manual", Vec::new()) {
+    let mut runs = Vec::new();
+    match engine::run(&mut state.app.engine, &request.kind, &request.payload) {
+        engine::Outcome::Disabled => return workflow_disabled(),
+        engine::Outcome::Ran => runs.push(state.app.run_event(&request.kind)),
+        engine::Outcome::NoWorkflow => {}
+    }
+    if let Err(error) = state.persist(checkpoint, "manual", runs) {
         return persist_failed(error);
     }
     (StatusCode::OK, Json(state.app.view()))
@@ -291,13 +334,8 @@ async fn decide(
     if approve && let Some(workflow) = pending.workflow {
         let checkpoint = state.checkpoint();
         let kind = workflow.kind.clone();
-        state
-            .app
-            .engine
-            .workflows
-            .retain(|w| w.kind != workflow.kind);
-        state.app.engine.workflows.push(workflow.clone());
-        state.revisions.insert(kind.clone(), pending.id);
+        engine::install(&mut state.app.engine, workflow.clone());
+        state.app.revisions.insert(kind.clone(), pending.id);
         state.latest_approved = Some((kind, pending.id));
         if let Err(error) = state.persist(checkpoint, "approval", Vec::new()) {
             // Keep the proposal so that approval can be retried once the file is writable again.
@@ -310,6 +348,69 @@ async fn decide(
         }
     }
     (StatusCode::OK, Json(state.app.view()))
+}
+
+/// The answer to a request that would run a workflow the owner disabled: nothing ran.
+pub(crate) fn workflow_disabled() -> (StatusCode, Json<JsonValue>) {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({"error":"Ce workflow est désactivé ; activez-le pour l'exécuter."})),
+    )
+}
+
+/// `POST /api/workflows/{id}/enable` and `/disable`: the owner turns a workflow on or off. The
+/// id must name exactly one approved workflow (404 if none, 409 with `kinds` if several, since
+/// ids are not unique). Asking for the current setting changes and logs nothing; a real change
+/// is saved with a `workflow_enabled` or `workflow_disabled` event tagged `owner`. The revision
+/// and the replay marks stay as they are, so enabling again acts only on mails not yet processed.
+async fn set_workflow(shared: Shared, id: String, enabled: bool) -> (StatusCode, Json<JsonValue>) {
+    let mut state = shared.state.lock().expect("state lock poisoned");
+    let kinds = engine::kinds_with_id(&state.app.engine, &id);
+    let kind = match kinds.as_slice() {
+        [] => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"Aucun workflow approuvé ne porte cet identifiant."})),
+            );
+        }
+        [kind] => kind.clone(),
+        _ => {
+            return (
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"error":"Plusieurs workflows portent cet identifiant.",
+                    "kinds": kinds}),
+                ),
+            );
+        }
+    };
+    let checkpoint = state.checkpoint();
+    if engine::set_enabled(&mut state.app.engine, &kind, enabled) {
+        let event = if enabled {
+            "workflow_enabled"
+        } else {
+            "workflow_disabled"
+        };
+        let data = json!({"kind": kind, "revision": state.app.revision(&kind), "workflow_id": id});
+        if let Err(error) = state.persist(checkpoint, "owner", vec![(event, data)]) {
+            return persist_failed(error);
+        }
+    }
+    (StatusCode::OK, Json(state.app.view()))
+}
+
+async fn workflow_enable(
+    State(shared): State<Shared>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    set_workflow(shared, id, true).await
+}
+
+async fn workflow_disable(
+    State(shared): State<Shared>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    set_workflow(shared, id, false).await
 }
 
 fn persist_failed(error: String) -> (StatusCode, Json<JsonValue>) {
@@ -364,6 +465,8 @@ fn app(shared: Shared) -> Router {
         .route("/api/digest", post(digest::digest))
         .route("/api/tasks/{id}/done", post(task_done))
         .route("/api/tasks/{id}/reopen", post(task_reopen))
+        .route("/api/workflows/{id}/enable", post(workflow_enable))
+        .route("/api/workflows/{id}/disable", post(workflow_disable))
         .layer(middleware::from_fn(no_store))
         .with_state(shared)
 }

@@ -769,3 +769,282 @@ async fn every_state_response_lists_task_actions_once() {
     assert_eq!(status, StatusCode::OK, "{body}");
     check(&body["app"]);
 }
+
+/// `(kind, revision, source, error)` of every logged workflow run, in recording order.
+fn logged_runs(path: &std::path::Path) -> Vec<(String, i64, String, bool)> {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .prepare(
+            "SELECT json_extract(data, '$.kind'), json_extract(data, '$.revision'),
+                 json_extract(data, '$.source'), json_extract(data, '$.error')
+             FROM events WHERE kind = 'workflow_run' ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn count_events(path: &std::path::Path, kind: &str) -> i64 {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM events WHERE kind = ?1", [kind], |r| {
+            r.get(0)
+        })
+        .unwrap()
+}
+
+/// The workflow of `kind` in a served state.
+fn workflow<'a>(state: &'a Value, kind: &str) -> &'a Value {
+    state["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["kind"] == kind)
+        .unwrap_or_else(|| panic!("no {kind} workflow in {state}"))
+}
+
+fn every_mail() -> Value {
+    json!({"id": "every-mail", "name": "Tout mail", "kind": "mail",
+        "schema": {"type": "object", "required": ["subject"],
+            "properties": {"subject": {"type": "string"}}},
+        "steps": [{"id": "tell", "when": null, "tool": "notify",
+            "args": {"owner": "owner", "text": {"n0": "fields.subject"}}}]})
+}
+
+#[tokio::test]
+async fn a_disabled_workflow_never_runs_and_enabling_it_acts_only_on_unprocessed_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    h.approve(every_mail()).await;
+    h.approve(invoice_workflow()).await;
+    h.approve(receipt_workflow()).await;
+    let base = serve(&h).await;
+    let state = get_state(&base).await;
+    assert!(
+        state["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("workflow_toggle"))
+    );
+    for w in state["workflows"].as_array().unwrap() {
+        assert_eq!(w["enabled"], true);
+        assert_eq!(w["run_count"], 0);
+        assert_eq!(w["last_run_at"], Value::Null);
+    }
+    for path in ["/api/workflows/nope/disable", "/api/workflows/nope/enable"] {
+        let (status, _) = post(&base, path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(get_state(&base).await, state);
+
+    // A manual run counts, and so does one that fails (no vendor).
+    let t1 = NOW - Duration::hours(10);
+    h.at(t1);
+    let invoice_event = r#"{"kind":"invoice","payload":{"amount":5,"vendor":"Acme"}}"#;
+    let (status, _) = post(&base, "/api/run", Some(invoice_event)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, state) = post(
+        &base,
+        "/api/run",
+        Some(r#"{"kind":"invoice","payload":{"amount":5}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["trace"][0]["status"], "error");
+    assert_eq!(workflow(&state, "invoice")["run_count"], 2);
+    assert_eq!(workflow(&state, "invoice")["last_run_at"], rfc(t1));
+
+    // Disabled, twice: one change, one event, the same answer.
+    h.at(NOW - Duration::hours(9));
+    let (status, disabled) = post(&base, "/api/workflows/invoice/disable", None).await;
+    assert_eq!(status, StatusCode::OK, "{disabled}");
+    assert_eq!(workflow(&disabled, "invoice")["enabled"], false);
+    assert_eq!(workflow(&disabled, "mail")["enabled"], true);
+    let (_, again) = post(&base, "/api/workflows/invoice/disable", None).await;
+    assert_eq!(again, disabled);
+    assert_eq!(count_events(&path, "workflow_disabled"), 1);
+
+    // Never runs: manual run refused with nothing changed, mail and replay skip it.
+    let (status, _) = post(&base, "/api/run", Some(invoice_event)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(get_state(&base).await, disabled);
+    let t3 = NOW - Duration::hours(8);
+    h.at(t3);
+    let bill = || account_mail("i@acme", "Facture Acme", NOW - Duration::hours(12), "");
+    h.read(vec![(bill(), invoice("Acme", 42.0))]).await;
+    let state = get_state(&base).await;
+    assert_eq!(
+        state["tasks"].as_array().unwrap().len(),
+        1,
+        "only the manual run's task"
+    );
+    assert_eq!(workflow(&state, "invoice")["run_count"], 2);
+    assert_eq!(workflow(&state, "mail")["run_count"], 1);
+    assert_eq!(workflow(&state, "mail")["last_run_at"], rfc(t3));
+    let (status, _) = post(&base, "/api/replay", Some(r#"{"workflow_id":"invoice"}"#)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = post(&base, "/api/replay", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["runs"], 0);
+    assert!(
+        body["workflows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["kind"] != "invoice")
+    );
+
+    // The switch survives a restart, with the same counts and times.
+    let live = get_state(&base).await;
+    drop(h);
+    let h = Harness::new(&path, NOW).await;
+    let base = serve(&h).await;
+    assert_eq!(get_state(&base).await["workflows"], live["workflows"]);
+
+    // Enabled again: replay acts on the mail it skipped, once; the mail workflow, disabled and
+    // enabled meanwhile, does not act again on the mail it already processed.
+    post(&base, "/api/workflows/every-mail/disable", None).await;
+    post(&base, "/api/workflows/every-mail/enable", None).await;
+    let t4 = NOW - Duration::hours(4);
+    h.at(t4);
+    let (_, state) = post(&base, "/api/workflows/invoice/enable", None).await;
+    assert_eq!(workflow(&state, "invoice")["enabled"], true);
+    let (_, body) = post(&base, "/api/replay", None).await;
+    assert_eq!(body["runs"], 1, "{body}");
+    assert_eq!(body["app"]["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(workflow(&body["app"], "invoice")["run_count"], 3);
+    assert_eq!(workflow(&body["app"], "invoice")["last_run_at"], rfc(t4));
+    assert_eq!(workflow(&body["app"], "mail")["run_count"], 1);
+    let (_, body) = post(&base, "/api/replay", None).await;
+    assert_eq!(body["runs"], 0);
+
+    // The clock set back: the latest run in recording order is the one shown.
+    let t5 = NOW - Duration::hours(6);
+    h.at(t5);
+    let (_, state) = post(&base, "/api/run", Some(invoice_event)).await;
+    assert_eq!(workflow(&state, "invoice")["last_run_at"], rfc(t5));
+    assert_eq!(workflow(&state, "invoice")["run_count"], 4);
+
+    // Every invocation is logged with its revision and cause; the ids are approval order.
+    let runs = logged_runs(&path);
+    let run = |kind: &str, revision: i64, source: &str, error: bool| {
+        (kind.to_owned(), revision, source.to_owned(), error)
+    };
+    assert_eq!(
+        runs,
+        [
+            run("invoice", 2, "manual", false),
+            run("invoice", 2, "manual", true),
+            run("mail", 1, "mail", false),
+            run("invoice", 2, "replay", false),
+            run("invoice", 2, "manual", false),
+        ]
+    );
+
+    // Live and restarted states agree.
+    drop(h);
+    let again = Harness::new(&path, NOW).await;
+    assert_eq!(
+        get_state(&serve(&again).await).await["workflows"],
+        state["workflows"]
+    );
+}
+
+#[tokio::test]
+async fn a_shared_id_is_refused_and_a_replacement_starts_enabled_with_its_own_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    h.approve(invoice_workflow()).await;
+    let base = serve(&h).await;
+    let event = r#"{"kind":"invoice","payload":{"amount":5,"vendor":"Acme"}}"#;
+    post(&base, "/api/run", Some(event)).await;
+    post(&base, "/api/workflows/invoice/disable", None).await;
+    let mut twin = every_mail();
+    twin["id"] = json!("invoice");
+    h.approve(twin).await;
+    let before = get_state(&base).await;
+    for path in [
+        "/api/workflows/invoice/enable",
+        "/api/workflows/invoice/disable",
+    ] {
+        let (status, body) = post(&base, path, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["kinds"], json!(["invoice", "mail"]));
+    }
+    assert_eq!(get_state(&base).await, before);
+    // A newly approved invoice workflow replaces the disabled one: enabled, never run.
+    h.approve(invoice_workflow()).await;
+    let state = get_state(&base).await;
+    assert_eq!(workflow(&state, "invoice")["enabled"], true);
+    assert_eq!(workflow(&state, "invoice")["run_count"], 0);
+    assert_eq!(workflow(&state, "invoice")["last_run_at"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_failed_toggle_is_undone_and_older_files_load_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("state");
+    let path = folder.join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    h.approve(invoice_workflow()).await;
+    let base = serve(&h).await;
+    let before = get_state(&base).await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::write(folder.join("probe"), b"").is_ok() {
+        // Running as root: directory permissions do not apply, nothing to observe.
+        return;
+    }
+    let (status, _) = post(&base, "/api/workflows/invoice/disable", None).await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(get_state(&base).await, before);
+    // It still runs, and still after a restart.
+    let event = r#"{"kind":"invoice","payload":{"amount":5,"vendor":"Acme"}}"#;
+    assert_eq!(post(&base, "/api/run", Some(event)).await.0, StatusCode::OK);
+    drop(h);
+    // A file from before the switch existed: no column, every workflow enabled.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("ALTER TABLE workflows DROP COLUMN enabled;")
+        .unwrap();
+    let h = Harness::new(&path, NOW).await;
+    let state = get_state(&serve(&h).await).await;
+    assert_eq!(workflow(&state, "invoice")["enabled"], true);
+    assert_eq!(workflow(&state, "invoice")["run_count"], 1);
+}
+
+#[tokio::test]
+async fn a_proposal_cannot_switch_itself_off_or_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    let mut flagged = invoice_workflow();
+    flagged["enabled"] = json!(false);
+    let answer = json!({"explanation": "Facture", "workflow": flagged}).to_string();
+    h.fake.answer(&answer);
+    h.fake.answer(&answer);
+    let (status, proposal) = post(
+        &base,
+        "/api/propose",
+        Some(r#"{"message":"Préviens-moi des factures"}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !proposal["errors"].as_array().unwrap().is_empty(),
+        "{proposal}"
+    );
+    let decision = json!({"proposal_id": proposal["proposal_id"]}).to_string();
+    let (status, _) = post(&base, "/api/approve", Some(&decision)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        get_state(&base).await["workflows"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}

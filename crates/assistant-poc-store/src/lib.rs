@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS workflows (
     kind TEXT PRIMARY KEY,
     revision INTEGER NOT NULL,
-    definition TEXT NOT NULL
+    definition TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS mails (
     position INTEGER PRIMARY KEY,
@@ -98,7 +99,7 @@ pub struct Event {
     /// Milliseconds since the Unix epoch, UTC.
     pub at_ms: i64,
     /// What happened, e.g. `mail_read`, `task_opened`, `task_closed`, `task_reopened`,
-    /// `notification`.
+    /// `notification`, `workflow_run`, `workflow_enabled`, `workflow_disabled`.
     pub kind: String,
     /// The details the server recorded, as JSON.
     pub data: Value,
@@ -110,6 +111,9 @@ pub struct StoredWorkflow {
     pub kind: String,
     pub revision: u64,
     pub definition: Value,
+    /// The owner's switch, kept apart from the definition the model wrote. Workflows saved
+    /// before the switch existed load as enabled.
+    pub enabled: bool,
 }
 
 /// A mail already read. Only the body excerpt that replay feeds to `mail` workflows is kept; the
@@ -251,6 +255,7 @@ impl Store {
             }
             Some(other) => return Err(StoreError::Version(other.to_owned())),
         }
+        add_enabled_column(&mut conn)?;
         Ok(Self { conn })
     }
 
@@ -275,15 +280,16 @@ impl Store {
         };
 
         let mut workflows = Vec::new();
-        let mut stmt = self
-            .conn
-            .prepare("SELECT kind, revision, definition FROM workflows ORDER BY revision")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT kind, revision, definition, enabled FROM workflows ORDER BY revision",
+        )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             workflows.push(StoredWorkflow {
                 kind: row.get(0)?,
                 revision: to_u64(row.get(1)?)?,
                 definition: serde_json::from_str(&row.get::<_, String>(2)?)?,
+                enabled: row.get::<_, i64>(3)? != 0,
             });
         }
 
@@ -434,11 +440,13 @@ impl Store {
         }
         for workflow in &snapshot.workflows {
             tx.execute(
-                "INSERT INTO workflows (kind, revision, definition) VALUES (?1, ?2, ?3)",
+                "INSERT INTO workflows (kind, revision, definition, enabled)
+                 VALUES (?1, ?2, ?3, ?4)",
                 params![
                     workflow.kind,
                     to_i64(workflow.revision)?,
-                    workflow.definition.to_string()
+                    workflow.definition.to_string(),
+                    workflow.enabled
                 ],
             )?;
         }
@@ -597,6 +605,23 @@ fn migrate_from_v2(conn: &mut Connection, now_ms: i64) -> Result<(), StoreError>
     Ok(())
 }
 
+/// Files written before the owner could disable a workflow have no `enabled` column: it is added
+/// with every saved workflow enabled, as they all ran until then. Older servers ignore the column.
+fn add_enabled_column(conn: &mut Connection) -> Result<(), StoreError> {
+    let has_enabled: bool = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('workflows') WHERE name = 'enabled'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has_enabled {
+        conn.execute(
+            "ALTER TABLE workflows ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 /// `(account, version 2 name)` of a version 1 mail name.
 fn rename_v1(old: &str) -> (Option<String>, String) {
     // One length-prefixed field: `<len>:<value>:`, returning the value and the rest.
@@ -655,11 +680,13 @@ mod tests {
                     kind: "invoice".into(),
                     revision: 3,
                     definition: json!({"id":"invoice","kind":"invoice","steps":[]}),
+                    enabled: false,
                 },
                 StoredWorkflow {
                     kind: "mail".into(),
                     revision: 7,
                     definition: json!({"id":"bank","kind":"mail","steps":[]}),
+                    enabled: true,
                 },
             ],
             mails: vec![
@@ -872,6 +899,8 @@ mod tests {
             })
         );
         assert_eq!(loaded.workflows[0].definition, json!({"id": "bank"}));
+        // Workflows saved before the owner's switch existed load enabled.
+        assert!(loaded.workflows[0].enabled);
         assert_eq!(loaded.tasks, [json!({"id": "task-1"})]);
         assert_eq!(loaded.notifications, [json!({"text": "n"})]);
         assert_eq!(loaded.trace, [json!({"status": "final_state"})]);

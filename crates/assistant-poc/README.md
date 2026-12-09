@@ -53,16 +53,16 @@ Open <http://127.0.0.1:8790/>. `ASSISTANT_POC_PORT` changes the port. The model 
 4. Click **Lire mes mails** and inspect the classifications and model input. Each configured account and folder is read in turn, up to the limit each, so one read can classify up to 30 mails per entry.
 5. See simulated tasks in Open and Done; a matching receipt can close an open task.
 
-A follow-up chat message refines the pending proposal; approval always activates only the exact validated proposal. Each mail generates a `mail` event with sender, subject, date, the first 2,000 body characters and nullable extracted fields. Invoice and receipt events remain available separately; no other event kinds are accepted. Mails accumulate across reads: a read adds the mails it has not seen and updates in place, at the same position, those it has, and keeps the ones it no longer sees, so replay still applies to them. A mail is identified by its RFC Message-ID, so the same message in two accounts is classified once and appears once, under the first configured account that holds it; a mail with only a Thunderbird-local id is identified by account, folder and that id, and is never merged with another account's. Each mail is saved together with the actions it triggers, in one transaction, so a crash cannot leave an action whose mail is missing. If one entry cannot be read (Thunderbird unavailable, account or folder not found, incomplete page), the whole read stops before any model call and answers 502 (503 for an invalid account or folder id), naming the account; nothing from that read is saved. After approval, **Rejouer sur les mails déjà lus** applies the active workflows to the saved mail list without reading Thunderbird or invoking the model again (see [Replay](#replay)). A workflow processes each mail at most once per approval; approving a replacement permits a new replay. A receipt is matched by vendor (case-insensitive, trimmed) and amount and passed to the approved receipt workflow with the matching task ID. The workflow controls the actual simulated action. No workflow is active initially.
+A follow-up chat message refines the pending proposal; approval always activates only the exact validated proposal. Each mail generates a `mail` event with sender, subject, date, the first 2,000 body characters and nullable extracted fields. Invoice and receipt events remain available separately; no other event kinds are accepted. Mails accumulate across reads: a read adds the mails it has not seen and updates in place, at the same position, those it has, and keeps the ones it no longer sees, so replay still applies to them. A mail is identified by its RFC Message-ID, so the same message in two accounts is classified once and appears once, under the first configured account that holds it; a mail with only a Thunderbird-local id is identified by account, folder and that id, and is never merged with another account's. Each mail is saved together with the actions it triggers, in one transaction, so a crash cannot leave an action whose mail is missing. If one entry cannot be read (Thunderbird unavailable, account or folder not found, incomplete page), the whole read stops before any model call and answers 502 (503 for an invalid account or folder id), naming the account; nothing from that read is saved. After approval, **Rejouer sur les mails déjà lus** applies the enabled workflows to the saved mail list without reading Thunderbird or invoking the model again (see [Replay](#replay)). A workflow processes each mail at most once per approval; approving a replacement permits a new replay. A receipt is matched by vendor (case-insensitive, trimmed) and amount and passed to the approved receipt workflow with the matching task ID. The workflow controls the actual simulated action. No workflow is active initially.
 
 ## Saved state
 
 The server saves its state to `~/.local/share/withnav-assistant-poc/state.sqlite3`, or to the path in `ASSISTANT_POC_STATE_DB`, after every change, and reloads it at start. The file is created `0600` in a `0700` directory, and an existing file is narrowed to `0600`. It holds:
 
-- approved workflows, with the revision that keeps replay from acting twice, and the latest approval;
+- approved workflows, with the revision that keeps replay from acting twice, whether the owner enabled or disabled each one, and the latest approval;
 - the mails already read, accumulated across reads: their identity, the account they were read from, sender, subject, date, the first 2,000 body characters (the `mail` event that replay sends needs them), the model's classification or error;
 - the simulated tasks and notifications, the last trace, and which mail each approved workflow already processed;
-- an append-only log of time-stamped events, written in the same transaction as the change it describes: each mail read (headers and classification, never the body; a mail read again logs a new read), each task opened, closed or reopened, each notification, tagged with what caused it (`mail`, `manual` for `/api/run`, `replay`, `owner` for a task closed or reopened by hand); a notification also records its position, which tells identical notifications apart. The morning digest reads it, and the times the state shows come from it (see [Times](#times)).
+- an append-only log of time-stamped events, written in the same transaction as the change it describes: each mail read (headers and classification, never the body; a mail read again logs a new read), each task opened, closed or reopened, each notification, each workflow run, each workflow enabled or disabled, tagged with what caused it (`mail`, `manual` for `/api/run`, `replay`, `owner` for a task closed or reopened or a workflow switched by hand); a notification also records its position, which tells identical notifications apart. The morning digest reads it, and the times the state shows come from it (see [Times](#times)).
 - which mails may have been read before that log started, whose first read and number of reads are therefore unknown.
 
 The full mail body and the exact model input are not saved: after a restart each mail shows that the model input was not kept. A pending proposal is not saved; ask again after a restart. Stored workflows and classifications are validated again at start, and the server refuses to start if the file cannot be opened or holds invalid data. If a save fails, the request returns an error and the change is undone in memory as well.
@@ -91,6 +91,7 @@ All routes take and return JSON on `127.0.0.1`, unauthenticated, with `Cache-Con
 | `POST /api/replay` | none, `{}` or `{"workflow_id"}` | `{"app": state, "runs", "errors", "workflows"}` (see [Replay](#replay)) |
 | `POST /api/digest` | — | `{"summary", "window", "sent_to_model"}` |
 | `POST /api/tasks/{id}/done`, `POST /api/tasks/{id}/reopen` | — | the state (see [Tasks](#tasks)) |
+| `POST /api/workflows/{id}/enable`, `POST /api/workflows/{id}/disable` | — | the state (see [Enabling and disabling workflows](#enabling-and-disabling-workflows)) |
 
 The state is `{"workflows", "outbox", "tasks", "trace", "model_configured", "mails", "capabilities"}`. Each entry of `mails` is:
 
@@ -122,6 +123,7 @@ Additions for multi-account reading, compatible with existing clients:
 
 Additions, compatible with existing clients: every route that returns the state (`GET /api/state`, `/api/run`, `/api/approve`, `/api/refuse`, `/api/read-mail`, `/api/tasks/{id}/done` and `/reopen`, and `app` in `/api/replay`) adds these fields, all RFC 3339 UTC text or `null`:
 
+- each workflow: `last_run_at`, the time of its latest logged run, and `run_count`, how many runs were logged (see [Enabling and disabling workflows](#enabling-and-disabling-workflows));
 - each task: `created_at`, when it was opened, and `closed_at`, when it was last closed; `closed_at` is `null` unless `status` is `done`;
 - each notification of `outbox`: `sent_at`;
 - each mail: `first_read_at` and `last_read_at`, the times of the first and latest reads this server recorded (in recording order, even if the clock was set back between them), `read_count`, how many reads it logged (a mail read again counts again), and `read_history_complete`, `false` when reads before the log may be missing (then `first_read_at` and `read_count` are `null`).
@@ -138,6 +140,7 @@ Which mails may predate the log is recorded once in the state file, by identity,
 Every state response (`GET /api/state`, every route that answers the state, and `app` in `/api/replay`) carries `capabilities`, an array of strings naming the optional features this server implements, each listed once. A page shows a control only when its capability is listed; a state without the field (an older server) means none. Entries are only ever added:
 
 - `task_actions`: `POST /api/tasks/{id}/done` and `/reopen` (see [Tasks](#tasks)).
+- `workflow_toggle`: `POST /api/workflows/{id}/enable` and `/disable`, and `enabled`, `last_run_at` and `run_count` on each workflow (see [Enabling and disabling workflows](#enabling-and-disabling-workflows)).
 
 ### Tasks
 
@@ -147,15 +150,27 @@ Each is idempotent: asking for the status the task already has changes nothing a
 
 A task can be closed and reopened any number of times, by the owner or, for closing, by a workflow (`complete_task` still closes a reopened task). `closed_at` is the time of the latest close in recording order, even if the clock was set back, and `null` while the task is open. A task saved before the event log keeps `created_at: null`; it gets a `closed_at` only once it is closed again after the log started.
 
+### Enabling and disabling workflows
+
+Each workflow in the state carries `enabled` (`true` unless the owner disabled it), `run_count` and `last_run_at`.
+
+`POST /api/workflows/{id}/enable` and `/disable` take no body and answer the state. The id must name exactly one approved workflow: 404 if none has it, 409 with `kinds` if several do (ids come from proposals and are not unique across kinds). Asking for the current setting changes and logs nothing; a real change is saved, with a `workflow_enabled` or `workflow_disabled` event tagged `owner`, in one transaction, and undone with a 500 if the save fails.
+
+A disabled workflow never runs: `POST /api/run` of its kind answers 409 and changes nothing (no trace, task or notification); a mail read skips it; replay without `workflow_id` leaves it out of `workflows`, and replay naming it answers 409. A skipped mail gets no processed mark, so once the workflow is enabled again the next read or replay acts on it; mails it already processed are never acted on again, because a toggle keeps the workflow's revision and processed marks. Approving a new workflow for a kind replaces the old one and starts enabled, with its own revision and a run count of 0.
+
+Only the owner switches a workflow: the switch is not part of the workflow definition, and a proposal whose workflow carries `enabled` (or any other unknown field) is invalid and cannot be approved. Workflows saved before the switch existed load enabled.
+
+`run_count` counts every logged run of the workflow's current revision, whatever started it (`manual`, `mail`, `replay`) and whether it succeeded or failed: one run per event handed to the workflow, including a run that stopped on an error. A mail already processed, a mail of another type, or a disabled workflow is not a run. `last_run_at` is the time of the latest logged run in recording order, even if the clock was set back, or `null`. Runs are logged as `workflow_run` events in the same transaction as their effects, since this server version: runs before it, or before the event log started, are not counted, so a workflow that ran only then shows `run_count: 0` and `last_run_at: null`.
+
 ### Replay
 
-`POST /api/replay` applies active workflows again to the saved mails, without reading Thunderbird or calling the model. The body is optional:
+`POST /api/replay` applies enabled workflows again to the saved mails, without reading Thunderbird or calling the model. The body is optional:
 
-- no body, `{}` or `{"workflow_id": null}`: every active workflow;
-- `{"workflow_id": "ID"}`: only the active workflow whose `id` is `ID`. 404 if none has it; 409 with `kinds` if several do (ids come from proposals and are not unique across kinds), rather than picking one; replay them all without `workflow_id`;
+- no body, `{}` or `{"workflow_id": null}`: every enabled workflow;
+- `{"workflow_id": "ID"}`: only the approved workflow whose `id` is `ID`; 409 if the owner disabled it. 404 if none has it; 409 with `kinds` if several do (ids come from proposals and are not unique across kinds), rather than picking one; replay them all without `workflow_id`;
 - anything else (invalid JSON, unknown field, non-string id): 400.
 
-409 when no workflow is active. Mails are taken oldest first by reception date (then in list order), and each goes through the `mail`, `invoice` then `receipt` workflow, as a fresh read does, so that an invoice's task exists before its receipt is matched. `runs` and `errors` are totals; `workflows` lists `{"id", "kind", "runs", "errors"}` per workflow run, in that order.
+409 when no workflow is approved. Mails are taken oldest first by reception date (then in list order), and each goes through the `mail`, `invoice` then `receipt` workflow, as a fresh read does, so that an invoice's task exists before its receipt is matched. `runs` and `errors` are totals; `workflows` lists `{"id", "kind", "runs", "errors"}` per workflow run, in that order.
 
 Idempotence: each approved workflow revision records the mails it processed, in the state file, so a replay, a later read or a restart never runs it twice on the same mail; approving a replacement creates a new revision, which can act once more. A run that failed after a step took effect (for example a notification sent before a failing step) is recorded as processed too, so it is not retried and cannot repeat that effect. A run that failed before any effect, or a receipt that matched no open task and did nothing, stays unrecorded and is tried again by the next read or replay.
 

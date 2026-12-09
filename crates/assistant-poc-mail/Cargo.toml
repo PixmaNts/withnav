@@ -1,0 +1,17 @@
+[package]
+name = "assistant-poc-mail"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "PROTOTYPE: multi-account Thunderbird reading for the assistant-poc server"
+
+[dependencies]
+# The read-only Thunderbird source of the existing assistant; this crate adds no mail tool.
+assistant = { path = "../assistant" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+time = { workspace = true, features = ["macros"] }

@@ -55,7 +55,7 @@ pub struct AppState {
 struct Shared {
     state: Arc<Mutex<ServerState>>,
     model: Option<Model>,
-    mail_config: Option<assistant::mail::ThunderbirdConfig>,
+    mail_config: Option<assistant_poc_mail::MailConfig>,
 }
 
 struct ServerState {

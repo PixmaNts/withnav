@@ -1,6 +1,6 @@
 # PROTOTYPE — WithNav Assistant
 
-This throwaway prototype reads one Thunderbird folder on demand and proposes workflows from French requests. It binds to `127.0.0.1` without authentication: do not expose the port. State is kept across restarts in a private SQLite file (see [Saved state](#saved-state)). Notifications and tasks are simulated; nothing is sent, paid, filed, or written back to mail. The workflow JSON is not the production format.
+This throwaway prototype reads one or more Thunderbird folders on demand and proposes workflows from French requests. It binds to `127.0.0.1` without authentication: do not expose the port. State is kept across restarts in a private SQLite file (see [Saved state](#saved-state)). Notifications and tasks are simulated; nothing is sent, paid, filed, or written back to mail. The workflow JSON is not the production format.
 
 ## Set up Thunderbird
 
@@ -14,6 +14,20 @@ This throwaway prototype reads one Thunderbird folder on demand and proposes wor
      "mcp": { "command": ["node", "/home/pixma/.local/share/thunderbird-mcp/mcp-bridge.cjs"] }
    }
    ```
+
+   To read several accounts or folders, list them under `accounts` instead; `mcp` and the optional `overlap_days` are shared by every entry:
+
+   ```json
+   {
+     "mcp": { "command": ["node", "/home/pixma/.local/share/thunderbird-mcp/mcp-bridge.cjs"] },
+     "accounts": [
+       { "account_id": "ACCOUNT_ID_1", "folder_path": "FOLDER_URI_1" },
+       { "account_id": "ACCOUNT_ID_2", "folder_path": "FOLDER_URI_2" }
+     ]
+   }
+   ```
+
+   The one-account form above stays valid as it is. Both forms refuse unknown fields, and a file that has both `accounts` and a top-level `account_id` is refused. `accounts` holds 1 to 10 entries, each with a non-empty `account_id` and `folder_path`, and no `(account_id, folder_path)` pair twice; the same account may appear with different folders. The order of `accounts` matters: a message found in several entries is shown under the first one. A missing, unreadable or invalid file does not stop the server: it prints `assistant-poc: mail reading disabled: <reason>` at start (never the file's contents), and **Lire mes mails** answers 503 until the file is fixed and the server restarted.
 
    The harness starts the installed Node bridge over stdio. The bridge discovers Thunderbird's session connection file and token, normally `/tmp/thunderbird-mcp/connection.json`; do not copy its token into the config. Thunderbird's extension listens on a loopback port in 8765–8774. Account IDs and folder URIs can be obtained via the existing assistant's [Thunderbird capability probe](../assistant/README.md#thunderbird-capability-probe); its output contains private identifiers and its search can access message headers.
 
@@ -36,20 +50,22 @@ Open <http://127.0.0.1:8790/>. `ASSISTANT_POC_PORT` changes the port. The model 
 1. Ask in French for an invoice workflow that creates a task; inspect and approve it.
 2. Ask for a receipt workflow that completes a task; inspect and approve it.
 3. Select a period (default seven days) and limit (default and maximum 30).
-4. Click **Lire mes mails** and inspect the classifications and model input.
+4. Click **Lire mes mails** and inspect the classifications and model input. Each configured account and folder is read in turn, up to the limit each, so one read can classify up to 30 mails per entry.
 5. See simulated tasks in Open and Done; a matching receipt can close an open task.
 
-A follow-up chat message refines the pending proposal; approval always activates only the exact validated proposal. Each mail generates a `mail` event with sender, subject, date, the first 2,000 body characters and nullable extracted fields. Invoice and receipt events remain available separately; no other event kinds are accepted. After approval, **Rejouer sur les mails déjà lus** applies that workflow to the saved mail list without reading Thunderbird or invoking the model again. A workflow processes each mail at most once per approval; approving a replacement permits a new replay. A receipt is matched by vendor (case-insensitive, trimmed) and amount and passed to the approved receipt workflow with the matching task ID. The workflow controls the actual simulated action. No workflow is active initially.
+A follow-up chat message refines the pending proposal; approval always activates only the exact validated proposal. Each mail generates a `mail` event with sender, subject, date, the first 2,000 body characters and nullable extracted fields. Invoice and receipt events remain available separately; no other event kinds are accepted. Mails accumulate across reads: a read adds the mails it has not seen and updates in place, at the same position, those it has, and keeps the ones it no longer sees, so replay still applies to them. A mail is identified by its RFC Message-ID, so the same message in two accounts is classified once and appears once, under the first configured account that holds it; a mail with only a Thunderbird-local id is identified by account, folder and that id, and is never merged with another account's. Each mail is saved together with the actions it triggers, in one transaction, so a crash cannot leave an action whose mail is missing. If one entry cannot be read (Thunderbird unavailable, account or folder not found, incomplete page), the whole read stops before any model call and answers 502 (503 for an invalid account or folder id), naming the account; nothing from that read is saved. After approval, **Rejouer sur les mails déjà lus** applies that workflow to the saved mail list without reading Thunderbird or invoking the model again. A workflow processes each mail at most once per approval; approving a replacement permits a new replay. A receipt is matched by vendor (case-insensitive, trimmed) and amount and passed to the approved receipt workflow with the matching task ID. The workflow controls the actual simulated action. No workflow is active initially.
 
 ## Saved state
 
 The server saves its state to `~/.local/share/withnav-assistant-poc/state.sqlite3`, or to the path in `ASSISTANT_POC_STATE_DB`, after every change, and reloads it at start. The file is created `0600` in a `0700` directory, and an existing file is narrowed to `0600`. It holds:
 
 - approved workflows, with the revision that keeps replay from acting twice, and the latest approval, which replay applies;
-- the mails already read: sender, subject, date, the first 2,000 body characters (the `mail` event that replay sends needs them), the model's classification or error;
+- the mails already read, accumulated across reads: their identity, the account they were read from, sender, subject, date, the first 2,000 body characters (the `mail` event that replay sends needs them), the model's classification or error;
 - the simulated tasks and notifications, the last trace, and which mail each approved workflow already processed.
 
 The full mail body and the exact model input are not saved: after a restart each mail shows that the model input was not kept. A pending proposal is not saved; ask again after a restart. Stored workflows and classifications are validated again at start, and the server refuses to start if the file cannot be opened or holds invalid data. If a save fails, the request returns an error and the change is undone in memory as well.
+
+A file written before accounts were recorded (schema version 1) is upgraded in place at start, in one transaction: each mail keeps its data and gains the account read from its stored Thunderbird name, mails and replay marks are renamed to the RFC Message-ID identity so that a workflow that already acted on a mail does not act again, and mails whose name cannot be parsed keep it with `account_id: null`.
 
 To wipe everything the prototype remembers, stop the server and delete the file and its directory:
 
@@ -57,9 +73,44 @@ To wipe everything the prototype remembers, stop the server and delete the file 
 rm -r ~/.local/share/withnav-assistant-poc
 ```
 
+## API
+
+All routes take and return JSON on `127.0.0.1`, unauthenticated, with `Cache-Control: no-store`. Errors are `{"error": "<French message>"}` with a 4xx/5xx status.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /api/state` | — | the state below |
+| `POST /api/run` | `{"kind", "payload"}` | the state after running the workflow of that kind |
+| `POST /api/propose` | `{"message"}` | `{"explanation", "workflow", "errors", "proposal_id"}` |
+| `POST /api/approve`, `POST /api/refuse` | `{"proposal_id"}` | the state |
+| `POST /api/read-mail` | `{"days": 1–90, "limit": 1–30}` | the state, with every mail read so far |
+| `POST /api/replay` | — | `{"app": state, "runs", "errors"}` |
+
+The state is `{"workflows", "outbox", "tasks", "trace", "model_configured", "mails"}`. Each entry of `mails` is:
+
+```json
+{
+  "account_id": "ACCOUNT_ID",
+  "sender": "billing@example.test",
+  "subject": "Facture",
+  "date": "2026-12-01T10:00:00Z",
+  "classification": { "is_invoice": true, "is_payment_receipt": false, "amount": 42.5, "currency": "EUR", "vendor": "Acme", "due_date": null },
+  "sent_to_model": "…",
+  "error": null
+}
+```
+
+Additions for multi-account reading, compatible with existing clients:
+
+- `account_id` (new) is the Thunderbird account the mail is shown under; `null` for a mail saved before accounts were recorded.
+- `mails` now holds every mail read so far, oldest first in the order first seen, rather than only the last read; a mail read again is updated in place.
+- A mail that contained the model credential keeps only `account_id`, `date` and `error`, and no workflow sees it.
+
+`date` is the reception time. Tasks, notifications and trace entries carry no timestamp of their own.
+
 ## Limits and checks
 
 - This is a best-effort recent-date snapshot, not a lossless arrival cursor. Old-dated mail, concurrent mailbox changes and messages outside the selected page can be missed. Thunderbird may refresh an IMAP folder internally while searching, even though this prototype calls only the four read tools and refuses all other tool names.
 - Mail bodies larger than 256 KiB or withheld as encrypted fail the read; attachments are not saved or analysed. Text extraction can differ from the original HTML. Model classifications can be wrong; missing amount or vendor cannot create or match a task. Matching does not distinguish equal amounts in different currencies or multiple identical invoices.
 - Processed mail identities are saved, so a restart does not repeat an action already taken. The same receipt can be matched only to an open task already present when processed.
-- Model failures and invalid structured outputs appear per mail. No real model or real mail is needed for `python3 crates/assistant-poc/tests/smoke.py` and the scripted mail smoke test after building `assistant-poc`.
+- Model failures and invalid structured outputs appear per mail. No real model or real mail is needed for `python3 crates/assistant-poc/tests/smoke.py`, the scripted mail smoke test `mail_smoke.py` (one-account config) and `mail_accounts_smoke.py` (two accounts, a shared message, restart, legacy and invalid config) after building `assistant-poc`.

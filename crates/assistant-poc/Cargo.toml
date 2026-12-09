@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 assistant-core = { path = "../assistant-core" }
 assistant = { path = "../assistant" }
+assistant-poc-mail = { path = "../assistant-poc-mail" }
 assistant-poc-store = { path = "../assistant-poc-store" }
 axum = "0.8.9"
 reqwest = { workspace = true, features = ["rustls", "json"] }

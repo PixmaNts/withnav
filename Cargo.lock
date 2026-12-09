@@ -256,6 +256,7 @@ version = "0.1.0"
 dependencies = [
  "assistant",
  "assistant-core",
+ "assistant-poc-mail",
  "assistant-poc-store",
  "axum",
  "reqwest",
@@ -264,6 +265,17 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+]
+
+[[package]]
+name = "assistant-poc-mail"
+version = "0.1.0"
+dependencies = [
+ "assistant",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
 ]
 
 [[package]]

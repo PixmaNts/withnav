@@ -26,7 +26,7 @@ pub const DIR_NAME: &str = "withnav-assistant-poc";
 /// File name of the state database inside [`DIR_NAME`].
 pub const FILE_NAME: &str = "state.sqlite3";
 
-const SCHEMA_VERSION: &str = "1";
+const SCHEMA_VERSION: &str = "2";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS mails (
     date TEXT NOT NULL,
     body_excerpt TEXT NOT NULL,
     classification TEXT,
-    error TEXT
+    error TEXT,
+    account_id TEXT
 );
 CREATE TABLE IF NOT EXISTS processed (
     revision INTEGER NOT NULL,
@@ -83,7 +84,11 @@ pub struct StoredWorkflow {
 /// full body and the exact model input are not stored.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredMail {
+    /// The identity the server de-duplicates and remembers the mail under; `processed` refers to
+    /// it.
     pub message_id: String,
+    /// The Thunderbird account the mail is shown under; `None` when it was not recorded.
+    pub account_id: Option<String>,
     pub sender: String,
     pub subject: String,
     pub date: String,
@@ -178,15 +183,17 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?;
-        match version {
+        let mut conn = conn;
+        match version.as_deref() {
             None => {
                 conn.execute(
                     "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)",
                     [SCHEMA_VERSION],
                 )?;
             }
-            Some(version) if version == SCHEMA_VERSION => {}
-            Some(version) => return Err(StoreError::Version(version)),
+            Some(SCHEMA_VERSION) => {}
+            Some("1") => migrate_from_v1(&mut conn)?,
+            Some(other) => return Err(StoreError::Version(other.to_owned())),
         }
         Ok(Self { conn })
     }
@@ -226,8 +233,8 @@ impl Store {
 
         let mut mails = Vec::new();
         let mut stmt = self.conn.prepare(
-            "SELECT message_id, sender, subject, date, body_excerpt, classification, error
-             FROM mails ORDER BY position",
+            "SELECT message_id, sender, subject, date, body_excerpt, classification, error,
+             account_id FROM mails ORDER BY position",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -242,6 +249,7 @@ impl Store {
                     .map(|text| serde_json::from_str(&text))
                     .transpose()?,
                 error: row.get(6)?,
+                account_id: row.get(7)?,
             });
         }
 
@@ -307,7 +315,7 @@ impl Store {
         for (position, mail) in snapshot.mails.iter().enumerate() {
             tx.execute(
                 "INSERT INTO mails (position, message_id, sender, subject, date, body_excerpt,
-                 classification, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 classification, error, account_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 params![
                     to_i64(position as u64)?,
                     mail.message_id,
@@ -316,7 +324,8 @@ impl Store {
                     mail.date,
                     mail.body_excerpt,
                     mail.classification.as_ref().map(Value::to_string),
-                    mail.error
+                    mail.error,
+                    mail.account_id
                 ],
             )?;
         }
@@ -343,6 +352,83 @@ impl Store {
             out.push(serde_json::from_str(&row.get::<_, String>(0)?)?);
         }
         Ok(out)
+    }
+}
+
+/// Version 1 kept one account and named each mail by its source-scoped Thunderbird name,
+/// `tb:<len>:<account>:<len>:<folder>:<identity>`. Version 2 records the account and names a mail
+/// with an RFC Message-ID by that `rfc:<id>` identity alone, so that the same message read from
+/// another account is recognised; Thunderbird-local ids keep the full name. Mails and `processed`
+/// marks are renamed together, so a workflow that already acted on a mail does not act again.
+/// Names that do not parse are kept as they are, with no account. Runs in one transaction: a
+/// failure leaves the version 1 file untouched.
+fn migrate_from_v1(conn: &mut Connection) -> Result<(), StoreError> {
+    let tx = conn.transaction()?;
+    let has_account: bool = tx.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('mails') WHERE name = 'account_id'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has_account {
+        tx.execute("ALTER TABLE mails ADD COLUMN account_id TEXT", [])?;
+    }
+    let mails: Vec<(i64, String)> = tx
+        .prepare("SELECT position, message_id FROM mails ORDER BY position")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut seen = std::collections::HashSet::new();
+    for (position, old) in mails {
+        let (account, id) = rename_v1(&old);
+        if !seen.insert(id.clone()) {
+            // Version 1 kept a single read of a single folder, whose names are unique; drop a
+            // copy rather than show one mail twice.
+            tx.execute("DELETE FROM mails WHERE position = ?1", [position])?;
+            continue;
+        }
+        tx.execute(
+            "UPDATE mails SET message_id = ?1, account_id = ?2 WHERE position = ?3",
+            params![id, account, position],
+        )?;
+    }
+    let processed: Vec<(i64, String)> = tx
+        .prepare("SELECT revision, message_id FROM processed")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    tx.execute("DELETE FROM processed", [])?;
+    for (revision, old) in processed {
+        tx.execute(
+            "INSERT OR IGNORE INTO processed (revision, message_id) VALUES (?1, ?2)",
+            params![revision, rename_v1(&old).1],
+        )?;
+    }
+    tx.execute(
+        "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+        [SCHEMA_VERSION],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// `(account, version 2 name)` of a version 1 mail name.
+fn rename_v1(old: &str) -> (Option<String>, String) {
+    // One length-prefixed field: `<len>:<value>:`, returning the value and the rest.
+    fn field(rest: &str) -> Option<(&str, &str)> {
+        let (len, rest) = rest.split_once(':')?;
+        let len: usize = len.parse().ok()?;
+        let value = rest.get(..len)?;
+        Some((value, rest.get(len..)?.strip_prefix(':')?))
+    }
+    let parsed = old.strip_prefix("tb:").and_then(|rest| {
+        let (account, rest) = field(rest)?;
+        let (_folder, identity) = field(rest)?;
+        Some((account, identity))
+    });
+    match parsed {
+        Some((account, identity)) if identity.starts_with("rfc:") => {
+            (Some(account.to_owned()), identity.to_owned())
+        }
+        Some((account, _)) => (Some(account.to_owned()), old.to_owned()),
+        None => (None, old.to_owned()),
     }
 }
 
@@ -390,7 +476,8 @@ mod tests {
             ],
             mails: vec![
                 StoredMail {
-                    message_id: "m-1".into(),
+                    message_id: "rfc:m-1@acme.test".into(),
+                    account_id: Some("account1".into()),
                     sender: "billing@acme.test".into(),
                     subject: "Facture".into(),
                     date: "2026-12-01T10:00:00Z".into(),
@@ -403,6 +490,7 @@ mod tests {
                 },
                 StoredMail {
                     message_id: "m-2".into(),
+                    account_id: None,
                     sender: "x@test".into(),
                     subject: "?".into(),
                     date: "2026-12-02T10:00:00Z".into(),
@@ -411,7 +499,10 @@ mod tests {
                     error: Some("Réponse JSON invalide.".into()),
                 },
             ],
-            processed: vec![(3, "m-1".into()), (7, "m-1".into())],
+            processed: vec![
+                (3, "rfc:m-1@acme.test".into()),
+                (7, "rfc:m-1@acme.test".into()),
+            ],
             tasks: vec![
                 json!({"id":"task-1","title":"Invoice review","status":"done","amount":42.5}),
             ],
@@ -503,6 +594,119 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(Store::open(&path), Err(StoreError::Version(v)) if v == "99"));
+    }
+
+    /// The version 1 layout, as released before accounts were recorded.
+    const V1_SCHEMA: &str = "
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE workflows (kind TEXT PRIMARY KEY, revision INTEGER NOT NULL,
+            definition TEXT NOT NULL);
+        CREATE TABLE mails (position INTEGER PRIMARY KEY, message_id TEXT NOT NULL,
+            sender TEXT NOT NULL, subject TEXT NOT NULL, date TEXT NOT NULL,
+            body_excerpt TEXT NOT NULL, classification TEXT, error TEXT);
+        CREATE TABLE processed (revision INTEGER NOT NULL, message_id TEXT NOT NULL,
+            PRIMARY KEY (revision, message_id));
+        CREATE TABLE tasks (position INTEGER PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE notifications (position INTEGER PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE trace (position INTEGER PRIMARY KEY, body TEXT NOT NULL);
+        INSERT INTO meta VALUES ('schema_version', '1'), ('generation', '4'),
+            ('latest_kind', 'mail'), ('latest_revision', '4');
+        INSERT INTO workflows VALUES ('mail', 4, '{\"id\":\"bank\"}');
+        INSERT INTO mails VALUES
+            (0, 'tb:8:account1:12:imap://inbox:rfc:inv@acme.test', 'a@acme.test', 'Facture',
+                '2026-12-01T10:00:00Z', 'Montant', '{\"is_invoice\":true}', NULL),
+            (1, 'tb:8:account1:12:imap://inbox:tb:17', 'b@test', 'Local', '2026-12-02T10:00:00Z',
+                '', NULL, 'Réponse JSON invalide.'),
+            (2, '', '', '', '2026-12-03T10:00:00Z', '', NULL, 'Mail rejeté');
+        INSERT INTO processed VALUES (4, 'tb:8:account1:12:imap://inbox:rfc:inv@acme.test'),
+            (4, 'tb:8:account1:12:imap://inbox:tb:17');
+        INSERT INTO tasks VALUES (0, '{\"id\":\"task-1\"}');
+        INSERT INTO notifications VALUES (0, '{\"text\":\"n\"}');
+        INSERT INTO trace VALUES (0, '{\"status\":\"final_state\"}');
+    ";
+
+    #[test]
+    fn version_1_file_is_migrated_without_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sqlite3");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(V1_SCHEMA)
+            .unwrap();
+        let loaded = Store::open(&path).unwrap().load().unwrap();
+        let mails: Vec<_> = loaded
+            .mails
+            .iter()
+            .map(|m| {
+                (
+                    m.message_id.as_str(),
+                    m.account_id.as_deref(),
+                    m.subject.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            mails,
+            [
+                ("rfc:inv@acme.test", Some("account1"), "Facture"),
+                (
+                    "tb:8:account1:12:imap://inbox:tb:17",
+                    Some("account1"),
+                    "Local"
+                ),
+                ("", None, ""),
+            ]
+        );
+        assert_eq!(
+            loaded.mails[0].classification,
+            Some(json!({"is_invoice": true}))
+        );
+        assert_eq!(
+            loaded.mails[1].error.as_deref(),
+            Some("Réponse JSON invalide.")
+        );
+        assert_eq!(
+            loaded.processed,
+            [
+                (4, "rfc:inv@acme.test".to_owned()),
+                (4, "tb:8:account1:12:imap://inbox:tb:17".to_owned()),
+            ]
+        );
+        assert_eq!(loaded.generation, 4);
+        assert_eq!(
+            loaded.latest_approved,
+            Some(Approved {
+                kind: "mail".into(),
+                revision: 4
+            })
+        );
+        assert_eq!(loaded.workflows[0].definition, json!({"id": "bank"}));
+        assert_eq!(loaded.tasks, [json!({"id": "task-1"})]);
+        assert_eq!(loaded.notifications, [json!({"text": "n"})]);
+        assert_eq!(loaded.trace, [json!({"status": "final_state"})]);
+        // The file now carries version 2 and opens again without migrating twice.
+        let again = Store::open(&path).unwrap().load().unwrap();
+        assert_eq!(again, loaded);
+        let version: String = Connection::open(&path)
+            .unwrap()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn version_1_names_are_split_by_their_length_prefixes() {
+        // Colons inside the account or folder do not confuse the split.
+        assert_eq!(
+            rename_v1("tb:3:a:b:8:imap://x:rfc:id@h"),
+            (Some("a:b".into()), "rfc:id@h".into())
+        );
+        assert_eq!(rename_v1("m-1"), (None, "m-1".into()));
+        assert_eq!(rename_v1("tb:99:short"), (None, "tb:99:short".into()));
     }
 
     #[test]

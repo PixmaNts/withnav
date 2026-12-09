@@ -1,18 +1,16 @@
-//! Pure retry decisions; the caller still owns scheduling and effect recovery.
+//! Pure retry and timeout decisions; no effects or scheduling are performed here.
 
 use super::timeout::LimitStatus;
 use std::time::Duration;
 
+/// N1 limit overruns are not represented here and must not be mapped to either
+/// ordinary definite failure or node timeout.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
-    /// A definite failure with no unresolved external effect.
     Definite,
-    /// The specification disagrees with the implementation plan on retrying this.
-    /// A timeout with an effect in flight must be classified as `EffectInDoubt`.
+    /// A confirmed timeout; the exact deadline boundary remains undecided.
     NodeTimeout,
-    /// An external operation may have happened; recovery must classify it first.
     EffectInDoubt,
-    /// A guard refusal is not an ordinary retryable failure.
     GuardRefused,
 }
 
@@ -27,28 +25,44 @@ pub struct RetryPolicy {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RetryDecision {
-    /// Before another attempt, recheck allowance, cancellation and the live guard.
+    /// Recheck allowance, cancellation and the live guard before another attempt.
     RetryAfter(Duration),
     FailureBranch,
     Failed,
-    /// Recovery is required, but does not authorize a retry or settle the run.
+    /// Stop starting effects and end the run timed out. If an effect was in flight,
+    /// record and recover its doubt before finalizing the outcome.
+    TimedOut {
+        effect_in_doubt: bool,
+    },
+    /// Requires recovery; this does not authorize a retry or settle the run.
     RecoverEffect,
     Refused,
-    /// The specification does not resolve the combination of conditions.
+    /// The exact allowance boundary has no specified ordering.
     Unresolved,
 }
 
-/// A timeout or exhausted allowance is never converted into an ordinary retry.
-/// Passing `EffectInDoubt` requires recovery, including when time is exhausted.
-pub fn decide(failure: Failure, allowance: LimitStatus, policy: RetryPolicy) -> RetryDecision {
-    if failure == Failure::EffectInDoubt {
+/// `effect_in_flight` is observed independently from the failure and allowance.
+/// The caller must not dispatch a new effect on `TimedOut`, `RecoverEffect` or
+/// `Unresolved`.
+pub fn decide(
+    failure: Failure,
+    allowance: LimitStatus,
+    effect_in_flight: bool,
+    policy: RetryPolicy,
+) -> RetryDecision {
+    if failure == Failure::NodeTimeout || allowance == LimitStatus::Exceeded {
+        return RetryDecision::TimedOut {
+            effect_in_doubt: effect_in_flight || failure == Failure::EffectInDoubt,
+        };
+    }
+    if effect_in_flight || failure == Failure::EffectInDoubt {
         return RetryDecision::RecoverEffect;
+    }
+    if allowance == LimitStatus::Boundary {
+        return RetryDecision::Unresolved;
     }
     if failure == Failure::GuardRefused {
         return RetryDecision::Refused;
-    }
-    if failure == Failure::NodeTimeout || allowance != LimitStatus::NotReached {
-        return RetryDecision::Unresolved;
     }
     if policy.retries_used < policy.retry_limit {
         RetryDecision::RetryAfter(policy.delay)
@@ -61,32 +75,68 @@ pub fn decide(failure: Failure, allowance: LimitStatus, policy: RetryPolicy) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::timeout::{LimitStatus, expired};
+    use super::super::timeout::expired;
     use super::*;
     use std::time::Instant;
 
-    #[test]
-    fn definite_failure_retries_then_takes_failure_branch() {
-        // The planned outcome is conditional on resolving the spec contradiction.
-        // A timeout does not authorize it in this slice.
-        let start = Instant::now();
-        let timeout = Duration::from_secs(1);
-        let elapsed = Duration::from_millis(1100);
-        let allowance_at_start = Duration::from_secs(10);
-        assert_eq!(
-            expired(start, start + elapsed, timeout, allowance_at_start),
-            Some((LimitStatus::Exceeded, LimitStatus::NotReached))
-        );
-        let mut policy = RetryPolicy {
+    fn policy() -> RetryPolicy {
+        RetryPolicy {
             retries_used: 0,
             retry_limit: 2,
             delay: Duration::from_millis(100),
             has_failure_branch: true,
-        };
-        assert_eq!(
-            decide(Failure::NodeTimeout, LimitStatus::NotReached, policy),
-            RetryDecision::Unresolved
-        );
+        }
+    }
+
+    #[test]
+    fn node_timeout_stops_without_retry_or_failure_branch() {
+        let start = Instant::now();
+        let (node, allowance) = expired(
+            start,
+            start + Duration::from_millis(1100),
+            Duration::from_secs(1),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert_eq!(node, LimitStatus::Exceeded);
+        for effect_in_flight in [false, true] {
+            for retries_used in [0, 2] {
+                let policy = RetryPolicy {
+                    retries_used,
+                    ..policy()
+                };
+                assert_eq!(
+                    decide(Failure::NodeTimeout, allowance, effect_in_flight, policy),
+                    RetryDecision::TimedOut {
+                        effect_in_doubt: effect_in_flight
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn allowance_exhaustion_ends_run_and_preserves_effect_doubt() {
+        for failure in [
+            Failure::Definite,
+            Failure::NodeTimeout,
+            Failure::EffectInDoubt,
+            Failure::GuardRefused,
+        ] {
+            for effect_in_flight in [false, true] {
+                assert_eq!(
+                    decide(failure, LimitStatus::Exceeded, effect_in_flight, policy()),
+                    RetryDecision::TimedOut {
+                        effect_in_doubt: effect_in_flight || failure == Failure::EffectInDoubt
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn definite_failure_retries_then_takes_failure_branch() {
+        let mut policy = policy();
         for count in 0..=2 {
             policy.retries_used = count;
             let expected = if count < 2 {
@@ -95,54 +145,63 @@ mod tests {
                 RetryDecision::FailureBranch
             };
             assert_eq!(
-                decide(Failure::Definite, LimitStatus::NotReached, policy),
+                decide(Failure::Definite, LimitStatus::NotReached, false, policy),
                 expected
             );
         }
+        policy.has_failure_branch = false;
+        assert_eq!(
+            decide(Failure::Definite, LimitStatus::NotReached, false, policy),
+            RetryDecision::Failed
+        );
     }
 
     #[test]
-    fn no_retry_is_authorized_for_doubt_or_unsettled_limits() {
-        let policy = RetryPolicy {
-            retries_used: 0,
-            retry_limit: 2,
-            delay: Duration::ZERO,
-            has_failure_branch: true,
-        };
-        for allowance in [
-            LimitStatus::NotReached,
-            LimitStatus::Exceeded,
-            LimitStatus::Boundary,
-        ] {
-            assert_eq!(
-                decide(Failure::EffectInDoubt, allowance, policy),
-                RetryDecision::RecoverEffect
-            );
-            assert_eq!(
-                decide(Failure::GuardRefused, allowance, policy),
-                RetryDecision::Refused
-            );
-            assert_eq!(
-                decide(Failure::NodeTimeout, allowance, policy),
-                RetryDecision::Unresolved
-            );
-        }
+    fn doubt_refusal_and_undecided_boundary_never_retry() {
         assert_eq!(
-            decide(Failure::Definite, LimitStatus::Exceeded, policy),
+            decide(Failure::Definite, LimitStatus::NotReached, true, policy()),
+            RetryDecision::RecoverEffect
+        );
+        assert_eq!(
+            decide(
+                Failure::EffectInDoubt,
+                LimitStatus::NotReached,
+                false,
+                policy()
+            ),
+            RetryDecision::RecoverEffect
+        );
+        assert_eq!(
+            decide(
+                Failure::GuardRefused,
+                LimitStatus::NotReached,
+                false,
+                policy()
+            ),
+            RetryDecision::Refused
+        );
+        assert_eq!(
+            decide(Failure::Definite, LimitStatus::Boundary, false, policy()),
             RetryDecision::Unresolved
         );
         assert_eq!(
-            decide(Failure::Definite, LimitStatus::Boundary, policy),
-            RetryDecision::Unresolved
+            decide(Failure::Definite, LimitStatus::Boundary, true, policy()),
+            RetryDecision::RecoverEffect
         );
-        let exhausted = RetryPolicy {
-            retries_used: 2,
-            has_failure_branch: false,
-            ..policy
-        };
         assert_eq!(
-            decide(Failure::Definite, LimitStatus::NotReached, exhausted),
-            RetryDecision::Failed
+            decide(
+                Failure::EffectInDoubt,
+                LimitStatus::Boundary,
+                false,
+                policy()
+            ),
+            RetryDecision::RecoverEffect
+        );
+        assert_eq!(
+            decide(Failure::NodeTimeout, LimitStatus::Boundary, true, policy()),
+            RetryDecision::TimedOut {
+                effect_in_doubt: true
+            }
         );
     }
 }

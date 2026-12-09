@@ -1,6 +1,7 @@
 //! Definition envelope normalization, not workflow or expression validation.
 
 pub mod references;
+pub mod scope;
 pub mod shape;
 
 use crate::canonical::{self, Canonical};

@@ -1,18 +1,25 @@
 //! One worker's bounded claim loop. Execution and recovery are separate lanes.
 #![forbid(clippy::disallowed_types, clippy::disallowed_macros)]
-use super::super::{Store, checkpoint::Clock};
-use super::{ClaimError, ClaimedRun, Limits};
+use crate::{
+    ports::clock::Clock,
+    run::RunError,
+    store::{
+        Store,
+        claim::{ClaimedRun, Limits},
+    },
+};
 use std::{future::Future, sync::Arc};
 
 /// Runs until no eligible work remains; the caller owns scheduling and execution.
-pub(super) async fn claim_loop<F, Fut>(
+#[allow(dead_code)] // Execution scheduling is not wired yet.
+pub(crate) async fn claim_loop<F, Fut>(
     store: &Store,
     owner: &str,
     lease_ms: i64,
     clock: Arc<dyn Clock>,
     limits: Arc<dyn Limits>,
     mut on_claim: F,
-) -> Result<(), ClaimError>
+) -> Result<(), RunError>
 where
     F: FnMut(ClaimedRun) -> Fut,
     Fut: Future<Output = ()>,

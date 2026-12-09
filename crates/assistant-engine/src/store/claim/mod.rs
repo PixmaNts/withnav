@@ -1,35 +1,29 @@
 //! Store-owned run acquisition; all selection and fencing happen in one transaction.
 #![allow(clippy::disallowed_macros)]
 
-use super::{
-    Store, StoreError,
-    checkpoint::{Clock, next_generation},
+use super::{Store, StoreError};
+use crate::{
+    ports::clock::Clock,
+    run::{ClaimToken, RunError, clock_ms, next_generation},
 };
-
-// Temporary mount until the integration owner declares workers at the engine
-// root. The worker must use domain operations, never Store::write or read.
-#[path = "../../workers/claim.rs"]
-mod worker;
-
-use assistant_core::execution::Claim;
 use rusqlite::{OptionalExtension, params};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ClaimedRun {
-    pub(crate) run_id: String,
-    pub(crate) claim: Claim,
-    pub(crate) remaining_ms: i64,
+pub(super) fn map_store_error(error: StoreError) -> RunError {
+    let busy = matches!(&error, StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _)) if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked));
+    tracing::warn!(error = %error, "run store operation failed");
+    if busy {
+        RunError::StoreBusy
+    } else {
+        RunError::Store
+    }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum ClaimError {
-    #[error("claim duration must be positive and the expiry representable")]
-    InvalidDuration,
-    #[error("run generation is exhausted")]
-    GenerationExhausted,
-    #[error(transparent)]
-    Store(#[from] StoreError),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClaimedRun {
+    pub(crate) token: ClaimToken,
+    pub(crate) expires_at: i64,
+    pub(crate) remaining_ms: i64,
 }
 
 /// Limits come from validated configuration, never from the definition's provisional hash.
@@ -54,21 +48,22 @@ impl Store {
     /// that abandons its future must rely on the later expired-claim recovery.
     /// Recovery must settle in-flight effects atomically before requeue and
     /// preserve the generation so an old worker cannot regain its fence.
-    pub(super) async fn claim_next(
+    pub(crate) async fn claim_next(
         &self,
         owner: String,
         lease_ms: i64,
         clock: Arc<dyn Clock>,
         limits: Arc<dyn Limits>,
-    ) -> Result<Option<ClaimedRun>, ClaimError> {
+    ) -> Result<Option<ClaimedRun>, RunError> {
         if lease_ms <= 0 {
-            return Err(ClaimError::InvalidDuration);
+            return Err(RunError::InvalidExpiry);
         }
         self.write(move |tx| {
-            let now = clock.now_ms();
-            let Some(expiry) = now.checked_add(lease_ms) else { return Ok(Err(ClaimError::InvalidDuration)); };
+            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
+            let Some(expiry) = now.checked_add(lease_ms) else { return Ok(Err(RunError::InvalidExpiry)); };
             let mut statement = tx.prepare(CANDIDATES)?;
             let mut rows = statement.query([])?;
+            let mut exhausted = false;
             while let Some(row) = rows.next()? {
                 let id: String = row.get(0)?;
                 let workflow: String = row.get(1)?;
@@ -83,39 +78,39 @@ impl Store {
                     active < i64::from(limit)
                 };
                 if !eligible { continue; }
-                let generation = match next_generation(current) { Ok(g) => g, Err(_) => { tracing::error!(run_id=%id, "claim generation exhausted; skipping run"); continue; } };
+                let generation = match u64::try_from(current).ok().and_then(|g| next_generation(g).ok()) { Some(g) => g, None => { exhausted = true; continue; } };
+                let token = match ClaimToken::new(id.clone(), owner.clone(), generation) { Ok(token) => token, Err(error) => return Ok(Err(error)) };
                 drop(rows);
                 drop(statement);
-                let changed = tx.execute("UPDATE run SET state='running', claim_owner=?1, claim_generation=?2, claim_expiry=?3 WHERE id=?4 AND state='queued' AND claim_owner IS NULL", params![owner, generation, expiry, id])?;
+                let changed = tx.execute("UPDATE run SET state='running', claim_owner=?1, claim_generation=?2, claim_expiry=?3 WHERE id=?4 AND state='queued' AND claim_owner IS NULL", params![owner, token.stored_generation().expect("validated generation"), expiry, id])?;
                 if changed != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
-                return Ok(Ok(Some(ClaimedRun {run_id: id, claim: Claim { owner, generation: u64::try_from(generation).expect("nonnegative generation"), expires_at: expiry }, remaining_ms: remaining})));
+                return Ok(Ok(Some(ClaimedRun { token, expires_at: expiry, remaining_ms: remaining })));
             }
-            Ok(Ok(None))
-        }).await?
+            if exhausted { Ok(Err(RunError::GenerationExhausted)) } else { Ok(Ok(None)) }
+        }).await.map_err(map_store_error)?
     }
 
     /// Renew a live claim only for its exact owner and generation. A shorter
     /// requested deadline never reduces the existing lease.
-    pub(super) async fn renew_claim(
+    pub(crate) async fn renew_claim(
         &self,
-        run_id: String,
-        claim: Claim,
+        token: ClaimToken,
         lease_ms: i64,
         clock: Arc<dyn Clock>,
-    ) -> Result<bool, ClaimError> {
-        let generation =
-            i64::try_from(claim.generation).map_err(|_| ClaimError::GenerationExhausted)?;
+    ) -> Result<i64, RunError> {
+        let generation = token.stored_generation()?;
         if lease_ms <= 0 {
-            return Err(ClaimError::InvalidDuration);
+            return Err(RunError::InvalidExpiry);
         }
         self.write(move |tx| {
-            let now = clock.now_ms();
-            let Some(expiry) = now.checked_add(lease_ms) else { return Ok(Err(ClaimError::InvalidDuration)); };
-            let old: Option<i64> = tx.query_row("SELECT claim_expiry FROM run WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4", params![run_id, claim.owner, generation, now], |r| r.get(0)).optional()?;
-            let Some(old) = old else { return Ok(Ok(false)); };
-            tx.execute("UPDATE run SET claim_expiry=?1 WHERE id=?2", params![expiry.max(old), run_id])?;
-            Ok(Ok(true))
-        }).await?
+            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
+            let Some(expiry) = now.checked_add(lease_ms) else { return Ok(Err(RunError::InvalidExpiry)); };
+            let old: Option<i64> = tx.query_row("SELECT claim_expiry FROM run WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4", params![token.run_id(), token.owner(), generation, now], |r| r.get(0)).optional()?;
+            let Some(old) = old else { return Ok(Err(RunError::StaleClaim)); };
+            let expiry = expiry.max(old);
+            tx.execute("UPDATE run SET claim_expiry=?1 WHERE id=?2", params![expiry, token.run_id()])?;
+            Ok(Ok(expiry))
+        }).await.map_err(map_store_error)?
     }
 }
 

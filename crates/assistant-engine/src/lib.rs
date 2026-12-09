@@ -8,6 +8,7 @@ mod guard;
 pub mod ports;
 pub mod run;
 mod store;
+pub mod workers;
 
 pub use guard::Permit;
 

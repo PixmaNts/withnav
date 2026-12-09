@@ -5,6 +5,7 @@
 )]
 
 mod guard;
+pub mod history;
 pub mod ports;
 pub mod run;
 mod store;

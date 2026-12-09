@@ -1,5 +1,6 @@
-//! Pure control-flow decisions, without a store or an expression interpreter.
+//! Control-flow decisions and action seams, without a store or an interpreter.
 
+pub mod actions;
 pub mod branch;
 pub mod looping;
 

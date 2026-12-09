@@ -14,6 +14,8 @@ use std::{
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 
+mod migrations;
+
 const QUEUE_CAPACITY: usize = 64;
 const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 const READER_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -30,6 +32,8 @@ pub(crate) enum StoreError {
     Panicked,
     #[error("sqlite connection setting {0} does not match the required value")]
     Setting(&'static str),
+    #[error(transparent)]
+    Migration(#[from] migrations::MigrationError),
 }
 
 type Result<T> = std::result::Result<T, StoreError>;
@@ -61,7 +65,8 @@ impl Store {
     fn open_with_capacity(path: impl AsRef<Path>, capacity: usize) -> Result<Self> {
         assert!(capacity > 0, "writer queue capacity must be nonzero");
         let path = path.as_ref().to_owned();
-        let connection = open_writer(&path)?;
+        let mut connection = open_writer(&path)?;
+        migrations::migrate(&mut connection, &path)?;
         drop(open_reader(&path)?);
         let (sender, mut receiver) = mpsc::channel::<Job>(capacity);
         let metrics = Arc::new(Metrics::default());

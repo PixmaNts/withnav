@@ -13,7 +13,7 @@ test-support = []
 assistant-api = { path = "../assistant-api" }
 assistant-core = { path = "../assistant-core" }
 serde_json = "1"
-rusqlite = { version = "0.42", features = ["bundled"] }
+rusqlite = { version = "0.42", features = ["bundled", "hooks"] }
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 thiserror.workspace = true

@@ -46,11 +46,8 @@ fn snapshot(conn: &Connection) -> (String, i64, i64, Vec<String>) {
     (run.0, run.1, run.2, nodes)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_schema_checkpoint_fences_and_rolls_back() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("engine.db");
-    let writer = open_writer(&path).unwrap();
+fn seeded_database(path: &std::path::Path) -> Connection {
+    let writer = open_writer(path).unwrap();
     writer
         .execute_batch(include_str!("../migrations/event_workflow_run.sql"))
         .unwrap();
@@ -68,6 +65,14 @@ async fn real_schema_checkpoint_fences_and_rolls_back() {
           VALUES ('run', 'wf', 1, 'running', 1, 'worker', 1, 100, 'first', 0, 50),
                  ('other-run', 'wf', 1, 'running', 2, 'worker', 2, 200, 'other', 0, 99);
     "#).unwrap();
+    writer
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_schema_checkpoint_fences_and_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let writer = seeded_database(&path);
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let mut competing = open_writer(&path).unwrap();
     let observer = open_reader(&path).unwrap();
@@ -282,4 +287,129 @@ fn generation_boundaries_do_not_wrap() {
         next_generation(-1),
         Err(CheckpointError::GenerationExhausted)
     ));
+}
+
+#[test]
+fn checkpoint_survives_process_stop_before_and_after_commit() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+        sync::mpsc,
+        time::Duration,
+    };
+    const CHILD_PATH: &str = "ASSISTANT_CHECKPOINT_STOP_PATH";
+    const CHILD_STAGE: &str = "ASSISTANT_CHECKPOINT_STOP_STAGE";
+
+    if let Some(path) = std::env::var_os(CHILD_PATH) {
+        let path = std::path::PathBuf::from(path);
+        let stage = std::env::var(CHILD_STAGE).unwrap();
+        let mut writer = open_writer(&path).unwrap();
+        if stage == "before" {
+            writer
+                .update_hook(Some(
+                    |action: rusqlite::hooks::Action, database: &str, table: &str, _: i64| {
+                        if action == rusqlite::hooks::Action::SQLITE_INSERT
+                            && database == "main"
+                            && table == "node_result"
+                        {
+                            println!("CHECKPOINT_BEFORE_COMMIT");
+                            std::io::stdout().flush().unwrap();
+                            let mut line = String::new();
+                            std::io::stdin().read_line(&mut line).unwrap();
+                        }
+                    },
+                ))
+                .unwrap();
+        }
+        let store = Store::start_writer(path, writer, 4).unwrap();
+        let clock = Arc::new(ControlledClock {
+            now: AtomicI64::new(99),
+            calls: AtomicUsize::new(0),
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        assert!(
+            runtime
+                .block_on(store.checkpoint(request("worker", 1, "first", "second", 40), clock))
+                .unwrap()
+        );
+        assert_eq!(stage, "after", "before-commit child was not stopped");
+        println!("CHECKPOINT_AFTER_COMMIT");
+        std::io::stdout().flush().unwrap();
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        return;
+    }
+
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    for stage in ["before", "after"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.db");
+        drop(seeded_database(&path));
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "store::checkpoint::tests::checkpoint_survives_process_stop_before_and_after_commit", "--nocapture"])
+            .env(CHILD_PATH, &path).env(CHILD_STAGE, stage)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
+            .spawn().unwrap();
+        let mut child = ChildGuard(child);
+        let stdout = child.0.stdout.take().unwrap();
+        let (signal_tx, signal_rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                match line {
+                    Ok(line) if line.contains("CHECKPOINT_") => {
+                        let marker = line[line.find("CHECKPOINT_").unwrap()..].to_owned();
+                        let _ = signal_tx.send(marker);
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        let _ = signal_tx.send(format!("read error: {error}"));
+                        return;
+                    }
+                }
+            }
+        });
+        let marker = signal_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("child did not reach checkpoint stop point");
+        assert_eq!(
+            marker,
+            if stage == "before" {
+                "CHECKPOINT_BEFORE_COMMIT"
+            } else {
+                "CHECKPOINT_AFTER_COMMIT"
+            }
+        );
+        child.0.kill().unwrap();
+        let status = child.0.wait().unwrap();
+        assert!(!status.success(), "child must be killed, not exit normally");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(status.signal(), Some(9), "child must receive SIGKILL");
+        }
+        reader.join().unwrap();
+
+        let reopened = open_writer(&path).unwrap();
+        let expected = if stage == "before" {
+            ("first".into(), 0, 50, vec![])
+        } else {
+            ("second".into(), 0, 40, vec!["first".into()])
+        };
+        let recovered = snapshot(&reopened);
+        assert_eq!(
+            recovered, expected,
+            "{stage} commit: restart resumes at the stored next node"
+        );
+    }
 }

@@ -4,7 +4,8 @@ import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { StoreProvider, useStore } from "./store"
 import { Today } from "./screens/today"
-import { Conversation } from "./screens/conversation"
+import { Conversation, hasCoordinator } from "./screens/conversation"
+import { CoordinatorProvider } from "./coordinator/store"
 import { Tasks } from "./screens/tasks"
 import { Mails } from "./screens/mails"
 import { Workflows } from "./screens/workflows"
@@ -45,6 +46,9 @@ export function App() {
 
 function Layout() {
   const screen = useScreen()
+  const { app } = useStore()
+  // The Coordinator's stream stays open across screens, so a turn keeps streaming while the owner looks elsewhere.
+  const coordinator = hasCoordinator(app?.capabilities)
   const main = useRef<HTMLElement>(null)
   const first = useRef(true)
   // A screen change moves focus to the new screen's content, like a page load would, without scrolling twice.
@@ -63,7 +67,7 @@ function Layout() {
         <NarrowHeader />
         <PrototypeBanner />
         <main id="contenu" ref={main} tabIndex={-1} aria-label={label} className="@container flex min-h-0 flex-1 flex-col overflow-auto outline-none">
-          <Screen screen={screen} />
+          {coordinator ? <CoordinatorProvider><Screen screen={screen} /></CoordinatorProvider> : <Screen screen={screen} />}
         </main>
         <Tabs screen={screen} />
       </div>

@@ -8,8 +8,18 @@ import { ArrowClockwiseIcon } from "@phosphor-icons/react"
 import type { ConversationLine } from "../api"
 import { useStore, type Card, type Msg } from "../store"
 import { BusyElsewhere, Divider, Loading, More, Pill, RuleSentence, Spinner, Unverified, WorkflowSteps, plural, stamp } from "../ui"
+import { CoordinatorChat } from "./coordinator"
 
+/** The Coordinator chat on a server that lists "coordinator" in its capabilities; the proposal chat otherwise. */
 export function Conversation() {
+  const { app } = useStore()
+  return hasCoordinator(app?.capabilities) ? <CoordinatorChat /> : <ProposalChat />
+}
+
+/** Only the capabilities list decides: no OPTIONS check, so an older server never gets a request it doesn't know. */
+export const hasCoordinator = (caps: string[] | null | undefined) => !!caps?.includes("coordinator")
+
+function ProposalChat() {
   const { app, messages, cards, current, proposing, deciding, serverMayHold, propose, transcript, loadTranscript, recheck, serverBusy } = useStore()
   const [text, setText] = useState("")
   const [error, setError] = useState("")

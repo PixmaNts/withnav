@@ -214,7 +214,7 @@ export async function probe(path: string, method: "POST" | "GET" = "POST"): Prom
   return "unknown"
 }
 
-async function call(path: string, init?: RequestInit): Promise<Result<Record<string, unknown>>> {
+export async function call(path: string, init?: RequestInit): Promise<Result<Record<string, unknown>>> {
   let res: Response
   try {
     res = await fetch(path, { cache: "no-store", ...init })
@@ -241,7 +241,7 @@ async function call(path: string, init?: RequestInit): Promise<Result<Record<str
   return { ok: true, value: json }
 }
 
-const post = (path: string, body?: unknown) =>
+export const post = (path: string, body?: unknown) =>
   call(path, body === undefined
     ? { method: "POST" }
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })

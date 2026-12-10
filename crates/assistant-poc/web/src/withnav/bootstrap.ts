@@ -14,8 +14,9 @@ import type { Connection } from "./connection"
 
 export const DISCOVERY_PATH = "/api/coordinator/connect"
 const KEY = "assistant-poc.coordinator.credential"
-/** Same origin: every WithNav path is relative to this page. */
+/** Same origin: every WithNav path is relative to this page, so the endpoint's base is empty. */
 const BASE = ""
+const EXCHANGE_PATH = "/v1/pair/exchange"
 
 export type Endpoint = { base: string; headers: () => HeadersInit }
 export type PairFailure = { kind: "absent" } | { kind: "error"; message: string; uncertain?: boolean }
@@ -51,14 +52,14 @@ export async function pair(): Promise<PairResult> {
   let body: any = null
   try { body = await res.json() } catch { /* reported below */ }
   if (!res.ok) return { kind: "error", message: `Le prototype n’a pas ouvert l’accès au coordinateur (HTTP ${res.status}${typeof body?.error === "string" ? ` : ${body.error}` : ""}).` }
-  const base = BASE
-  const held = readStored(base)
-  if (held) return { kind: "ok", endpoint: endpoint(base, held) }
+  // Only pairing_code is read from the answer; any other field (an address, say) is ignored and never fetched.
+  const held = readStored(BASE)
+  if (held) return { kind: "ok", endpoint: endpoint(BASE, held) }
   const code = typeof body?.pairing_code === "string" ? body.pairing_code : ""
   if (!code) return { kind: "error", message: "Le prototype n’a pas donné de code d’appairage." }
   let ex: Response
   try {
-    ex = await fetch(`${base}/v1/pair/exchange`, { method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) })
+    ex = await fetch(EXCHANGE_PATH, { method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) })
   } catch {
     // No complete answer: the code may have been used. It is not sent again.
     return { kind: "error", uncertain: true, message: "Le serveur n’a pas répondu à l’appairage. Le code d’appairage n’est pas renvoyé ; « Réessayer » en demande un nouveau." }
@@ -73,8 +74,8 @@ export async function pair(): Promise<PairResult> {
   if (typeof out?.credential !== "string" || !out.credential || typeof out.expires_at !== "string") {
     return { kind: "error", uncertain: true, message: "Réponse d’appairage illisible. « Réessayer » demande un nouveau code." }
   }
-  writeStored({ base, credential: out.credential, expires_at: out.expires_at })
-  return { kind: "ok", endpoint: endpoint(base, out.credential) }
+  writeStored({ base: BASE, credential: out.credential, expires_at: out.expires_at })
+  return { kind: "ok", endpoint: endpoint(BASE, out.credential) }
 }
 
 /**

@@ -147,12 +147,22 @@ describe("Coordinator chat: same-origin pairing", () => {
     expect(screen.getByRole("heading", { name: "Coordinateur" })).toBeTruthy()
   })
 
-  it("ignores any address in the discovery answer: nothing leaves the page's origin", async () => {
-    discovery = () => ({ status: 200, body: { pairing_code: `code-${++codes}`, url: "http://127.0.0.1:9999" } })
-    serve(pairing)
-    await openPage()
-    await waitFor(() => expect(stream.open).toBe(true))
-    expect(calls.every((c) => c.origin === PAGE)).toBe(true)
+  it("ignores a malicious or extra url in the discovery answer and never fetches it", async () => {
+    const hostile = ["http://evil.example:8790", "http://127.0.0.1:9999", "//evil.example/v1", "javascript:alert(1)", "http://127.0.0.1@evil.example"]
+    for (const url of hostile) {
+      discovery = () => ({ status: 200, body: { pairing_code: `code-${++codes}`, url, base: url, listener: url } })
+      serve(pairing)
+      const spy = vi.mocked(fetch)
+      await openPage()
+      await waitFor(() => expect(stream.open).toBe(true))
+      const requested = spy.mock.calls.map(([input]) => String(input))
+      expect(requested.some((r) => r.includes("evil") || r.includes(":9999") || r.startsWith("javascript:"))).toBe(false)
+      expect(requested.every((r) => r.startsWith("/"))).toBe(true)
+      expect(calls.every((c) => c.origin === PAGE)).toBe(true)
+      expect(exchanges().map((c) => [c.path, body(c)])).toEqual([["/v1/pair/exchange", { code: `code-${codes}` }]])
+      cleanup()
+      sessionStorage.clear()
+    }
   })
 
   it("reuses this tab's live credential instead of exchanging again, and exchanges once it has expired", async () => {

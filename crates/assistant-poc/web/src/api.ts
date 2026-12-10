@@ -99,34 +99,8 @@ export type AppState = {
    * isn't a list counts as empty.
    */
   capabilities: string[] | null
-  /**
-   * Which slow operations the server is running right now, from its optional `busy` field
-   * ({"read_mail", "ask", "digest", "propose"}: booleans). Only a key whose value is exactly true counts; an absent,
-   * malformed or unknown field is null and disables nothing, so an older or newer server can't freeze a button.
-   */
-  busy: Busy | null
-}
-
-export const OPERATIONS = ["read_mail", "ask", "digest", "propose"] as const
-export type Operation = (typeof OPERATIONS)[number]
-export type Busy = Partial<Record<Operation, true>>
-
-/** The busy field as described on AppState.busy; never throws. */
-export function busyOf(v: unknown): Busy | null {
-  if (!isObject(v)) return null
-  const out: Busy = {}
-  for (const op of OPERATIONS) if (v[op] === true) out[op] = true
-  return out
-}
-
-/**
- * A 409 that says the same slow operation is already running: {"error", "operation", "busy"}. The request had no
- * effect at all, so it is neither a success nor a change of state: the caller keeps what it showed and says so.
- */
-export function conflictOf(f: Failure): { operation: Operation; busy: Busy | null } | null {
-  if (f.status !== 409 || !f.body) return null
-  const op = f.body.operation
-  return typeof op === "string" && (OPERATIONS as readonly string[]).includes(op) ? { operation: op as Operation, busy: busyOf(f.body.busy) } : null
+  // No "busy" member: the 2026-12 server (AppState::view) sends none, and its shape is not settled. A field of that
+  // name from another server is ignored, so it can never disable a control.
 }
 
 /** What POST /api/digest answered. sent_to_model is the exact request body the server posted to the model, if any. */
@@ -192,7 +166,6 @@ export function normalize(v: Record<string, unknown>): AppState {
     model_configured: v.model_configured === true,
     mails: list<Mail>(v.mails),
     capabilities: v.capabilities === undefined ? null : list<unknown>(v.capabilities).filter((c): c is string => typeof c === "string"),
-    busy: busyOf(v.busy),
   }
 }
 

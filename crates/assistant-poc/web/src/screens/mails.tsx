@@ -8,13 +8,13 @@ import type { Mail } from "../api"
 import { Page, useHashArg } from "../app"
 import { useStore } from "../store"
 import { AskCard } from "./ask"
-import { BusyElsewhere, H1, H2, More, Pill, Spinner, StatusLine, mailDate, mailIdOf, money, plural, stamp } from "../ui"
+import { H1, H2, More, Pill, Spinner, StatusLine, mailDate, mailIdOf, money, plural, stamp } from "../ui"
 
 const FIELDS = { days: { label: "Derniers jours", min: 1, max: 90, start: "7" }, limit: { label: "Maximum par dossier", min: 1, max: 30, start: "30" } } as const
 type Field = keyof typeof FIELDS
 
 export function Mails() {
-  const { app, mail, readMail, serverBusy } = useStore()
+  const { app, mail, readMail } = useStore()
   const [values, setValues] = useState<Record<Field, string>>({ days: FIELDS.days.start, limit: FIELDS.limit.start })
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({})
   if (!app) return null
@@ -33,7 +33,6 @@ export function Mails() {
     if (bad) { document.getElementById(`mail-${bad}`)?.focus(); return }
     void readMail(Number(values.days), Number(values.limit))
   }
-  const elsewhere = serverBusy("read_mail") && !mail.busy
 
   return (
     <Page wide>
@@ -62,7 +61,7 @@ export function Mails() {
                   onChange={(e) => { setValues((v) => ({ ...v, [f]: e.target.value })); if (errors[f]) setErrors((x) => ({ ...x, [f]: undefined })) }} />
               </div>
             ))}
-            <Button type="submit" disabled={mail.busy || elsewhere || !app.model_configured}>{mail.busy || elsewhere ? <Spinner /> : <EnvelopeSimpleIcon aria-hidden />}{mail.busy || elsewhere ? "Lecture en cours…" : "Lire mes mails"}</Button>
+            <Button type="submit" disabled={mail.busy || !app.model_configured}>{mail.busy ? <Spinner /> : <EnvelopeSimpleIcon aria-hidden />}{mail.busy ? "Lecture en cours…" : "Lire mes mails"}</Button>
           </div>
         </div>
         <p className="m-0 text-meta text-muted-foreground">
@@ -71,7 +70,6 @@ export function Mails() {
         </p>
         {(Object.keys(FIELDS) as Field[]).map((f) => errors[f] && <p key={f} id={`mail-${f}-error`} className="m-0 text-meta text-destructive">{errors[f]}</p>)}
         {!app.model_configured && <p className="m-0 text-meta text-destructive">Aucun modèle configuré : le serveur refusera la lecture (HTTP 503).</p>}
-        {elsewhere && <BusyElsewhere what="Une lecture des mails" />}
         <StatusLine note={mail.note} />
       </form>
 

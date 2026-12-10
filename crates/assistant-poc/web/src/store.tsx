@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { api, conflictOf, probe, type Operation, type Support, type Answer, type AppState, type AskFailure, type ConversationLine, type Digest, type DigestFailure, type Json, type Proposal, type Workflow } from "./api"
+import { api, probe, type Support, type Answer, type AppState, type AskFailure, type ConversationLine, type Digest, type DigestFailure, type Json, type Proposal, type Workflow } from "./api"
 
 export type Tone = "ok" | "bad" | "info" | "muted"
 export type Note = { text: string; tone: Tone }
@@ -53,10 +53,10 @@ export type Routes = Record<Route, Support | "checking">
 export type Transcript = { status: "loading" | "ready" | "unavailable" | "unverified" | "error"; lines: ConversationLine[]; error: string }
 
 /** The latest question asked from this tab; kept here so it survives a change of screen, never saved. */
-export type AskView = { busy: boolean; question: string; result: { ok: true; value: Answer } | AskFailure | null; conflict: string | null }
+export type AskView = { busy: boolean; question: string; result: { ok: true; value: Answer } | AskFailure | null }
 
 /** The latest digest asked from this tab; kept here so it survives a change of screen, never saved. */
-export type DigestView = { busy: boolean; result: { ok: true; value: Digest; at: number } | (DigestFailure & { at: number }) | null; conflict: string | null }
+export type DigestView = { busy: boolean; result: { ok: true; value: Digest; at: number } | (DigestFailure & { at: number }) | null }
 
 type Store = {
   app: AppState | null
@@ -97,16 +97,7 @@ type Store = {
   runEvent: (kind: string, payload: { [key: string]: Json }) => Promise<boolean>
   digest: DigestView
   runDigest: () => Promise<void>
-  /**
-   * True while the server says this operation is running for another request (another tab, a script). Read from the
-   * state's optional busy field; the state is read again every few seconds while it is true, and a failed read stops
-   * trusting it, so a button is never left disabled on an old answer.
-   */
-  serverBusy: (op: Operation) => boolean
 }
-
-/** How often the state is read again while the server reports a running operation. */
-export const BUSY_POLL_MS = 2500
 
 const Ctx = createContext<Store | null>(null)
 export const useStore = () => useContext(Ctx)!
@@ -135,11 +126,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [transcript, setTranscript] = useState<Transcript>({ status: "loading", lines: [], error: "" })
   const transcriptRef = useRef<Transcript["status"]>("loading")
   transcriptRef.current = transcript.status
-  const [ask, setAsk] = useState<AskView>({ busy: false, question: "", result: null, conflict: null })
+  const [ask, setAsk] = useState<AskView>({ busy: false, question: "", result: null })
   const busyItems = useRef(new Set<string>())
   const askRef = useRef(false)
   const [event, setEvent] = useState<Activity>({ busy: false, note: null })
-  const [digest, setDigest] = useState<DigestView>({ busy: false, result: null, conflict: null })
+  const [digest, setDigest] = useState<DigestView>({ busy: false, result: null })
   const digestRef = useRef(false)
   const seq = useRef(0)
   // Refs hold the truth between awaits: two clicks in one frame must not both pass the guards.
@@ -168,25 +159,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
   useEffect(() => { void refresh() }, [refresh])
 
-  // The state whose busy field could not be confirmed by a later read: it no longer disables anything.
-  const [staleBusy, setStaleBusy] = useState<AppState | null>(null)
-  const busyNow = !!app?.busy && app !== staleBusy && Object.values(app.busy).some((v) => v === true)
-  useEffect(() => {
-    if (!busyNow || !app) return
-    let live = true
-    const timer = setTimeout(async () => {
-      const r = await api.state()
-      if (!live) return
-      if (r.ok) setApp(r.value)
-      else setStaleBusy(app)
-    }, BUSY_POLL_MS)
-    return () => { live = false; clearTimeout(timer) }
-  }, [busyNow, app])
-  const serverBusy = useCallback((op: Operation) => !!app && app !== staleBusy && app.busy?.[op] === true, [app, staleBusy])
-  /** A busy 409 carries the server's busy view: shown at once, and the polling above clears it when it ends. */
-  const markBusy = useCallback((op: Operation, busy: AppState["busy"]) => {
-    setApp((a) => (a ? { ...a, busy: { ...(busy ?? a.busy ?? {}), [op]: true } } : a))
-  }, [])
 
   const caps = app?.capabilities
   // undefined: the state isn't read yet; null: no capabilities field, so OPTIONS decides.
@@ -218,21 +190,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     proposingRef.current = true
     const before = currentRef.current
     setCurrent(null)
-    const mine = say({ who: "owner", text: message })
+    say({ who: "owner", text: message })
     setProposing(true)
     const r = await api.propose(message)
     proposingRef.current = false
     setProposing(false)
-    const busy = !r.ok ? conflictOf(r) : null
-    if (!r.ok && busy) {
-      // Refused before anything ran: the pending proposal, if any, is untouched and still approvable, and the server
-      // did not record the message. It leaves the log and stays in the composer.
-      setCurrent(before)
-      setMessages((l) => l.filter((m) => m.id !== mine))
-      markBusy(busy.operation, busy.busy)
-      say({ who: "system", tone: "bad", text: `Demande non envoyée : ${r.error} Votre message est resté dans le champ.` })
-      return false
-    }
     if (r.ok || !r.uncertain) {
       // An HTTP answer means the handler ran, and it always empties the pending slot first.
       setCards((c) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v.state === "pending" || v.state === "uncertain"
@@ -254,7 +216,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setCurrent(p.proposal_id)
     say({ who: "assistant", text: p.explanation.trim() || "(le modèle n’a pas donné d’explication)", proposal: p.proposal_id })
     return true
-  }, [say, markBusy])
+  }, [say])
 
   const decide = useCallback(async (id: number, approve: boolean) => {
     const card = cardsRef.current[id]
@@ -313,10 +275,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const before = mailCountRef.current
     const r = await api.readMail(days, limit)
     if (!r.ok) {
-      const busy = conflictOf(r)
-      if (busy) markBusy(busy.operation, busy.busy)
-      const note = busy ? { tone: "bad" as const, text: `Lecture non lancée : ${r.error}` }
-        : r.uncertain ? await unknownOutcome("Lecture des mails", r.error) : { tone: "bad" as const, text: `Lecture impossible : ${r.error}` }
+      const note = r.uncertain ? await unknownOutcome("Lecture des mails", r.error) : { tone: "bad" as const, text: `Lecture impossible : ${r.error}` }
       setMail((m) => ({ ...m, busy: false, note }))
       return
     }
@@ -333,7 +292,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ? { tone: "ok", text: "Lecture terminée : aucun mail trouvé sur cette période." }
         : { tone: failed ? "bad" : "ok", text: `Lecture terminée : ${added ? `${added} nouveau${added > 1 ? "x" : ""}` : "aucun nouveau mail"}, ${total}${failed ? `, dont ${failed} en erreur (voir la colonne Erreur)` : ""}. Les mails relus sont mis à jour à leur place.` },
     })
-  }, [unknownOutcome, markBusy])
+  }, [unknownOutcome])
 
   const runReplay = useCallback(async (workflowId?: string) => {
     const target = workflowId ?? null
@@ -431,19 +390,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const runAsk = useCallback(async (question: string) => {
     if (askRef.current) return
     askRef.current = true
-    setAsk((a) => ({ ...a, busy: true, conflict: null }))
+    setAsk((a) => ({ ...a, busy: true }))
     const r = await api.ask(question)
     askRef.current = false
     if (!r.ok && r.unsupported) setMissing((m) => ({ ...m, ask: true }))
-    const busy = !r.ok ? conflictOf(r) : null
-    if (!r.ok && busy) {
-      // Nothing was asked: the previous answer stays as it was, with the reason next to it.
-      markBusy(busy.operation, busy.busy)
-      setAsk((a) => ({ ...a, busy: false, conflict: `Question non envoyée : ${r.error}` }))
-      return
-    }
-    setAsk({ busy: false, question, result: r, conflict: null })
-  }, [markBusy])
+    setAsk({ busy: false, question, result: r })
+  }, [])
 
   const runEvent = useCallback(async (kind: string, payload: { [key: string]: Json }) => {
     setEvent({ busy: true, note: { tone: "info", text: `Envoi de l’événement simulé « ${kind} »…` } })
@@ -470,24 +422,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const runDigest = useCallback(async () => {
     if (digestRef.current) return
     digestRef.current = true
-    setDigest((d) => ({ ...d, busy: true, conflict: null }))
+    setDigest((d) => ({ ...d, busy: true }))
     const r = await api.digest()
     digestRef.current = false
-    const busy = !r.ok ? conflictOf(r) : null
-    if (!r.ok && busy) {
-      markBusy(busy.operation, busy.busy)
-      setDigest((d) => ({ ...d, busy: false, conflict: `Résumé non lancé : ${r.error}` }))
-      return
-    }
-    setDigest({ busy: false, result: { ...r, at: Date.now() }, conflict: null })
-  }, [markBusy])
+    setDigest({ busy: false, result: { ...r, at: Date.now() } })
+  }, [])
 
   const value = useMemo<Store>(() => ({
     app, load, loadError, refreshing, refresh, messages, cards, current, serverMayHold, proposing, deciding, propose, decide,
     approvedHere, mail, readMail, replay, runReplay, event, runEvent, digest, runDigest,
-    missing, routes, has, recheck, taskOps, setTask, workflowOps, setWorkflow, transcript, loadTranscript, ask, runAsk, serverBusy,
+    missing, routes, has, recheck, taskOps, setTask, workflowOps, setWorkflow, transcript, loadTranscript, ask, runAsk,
   }), [app, load, loadError, refreshing, refresh, messages, cards, current, serverMayHold, proposing, deciding, propose, decide,
     approvedHere, mail, readMail, replay, runReplay, event, runEvent, digest, runDigest,
-    missing, routes, has, recheck, taskOps, setTask, workflowOps, setWorkflow, transcript, loadTranscript, ask, runAsk, serverBusy])
+    missing, routes, has, recheck, taskOps, setTask, workflowOps, setWorkflow, transcript, loadTranscript, ask, runAsk])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

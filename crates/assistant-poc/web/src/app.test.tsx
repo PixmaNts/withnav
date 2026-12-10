@@ -421,120 +421,95 @@ describe("plain reading of workflows, tasks and proposals", () => {
   })
 })
 
-describe("state.busy and 409 answers", () => {
-  const BUSY_MSG = "Une lecture des mails est déjà en cours ; attendez qu'elle se termine."
-  const IDLE = { read_mail: false, ask: false, digest: false, propose: false }
+describe("busy and 409 answers", () => {
   const readButton = () => screen.getByRole("button", { name: /Lire les mails des 7 derniers jours|Lecture en cours/ }) as HTMLButtonElement
-  afterEach(() => { vi.useRealTimers() })
+  const PROPOSAL = { explanation: "Je propose ceci.", errors: [], proposal_id: 7,
+    workflow: { id: "releves", name: "Relevés bancaires", kind: "mail", schema: null, steps: [{ id: "v", when: "fields.amount > 100", tool: "create_task", args: { title: "T" } }] } }
 
-  it("disables the matching button while another request runs, and enables it once a new read says it ended", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    let busy: unknown = { ...IDLE, read_mail: true }
-    serve(newServer((c) => (c.path === "/api/state" ? { status: 200, body: { ...NEW_STATE, busy } } : undefined)))
-    await open("aujourdhui")
-    expect(readButton().disabled).toBe(true)
-    expect(readButton().textContent).toContain("Lecture en cours")
-    expect(screen.getByText(/Une lecture des mails est déjà en cours sur le serveur, lancée ailleurs/)).toBeTruthy()
-    // Only the matching operation: asking stays possible.
-    expect((screen.getByRole("button", { name: "Demander" }) as HTMLButtonElement).disabled).toBe(false)
-    busy = IDLE
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
-    await settle()
-    expect(readButton().disabled).toBe(false)
-    expect(posts()).toEqual([])
-  })
-
-  it("never disables anything on a busy field it can't read", async () => {
-    for (const busy of ["yes", [true], { read_mail: "true" }, { read_mail: 1 }, null, { something_new: true }]) {
+  it("ignores a busy field in the state: its shape is not settled, so it never disables a control", async () => {
+    for (const busy of [{ read_mail: true }, true, "yes", [true], { read_mail: "true" }, null]) {
       serve(newServer((c) => (c.path === "/api/state" ? { status: 200, body: { ...NEW_STATE, busy } } : undefined)))
       await open("aujourdhui")
       expect(readButton().disabled).toBe(false)
-      expect(screen.queryByText(/lancée ailleurs/)).toBeNull()
+      expect((screen.getByRole("button", { name: /Envoyer et résumer/ }) as HTMLButtonElement).disabled).toBe(false)
       cleanup()
     }
   })
 
-  it("stops trusting a busy field when the state can't be read again", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    let fail = false
-    serve(newServer((c) => (c.path === "/api/state" ? (fail ? { status: 500, body: { error: "panne" } } : { status: 200, body: { ...NEW_STATE, busy: { ...IDLE, read_mail: true } } }) : undefined)))
+  it("shows the local spinner and disables the read while its own request runs", async () => {
+    let release: (r: Reply) => void = () => {}
+    serve((c) => (c.method === "POST" && c.path === "/api/read-mail" ? undefined : newServer()(c)))
+    // Hold the read open until the test lets it finish.
+    const base = (globalThis.fetch as unknown as (i: RequestInfo, n?: RequestInit) => Promise<Response>)
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/api/read-mail")) return new Promise<Response>((res) => { release = (r) => res(new Response(JSON.stringify(r.body), { status: r.status })) })
+      return base(input as RequestInfo, init)
+    }))
     await open("aujourdhui")
+    fireEvent.click(readButton())
+    await settle()
     expect(readButton().disabled).toBe(true)
-    fail = true
-    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(readButton().textContent).toContain("Lecture en cours")
+    expect(readButton().querySelector("svg.animate-spin")).toBeTruthy()
+    await act(async () => { release({ status: 200, body: NEW_STATE }) })
     await settle()
     expect(readButton().disabled).toBe(false)
   })
 
-  it("shows a busy 409 on a mail read as not started, never as done", async () => {
-    serve(newServer((c) => (c.method === "POST" && c.path === "/api/read-mail"
-      ? { status: 409, body: { error: BUSY_MSG, operation: "read_mail", busy: { ...IDLE, read_mail: true } } } : undefined)))
+  it("shows a 409 on a mail read with its French message, never as done", async () => {
+    const msg = "Une lecture des mails est déjà en cours ; attendez qu'elle se termine."
+    serve(newServer((c) => (c.method === "POST" && c.path === "/api/read-mail" ? { status: 409, body: { error: msg } } : undefined)))
     await open("aujourdhui")
     fireEvent.click(readButton())
     await settle(); await settle()
-    expect(screen.getByText(`Lecture non lancée : ${BUSY_MSG} (HTTP 409)`)).toBeTruthy()
+    expect(screen.getByText(`Lecture impossible : ${msg} (HTTP 409)`)).toBeTruthy()
     expect(screen.queryByText(/Lecture terminée/)).toBeNull()
-    expect(readButton().disabled).toBe(true)
-    expect(posts()).toHaveLength(1)
+    expect(readButton().disabled).toBe(false)
   })
 
-  it("keeps the previous answer when a question is refused with a busy 409", async () => {
-    let second = false
-    serve(newServer((c) => {
-      if (c.method !== "POST" || c.path !== "/api/ask") return undefined
-      if (!second) { second = true; return { status: 200, body: { answer: "Première réponse.", sources: [] } } }
-      return { status: 409, body: { error: "Une question est déjà en cours ; attendez sa réponse.", operation: "ask", busy: { ...IDLE, ask: true } } }
-    }))
+  it("shows a 409 on a question and on a digest with their French messages", async () => {
+    serve(newServer((c) => (c.method === "POST" && c.path === "/api/ask" ? { status: 409, body: { error: "Une question est déjà en cours ; attendez sa réponse." } }
+      : c.method === "POST" && c.path === "/api/digest" ? { status: 409, body: { error: "Un résumé est déjà en cours de rédaction." } } : undefined)))
     await open("aujourdhui")
     const box = screen.getByRole("region", { name: "Question sur mes mails" })
-    fireEvent.change(within(box).getByLabelText(/Votre question/), { target: { value: "Q1" } })
+    fireEvent.change(within(box).getByLabelText(/Votre question/), { target: { value: "Q" } })
     fireEvent.click(within(box).getByRole("button", { name: "Demander" }))
-    await settle()
-    fireEvent.change(within(box).getByLabelText(/Votre question/), { target: { value: "Q2" } })
-    fireEvent.click(within(box).getByRole("button", { name: "Demander" }))
-    await settle()
-    expect(within(box).getByText("Première réponse.")).toBeTruthy()
-    expect(within(box).getByText("Question : « Q1 »")).toBeTruthy()
-    expect(within(box).getByText("Question non envoyée : Une question est déjà en cours ; attendez sa réponse. (HTTP 409)")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /Envoyer et résumer/ }))
+    await settle(); await settle()
+    expect(within(box).getByText(/Une question est déjà en cours ; attendez sa réponse\. \(HTTP 409\)/)).toBeTruthy()
+    expect(screen.getByText(/Pas de résumé : Un résumé est déjà en cours de rédaction\. \(HTTP 409\)/)).toBeTruthy()
   })
 
-  const PROPOSAL = { explanation: "Je propose ceci.", errors: [], proposal_id: 7,
-    workflow: { id: "releves", name: "Relevés bancaires", kind: "mail", schema: null, steps: [{ id: "v", when: "fields.amount > 100", tool: "create_task", args: { title: "T" } }] } }
-
-  it("keeps a pending proposal approvable after a busy 409 on the next request, and keeps the message", async () => {
-    let n = 0
-    serve(newServer((c) => {
-      if (c.method !== "POST" || c.path !== "/api/propose") return undefined
-      n++
-      return n === 1 ? { status: 200, body: PROPOSAL }
-        : { status: 409, body: { error: "Une demande de workflow est déjà en cours ; attendez sa réponse.", operation: "propose", busy: { ...IDLE, propose: true } } }
-    }))
+  it("shows a superseded proposal's 409 in the conversation", async () => {
+    serve(newServer((c) => (c.method === "POST" && c.path === "/api/propose" ? { status: 409, body: { error: "Cette proposition a été remplacée par une demande plus récente." } } : undefined)))
     await open("conversation")
-    const box = screen.getByLabelText(/Votre demande/) as HTMLTextAreaElement
-    fireEvent.change(box, { target: { value: "Relevés" } })
+    fireEvent.change(screen.getByLabelText(/Votre demande/), { target: { value: "Relevés" } })
     fireEvent.click(screen.getByRole("button", { name: "Envoyer la demande" }))
     await settle()
-    expect(screen.getByText("si le montant est supérieur à 100")).toBeTruthy()
-    expect(screen.queryByText(/#7/)).toBeNull()
-    fireEvent.change(box, { target: { value: "Précision" } })
-    fireEvent.click(screen.getByRole("button", { name: "Envoyer la demande" }))
-    await settle()
-    expect(screen.getByText(/Demande non envoyée : Une demande de workflow est déjà en cours/)).toBeTruthy()
-    expect(box.value).toBe("Précision")
-    expect((screen.getByRole("button", { name: "Approuver : Relevés bancaires" }) as HTMLButtonElement).disabled).toBe(false)
-    expect(screen.queryByText(/Retirée : une demande plus récente/)).toBeNull()
+    expect(screen.getByText(/Échec de la demande : Cette proposition a été remplacée par une demande plus récente\. \(HTTP 409\)/)).toBeTruthy()
   })
 
-  it("shows a stale proposal's 409 on its card", async () => {
+  it("shows a stale proposal's 409 on its card, with the condition read in French and no number", async () => {
     serve(newServer((c) => (c.method === "POST" && c.path === "/api/propose" ? { status: 200, body: PROPOSAL }
       : c.method === "POST" && c.path === "/api/approve" ? { status: 409, body: { error: "Cette proposition n'est plus disponible." } } : undefined)))
     await open("conversation")
     fireEvent.change(screen.getByLabelText(/Votre demande/), { target: { value: "Relevés" } })
     fireEvent.click(screen.getByRole("button", { name: "Envoyer la demande" }))
     await settle()
+    expect(screen.getByText("si le montant est supérieur à 100")).toBeTruthy()
+    expect(screen.queryByText(/#7/)).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Approuver : Relevés bancaires" }))
     await settle()
     expect(screen.getByText("Le serveur ne connaît plus cette proposition : Cette proposition n'est plus disponible. (HTTP 409)")).toBeTruthy()
     expect(screen.queryByRole("button", { name: /Approuver/ })).toBeNull()
+  })
+
+  it("shows a disabled workflow's 409 on its card when replayed", async () => {
+    serve(newServer((c) => (c.method === "POST" && c.path === "/api/replay" ? { status: 409, body: { error: "Ce workflow est désactivé ; activez-le pour l'exécuter." } } : undefined)))
+    await open("workflows")
+    const inv = screen.getByRole("article", { name: "Factures" })
+    fireEvent.click(within(inv).getByRole("button", { name: /Rejouer sur les mails déjà lus/ }))
+    await settle()
+    expect(within(screen.getByRole("article", { name: "Factures" })).getByText(/Rejeu impossible : Ce workflow est désactivé ; activez-le pour l'exécuter\. \(HTTP 409\)/)).toBeTruthy()
   })
 })

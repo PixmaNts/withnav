@@ -4,7 +4,7 @@ import { go, Page } from "../app"
 import { useStore } from "../store"
 import { cn } from "cn"
 import { isEnabled, type Mail } from "../api"
-import { BusyElsewhere, Callout, H1, H2, More, Pill, Spinner, StatusLine, When, money, plural, stamp } from "../ui"
+import { Callout, H1, H2, More, Pill, Spinner, StatusLine, When, money, plural, stamp } from "../ui"
 import { AccountChip, Subject, isMasked } from "./mails"
 import { TaskCard } from "./tasks"
 import { DigestCard } from "./digest"
@@ -28,7 +28,7 @@ function latestInvoices(mails: Mail[], n: number) {
  * digest, built by the server from its event log.
  */
 export function Today() {
-  const { app, cards, current, mail, readMail, replay, runReplay, has, serverBusy } = useStore()
+  const { app, cards, current, mail, readMail, replay, runReplay, has } = useStore()
   if (!app) return null
   const open = app.tasks.filter((t) => t.status !== "done")
   const done = app.tasks.filter((t) => t.status === "done")
@@ -42,7 +42,6 @@ export function Today() {
   const active = app.mails.length > 0 || app.tasks.length > 0 || app.outbox.length > 0
   const latest = latestInvoices(app.mails, 3)
   const running = app.workflows.filter(isEnabled).length
-  const readingElsewhere = serverBusy("read_mail") && !mail.busy
   const digest = <><DigestCard modelConfigured={app.model_configured} /><AskCard /></>
 
   const needs = (
@@ -106,10 +105,9 @@ export function Today() {
           <section aria-labelledby="t-quick" className="flex flex-col gap-3">
             <H2 id="t-quick">Actions rapides</H2>
             <div className="flex flex-col gap-2 rounded-xl border bg-card p-4">
-              <Button onClick={() => void readMail(READ_DAYS, READ_LIMIT)} disabled={mail.busy || readingElsewhere || !app.model_configured} className="justify-start" aria-describedby="t-read-hint">
-                {mail.busy || readingElsewhere ? <Spinner /> : <EnvelopeSimpleIcon aria-hidden />}{mail.busy || readingElsewhere ? "Lecture en cours…" : `Lire les mails des ${READ_DAYS} derniers jours`}
+              <Button onClick={() => void readMail(READ_DAYS, READ_LIMIT)} disabled={mail.busy || !app.model_configured} className="justify-start" aria-describedby="t-read-hint">
+                {mail.busy ? <Spinner /> : <EnvelopeSimpleIcon aria-hidden />}{mail.busy ? "Lecture en cours…" : `Lire les mails des ${READ_DAYS} derniers jours`}
               </Button>
-              {readingElsewhere && <BusyElsewhere what="Une lecture des mails" />}
               <p id="t-read-hint" className="m-0 text-meta text-muted-foreground">Lecture seule · chaque mail est envoyé au modèle.</p>
               <More><p>{READ_LIMIT} mails au plus par compte et par dossier. Rien n’est marqué lu, déplacé ni supprimé. Chaque mail (expéditeur, objet, texte) est envoyé au modèle configuré pour être classé. Autre période dans <a className="text-accent-text underline underline-offset-4" href="#mails">Mails</a>.</p></More>
               <StatusLine note={mail.note} className="text-meta" />

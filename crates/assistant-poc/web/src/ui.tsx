@@ -212,11 +212,6 @@ export function WorkflowSteps({ workflow }: { workflow: Workflow }) {
   )
 }
 
-/** Why a button is disabled while the server runs the same operation for another request (another tab, a script). */
-export function BusyElsewhere({ what, id }: { what: string; id?: string }) {
-  return <p id={id} role="status" className="m-0 flex items-start gap-2 text-meta text-muted-foreground"><Spinner className="mt-0.5 size-3.5 shrink-0" /><span>{what} est déjà en cours sur le serveur, lancée ailleurs. Ce bouton se réactive quand elle se termine.</span></p>
-}
-
 /** A spinning mark for a running request; decorative (the button text says it), still when motion is reduced. */
 export function Spinner({ className }: { className?: string }) {
   return <SpinnerGapIcon aria-hidden className={cn("animate-spin motion-reduce:animate-none", className)} />

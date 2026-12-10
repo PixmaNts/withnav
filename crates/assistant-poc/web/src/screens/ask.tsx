@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import type { Mail } from "../api"
 import { useStore } from "../store"
-import { BusyElsewhere, Disclosure, More, Spinner, StatusLine, Unverified, mailHref, mailIdOf } from "../ui"
+import { Disclosure, More, Spinner, StatusLine, Unverified, mailHref, mailIdOf } from "../ui"
 import { Sent } from "./digest"
 import { Subject, isMasked } from "./mails"
 
@@ -14,7 +14,7 @@ import { Subject, isMasked } from "./mails"
  * only when the server has POST /api/ask (see the route check in the store).
  */
 export function AskCard() {
-  const { app, has, routes, recheck, ask, runAsk, serverBusy } = useStore()
+  const { app, has, routes, recheck, ask, runAsk } = useStore()
   const [text, setText] = useState("")
   const [error, setError] = useState("")
   const uid = useId()
@@ -26,13 +26,12 @@ export function AskCard() {
   }
   const noModel = !app.model_configured
   const r = ask.result
-  const elsewhere = serverBusy("ask") && !ask.busy
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     const q = text.trim()
     if (!q) { setError("Écrivez une question avant d’envoyer."); document.getElementById(`${uid}-q`)?.focus(); return }
-    if (ask.busy || elsewhere) return
+    if (ask.busy) return
     setError("")
     void runAsk(q)
   }
@@ -52,13 +51,12 @@ export function AskCard() {
             aria-invalid={error ? true : undefined} aria-describedby={`${uid}-privacy${error ? ` ${uid}-err` : ""}`}
             placeholder={noModel ? "Indisponible sans modèle" : "Quelles factures restent à payer ?"}
             onChange={(e) => { setText(e.target.value); if (error) setError("") }} className="min-w-0 flex-[1_1_14rem]" />
-          <Button type="submit" disabled={noModel || ask.busy || elsewhere} className="shrink-0">{(ask.busy || elsewhere) && <Spinner />}{ask.busy ? "Envoi…" : elsewhere ? "Question en cours…" : "Demander"}</Button>
+          <Button type="submit" disabled={noModel || ask.busy} className="shrink-0">{ask.busy && <Spinner />}{ask.busy ? "Envoi…" : "Demander"}</Button>
         </div>
         {error && <p id={`${uid}-err`} role="alert" className="m-0 text-meta text-destructive">{error}</p>}
         {noModel && <p className="m-0 text-meta text-destructive">Aucun modèle configuré : la question est indisponible.</p>}
       </form>
-      {elsewhere && <BusyElsewhere what="Une question" />}
-      <StatusLine note={ask.busy ? { tone: "info", text: "Le modèle prépare la réponse…" } : ask.conflict ? { tone: "bad", text: ask.conflict } : null} className="text-meta" />
+      <StatusLine note={ask.busy ? { tone: "info", text: "Le modèle prépare la réponse…" } : null} className="text-meta" />
 
       {r && !ask.busy && (
         <div className="flex flex-col gap-3">

@@ -471,13 +471,19 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
   const [error, setError] = useState<string | null>(null)
   const [closed, setClosed] = useState(false)
   const [message, setMessage] = useState("")
-  const status = useRef<HTMLDivElement>(null)
+  const summary = useRef<HTMLElement>(null)
   const view = preview(perm)
   const Icon = PERM_ICON[perm.tool as keyof typeof PERM_ICON] ?? ShieldWarningIcon
   const waiting = !perm.resolution
   const live = waiting && !sent && !closed
   const bytes = new TextEncoder().encode(message).length
-  useEffect(() => { if (!waiting) status.current?.focus({ preventScroll: true }) }, [waiting])
+  // Focus follows the card only when it resolves while shown (its buttons vanish); a card replayed already resolved from
+  // history takes no focus.
+  const wasWaiting = useRef(waiting)
+  useEffect(() => {
+    if (wasWaiting.current && !waiting) summary.current?.focus({ preventScroll: true })
+    wasWaiting.current = waiting
+  }, [waiting])
   const answer = async (decision: PermissionDecision) => {
     if (sending) return
     setSending(decision)
@@ -495,13 +501,8 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
   }
   const LABEL: Record<PermissionDecision, string> = { allow_once: "Autoriser une fois", allow_always: "Toujours autoriser", reject: "Refuser" }
   const title = view.title
-  return (
-    <article aria-label={`Autorisation : ${view.title}`} className={cn("flex flex-col gap-3 rounded-xl border p-4", waiting ? "border-warn/55 bg-warn/6 shadow-xs" : "bg-card")}>
-      <div className="flex flex-wrap items-center gap-2">
-        <Icon aria-hidden className={cn("size-5", waiting ? "text-warn" : "text-muted-foreground")} />
-        <Pill tone={waiting ? "warn" : "muted"}>{waiting ? "Autorisation demandée" : "Autorisation"}</Pill>
-      </div>
-      <h3 className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}{view.path && <span className="mt-0.5 block font-mono text-meta font-normal text-muted-foreground">{view.path}</span>}</h3>
+  const body = (
+    <>
       {perm.reason && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{perm.reason}</p>}
       <div className="max-h-56 overflow-auto rounded-md border bg-background/80 px-3 py-2 font-mono text-meta">
         {view.lines.map((l, i) => <div key={i} className={cn("whitespace-pre-wrap [overflow-wrap:anywhere]", l.kind === "add" && "text-ok", l.kind === "del" && "text-destructive")}>{l.text || " "}</div>)}
@@ -509,6 +510,36 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
       {view.extra && <p className="m-0 text-meta text-muted-foreground">{view.extra}</p>}
       {perm.scope.value && <p className="m-0 text-meta text-muted-foreground"><span>{perm.scope.kind === "origin" ? "Site" : "Dossier"} : </span><code className="font-mono [overflow-wrap:anywhere]">{perm.scope.value}</code></p>}
       <More label="Détails techniques"><p>Outil : <code className="font-mono [overflow-wrap:anywhere]">{perm.tool}</code></p></More>
+    </>
+  )
+  if (!waiting) {
+    // Resolved: one line (what was decided, for which action), the details one click away. No action is offered.
+    const d = decisionOf(perm)
+    return (
+      <details className="group rounded-lg border bg-card/70 text-meta" aria-label={`Autorisation : ${d.text} · ${title}`}>
+        <summary ref={summary} className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-1.5 hover:bg-muted/50 [&::-webkit-details-marker]:hidden pointer-coarse:min-h-11">
+          {d.tone === "ok" ? <CheckCircleIcon aria-hidden weight="fill" className="size-4 shrink-0 text-ok" />
+            : d.tone === "no" ? <XCircleIcon aria-hidden weight="fill" className="size-4 shrink-0 text-destructive" />
+              : <ShieldWarningIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
+          <span className="min-w-0 flex-1 truncate"><span className="font-medium text-foreground">{d.text}</span><span className="text-muted-foreground"> · {title}</span></span>
+          <CaretDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none" />
+        </summary>
+        <div className="flex flex-col gap-2.5 border-t px-3 py-2.5">
+          {view.path && <p className="m-0 font-mono text-muted-foreground [overflow-wrap:anywhere]">{view.path}</p>}
+          {body}
+          <div role="status" className="rounded-md bg-muted/60 px-3 py-2 [overflow-wrap:anywhere]"><Outcome perm={perm} /></div>
+        </div>
+      </details>
+    )
+  }
+  return (
+    <article aria-label={`Autorisation : ${view.title}`} className={cn("flex flex-col gap-3 rounded-xl border p-4", waiting ? "border-warn/55 bg-warn/6 shadow-xs" : "bg-card")}>
+      <div className="flex flex-wrap items-center gap-2">
+        <Icon aria-hidden className={cn("size-5", waiting ? "text-warn" : "text-muted-foreground")} />
+        <Pill tone={waiting ? "warn" : "muted"}>{waiting ? "Autorisation demandée" : "Autorisation"}</Pill>
+      </div>
+      <h3 className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}{view.path && <span className="mt-0.5 block font-mono text-meta font-normal text-muted-foreground">{view.path}</span>}</h3>
+      {body}
       {waiting && perm.review && <ReviewLine review={perm.review} />}
       {live ? (
         <>
@@ -532,12 +563,10 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
           )}
           {error && !unknown && <p role="alert" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{error}</p>}
         </>
-      ) : waiting ? (
+      ) : (
         <div role="status" className="rounded-md bg-muted/60 px-3 py-2 text-meta [overflow-wrap:anywhere]">
           {closed ? <span>{error}</span> : <span className="flex items-start gap-1.5"><Spinner className="mt-0.5 size-3.5 shrink-0" />Choix envoyé : « {LABEL[sent!]} ». En attente de la confirmation du serveur.</span>}
         </div>
-      ) : (
-        <div ref={status} tabIndex={-1} role="status" className="rounded-md bg-muted/60 px-3 py-2 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"><Outcome perm={perm} /></div>
       )}
     </article>
   )
@@ -547,6 +576,25 @@ function ReviewLine({ review }: { review: NonNullable<Permission["review"]> }) {
   const text = review.state === "reviewing" ? "La métacognition examine la demande…" : review.state === "wait" ? "La métacognition vous laisse décider." : review.state === "held" ? "Gardée pour vous : l’examen s’est arrêté." : review.state === "unavailable" ? "Pas d’examen automatique : à vous de décider." : ""
   if (!text) return null
   return <p className="m-0 text-meta text-muted-foreground">{text}{review.conclusion ? ` ${review.conclusion}` : ""}</p>
+}
+
+/**
+ * The resolved card's one line: what was decided, in a few words. An answer this page doesn't know is not dressed up as
+ * an allow or a refusal: it reads "Terminée", and the full outcome below gives the server's word.
+ */
+function decisionOf(perm: Permission): { text: string; tone: "ok" | "no" | "neutral" } {
+  if (perm.approvedBy === "metacognition" && perm.resolution?.startsWith("allow")) return { text: "Autorisé une fois par la métacognition", tone: "ok" }
+  switch (perm.resolution) {
+    case "allow_once": return { text: "Autorisé une fois", tone: "ok" }
+    case "allow_folder": return { text: `Autorisé pour ce ${perm.scope.kind === "origin" ? "site" : "dossier"}`, tone: "ok" }
+    case "allow_always": return perm.alwaysSaved === false ? { text: "Exécuté une fois, règle non enregistrée", tone: "no" } : { text: "Toujours autorisé", tone: "ok" }
+    case "allow_skill_machine": return { text: "Autorisé sur cette machine", tone: "ok" }
+    case "allow_config_session": return { text: "Autorisé pour cette session", tone: "ok" }
+    case "reject": case "deny": return { text: "Refusé", tone: "no" }
+    case "cancelled": return { text: "Annulée, rien d’autorisé", tone: "neutral" }
+    case "expired": return { text: "Expirée, rien d’autorisé", tone: "neutral" }
+    default: return { text: "Terminée", tone: "neutral" }
+  }
 }
 
 /** How the request ended, in the words of webui's Outcome. */

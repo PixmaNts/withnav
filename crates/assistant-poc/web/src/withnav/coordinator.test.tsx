@@ -576,6 +576,49 @@ describe("Coordinator chat: conversation", () => {
 // ── Permissions ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 describe("Coordinator chat: permissions", () => {
+  const resolvedRow = (name: RegExp) => screen.getByRole("group", { name })
+  it("folds a resolved permission to one line, decision then action, with the details one click away and no action", async () => {
+    serve()
+    const req = (id: string, tool: string, args: object) => envelope(0, "permission.requested", permissionRequested(id, tool, args))
+    let seq = 2
+    const cases: [string, string, object, object, string][] = [
+      ["bash", "allow_once", { command: "ls" }, {}, "Autorisé une fois · Exécuter une commande"],
+      ["write", "deny", { path: "/home/owner/.assistant/a.csv", content: "x" }, {}, "Refusé · Écrire un fichier"],
+      ["mcp__thunderbird__listAccounts", "allow_always", {}, { always_saved: false, always_error: "disque plein" }, "Exécuté une fois, règle non enregistrée · Comptes de messagerie"],
+      ["bash", "<img src=x onerror=alert(1)>", { command: "ls" }, {}, "Terminée · Exécuter une commande"],
+      ["bash", "cancelled", { command: "ls" }, {}, "Annulée, rien d’autorisé · Exécuter une commande"],
+    ]
+    await openChat([envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart())])
+    const before = document.activeElement
+    for (const [tool, resolution, args, extra, line] of cases) {
+      const id = `r-${seq}`
+      await push({ ...req(id, tool, args), seq: seq++ }, envelope(seq++, "permission.resolved", permissionResolved(id, resolution, extra)))
+      const row = resolvedRow(new RegExp(`^Autorisation : ${line.replace(/[()]/g, "\\$&")}$`))
+      expect(row.tagName).toBe("DETAILS")
+      expect((row as HTMLDetailsElement).open).toBe(false)
+      expect(row.querySelector(":scope > summary")!.textContent).toBe(line)
+      expect(within(row).queryAllByRole("button")).toHaveLength(0)
+    }
+    expect(log().querySelector("img")).toBeNull()
+    expect(log().textContent).toContain("Fin : « <img src=x onerror=alert(1)> ».")
+    // A card replayed already resolved takes no focus.
+    expect(document.activeElement).toBe(before)
+  })
+
+  it("keeps a pending permission large, then folds it and moves focus to its line when it resolves", async () => {
+    serve()
+    const all = scenario()
+    await openChat(all)
+    expect(screen.getByRole("article", { name: "Autorisation : Écrire un fichier" })).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /^Autoriser une fois/ }))
+    await settle()
+    await push(envelope(all.length, "permission.resolved", permissionResolved("perm-1", "allow_once", { approved_by: "captain" })))
+    expect(screen.queryByRole("article", { name: "Autorisation : Écrire un fichier" })).toBeNull()
+    const row = resolvedRow(/^Autorisation : Autorisé une fois · Écrire un fichier$/)
+    expect(document.activeElement).toBe(row.querySelector("summary"))
+    expect(screen.queryByRole("button", { name: /^Autoriser une fois/ })).toBeNull()
+  })
+
   it("answers once on an explicit click, bound to its call and turn, and says decided only on permission.resolved", async () => {
     serve()
     const all = scenario()

@@ -1,0 +1,19 @@
+[package]
+name = "withnav-session-http"
+version.workspace = true
+edition = "2024"
+rust-version = "1.89"
+description = "The HTTP session operations shared by the hosts of the WithNav harness: request parsing, command construction, response bodies and the event stream"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Only the harness and the wire contract: never a product crate. No features of its own, and no
+# dependency feature WithNav does not already enable, so a product depending on this crate does
+# not change the crates WithNav is built with.
+[dependencies]
+withnav-harness = { path = "../withnav-harness" }
+withnav-client-api = { path = "../withnav-client-api" }
+axum = "0.8.9"
+futures = "0.3"
+serde.workspace = true
+ulid.workspace = true

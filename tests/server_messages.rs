@@ -58,9 +58,9 @@ async fn structured_ask_answer_validates_preserves_captain_authority_and_replays
     }
     let answer = json!({"question_call_id":"ask_choices", "selected":[1]});
     let body = json!({"target_actor_id":"agent:main", "content":[{"type":"text","text":"spoofed text"}], "answer":answer});
-    let request: withnav::server::routes::PostMessageRequest =
+    let request: withnav_session_http::request::PostMessageRequest =
         serde_json::from_value(body.clone()).unwrap();
-    let command = withnav::server::routes::build_command(
+    let command = withnav_session_http::request::build_command(
         session_id,
         request,
         withnav::bus::command::DeliveryMode::NextTurn,

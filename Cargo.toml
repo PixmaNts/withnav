@@ -60,6 +60,7 @@ withnav-client-state = { path = "crates/withnav-client-state" }
 withnav-tui = { path = "crates/withnav-tui" }
 withnav-provider = { path = "crates/withnav-provider" }
 withnav-harness = { path = "crates/withnav-harness" }
+withnav-session-http = { path = "crates/withnav-session-http" }
 tokio = { workspace = true, features = [
     "rt-multi-thread",
     "macros",

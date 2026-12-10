@@ -88,7 +88,6 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
@@ -100,61 +99,16 @@ use serde::Serialize;
 use serde_json::json;
 use ulid::Ulid;
 
-use crate::bus::command::{Command, ContentBlock, DeliveryMode};
-use crate::bus::event::ROOT_ACTOR_ID;
 use crate::error::ServerError;
 use crate::provider::openai::ClientCache;
 use crate::server::session::{AppState, ServerConfig};
 use withnav_client_api::protocol::{
-    AcceptedBody, ApiKind, CommandsBody, CreateSessionResponse, Discrepancy, HealthBody,
-    ModelEntry, ModelsBody, ServerCommand, SessionListBody, SessionListEntry, StopResponse,
+    AcceptedBody, CommandsBody, HealthBody, ServerCommand, StopResponse,
 };
-
-/// Distinguishes an omitted field (`None`, by `serde(default)`) from an
-/// explicit `null` (`Some(None)`).
-fn present_or_null<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<String>::deserialize(d).map(Some)
-}
-
-/// Frozen create-session request.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateSessionRequest {
-    pub workspace: String,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub editor: Option<bool>,
-    /// The primary agent a new session runs as (`build` when absent). A
-    /// resumed session keeps the agent it was stored with.
-    #[serde(default)]
-    pub agent: Option<String>,
-    /// The model variant to start on: a string is the exact name of a
-    /// variant the alias offers, `null` means no variant, and an omitted
-    /// field means the alias's default variant.
-    #[serde(default, deserialize_with = "present_or_null")]
-    pub variant: Option<Option<String>>,
-    /// Optional id of a past conversation to resume (same id returned; the
-    /// conversation continues with its stored events and transcript).
-    #[serde(default)]
-    pub resume: Option<String>,
-}
-
-/// `POST /v1/sessions/:id/messages` request. The server — never
-/// the client — assigns `source_actor_id` (`user:http`), so the wire carries
-/// no impersonatable sender field.
-#[derive(Debug, Deserialize)]
-pub struct PostMessageRequest {
-    #[serde(default)]
-    pub answer: Option<crate::tools::control::AskAnswer>,
-    pub target_actor_id: String,
-    #[serde(default)]
-    pub mode: Option<String>,
-    pub content: Vec<ContentBlock>,
-}
+use withnav_session_http::permission::AnswerPermissionRequest;
+use withnav_session_http::request::{
+    CreateSessionRequest, PostMessageRequest, build_command, parse_mode, parse_session_id,
+};
 
 /// The Axum router for this slice's routes. Tests mount it directly via
 /// `tower::ServiceExt::oneshot`.
@@ -636,67 +590,12 @@ async fn create_session(
         Ok(parsed) => parsed,
         Err(err) => return error_response(err),
     };
-    let resume: Option<Ulid> = match request.resume.as_deref().map(str::parse) {
-        None => None,
-        Some(Ok(parsed)) => Some(parsed),
-        Some(Err(_)) => {
-            return error_response(ServerError::SessionNotFound(request.resume.unwrap()));
-        }
+    let start = match request.into_start() {
+        Ok(start) => start,
+        Err(err) => return error_response(err),
     };
-    // A relative workspace would resolve against the owner's working directory, which is
-    // whichever directory the first client happened to start it from.
-    if !std::path::Path::new(&request.workspace).is_absolute() {
-        return error_response(ServerError::MalformedBody(
-            "workspace must be an absolute path".to_string(),
-        ));
-    }
-    if resume.is_some()
-        && (request.editor.is_some()
-            || request.model.is_some()
-            || request.agent.is_some()
-            || request.variant.is_some())
-    {
-        return error_response(ServerError::MalformedBody(
-            "resume accepts only workspace and resume; saved editor and selection are retained"
-                .to_string(),
-        ));
-    }
-    let session_id = match resume {
-        Some(_) => {
-            state
-                .create_or_resume_session(
-                    std::path::Path::new(&request.workspace),
-                    request.model.as_deref(),
-                    false,
-                    resume,
-                )
-                .await
-        }
-        None => state
-            .create_session_with(
-                std::path::Path::new(&request.workspace),
-                request.model.as_deref(),
-                request.editor.unwrap_or(false),
-                match request.variant {
-                    None => crate::session::VariantChoice::Default,
-                    Some(None) => crate::session::VariantChoice::Clear,
-                    Some(Some(name)) => crate::session::VariantChoice::Exact(name),
-                },
-                request.agent.as_deref(),
-            )
-            .await
-            .map(|id| (id, false)),
-    };
-    match session_id {
-        Ok((id, _)) => (
-            StatusCode::OK,
-            Json(CreateSessionResponse {
-                session_id: id.to_string(),
-                root_actor_id: ROOT_ACTOR_ID.into(),
-                actor_state: "idle".into(),
-            }),
-        )
-            .into_response(),
+    match withnav_session_http::create::create_session(&state, start).await {
+        Ok(created) => (StatusCode::OK, Json(created)).into_response(),
         Err(err) => error_response(err),
     }
 }
@@ -719,41 +618,8 @@ async fn list_sessions(
         Ok(workspace) => workspace,
         Err(err) => return error_response(err),
     };
-    match state.list(workspace).await {
-        Ok(rows) => {
-            let mut sessions = Vec::with_capacity(rows.len());
-            for row in rows {
-                let summary = row.summary;
-                sessions.push(SessionListEntry {
-                    yolo: summary.yolo,
-                    permissions_unavailable: summary.permissions_unavailable,
-                    bypass: summary.bypass,
-                    bypass_seq: summary.bypass_seq,
-                    incarnation: summary.incarnation,
-                    editor: summary.editor,
-                    read_only: row.read_only,
-                    resume_disabled_reason: row.resume_disabled_reason,
-                    id: row.id.to_string(),
-                    title: row.title,
-                    created_at: row.created_at,
-                    updated_at: row.updated_at,
-                    message_count: row.message_count,
-                    agent: summary.agent,
-                    model: summary.model,
-                    variant: summary.variant,
-                    source: summary.source,
-                    variant_source: summary.variant_source,
-                    gateway: summary.gateway,
-                    upstream_id: summary.upstream_id,
-                    current_seq: summary.current_seq,
-                    live: row.live,
-                    parent_session_id: row.parent_session_id,
-                    child_status: row.child_status,
-                    promptable: row.promptable,
-                });
-            }
-            (StatusCode::OK, Json(SessionListBody { sessions })).into_response()
-        }
+    match withnav_session_http::listing::list_sessions(&state, workspace).await {
+        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
         Err(err) => error_response(err),
     }
 }
@@ -780,151 +646,9 @@ async fn list_models(
         Ok(workspace) => workspace,
         Err(err) => return error_response(err),
     };
-    let workspace = std::path::Path::new(workspace);
-    let catalog = crate::provider::config::load_models(
-        state.config().models_path.as_deref(),
-        workspace,
-        &state.config().config_dir,
-    );
-    match catalog {
-        Ok((catalog, _)) => {
-            let default_agent = match crate::settings::load(&state.config().config_dir)
-                .map_err(|_| "settings unavailable")
-                .and_then(|s| {
-                    let id = s.default_agent().map_err(|_| "invalid default_agent")?;
-                    crate::agent::definitions::AgentId::parse(id)
-                        .map(|_| id.to_string())
-                        .map_err(|_| "invalid default_agent")
-                }) {
-                Ok(agent) => agent,
-                Err(reason) => return error_response(ServerError::MalformedBody(reason.into())),
-            };
-            for model in catalog.models.values() {
-                let name = format!("{}/{}", model.provider, model.model);
-                let resolved = crate::provider::model_name::ModelName::parse(&name, &catalog)
-                    .map_err(|_| "invalid catalog identity")
-                    .and_then(|name| {
-                        catalog.resolve_name(&name).map_err(|error| match error {
-                            crate::error::ProviderError::AmbiguousModel { .. } => {
-                                "ambiguous catalog identity"
-                            }
-                            _ => "unavailable catalog identity",
-                        })
-                    });
-                if let Err(reason) = resolved {
-                    return error_response(ServerError::MalformedBody(reason.into()));
-                }
-            }
-            let mut models = catalog
-                .models
-                .into_iter()
-                .map(|(key, m)| {
-                    (
-                        key,
-                        ModelEntry {
-                            name: format!("{}/{}", m.provider, m.model),
-                            provider_group: m
-                                .model
-                                .split_once('/')
-                                .map_or_else(|| m.provider.clone(), |(group, _)| group.to_string()),
-                            gateway: m.provider,
-                            upstream_id: m.model,
-                            api: wire_api(m.api),
-                            supports_tools: m.supports_tools,
-                            supports_parallel_tool_calls: m.supports_parallel_tool_calls,
-                            context_window: m.context_window,
-                            enabled: None,
-                            disabled_reason: None,
-                            window_source: None,
-                            stale: None,
-                            stale_age_secs: None,
-                            refresh_error: None,
-                            reported_output: None,
-                            max_input_tokens: m.max_input_tokens,
-                            discrepancy: None,
-                            variants: m.variants.unwrap_or_default().into_keys().collect(),
-                            default_variant: m.default_variant,
-                            default_variant_unavailable: None,
-                            images: m.images,
-                            images_source: m.images.map(|_| "models.json".to_string()),
-                        },
-                    )
-                })
-                .collect::<Vec<_>>();
-            for (key, entry) in &mut models {
-                if entry.api != ApiKind::Chat {
-                    entry.enabled = Some(true);
-                    continue;
-                }
-                match state.resolve_model_metadata(workspace, key).await {
-                    Ok(resolution) => {
-                        match resolution.default_override(key) {
-                            Ok(chosen) => entry.default_variant = chosen.map(|(name, _)| name),
-                            Err(unknown) => {
-                                entry.default_variant = None;
-                                entry.default_variant_unavailable = Some(unknown.variant)
-                            }
-                        }
-                        entry.context_window = Some(resolution.window);
-                        entry.enabled = Some(true);
-                        entry.window_source = Some(resolution.window_source);
-                        entry.stale = Some(resolution.stale);
-                        entry.stale_age_secs = resolution.stale_age_secs;
-                        entry.refresh_error = resolution.refresh_error;
-                        entry.reported_output = resolution.reported_output;
-                        entry.max_input_tokens = resolution.max_input_tokens;
-                        entry.discrepancy = resolution.discrepancy.map(|d| Discrepancy {
-                            configured: d.configured,
-                            discovered: d.discovered,
-                        });
-                        entry.variants = resolution.variants.into_keys().collect();
-                        entry.images = resolution.images;
-                        entry.images_source = Some(resolution.images_source);
-                    }
-                    Err(error) => {
-                        entry.enabled = Some(false);
-                        entry.disabled_reason = Some(model_catalog_error(&error).into());
-                    }
-                }
-            }
-            let mut models: Vec<_> = models.into_iter().map(|(_, entry)| entry).collect();
-            models.sort_by(|a, b| a.name.cmp(&b.name));
-            (
-                StatusCode::OK,
-                Json(ModelsBody {
-                    models,
-                    default_agent: Some(default_agent),
-                }),
-            )
-                .into_response()
-        }
-        Err(_) => error_response(ServerError::MalformedBody(
-            "model catalog configuration unavailable".into(),
-        )),
-    }
-}
-
-/// The catalog's API kind as clients read it; every kind the server knows has a wire name, so a
-/// served model never decodes as `Unknown` (which clients refuse to offer).
-fn wire_api(api: crate::provider::config::ApiKind) -> ApiKind {
-    use crate::provider::config::ApiKind as Catalog;
-    match api {
-        Catalog::Chat => ApiKind::Chat,
-        Catalog::Fim => ApiKind::Fim,
-        Catalog::SystemOne => ApiKind::SystemOne,
-    }
-}
-
-/// Catalog diagnostics never echo supplied configuration, authentication or response bodies.
-fn model_catalog_error(error: &ServerError) -> &'static str {
-    match error {
-        ServerError::Config(_) => "model catalog configuration unavailable",
-        ServerError::Model(
-            crate::error::ProviderError::Auth(_) | crate::error::ProviderError::MissingApiKey,
-        ) => "model authentication unavailable",
-        ServerError::NoContextWindow { .. } => "model context window unavailable",
-        _ => "model metadata unavailable",
-    }
+    json_result(
+        withnav_session_http::catalog::list_models(&state, std::path::Path::new(workspace)).await,
+    )
 }
 
 /// `GET /v1/sessions/:id/context`: the session's context snapshot.
@@ -1031,14 +755,6 @@ async fn post_command(
     )
 }
 
-/// The server-assigned sender for HTTP-submitted messages: clients can never
-/// impersonate another actor by choosing it themselves.
-const HTTP_USER_ACTOR_ID: &str = "user:http";
-
-fn parse_session_id(id: String) -> Result<Ulid, ServerError> {
-    id.parse().map_err(|_| ServerError::SessionNotFound(id))
-}
-
 async fn routable_session_id(state: &AppState, id: String) -> Result<Ulid, ServerError> {
     let id = parse_session_id(id)?;
     state.routable_handle(id).await?;
@@ -1056,35 +772,6 @@ fn json_result<T: Serialize>(result: Result<T, ServerError>) -> Response {
     match result {
         Ok(value) => Json(value).into_response(),
         Err(err) => error_response(err),
-    }
-}
-
-/// Builds the Command for a posted message with a server-assigned sender.
-/// Public so the WS route and integration tests share the exact POST core.
-pub fn build_command(session_id: Ulid, request: PostMessageRequest, mode: DeliveryMode) -> Command {
-    Command {
-        command_id: Ulid::generate(),
-        session_id,
-        source_actor_id: HTTP_USER_ACTOR_ID.to_string(),
-        target_actor_id: request.target_actor_id,
-        mode,
-        content: {
-            let mut content = request.content;
-            if let Some(answer) = request.answer {
-                content.push(ContentBlock::AskAnswer { answer });
-            }
-            content
-        },
-        created_at: SystemTime::now(),
-    }
-}
-
-pub(crate) fn parse_mode(mode: Option<&str>) -> Result<DeliveryMode, ServerError> {
-    match mode.unwrap_or("next-turn") {
-        "next-turn" => Ok(DeliveryMode::NextTurn),
-        "steer" => Ok(DeliveryMode::Steer),
-        "interrupt" => Ok(DeliveryMode::Interrupt),
-        other => Err(ServerError::MalformedBody(format!("unknown mode: {other}"))),
     }
 }
 
@@ -1113,37 +800,6 @@ async fn post_message(
     };
     let command = build_command(session_id, request, mode);
     json_result(state.send(command).await)
-}
-
-/// `POST /v1/sessions/:id/permissions/:request_id` body.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AnswerPermissionRequest {
-    pub decision: DecisionKind,
-    /// What the model reads back on a denial.
-    #[serde(default)]
-    pub message: Option<String>,
-    /// The `call_digest` of the `permission.requested` the answer was given for: another
-    /// one is `409 permission_stale`.
-    #[serde(default)]
-    pub call_digest: Option<String>,
-    /// The `turn_id` of that `permission.requested`, checked the same way.
-    #[serde(default)]
-    pub turn_id: Option<Ulid>,
-}
-
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum DecisionKind {
-    AllowOnce,
-    AllowAlways,
-    Reject,
-    AllowFolder,
-    AllowConfigSession,
-    AllowSkillMachine,
-    Deny,
-    /// "Hold for me": stop the parallel review and keep the card.
-    Hold,
 }
 
 async fn list_secrets(State(state): State<AppState>, Path(id): Path<String>) -> Response {
@@ -1192,9 +848,6 @@ async fn revoke_secret(
     }
 }
 
-/// The message a denial carries when the Captain gave none.
-const DEFAULT_DENIAL: &str = "the user denied this tool call";
-
 async fn answer_permission(
     State(state): State<AppState>,
     Path((id, request_id)): Path<(String, String)>,
@@ -1211,36 +864,10 @@ async fn answer_permission(
         Ok(body) => body,
         Err(err) => return error_response(err),
     };
-    use crate::agent::permissions::PermissionDecision;
-    if matches!(body.decision, DecisionKind::Reject | DecisionKind::Deny)
-        && body.message.as_ref().is_some_and(|message| {
-            message.len() > crate::agent::permissions::REJECT_MESSAGE_MAX_BYTES
-        })
+    let answer = match withnav_session_http::permission::captain_answer(body.decision, body.message)
     {
-        return error_response(ServerError::MalformedBody(
-            crate::agent::permissions::REJECT_MESSAGE_LIMIT_ERROR.into(),
-        ));
-    }
-    let decision = match body.decision {
-        DecisionKind::Hold => None,
-        DecisionKind::AllowOnce => Some(PermissionDecision::AllowOnce),
-        DecisionKind::AllowAlways => Some(PermissionDecision::AllowAlways),
-        DecisionKind::Reject => Some(PermissionDecision::Reject {
-            message: body.message.filter(|m| !m.trim().is_empty()),
-        }),
-        DecisionKind::AllowFolder => Some(PermissionDecision::AllowFolder),
-        DecisionKind::AllowConfigSession => Some(PermissionDecision::AllowConfigSession),
-        DecisionKind::AllowSkillMachine => return error_response(ServerError::PermissionStale),
-        DecisionKind::Deny => Some(PermissionDecision::Deny {
-            message: body
-                .message
-                .filter(|m| !m.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_DENIAL.to_string()),
-        }),
-    };
-    let answer = match decision {
-        Some(decision) => crate::session::CaptainAnswer::Decide(decision),
-        None => crate::session::CaptainAnswer::Hold,
+        Ok(answer) => answer,
+        Err(err) => return error_response(err),
     };
     match state
         .answer_permission_bound(

@@ -4908,6 +4908,7 @@ dependencies = [
  "withnav-client-state",
  "withnav-harness",
  "withnav-provider",
+ "withnav-session-http",
  "withnav-tui",
 ]
 
@@ -5027,6 +5028,18 @@ dependencies = [
  "windows-sys 0.61.2",
  "wiremock",
  "withnav-client-api",
+]
+
+[[package]]
+name = "withnav-session-http"
+version = "0.9.0"
+dependencies = [
+ "axum",
+ "futures",
+ "serde",
+ "ulid",
+ "withnav-client-api",
+ "withnav-harness",
 ]
 
 [[package]]

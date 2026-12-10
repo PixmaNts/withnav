@@ -2,7 +2,7 @@
  * Development-only fake servers for the Coordinator chat, loaded by main.tsx on the dev server with ?mock=<scene>. It
  * replaces fetch in the page (connect, pairing, session routes), so screenshots never reach a real prototype or WithNav server.
  * Scenes: empty, streaming, tool, permission, proposal, live (each message plays the scripted turn; its permission waits
- * for a click).
+ * for a click), long (a long conversation, and long lists on every other screen; add &coord=0 for the older chat).
  */
 import { MockStream, SESSION, afterPermission, longScenario, envelope, ownerMessage, scenario, sessionStart, textDelta, turnEnd } from "./mock"
 import type { Envelope } from "./types"
@@ -13,9 +13,27 @@ const STATE = {
   capabilities: ["task_actions", "workflow_toggle", "conversation", "ask", "busy_state", "coordinator"],
   busy: { read_mail: false, ask: false, digest: false, propose: false },
 }
+/** Long synthetic lists for the other screens (scene "long"), so every screen overflows its panel in screenshots. */
+function longState(coordinator: boolean) {
+  const vendors = ["Acme", "Bureau Plus", "Électricité de Lyon", "Imprimerie Martin", "Cloud Hébergement", "Assurance Mutuelle"]
+  const day = (i: number) => new Date(Date.UTC(2026, 11, 10, 9, 0) - i * 7.3e6).toISOString()
+  const mails = Array.from({ length: 40 }, (_, i) => ({
+    id: `m-${i}`, account_id: i % 2 ? "travail" : "perso", sender: `factures@${vendors[i % 6].toLowerCase().replace(/[^a-z]/g, "")}.example`,
+    subject: `${i % 3 ? "Votre facture" : "Reçu de paiement"} n° 2026-${1200 + i} — ${vendors[i % 6]}`, date: day(i),
+    classification: { is_invoice: i % 3 !== 0, is_payment_receipt: i % 3 === 0, amount: 40 + i * 7.5, currency: "EUR", vendor: vendors[i % 6], due_date: null },
+    sent_to_model: "x", error: null, first_read_at: day(i), last_read_at: day(i), read_count: 1,
+  }))
+  const tasks = Array.from({ length: 30 }, (_, i) => ({ id: `task-${i}`, title: `Payer ${vendors[i % 6]} — ${(40 + i * 7.5).toFixed(2)} €`, status: i % 4 ? "open" : "done", amount: 40 + i * 7.5, vendor: vendors[i % 6], subject: mails[i].subject, sender: mails[i].sender, source_mail_id: `m-${i}`, created_at: day(i) }))
+  const workflows = Array.from({ length: 8 }, (_, i) => ({ id: `wf-${i}`, name: `Règle ${i + 1} : ${vendors[i % 6]}`, kind: i % 2 ? "invoice" : "receipt", schema: null, steps: [{ id: "t", when: null, tool: "create_task", args: { title: { n0: "fields.vendor" } } }], enabled: i % 3 !== 0, last_run_at: day(i), run_count: i * 3 }))
+  return { ...STATE, mails, tasks, workflows, capabilities: coordinator ? STATE.capabilities : STATE.capabilities.filter((c) => c !== "coordinator") }
+}
+const LONG_TRANSCRIPT = { messages: Array.from({ length: 24 }, (_, i) => ({ role: i % 2 ? "assistant" : "owner", text: i % 2 ? "Voici la règle proposée : quand un mail est une facture, créer une tâche avec le fournisseur et le montant lus dans le mail. Rien ne s’active sans votre approbation." : `Demande n° ${i / 2 + 1} : quand un mail est une facture, crée une tâche.`, at: new Date(Date.UTC(2026, 11, 10, 8, i)).toISOString(), proposal_id: i % 2 ? i : null })) }
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 
 export function installMock(scene: string) {
+  // ?coord=0: a prototype without the coordinator capability, which keeps the older proposal chat.
+  const coordinator = new URLSearchParams(location.search).get("coord") !== "0"
   const all = scenario()
   const upTo = (kind: string, nth = 1) => { let n = 0; return all.slice(0, all.findIndex((e) => e.kind === kind && ++n === nth) + 1) }
   const scenes: Record<string, Envelope[]> = {
@@ -41,7 +59,8 @@ export function installMock(scene: string) {
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), location.href)
     const method = init?.method ?? "GET"
-    if (url.pathname === "/api/state") return json(STATE)
+    if (url.pathname === "/api/state") return json(scene === "long" ? longState(coordinator) : STATE)
+    if (url.pathname === "/api/conversation") return json(scene === "long" ? LONG_TRANSCRIPT : { messages: [] })
     if (url.pathname === "/api/coordinator/connect") return json({ pairing_code: "mock-code", session_id: latest })
     if (url.pathname === "/v1/pair/exchange" && method === "POST") return json({ credential: "mock-credential", expires_at: new Date(Date.now() + 12 * 3600_000).toISOString() })
     if (url.pathname === "/v1/sessions" && method === "POST") {

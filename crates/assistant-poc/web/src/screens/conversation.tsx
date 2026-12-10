@@ -98,14 +98,14 @@ function ProposalChat() {
   }
 
   return (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col gap-3 p-4 @3xl:p-6">
+    <div className="mx-auto flex min-h-full w-full max-w-3xl shrink-0 flex-col gap-3 px-4 pt-4 @3xl:px-6 @3xl:pt-6">
       <header className="flex flex-col gap-1">
         <h1 className="m-0 font-heading text-title font-semibold tracking-tight">Conversation</h1>
         <p className="m-0 max-w-prose text-muted-foreground @max-xl:sr-only">Décrivez une règle en français (« quand un mail est une facture, crée une tâche »). L’assistant répond par une proposition exacte ; rien ne s’active sans votre approbation.</p>
       </header>
       {noModel && <p role="alert" className="m-0 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />Aucun modèle configuré : le serveur refusera toute demande (HTTP 503).</p>}
       <div role="log" aria-label="Conversation avec l’assistant" aria-busy={proposing}
-        className="flex min-h-48 flex-1 flex-col gap-4 overflow-auto rounded-xl border bg-card p-3 @lg:p-4">
+        className="flex min-h-48 flex-1 flex-col gap-4 rounded-xl border bg-card p-3 @lg:p-4">
         {reading ? <Loading rows={2} label="Lecture de la conversation enregistrée" /> : <>
           {transcript.status === "unverified" && (
             <div className="self-center"><Unverified what="Conversation enregistrée" checking={false} onRetry={() => void recheck(["conversation"])} /></div>
@@ -134,7 +134,8 @@ function ProposalChat() {
         <div ref={end} />
       </div>
       <p role="status" className="sr-only">{proposing ? "L’assistant prépare une proposition" : ""}</p>
-      <form className="flex flex-col gap-1.5" noValidate onSubmit={(e) => { e.preventDefault(); void send() }}>
+      {/* The main panel scrolls the whole conversation; the composer stays at its bottom edge. */}
+      <form className="sticky bottom-0 flex flex-col gap-1.5 bg-background pt-1 pb-4 @3xl:pb-6" noValidate onSubmit={(e) => { e.preventDefault(); void send() }}>
         <Label htmlFor="composer" className="font-medium">Votre demande <span aria-hidden className="text-muted-foreground">*</span></Label>
         <div className="flex items-end gap-2">
           <Textarea id="composer" ref={input} name="message" required value={text} rows={2} disabled={noModel}

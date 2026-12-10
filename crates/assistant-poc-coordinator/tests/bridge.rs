@@ -1701,3 +1701,78 @@ async fn a_correction_supersedes_the_proposal_it_replaces() {
         "{propose}"
     );
 }
+
+// Given a coordinator with the prototype's bridge and a pending proposal it made
+// When its model's correction is still invalid after the prototype's repair round
+// Then the tool call succeeds with status "invalid", French errors and a next step naming the
+//   pending proposal, carries no `replaces`, and the pending proposal stays approvable while the
+//   invalid one cannot be approved
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_correction_comes_back_invalid_and_keeps_the_pending_proposal() {
+    let provider = MockServer::start().await;
+    let fixture = Fixture::start(&provider).await;
+    let invoice = assistant_poc_app::test_support::invoice_workflow();
+    let mut unknown = invoice.clone();
+    unknown["kind"] = json!("facture");
+    let answer = |workflow: &Value| {
+        json!({"explanation": "Une tâche par facture.", "workflow": workflow}).to_string()
+    };
+
+    fixture.harness.fake.answer(&answer(&invoice));
+    let (first, _) = fixture
+        .propose_turn(
+            &provider,
+            "MARK_INVALID_1",
+            json!({"message": "Une tâche par facture"}),
+        )
+        .await;
+    assert_eq!(first["status"], "pending");
+
+    fixture.harness.fake.answer(&answer(&unknown));
+    fixture.harness.fake.answer(&answer(&unknown));
+    let (invalid, failed) = fixture
+        .propose_turn(
+            &provider,
+            "MARK_INVALID_2",
+            json!({"message": "Change le type", "replaces": first["proposal_id"]}),
+        )
+        .await;
+    assert!(
+        !failed,
+        "an invalid proposal is a result, not a tool failure: {invalid}"
+    );
+    assert_eq!(invalid["status"], "invalid", "{invalid}");
+    assert!(invalid.get("replaces").is_none(), "{invalid}");
+    assert!(
+        invalid["errors"]
+            .to_string()
+            .contains("« facture » n'est pas un type d'événement"),
+        "{invalid}"
+    );
+    let next = invalid["next_step"].as_str().unwrap();
+    assert!(
+        next.contains(&format!("replaces: {}", first["proposal_id"])),
+        "{next}"
+    );
+    // The model's last request held the tool result it must act on.
+    let request = request_of(&provider, "MARK_INVALID_2").await.to_string();
+    let after: Vec<Value> = chat_requests(&provider)
+        .await
+        .into_iter()
+        .filter(|r| r.to_string().contains("MARK_INVALID_2") && r.to_string().contains("next_step"))
+        .collect();
+    assert!(!after.is_empty(), "{request}");
+
+    let refused = fixture
+        .harness
+        .app
+        .decide(decision(&invalid["proposal_id"]), true)
+        .expect_err("an invalid proposal is never approvable");
+    assert!(refused.body["error"].as_str().unwrap().contains("invalide"));
+    let approved = fixture
+        .harness
+        .app
+        .decide(decision(&first["proposal_id"]), true)
+        .unwrap();
+    assert_eq!(approved["workflows"][0]["kind"], invoice["kind"]);
+}

@@ -124,11 +124,114 @@ pub fn examples() -> Vec<Workflow> {
     .collect()
 }
 
+/// The fields a workflow object may hold, and a step object.
+const WORKFLOW_FIELDS: [&str; 5] = ["id", "name", "kind", "schema", "steps"];
+const STEP_FIELDS: [&str; 4] = ["id", "when", "tool", "args"];
+
+/// What keeps `value` from being read as a [`Workflow`], in French, each naming the field by its
+/// path (`workflow.steps[1].tool`): a missing field, a wrong JSON type, a field the format does
+/// not have. Empty when it can be read; [`validate`] then checks what it means. Field names the
+/// model invented are quoted, bounded.
+pub fn shape_errors(value: &JsonValue) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Some(object) = value.as_object() else {
+        return vec!["workflow doit être un objet JSON".into()];
+    };
+    fields(object, "workflow", &WORKFLOW_FIELDS, &mut errors);
+    for name in ["id", "name", "kind"] {
+        expect(
+            object.get(name),
+            "workflow",
+            name,
+            Need::String,
+            &mut errors,
+        );
+    }
+    expect(
+        object.get("schema"),
+        "workflow",
+        "schema",
+        Need::Object,
+        &mut errors,
+    );
+    expect(
+        object.get("steps"),
+        "workflow",
+        "steps",
+        Need::Array,
+        &mut errors,
+    );
+    for (i, step) in object
+        .get("steps")
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let at = format!("workflow.steps[{i}]");
+        let Some(step) = step.as_object() else {
+            errors.push(format!("{at} doit être un objet"));
+            continue;
+        };
+        fields(step, &at, &STEP_FIELDS, &mut errors);
+        expect(step.get("id"), &at, "id", Need::String, &mut errors);
+        expect(step.get("tool"), &at, "tool", Need::String, &mut errors);
+        expect(step.get("args"), &at, "args", Need::Object, &mut errors);
+        if let Some(when) = step.get("when")
+            && !(when.is_null() || when.is_string())
+        {
+            errors.push(format!(
+                "{at}.when doit être une expression N0 (chaîne) ou null"
+            ));
+        }
+    }
+    errors
+}
+
+enum Need {
+    String,
+    Object,
+    Array,
+}
+
+fn expect(value: Option<&JsonValue>, at: &str, name: &str, need: Need, errors: &mut Vec<String>) {
+    let (ok, what) = match (&need, value) {
+        (_, None) => {
+            errors.push(format!("{at}.{name} manque"));
+            return;
+        }
+        (Need::String, Some(v)) => (v.is_string(), "une chaîne"),
+        (Need::Object, Some(v)) => (v.is_object(), "un objet"),
+        (Need::Array, Some(v)) => (v.is_array(), "une liste"),
+    };
+    if !ok {
+        errors.push(format!("{at}.{name} doit être {what}"));
+    }
+}
+
+fn fields(
+    object: &serde_json::Map<String, JsonValue>,
+    at: &str,
+    allowed: &[&str],
+    errors: &mut Vec<String>,
+) {
+    for key in object.keys().filter(|k| !allowed.contains(&k.as_str())) {
+        errors.push(format!(
+            "{at} : champ « {} » non permis (champs possibles : {})",
+            excerpt(key, 40),
+            allowed.join(", ")
+        ));
+    }
+}
+
 // Check every step before approval, including steps whose condition might be false at runtime.
 pub fn validate(workflow: &Workflow) -> Vec<String> {
     let mut errors = Vec::new();
     if !["mail", "invoice", "receipt"].contains(&workflow.kind.as_str()) {
-        errors.push("kind invalide : types autorisés : mail, invoice, receipt".into());
+        errors.push(format!(
+            "kind invalide : « {} » n'est pas un type d'événement ; utilisez mail, invoice ou receipt",
+            excerpt(&workflow.kind, 40)
+        ));
     }
     if workflow.id.trim().is_empty()
         || workflow.name.trim().is_empty()
@@ -146,7 +249,7 @@ pub fn validate(workflow: &Workflow) -> Vec<String> {
             return errors;
         }
         Err(e) => {
-            errors.push(format!("schéma : {e}"));
+            errors.push(format!("schéma : {}", french(&e, "")));
             return errors;
         }
     };
@@ -160,7 +263,11 @@ pub fn validate(workflow: &Workflow) -> Vec<String> {
             let checked = parse(condition, &ParseLimits::default())
                 .and_then(|expr| check_condition(&expr, &scope));
             if let Err(e) = checked {
-                errors.push(format!("action {} condition : {e}", step.id));
+                errors.push(format!(
+                    "action {} condition : {}",
+                    step.id,
+                    french(&e, condition)
+                ));
             }
         }
         let expected: &[(&str, bool, bool)] = match step.tool.as_str() {
@@ -203,7 +310,11 @@ pub fn validate(workflow: &Workflow) -> Vec<String> {
                             }
                         }
                         Err(e) => {
-                            errors.push(format!("action {} argument {name} : {e}", step.id));
+                            errors.push(format!(
+                                "action {} argument {name} : {}",
+                                step.id,
+                                french(&e, text)
+                            ));
                             continue;
                         }
                     },
@@ -236,7 +347,11 @@ pub fn validate(workflow: &Workflow) -> Vec<String> {
                         if let Err(e) = parse(text, &ParseLimits::default())
                             .and_then(|expr| check(&expr, &scope))
                         {
-                            errors.push(format!("action {} argument {name} : {e}", step.id));
+                            errors.push(format!(
+                                "action {} argument {name} : {}",
+                                step.id,
+                                french(&e, text)
+                            ));
                         }
                     }
                     None => errors.push(format!("action {} : expression {name} invalide", step.id)),
@@ -245,6 +360,72 @@ pub fn validate(workflow: &Workflow) -> Vec<String> {
         }
     }
     errors
+}
+
+/// At most `max` characters of `text`, control characters turned into spaces: model text quoted
+/// back in an error stays on one line and bounded.
+fn excerpt(text: &str, max: usize) -> String {
+    let mut out: String = text
+        .chars()
+        .take(max)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if text.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// A validation diagnostic as the owner and the model read it: a French sentence naming the
+/// construct at fault (quoted from `expression`, bounded), then the stable N0 code. N0's own
+/// messages are English and technical; they are kept only where no sentence says more (an
+/// unsupported schema, a rarer refusal), marked as the detail.
+fn french(diagnostic: &assistant_core::n0::diagnostics::Diagnostic, expression: &str) -> String {
+    use assistant_core::n0::diagnostics::Code;
+    let span = diagnostic.span;
+    let quoted = expression
+        .get(span.start..span.end)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!("« {} »", excerpt(s, 60)));
+    let at = quoted
+        .clone()
+        .unwrap_or_else(|| "cette expression".to_owned());
+    let (sentence, detail) = match diagnostic.code {
+        Code::UnknownField => (
+            format!(
+                "le champ {at} n'existe pas dans le schéma de l'événement ; déclarez-le dans schema ou utilisez un champ déclaré"
+            ),
+            false,
+        ),
+        Code::UnknownName => (
+            format!("le nom {at} est inconnu ; une expression ne lit que fields"),
+            false,
+        ),
+        Code::Type => (format!("{at} n'a pas le type attendu ici"), false),
+        Code::Unguarded => (
+            format!("{at} est facultatif : déclarez-le requis dans schema"),
+            false,
+        ),
+        Code::Syntax | Code::String | Code::Number | Code::Name | Code::Operator => (
+            format!(
+                "{at} n'est pas une expression N0 valide (les chaînes s'écrivent entre apostrophes)"
+            ),
+            false,
+        ),
+        Code::Schema => (
+            "le schéma de l'événement n'est pas pris en charge".to_owned(),
+            true,
+        ),
+        _ => (format!("expression refusée : {at}"), true),
+    };
+    let mut text = format!("{sentence} (code {})", diagnostic.code.as_str());
+    if detail {
+        text.push_str(&format!(
+            " ; détail : {}",
+            excerpt(&diagnostic.message, 200)
+        ));
+    }
+    text
 }
 
 /// Runs `payload` as an event of `kind` through the approved workflow of that kind. Replaces the
@@ -529,6 +710,49 @@ mod tests {
         assert!(
             errors.contains(&"action c : argument title doit être une chaîne".into()),
             "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn shape_errors_name_each_field_by_its_path_in_french() {
+        assert!(shape_errors(&serde_json::to_value(&examples()[0]).unwrap()).is_empty());
+        let errors = shape_errors(&json!({
+            "id": "w", "name": 3, "kind": "mail", "enabled": false,
+            "steps": [{"id": "a", "tool": "notify", "args": [], "when": 4, "extra": 1}, "x"]
+        }));
+        for expected in [
+            "workflow.name doit être une chaîne",
+            "workflow.schema manque",
+            "workflow : champ « enabled » non permis (champs possibles : id, name, kind, schema, steps)",
+            "workflow.steps[0].args doit être un objet",
+            "workflow.steps[0].when doit être une expression N0 (chaîne) ou null",
+            "workflow.steps[0] : champ « extra » non permis (champs possibles : id, when, tool, args)",
+            "workflow.steps[1] doit être un objet",
+        ] {
+            assert!(
+                errors.contains(&expected.to_owned()),
+                "{expected}: {errors:?}"
+            );
+        }
+        assert_eq!(
+            shape_errors(&json!([])),
+            ["workflow doit être un objet JSON"]
+        );
+    }
+
+    #[test]
+    fn n0_refusals_read_in_french_and_quote_the_construct() {
+        let mut workflow = examples()[0].clone();
+        workflow.steps[0].when = Some("fields.missing > 100".into());
+        let errors = validate(&workflow);
+        assert_eq!(
+            errors,
+            [format!(
+                "action {} condition : le champ « fields.missing » n'existe pas dans le schéma de \
+                 l'événement ; déclarez-le dans schema ou utilisez un champ déclaré \
+                 (code n0.unknown_field)",
+                workflow.steps[0].id
+            )]
         );
     }
 

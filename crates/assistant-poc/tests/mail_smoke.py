@@ -233,8 +233,10 @@ def main():
             assert len([task for task in reread["tasks"] if task.get("title") == "Review bank notification"]) == 1
             unknown = request(port, "/api/propose", {"message":"unknown kind"})
             assert unknown["errors"] and all(kind in str(unknown["errors"]) for kind in ("mail", "invoice", "receipt"))
-            request(port, "/api/approve", {"proposal_id":unknown["proposal_id"]}, 400)
-            request(port, "/api/refuse", {"proposal_id":unknown["proposal_id"]})
+            # Invalid after the repair round: never pending, so neither decision is possible.
+            assert unknown["status"] == "invalid"
+            request(port, "/api/approve", {"proposal_id":unknown["proposal_id"]}, 409)
+            request(port, "/api/refuse", {"proposal_id":unknown["proposal_id"]}, 409)
             model_requests = [r for r in Model.requests if "response_format" in r]
             assert len(model_requests) == 6
             for req in model_requests:
@@ -264,7 +266,8 @@ def main():
             assert "updateMessage" not in [line.split(" ", 1)[0] for line in Path(log).read_text().splitlines()]
             forbidden = request(port, "/api/propose", {"message": "forbidden write"})
             assert forbidden["errors"]
-            request(port, "/api/approve", {"proposal_id": forbidden["proposal_id"]}, 400)
+            assert forbidden["status"] == "invalid"
+            request(port, "/api/approve", {"proposal_id": forbidden["proposal_id"]}, 409)
         finally:
             stop(proc)
             model.shutdown()

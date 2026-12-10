@@ -69,6 +69,7 @@ impl ServerState {
             generation: snapshot.generation,
             pending: None,
             superseded: Default::default(),
+            invalid: Default::default(),
             processed: snapshot.processed.into_iter().collect(),
             latest_approved: snapshot.latest_approved.map(|a| (a.kind, a.revision)),
             store: Some(store),

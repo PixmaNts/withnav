@@ -265,6 +265,9 @@ struct ServerState {
     /// [`SUPERSEDED_KEPT`]: a decision or a correction aimed at an old id is then refused with
     /// the id that replaced it. Not saved: after a restart no proposal is pending at all.
     superseded: std::collections::VecDeque<(u64, u64)>,
+    /// The latest invalid proposals, at most [`SUPERSEDED_KEPT`]: never pending, so a decision
+    /// on one is refused as invalid rather than as unknown. Not saved.
+    invalid: std::collections::VecDeque<u64>,
     processed: HashSet<(u64, String)>,
     latest_approved: Option<(String, u64)>,
     /// `None` only in tests that do not exercise persistence; [`App::open`] always has a store.
@@ -350,36 +353,80 @@ Outils simulés seulement : notify(owner: chaîne, text: chaîne), create_task(t
 Ne prétends pas envoyer, payer ou enregistrer quoi que ce soit : tout est simulé."#;
 
 fn parse_proposal(content: &str) -> (String, Option<Workflow>, Vec<String>) {
-    let value = match assistant_poc_model::parse_json(content) {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                String::new(),
-                None,
-                vec![format!("Réponse JSON invalide : {e}")],
-            );
-        }
+    // The model's text is never quoted: it may echo mail it was shown.
+    let Ok(value) = assistant_poc_model::parse_json(content) else {
+        return (
+            String::new(),
+            None,
+            vec![
+                "la réponse n'est pas un objet JSON complet ; renvoie uniquement l'objet {\"explanation\": …, \"workflow\": …}".into(),
+            ],
+        );
     };
     let explanation = value["explanation"].as_str().unwrap_or("").to_string();
     let mut errors = Vec::new();
     if explanation.trim().is_empty() {
-        errors.push("L'explication est absente.".into());
+        errors.push("explanation manque : une courte explication en français".into());
+    }
+    if value.get("workflow").is_none_or(JsonValue::is_null) {
+        errors.push("workflow manque".into());
+        return (explanation, None, errors);
+    }
+    let shape = engine::shape_errors(&value["workflow"]);
+    if !shape.is_empty() {
+        errors.extend(shape);
+        return (explanation, None, errors);
     }
     let workflow = match serde_json::from_value::<Workflow>(value["workflow"].clone()) {
         Ok(workflow) => {
             errors.extend(engine::validate(&workflow));
             Some(workflow)
         }
-        Err(e) => {
-            errors.push(format!("Workflow invalide : {e}"));
+        Err(_) => {
+            errors.push("workflow illisible au format attendu".into());
             None
         }
     };
     (explanation, workflow, errors)
 }
 
+/// The repair request sent once after an answer that is not a valid proposal: every error, and
+/// what to send back.
+fn repair_request(errors: &[String]) -> String {
+    format!(
+        "Ta réponse n'est pas une proposition valide. Corrige exactement ces points, garde le reste, \
+         et renvoie uniquement l'objet JSON complet {{\"explanation\": …, \"workflow\": …}} :\n- {}",
+        errors.join("\n- ")
+    )
+}
+
+/// What the model is told to do after an invalid proposal; `pending` is the proposal still
+/// waiting for the owner, if any.
+fn invalid_next_step(id: u64, errors: &[String], pending: Option<u64>) -> String {
+    let kept = match pending {
+        Some(p) => format!(" La proposition n° {p} reste en attente, inchangée."),
+        None => String::new(),
+    };
+    let again = match pending {
+        Some(p) => format!(
+            " Pour corriger la proposition n° {p}, rappelle workflow_propose avec replaces: {p} ; sinon, sans replaces."
+        ),
+        None => " Rappelle workflow_propose sans replaces.".to_owned(),
+    };
+    format!(
+        "La proposition n° {id} est invalide : elle n'est pas en attente et le propriétaire ne peut pas l'approuver.{kept} \
+         Décris dans le message de workflow_propose la correction de chacun de ces points : {}.{again}",
+        errors.join(" ; ")
+    )
+}
+
 /// The assistant's message for a proposal that came without an explanation.
 const INVALID_REPLY: &str = "Proposition sans explication ; voir les erreurs de la proposition.";
+
+/// The assistant's message for a proposal still invalid after the repair round: it is never
+/// pending, and the model's explanation of a rule that does not hold is not kept.
+const INVALID_PROPOSAL_REPLY: &str =
+    "Proposition invalide : elle n'a pas été soumise à approbation ; voir ses erreurs.";
 
 /// The answer to a request that would run a workflow the owner disabled: nothing ran.
 fn workflow_disabled() -> Failure {
@@ -509,12 +556,14 @@ impl App {
     /// answers [`ErrorKind::Internal`] and changes nothing more. A request made while another
     /// runs is refused as busy before any of this (see [`App::begin`]).
     ///
-    /// Without `replaces`, the request drops the pending proposal as soon as it is accepted, as
-    /// it always did. With `replaces`, it must name the pending proposal ([`ErrorKind::Conflict`]
-    /// otherwise, naming the id that replaced it when known, and nothing is stored); that
-    /// proposal stays pending until the correction is saved, so a refused request, a model or
-    /// save failure, or an owner decision taken meanwhile leaves it as it was. Once saved, it is
-    /// superseded and the answer carries `replaces`.
+    /// The pending proposal stays pending until a valid proposal is saved in its place: a
+    /// refused request, a model or write failure, or an answer still invalid after the one repair
+    /// round leaves it as it was. An invalid answer is returned with `status: "invalid"` and a
+    /// `next_step` for the model, its id written with its message, and is never pending.
+    /// With `replaces`, the request must name the pending proposal ([`ErrorKind::Conflict`]
+    /// otherwise, naming the id that replaced it when known, and nothing is stored); if the
+    /// owner decides on that proposal meanwhile, the correction is refused. A valid correction
+    /// supersedes it and the answer carries `replaces`.
     pub async fn propose(&self, request: ProposeRequest) -> Reply {
         let _running = self.begin(Operation::Propose)?;
         let refused = match &self.model {
@@ -532,27 +581,18 @@ impl App {
             let mut state = self.lock();
             if let Some(old) = request.replaces {
                 state.replaceable(old)?;
-                if let Some((kind, error)) = refused {
-                    return Err(Failure::new(kind, error));
-                }
             }
-            if refused.is_none() {
-                state
-                    .say(Role::Owner, &request.message, None)
-                    .map_err(persist_failed)?;
+            if let Some((kind, error)) = refused {
+                return Err(Failure::new(kind, error));
             }
+            state
+                .say(Role::Owner, &request.message, None)
+                .map_err(persist_failed)?;
             state.generation += 1;
-            // Without `replaces`, any request, even a refused one, supersedes the pending
-            // proposal, as before the conversation was kept.
-            let previous = match request.replaces {
-                Some(_) => state.pending.as_ref().map(|p| (p.id, p.workflow.clone())),
-                None => state.pending.take().map(|p| (p.id, p.workflow)),
-            };
+            // The pending proposal stays pending until a valid proposal is saved in its place.
+            let previous = state.pending.as_ref().map(|p| (p.id, p.workflow.clone()));
             (state.generation, previous)
         };
-        if let Some((kind, error)) = refused {
-            return Err(Failure::new(kind, error));
-        }
         let model = self
             .model
             .as_ref()
@@ -585,7 +625,7 @@ impl App {
                 break;
             }
             messages.push(json!({"role":"assistant","content":content}));
-            messages.push(json!({"role":"user","content":format!("Corrige le workflow. Erreurs : {}", result.2.join("; "))}));
+            messages.push(json!({"role":"user","content":repair_request(&result.2)}));
         }
         let (explanation, workflow, errors) = result;
         let mut state = self.lock();
@@ -609,6 +649,24 @@ impl App {
                 ),
             ));
         }
+        if !errors.is_empty() {
+            // Never pending: the owner is never offered an invalid rule, and the proposal it was
+            // meant to replace stays as it was. Its id is still written with its message, so it
+            // is never handed out again.
+            state
+                .say_proposal(INVALID_PROPOSAL_REPLY, id)
+                .map_err(persist_failed)?;
+            state.invalid.push_back(id);
+            while state.invalid.len() > SUPERSEDED_KEPT {
+                state.invalid.pop_front();
+            }
+            let pending = state.pending.as_ref().map(|p| p.id);
+            return Ok(
+                json!({"explanation": explanation, "workflow": workflow, "errors": errors,
+                "proposal_id": id, "status": "invalid",
+                "next_step": invalid_next_step(id, &errors, pending)}),
+            );
+        }
         // The model's answers were already checked for the credential; the explanation is the
         // only part kept, never the workflow or the messages sent.
         let reply = if explanation.trim().is_empty() {
@@ -617,7 +675,10 @@ impl App {
             explanation.as_str()
         };
         state.say_proposal(reply, id).map_err(persist_failed)?;
-        if let Some((old, _)) = previous {
+        // The proposal this one follows is superseded, unless the owner decided on it meanwhile.
+        if let Some((old, _)) = previous
+            && state.pending.as_ref().is_some_and(|p| p.id == old)
+        {
             state.superseded.push_back((old, id));
             while state.superseded.len() > SUPERSEDED_KEPT {
                 state.superseded.pop_front();
@@ -626,10 +687,10 @@ impl App {
         state.pending = Some(Pending {
             id,
             workflow: workflow.clone(),
-            valid: errors.is_empty(),
+            valid: true,
         });
-        let mut body =
-            json!({"explanation":explanation,"workflow":workflow,"errors":errors,"proposal_id":id});
+        let mut body = json!({"explanation":explanation,"workflow":workflow,"errors":errors,
+            "proposal_id":id,"status":"pending"});
         if let Some(old) = request.replaces {
             body["replaces"] = json!(old);
         }
@@ -672,6 +733,12 @@ impl App {
             .as_ref()
             .filter(|p| p.id == decision.proposal_id)
         else {
+            if state.invalid.contains(&decision.proposal_id) {
+                return Err(Failure::new(
+                    ErrorKind::Conflict,
+                    "Cette proposition est invalide : elle n'a jamais été en attente et ne peut être ni approuvée ni refusée.",
+                ));
+            }
             return Err(match state.replaced_by(decision.proposal_id) {
                 Some(new) => Failure::new(
                     ErrorKind::Conflict,

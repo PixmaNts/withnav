@@ -1087,9 +1087,12 @@ async fn a_proposal_cannot_switch_itself_off_or_on() {
         !proposal["errors"].as_array().unwrap().is_empty(),
         "{proposal}"
     );
+    assert_eq!(proposal["status"], "invalid");
+    let errors = proposal["errors"].to_string();
+    assert!(errors.contains("champ « enabled » non permis"), "{errors}");
     let decision = json!({"proposal_id": proposal["proposal_id"]}).to_string();
     let (status, _) = post(&base, "/api/approve", Some(&decision)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::CONFLICT);
     assert!(
         get_state(&base).await["workflows"]
             .as_array()
@@ -1156,7 +1159,12 @@ async fn the_conversation_keeps_each_exchange_in_order_and_survives_a_restart() 
     assert_eq!(status, StatusCode::OK, "{proposal}");
     let mut keys: Vec<_> = proposal.as_object().unwrap().keys().cloned().collect();
     keys.sort();
-    assert_eq!(keys, ["errors", "explanation", "proposal_id", "workflow"]);
+    // `status` is the one field added since; the others keep their shape.
+    assert_eq!(
+        keys,
+        ["errors", "explanation", "proposal_id", "status", "workflow"]
+    );
+    assert_eq!(proposal["status"], "pending");
     let first = proposal["proposal_id"].clone();
 
     // A refinement, then a model failure: the error is the assistant's reply, with no proposal.
@@ -2041,4 +2049,205 @@ async fn after_a_restart_no_old_proposal_id_is_handed_out_again() {
         c["proposal_id"].as_u64().unwrap() > b["proposal_id"].as_u64().unwrap(),
         "{c}"
     );
+}
+
+/// `invoice_workflow()` with an event kind the engine does not know.
+fn unknown_kind() -> Value {
+    let mut workflow = invoice_workflow();
+    workflow["kind"] = json!("facture");
+    workflow
+}
+
+fn sent(h: &Harness, index: usize) -> String {
+    h.fake.requests.lock().unwrap()[index].1.to_string()
+}
+
+// Given a model whose first answer fails validation (an unknown event kind), malformed JSON, or
+//   a workflow without steps
+// When the owner asks for a proposal
+// Then the prototype asks once for a repair naming the exact French errors, and the repaired
+//   answer is a pending proposal
+#[tokio::test]
+async fn one_repair_round_turns_an_invalid_answer_into_a_pending_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    let mut no_steps = invoice_workflow();
+    no_steps.as_object_mut().unwrap().remove("steps");
+    for (index, (first, expected)) in [
+        (
+            answer_with("Une tâche.", unknown_kind()),
+            "« facture » n'est pas un type d'événement",
+        ),
+        (
+            "{\"explanation\": \"Une tâche\", \"workflow\": {".to_owned(),
+            "objet JSON complet",
+        ),
+        (answer_with("Une tâche.", no_steps), "workflow.steps manque"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.fake.answer(&first);
+        h.fake.answer(&answer_with("Réparée.", invoice_workflow()));
+        let (status, proposal) = propose(&base, "Préviens-moi des factures", None).await;
+        assert_eq!(status, StatusCode::OK, "{proposal}");
+        assert_eq!(proposal["status"], "pending", "{proposal}");
+        assert_eq!(proposal["errors"], json!([]));
+        let repair = sent(&h, index * 2 + 1);
+        assert!(repair.contains("Corrige exactement ces points"), "{repair}");
+        assert!(repair.contains(expected), "{expected}: {repair}");
+        assert_eq!(
+            h.fake.requests.lock().unwrap().len(),
+            index * 2 + 2,
+            "one repair"
+        );
+    }
+}
+
+// Given a model whose answer is still invalid after the repair round
+// When the owner asks for a proposal, then tries to decide on it or to correct it
+// Then it comes back as "invalid" with French errors and a next step, is never pending (approve,
+//   refuse and a correction naming it are refused), its id is written with its message, and a
+//   restart never hands that id out again
+#[tokio::test]
+async fn a_proposal_still_invalid_after_repair_is_never_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    h.fake.answer(&answer_with("Une tâche.", unknown_kind()));
+    h.fake.answer(&answer_with("Toujours.", unknown_kind()));
+    let (status, invalid) = propose(&base, "Préviens-moi des factures", None).await;
+    assert_eq!(status, StatusCode::OK, "{invalid}");
+    assert_eq!(invalid["status"], "invalid");
+    assert_eq!(
+        h.fake.requests.lock().unwrap().len(),
+        2,
+        "exactly one repair"
+    );
+    let errors = invalid["errors"].to_string();
+    assert!(
+        errors.contains("kind invalide : « facture » n'est pas un type d'événement ; utilisez mail, invoice ou receipt"),
+        "{errors}"
+    );
+    let next = invalid["next_step"].as_str().unwrap();
+    assert!(
+        next.contains("n'est pas en attente") && next.contains("sans replaces"),
+        "{next}"
+    );
+    assert!(!invalid.to_string().contains(KEY));
+    for route in ["/api/approve", "/api/refuse"] {
+        let (status, refused) = decide(&base, route, &invalid["proposal_id"]).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("invalide"),
+            "{refused}"
+        );
+    }
+    let (status, _) = propose(&base, "Encore", Some(invalid["proposal_id"].clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(get_state(&base).await["workflows"], json!([]));
+    let conversation = get_conversation(&base).await["messages"].clone();
+    let last = conversation.as_array().unwrap().last().unwrap();
+    assert_eq!(last["proposal_id"], invalid["proposal_id"]);
+    assert!(
+        last["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Proposition invalide")
+    );
+
+    drop(h);
+    let again = Harness::new(&path, NOW).await;
+    let base = serve(&again).await;
+    again
+        .fake
+        .answer(&answer_with("Valide.", invoice_workflow()));
+    let (_, valid) = propose(&base, "Préviens-moi des factures", None).await;
+    assert!(
+        valid["proposal_id"].as_u64() > invalid["proposal_id"].as_u64(),
+        "{valid}"
+    );
+}
+
+// Given a pending proposal
+// When a correction (with or without `replaces`) stays invalid, or its repair request fails
+// Then the pending proposal stays pending and approvable; a later valid correction still
+//   supersedes it
+#[tokio::test]
+async fn an_invalid_or_failed_correction_keeps_the_pending_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    h.fake
+        .answer(&answer_with("Une tâche.", invoice_workflow()));
+    let (_, a) = propose(&base, "Préviens-moi des factures", None).await;
+
+    for replaces in [Some(a["proposal_id"].clone()), None] {
+        h.fake.answer(&answer_with("Mauvaise.", unknown_kind()));
+        h.fake.answer(&answer_with("Mauvaise.", unknown_kind()));
+        let (status, invalid) = propose(&base, "Change le type", replaces).await;
+        assert_eq!(status, StatusCode::OK, "{invalid}");
+        assert_eq!(invalid["status"], "invalid");
+        assert!(invalid.get("replaces").is_none(), "{invalid}");
+        let next = invalid["next_step"].as_str().unwrap();
+        assert!(
+            next.contains(&format!(
+                "La proposition n° {} reste en attente",
+                a["proposal_id"]
+            )),
+            "{next}"
+        );
+        assert!(
+            next.contains(&format!("replaces: {}", a["proposal_id"])),
+            "{next}"
+        );
+    }
+    // The repair request itself fails: an honest error, nothing replaced.
+    h.fake.answer(&answer_with("Mauvaise.", unknown_kind()));
+    h.fake
+        .answers
+        .lock()
+        .unwrap()
+        .push((500, json!({"error": "upstream"})));
+    let (status, _) = propose(&base, "Change le type", Some(a["proposal_id"].clone())).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+
+    h.fake.answer(&answer_with("Corrigée.", receipt_workflow()));
+    let (status, b) = propose(&base, "Plutôt les reçus", Some(a["proposal_id"].clone())).await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(
+        (b["status"].clone(), b["replaces"].clone()),
+        (json!("pending"), a["proposal_id"].clone())
+    );
+    let (status, _) = decide(&base, "/api/approve", &a["proposal_id"]).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, state) = decide(&base, "/api/approve", &b["proposal_id"]).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["workflows"][0]["kind"], receipt_workflow()["kind"]);
+}
+
+// Given a pending proposal
+// When a follow-up without `replaces` is refused before the model, or the model fails
+// Then the pending proposal is still approvable
+#[tokio::test]
+async fn a_refused_or_failed_follow_up_keeps_the_pending_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    h.fake
+        .answer(&answer_with("Une tâche.", invoice_workflow()));
+    let (_, a) = propose(&base, "Préviens-moi des factures", None).await;
+    let (status, _) = propose(&base, "  ", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    h.fake
+        .answers
+        .lock()
+        .unwrap()
+        .push((500, json!({"error": "upstream"})));
+    let (status, _) = propose(&base, "Ajoute le fournisseur", None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let (status, state) = decide(&base, "/api/approve", &a["proposal_id"]).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
 }

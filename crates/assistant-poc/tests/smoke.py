@@ -202,9 +202,11 @@ def main():
         FakeModel.responses = [INVALID, INVALID]
         proposal = request(port, "/api/propose", {"message": "Une proposition invalide"})
         assert any("missing" in error for error in proposal["errors"])
-        request(port, "/api/approve", {"proposal_id": proposal["proposal_id"]}, 400)
-        result = request(port, "/api/refuse", {"proposal_id": proposal["proposal_id"]})
-        assert result["workflows"] == []
+        # Still invalid after the repair round: never pending, so neither decision is possible.
+        assert proposal["status"] == "invalid"
+        request(port, "/api/approve", {"proposal_id": proposal["proposal_id"]}, 409)
+        request(port, "/api/refuse", {"proposal_id": proposal["proposal_id"]}, 409)
+        assert request(port, "/api/state")["workflows"] == []
         FakeModel.responses = [VALID]
         proposal = request(port, "/api/propose", {"message": "Une proposition valide"})
         result = request(port, "/api/refuse", {"proposal_id": proposal["proposal_id"]})

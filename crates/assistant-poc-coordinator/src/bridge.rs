@@ -340,7 +340,7 @@ const SPECS: [Spec; 10] = [
     },
     Spec {
         name: "workflow_propose",
-        description: "Calls the prototype's model to create a workflow proposal. It only creates a pending proposal; it does not activate or approve it. Only the owner can approve or refuse it in the page. When you correct or refine a proposal you made, always pass its proposal_id as replaces: it stays pending until the correction is saved, then becomes superseded and only the new one can be approved. An error names the proposal to correct instead.",
+        description: "Calls the prototype's model to create a workflow proposal. It only creates a pending proposal; it does not activate or approve it. Only the owner can approve or refuse it in the page. The prototype validates the proposal and asks its model for one repair; a proposal still invalid comes back with status \"invalid\", its errors and next_step: it is not pending, the owner cannot approve it, and any pending proposal stays as it was. Fix every listed error in a new call. When you correct or refine a proposal you made, always pass its proposal_id as replaces: it stays pending until the correction is saved, then becomes superseded and only the new one can be approved. An error names the proposal to correct instead.",
         read_only: false,
         properties: propose_args,
         required: &["message"],
@@ -435,10 +435,13 @@ impl PocTools {
                 Ok(request) => result(app.propose(request).await.map(|body| {
                     let mut out = json!({"proposal_id": body["proposal_id"],
                         "explanation": body["explanation"], "workflow": body["workflow"],
-                        "errors": body["errors"], "status": "pending"});
-                    // Present only on a correction: the card of that id is superseded.
-                    if let Some(old) = body.get("replaces") {
-                        out["replaces"] = old.clone();
+                        "errors": body["errors"], "status": body["status"]});
+                    // Present only on a valid correction: the card of that id is superseded.
+                    // `next_step` only on an invalid proposal: what the model must fix.
+                    for extra in ["replaces", "next_step"] {
+                        if let Some(value) = body.get(extra) {
+                            out[extra] = value.clone();
+                        }
                     }
                     out
                 })),

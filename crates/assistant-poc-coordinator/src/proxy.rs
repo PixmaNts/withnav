@@ -1,17 +1,14 @@
 //! The prototype page's same-origin door to the coordinator: `/v1/*` on the prototype's
-//! listener is forwarded to the coordinator's loopback listener, and
-//! `GET /api/coordinator/connect` hands the page a single-use pairing code.
+//! listener is forwarded to the coordinator's loopback listener. No route hands out a pairing
+//! code: the owner's conversations with the Coordinator are served by `assistant serve`.
 //!
 //! The browser only ever talks to the prototype's origin, so WithNav's pairing, Host, Origin and
 //! token checks stay intact behind the proxy: the proxy first checks that the request's Host is
 //! the prototype's loopback address (which also defeats DNS rebinding) and that its Origin and
 //! `Sec-Fetch-Site`, when present, say same-origin; only then does it rewrite Host and Origin to
 //! the coordinator's. It adds no CORS header and never adds a credential: the browser's own
-//! pairing credential is what reaches the coordinator. The owner token stays in the
-//! coordinator's 0600 owner record and is used only to mint a pairing code.
+//! pairing credential is what reaches the coordinator.
 
-use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -19,7 +16,7 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get};
+use axum::routing::any;
 use serde_json::json;
 use withnav::server::owner::{OwnerPaths, Record};
 
@@ -54,12 +51,8 @@ const OWNER_ONLY: [&str; 3] = ["/v1/pair", "/v1/shutdown", "/v1/lsp"];
 #[derive(Debug, Clone)]
 pub struct Link {
     record: OwnerPaths,
-    workspace: PathBuf,
     public_port: u16,
     client: reqwest::Client,
-    /// Serializes the choice of the conversation, so that pages connecting at the same time
-    /// all get the same one instead of each creating its own.
-    selecting: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Link {
@@ -86,10 +79,8 @@ impl Link {
             .build()?;
         Ok(Self {
             record,
-            workspace: dirs.workspace.clone(),
             public_port,
             client,
-            selecting: Arc::default(),
         })
     }
 
@@ -140,7 +131,6 @@ fn site(link: &Link, headers: &HeaderMap) -> Site {
 /// The routes to merge into the prototype's router.
 pub fn router<S: Clone + Send + Sync + 'static>(link: Link) -> Router<S> {
     Router::new()
-        .route("/api/coordinator/connect", get(connect))
         .route("/v1", any(forward))
         .route("/v1/{*rest}", any(forward))
         .with_state(link)
@@ -152,140 +142,6 @@ fn failure(status: StatusCode, error: &str) -> Response {
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
-}
-
-/// `GET /api/coordinator/connect`: the coordinator's conversation and a single-use pairing
-/// code (60 s) for the page, both obtained with the owner token. Only the prototype's own page
-/// may ask: its Origin or `Sec-Fetch-Site` must say so, since the code is a credential. 404
-/// when no coordinator is running.
-async fn connect(State(link): State<Link>, headers: HeaderMap) -> Response {
-    if !matches!(site(&link, &headers), Site::SameOrigin) {
-        return failure(StatusCode::FORBIDDEN, "same-origin requests only");
-    }
-    let Some(record) = link.coordinator() else {
-        return failure(StatusCode::NOT_FOUND, "the coordinator is not running");
-    };
-    let owner = Owner {
-        link: &link,
-        base: format!("http://127.0.0.1:{}", record.port),
-        token: &record.token,
-        workspace: std::fs::canonicalize(&link.workspace)
-            .unwrap_or_else(|_| link.workspace.clone()),
-    };
-    let session_id = {
-        let _one_at_a_time = link.selecting.lock().await;
-        owner.conversation().await
-    };
-    let Some(session_id) = session_id else {
-        return failure(StatusCode::BAD_GATEWAY, "the coordinator did not answer");
-    };
-    let Some(code) = owner.pairing_code().await else {
-        return failure(StatusCode::BAD_GATEWAY, "the coordinator did not answer");
-    };
-    let mut response =
-        axum::Json(json!({ "pairing_code": code, "session_id": session_id })).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
-
-/// Calls to the running coordinator with its owner token, through WithNav's own routes.
-struct Owner<'a> {
-    link: &'a Link,
-    base: String,
-    token: &'a str,
-    workspace: PathBuf,
-}
-
-impl Owner<'_> {
-    async fn call(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<serde_json::Value>,
-    ) -> Option<serde_json::Value> {
-        let mut request = self
-            .link
-            .client
-            .request(method, format!("{}{path}", self.base))
-            .bearer_auth(self.token)
-            .timeout(Duration::from_secs(10));
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        let response = request.send().await.ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        response.json().await.ok()
-    }
-
-    /// The most recent top-level coordinator conversation in the workspace, made live again
-    /// when the coordinator restarted since; a new one when there is none yet.
-    async fn conversation(&self) -> Option<String> {
-        let workspace = self.workspace.to_str()?;
-        let listed = self
-            .call(
-                reqwest::Method::GET,
-                &format!("/v1/sessions?workspace={}", encode(workspace)),
-                None,
-            )
-            .await?;
-        // Newest `updated_at` first, children and read-only conversations excluded.
-        let latest = listed["sessions"].as_array()?.iter().find(|s| {
-            s["parent_session_id"].is_null()
-                && s["agent"] == crate::AGENT
-                && s["read_only"] != true
-                && s["promptable"] != false
-        });
-        let created = match latest {
-            Some(session) if session["live"] == true => {
-                return session["id"].as_str().map(str::to_owned);
-            }
-            Some(session) => {
-                self.call(
-                    reqwest::Method::POST,
-                    "/v1/sessions",
-                    Some(json!({ "workspace": workspace, "resume": session["id"] })),
-                )
-                .await?
-            }
-            None => {
-                self.call(
-                    reqwest::Method::POST,
-                    "/v1/sessions",
-                    Some(json!({ "workspace": workspace })),
-                )
-                .await?
-            }
-        };
-        created["session_id"].as_str().map(str::to_owned)
-    }
-
-    async fn pairing_code(&self) -> Option<String> {
-        let minted = self
-            .call(
-                reqwest::Method::POST,
-                "/v1/pair",
-                Some(json!({ "workspaces": [self.workspace] })),
-            )
-            .await?;
-        minted["code"].as_str().map(str::to_owned)
-    }
-}
-
-/// Percent-encodes a query value: everything but unreserved characters.
-fn encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 /// Any `/v1/*` request: checked against the prototype's origin, then streamed both ways to the

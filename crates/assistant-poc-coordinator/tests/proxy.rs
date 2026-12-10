@@ -24,10 +24,9 @@ struct Setup {
     running: Option<Running>,
 }
 
-/// A running coordinator: its stop trigger and its serve task.
+/// A running coordinator: its stop trigger.
 struct Running {
     stop: tokio::sync::oneshot::Sender<()>,
-    served: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
 
 /// Starts the coordinator over `dirs` and publishes its owner record, as its binary does.
@@ -59,10 +58,10 @@ async fn start_coordinator(dirs: &CoordinatorDirs, model: String) -> Running {
     .write_to(&paths)
     .unwrap();
     let (stop, rx) = tokio::sync::oneshot::channel::<()>();
-    let served = tokio::spawn(coordinator.serve(listener, async {
+    tokio::spawn(coordinator.serve(listener, async {
         let _ = rx.await;
     }));
-    Running { stop, served }
+    Running { stop }
 }
 
 fn says(text: &str) -> ResponseTemplate {
@@ -139,32 +138,21 @@ impl Setup {
             .header("sec-fetch-site", "same-origin")
     }
 
-    async fn connect(&self) -> String {
-        self.connect_both().await.0
-    }
-
-    /// `(pairing_code, session_id)` from connect.
-    async fn connect_both(&self) -> (String, String) {
-        let response = self
-            .page_request(reqwest::Method::GET, "/api/coordinator/connect")
+    /// A single-use pairing code minted on the coordinator itself with its owner token, as
+    /// `nav pair` does: the proxy hands out none.
+    async fn mint_code(&self) -> String {
+        let record =
+            Record::read_from(&OwnerPaths::resolve(&self.dirs.history_db()).unwrap()).unwrap();
+        let response = Self::client()
+            .post(format!("http://127.0.0.1:{}/v1/pair", record.port))
+            .bearer_auth(&record.token)
+            .json(&json!({ "workspaces": [self.workspace] }))
             .send()
             .await
             .unwrap();
         assert_eq!(response.status(), 200);
-        assert_eq!(response.headers()["cache-control"], "no-store");
-        assert!(
-            response
-                .headers()
-                .get("access-control-allow-origin")
-                .is_none()
-        );
         let body: Value = response.json().await.unwrap();
-        let object = body.as_object().unwrap();
-        assert_eq!(object.len(), 2, "{body}");
-        (
-            body["pairing_code"].as_str().unwrap().to_owned(),
-            body["session_id"].as_str().unwrap().to_owned(),
-        )
+        body["code"].as_str().unwrap().to_owned()
     }
 
     async fn exchange(&self, code: &str) -> reqwest::Response {
@@ -176,7 +164,7 @@ impl Setup {
     }
 
     async fn credential(&self) -> String {
-        let code = self.connect().await;
+        let code = self.mint_code().await;
         let response = self.exchange(&code).await;
         assert_eq!(response.status(), 200);
         let body: Value = response.json().await.unwrap();
@@ -216,22 +204,6 @@ impl Setup {
             )
             .await;
         assert_eq!(response.status(), 200);
-    }
-}
-
-impl Setup {
-    /// Stops the coordinator, waits until it released its database, and starts it again over
-    /// the same directories, on a new port with a new owner token.
-    async fn restart(&mut self) {
-        let running = self.running.take().expect("a running coordinator");
-        let _ = running.stop.send(());
-        tokio::time::timeout(Duration::from_secs(20), running.served)
-            .await
-            .expect("the coordinator stops")
-            .unwrap()
-            .unwrap();
-        let alias = format!("assistant-poc/{}", "fake-model");
-        self.running = Some(start_coordinator(&self.dirs, alias).await);
     }
 }
 
@@ -299,7 +271,7 @@ fn has(frames: &[(String, Value)], kind: &str) -> bool {
 }
 
 // Given no coordinator running
-// When the page asks to connect or calls /v1 through the proxy
+// When the page calls /v1 or the removed connect route through the proxy
 // Then both answer 404
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_a_coordinator_the_routes_answer_404() {
@@ -310,7 +282,6 @@ async fn without_a_coordinator_the_routes_answer_404() {
         .await
         .unwrap();
     assert_eq!(connect.status(), 404);
-    assert_eq!(connect.headers()["cache-control"], "no-store");
     let health = setup
         .page_request(reqwest::Method::GET, "/v1/health")
         .send()
@@ -319,80 +290,7 @@ async fn without_a_coordinator_the_routes_answer_404() {
     assert_eq!(health.status(), 404);
 }
 
-// Given a running coordinator behind the proxy
-// When connect is asked from another origin, another Host, a cross-site fetch, or with no
-//   browser header at all
-// Then it is refused; only the prototype's own page gets a code
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn connect_is_for_the_prototype_page_only() {
-    let setup = Setup::start(true).await;
-    let url = format!("{}/api/coordinator/connect", setup.page);
-    let port = setup.port;
-    let refused: Vec<(&str, Vec<(&str, String)>)> = vec![
-        ("no browser header", vec![]),
-        (
-            "other origin",
-            vec![("origin", "https://evil.example".into())],
-        ),
-        (
-            "other port",
-            vec![("origin", "http://127.0.0.1:8791".into())],
-        ),
-        ("null origin", vec![("origin", "null".into())]),
-        ("cross-site", vec![("sec-fetch-site", "cross-site".into())]),
-        ("same-site", vec![("sec-fetch-site", "same-site".into())]),
-        (
-            "same-origin claim with another origin",
-            vec![
-                ("sec-fetch-site", "same-origin".into()),
-                ("origin", "https://evil.example".into()),
-            ],
-        ),
-        (
-            "rebound host",
-            vec![
-                ("host", format!("evil.example:{port}")),
-                ("origin", format!("http://evil.example:{port}")),
-                ("sec-fetch-site", "same-origin".into()),
-            ],
-        ),
-        (
-            "host on another port",
-            vec![
-                ("host", "127.0.0.1:1".into()),
-                ("sec-fetch-site", "same-origin".into()),
-            ],
-        ),
-    ];
-    for (case, headers) in refused {
-        let mut request = Setup::client().get(&url);
-        for (name, value) in headers {
-            request = request.header(name, value);
-        }
-        let response = request.send().await.unwrap();
-        assert_eq!(response.status(), 403, "{case}");
-        assert!(
-            response
-                .headers()
-                .get("access-control-allow-origin")
-                .is_none()
-        );
-        let body = response.text().await.unwrap();
-        assert!(!body.contains("pairing_code"), "{case}: {body}");
-    }
-    // The page on `localhost` is its own origin and is accepted too.
-    let localhost = Setup::client()
-        .get(&url)
-        .header("host", format!("localhost:{port}"))
-        .header("origin", format!("http://localhost:{port}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(localhost.status(), 200);
-    let _ = setup.connect().await;
-}
-
-// Given a code from connect
+// Given a code minted by the coordinator
 // When the page exchanges it through the proxy twice
 // Then the first exchange gives a credential and the second is refused; the owner token never
 //   appears in any answer
@@ -401,7 +299,7 @@ async fn a_pairing_code_is_single_use_and_the_owner_token_stays_out() {
     let setup = Setup::start(true).await;
     let paths = OwnerPaths::resolve(&setup.dirs.history_db()).unwrap();
     let token = Record::read_from(&paths).unwrap().token;
-    let code = setup.connect().await;
+    let code = setup.mint_code().await;
     assert_ne!(code, token);
     let first = setup.exchange(&code).await;
     assert_eq!(first.status(), 200);
@@ -419,14 +317,14 @@ async fn a_pairing_code_is_single_use_and_the_owner_token_stays_out() {
     assert_eq!(mint.status(), 404);
 }
 
-// Given a code from connect
+// Given a code minted by the coordinator
 // When the page waits past its 60 s lifetime before exchanging it
 // Then the exchange is refused
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "waits 61 s for the pairing code to expire; run with --ignored"]
 async fn a_pairing_code_expires_after_60_seconds() {
     let setup = Setup::start(true).await;
-    let code = setup.connect().await;
+    let code = setup.mint_code().await;
     tokio::time::sleep(Duration::from_secs(61)).await;
     assert_eq!(setup.exchange(&code).await.status(), 403);
 }
@@ -584,137 +482,4 @@ async fn permission_answers_and_stop_pass_through_the_proxy() {
         .post_json(&credential, &format!("/v1/sessions/{id}/stop"), json!({}))
         .await;
     assert!(stopped.status().is_success(), "{}", stopped.status());
-}
-
-async fn listed(setup: &Setup, credential: &str) -> Vec<Value> {
-    let response = setup
-        .page_request(reqwest::Method::GET, "/v1/sessions")
-        .query(&[("workspace", setup.workspace.to_str().unwrap())])
-        .bearer_auth(credential)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let body: Value = response.json().await.unwrap();
-    body["sessions"].as_array().unwrap().clone()
-}
-
-// Given a running coordinator with no conversation yet
-// When several pages connect at the same time, then the page is refreshed
-// Then they all get the same coordinator conversation, created once, live and in the
-//   coordinator's workspace
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn simultaneous_connects_and_refreshes_share_one_conversation() {
-    let setup = Arc::new(Setup::start(true).await);
-    let mut tasks = Vec::new();
-    for _ in 0..6 {
-        let setup = Arc::clone(&setup);
-        tasks.push(tokio::spawn(async move { setup.connect_both().await }));
-    }
-    let mut ids = Vec::new();
-    for task in tasks {
-        ids.push(task.await.unwrap().1);
-    }
-    ids.dedup();
-    assert_eq!(ids.len(), 1, "{ids:?}");
-    let (_, again) = setup.connect_both().await;
-    assert_eq!(again, ids[0]);
-    let credential = setup.credential().await;
-    let sessions = listed(&setup, &credential).await;
-    assert_eq!(sessions.len(), 1, "{sessions:?}");
-    assert_eq!(sessions[0]["id"], ids[0].as_str());
-    assert_eq!(sessions[0]["agent"], "coordinator");
-    assert_eq!(sessions[0]["live"], true);
-}
-
-// Given a conversation with one exchange
-// When the coordinator restarts and the page connects again
-// Then connect names the same conversation, live again, with its history, and a new message
-//   continues it
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_conversation_survives_a_coordinator_restart() {
-    let mut setup = Setup::start(true).await;
-    Mock::given(method("POST"))
-        .respond_with(says("Réponse du coordinateur."))
-        .mount(&setup._provider)
-        .await;
-    let (code, id) = setup.connect_both().await;
-    let credential = {
-        let response = setup.exchange(&code).await;
-        let body: Value = response.json().await.unwrap();
-        body["credential"].as_str().unwrap().to_owned()
-    };
-    setup.say(&credential, &id, "Premier message").await;
-    events(setup.page.clone(), credential, id.clone(), |f| {
-        has(f, "turn.end")
-    })
-    .await;
-
-    setup.restart().await;
-    let (code, resumed) = setup.connect_both().await;
-    assert_eq!(resumed, id);
-    let credential = {
-        let response = setup.exchange(&code).await;
-        assert_eq!(response.status(), 200);
-        let body: Value = response.json().await.unwrap();
-        body["credential"].as_str().unwrap().to_owned()
-    };
-    let sessions = listed(&setup, &credential).await;
-    assert_eq!(sessions.len(), 1, "{sessions:?}");
-    assert_eq!(sessions[0]["live"], true);
-    // History: the stored exchange replays through the proxy, through WithNav's read route.
-    let summary = setup
-        .page_request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
-        .bearer_auth(&credential)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(summary.status(), 200);
-    let history = events(setup.page.clone(), credential.clone(), id.clone(), |f| {
-        has(f, "turn.end")
-    })
-    .await;
-    assert!(
-        history
-            .iter()
-            .any(|(_, v)| v.to_string().contains("Premier message")),
-        "{history:?}"
-    );
-    setup.say(&credential, &id, "Deuxième message").await;
-    let (_, again) = setup.connect_both().await;
-    assert_eq!(again, id);
-}
-
-// Given a paired page
-// When it creates a conversation with POST /v1/sessions through the proxy, without naming an
-//   agent
-// Then it is a coordinator conversation in the coordinator's workspace, and the next connect
-//   names it as the most recent
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_conversation_through_the_proxy_is_a_coordinator_one() {
-    let setup = Setup::start(true).await;
-    let (_, first) = setup.connect_both().await;
-    let credential = setup.credential().await;
-    let created = setup.create_session(&credential).await;
-    assert_ne!(created, first);
-    let sessions = listed(&setup, &credential).await;
-    let entry = sessions
-        .iter()
-        .find(|s| s["id"] == created.as_str())
-        .unwrap();
-    assert_eq!(entry["agent"], "coordinator");
-    let other_agent = setup
-        .post_json(
-            &credential,
-            "/v1/sessions",
-            json!({ "workspace": setup.workspace, "agent": "build" }),
-        )
-        .await;
-    assert!(
-        other_agent.status().is_client_error(),
-        "{}",
-        other_agent.status()
-    );
-    let (_, latest) = setup.connect_both().await;
-    assert_eq!(latest, created);
 }

@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 
-// The rendered layout is checked in a real browser by scripts/scroll-check.mjs; this keeps its three rules in the source.
+// The layout keeps one scroll container, the main panel; this keeps its three rules in the source.
 const css = readFileSync(`${process.cwd()}/src/styles/index.css`, "utf8")
 const app = readFileSync(`${process.cwd()}/src/app.tsx`, "utf8")
 

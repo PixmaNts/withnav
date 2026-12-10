@@ -107,7 +107,7 @@ describe("older server", () => {
   it("has no on/off switch, no ask box, and replays all with {}", async () => {
     serve(oldServer)
     await open("workflows")
-    expect(screen.queryByRole("checkbox")).toBeNull()
+    expect(screen.queryByRole("switch")).toBeNull()
     expect(screen.queryByText(/Dernière exécution le/)).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: /Rejouer tous les actifs/ }))
     await settle()
@@ -173,14 +173,14 @@ describe("newer server", () => {
     expect(within(inv).getByText(/3 exécutions au total/)).toBeTruthy()
     const rec = screen.getByRole("article", { name: "Reçus" })
     expect(within(rec).getByText("En pause")).toBeTruthy()
-    expect(within(rec).getByText("jamais exécuté")).toBeTruthy()
-    expect((within(rec).getByRole("button", { name: /Rejouer celui-ci/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect(within(rec).getByText("Jamais exécuté")).toBeTruthy()
+    expect((within(rec).getByRole("button", { name: /Rejouer sur les mails déjà lus/ }) as HTMLButtonElement).disabled).toBe(true)
 
-    fireEvent.click(within(inv).getByRole("button", { name: /Rejouer celui-ci/ }))
+    fireEvent.click(within(inv).getByRole("button", { name: /Rejouer sur les mails déjà lus/ }))
     await settle()
     expect(posts()).toEqual([{ method: "POST", path: "/api/replay", body: JSON.stringify({ workflow_id: "invoice" }) }])
 
-    fireEvent.click(within(screen.getByRole("article", { name: "Factures" })).getByRole("checkbox", { name: /Actif/ }))
+    fireEvent.click(within(screen.getByRole("article", { name: "Factures" })).getByRole("switch", { name: /Activé/ }))
     await settle()
     expect(posts()[1]).toEqual({ method: "POST", path: "/api/workflows/invoice/disable", body: null })
     expect(within(screen.getByRole("article", { name: "Factures" })).getByText(/En pause : lectures et rejeux l’ignorent/)).toBeTruthy()
@@ -190,7 +190,8 @@ describe("newer server", () => {
     serve(newServer())
     await open("conversation")
     expect(screen.getByText("Voici la règle proposée.")).toBeTruthy()
-    expect(screen.getByText("Proposition #4")).toBeTruthy()
+    expect(screen.getByText("Proposition")).toBeTruthy()
+    expect(screen.queryByText(/#4/)).toBeNull()
     expect(screen.queryByRole("button", { name: /Approuver/ })).toBeNull()
     expect(posts()).toEqual([])
   })
@@ -310,7 +311,7 @@ describe("state.capabilities", () => {
     await open("taches")
     expect(within(screen.getByRole("article", { name: "Payer Acme" })).getByRole("button", { name: /Marquer terminée/ })).toBeTruthy()
     cleanup(); serve(listing(ALL)); await open("workflows")
-    expect(within(screen.getByRole("article", { name: "Factures" })).getByRole("checkbox", { name: /Actif/ })).toBeTruthy()
+    expect(within(screen.getByRole("article", { name: "Factures" })).getByRole("switch", { name: /Activé/ })).toBeTruthy()
     cleanup(); serve(listing(ALL)); await open("conversation")
     expect(screen.getByText("Voici la règle proposée.")).toBeTruthy()
     cleanup(); serve(listing(ALL)); await open("mails")
@@ -375,5 +376,165 @@ describe("OPTIONS fallback without a capabilities field", () => {
     expect(screen.getByText(/Conversation enregistrée : impossible de vérifier/)).toBeTruthy()
     expect(screen.queryByText(/La conversation n’est gardée que dans cet onglet/)).toBeNull()
     expect(calls.some((c) => c.method === "GET" && c.path === "/api/conversation")).toBe(false)
+  })
+})
+
+describe("plain reading of workflows, tasks and proposals", () => {
+  const BANK = {
+    id: "releves", name: "Relevés bancaires", kind: "mail", enabled: true, last_run_at: null, run_count: 0,
+    schema: { type: "object", properties: { subject: { type: "string" }, amount: { type: "number" } } },
+    steps: [
+      { id: "verifier", when: "'Relevé de compte disponible' in fields.subject", tool: "create_task", args: { title: "Vérifier le relevé" } },
+      { id: "prevenir", when: null, tool: "notify", args: { owner: "moi", text: "Relevé reçu" } },
+      { id: "etrange", when: "len(fields.subject) > 3", tool: "create_task", args: { title: "Autre" } },
+    ],
+  }
+  const closedDetails = (el: HTMLElement) => { const d = el.closest("details"); return d !== null && !d.open }
+
+  it("reads each step with its own condition, flags what it can't read, and keeps raw text and ids behind Détails", async () => {
+    serve(newServer((c) => (c.path === "/api/state" ? { status: 200, body: { ...NEW_STATE, workflows: [BANK] } } : undefined)))
+    await open("workflows")
+    const card = screen.getByRole("article", { name: "Relevés bancaires" })
+    expect(within(card).getByText("si l’objet contient « Relevé de compte disponible »")).toBeTruthy()
+    expect(within(card).getByText("dans tous les cas")).toBeTruthy()
+    expect(within(card).getByText("créer la tâche « Vérifier le relevé »")).toBeTruthy()
+    expect(within(card).getByText("notifier « moi » : « Relevé reçu »")).toBeTruthy()
+    expect(within(card).getByText("Condition à vérifier")).toBeTruthy()
+    // The exact expressions and the step and workflow ids exist, but only inside closed disclosures.
+    for (const raw of [/^'Relevé de compte disponible' in fields\.subject$/, /^len\(fields\.subject\) > 3$/]) {
+      const found = within(card).getAllByText(raw)
+      expect(found.length).toBeGreaterThan(0)
+      expect(found.every(closedDetails)).toBe(true)
+    }
+    for (const id of ["verifier", "releves"]) {
+      for (const el of within(card).queryAllByText(id)) expect(closedDetails(el)).toBe(true)
+    }
+  })
+
+  it("hides the task id and the per-card 'simulée', keeping the id as a tooltip", async () => {
+    serve(newServer())
+    await open("taches")
+    const card = screen.getByRole("article", { name: "Payer Acme" })
+    expect(within(card).queryByText(/simulée/)).toBeNull()
+    expect(within(card).queryByText(/task-1/)).toBeNull()
+    expect(within(card).getByRole("heading", { name: "Payer Acme" }).getAttribute("title")).toBe("Identifiant technique : task-1")
+  })
+})
+
+describe("state.busy and 409 answers", () => {
+  const BUSY_MSG = "Une lecture des mails est déjà en cours ; attendez qu'elle se termine."
+  const IDLE = { read_mail: false, ask: false, digest: false, propose: false }
+  const readButton = () => screen.getByRole("button", { name: /Lire les mails des 7 derniers jours|Lecture en cours/ }) as HTMLButtonElement
+  afterEach(() => { vi.useRealTimers() })
+
+  it("disables the matching button while another request runs, and enables it once a new read says it ended", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let busy: unknown = { ...IDLE, read_mail: true }
+    serve(newServer((c) => (c.path === "/api/state" ? { status: 200, body: { ...NEW_STATE, busy } } : undefined)))
+    await open("aujourdhui")
+    expect(readButton().disabled).toBe(true)
+    expect(readButton().textContent).toContain("Lecture en cours")
+    expect(screen.getByText(/Une lecture des mails est déjà en cours sur le serveur, lancée ailleurs/)).toBeTruthy()
+    // Only the matching operation: asking stays possible.
+    expect((screen.getByRole("button", { name: "Demander" }) as HTMLButtonElement).disabled).toBe(false)
+    busy = IDLE
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    await settle()
+    expect(readButton().disabled).toBe(false)
+    expect(posts()).toEqual([])
+  })
+
+  it("never disables anything on a busy field it can't read", async () => {
+    for (const busy of ["yes", [true], { read_mail: "true" }, { read_mail: 1 }, null, { something_new: true }]) {
+      serve(newServer((c) => (c.path === "/api/state" ? { status: 200, body: { ...NEW_STATE, busy } } : undefined)))
+      await open("aujourdhui")
+      expect(readButton().disabled).toBe(false)
+      expect(screen.queryByText(/lancée ailleurs/)).toBeNull()
+      cleanup()
+    }
+  })
+
+  it("stops trusting a busy field when the state can't be read again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let fail = false
+    serve(newServer((c) => (c.path === "/api/state" ? (fail ? { status: 500, body: { error: "panne" } } : { status: 200, body: { ...NEW_STATE, busy: { ...IDLE, read_mail: true } } }) : undefined)))
+    await open("aujourdhui")
+    expect(readButton().disabled).toBe(true)
+    fail = true
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    await settle()
+    expect(readButton().disabled).toBe(false)
+  })
+
+  it("shows a busy 409 on a mail read as not started, never as done", async () => {
+    serve(newServer((c) => (c.method === "POST" && c.path === "/api/read-mail"
+      ? { status: 409, body: { error: BUSY_MSG, operation: "read_mail", busy: { ...IDLE, read_mail: true } } } : undefined)))
+    await open("aujourdhui")
+    fireEvent.click(readButton())
+    await settle(); await settle()
+    expect(screen.getByText(`Lecture non lancée : ${BUSY_MSG} (HTTP 409)`)).toBeTruthy()
+    expect(screen.queryByText(/Lecture terminée/)).toBeNull()
+    expect(readButton().disabled).toBe(true)
+    expect(posts()).toHaveLength(1)
+  })
+
+  it("keeps the previous answer when a question is refused with a busy 409", async () => {
+    let second = false
+    serve(newServer((c) => {
+      if (c.method !== "POST" || c.path !== "/api/ask") return undefined
+      if (!second) { second = true; return { status: 200, body: { answer: "Première réponse.", sources: [] } } }
+      return { status: 409, body: { error: "Une question est déjà en cours ; attendez sa réponse.", operation: "ask", busy: { ...IDLE, ask: true } } }
+    }))
+    await open("aujourdhui")
+    const box = screen.getByRole("region", { name: "Question sur mes mails" })
+    fireEvent.change(within(box).getByLabelText(/Votre question/), { target: { value: "Q1" } })
+    fireEvent.click(within(box).getByRole("button", { name: "Demander" }))
+    await settle()
+    fireEvent.change(within(box).getByLabelText(/Votre question/), { target: { value: "Q2" } })
+    fireEvent.click(within(box).getByRole("button", { name: "Demander" }))
+    await settle()
+    expect(within(box).getByText("Première réponse.")).toBeTruthy()
+    expect(within(box).getByText("Question : « Q1 »")).toBeTruthy()
+    expect(within(box).getByText("Question non envoyée : Une question est déjà en cours ; attendez sa réponse. (HTTP 409)")).toBeTruthy()
+  })
+
+  const PROPOSAL = { explanation: "Je propose ceci.", errors: [], proposal_id: 7,
+    workflow: { id: "releves", name: "Relevés bancaires", kind: "mail", schema: null, steps: [{ id: "v", when: "fields.amount > 100", tool: "create_task", args: { title: "T" } }] } }
+
+  it("keeps a pending proposal approvable after a busy 409 on the next request, and keeps the message", async () => {
+    let n = 0
+    serve(newServer((c) => {
+      if (c.method !== "POST" || c.path !== "/api/propose") return undefined
+      n++
+      return n === 1 ? { status: 200, body: PROPOSAL }
+        : { status: 409, body: { error: "Une demande de workflow est déjà en cours ; attendez sa réponse.", operation: "propose", busy: { ...IDLE, propose: true } } }
+    }))
+    await open("conversation")
+    const box = screen.getByLabelText(/Votre demande/) as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: "Relevés" } })
+    fireEvent.click(screen.getByRole("button", { name: "Envoyer la demande" }))
+    await settle()
+    expect(screen.getByText("si le montant est supérieur à 100")).toBeTruthy()
+    expect(screen.queryByText(/#7/)).toBeNull()
+    fireEvent.change(box, { target: { value: "Précision" } })
+    fireEvent.click(screen.getByRole("button", { name: "Envoyer la demande" }))
+    await settle()
+    expect(screen.getByText(/Demande non envoyée : Une demande de workflow est déjà en cours/)).toBeTruthy()
+    expect(box.value).toBe("Précision")
+    expect((screen.getByRole("button", { name: "Approuver : Relevés bancaires" }) as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.queryByText(/Retirée : une demande plus récente/)).toBeNull()
+  })
+
+  it("shows a stale proposal's 409 on its card", async () => {
+    serve(newServer((c) => (c.method === "POST" && c.path === "/api/propose" ? { status: 200, body: PROPOSAL }
+      : c.method === "POST" && c.path === "/api/approve" ? { status: 409, body: { error: "Cette proposition n'est plus disponible." } } : undefined)))
+    await open("conversation")
+    fireEvent.change(screen.getByLabelText(/Votre demande/), { target: { value: "Relevés" } })
+    fireEvent.click(screen.getByRole("button", { name: "Envoyer la demande" }))
+    await settle()
+    fireEvent.click(screen.getByRole("button", { name: "Approuver : Relevés bancaires" }))
+    await settle()
+    expect(screen.getByText("Le serveur ne connaît plus cette proposition : Cette proposition n'est plus disponible. (HTTP 409)")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /Approuver/ })).toBeNull()
   })
 })

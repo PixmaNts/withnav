@@ -6,7 +6,7 @@ import type { Task } from "../api"
 import { Page } from "../app"
 import { useStore } from "../store"
 import { cn } from "cn"
-import { H1, Observed, Pill, StatusLine, Unverified, mailHref, mailIdOf, money, stamp } from "../ui"
+import { H1, Observed, Pill, Spinner, StatusLine, Unverified, mailHref, mailIdOf, money, stamp } from "../ui"
 
 export function Tasks() {
   const { app } = useStore()
@@ -15,7 +15,7 @@ export function Tasks() {
   const done = app.tasks.filter((t) => t.status === "done")
   return (
     <Page wide>
-      <H1 sub="Créées par les règles approuvées, avec des outils simulés. Vous pouvez les clôturer ou les rouvrir." more={<>
+      <H1 sub="Créées par les règles approuvées. Vous pouvez les clôturer ou les rouvrir." more={<>
         <p>Elles sont enregistrées et conservées au redémarrage, dans l’ordre de création.</p>
         <p>« Marquer terminée » et « Rouvrir » changent seulement l’état de la tâche dans le prototype : rien n’est payé ni envoyé. L’écran suit la réponse du serveur, jamais l’inverse.</p>
         <p>Une date n’apparaît que si le serveur l’a transmise.</p>
@@ -78,7 +78,7 @@ function TaskActions({ task }: { task: Task }) {
         : routes[route] === "unknown" && <Unverified what={done ? "Réouverture manuelle" : "Clôture manuelle"} checking={false} onRetry={() => void recheck([route])} />) : (
         <Button variant={done ? "ghost" : "outline"} size="sm" className="self-start" disabled={busy} aria-describedby={`task-${id}-op`}
           onClick={() => void setTask(id, !done)}>
-          {done ? <ArrowCounterClockwiseIcon aria-hidden /> : <CheckIcon aria-hidden />}
+          {busy ? <Spinner /> : done ? <ArrowCounterClockwiseIcon aria-hidden /> : <CheckIcon aria-hidden />}
           {busy ? "Envoi…" : done ? "Rouvrir" : "Marquer terminée"}
           <span className="sr-only"> : {String(task.title ?? "tâche sans titre")}</span>
         </Button>
@@ -105,11 +105,10 @@ export function TaskCard({ task }: { task: Task }) {
     <article aria-labelledby={`task-${task.id}`} className="flex flex-col gap-2.5 rounded-xl border bg-card p-3.5 shadow-xs">
       <div className="flex items-start gap-3">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h3 id={`task-${task.id}`} className={cn("m-0 font-semibold [overflow-wrap:anywhere]", done && "text-muted-foreground")}>{String(task.title ?? "(sans titre)")}</h3>
+          <h3 id={`task-${task.id}`} title={`Identifiant technique : ${String(task.id)}`} className={cn("m-0 font-semibold [overflow-wrap:anywhere]", done && "text-muted-foreground")}>{String(task.title ?? "(sans titre)")}</h3>
           <p className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-muted-foreground">
             <Pill tone={done ? "ok" : "accent"}>{done ? "Terminée" : task.status === "open" ? "Ouverte" : String(task.status)}</Pill>
             {task.vendor && <span className="font-medium text-foreground [overflow-wrap:anywhere]"><span className="sr-only">Fournisseur : </span>{String(task.vendor)}</span>}
-            <span className="whitespace-nowrap"><span className="font-mono">{task.id}</span> · simulée</span>
           </p>
         </div>
         {amount && <span className={cn("num shrink-0 font-heading text-lead font-semibold whitespace-nowrap", done && "text-muted-foreground line-through decoration-1")}><span className="sr-only">Montant : </span>{amount}</span>}

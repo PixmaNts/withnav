@@ -7,10 +7,10 @@ import { Label } from "@/components/ui/label"
 import { ArrowClockwiseIcon } from "@phosphor-icons/react"
 import type { ConversationLine } from "../api"
 import { useStore, type Card, type Msg } from "../store"
-import { Divider, Loading, Pill, Unverified, WorkflowSteps, plural, stamp } from "../ui"
+import { BusyElsewhere, Divider, Loading, More, Pill, RuleSentence, Spinner, Unverified, WorkflowSteps, plural, stamp } from "../ui"
 
 export function Conversation() {
-  const { app, messages, cards, current, proposing, deciding, serverMayHold, propose, transcript, loadTranscript, recheck } = useStore()
+  const { app, messages, cards, current, proposing, deciding, serverMayHold, propose, transcript, loadTranscript, recheck, serverBusy } = useStore()
   const [text, setText] = useState("")
   const [error, setError] = useState("")
   const input = useRef<HTMLTextAreaElement>(null)
@@ -21,6 +21,7 @@ export function Conversation() {
   const pending = current !== null && cards[current]?.state === "pending"
   const reading = transcript.status === "loading"
   const saved = transcript.status === "ready"
+  const elsewhere = serverBusy("propose") && !proposing
   const history = saved ? transcript.lines : []
   // A live card is shown once: under this tab's own message when there is one, else under the saved line.
   const liveIds = new Set(messages.flatMap((m) => (m.proposal !== undefined ? [m.proposal] : [])))
@@ -28,7 +29,7 @@ export function Conversation() {
   const send = async () => {
     const t = text.trim()
     if (!t) { setError("Écrivez une demande avant d’envoyer."); input.current?.focus(); return }
-    if (proposing || deciding || reading) return
+    if (proposing || deciding || reading || elsewhere) return
     setError("")
     const ok = await propose(t)
     if (ok) setText("")
@@ -80,8 +81,9 @@ export function Conversation() {
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }}
             placeholder={noModel ? "Indisponible sans modèle" : pending ? "Précisez la proposition en attente…" : "Quand un mail est une facture…"}
             className="min-h-11 flex-1 resize-y" enterKeyHint="send" />
-          <Button type="submit" size="icon-lg" aria-label="Envoyer la demande" disabled={noModel || proposing || deciding || reading} className="size-11 shrink-0"><PaperPlaneRightIcon aria-hidden /></Button>
+          <Button type="submit" size="icon-lg" aria-label="Envoyer la demande" disabled={noModel || proposing || deciding || reading || elsewhere} className="size-11 shrink-0">{proposing || elsewhere ? <Spinner /> : <PaperPlaneRightIcon aria-hidden />}</Button>
         </div>
+        {elsewhere && <BusyElsewhere what="Une demande de workflow" />}
         {error && <p id="composer-error" role="alert" className="m-0 text-meta text-destructive">{error}</p>}
         <p id="composer-hint" className="m-0 text-meta text-muted-foreground">
           <span className="@max-xl:hidden">Entrée pour envoyer, Maj+Entrée pour aller à la ligne. </span>{reading ? "Envoi possible une fois la conversation enregistrée relue." : deciding ? "Envoi impossible pendant qu’une réponse à une proposition est en cours." : pending ? "Votre message modifie la proposition en attente, et la retire même s’il échoue." : serverMayHold ? "Une réponse s’est perdue : si le serveur garde encore une proposition, votre message la précisera ; sinon il en crée une nouvelle." : "Sans proposition en attente, votre message en crée une nouvelle."}
@@ -105,7 +107,7 @@ function SavedLine({ line, card }: { line: ConversationLine; card?: Card }) {
       {card ? <ProposalCard card={card} />
         : line.proposal_id !== null && (
           <p className="m-0 flex flex-wrap items-center gap-2 rounded-md bg-muted/60 px-3 py-2 text-meta text-muted-foreground">
-            <Pill>Proposition #{line.proposal_id}</Pill>
+            <Pill>Proposition</Pill>
             <span>Historique : la règle et sa décision ne sont pas enregistrées ici, elle ne peut pas être approuvée depuis cette ligne. Voir les <a className="text-accent-text underline underline-offset-4" href="#workflows">workflows actifs</a>.</span>
           </p>
         )}
@@ -149,9 +151,7 @@ function ProposalCard({ card }: { card: Card }) {
   return (
     <article aria-labelledby={`prop-${p.proposal_id}`} className={cn("mt-1 flex w-full flex-col gap-3 rounded-xl border bg-card p-4", live && "border-foreground/15 shadow-xs", live && !approvable && "border-destructive/50")}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
-        <Pill tone={live ? "accent" : state === "unknown" || state === "uncertain" ? "warn" : "muted"}>{state === "unknown" || state === "uncertain" ? "Statut inconnu" : "Changement à approuver"}</Pill>
-        <span>web uniquement · simulé</span>
-        <span className="ml-auto font-mono">#{p.proposal_id}</span>
+        <Pill tone={live ? "accent" : state === "unknown" || state === "uncertain" ? "warn" : "muted"}>{state === "unknown" || state === "uncertain" ? "Statut inconnu" : live ? "Changement à approuver" : "Proposition"}</Pill>
       </div>
       <h3 id={`prop-${p.proposal_id}`} className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}</h3>
       {p.errors.length > 0 && (
@@ -162,19 +162,24 @@ function ProposalCard({ card }: { card: Card }) {
         </div>
       )}
       {p.workflow ? (
-        <details open={live} className="rounded-lg border">
-          <summary className="flex min-h-9 items-center gap-2 px-3 text-meta font-medium">Règle exacte · {plural(Array.isArray(p.workflow.steps) ? p.workflow.steps.length : 0, "étape")}</summary>
-          <div className="border-t p-3"><WorkflowSteps workflow={p.workflow} /></div>
-        </details>
+        <>
+          <RuleSentence workflow={p.workflow} />
+          <More label={`Détails : règle exacte · ${plural(Array.isArray(p.workflow.steps) ? p.workflow.steps.length : 0, "étape")}`}>
+            <div className="rounded-lg border bg-background p-3 text-body text-foreground">
+              <WorkflowSteps workflow={p.workflow} />
+              <p className="mt-2 text-meta text-muted-foreground">Proposition n° {p.proposal_id} pour le serveur.</p>
+            </div>
+          </More>
+        </>
       ) : <p className="m-0 text-muted-foreground">Le modèle n’a pas produit de workflow lisible.</p>}
 
       {live ? (
         <>
           <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,max-content))] gap-2">
-            <Button onClick={() => void decide(p.proposal_id, true)} disabled={!approvable || state === "sending" || proposing || deciding} aria-label={`Approuver — proposition ${p.proposal_id}`}>
-              <CheckCircleIcon aria-hidden />{state === "sending" ? "Envoi…" : "Approuver"}
+            <Button onClick={() => void decide(p.proposal_id, true)} disabled={!approvable || state === "sending" || proposing || deciding} aria-label={`Approuver : ${title}`}>
+              {state === "sending" ? <Spinner /> : <CheckCircleIcon aria-hidden />}{state === "sending" ? "Envoi…" : "Approuver"}
             </Button>
-            <Button variant="outline" onClick={() => void decide(p.proposal_id, false)} disabled={state === "sending" || proposing || deciding} aria-label={`Refuser — proposition ${p.proposal_id}`}>
+            <Button variant="outline" onClick={() => void decide(p.proposal_id, false)} disabled={state === "sending" || proposing || deciding} aria-label={`Refuser : ${title}`}>
               <XCircleIcon aria-hidden />Refuser
             </Button>
           </div>

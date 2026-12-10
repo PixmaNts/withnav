@@ -69,8 +69,10 @@ assistant --home ~/demo-assistant pair --url http://127.0.0.1:8711
 ```
 
 Open the printed link within five minutes. It works once and signs the browser in without
-giving it `ASSISTANT_TOKEN`; the page removes the code from the address bar. Today and Tasks
-read the engine; Mails, Conversation and Workflows say they are not wired to the engine yet.
+giving it `ASSISTANT_TOKEN`; the page removes the code from the address bar. Today, Tasks and
+Workflows read the engine: Workflows shows each workflow's sentence and graph from its active
+version, and opens its own run history (path, outputs, effects). Mails and Conversation say they
+are not wired to the engine yet.
 
 For a phone, bind `serve --listen <tailscale-ip>:8711` and run
 `assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass

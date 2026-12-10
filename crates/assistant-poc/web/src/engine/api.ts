@@ -123,12 +123,13 @@ async function getPage(path: string): Promise<Page<unknown>> {
   return { items: body.items, next_cursor: str(body.next_cursor), watermark: typeof body.watermark === "number" ? body.watermark : 0 }
 }
 
-/** Every page of a list, following next_cursor (a bounded number of pages). */
+/** Every page of a list, following next_cursor (a bounded number of pages). `path` may carry filters. */
 async function all(path: string): Promise<unknown[]> {
   const items: unknown[] = []
+  const first = `${path}${path.includes("?") ? "&" : "?"}limit=200`
   let cursor: string | undefined
   for (let i = 0; i < 20; i++) {
-    const page = await getPage(cursor ? `${path}?limit=200&cursor=${encodeURIComponent(cursor)}` : `${path}?limit=200`)
+    const page = await getPage(cursor ? `${first}&cursor=${encodeURIComponent(cursor)}` : first)
     items.push(...page.items)
     cursor = page.next_cursor
     if (!cursor) break
@@ -167,4 +168,105 @@ export const closed = (t: EngineTask) => t.state === "done" || t.state === "fail
 export function shown(c: EngineCard): string {
   if (isObject(c.request) && typeof c.request.shown === "string") return c.request.shown
   return JSON.stringify(c.request)
+}
+
+export type KindRef = { kind: string; version: number }
+export type WorkflowItem = {
+  id: string
+  state: string
+  mode: string
+  active_version?: number
+  subscriptions: KindRef[]
+  sentence?: string
+  failure_streak: number
+}
+export type GraphNode = { id: string; kind: string; label: string }
+export type GraphEdge = { from: string; to: string; label?: string }
+export type WorkflowDetail = WorkflowItem & {
+  definition_hash?: string
+  graph?: { nodes: GraphNode[]; edges: GraphEdge[] }
+  outputs: { name: string; type: string }[]
+}
+export type RunItem = {
+  id: string
+  workflow_id: string
+  definition_version?: number
+  state: string
+  event_kind?: string
+  occurred_at?: string
+  finished_at?: string
+  failure_cause?: string
+}
+export type RunDetail = RunItem & {
+  path: { node_id: string; iteration: number; duration_ms?: number }[]
+  truncated: boolean
+  outputs: { name: string; value: unknown; triggering_time: string; provenance: string }[]
+  effects: { node_id: string; iteration: number; attempt: number; class: string; state: string }[]
+}
+
+/** One resource, or null for 404 not_found. */
+async function getOne(path: string): Promise<Record<string, unknown> | null> {
+  let response: Response
+  try {
+    response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" } })
+  } catch { throw new EngineError(null, null) }
+  if (response.status === 404) return null
+  if (!response.ok) throw new EngineError(response.status, await problemCode(response))
+  const body: unknown = await response.json().catch(() => null)
+  if (!isObject(body)) throw new EngineError(response.status, "réponse illisible")
+  return body
+}
+
+const num = (v: unknown) => (typeof v === "number" ? v : undefined)
+const objects = (v: unknown) => (Array.isArray(v) ? v.filter(isObject) : [])
+
+function workflowItem(v: unknown): WorkflowItem | null {
+  if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string") return null
+  return {
+    id: v.id, state: v.state, mode: str(v.mode) ?? "", active_version: num(v.active_version),
+    subscriptions: objects(v.subscriptions).map((s) => ({ kind: str(s.kind) ?? "", version: num(s.version) ?? 0 })),
+    sentence: str(v.sentence), failure_streak: num(v.failure_streak) ?? 0,
+  }
+}
+
+function workflowDetail(v: Record<string, unknown>): WorkflowDetail | null {
+  const item = workflowItem(v)
+  if (!item) return null
+  const graph = isObject(v.graph) ? {
+    nodes: objects(v.graph.nodes).map((n) => ({ id: str(n.id) ?? "", kind: str(n.kind) ?? "", label: str(n.label) ?? "" })),
+    edges: objects(v.graph.edges).map((e) => ({ from: str(e.from) ?? "", to: str(e.to) ?? "", label: str(e.label) })),
+  } : undefined
+  return { ...item, definition_hash: str(v.definition_hash), graph, outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", type: str(o.type) ?? "" })) }
+}
+
+function runItem(v: unknown): RunItem | null {
+  if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string") return null
+  return {
+    id: v.id, workflow_id: str(v.workflow_id) ?? "", definition_version: num(v.definition_version), state: v.state,
+    event_kind: str(v.event_kind), occurred_at: str(v.occurred_at), finished_at: str(v.finished_at), failure_cause: str(v.failure_cause),
+  }
+}
+
+function runDetail(v: Record<string, unknown>): RunDetail | null {
+  const item = runItem(v)
+  if (!item) return null
+  return {
+    ...item,
+    path: objects(v.path).map((s) => ({ node_id: str(s.node_id) ?? "", iteration: num(s.iteration) ?? 0, duration_ms: num(s.duration_ms) })),
+    truncated: v.truncated === true,
+    outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", value: o.value, triggering_time: str(o.triggering_time) ?? "", provenance: str(o.provenance) ?? "external" })),
+    effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "" })),
+  }
+}
+
+export const listWorkflows = async () => (await all("/api/v1/workflows")).map(workflowItem).filter((w): w is WorkflowItem => w !== null)
+export async function getWorkflow(id: string): Promise<WorkflowDetail | null> {
+  const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}`)
+  return body && workflowDetail(body)
+}
+export const listRuns = async (workflow: string) =>
+  (await all(`/api/v1/runs?workflow=${encodeURIComponent(workflow)}`)).map(runItem).filter((r): r is RunItem => r !== null)
+export async function getRun(id: string): Promise<RunDetail | null> {
+  const body = await getOne(`/api/v1/runs/${encodeURIComponent(id)}`)
+  return body && runDetail(body)
 }

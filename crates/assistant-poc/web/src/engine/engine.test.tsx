@@ -36,6 +36,29 @@ const CARDS = [{
   created_at: "2026-12-09T09:00:00Z", expires_at: "2099-12-09T10:00:00Z",
 }]
 
+const WORKFLOWS = [
+  { id: "demo-releve-weekend", state: "enabled", mode: "parallel", active_version: 1, subscriptions: [{ kind: "demo.reading", version: 1 }], sentence: "Quand un événement demo.reading@1 arrive : écrit weekend = dates.weekday(now) >= 5.", failure_streak: 0 },
+  { id: "demo-releve-matin", state: "enabled", mode: "parallel", active_version: 1, subscriptions: [{ kind: "demo.reading", version: 1 }], sentence: "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.", failure_streak: 0 },
+]
+const graph = (step: string, label: string) => ({
+  nodes: [{ id: "event", kind: "trigger", label: "demo.reading@1" }, { id: step, kind: "output", label }],
+  edges: [{ from: "event", to: step }],
+})
+const DETAILS: Record<string, unknown> = {
+  "demo-releve-weekend": { ...WORKFLOWS[0], definition_hash: "a".repeat(64), outputs: [{ name: "weekend", type: "boolean" }], graph: graph("weekend_check", "weekend = dates.weekday(now) >= 5") },
+  "demo-releve-matin": { ...WORKFLOWS[1], definition_hash: "b".repeat(64), outputs: [{ name: "morning", type: "boolean" }], graph: graph("morning_check", "morning = dates.hour(now) < 12") },
+}
+const run = (workflow: string, step: string, output: string, value: boolean) => ({
+  id: `event:1:${workflow}`, workflow_id: workflow, definition_version: 1, state: "succeeded", event_kind: "demo.reading@1",
+  occurred_at: "2026-12-07T08:30:00Z", finished_at: "2026-12-09T09:00:00Z",
+  path: [{ node_id: step, iteration: 0, duration_ms: 1 }], truncated: false,
+  outputs: [{ name: output, value, triggering_time: "2026-12-07T08:30:00Z", provenance: "external" }], effects: [],
+})
+const RUNS: Record<string, ReturnType<typeof run>> = {
+  "demo-releve-weekend": run("demo-releve-weekend", "weekend_check", "weekend", false),
+  "demo-releve-matin": run("demo-releve-matin", "morning_check", "morning", true),
+}
+
 /** The engine host with one browser: `paired` flips when the exchange or the logout succeeds. */
 function engineHost(opts: { paired?: boolean; codes?: string[] } = {}) {
   let paired = opts.paired ?? false
@@ -52,6 +75,19 @@ function engineHost(opts: { paired?: boolean; codes?: string[] } = {}) {
     if (c.path === "/api/v1/session") return { status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } }
     if (c.path.startsWith("/api/v1/tasks?")) return { status: 200, body: { items: TASKS, watermark: 0 } }
     if (c.path.startsWith("/api/v1/cards?")) return { status: 200, body: { items: CARDS, watermark: 0 } }
+    if (c.path.startsWith("/api/v1/workflows?")) return { status: 200, body: { items: WORKFLOWS, watermark: 0 } }
+    const workflow = c.path.match(/^\/api\/v1\/workflows\/([^/?]+)$/)
+    if (workflow) return DETAILS[decodeURIComponent(workflow[1])] ? { status: 200, body: DETAILS[decodeURIComponent(workflow[1])] } : { status: 404, problem: "not_found" }
+    const runs = c.path.match(/^\/api\/v1\/runs\?workflow=([^&]+)/)
+    if (runs) {
+      const { path: _, outputs: __, effects: ___, truncated: ____, ...item } = RUNS[decodeURIComponent(runs[1])]
+      return { status: 200, body: { items: [item], watermark: 0 } }
+    }
+    const one = c.path.match(/^\/api\/v1\/runs\/([^/?]+)$/)
+    if (one) {
+      const found = Object.values(RUNS).find((r) => r.id === decodeURIComponent(one[1]))
+      return found ? { status: 200, body: found } : { status: 404, problem: "not_found" }
+    }
     return undefined
   }
 }
@@ -124,12 +160,49 @@ describe("engine host", () => {
     expect(screen.getByText("Terminée")).toBeTruthy()
   })
 
-  it.each(["mails", "conversation", "workflows"])("shows %s as not wired yet, without data", async (hash) => {
+  it.each(["mails", "conversation"])("shows %s as not wired yet, without data", async (hash) => {
     serve(engineHost({ paired: true }))
     await open(hash)
     expect(await screen.findByText("Pas encore branché sur le moteur")).toBeTruthy()
     expect(screen.queryByText("Payer la facture EDF de décembre (82,00 €)")).toBeNull()
     expect(calls.some((c) => !c.path.startsWith("/api/v1/"))).toBe(false)
+  })
+
+  it("shows each workflow's sentence and graph, each opening its own history", async () => {
+    serve(engineHost({ paired: true }))
+    await open("workflows")
+    const matin = await screen.findByRole("article", { name: "demo-releve-matin" })
+    expect(within(matin).getByText("Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.")).toBeTruthy()
+    const graph = within(matin).getByRole("list", { name: "Graphe de demo-releve-matin" })
+    expect(within(graph).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Déclencheurdemo.reading@1", "↓ outputmorning_checkmorning = dates.hour(now) < 12",
+    ])
+    const weekend = screen.getByRole("article", { name: "demo-releve-weekend" })
+    expect(within(weekend).getByText(/weekend = dates.weekday\(now\) >= 5/, { selector: "p" })).toBeTruthy()
+    expect(screen.queryByText("Pas encore branché sur le moteur")).toBeNull()
+
+    fireEvent.click(within(matin).getByRole("button", { name: "Historique de demo-releve-matin" }))
+    const history = await screen.findByRole("region", { name: "Historique de demo-releve-matin" })
+    const entry = await within(history).findByRole("article", { name: "Exécution event:1:demo-releve-matin" })
+    expect(within(entry).getByText("Réussie")).toBeTruthy()
+    expect(within(entry).getByText("morning_check")).toBeTruthy()
+    expect(within(entry).getByText("morning")).toBeTruthy()
+    expect(within(entry).getByText("true")).toBeTruthy()
+    expect(within(entry).getByText("Aucun effet : rien n’est sorti de l’assistant.")).toBeTruthy()
+    expect(within(history).queryByText(/envoy/i)).toBeNull()
+    expect(within(history).queryByText("weekend_check")).toBeNull()
+
+    fireEvent.click(within(weekend).getByRole("button", { name: "Historique de demo-releve-weekend" }))
+    const other = await screen.findByRole("region", { name: "Historique de demo-releve-weekend" })
+    expect(await within(other).findByText("weekend_check")).toBeTruthy()
+    expect(within(other).getByText("false")).toBeTruthy()
+    expect(within(other).queryByText("morning_check")).toBeNull()
+    expect(screen.queryByRole("region", { name: "Historique de demo-releve-matin" })).toBeNull()
+    // Read with the cookie only, the run id escaped in its path.
+    expect(calls.every((c) => c.method === "GET" || c.path === "/api/v1/pair/exchange")).toBe(true)
+    expect(calls.every((c) => !("authorization" in c.headers))).toBe(true)
+    expect(calls.some((c) => c.path === "/api/v1/runs/event%3A1%3Ademo-releve-matin")).toBe(true)
+    expect(calls.some((c) => c.path.startsWith("/api/v1/runs?workflow=demo-releve-weekend"))).toBe(true)
   })
 
   it("signs this browser out with the CSRF header, then shows how to pair", async () => {

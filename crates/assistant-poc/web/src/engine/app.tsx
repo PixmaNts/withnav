@@ -6,6 +6,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { ITEMS, Page, useScreen, type ScreenId } from "../app"
 import { Callout, H1, H2, Loading, Observed, Pill, plural } from "../ui"
 import { EngineError, closed, listCards, listTasks, logout, shown, type EngineCard, type EngineTask } from "./api"
+import { EngineWorkflows } from "./workflows"
 
 /** How often the page reads the engine again while it is open: the change stream is not served yet. */
 export const POLL_MS = 30_000
@@ -15,7 +16,7 @@ type Load = { status: "loading" } | { status: "ready"; data: Data; error: string
 
 const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
 
-/** The page on the engine host, for a paired browser: Today and Tasks from engine data, the rest not wired yet. */
+/** The page on the engine host, for a paired browser: Today, Tasks and Workflows from engine data, the rest not wired yet. */
 export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const screen = useScreen()
   const [load, setLoad] = useState<Load>({ status: "loading" })
@@ -68,10 +69,10 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
           <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
         </header>
         <aside aria-label="Mode" className="shrink-0 border-b bg-tint/60 px-4 py-1.5 text-meta max-[760px]:px-3">
-          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Lecture seule : tâches et cartes viennent de engine.db ; rien ne peut encore y être modifié depuis cette page.</p>
+          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Lecture seule : tâches, cartes et workflows viennent de engine.db ; rien ne peut encore y être modifié depuis cette page.</p>
         </aside>
         <main id="contenu" ref={main} tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 flex-1 flex-col overflow-auto outline-none">
-          <Screen screen={screen} load={load} retry={() => void refresh()} />
+          <Screen screen={screen} load={load} retry={() => void refresh()} onSignedOut={onSignedOut} />
         </main>
         <nav aria-label="Onglets" className="hidden shrink-0 border-t bg-sidebar pb-[env(safe-area-inset-bottom)] max-[760px]:block">
           <NavList screen={screen} open={open} tabs />
@@ -108,8 +109,9 @@ function NavList({ screen, open, tabs }: { screen: ScreenId; open: number; tabs?
   )
 }
 
-function Screen({ screen, load, retry }: { screen: ScreenId; load: Load; retry: () => void }) {
-  if (screen === "conversation" || screen === "mails" || screen === "workflows") return <NotWired screen={screen} />
+function Screen({ screen, load, retry, onSignedOut }: { screen: ScreenId; load: Load; retry: () => void; onSignedOut: () => void }) {
+  if (screen === "conversation" || screen === "mails") return <NotWired screen={screen} />
+  if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} />
   if (load.status === "loading") return <Page><Loading rows={4} label="Lecture du moteur" /></Page>
   if (load.status === "error") return (
     <Page>
@@ -125,14 +127,13 @@ function Screen({ screen, load, retry }: { screen: ScreenId; load: Load; retry: 
   return screen === "taches" ? <EngineTasks data={load.data} /> : <EngineToday data={load.data} />
 }
 
-const NOT_WIRED: Record<"conversation" | "mails" | "workflows", string> = {
+const NOT_WIRED: Record<"conversation" | "mails", string> = {
   conversation: "La conversation avec le coordinateur",
   mails: "La lecture des mails",
-  workflows: "La liste et l’édition des workflows",
 }
 
 /** An honest empty state: this screen has no engine data yet, so it shows none. */
-function NotWired({ screen }: { screen: "conversation" | "mails" | "workflows" }) {
+function NotWired({ screen }: { screen: "conversation" | "mails" }) {
   return (
     <Page>
       <H1>{ITEMS.find((i) => i.id === screen)!.label}</H1>

@@ -64,6 +64,9 @@ fn seed_demo_marks_an_empty_home_and_adds_nothing_the_second_time() {
     let report: Value = serde_json::from_slice(&first.stdout).unwrap();
     assert_eq!(report["tasks_created"], 3);
     assert_eq!(report["cards_created"], 1);
+    assert_eq!(report["workflows_created"], 2);
+    assert_eq!(report["events_admitted"], 1);
+    assert_eq!(report["runs_finished"], 2);
     assert_eq!(
         report["engine_db"].as_str().unwrap(),
         home.join("data/engine.db").to_str().unwrap()
@@ -72,13 +75,15 @@ fn seed_demo_marks_an_empty_home_and_adds_nothing_the_second_time() {
     let second = seed_demo(&home);
     assert!(second.status.success(), "{second:?}");
     let report: Value = serde_json::from_slice(&second.stdout).unwrap();
-    assert_eq!(
-        (
-            report["tasks_created"].clone(),
-            report["cards_created"].clone()
-        ),
-        (0.into(), 0.into())
-    );
+    for count in [
+        "tasks_created",
+        "cards_created",
+        "workflows_created",
+        "events_admitted",
+        "runs_finished",
+    ] {
+        assert_eq!(report[count], 0, "{count}");
+    }
 }
 
 #[test]

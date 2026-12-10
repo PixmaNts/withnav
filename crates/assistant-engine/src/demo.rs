@@ -1,7 +1,7 @@
 //! Demonstration data for a home the owner marked as a demo: a few tasks and one pending card,
-//! written through the store's own task and card operations so every rule they enforce applies.
-//! Every record says it is a demonstration (`source_label` and data), and seeding twice adds
-//! nothing.
+//! written through the store's own task and card operations so every rule they enforce applies,
+//! and two workflows with the one event that runs both ([`workflows`]). Every record says it is
+//! a demonstration (`source_label`, data, or a `demo` id), and seeding twice adds nothing.
 //!
 //! Seeding is its own entry, apart from the read-only [`Engine`] handle: it checks the demo
 //! marker beside engine.db before opening anything, and then takes the store's writer lock, so
@@ -30,17 +30,23 @@ pub fn marker(engine_db: &Path) -> PathBuf {
 }
 use crate::kanban::{CreateResult, CreateTask};
 
+pub mod workflows;
+
 /// The label every demonstration task carries.
 pub const DEMO_LABEL: &str = "démo";
 
 /// The persona that coordinates the demonstration's personas.
 const COORDINATOR: &str = "coordinator";
 
-/// What one seeding added; zero for both on a second run.
+/// What one seeding added; all zero on a second run.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DemoReport {
     pub tasks_created: usize,
     pub cards_created: usize,
+    pub workflows_created: usize,
+    pub events_admitted: usize,
+    /// Runs this seeding finished, including one a stopped seeding left unfinished.
+    pub runs_finished: usize,
 }
 
 struct DemoTask {
@@ -99,6 +105,15 @@ fn millis(at: SystemTime) -> Result<i64, EngineError> {
 /// Refused, with nothing opened or written, when [`marker`] is missing; refused with
 /// [`EngineError::InUse`] while another process holds `engine_db`.
 pub async fn seed(engine_db: &Path, now: SystemTime) -> Result<DemoReport, EngineError> {
+    seed_with(engine_db, now, None).await
+}
+
+/// [`seed`], calling `before_finish` with each run id just before the run is finished.
+pub(crate) async fn seed_with(
+    engine_db: &Path,
+    now: SystemTime,
+    before_finish: Option<&workflows::BeforeFinish>,
+) -> Result<DemoReport, EngineError> {
     if !marker(engine_db).is_file() {
         return Err(EngineError::NotDemo(
             engine_db
@@ -109,12 +124,16 @@ pub async fn seed(engine_db: &Path, now: SystemTime) -> Result<DemoReport, Engin
         ));
     }
     let store = Store::open(engine_db)?;
-    let report = seed_store(&store, now).await;
+    let report = seed_store(&store, now, before_finish).await;
     store.close();
     report
 }
 
-async fn seed_store(store: &Store, now: SystemTime) -> Result<DemoReport, EngineError> {
+async fn seed_store(
+    store: &Store,
+    now: SystemTime,
+    before_finish: Option<&workflows::BeforeFinish>,
+) -> Result<DemoReport, EngineError> {
     let mut report = DemoReport::default();
     for demo in tasks() {
         let due_at_ms = demo
@@ -210,5 +229,9 @@ async fn seed_store(store: &Store, now: SystemTime) -> Result<DemoReport, Engine
             )));
         }
     }
+    let runs = workflows::seed(store, workflows::definitions(), now, before_finish).await?;
+    report.workflows_created = runs.workflows_created;
+    report.events_admitted = runs.events_admitted;
+    report.runs_finished = runs.runs_finished;
     Ok(report)
 }

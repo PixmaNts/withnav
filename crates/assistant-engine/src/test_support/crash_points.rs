@@ -130,3 +130,35 @@ pub fn card_child(path: &Path, stage: &str) {
 pub fn card_snapshot(path: &Path) -> (String, Option<String>, Option<String>, bool) {
     crate::store::card_fixture::snapshot(path)
 }
+
+/// Seed a demo home in a separate process. `demo-park` parks just before the second
+/// demonstration run is finished; `demo-resume` seeds again two minutes later, after that
+/// run's claim expired.
+pub fn demo_child(path: &Path, stage: &str) {
+    use std::time::{Duration, UNIX_EPOCH};
+    let morning = UNIX_EPOCH + Duration::from_secs(1_796_806_800);
+    let (now, park_on) = match stage {
+        "demo-park" => (morning, Some(crate::demo::workflows::WORKFLOWS[1])),
+        "demo-resume" => (morning + Duration::from_secs(120), None),
+        other => panic!("unknown demo stage {other}"),
+    };
+    let hook = move |run_id: &str| {
+        if park_on.is_some_and(|workflow| run_id.ends_with(workflow)) {
+            park("DEMO_BEFORE_FINISH").unwrap();
+        }
+    };
+    let report = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::demo::seed_with(path, now, Some(&hook)))
+        .unwrap();
+    println!("runs_finished={}", report.runs_finished);
+}
+
+pub use crate::store::demo::RunRow;
+
+/// The demonstration runs with their node results and outputs, after reopening the file.
+pub fn demo_runs(path: &Path) -> Vec<RunRow> {
+    crate::store::demo::runs(path)
+}

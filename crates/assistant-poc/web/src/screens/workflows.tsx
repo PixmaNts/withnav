@@ -15,32 +15,33 @@ export function Workflows() {
   const running = app.workflows.filter(isEnabled).length
   const paused = app.workflows.some((w) => w.enabled === false)
   return (
-    <Page>
+    <Page wide>
       <H1 sub="Les règles approuvées, une par type d’événement. Leurs outils sont simulés." more={<>
         <p>En approuver une nouvelle remplace celle du même type.</p>
         <p>Vous pouvez les rejouer sur les mails lus, ou tester un événement écrit à la main.</p>
         <p>Une règle en pause reste enregistrée, mais ni les lectures ni les rejeux ne l’appliquent.</p>
       </>}>Workflows</H1>
 
-      <section aria-labelledby="w-replay" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
-        <h2 id="w-replay" className="m-0 font-heading text-lead font-semibold tracking-tight">Rejouer sur les mails déjà lus</h2>
-        <p className="m-0 text-muted-foreground">
-          Applique de nouveau les workflows actifs{paused ? " (pas ceux en pause)" : ""} à tous les mails enregistrés, sans relire la boîte ni appeler le modèle.
-          Un mail déjà traité par la même version d’une règle est ignoré. Rien n’est lancé sans votre clic.
-        </p>
-        <div className="flex flex-wrap items-center gap-3">
-          <Button onClick={() => void runReplay()} disabled={replay.busy || running === 0}>
-            <ArrowCounterClockwiseIcon aria-hidden />{replay.busy && replay.target === null ? "Rejeu en cours…" : "Rejouer tous les actifs"}
-          </Button>
-          {none ? <span className="text-meta text-muted-foreground">Aucun workflow approuvé pour l’instant.</span>
-            : running === 0 ? <span className="text-meta text-muted-foreground">Tous les workflows sont en pause.</span>
-              : app.mails.length === 0 && <span className="text-meta text-muted-foreground">Aucun mail lu : le rejeu n’aura rien à traiter.</span>}
-        </div>
-        <StatusLine note={replay.target === null ? replay.note : null} />
-      </section>
-
       <section aria-labelledby="w-active" className="flex flex-col gap-3">
         <H2 id="w-active" count={app.workflows.length}>Approuvés</H2>
+        <section aria-labelledby="w-replay" className="flex flex-col gap-2 rounded-xl border bg-card px-4 py-3">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex min-w-0 flex-[1_1_20rem] flex-col gap-0.5">
+              <h3 id="w-replay" className="m-0 font-medium">Rejouer sur les mails déjà lus</h3>
+              <p className="m-0 text-meta text-muted-foreground">
+                Applique de nouveau les workflows actifs{paused ? " (pas ceux en pause)" : ""} à tous les mails enregistrés, sans relire la boîte ni appeler le modèle.
+                Un mail déjà traité par la même version d’une règle est ignoré. Rien n’est lancé sans votre clic.
+              </p>
+            </div>
+            <Button onClick={() => void runReplay()} disabled={replay.busy || running === 0}>
+              <ArrowCounterClockwiseIcon aria-hidden />{replay.busy && replay.target === null ? "Rejeu en cours…" : "Rejouer tous les actifs"}
+            </Button>
+          </div>
+          {none ? <p className="m-0 text-meta text-muted-foreground">Aucun workflow approuvé pour l’instant.</p>
+            : running === 0 ? <p className="m-0 text-meta text-muted-foreground">Tous les workflows sont en pause.</p>
+              : app.mails.length === 0 && <p className="m-0 text-meta text-muted-foreground">Aucun mail lu : le rejeu n’aura rien à traiter.</p>}
+          <StatusLine note={replay.target === null ? replay.note : null} className="text-meta" />
+        </section>
         {none ? (
           <Empty className="border">
             <EmptyHeader>
@@ -51,8 +52,8 @@ export function Workflows() {
             <Button onClick={() => go("conversation")}><ChatsCircleIcon aria-hidden />Demander une règle</Button>
           </Empty>
         ) : (
-          <ul className="m-0 flex list-none flex-col gap-3 p-0">
-            {app.workflows.map((w, i) => <li key={`${w.kind}-${i}`}><WorkflowCard w={w} i={i} /></li>)}
+          <ul className="m-0 grid list-none items-start gap-3 p-0 @3xl:grid-cols-2">
+            {app.workflows.map((w, i) => <li key={`${w.kind}-${i}`} className="min-w-0"><WorkflowCard w={w} i={i} /></li>)}
           </ul>
         )}
       </section>
@@ -69,6 +70,9 @@ export function Workflows() {
   )
 }
 
+/** The tool of a step in a few words, for the one-line summary of a card; the exact step is in "Règle exacte". */
+const SHORT_TOOL: Record<string, string> = { notify: "notifier (simulé)", create_task: "créer une tâche", complete_task: "clôturer la tâche" }
+
 /** One approved workflow: its state, its last run when the server sends it, its own replay and on/off control. */
 function WorkflowCard({ w, i }: { w: Workflow; i: number }) {
   const { has, routes, recheck, replay, runReplay, workflowOps, setWorkflow, app } = useStore()
@@ -81,13 +85,17 @@ function WorkflowCard({ w, i }: { w: Workflow; i: number }) {
   const shared = (app?.workflows.filter((x) => String(x.id) === id).length ?? 0) > 1
   const route = on ? "disable" : "enable"
   const mine = replay.target === id
+  const steps = Array.isArray(w.steps) ? w.steps : []
   return (
-    <article aria-labelledby={`wf-${i}`} className={cn("flex flex-col gap-3 rounded-xl border bg-card p-4", !on && "border-dashed")}>
-      <div className="flex flex-wrap items-center gap-2">
+    <article aria-labelledby={`wf-${i}`} className={cn("flex flex-col gap-2.5 rounded-xl border bg-card p-4 shadow-xs", !on && "border-dashed shadow-none")}>
+      <div className="flex items-start gap-2">
         <h3 id={`wf-${i}`} className={cn("m-0 min-w-0 flex-1 text-lead font-semibold [overflow-wrap:anywhere]", !on && "text-muted-foreground")}>{String(w.name)}</h3>
         {on ? <Pill tone="ok">Actif</Pill> : <Pill tone="warn">En pause</Pill>}
-        <Pill>{kindLabel(String(w.kind))}</Pill>
       </div>
+      {/* The rule in one line: what starts it, then each simulated tool; the exact steps stay one click away. */}
+      <p className="m-0 text-muted-foreground [overflow-wrap:anywhere]">
+        Sur {kindLabel(String(w.kind))}{steps.length > 0 && <> → {steps.map((s) => SHORT_TOOL[s.tool] ?? toolLabel(s.tool)).join(", puis ")}</>}
+      </p>
       {(last || runs !== null) && (
         <p className="m-0 text-meta text-muted-foreground">
           {last && <>Dernière exécution le <time dateTime={last.iso}>{last.label}</time></>}
@@ -111,9 +119,15 @@ function WorkflowCard({ w, i }: { w: Workflow; i: number }) {
         {!on ? <span className="text-meta text-muted-foreground">En pause : il ne se rejoue pas.</span>
           : shared && <span className="text-meta text-muted-foreground">Identifiant partagé avec un autre workflow : rejouez-les tous.</span>}
       </div>
-      <StatusLine note={op?.note ?? null} className="text-meta" id={`wf-${i}-op`} />
-      <StatusLine note={mine ? replay.note : null} className="text-meta" id={`wf-${i}-replay`} />
-      <WorkflowSteps workflow={w} />
+      {/* Both live regions stay mounted (so a change is announced) in one block, so the empty ones take no gap. */}
+      <div className="-mt-1 flex flex-col">
+        <StatusLine note={op?.note ?? null} className="text-meta" id={`wf-${i}-op`} />
+        <StatusLine note={mine ? replay.note : null} className="text-meta" id={`wf-${i}-replay`} />
+      </div>
+      <details className="rounded-lg border">
+        <summary className="flex min-h-9 items-center px-3 text-meta font-medium pointer-coarse:min-h-11">Règle exacte · {plural(steps.length, "étape")}</summary>
+        <div className="border-t p-3"><WorkflowSteps workflow={w} /></div>
+      </details>
     </article>
   )
 }

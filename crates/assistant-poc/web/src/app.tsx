@@ -167,12 +167,13 @@ function PrototypeBanner() {
   const [open, setOpen] = useState(false)
   const { transcript } = useStore()
   return (
-    <aside aria-label="Avertissement prototype" className="shrink-0 border-b bg-warn/8 px-4 py-2 text-meta">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span><FlaskIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-warn" /><strong className="text-warn">Prototype.</strong> Actions simulées : rien n’est envoyé, payé ni classé pour de vrai.</span>
+    <aside aria-label="Avertissement prototype" className="shrink-0 border-b bg-warn/8 px-4 py-1.5 text-meta max-[760px]:px-3">
+      {/* One flowing line: the "Détails" toggle follows the sentence instead of wrapping onto a row of its own on a phone. */}
+      <p className="m-0 leading-snug">
+        <FlaskIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-warn" /><strong className="text-warn">Prototype.</strong> Actions simulées : rien n’est envoyé, payé ni classé pour de vrai.{" "}
         <button type="button" aria-expanded={open} aria-controls="proto-details" onClick={() => setOpen((o) => !o)}
-          className="min-h-6 rounded px-1 text-accent-text underline underline-offset-4 pointer-coarse:min-h-11">{open ? "Moins" : "Détails"}</button>
-      </div>
+          className="relative rounded px-1 text-accent-text underline underline-offset-4 after:absolute after:-inset-y-3 after:-inset-x-1 after:content-['']">{open ? "Moins" : "Détails"}</button>
+      </p>
       <ul id="proto-details" hidden={!open} className="m-0 mt-1 flex list-disc flex-col gap-0.5 pl-6 text-muted-foreground">
         <li>Boucle locale uniquement, <strong className="text-foreground">sans authentification</strong> : n’exposez pas ce port.</li>
         <li>Notifications et tâches viennent d’outils factices.</li>

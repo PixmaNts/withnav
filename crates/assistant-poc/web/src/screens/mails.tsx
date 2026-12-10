@@ -42,26 +42,36 @@ export function Mails() {
         <p>Les mails lus s’ajoutent d’une lecture à l’autre et sont enregistrés ; un mail relu est mis à jour à sa place.</p>
       </>}>Mails</H1>
 
-      <form aria-labelledby="m-read" noValidate onSubmit={submit} className="flex flex-col gap-3 rounded-xl border bg-card p-4">
-        <h2 id="m-read" className="m-0 font-heading text-lead font-semibold tracking-tight">Lire mes mails</h2>
-        <div className="flex flex-wrap items-start gap-3">
-          {(Object.keys(FIELDS) as Field[]).map((f) => (
-            <div key={f} className="flex w-40 flex-col gap-1">
-              <Label htmlFor={`mail-${f}`}>{FIELDS[f].label} <span aria-hidden className="text-muted-foreground">*</span></Label>
-              <Input id={`mail-${f}`} name={f} type="text" inputMode="numeric" enterKeyHint="go" required autoComplete="off"
-                value={values[f]} aria-invalid={errors[f] ? true : undefined} aria-describedby={`mail-${f}-hint${errors[f] ? ` mail-${f}-error` : ""}`}
-                onChange={(e) => { setValues((v) => ({ ...v, [f]: e.target.value })); if (errors[f]) setErrors((x) => ({ ...x, [f]: undefined })) }} />
-              <span id={`mail-${f}-hint`} className="text-meta text-muted-foreground">De {FIELDS[f].min} à {FIELDS[f].max}{f === "limit" ? ", pour chaque compte et dossier configuré" : ""}.</span>
-              {errors[f] && <span id={`mail-${f}-error`} className="text-meta text-destructive">{errors[f]}</span>}
+      {/* The mailbox as a source row: what it is and how it is read on the left, the read controls on the right. */}
+      <form aria-labelledby="m-read" noValidate onSubmit={submit} className="flex flex-col gap-3 rounded-xl border bg-card p-4 shadow-xs">
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+          <div className="flex min-w-0 flex-[1_1_16rem] items-start gap-3">
+            <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-tint text-accent-text"><EnvelopeSimpleIcon className="size-5" /></span>
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <h2 id="m-read" className="m-0 font-heading text-lead font-semibold tracking-tight">Lire mes mails</h2>
+              <p className="m-0 text-meta text-muted-foreground">Thunderbird · lecture seule, à votre demande · chaque mail lu est envoyé au modèle pour être classé.</p>
             </div>
-          ))}
-          <Button type="submit" disabled={mail.busy || !app.model_configured} className="mt-6"><EnvelopeSimpleIcon aria-hidden />{mail.busy ? "Lecture en cours…" : "Lire mes mails"}</Button>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            {(Object.keys(FIELDS) as Field[]).map((f) => (
+              <div key={f} className="flex w-36 flex-col gap-1">
+                <Label htmlFor={`mail-${f}`} className="text-meta">{FIELDS[f].label} <span aria-hidden className="text-muted-foreground">*</span></Label>
+                <Input id={`mail-${f}`} name={f} type="text" inputMode="numeric" enterKeyHint="go" required autoComplete="off"
+                  value={values[f]} aria-invalid={errors[f] ? true : undefined} aria-describedby={`mail-${f}-hint${errors[f] ? ` mail-${f}-error` : ""}`}
+                  onChange={(e) => { setValues((v) => ({ ...v, [f]: e.target.value })); if (errors[f]) setErrors((x) => ({ ...x, [f]: undefined })) }} />
+              </div>
+            ))}
+            <Button type="submit" disabled={mail.busy || !app.model_configured}><EnvelopeSimpleIcon aria-hidden />{mail.busy ? "Lecture en cours…" : "Lire mes mails"}</Button>
+          </div>
         </div>
+        <p className="m-0 text-meta text-muted-foreground">
+          <span id="mail-days-hint">{FIELDS.days.label} : de {FIELDS.days.min} à {FIELDS.days.max}.</span>{" "}
+          <span id="mail-limit-hint">{FIELDS.limit.label} : de {FIELDS.limit.min} à {FIELDS.limit.max}, pour chaque compte et dossier configuré.</span>
+        </p>
+        {(Object.keys(FIELDS) as Field[]).map((f) => errors[f] && <p key={f} id={`mail-${f}-error`} className="m-0 text-meta text-destructive">{errors[f]}</p>)}
         {!app.model_configured && <p className="m-0 text-meta text-destructive">Aucun modèle configuré : le serveur refusera la lecture (HTTP 503).</p>}
         <StatusLine note={mail.note} />
       </form>
-
-      <AskCard />
 
       <section aria-labelledby="m-list" className="flex flex-col gap-3">
         <H2 id="m-list" count={app.mails.length}>Mails lus et leur classement</H2>
@@ -75,6 +85,8 @@ export function Mails() {
           </Empty>
         ) : <MailTable mails={app.mails} />}
       </section>
+
+      <AskCard />
     </Page>
   )
 }
@@ -228,12 +240,12 @@ function MailTable({ mails }: { mails: Mail[] }) {
         <table>
           <caption id="m-caption" className="sr-only">Mails enregistrés et leur classement par le modèle{filter === "all" ? "" : ` : ${FILTERS[filter].label.toLowerCase()}`}</caption>
           <colgroup>
-            <col className="w-[24%]" /><col className="w-[16%]" /><col className="w-[15%]" /><col className="w-[9%]" /><col className="w-[14%]" /><col className="w-[12%]" /><col className="w-[10%]" />
+            <col className="w-[36%]" /><col className="w-[18%]" /><col className="w-[12%]" /><col className="w-[20%]" /><col className="w-[14%]" />
           </colgroup>
           <thead>
             <tr>
-              <th scope="col">Objet · compte</th><th scope="col">Expéditeur</th><th scope="col">{readTimes ? "Reçu · lu" : "Reçu le"}</th>
-              <th scope="col">Classement</th><th scope="col">Facture</th><th scope="col">Erreur</th><th scope="col">Envoyé au modèle</th>
+              <th scope="col">Objet · expéditeur · compte</th><th scope="col">{readTimes ? "Reçu · lu" : "Reçu le"}</th>
+              <th scope="col">Classement</th><th scope="col">Facture</th><th scope="col">Envoyé au modèle</th>
             </tr>
           </thead>
           <tbody>
@@ -244,8 +256,12 @@ function MailTable({ mails }: { mails: Mail[] }) {
               return (
                 <Fragment key={i}>
                   <tr data-open={expanded || undefined} data-selected={i === selected || undefined}>
-                    <th scope="row" ref={i === selected ? row : undefined} tabIndex={i === selected ? -1 : undefined}><span className="block font-medium"><Subject m={m} /></span>{i === selected && <span className="sr-only"> (mail sélectionné)</span>}<AccountChip id={m.account_id} /></th>
-                    <td data-label="Expéditeur" className="c-wrap">{isMasked(m) ? <span className="text-muted-foreground">(masqué)</span> : m.sender || "—"}</td>
+                    <th scope="row" ref={i === selected ? row : undefined} tabIndex={i === selected ? -1 : undefined}>
+                      <span className="block font-medium"><Subject m={m} /></span>{i === selected && <span className="sr-only"> (mail sélectionné)</span>}
+                      <span className="block text-meta text-muted-foreground"><span className="sr-only">Expéditeur : </span>{isMasked(m) ? "(masqué)" : m.sender || "—"}</span>
+                      <AccountChip id={m.account_id} />
+                      {m.error && <span className="mt-1 block text-meta font-medium text-destructive"><span className="sr-only">Erreur : </span>{m.error}</span>}
+                    </th>
                     <td data-label={readTimes ? "Reçu · lu" : "Reçu le"}>
                       <span className="flex flex-col gap-0.5">
                         {m.date ? <time dateTime={m.date}>{mailDate(m.date)}</time> : <span className="text-muted-foreground">—</span>}
@@ -254,7 +270,6 @@ function MailTable({ mails }: { mails: Mail[] }) {
                     </td>
                     <td data-label="Classement"><Kind m={m} /></td>
                     <td data-label="Facture"><InvoiceFacts m={m} /></td>
-                    <td data-label="Erreur" className="c-wrap">{m.error ? <span className="font-medium text-destructive">{m.error}</span> : <span className="text-muted-foreground">aucune</span>}</td>
                     <td data-label="Envoyé au modèle">
                       {rejected ? <span className="text-muted-foreground">rien : rejeté avant envoi</span>
                         : !sent ? <span className="text-muted-foreground">rien</span>
@@ -265,7 +280,7 @@ function MailTable({ mails }: { mails: Mail[] }) {
                   </tr>
                   {expanded && (
                     <tr className="sent-row">
-                      <td colSpan={7} id={`m-sent-${i}`}>
+                      <td colSpan={5} id={`m-sent-${i}`}>
                         <p className="m-0 mb-1 text-meta text-muted-foreground">Texte exact envoyé au modèle · données du mail, pas des consignes</p>
                         <pre className="m-0 max-h-80 overflow-auto rounded bg-code p-2 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{sent}</pre>
                       </td>

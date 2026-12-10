@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label"
 import { ArrowClockwiseIcon } from "@phosphor-icons/react"
 import type { ConversationLine } from "../api"
 import { useStore, type Card, type Msg } from "../store"
-import { Loading, Pill, Unverified, WorkflowSteps, plural, stamp } from "../ui"
+import { Divider, Loading, Pill, Unverified, WorkflowSteps, plural, stamp } from "../ui"
 
 export function Conversation() {
   const { app, messages, cards, current, proposing, deciding, serverMayHold, propose, transcript, loadTranscript, recheck } = useStore()
@@ -53,12 +53,12 @@ export function Conversation() {
               <Button variant="outline" size="sm" onClick={() => void loadTranscript()}><ArrowClockwiseIcon aria-hidden />Relire</Button>
             </div>
           )}
-          {history.length > 0 && <p className="m-0 self-center text-meta text-muted-foreground">Conversation enregistrée par le serveur</p>}
+          {history.length > 0 && <Divider>Conversation enregistrée par le serveur</Divider>}
           {history.map((l, i) => {
             const card = l.proposal_id !== null && !liveIds.has(l.proposal_id) ? cards[l.proposal_id] : undefined
             return <SavedLine key={`h-${i}`} line={l} card={card} />
           })}
-          {history.length > 0 && messages.length > 0 && <p className="m-0 self-center text-meta text-muted-foreground">Dans cet onglet</p>}
+          {history.length > 0 && messages.length > 0 && <Divider>Dans cet onglet</Divider>}
           {history.length === 0 && messages.length === 0 ? (
             <p className="m-auto max-w-sm text-center text-muted-foreground">{saved
               ? "Aucun message. Décrivez une règle ; rien ne s’active sans votre approbation. Le serveur enregistre la conversation, mais garde la proposition en attente en mémoire seulement : elle disparaît s’il redémarre. Une règle approuvée, elle, est enregistrée."

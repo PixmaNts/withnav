@@ -29,8 +29,15 @@ export type EngineCard = {
 }
 export type Page<T> = { items: T[]; next_cursor?: string; watermark: number }
 
-/** What GET /api/v1/session says about this page's server. "prototype": not the engine host (no such route). */
-export type Backend = { kind: "engine"; paired: true; expiresAt: string | null } | { kind: "engine"; paired: false } | { kind: "prototype" }
+/**
+ * Which server this page talks to. "prototype" only on positive evidence: no session route and a prototype state at
+ * /api/state, which is kept so the prototype store does not read it twice. Anything else is "unreachable".
+ */
+export type Backend =
+  | { kind: "engine"; paired: true; expiresAt: string | null }
+  | { kind: "engine"; paired: false }
+  | { kind: "prototype"; state: Record<string, unknown> }
+  | { kind: "unreachable"; reason: string }
 
 /** A refusal with the problem's stable code, or a request that got no usable answer. */
 export class EngineError extends Error {
@@ -55,15 +62,21 @@ export async function probe(): Promise<Backend> {
   let response: Response
   try {
     response = await fetch("/api/v1/session", { credentials: "same-origin", headers: { accept: "application/json" } })
-  } catch { return { kind: "prototype" } }
+  } catch { return { kind: "unreachable", reason: "le serveur ne répond pas" } }
   if (response.status === 401 && (await problemCode(response)) === "unauthenticated") return { kind: "engine", paired: false }
   if (response.ok) {
-    try {
-      const body: unknown = await response.json()
-      if (isObject(body) && (body.via === "cookie" || body.via === "bearer")) return { kind: "engine", paired: true, expiresAt: str(body.expires_at) ?? null }
-    } catch { /* not the engine host */ }
+    const body: unknown = await response.json().catch(() => null)
+    if (isObject(body) && (body.via === "cookie" || body.via === "bearer")) return { kind: "engine", paired: true, expiresAt: str(body.expires_at) ?? null }
+    return { kind: "unreachable", reason: `réponse de session illisible (HTTP ${response.status})` }
   }
-  return { kind: "prototype" }
+  if (response.status !== 404) return { kind: "unreachable", reason: (await problemCode(response)) ?? `HTTP ${response.status}` }
+  // No session route: the prototype server, if /api/state has its shape.
+  try {
+    const state = await fetch("/api/state", { headers: { accept: "application/json" } })
+    const body: unknown = state.ok ? await state.json().catch(() => null) : null
+    if (isObject(body) && Array.isArray(body.tasks) && Array.isArray(body.workflows)) return { kind: "prototype", state: body }
+    return { kind: "unreachable", reason: `ni le moteur ni le prototype ne répondent (HTTP ${state.status})` }
+  } catch { return { kind: "unreachable", reason: "le serveur ne répond pas" } }
 }
 
 /**

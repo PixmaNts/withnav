@@ -114,9 +114,10 @@ export const useStore = () => useContext(Ctx)!
 const s = (n: number) => (n > 1 ? "s" : "")
 const same = (a: Workflow, b: Workflow) => JSON.stringify(a) === JSON.stringify(b)
 
-export function StoreProvider({ children }: { children: ReactNode }) {
-  const [app, setApp] = useState<AppState | null>(null)
-  const [load, setLoad] = useState<Store["load"]>("loading")
+/** `initial`: the state already read when the page chose this server; the first read is then skipped. */
+export function StoreProvider({ children, initial }: { children: ReactNode; initial?: AppState }) {
+  const [app, setApp] = useState<AppState | null>(initial ?? null)
+  const [load, setLoad] = useState<Store["load"]>(initial ? "ready" : "loading")
   const [loadError, setLoadError] = useState("")
   const [refreshing, setRefreshing] = useState(false)
   const [messages, setMessages] = useState<Msg[]>([])
@@ -166,7 +167,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setLoad((l) => (l === "ready" ? "ready" : "error"))
     return null
   }, [])
-  useEffect(() => { void refresh() }, [refresh])
+  const first = useRef(initial !== undefined)
+  useEffect(() => {
+    if (first.current) { first.current = false; return }
+    void refresh()
+  }, [refresh])
 
   // The state whose busy field could not be confirmed by a later read: it no longer disables anything.
   const [staleBusy, setStaleBusy] = useState<AppState | null>(null)

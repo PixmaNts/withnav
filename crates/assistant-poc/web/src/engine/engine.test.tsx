@@ -143,11 +143,51 @@ describe("engine host", () => {
   })
 })
 
+describe("engine outage", () => {
+  it.each([
+    ["a network failure", "network"],
+    ["a 500 problem", 500],
+    ["an unreadable session body", "garbage"],
+  ] as const)("shows a retryable engine error on %s, never the prototype, and retry re-probes the engine", async (_, failure) => {
+    let down = true
+    calls = []
+    const host = engineHost({ paired: true })
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://127.0.0.1:8711")
+      calls.push({ method: init?.method ?? "GET", path: url.pathname + url.search, headers: {}, body: null })
+      if (down && url.pathname === "/api/v1/session") {
+        if (failure === "network") throw new TypeError("Failed to fetch")
+        if (failure === 500) return new Response(JSON.stringify({ status: 500, title: "x", code: "internal" }), { status: 500, headers: { "content-type": "application/problem+json" } })
+        return new Response("<html>proxy</html>", { status: 200, headers: { "content-type": "text/html" } })
+      }
+      if (down && url.pathname === "/api/state") return new Response("", { status: 404 })
+      const r = host({ method: init?.method ?? "GET", path: url.pathname + url.search, headers: {}, body: null }) ?? { status: 404 }
+      return new Response(r.body === undefined ? "" : JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } })
+    }))
+    await open("")
+    expect(await screen.findByRole("heading", { name: "Moteur injoignable" })).toBeTruthy()
+    expect(screen.queryByLabelText("Avertissement prototype")).toBeNull()
+    expect(screen.queryByRole("heading", { name: "Appairer ce navigateur" })).toBeNull()
+    down = false
+    fireEvent.click(screen.getByRole("button", { name: "Réessayer" }))
+    expect(await screen.findByText("Activer le workflow « Factures EDF » ?")).toBeTruthy()
+    expect(calls.filter((c) => c.path === "/api/v1/session")).toHaveLength(2)
+  })
+})
+
 describe("prototype server", () => {
   it("keeps the prototype screens when the engine's session route does not exist", async () => {
     serve((c) => (c.path === "/api/state" ? { status: 200, body: { workflows: [], outbox: [], tasks: [], trace: [], model_configured: true, mails: [], capabilities: [] } } : undefined))
     await open("")
     expect(await screen.findByLabelText("Avertissement prototype")).toBeTruthy()
-    expect(calls[0].path).toBe("/api/v1/session")
+    // Positive evidence only: the session route is absent and /api/state has the prototype's shape, read once.
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/session", "GET /api/state"])
+  })
+
+  it("does not take a 404 session with a foreign /api/state for the prototype", async () => {
+    serve((c) => (c.path === "/api/state" ? { status: 200, body: { hello: "world" } } : undefined))
+    await open("")
+    expect(await screen.findByRole("heading", { name: "Moteur injoignable" })).toBeTruthy()
+    expect(screen.queryByLabelText("Avertissement prototype")).toBeNull()
   })
 })

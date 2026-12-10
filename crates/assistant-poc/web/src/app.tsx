@@ -9,6 +9,7 @@ import { Tasks } from "./screens/tasks"
 import { Mails } from "./screens/mails"
 import { Workflows } from "./screens/workflows"
 import { Loading } from "./ui"
+import { normalize } from "./api"
 import { EngineError, exchange, probe, takePairingCode, type Backend } from "./engine/api"
 import { EngineApp, PairingPrompt } from "./engine/app"
 
@@ -58,34 +59,53 @@ function pairOnce(): Promise<string | null> {
 
 /**
  * One page for two servers: the engine host (its /api/v1/session answers, with or without a paired cookie) and the
- * prototype server (no such route), whose screens stay as they are.
+ * prototype server (no such route, its own /api/state), whose screens stay as they are. Neither proven: an error.
  */
 export function App() {
   const [backend, setBackend] = useState<Backend | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const reconnect = useCallback(() => { setBackend(null); setAttempt((n) => n + 1) }, [])
   useEffect(() => {
     let live = true
-    const connect = async () => {
+    void (async () => {
       const refused = await pairOnce()
       const found = await probe()
       if (live) { setProblem(refused); setBackend(found) }
-    }
+    })()
+    return () => { live = false }
+  }, [attempt])
+  useEffect(() => {
     // A link opened in a tab already on this page only changes the fragment: no reload, so pair from here.
     const onHash = () => {
       if (!location.hash.startsWith("#pair=")) return
       pairing = null
-      setBackend(null)
-      void connect()
+      reconnect()
     }
     window.addEventListener("hashchange", onHash)
-    void connect()
-    return () => { live = false; window.removeEventListener("hashchange", onHash) }
-  }, [])
-  const signedOut = useCallback(() => { setProblem(null); void probe().then(setBackend) }, [])
+    return () => window.removeEventListener("hashchange", onHash)
+  }, [reconnect])
+  const signedOut = useCallback(() => { setProblem(null); reconnect() }, [reconnect])
   if (backend === null) return <div className="mx-auto max-w-4xl p-4"><Loading rows={3} label="Connexion au serveur" /></div>
-  if (backend.kind === "prototype") return <StoreProvider><Layout /></StoreProvider>
+  if (backend.kind === "unreachable") return <Unreachable reason={backend.reason} retry={reconnect} />
+  if (backend.kind === "prototype") return <StoreProvider initial={normalize(backend.state)}><Layout /></StoreProvider>
   if (!backend.paired) return <PairingPrompt problem={problem} />
   return <EngineApp onSignedOut={signedOut} />
+}
+
+/** Neither the engine nor the prototype answered as itself: say so and offer to ask again, never guess a server. */
+function Unreachable({ reason, retry }: { reason: string; retry: () => void }) {
+  return (
+    <Page>
+      <div role="alert" className="flex flex-col items-start gap-3 rounded-xl border border-destructive/50 bg-destructive/6 p-5">
+        <CloudSlashIcon aria-hidden className="size-6 text-destructive" />
+        <h1 className="m-0 font-heading text-title font-semibold tracking-tight">Moteur injoignable</h1>
+        <p className="m-0 [overflow-wrap:anywhere]">{reason}</p>
+        <p className="m-0 text-muted-foreground">Rien n’est affiché tant que le serveur n’a pas répondu : cette page ne montre jamais de données inventées.</p>
+        <Button onClick={retry}><ArrowClockwiseIcon aria-hidden />Réessayer</Button>
+      </div>
+    </Page>
+  )
 }
 
 function Layout() {

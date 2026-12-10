@@ -152,6 +152,9 @@ pub struct BridgeLink {
     url: String,
     token: String,
     thunderbird: Option<Value>,
+    /// Why Thunderbird is not declared, told to the coordinator's model; see
+    /// [`Self::without_thunderbird`].
+    thunderbird_absent: Option<crate::capabilities::Undeclared>,
     n1: Option<Vec<String>>,
 }
 
@@ -173,6 +176,7 @@ impl BridgeLink {
             url: format!("http://127.0.0.1:{port}{PATH}"),
             token,
             thunderbird: None,
+            thunderbird_absent: None,
             n1: None,
         })
     }
@@ -196,9 +200,34 @@ impl BridgeLink {
         self
     }
 
+    /// Records why Thunderbird is not declared (no mail config, or an invalid one), so that
+    /// the coordinator's model can name the reason instead of guessing one.
+    pub fn without_thunderbird(mut self, why: crate::capabilities::Undeclared) -> Self {
+        self.thunderbird_absent = Some(why);
+        self
+    }
+
     /// Whether [`Self::with_thunderbird`] declared Thunderbird.
     pub fn has_thunderbird(&self) -> bool {
         self.thunderbird.is_some()
+    }
+
+    /// What this link declares, for the capability section: the bridge, Thunderbird or why
+    /// not, N1 or not.
+    pub fn declared(
+        &self,
+        declared: crate::capabilities::Declared,
+    ) -> crate::capabilities::Declared {
+        use crate::capabilities::Undeclared;
+        let thunderbird = match (&self.thunderbird, &self.thunderbird_absent) {
+            (Some(_), _) => None,
+            (None, Some(why)) => Some(why.clone()),
+            (None, None) => Some(Undeclared::MailConfigUnset),
+        };
+        declared
+            .bridge(None)
+            .thunderbird(thunderbird)
+            .n1((!self.has_n1()).then_some(Undeclared::NoN1))
     }
 
     /// WithNav's MCP declaration of the bridge: Streamable HTTP, the token in a header the

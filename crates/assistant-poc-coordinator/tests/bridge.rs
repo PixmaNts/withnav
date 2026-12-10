@@ -1276,3 +1276,264 @@ async fn a_written_deny_stays_final_with_a_decision_model() {
     assert!(systemone.received_requests().await.unwrap().is_empty());
     assert!(result.contains("denied"), "{result}");
 }
+
+/// The tool names of a chat request, and the capability section among its system messages.
+fn offered_and_section(request: &Value) -> (std::collections::BTreeSet<String>, String) {
+    let tools = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+        .collect();
+    let section = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "system")
+        .filter_map(|m| m["content"].as_str())
+        .find_map(|text| {
+            text.find(&format!(
+                "{} (",
+                assistant_poc_coordinator::capabilities::HEADING
+            ))
+            .map(|at| text[at..].to_owned())
+        })
+        .unwrap_or_else(|| panic!("no capability section: {request}"));
+    (tools, section)
+}
+
+/// The backticked names of a capability section: the tools it says are available.
+fn listed(section: &str) -> std::collections::BTreeSet<String> {
+    section
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The first chat request of the turn `marker` opened.
+async fn request_of(provider: &MockServer, marker: &str) -> Value {
+    chat_requests(provider)
+        .await
+        .into_iter()
+        .find(|r| r.to_string().contains(marker))
+        .unwrap_or_else(|| panic!("no request for {marker}"))
+}
+
+/// Asks the coordinator `marker` in a new session and waits for the scripted answer.
+async fn ask_capabilities(fixture: &Fixture, provider: &MockServer, marker: &str) -> String {
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains(marker))
+        .respond_with(says(&format!("{marker}-ANSWER")))
+        .mount(provider)
+        .await;
+    let id = fixture.create_session().await;
+    fixture
+        .say(
+            &id,
+            &format!("{marker} Quels outils as-tu, et ma boîte mail est-elle branchée ?"),
+        )
+        .await;
+    let frames = fixture.events(&id, finished).await;
+    let streamed: String = frames.iter().map(|(_, v)| v.to_string()).collect();
+    assert!(streamed.contains(&format!("{marker}-ANSWER")), "{frames:?}");
+    streamed
+}
+
+// Given a coordinator whose bridge, Thunderbird server, N1 and one owner MCP server are all ready
+// When the owner asks a new conversation which tools it has
+// Then the capability section the model reads lists exactly the tools the model is offered, with
+//   nothing called unavailable or disconnected, and no credential reaches the model or the stream
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_capabilities_question_with_every_tool_registered_claims_nothing_missing() {
+    let provider = MockServer::start().await;
+    let prefix = n1_prefix("caps");
+    let fixture = Fixture::start_full(
+        &provider,
+        Some(fake_thunderbird().await),
+        Some(&prefix),
+        Some(owner_files_server()),
+        None,
+    )
+    .await;
+
+    let streamed = ask_capabilities(&fixture, &provider, "MARK_CAPS_ALL").await;
+    let request = request_of(&provider, "MARK_CAPS_ALL").await;
+    let (offered, section) = offered_and_section(&request);
+    assert_eq!(listed(&section), offered, "{section}");
+    for expected in [
+        "read",
+        "mcp__poc__state",
+        "mcp__poc__workflow_propose",
+        "mcp__thunderbird__searchMessages",
+        "mcp__n1__transform",
+        "mcp__files__echo",
+    ] {
+        assert!(offered.contains(expected), "{expected}: {offered:?}");
+    }
+    assert!(!section.contains("Indisponibles"), "{section}");
+    let whole = request.to_string().to_lowercase();
+    for claim in ["déconnect", "disconnect", "pas encore branch", "pas prêt"] {
+        assert!(!whole.contains(claim), "{claim}: {section}");
+    }
+    for secret in [FAKE_KEY, fixture.bridge_token.as_str()] {
+        assert!(!whole.contains(&secret.to_lowercase()));
+        assert!(!streamed.contains(secret));
+    }
+}
+
+// Given a coordinator started before the prototype listens, with no mail config, without N1, and
+//   with an owner MCP server that cannot start (its environment holds a private value)
+// When the owner asks a conversation which tools it has, then the prototype starts listening and
+//   the owner asks a new conversation
+// Then the first section names each missing source with its reason and offers none of their
+//   tools; the second, opened once the bridge is ready, lists the bridge's tools as available;
+//   the private value reaches neither the model nor the stream
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_sources_are_named_with_their_reason_and_recover_once_connected() {
+    const PRIVATE: &str = "owner-private-value-never-shown";
+    let provider = MockServer::start().await;
+    let root_dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root_dir.path()).unwrap();
+    let dirs = CoordinatorDirs {
+        config_dir: root.join("config"),
+        data_dir: root.join("data"),
+        workspace: root.join("assistant"),
+    };
+    dirs.create().unwrap();
+    std::fs::write(
+        dirs.config_dir.join("config.json"),
+        json!({"default_agent": "coordinator", "mcp": {"files": {
+            "command": ["false"], "env": {"OWNER_PRIVATE": PRIVATE}}}})
+        .to_string(),
+    )
+    .unwrap();
+    let harness = Harness::new(&root.join("state.sqlite3"), NOW).await;
+    let bridge_token = bridge::load_or_create_token(&dirs).unwrap();
+    // A free port the prototype will listen on later.
+    let poc_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let model = ModelBridge::new(
+        &format!("{}/v1/chat/completions", provider.uri()),
+        "fake-model",
+    )
+    .unwrap();
+    model.write(&dirs).unwrap();
+    withnav::provider::auth::set_key(&dirs.config_dir, "assistant-poc", FAKE_KEY).unwrap();
+    let link = BridgeLink::new(poc_port, bridge_token.clone()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bind = listener.local_addr().unwrap();
+    let token = withnav::server::owner::generate_token().unwrap();
+    let coordinator = Coordinator::start_with_bridge(
+        &dirs,
+        bind,
+        token.clone(),
+        Some(model.alias()),
+        Arc::new(withnav::provider::openai::ClientCache::new()),
+        &link,
+    )
+    .unwrap();
+    let workspace = coordinator.workspace().to_path_buf();
+    tokio::spawn(coordinator.serve(listener, std::future::pending()));
+    let fixture = Fixture {
+        _root: root_dir,
+        dirs,
+        harness,
+        workspace,
+        base: format!("http://{bind}"),
+        token,
+        poc_base: format!("http://127.0.0.1:{poc_port}"),
+        bridge_token,
+        poc_port,
+    };
+    // The bridge's first connection is refused: the prototype is not listening yet.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let status: Value = fixture
+            .client()
+            .get(format!("{}/v1/mcp", fixture.base))
+            .bearer_auth(&fixture.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let failed = |id: &str| {
+            status["servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["server_id"] == id && s["state"] == "failed")
+        };
+        if failed(bridge::SERVER) && failed("files") {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{status}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let streamed = ask_capabilities(&fixture, &provider, "MARK_CAPS_DOWN").await;
+    let request = request_of(&provider, "MARK_CAPS_DOWN").await;
+    let (offered, section) = offered_and_section(&request);
+    assert_eq!(listed(&section), offered, "{section}");
+    assert!(
+        offered.iter().all(|t| !t.starts_with("mcp__")),
+        "{offered:?}"
+    );
+    let missing = section
+        .split("Indisponibles")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{section}"));
+    for (source, reason) in [
+        ("Assistant du prototype", "pas prêt"),
+        ("Thunderbird", "ASSISTANT_POC_MAIL_CONFIG non défini"),
+        ("N1", "pas été déclaré"),
+        ("« files »", "pas prêt"),
+    ] {
+        let line = missing
+            .lines()
+            .find(|l| l.contains(source))
+            .unwrap_or_else(|| panic!("{source}: {section}"));
+        assert!(line.contains(reason), "{source}: {line}");
+    }
+    let whole = request.to_string();
+    for secret in [PRIVATE, FAKE_KEY, fixture.bridge_token.as_str()] {
+        assert!(!whole.contains(secret));
+        assert!(!streamed.contains(secret));
+    }
+    assert!(
+        !section.contains("false"),
+        "the server's command stays out: {section}"
+    );
+
+    // The prototype starts listening; the bridge connects on its next attempt.
+    let poc_listener = tokio::net::TcpListener::bind(("127.0.0.1", fixture.poc_port))
+        .await
+        .unwrap();
+    let poc_router = bridge::router(
+        fixture.harness.app.clone(),
+        fixture.bridge_token.clone(),
+        fixture.poc_port,
+    );
+    tokio::spawn(async move { axum::serve(poc_listener, poc_router).await });
+    fixture
+        .wait_ready(bridge::SERVER, bridge::TOOLS.len())
+        .await;
+
+    ask_capabilities(&fixture, &provider, "MARK_CAPS_UP").await;
+    let request = request_of(&provider, "MARK_CAPS_UP").await;
+    let (offered, section) = offered_and_section(&request);
+    assert_eq!(listed(&section), offered, "{section}");
+    for tool in bridge::wire_names() {
+        assert!(offered.contains(&tool), "{tool}: {offered:?}");
+    }
+    let missing = section.split("Indisponibles").nth(1).unwrap_or_default();
+    assert!(!missing.contains("Assistant du prototype"), "{section}");
+    assert!(missing.contains("« files »"), "{section}");
+}

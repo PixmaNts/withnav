@@ -9,6 +9,7 @@
 //! permission bypass.
 
 pub mod bridge;
+pub mod capabilities;
 pub mod n1;
 pub mod proxy;
 
@@ -32,7 +33,7 @@ use withnav::agent::instructions::RulesRoots;
 use withnav::flows::profile::FlowProfile;
 use withnav::provider::openai::ClientCache;
 use withnav::server::{AppState, HttpConfig, WebConfig};
-use withnav::session::{NoHooks, Service, SessionConfig};
+use withnav::session::{Service, SessionConfig};
 
 /// The one primary agent the coordinator's sessions run as.
 pub const AGENT: &str = "coordinator";
@@ -518,8 +519,20 @@ impl Coordinator {
         let workspace = std::fs::canonicalize(&dirs.workspace)
             .with_context(|| format!("cannot resolve {}", dirs.workspace.display()))?;
         let mut host = composition(model);
+        let mut declared = capabilities::Declared::registry();
+        declared = match bridge {
+            Some(bridge) => bridge.declared(declared),
+            None => {
+                let none = Some(capabilities::Undeclared::NoBridge);
+                declared
+                    .bridge(none.clone())
+                    .thunderbird(none.clone())
+                    .n1(none)
+            }
+        };
         let service = if bridge.is_none() && owner.is_none() {
-            Service::with_composition(dirs.session_config(), Arc::new(NoHooks), host, cache)?
+            let hooks = capabilities::CapabilityHooks::new(Arc::clone(&host), declared);
+            Service::with_composition(dirs.session_config(), Arc::new(hooks), host, cache)?
         } else {
             let mut names: std::collections::BTreeSet<String> =
                 TOOLS.iter().map(|name| (*name).to_owned()).collect();
@@ -542,14 +555,16 @@ impl Coordinator {
                     format!("{}", dirs.config_dir.join("config.json").display())
                 })?,
             };
+            let declared = declared.owner_servers(&mcp_servers);
             Arc::make_mut(&mut host).tools = if mcp_servers.is_empty() {
                 ToolCeiling::Only(names)
             } else {
                 ToolCeiling::OnlyWithServers { names, mcp_servers }
             };
+            let hooks = capabilities::CapabilityHooks::new(Arc::clone(&host), declared);
             Service::with_composition_and_mcp(
                 dirs.session_config(),
-                Arc::new(NoHooks),
+                Arc::new(hooks),
                 host,
                 cache,
                 scope,

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use assistant_poc_coordinator::bridge::{self, BridgeLink};
+use assistant_poc_coordinator::capabilities::Undeclared;
 use assistant_poc_coordinator::{
     Coordinator, CoordinatorDirs, INSTINCT_URL_ENV, InstinctBridge, ModelBridge,
     instinct_unavailable,
@@ -123,7 +124,8 @@ async fn serve() -> anyhow::Result<()> {
             }) {
             Ok(config) => link = link.with_thunderbird(config.mcp_declaration().clone()),
             Err(error) => {
-                eprintln!("assistant-poc-coordinator: Thunderbird tools disabled: {error}")
+                eprintln!("assistant-poc-coordinator: Thunderbird tools disabled: {error}");
+                link = link.without_thunderbird(Undeclared::MailConfigInvalid);
             }
         }
     }

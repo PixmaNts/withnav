@@ -8,7 +8,7 @@ import { ArrowClockwiseIcon } from "@phosphor-icons/react"
 import type { ConversationLine } from "../api"
 import { useStore, type Card, type Msg } from "../store"
 import { BusyElsewhere, Divider, Loading, More, Pill, RuleSentence, Spinner, Unverified, WorkflowSteps, plural, stamp } from "../ui"
-import { CoordinatorChat } from "./coordinator"
+import { CHAT_COLUMN, CoordinatorChat } from "./coordinator"
 import { useConnection, type Connection } from "../withnav/connection"
 import { createSession, forgetCredential, openCoordinator, type NewResult } from "../withnav/bootstrap"
 
@@ -57,7 +57,7 @@ export function Conversation() {
   if (injected) return <CoordinatorChat connection={injected} />
   if (co.state === "ready") return <CoordinatorChat key={co.connection.sessionId} connection={co.connection} stopped={co.stopped} onRepair={repair}
     onNew={co.workspace ? startNew : undefined} onReopen={reopen} />
-  if (co.state === "checking") return <div className="mx-auto w-full max-w-3xl p-4"><Loading rows={2} label="Ouverture de la conversation du coordinateur" /></div>
+  if (co.state === "checking") return <div className={cn(CHAT_COLUMN, "py-4")}><Loading rows={2} label="Ouverture de la conversation du coordinateur" /></div>
   return (
     <>
       {co.state === "error" && (

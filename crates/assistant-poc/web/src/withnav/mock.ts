@@ -69,7 +69,7 @@ export function scenario(): Envelope[] {
     ["tool.pre_call", toolPre("call-2", "transform", { mail_id: "m-0042", attachment: "facture.pdf" })],
     ["tool.post_call", toolPost("call-2", "transform", "error", "Pièce jointe illisible : PDF protégé par mot de passe")],
     ["tool.pre_call", toolPre("call-perm-1", "write", WRITE_ARGS)],
-    ["permission.requested", permissionRequested("perm-1", "write", WRITE_ARGS, { always_label: "Toujours pour ce dossier", turn_id: TURN, call_digest: "sha256:mock" })],
+    ["permission.requested", permissionRequested("perm-1", "write", WRITE_ARGS, { always_label: "Always (project): write /home/owner/.assistant/*", turn_id: TURN, call_digest: "sha256:mock" })],
     ["turn.end", turnEnd("yielded")],
     ["agent.state", agentState("running", "yielded")],
   ]
@@ -113,4 +113,54 @@ export class MockStream {
   send(...es: Envelope[]) { this.push(es.map(frame).join("")) }
   end() { try { this.current?.close() } catch { /* closed */ } }
   fail() { try { this.current?.error(new TypeError("network error")) } catch { /* closed */ } }
+}
+
+/**
+ * A long session for layout screenshots: a plain question and answer, a turn with prototype and Thunderbird tools, a
+ * permission answered "always" (the server's English reason and rule as it writes them), one answered once, a refused
+ * one, a workflow proposal, then a turn waiting on a pending permission.
+ */
+export function longScenario(): Envelope[] {
+  const T1 = "01MOCKTURN0000000000000L01", T2 = "01MOCKTURN0000000000000L02", T3 = "01MOCKTURN0000000000000L03"
+  const S1 = "01MOCKSTEP0000000000000L01", S2 = "01MOCKSTEP0000000000000L02", S3 = "01MOCKSTEP0000000000000L03", S4 = "01MOCKSTEP0000000000000L04"
+  const answer = "Je peux :\n\n1. répondre à vos questions sur vos **mails**, vos **tâches** et vos **workflows** ;\n2. lire vos mails dans Thunderbird et les classer ;\n3. agir pour vous (créer ou clôturer une tâche, mettre un workflow en pause), toujours après votre accord ;\n4. proposer des règles que vous approuvez avant qu’elles ne s’activent.\n\nJe ne fais jamais rien d’irréversible sans vous le demander ici, et chaque action apparaît dans la conversation avec son résultat."
+  const list: [string, object][] = [
+    ["session.start", sessionStart()],
+    ["message.received", ownerMessage("Bonjour ! Qu’est-ce que tu sais faire, et qu’est-ce que tu ne fais jamais sans me demander ?")],
+    ["turn.start", turnStart(T1)],
+    ["llm.response", llmResponse(answer, T1, S1)],
+    ["turn.end", turnEnd("done", T1)],
+    ["message.received", ownerMessage(ASK)],
+    ["turn.start", turnStart(T2)],
+    ["llm.response", llmResponse("Je commence par lister vos comptes et lire les mails de la semaine.", T2, S2)],
+    ["tool.pre_call", toolPre("l1", "mcp__thunderbird__listAccounts", {})],
+    ["permission.requested", permissionRequested("lp1", "mcp__thunderbird__listAccounts", {}, { reason: "no permission rule covers this call", always_label: "Always (global): mcp__thunderbird__listAccounts *", turn_id: T2 })],
+    ["permission.resolved", permissionResolved("lp1", "allow_always", { approved_by: "captain" })],
+    ["tool.post_call", toolPost("l1", "mcp__thunderbird__listAccounts", "ok", "2 comptes : perso, travail")],
+    ["tool.pre_call", toolPre("l2", "mcp__thunderbird__searchMessages", { query: "facture", startDate: "2026-12-03T00:00:00Z", endDate: "2026-12-10T00:00:00Z", maxResults: 50 })],
+    ["tool.post_call", toolPost("l2", "mcp__thunderbird__searchMessages", "ok", "12 mails")],
+    ["tool.pre_call", toolPre("l3", "mcp__poc__mail_read", { days: 7, limit: 30 })],
+    ["tool.post_call", toolPost("l3", "mcp__poc__mail_read", "ok", "12 mails lus, 2 factures")],
+    ["tool.pre_call", toolPre("l4", "bash", { command: "ls -la ~/.assistant/exports" })],
+    ["permission.requested", permissionRequested("lp2", "bash", { command: "ls -la ~/.assistant/exports" }, { reason: "no permission rule covers this call", turn_id: T2 })],
+    ["permission.resolved", permissionResolved("lp2", "allow_once", { approved_by: "captain" })],
+    ["tool.post_call", toolPost("l4", "bash", "ok", "total 0")],
+    ["tool.pre_call", toolPre("l5", "fetch", { url: "https://acme.example/factures?token=sk-mock" })],
+    ["permission.requested", permissionRequested("lp3", "fetch", { url: "https://acme.example/factures?token=sk-mock" }, { reason: "no permission rule covers this call", scope: { kind: "origin", value: "https://acme.example" }, turn_id: T2 })],
+    ["permission.resolved", permissionResolved("lp3", "deny", { message: "the user denied this tool call" })],
+    ["tool.post_call", toolPost("l5", "fetch", "denied", "")],
+    ["llm.response", llmResponse(FINAL, T2, S3)],
+    ["tool.pre_call", toolPre("l6", "mcp__poc__workflow_propose", { message: "Quand un mail est une facture, crée une tâche" })],
+    ["tool.post_call", toolPost("l6", "mcp__poc__workflow_propose", "ok", PROPOSAL_OUTPUT)],
+    ["turn.end", turnEnd("done", T2)],
+    ["message.received", ownerMessage("Exporte les deux factures dans un fichier CSV dans mon dossier.")],
+    ["turn.start", turnStart(T3)],
+    ["agent.state", agentState("idle", "running")],
+    ["llm.response", llmResponse("J’écris le fichier ; votre accord est nécessaire.", T3, S4)],
+    ["tool.pre_call", toolPre("l7", "write", WRITE_ARGS)],
+    ["permission.requested", permissionRequested("lp4", "write", WRITE_ARGS, { reason: "no permission rule covers this call", always_label: "Always (project): write /home/owner/.assistant/*", turn_id: T3, call_digest: "sha256:mock" })],
+    ["turn.end", turnEnd("yielded", T3)],
+    ["agent.state", agentState("running", "yielded")],
+  ]
+  return list.map(([k, p], i) => envelope(i, k, p))
 }

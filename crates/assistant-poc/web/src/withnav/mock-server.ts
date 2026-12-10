@@ -4,7 +4,7 @@
  * Scenes: empty, streaming, tool, permission, proposal, live (each message plays the scripted turn; its permission waits
  * for a click).
  */
-import { MockStream, SESSION, afterPermission, envelope, ownerMessage, scenario, sessionStart, textDelta, turnEnd } from "./mock"
+import { MockStream, SESSION, afterPermission, longScenario, envelope, ownerMessage, scenario, sessionStart, textDelta, turnEnd } from "./mock"
 import type { Envelope } from "./types"
 
 const STATE = {
@@ -25,6 +25,7 @@ export function installMock(scene: string) {
     permission: all,
     proposal: [...all, ...afterPermission(all.length)],
     live: [envelope(0, "session.start", sessionStart())],
+    long: longScenario(),
   }
   // The shipped entry path, faked: connect names the session, the code is exchanged, the session is read, and
   // "Nouvelle conversation" creates another one with its own stream.

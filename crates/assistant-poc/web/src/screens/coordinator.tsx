@@ -17,8 +17,14 @@ import type { NewResult } from "../withnav/bootstrap"
 import { approvable, decideProposal, proposalOf, type ProposalStatus, type ToolProposal } from "../withnav/proposal"
 import type { Workflow } from "../api"
 import { openPermissions, type Item, type Permission, type SessionView, type ToolCall, type Turn } from "../withnav/reducer"
-import { describeTool, type Lookup } from "../withnav/toolLabel"
+import { alwaysFr, argList, describeTool, isFileTool, isKnownTool, parseToolName, permissionSentence, reasonFr, type Lookup } from "../withnav/toolLabel"
 import { useSessionStream, type StreamStatus } from "../withnav/useSessionStream"
+
+/**
+ * The one column the header, the conversation and the composer share, so their left and right edges line up: the
+ * panel's width less 32 px on each side (16 px on a narrow phone), at most 1200 px of content, centred.
+ */
+export const CHAT_COLUMN = "mx-auto w-full max-w-[calc(1200px+4rem)] px-4 @lg:px-8"
 
 /** Three starting points, one per kind of request; a click fills the composer, sending stays the owner's act. */
 export const EXAMPLES = [
@@ -54,8 +60,10 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
   const [stopping, setStopping] = useState(false)
   const seq = useRef(0)
   const input = useRef<HTMLTextAreaElement>(null)
-  const scroller = useRef<HTMLDivElement>(null)
+  // The whole main panel scrolls (its scrollbar at the panel's right edge); this chat only follows it.
+  const root = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
+  const panel = () => root.current?.closest("main") ?? null
   const running = view.activity === "running"
   const waiting = openPermissions(view)
   const replaying = status === "connecting" && view.lastSeq === null
@@ -84,9 +92,22 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
   }, [view])
   useEffect(() => { if (!running) setStopping(false) }, [running])
   useLayoutEffect(() => {
-    const el = scroller.current
+    const el = panel()
     if (el && pinned.current) el.scrollTop = el.scrollHeight
   }, [view, outgoing])
+  // Follows the newest content while the owner is at the bottom; scrolling up to read stops it until they come back.
+  useEffect(() => {
+    const el = panel()
+    if (!el) return
+    const onScroll = () => { pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96 }
+    el.addEventListener("scroll", onScroll, { passive: true })
+    // The app scrolls a newly opened screen to its top after this mounts; the chat opens on its latest message instead.
+    const frame = requestAnimationFrame(() => { el.scrollTop = el.scrollHeight })
+    // Content also grows without a new event (fonts, an unfolded block, the composer growing): stay at the bottom then too.
+    const grow = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { if (pinned.current) el.scrollTop = el.scrollHeight })
+    if (grow && root.current) grow.observe(root.current)
+    return () => { el.removeEventListener("scroll", onScroll); cancelAnimationFrame(frame); grow?.disconnect() }
+  }, [])
 
   const fill = (t: string) => { setText(t); setFormError(""); requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(t.length, t.length) }) }
   const submit = async () => {
@@ -131,8 +152,9 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
   const empty = !replaying && view.items.length === 0 && outgoing.length === 0
 
   return (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col px-3 pt-3 pb-3 @lg:px-5 @3xl:px-6 @3xl:pt-5">
-      <header className="flex items-center gap-3 pb-3">
+    <div ref={root} className="flex min-h-full shrink-0 flex-col">
+      <div className="sticky top-0 z-10 bg-background">
+      <header className={cn(CHAT_COLUMN, "flex items-center gap-3 py-3")}>
         <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-xl bg-nav/14 text-nav ring-1 ring-nav/20"><SparkleIcon weight="fill" className="size-5" /></span>
         <div className="flex min-w-0 flex-1 flex-col">
           <h1 className="m-0 font-heading text-lead font-semibold tracking-tight">Coordinateur</h1>
@@ -141,6 +163,8 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
         {onNew && <NewButton creating={creating} blocked={blocked} onStart={() => void startNew()} />}
         <LinkBadge status={status} onRetry={refused && onRepair ? onRepair : reconnect} retryLabel={refused && onRepair ? "Appairer de nouveau" : "Reconnecter"} />
       </header>
+      </div>
+      <div className={CHAT_COLUMN}>
       {newIssue && (
         <div role="alert" className={cn("m-0 mb-2 flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-meta [overflow-wrap:anywhere]", newIssue.kind === "unknown" ? "border-warn/50 bg-warn/8" : "border-destructive/50 bg-destructive/6")}>
           {newIssue.kind === "unknown" ? <QuestionIcon aria-hidden className="size-4 shrink-0 text-warn" /> : <WarningIcon aria-hidden className="size-4 shrink-0 text-destructive" />}
@@ -154,9 +178,9 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
       {stopped && view.activity !== "running" && <p className="m-0 mb-2 rounded-md border bg-muted/60 px-3 py-2 text-meta text-muted-foreground">Conversation arrêtée sur le serveur : son historique est affiché. Un nouveau message sera refusé tant que le serveur ne l’a pas rouverte.</p>}
       {error && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]"><WifiSlashIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />{error}</p>}
 
-      <section ref={scroller} aria-label="Conversation avec le coordinateur" aria-busy={running} tabIndex={0}
-        onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96 }}
-        className="relative -mx-1 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto rounded-lg px-1 py-3 outline-none [mask-image:linear-gradient(to_bottom,transparent,black_0.75rem,black_calc(100%-0.75rem),transparent)] focus-visible:ring-2 focus-visible:ring-ring/50">
+      </div>
+      <section aria-label="Conversation avec le coordinateur" aria-busy={running}
+        className={cn(CHAT_COLUMN, "flex flex-1 flex-col gap-5 py-3")}>
         {replaying ? <Loading rows={3} label="Lecture de la conversation" />
           : empty ? <EmptyState onPick={fill} />
             : <>
@@ -166,7 +190,8 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
       </section>
       <p role="status" className="sr-only">{status_}</p>
 
-      <form className="mt-2 flex flex-col gap-1.5" noValidate onSubmit={(e) => { e.preventDefault(); void submit() }}>
+      <div className="sticky bottom-0 z-10 bg-background">
+      <form className={cn(CHAT_COLUMN, "flex flex-col gap-1.5 pt-2 pb-3")} noValidate onSubmit={(e) => { e.preventDefault(); void submit() }}>
         <Label htmlFor="coordinator-composer" className="sr-only">Message au coordinateur</Label>
         <div className={cn("flex items-end gap-1.5 rounded-2xl border bg-card p-1.5 shadow-xs transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30", formError && "border-destructive")}>
           <Textarea id="coordinator-composer" ref={input} name="message" value={text} rows={1} enterKeyHint="send"
@@ -191,6 +216,7 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
           {running ? "Un message envoyé maintenant sera traité au tour suivant." : "Rien n’est fait sans trace : chaque action apparaît dans la conversation."}
         </p>
       </form>
+      </div>
     </div>
   )
 }
@@ -261,7 +287,7 @@ function EmptyState({ onPick }: { onPick: (t: string) => void }) {
 
 function OwnerBubble({ text, pending, note }: { text: string; pending?: Outgoing["status"]; note?: string }) {
   return (
-    <div className="coord-in flex max-w-[min(86%,36rem)] flex-col items-end gap-1 self-end">
+    <div className="coord-in flex max-w-[min(86%,48rem)] flex-col items-end gap-1 self-end">
       <span className="sr-only">Vous :</span>
       <div className={cn("rounded-2xl rounded-br-md bg-tint px-3.5 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]", pending && "opacity-75")}>{text}</div>
       {pending === "sending" && <span className="text-meta text-muted-foreground">Envoi…</span>}
@@ -308,7 +334,7 @@ function TurnView({ turn, view, connection }: { turn: Turn; view: SessionView; c
               const t = turn.reasoning[part.stepId]
               return t ? <Reasoning key={`r${i}`} text={t} live={turn.status === "running"} /> : null
             }
-            case "text": return <Markdown key={`t${i}`} text={part.text} className={cn("coord-md leading-relaxed [overflow-wrap:anywhere]", turn.status === "running" && i === lastText && i === turn.parts.length - 1 && "coord-streaming")} />
+            case "text": return <Markdown key={`t${i}`} text={part.text} className={cn("coord-md max-w-[90ch] leading-relaxed [overflow-wrap:anywhere]", turn.status === "running" && i === lastText && i === turn.parts.length - 1 && "coord-streaming")} />
             case "tools": return <ToolGroup key={`c${i}`} calls={part.calls.map((id) => view.tools[id]).filter((c): c is ToolCall => c !== undefined)} />
             case "permission": {
               const perm = view.permissions[part.requestId]
@@ -412,22 +438,23 @@ function ToolRow({ call }: { call: ToolCall }) {
 }
 
 /** What the held call would do, as webui's PermissionCard preview: the command, or the path and the lines it writes. */
-function preview(perm: Permission): { title: string; path?: string; lines: { kind: "add" | "del" | "ctx"; text: string }[]; extra?: string } {
+function preview(perm: Permission): { title: string; path?: string; lines: { kind: "add" | "del" | "ctx"; text: string }[]; extra?: string; args: unknown; parsed: boolean } {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let args: any
   try { args = JSON.parse(perm.arguments) } catch {
-    return { title: describeTool(perm.tool, undefined).label, lines: [{ kind: "ctx", text: perm.arguments }], extra: "Arguments raccourcis par le serveur : l’appel complet n’est pas affiché." }
+    return { title: describeTool(perm.tool, undefined).label, lines: [], args: undefined, parsed: false, extra: "Arguments raccourcis par le serveur : l’appel complet n’est pas affiché ici (voir Détails techniques)." }
   }
   const s = (key: string) => (typeof args?.[key] === "string" ? (args[key] as string) : "")
   const cap = (text: string) => text.split("\n").slice(0, 40)
-  switch (perm.tool) {
-    case "bash": return { title: "Exécuter une commande", lines: [{ kind: "ctx", text: `$ ${s("command")}` }] }
-    case "write": return { title: "Écrire un fichier", path: s("path"), lines: cap(s("content")).map((text) => ({ kind: "add", text: `+ ${text}` })) }
+  // The command and the written lines are what the owner judges, so they show for WithNav's shell and file tools only.
+  switch (isFileTool(perm.tool) ? perm.tool : "") {
+    case "bash": return { title: "Exécuter une commande", lines: [{ kind: "ctx", text: `$ ${s("command")}` }], args, parsed: true }
+    case "write": return { title: "Écrire un fichier", path: s("path"), lines: cap(s("content")).map((text) => ({ kind: "add", text: `+ ${text}` })), args, parsed: true }
     case "edit": return {
-      title: "Modifier un fichier", path: s("path"),
+      title: "Modifier un fichier", path: s("path"), args, parsed: true,
       lines: [...cap(s("old_string")).map((text) => ({ kind: "del" as const, text: `- ${text}` })), ...cap(s("new_string")).map((text) => ({ kind: "add" as const, text: `+ ${text}` }))],
     }
-    default: return { title: describeTool(perm.tool, args).label, lines: [{ kind: "ctx", text: JSON.stringify(args, null, 2) }] }
+    default: return { title: describeTool(perm.tool, args).label, lines: [], args, parsed: true }
   }
 }
 const PERM_ICON = { write: FilePlusIcon, edit: PencilSimpleIcon, bash: TerminalIcon } as const
@@ -445,13 +472,24 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
   const [error, setError] = useState<string | null>(null)
   const [closed, setClosed] = useState(false)
   const [message, setMessage] = useState("")
-  const status = useRef<HTMLDivElement>(null)
+  const summary = useRef<HTMLElement>(null)
+  const { app } = useStore()
+  const lookup: Lookup = {
+    task: (id) => { const t = app?.tasks.find((x) => String(x.id) === id); return t ? String(t.title) : null },
+    workflow: (id) => { const w = app?.workflows.find((x) => String(x.id) === id); return w ? String(w.name) : null },
+  }
   const view = preview(perm)
   const Icon = PERM_ICON[perm.tool as keyof typeof PERM_ICON] ?? ShieldWarningIcon
   const waiting = !perm.resolution
   const live = waiting && !sent && !closed
   const bytes = new TextEncoder().encode(message).length
-  useEffect(() => { if (!waiting) status.current?.focus({ preventScroll: true }) }, [waiting])
+  // Focus follows the card only when it resolves while shown (its buttons vanish); a card replayed already resolved from
+  // history takes no focus.
+  const wasWaiting = useRef(waiting)
+  useEffect(() => {
+    if (wasWaiting.current && !waiting) summary.current?.focus({ preventScroll: true })
+    wasWaiting.current = waiting
+  }, [waiting])
   const answer = async (decision: PermissionDecision) => {
     if (sending) return
     setSending(decision)
@@ -469,20 +507,66 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
   }
   const LABEL: Record<PermissionDecision, string> = { allow_once: "Autoriser une fois", allow_always: "Toujours autoriser", reject: "Refuser" }
   const title = view.title
+  const sentence = permissionSentence(perm.tool, view.args, lookup)
+  const reason = perm.reason ? reasonFr(perm.reason) ?? perm.reason : ""
+  // A known tool says what it does in its sentence; an unknown one lists its arguments briefly, never as raw JSON.
+  const list = isKnownTool(perm.tool) ? [] : argList(view.args)
+  // The folder (or a site) is where WithNav's own file, shell and web tools act; an MCP call's scope is not its own.
+  const local = parseToolName(perm.tool).server === null
+  const showScope = !!perm.scope.value && local && (perm.scope.kind === "origin" ? perm.tool === "fetch" : isFileTool(perm.tool))
+  const body = (
+    <>
+      {reason && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{reason}</p>}
+      {view.lines.length > 0 && (
+        <div className="max-h-56 overflow-auto rounded-md border bg-background/80 px-3 py-2 font-mono text-meta">
+          {view.lines.map((l, i) => <div key={i} className={cn("whitespace-pre-wrap [overflow-wrap:anywhere]", l.kind === "add" && "text-ok", l.kind === "del" && "text-destructive")}>{l.text || " "}</div>)}
+        </div>
+      )}
+      {list.length > 0 && (
+        <dl className="m-0 grid grid-cols-[minmax(5rem,auto)_minmax(0,1fr)] gap-x-3 gap-y-0.5 rounded-md border bg-background/80 px-3 py-2 text-meta">
+          {list.map((x, i) => <div key={i} className="contents"><dt className="text-muted-foreground [overflow-wrap:anywhere]">{x.key}</dt><dd className="m-0 [overflow-wrap:anywhere]">{x.value}</dd></div>)}
+        </dl>
+      )}
+      {view.extra && <p className="m-0 text-meta text-muted-foreground">{view.extra}</p>}
+      {showScope && <p className="m-0 text-meta text-muted-foreground"><span>{perm.scope.kind === "origin" ? "Site" : "Dossier"} : </span><code className="font-mono [overflow-wrap:anywhere]">{perm.scope.value}</code></p>}
+      <More label="Détails techniques">
+        <p>Outil : <code className="font-mono [overflow-wrap:anywhere]">{perm.tool}</code></p>
+        {perm.arguments && perm.arguments.trim() !== "{}" && (
+          <div><p>Arguments transmis :</p><pre className="m-0 max-h-56 overflow-auto rounded-md bg-code p-2.5 font-mono whitespace-pre-wrap text-code-foreground [overflow-wrap:anywhere]">{view.parsed ? pretty(view.args) : perm.arguments.slice(0, 4000)}</pre></div>
+        )}
+        {perm.reason && reason !== perm.reason && <p>Raison donnée par le serveur : <span className="[overflow-wrap:anywhere]">{perm.reason}</span></p>}
+        {perm.alwaysLabel !== undefined && <p>Règle « toujours » proposée : <code className="font-mono [overflow-wrap:anywhere]">{perm.alwaysLabel}</code></p>}
+      </More>
+    </>
+  )
+  if (!waiting) {
+    // Resolved: one line (what was decided, for which action), the details one click away. No action is offered.
+    const d = decisionOf(perm)
+    return (
+      <details className="group rounded-lg border bg-card/70 text-meta" aria-label={`Autorisation : ${d.text} · ${title}`}>
+        <summary ref={summary} className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-1.5 hover:bg-muted/50 [&::-webkit-details-marker]:hidden pointer-coarse:min-h-11">
+          {d.tone === "ok" ? <CheckCircleIcon aria-hidden weight="fill" className="size-4 shrink-0 text-ok" />
+            : d.tone === "no" ? <XCircleIcon aria-hidden weight="fill" className="size-4 shrink-0 text-destructive" />
+              : <ShieldWarningIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
+          <span className="min-w-0 flex-1 truncate"><span className="font-medium text-foreground">{d.text}</span><span className="text-muted-foreground"> · {title}</span></span>
+          <CaretDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none" />
+        </summary>
+        <div className="flex flex-col gap-2.5 border-t px-3 py-2.5">
+          {view.path && <p className="m-0 font-mono text-muted-foreground [overflow-wrap:anywhere]">{view.path}</p>}
+          {body}
+          <div role="status" className="rounded-md bg-muted/60 px-3 py-2 [overflow-wrap:anywhere]"><Outcome perm={perm} /></div>
+        </div>
+      </details>
+    )
+  }
   return (
     <article aria-label={`Autorisation : ${view.title}`} className={cn("flex flex-col gap-3 rounded-xl border p-4", waiting ? "border-warn/55 bg-warn/6 shadow-xs" : "bg-card")}>
       <div className="flex flex-wrap items-center gap-2">
         <Icon aria-hidden className={cn("size-5", waiting ? "text-warn" : "text-muted-foreground")} />
         <Pill tone={waiting ? "warn" : "muted"}>{waiting ? "Autorisation demandée" : "Autorisation"}</Pill>
       </div>
-      <h3 className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}{view.path && <span className="mt-0.5 block font-mono text-meta font-normal text-muted-foreground">{view.path}</span>}</h3>
-      {perm.reason && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{perm.reason}</p>}
-      <div className="max-h-56 overflow-auto rounded-md border bg-background/80 px-3 py-2 font-mono text-meta">
-        {view.lines.map((l, i) => <div key={i} className={cn("whitespace-pre-wrap [overflow-wrap:anywhere]", l.kind === "add" && "text-ok", l.kind === "del" && "text-destructive")}>{l.text || " "}</div>)}
-      </div>
-      {view.extra && <p className="m-0 text-meta text-muted-foreground">{view.extra}</p>}
-      {perm.scope.value && <p className="m-0 text-meta text-muted-foreground"><span>{perm.scope.kind === "origin" ? "Site" : "Dossier"} : </span><code className="font-mono [overflow-wrap:anywhere]">{perm.scope.value}</code></p>}
-      <More label="Détails techniques"><p>Outil : <code className="font-mono [overflow-wrap:anywhere]">{perm.tool}</code></p></More>
+      <h3 className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{sentence}</h3>
+      {body}
       {waiting && perm.review && <ReviewLine review={perm.review} />}
       {live ? (
         <>
@@ -491,7 +575,7 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
             {perm.alwaysLabel !== undefined && <Button variant="outline" disabled={!!sending} onClick={() => void answer("allow_always")} aria-label={`Toujours autoriser : ${title}`} className="min-h-10 pointer-coarse:min-h-11">{sending === "allow_always" && <Spinner />}Toujours autoriser</Button>}
             <Button variant="destructive" disabled={!!sending || bytes > REJECT_MAX} onClick={() => void answer("reject")} aria-label={`Refuser : ${title}`} className="min-h-10 pointer-coarse:min-h-11">{sending === "reject" && <Spinner />}Refuser</Button>
           </div>
-          {perm.alwaysLabel !== undefined && <p className="m-0 text-meta text-muted-foreground"><strong className="font-medium text-foreground">Toujours</strong> : {perm.alwaysLabel} — le serveur enregistre cette règle et ne redemandera plus.</p>}
+          {perm.alwaysLabel !== undefined && <p className="m-0 text-meta text-muted-foreground"><strong className="font-medium text-foreground">Toujours</strong> : {alwaysFr(perm.alwaysLabel)}.</p>}
           <label className="flex flex-col gap-1 text-meta text-muted-foreground">
             <span>Message avec le refus (facultatif)</span>
             <input value={message} disabled={!!sending} onChange={(e) => setMessage(e.target.value)} aria-invalid={bytes > REJECT_MAX || undefined}
@@ -506,12 +590,10 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
           )}
           {error && !unknown && <p role="alert" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{error}</p>}
         </>
-      ) : waiting ? (
+      ) : (
         <div role="status" className="rounded-md bg-muted/60 px-3 py-2 text-meta [overflow-wrap:anywhere]">
           {closed ? <span>{error}</span> : <span className="flex items-start gap-1.5"><Spinner className="mt-0.5 size-3.5 shrink-0" />Choix envoyé : « {LABEL[sent!]} ». En attente de la confirmation du serveur.</span>}
         </div>
-      ) : (
-        <div ref={status} tabIndex={-1} role="status" className="rounded-md bg-muted/60 px-3 py-2 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"><Outcome perm={perm} /></div>
       )}
     </article>
   )
@@ -521,6 +603,25 @@ function ReviewLine({ review }: { review: NonNullable<Permission["review"]> }) {
   const text = review.state === "reviewing" ? "La métacognition examine la demande…" : review.state === "wait" ? "La métacognition vous laisse décider." : review.state === "held" ? "Gardée pour vous : l’examen s’est arrêté." : review.state === "unavailable" ? "Pas d’examen automatique : à vous de décider." : ""
   if (!text) return null
   return <p className="m-0 text-meta text-muted-foreground">{text}{review.conclusion ? ` ${review.conclusion}` : ""}</p>
+}
+
+/**
+ * The resolved card's one line: what was decided, in a few words. An answer this page doesn't know is not dressed up as
+ * an allow or a refusal: it reads "Terminée", and the full outcome below gives the server's word.
+ */
+function decisionOf(perm: Permission): { text: string; tone: "ok" | "no" | "neutral" } {
+  if (perm.approvedBy === "metacognition" && perm.resolution?.startsWith("allow")) return { text: "Autorisé une fois par la métacognition", tone: "ok" }
+  switch (perm.resolution) {
+    case "allow_once": return { text: "Autorisé une fois", tone: "ok" }
+    case "allow_folder": return { text: `Autorisé pour ce ${perm.scope.kind === "origin" ? "site" : "dossier"}`, tone: "ok" }
+    case "allow_always": return perm.alwaysSaved === false ? { text: "Exécuté une fois, règle non enregistrée", tone: "no" } : { text: "Toujours autorisé", tone: "ok" }
+    case "allow_skill_machine": return { text: "Autorisé sur cette machine", tone: "ok" }
+    case "allow_config_session": return { text: "Autorisé pour cette session", tone: "ok" }
+    case "reject": case "deny": return { text: "Refusé", tone: "no" }
+    case "cancelled": return { text: "Annulée, rien d’autorisé", tone: "neutral" }
+    case "expired": return { text: "Expirée, rien d’autorisé", tone: "neutral" }
+    default: return { text: "Terminée", tone: "neutral" }
+  }
 }
 
 /** How the request ended, in the words of webui's Outcome. */

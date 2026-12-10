@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { App } from "../app"
+import { CHAT_COLUMN } from "../screens/coordinator"
 import { Markdown, safeHref } from "../lib/markdown"
 import { setConnection } from "./connection"
 import { DISCOVERY_PATH } from "./bootstrap"
@@ -484,6 +485,22 @@ describe("Coordinator chat: WithNav event stream", () => {
 // ── Conversation ────────────────────────────────────────────────────────────────────────────────────────────────
 
 describe("Coordinator chat: conversation", () => {
+  it("scrolls with the main panel: no scroll box of its own, one column for header, conversation and composer", async () => {
+    serve()
+    await openChat(scenario())
+    const main = screen.getByRole("main")
+    const header = main.querySelector("header")!
+    const form = main.querySelector("form")!
+    for (const el of [header, log(), form]) {
+      expect(el.className).toContain(CHAT_COLUMN)
+      expect(el.className).not.toMatch(/overflow-(y-)?auto|overflow-(y-)?scroll/)
+    }
+    expect(log().closest("main")).toBe(main)
+    expect(main.className).toContain("overflow-auto")
+    expect(CHAT_COLUMN).toContain("max-w-[calc(1200px+4rem)]")
+    expect(CHAT_COLUMN).toContain("@lg:px-8")
+  })
+
   it("shows three examples on an empty session; a click fills the composer and sends nothing", async () => {
     serve()
     await openChat()
@@ -522,7 +539,7 @@ describe("Coordinator chat: conversation", () => {
     expect(document.body.textContent).toContain("Autorisation demandée : write")
     expect(log().textContent).toContain(WRITE_ARGS.path)
     expect(screen.getByRole("button", { name: /^Toujours autoriser/ })).toBeTruthy()
-    expect(log().textContent).toContain("Toujours pour ce dossier")
+    expect(log().textContent).toContain("Toujours autoriser « Écriture d’un fichier » pour « ~/.assistant/* » dans ce projet, sans redemander")
   })
 
   it("keeps the message when the server refuses it, and never resends a lost one", async () => {
@@ -559,6 +576,112 @@ describe("Coordinator chat: conversation", () => {
 // ── Permissions ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 describe("Coordinator chat: permissions", () => {
+  it("states one French sentence per card, names the folder only for WithNav's file and shell tools, and masks credentials", async () => {
+    serve()
+    const folder = { scope: { kind: "folder", value: "/home/owner/.assistant" } }
+    await openChat([
+      envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
+      envelope(2, "permission.requested", permissionRequested("a", "mcp__thunderbird__listFolders", {}, folder)),
+      envelope(3, "permission.requested", permissionRequested("b", "mcp__thunderbird__searchMessages", { query: "facture", folderPath: "imap://owner@mail.example/INBOX" }, folder)),
+      envelope(4, "permission.requested", permissionRequested("c", "bash", { command: "ls ~/.assistant" }, folder)),
+      envelope(5, "permission.requested", permissionRequested("d", "mcp__crm__lookup", { customer: "Acme", api_token: "sk-live-123" }, folder)),
+    ])
+    const cards = screen.getAllByRole("article", { name: /^Autorisation/ })
+    const heads = cards.map((c) => c.querySelector("h3")!.textContent)
+    expect(heads).toEqual(["Lister les dossiers de ta messagerie (lecture seule)", "Chercher dans tes mails : « facture »", "Exécuter une commande", "Utiliser un outil de service connecté"])
+    const visible = (c: Element) => [...c.children].filter((x) => !x.matches("details")).map((x) => x.textContent).join(" ")
+    expect(visible(cards[0])).not.toContain("Dossier :")
+    expect(visible(cards[1])).not.toContain("Dossier :")
+    expect(visible(cards[1])).not.toContain("imap:")
+    expect(visible(cards[2])).toContain("Dossier : /home/owner/.assistant")
+    expect(visible(cards[2])).toContain("$ ls ~/.assistant")
+    expect(visible(cards[3])).not.toContain("Dossier :")
+    expect(visible(cards[3])).toContain("customerAcme")
+    expect(visible(cards[3])).toContain("api_token•••• (masqué)")
+    expect(visible(cards[3])).not.toContain("sk-live-123")
+    for (const c of cards) expect(visible(c)).not.toMatch(/[{}]|mcp__/)
+  })
+
+  it("says the server's known English reason and the Always rule in French, keeps both raw under Détails techniques, and hides an empty {}", async () => {
+    serve()
+    await openChat([
+      envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
+      envelope(2, "permission.requested", permissionRequested("p-tb", "mcp__thunderbird__listAccounts", {}, { reason: "no permission rule covers this call", always_label: "Always (global): mcp__thunderbird__listAccounts *" })),
+    ])
+    const card = screen.getByRole("article", { name: "Autorisation : Comptes de messagerie" })
+    const visible = [...card.children].filter((c) => !c.matches("details")).map((c) => c.textContent).join(" ")
+    expect(visible).toContain("Aucune règle ne couvre cette action")
+    expect(visible).toContain("Toujours autoriser « Comptes de messagerie » (Thunderbird), sans redemander")
+    expect(visible).not.toMatch(/no permission rule|Always \(|mcp__/)
+    expect(visible).not.toContain("{}")
+    expect(card.querySelector(".font-mono.text-meta.max-h-56, div.max-h-56")).toBeNull()
+    const details = card.querySelector("details")!
+    expect(details.textContent).toContain("Raison donnée par le serveur : no permission rule covers this call")
+    expect(details.textContent).toContain("Règle « toujours » proposée : Always (global): mcp__thunderbird__listAccounts *")
+    expect(details.textContent).toContain("Outil : mcp__thunderbird__listAccounts")
+  })
+
+  it("shows an unknown reason as the server wrote it, as text, and keeps meaningful arguments", async () => {
+    serve()
+    await openChat([
+      envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
+      envelope(2, "permission.requested", permissionRequested("p-x", "mcp__other__frob", { nested: { a: [1, { b: "<b>x</b>" }] } }, { reason: "Sensitive <script>alert(1)</script> access" })),
+    ])
+    const card = screen.getByRole("article", { name: "Autorisation : Action" })
+    expect(card.textContent).toContain("Sensitive <script>alert(1)</script> access")
+    expect(card.querySelector("script, b")).toBeNull()
+    // Primary view: a sentence and a short key: value list; the raw JSON only under Détails techniques.
+    const visible = [...card.children].filter((c) => !c.matches("details")).map((c) => c.textContent).join(" ")
+    expect(card.querySelector("h3")!.textContent).toBe("Utiliser un outil de service connecté")
+    expect(visible).toContain("nested1 champ")
+    expect(visible).not.toMatch(/[{}]|"b"/)
+    expect(card.querySelector("details")!.textContent).toContain("\"b\": \"<b>x</b>\"")
+    expect(card.textContent).not.toContain("Raison donnée par le serveur")
+  })
+
+  const resolvedRow = (name: RegExp) => screen.getByRole("group", { name })
+  it("folds a resolved permission to one line, decision then action, with the details one click away and no action", async () => {
+    serve()
+    const req = (id: string, tool: string, args: object) => envelope(0, "permission.requested", permissionRequested(id, tool, args))
+    let seq = 2
+    const cases: [string, string, object, object, string][] = [
+      ["bash", "allow_once", { command: "ls" }, {}, "Autorisé une fois · Exécuter une commande"],
+      ["write", "deny", { path: "/home/owner/.assistant/a.csv", content: "x" }, {}, "Refusé · Écrire un fichier"],
+      ["mcp__thunderbird__listAccounts", "allow_always", {}, { always_saved: false, always_error: "disque plein" }, "Exécuté une fois, règle non enregistrée · Comptes de messagerie"],
+      ["bash", "<img src=x onerror=alert(1)>", { command: "ls" }, {}, "Terminée · Exécuter une commande"],
+      ["bash", "cancelled", { command: "ls" }, {}, "Annulée, rien d’autorisé · Exécuter une commande"],
+    ]
+    await openChat([envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart())])
+    const before = document.activeElement
+    for (const [tool, resolution, args, extra, line] of cases) {
+      const id = `r-${seq}`
+      await push({ ...req(id, tool, args), seq: seq++ }, envelope(seq++, "permission.resolved", permissionResolved(id, resolution, extra)))
+      const row = resolvedRow(new RegExp(`^Autorisation : ${line.replace(/[()]/g, "\\$&")}$`))
+      expect(row.tagName).toBe("DETAILS")
+      expect((row as HTMLDetailsElement).open).toBe(false)
+      expect(row.querySelector(":scope > summary")!.textContent).toBe(line)
+      expect(within(row).queryAllByRole("button")).toHaveLength(0)
+    }
+    expect(log().querySelector("img")).toBeNull()
+    expect(log().textContent).toContain("Fin : « <img src=x onerror=alert(1)> ».")
+    // A card replayed already resolved takes no focus.
+    expect(document.activeElement).toBe(before)
+  })
+
+  it("keeps a pending permission large, then folds it and moves focus to its line when it resolves", async () => {
+    serve()
+    const all = scenario()
+    await openChat(all)
+    expect(screen.getByRole("article", { name: "Autorisation : Écrire un fichier" })).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /^Autoriser une fois/ }))
+    await settle()
+    await push(envelope(all.length, "permission.resolved", permissionResolved("perm-1", "allow_once", { approved_by: "captain" })))
+    expect(screen.queryByRole("article", { name: "Autorisation : Écrire un fichier" })).toBeNull()
+    const row = resolvedRow(/^Autorisation : Autorisé une fois · Écrire un fichier$/)
+    expect(document.activeElement).toBe(row.querySelector("summary"))
+    expect(screen.queryByRole("button", { name: /^Autoriser une fois/ })).toBeNull()
+  })
+
   it("answers once on an explicit click, bound to its call and turn, and says decided only on permission.resolved", async () => {
     serve()
     const all = scenario()

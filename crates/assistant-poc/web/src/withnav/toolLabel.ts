@@ -110,3 +110,125 @@ export function describeTool(name: string, args: unknown, lookup: Lookup = noLoo
   }
   return { label: "Action", summary: server ? "Outil d’un service connecté" : "Outil du coordinateur" }
 }
+
+/** The services the coordinator's MCP tools come from, by server id; any other server is named generically. */
+const SERVERS: Record<string, string> = { thunderbird: "Thunderbird", poc: "prototype" }
+export const serverLabel = (server: string) => (Object.hasOwn(SERVERS, server) ? SERVERS[server] : "service connecté")
+
+/**
+ * A permission request's reason in French when it is one the server writes in English and this page knows
+ * (crates/withnav-harness/src/permission/decide.rs); null for any other, which is then shown as the server wrote it.
+ */
+const REASONS: Record<string, string> = { "no permission rule covers this call": "Aucune règle ne couvre cette action" }
+export const reasonFr = (reason: string) => (Object.hasOwn(REASONS, reason.trim()) ? REASONS[reason.trim()] : null)
+
+/**
+ * The "Toujours" answer in plain French, from the server's label `Always (<scope>): <action> <resource>`
+ * (crates/withnav-harness/src/agent/authorize.rs always_label). Only one rule on a known tool is translated: several rules,
+ * another form or an unknown tool get a sentence that promises nothing beyond "the rule the server proposes". Global
+ * scope adds no words; a project or agent scope says it is limited to it.
+ */
+export function alwaysFr(label: string): string {
+  const generic = "Toujours autoriser selon la règle proposée par le serveur, sans redemander"
+  const m = /^Always \((global|project|agent)\): (\S+)(?: (.+))?$/.exec(label.trim())
+  if (!m || (m[3] ?? "").includes(";")) return generic
+  const [, scope, action, resource = ""] = m
+  const d = describeTool(action, undefined)
+  if (d.label === "Action") return generic
+  const { server } = parseToolName(action)
+  const where = server ? ` (${serverLabel(server)})` : ""
+  const what = resource && resource !== "*" ? ` pour « ${home(resource.trim())} »` : ""
+  const limit = scope === "project" ? " dans ce projet" : scope === "agent" ? " pour cet agent" : ""
+  return `Toujours autoriser « ${d.label} »${where}${what}${limit}, sans redemander`
+}
+
+/** WithNav's own file and shell tools: the only ones whose permission card names the folder they act in. */
+const FILE_TOOLS = new Set(["read", "write", "edit", "grep", "glob", "bash"])
+export const isFileTool = (name: string) => { const { server, tool } = parseToolName(name); return server === null && FILE_TOOLS.has(tool) }
+
+/** Whether this page knows the tool (so its permission sentence says what it does rather than listing arguments). */
+export function isKnownTool(name: string): boolean {
+  const { server, tool } = parseToolName(name)
+  return Object.hasOwn(PROTOTYPE, tool) || Object.hasOwn(THUNDERBIRD, tool) || (server === null && Object.hasOwn(WITHNAV, tool))
+}
+
+/**
+ * The permission card's sentence: the action and its object, built from the tool and its arguments with the same
+ * vocabulary as the tool rows. "(lecture seule)" is said only of calls that change nothing (Thunderbird's listings, the
+ * prototype's state and workflow list); never of a call that writes, classifies, sends or runs something.
+ */
+const SENTENCE: Record<string, (a: Args, l: Lookup) => string> = {
+  // Thunderbird (read tools only are admitted by the prototype).
+  listAccounts: () => "Lister tes comptes de messagerie (lecture seule)",
+  listFolders: (a) => (str(a, "folderPath") ? "Lister les sous-dossiers d’un dossier de ta messagerie (lecture seule)" : "Lister les dossiers de ta messagerie (lecture seule)"),
+  searchMessages: (a) => {
+    const q = str(a, "query")
+    if (q) return `Chercher dans tes mails : ${quote(q)}`
+    const from = day(str(a, "startDate")), to = day(str(a, "endDate"))
+    return `Chercher dans tes mails${from && to ? ` du ${from} au ${to}` : from ? ` depuis le ${from}` : to ? ` jusqu’au ${to}` : ""}`
+  },
+  getMessage: () => "Lire un mail",
+  // The prototype's tools.
+  state: () => "Lire l’état du prototype (lecture seule)",
+  workflow_list: () => "Lister les workflows (lecture seule)",
+  mail_read: (a) => {
+    const days = int(a, "days"), limit = int(a, "limit")
+    return `Lire et classer tes mails${days !== null ? ` des ${plural(days, "dernier jour", "derniers jours")}` : " récents"}${limit !== null ? ` (${limit} au plus)` : ""}`
+  },
+  mail_ask: (a) => (str(a, "question") ? `Poser une question sur tes mails : ${quote(str(a, "question"))}` : "Poser une question sur tes mails"),
+  workflow_propose: (a) => (str(a, "message") ? `Proposer un workflow : ${quote(str(a, "message"))}` : "Proposer un workflow"),
+  task_done: (a, l) => { const t = l.task(str(a, "task_id")); return t ? `Clôturer la tâche ${quote(t)}` : "Clôturer une tâche" },
+  task_reopen: (a, l) => { const t = l.task(str(a, "task_id")); return t ? `Rouvrir la tâche ${quote(t)}` : "Rouvrir une tâche" },
+  workflow_enable: (a, l) => { const w = l.workflow(str(a, "workflow_id")); return w ? `Réactiver le workflow ${quote(w)}` : "Réactiver un workflow" },
+  workflow_disable: (a, l) => { const w = l.workflow(str(a, "workflow_id")); return w ? `Mettre en pause le workflow ${quote(w)}` : "Mettre un workflow en pause" },
+  workflow_replay: (a, l) => {
+    const id = str(a, "workflow_id")
+    if (!id) return "Rejouer tous les workflows actifs sur les mails enregistrés"
+    const w = l.workflow(id)
+    return w ? `Rejouer le workflow ${quote(w)} sur les mails enregistrés` : "Rejouer un workflow sur les mails enregistrés"
+  },
+  transform: () => "Lancer un petit calcul local sur des données",
+}
+const WITHNAV_SENTENCE: Record<string, (a: Args) => string> = {
+  read: (a) => (str(a, "path") ? `Lire le fichier ${home(str(a, "path"))}` : "Lire un fichier"),
+  write: (a) => (str(a, "path") ? `Écrire le fichier ${home(str(a, "path"))}` : "Écrire un fichier"),
+  edit: (a) => (str(a, "path") ? `Modifier le fichier ${home(str(a, "path"))}` : "Modifier un fichier"),
+  grep: (a) => `Chercher ${quote(str(a, "pattern")) || "un texte"} dans les fichiers${str(a, "path") ? ` de ${home(str(a, "path"))}` : ""}`,
+  glob: (a) => (str(a, "pattern") ? `Chercher les fichiers ${quote(str(a, "pattern"))}` : "Chercher des fichiers"),
+  fetch: (a) => (origin(str(a, "url")) ? `Lire une page du site ${origin(str(a, "url"))}` : "Lire une page web"),
+  bash: () => "Exécuter une commande",
+  ask: (a) => (str(a, "question") ? `Te poser une question : ${quote(str(a, "question"))}` : "Te poser une question"),
+  skill: (a) => (str(a, "name") ? `Utiliser la compétence ${quote(str(a, "name"))}` : "Utiliser une compétence"),
+}
+
+export function permissionSentence(name: string, args: unknown, lookup: Lookup = noLookup): string {
+  const a: Args = args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Args) : {}
+  const { server, tool } = parseToolName(name)
+  try {
+    if (Object.hasOwn(SENTENCE, tool) && (Object.hasOwn(PROTOTYPE, tool) || Object.hasOwn(THUNDERBIRD, tool))) return SENTENCE[tool](a, lookup)
+    if (server === null && Object.hasOwn(WITHNAV_SENTENCE, tool)) return WITHNAV_SENTENCE[tool](a)
+  } catch { /* malformed arguments: generic below */ }
+  return server ? `Utiliser un outil de ${serverLabel(server)}` : "Utiliser un outil du coordinateur"
+}
+
+/** A key whose value may be a credential: its value is never shown, even in the short list. */
+const SECRET_KEY = /token|secret|passw|api[_-]?key|auth|credential|cookie|session|bearer|private/i
+
+/**
+ * An unknown tool's arguments as a short "key: value" list for the card's main view, never raw JSON: at most six keys,
+ * values cut to 60 characters, nested values summarised, and any key that looks like a credential masked. The raw JSON
+ * stays under Détails techniques.
+ */
+export function argList(args: unknown): { key: string; value: string }[] {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return []
+  return Object.entries(args as Args).slice(0, 6).map(([key, v]) => {
+    const k = cap(key.replace(/\s+/g, " "), 40)
+    if (SECRET_KEY.test(key)) return { key: k, value: "•••• (masqué)" }
+    const value = typeof v === "string" ? cap(v.replace(/\s+/g, " ").trim(), 60) || "(vide)"
+      : typeof v === "number" || typeof v === "boolean" ? String(v)
+        : v === null ? "(aucune)"
+          : Array.isArray(v) ? plural(v.length, "élément")
+            : `${plural(Object.keys(v as object).length, "champ")}`
+    return { key: k, value }
+  })
+}

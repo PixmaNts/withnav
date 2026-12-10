@@ -11,10 +11,16 @@ ROOT = Path(__file__).resolve().parents[2]
 WITHNAV_MEMBERS = frozenset({
     "withnav", "withnav-harness", "withnav-provider", "withnav-client-api",
     "withnav-client", "withnav-client-state", "withnav-tui", "instinct-flow",
+    "withnav-session-http",
 })
 ASSISTANT_MEMBERS = frozenset({
     "assistant", "assistant-api", "assistant-core", "assistant-engine",
     "assistant-n1-worker", "assistant-launcher",
+    # The proof-of-concept crates are assistant code: they may depend on the
+    # assistant crates, never the other way round.
+    "assistant-poc", "assistant-poc-app", "assistant-poc-coordinator",
+    "assistant-poc-engine", "assistant-poc-mail", "assistant-poc-model",
+    "assistant-poc-store",
 })
 IO_DEPENDENCIES = frozenset({"tokio", "reqwest", "rusqlite", "axum"})
 

@@ -55,14 +55,17 @@ function Layout() {
   }, [screen])
   const label = ITEMS.find((i) => i.id === screen)!.label
   useEffect(() => { document.title = `${label} — Assistant WithNav (prototype)` }, [label])
+  // One scroll container, the main panel. Both the shell and main are positioned: an absolutely positioned descendant
+  // (the many .sr-only labels) otherwise takes the page as its containing block, escapes main's overflow and makes the
+  // document itself scroll, a second scrollbar that pushes the banner and the header out of view (owner, 2026-12-10).
   return (
-    <div className="flex h-dvh overflow-hidden bg-background text-foreground">
+    <div className="relative flex h-dvh overflow-hidden bg-background text-foreground">
       <a href="#contenu" onClick={(e) => { e.preventDefault(); main.current?.focus() }} className="sr-only z-50 rounded-md bg-primary px-3 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2">Aller au contenu</a>
       <Sidebar screen={screen} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <NarrowHeader />
         <PrototypeBanner />
-        <main id="contenu" ref={main} tabIndex={-1} aria-label={label} className="@container flex min-h-0 flex-1 flex-col overflow-auto outline-none">
+        <main id="contenu" ref={main} tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 flex-1 flex-col overflow-auto outline-none">
           <Screen screen={screen} />
         </main>
         <Tabs screen={screen} />
@@ -174,7 +177,7 @@ function PrototypeBanner() {
         <button type="button" aria-expanded={open} aria-controls="proto-details" onClick={() => setOpen((o) => !o)}
           className="relative rounded px-1 text-accent-text underline underline-offset-4 after:absolute after:-inset-y-3 after:-inset-x-1 after:content-['']">{open ? "Moins" : "Détails"}</button>
       </p>
-      <ul id="proto-details" hidden={!open} className="m-0 mt-1 flex list-disc flex-col gap-0.5 pl-6 text-muted-foreground">
+      <ul id="proto-details" hidden={!open} className="m-0 mt-1 flex max-h-[35dvh] list-disc flex-col gap-0.5 overflow-y-auto pl-6 text-muted-foreground">
         <li>Boucle locale uniquement, <strong className="text-foreground">sans authentification</strong> : n’exposez pas ce port.</li>
         <li>Notifications et tâches viennent d’outils factices.</li>
         <li>Règles approuvées, mails lus, tâches, notifications et dernière trace sont enregistrés sur disque et rechargés au redémarrage. {transcript.status === "ready"

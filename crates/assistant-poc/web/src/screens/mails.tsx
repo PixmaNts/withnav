@@ -238,7 +238,7 @@ function MailTable({ mails }: { mails: Mail[] }) {
         {filter === "all" ? `${plural(mails.length, "mail")} affichés.` : `${shown.length} sur ${mails.length} : ${FILTERS[filter].label.toLowerCase()}.`}
       </p>
       {shown.length === 0 ? <p className="m-0 rounded-xl border border-dashed p-4 text-muted-foreground">Aucun mail dans cette catégorie.</p> : (
-      <div role="region" aria-labelledby="m-caption" tabIndex={0} className="mail-table @container max-h-[70dvh] overflow-y-auto rounded-xl border bg-card">
+      <div role="region" aria-labelledby="m-caption" className="mail-table @container rounded-xl border bg-card">
         <table>
           <caption id="m-caption" className="sr-only">Mails enregistrés et leur classement par le modèle{filter === "all" ? "" : ` : ${FILTERS[filter].label.toLowerCase()}`}</caption>
           <colgroup>

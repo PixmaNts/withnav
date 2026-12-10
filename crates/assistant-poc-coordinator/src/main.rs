@@ -7,7 +7,10 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use assistant_poc_coordinator::bridge::{self, BridgeLink};
-use assistant_poc_coordinator::{Coordinator, CoordinatorDirs, ModelBridge};
+use assistant_poc_coordinator::{
+    Coordinator, CoordinatorDirs, INSTINCT_URL_ENV, InstinctBridge, ModelBridge,
+    instinct_unavailable,
+};
 use withnav::server::owner::{OwnerLock, OwnerPaths, PROTOCOL, Record, generate_token};
 
 const PORT_ENV: &str = "ASSISTANT_POC_COORDINATOR_PORT";
@@ -65,6 +68,19 @@ async fn serve() -> anyhow::Result<()> {
             assistant_poc_model::KEY_ENV
         ),
         None => {}
+    }
+    if bridge.is_none() && InstinctBridge::from_env()?.is_some() {
+        eprintln!(
+            "assistant-poc-coordinator: {INSTINCT_URL_ENV} ignored: the decision model joins the \
+             catalogue written from {}",
+            assistant_poc_model::URL_ENV
+        );
+    }
+    if let Some(reason) = instinct_unavailable(&dirs) {
+        eprintln!(
+            "assistant-poc-coordinator: the permission flow has no decision model ({reason}); \
+             every call no written rule covers asks the owner"
+        );
     }
 
     let paths = owner_paths(&dirs)?;

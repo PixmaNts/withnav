@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use assistant_poc_coordinator::{
-    CONTRACT, Coordinator, CoordinatorDirs, ModelBridge, TOOLS, composition, prepare_settings,
+    CONTRACT, Coordinator, CoordinatorDirs, InstinctBridge, ModelBridge, TOOLS, composition,
+    instinct_unavailable, prepare_settings,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, method, path};
@@ -521,6 +522,48 @@ fn the_model_bridge_names_the_key_variable_and_refuses_an_unknown_url() {
     assert!(!catalog.contains("api_key\""), "{catalog}");
     assert!(ModelBridge::new("http://127.0.0.1:9/v1", "m").is_err());
     assert!(ModelBridge::new("http://127.0.0.1:9/v1/chat/completions", " ").is_err());
+}
+
+// Given the owner's decision model opted in beside the chat model
+// When the catalogue is written and config.json does or does not assign it to the Instinct layer
+// Then the decision model joins with the systemone API on its own provider and key variable, a
+//   chat URL is refused as its endpoint, and the layer resolves only once the owner assigns it
+#[test]
+fn the_decision_model_joins_the_catalogue_but_runs_only_once_assigned() {
+    assert!(InstinctBridge::new("http://127.0.0.1:9/v1/chat/completions", "d").is_err());
+    assert!(InstinctBridge::new("http://127.0.0.1:9/v1/systemone", " ").is_err());
+    let instinct = InstinctBridge::new("http://127.0.0.1:9/v1/systemone/", "d").unwrap();
+    assert_eq!(instinct.base_url, "http://127.0.0.1:9/v1");
+    let bridge = ModelBridge::new("http://127.0.0.1:9/v1/chat/completions", "m")
+        .unwrap()
+        .with_instinct(instinct.clone());
+    let catalog = bridge.catalog();
+    let model = &catalog["models"][instinct.alias()];
+    assert_eq!(model["api"], "systemone", "{catalog}");
+    assert_eq!(
+        catalog["providers"][model["provider"].as_str().unwrap()]["api_key_env"],
+        "ASSISTANT_POC_INSTINCT_API_KEY"
+    );
+    assert!(catalog["models"]["assistant-poc/m"].get("api").is_none());
+
+    let root = tempfile::tempdir().unwrap();
+    let dirs = CoordinatorDirs {
+        config_dir: root.path().join("config"),
+        data_dir: root.path().join("data"),
+        workspace: root.path().join("assistant"),
+    };
+    dirs.create().unwrap();
+    bridge.write(&dirs).unwrap();
+    prepare_settings(&dirs).unwrap();
+    let reason = instinct_unavailable(&dirs).expect("no layer assigned");
+    assert!(reason.contains("instinct"), "{reason}");
+    std::fs::write(
+        dirs.config_dir.join("config.json"),
+        json!({"default_agent": "coordinator", "layers": {"instinct": instinct.alias()}})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(instinct_unavailable(&dirs), None);
 }
 
 #[test]

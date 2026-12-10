@@ -200,25 +200,117 @@ pub struct ModelBridge {
     /// The provider base URL, the prototype's URL without its `/chat/completions`.
     pub base_url: String,
     pub model: String,
+    /// The owner's System One decision model, see [`InstinctBridge`]; `None` leaves the
+    /// catalogue without one.
+    pub instinct: Option<InstinctBridge>,
+}
+
+/// The provider name of the owner's System One decision model in the bridged catalogue.
+const INSTINCT_PROVIDER: &str = "assistant-poc-instinct";
+/// The System One decisions endpoint is `{base}/systemone`.
+const SYSTEMONE_SUFFIX: &str = "/systemone";
+/// The full URL of the owner's System One decisions endpoint (ending in `/systemone`).
+pub const INSTINCT_URL_ENV: &str = "ASSISTANT_POC_INSTINCT_URL";
+/// The decision model's name at that endpoint.
+pub const INSTINCT_MODEL_ENV: &str = "ASSISTANT_POC_INSTINCT_MODEL";
+/// The variable the harness reads the decision endpoint's key from when it sends a request.
+pub const INSTINCT_KEY_ENV: &str = "ASSISTANT_POC_INSTINCT_API_KEY";
+
+/// The owner's opt-in System One decision model (`ASSISTANT_POC_INSTINCT_URL`,
+/// `ASSISTANT_POC_INSTINCT_MODEL`), added to the bridged catalogue with the `systemone` API.
+///
+/// WithNav's permission flow judges a call with no written rule through the Instinct layer,
+/// which speaks only the System One decisions API (ADR 0003). Without such a model the flow
+/// runs, fails with a provider error and falls back to the rules, so every call no rule covers
+/// asks the owner (observed 2026-12 on a read-only Thunderbird `listAccounts` and a bash `ls`).
+/// The chat model is never used in its place: the layer is only enabled when the owner also
+/// assigns it in `config.json` (`"layers": {"instinct": "<alias>"}`, see [`Self::alias`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstinctBridge {
+    /// The provider base URL, the endpoint without its `/systemone`.
+    pub base_url: String,
+    pub model: String,
+}
+
+impl InstinctBridge {
+    /// `None` when either variable is unset or blank; an error when the URL is not a System One
+    /// endpoint, since guessing its base would send the key elsewhere.
+    pub fn from_env() -> anyhow::Result<Option<Self>> {
+        match (env_value(INSTINCT_URL_ENV), env_value(INSTINCT_MODEL_ENV)) {
+            (Some(url), Some(model)) => Self::new(&url, &model).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn new(systemone_url: &str, model: &str) -> anyhow::Result<Self> {
+        let trimmed = systemone_url.trim_end_matches('/');
+        let Some(base) = trimmed.strip_suffix(SYSTEMONE_SUFFIX) else {
+            bail!("{INSTINCT_URL_ENV} must end with {SYSTEMONE_SUFFIX}");
+        };
+        if base.is_empty() || model.trim().is_empty() {
+            bail!("the decision model needs a URL and a model name");
+        }
+        Ok(Self {
+            base_url: base.to_owned(),
+            model: model.trim().to_owned(),
+        })
+    }
+
+    /// The decision model's alias in [`ModelBridge::catalog`], the value `layers.instinct`
+    /// names.
+    pub fn alias(&self) -> String {
+        format!("{INSTINCT_PROVIDER}/{}", self.model)
+    }
+}
+
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// Why the permission flow has no decision model in this configuration, or `None` when the
+/// Instinct layer resolves. Without one, every call no written rule covers asks the owner.
+pub fn instinct_unavailable(dirs: &CoordinatorDirs) -> Option<String> {
+    let models = match withnav::provider::config::load_models(
+        Some(&dirs.models_path()),
+        &dirs.workspace,
+        &dirs.config_dir,
+    ) {
+        Ok((models, _)) => models,
+        Err(error) => return Some(error.to_string()),
+    };
+    withnav::provider::layers::assigned(
+        &models,
+        &dirs.config_dir,
+        withnav::provider::assignments::Layer::Instinct,
+    )
+    .err()
+    .map(|error| error.to_string())
 }
 
 impl ModelBridge {
     /// `None` when either variable is unset or blank; an error when the URL is not a
     /// chat-completions endpoint, since guessing its base would send the key elsewhere.
+    /// The owner's decision model joins from [`InstinctBridge::from_env`].
     pub fn from_env() -> anyhow::Result<Option<Self>> {
-        let get = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
-        };
-        match (
-            get(assistant_poc_model::URL_ENV),
-            get(assistant_poc_model::NAME_ENV),
+        let bridge = match (
+            env_value(assistant_poc_model::URL_ENV),
+            env_value(assistant_poc_model::NAME_ENV),
         ) {
-            (Some(url), Some(model)) => Self::new(&url, &model).map(Some),
-            _ => Ok(None),
-        }
+            (Some(url), Some(model)) => Self::new(&url, &model)?,
+            _ => return Ok(None),
+        };
+        Ok(Some(match InstinctBridge::from_env()? {
+            Some(instinct) => bridge.with_instinct(instinct),
+            None => bridge,
+        }))
+    }
+
+    pub fn with_instinct(mut self, instinct: InstinctBridge) -> Self {
+        self.instinct = Some(instinct);
+        self
     }
 
     pub fn new(chat_url: &str, model: &str) -> anyhow::Result<Self> {
@@ -235,6 +327,7 @@ impl ModelBridge {
         Ok(Self {
             base_url: base.to_owned(),
             model: model.trim().to_owned(),
+            instinct: None,
         })
     }
 
@@ -243,9 +336,10 @@ impl ModelBridge {
         format!("{PROVIDER}/{}", self.model)
     }
 
-    /// The catalogue: one provider whose key is read from `ASSISTANT_POC_API_KEY`, one model.
+    /// The catalogue: one provider whose key is read from `ASSISTANT_POC_API_KEY`, one chat
+    /// model, and the owner's decision model on its own provider when [`Self::instinct`] is set.
     pub fn catalog(&self) -> Value {
-        json!({
+        let mut catalog = json!({
             "providers": {PROVIDER: {
                 "base_url": self.base_url,
                 "api_key_env": assistant_poc_model::KEY_ENV,
@@ -258,7 +352,21 @@ impl ModelBridge {
                 "supports_tools": true,
                 "variants": {},
             }},
-        })
+        });
+        if let Some(instinct) = &self.instinct {
+            catalog["providers"][INSTINCT_PROVIDER] = json!({
+                "base_url": instinct.base_url,
+                "api_key_env": INSTINCT_KEY_ENV,
+                "headers": {},
+            });
+            catalog["models"][instinct.alias()] = json!({
+                "provider": INSTINCT_PROVIDER,
+                "model": instinct.model,
+                "api": "systemone",
+                "supports_tools": false,
+            });
+        }
+        catalog
     }
 
     /// Writes [`Self::catalog`] as the coordinator's `models.json` (0600, atomic rename).

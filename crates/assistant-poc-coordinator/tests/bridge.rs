@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use assistant_poc_app::test_support::{Harness, NOW};
 use assistant_poc_coordinator::bridge::{self, BridgeLink};
-use assistant_poc_coordinator::{Coordinator, CoordinatorDirs, ModelBridge, n1};
+use assistant_poc_coordinator::{Coordinator, CoordinatorDirs, InstinctBridge, ModelBridge, n1};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -22,6 +22,7 @@ const MARKER: &str = "Marqueur-du-pont-7Q4";
 
 struct Fixture {
     _root: tempfile::TempDir,
+    dirs: CoordinatorDirs,
     harness: Harness,
     workspace: PathBuf,
     base: String,
@@ -42,16 +43,18 @@ impl Fixture {
         thunderbird: Option<Value>,
         n1_prefix: Option<&str>,
     ) -> Self {
-        Self::start_full(provider, thunderbird, n1_prefix, None).await
+        Self::start_full(provider, thunderbird, n1_prefix, None, None).await
     }
 
     /// `owner_mcp`: the `mcp` object written to the coordinator's `config.json`, the owner's
-    /// own servers; each one is awaited until ready.
+    /// own servers; each one is awaited until ready. `instinct`: a System One endpoint URL whose
+    /// decision model joins the catalogue and is assigned to `layers.instinct` in `config.json`.
     async fn start_full(
         provider: &MockServer,
         thunderbird: Option<Value>,
         n1_prefix: Option<&str>,
         owner_mcp: Option<Value>,
+        instinct: Option<String>,
     ) -> Self {
         let root_dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(root_dir.path()).unwrap();
@@ -66,12 +69,17 @@ impl Fixture {
             .and_then(Value::as_object)
             .map(|servers| servers.keys().cloned().collect())
             .unwrap_or_default();
-        if let Some(servers) = owner_mcp {
-            std::fs::write(
-                dirs.config_dir.join("config.json"),
-                json!({"default_agent": "coordinator", "mcp": servers}).to_string(),
-            )
-            .unwrap();
+        let instinct =
+            instinct.map(|url| InstinctBridge::new(&url, "fake-decision-model").unwrap());
+        if owner_mcp.is_some() || instinct.is_some() {
+            let mut config = json!({"default_agent": "coordinator"});
+            if let Some(servers) = owner_mcp {
+                config["mcp"] = servers;
+            }
+            if let Some(instinct) = &instinct {
+                config["layers"] = json!({"instinct": instinct.alias()});
+            }
+            std::fs::write(dirs.config_dir.join("config.json"), config.to_string()).unwrap();
         }
 
         // The prototype side: its App, and the bridge over that same instance.
@@ -88,8 +96,14 @@ impl Fixture {
             "fake-model",
         )
         .unwrap();
+        let model = match instinct {
+            Some(instinct) => model.with_instinct(instinct),
+            None => model,
+        };
         model.write(&dirs).unwrap();
         withnav::provider::auth::set_key(&dirs.config_dir, "assistant-poc", FAKE_KEY).unwrap();
+        withnav::provider::auth::set_key(&dirs.config_dir, "assistant-poc-instinct", FAKE_KEY)
+            .unwrap();
         let mut link =
             BridgeLink::new(poc_port, bridge::load_or_create_token(&dirs).unwrap()).unwrap();
         let expect_thunderbird = thunderbird.is_some();
@@ -120,6 +134,7 @@ impl Fixture {
         tokio::spawn(coordinator.serve(listener, std::future::pending()));
         let fixture = Self {
             _root: root_dir,
+            dirs: dirs.clone(),
             harness,
             workspace,
             base: format!("http://{bind}"),
@@ -891,6 +906,7 @@ async fn an_owner_mcp_server_joins_the_builtin_ones_behind_the_owners_permission
         Some(json!({"type": "http", "url": format!("http://127.0.0.1:{port}/mcp")})),
         Some(&prefix),
         Some(owner_files_server()),
+        None,
     )
     .await;
 
@@ -984,4 +1000,279 @@ async fn owner_mcp_servers_that_cannot_be_admitted_stop_the_coordinator() {
             assert!(!error.contains(SECRET), "{error}");
         }
     }
+}
+
+/// Serves [`FakeThunderbird`] on a loopback port and returns its declaration.
+async fn fake_thunderbird() -> Value {
+    use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService,
+    };
+    let service: StreamableHttpService<FakeThunderbird, LocalSessionManager> =
+        StreamableHttpService::new(
+            || Ok(FakeThunderbird),
+            Default::default(),
+            StreamableHttpServerConfig::default(),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().nest_service("/mcp", service)).await
+    });
+    json!({"type": "http", "url": format!("http://127.0.0.1:{port}/mcp")})
+}
+
+/// A System One endpoint that answers `read_only` with `read_only` and every other question
+/// with 0: only the "whole call only inspects information" branch of the built-in permission
+/// flow can allow.
+async fn fake_systemone(read_only: f64) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let answers: serde_json::Map<String, Value> = body["questions"]
+                .as_object()
+                .map(|questions| {
+                    questions
+                        .keys()
+                        .map(|id| {
+                            let noul = if id == "read_only" { read_only } else { 0.0 };
+                            (id.clone(), json!({"type": "noul", "noul": noul}))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            ResponseTemplate::new(200).set_body_json(json!({"answers": answers}))
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The permission decision WithNav attached to the turn's tool call.
+fn permission_gate(frames: &[(String, Value)]) -> Value {
+    frames
+        .iter()
+        .find(|(kind, _)| kind == "tool.pre_call")
+        .map(|(_, v)| v["payload"]["permission_gate"].clone())
+        .unwrap_or_else(|| panic!("no tool.pre_call: {frames:?}"))
+}
+
+impl Fixture {
+    /// One turn whose model calls a tool, run until it ends without the owner: the frames and
+    /// the tool message the model got back.
+    async fn unattended_turn(
+        &self,
+        provider: &MockServer,
+        marker: &str,
+    ) -> (Vec<(String, Value)>, String) {
+        let id = self.create_session().await;
+        self.say(&id, marker).await;
+        let frames = self
+            .events(&id, |f| has(f, "permission.requested") || finished(f))
+            .await;
+        let tool_message = chat_requests(provider)
+            .await
+            .iter()
+            .filter(|r| r.to_string().contains(marker))
+            .flat_map(|r| r["messages"].as_array().cloned().unwrap_or_default())
+            .find(|m| m["role"] == "tool")
+            .map(|m| m["content"].to_string())
+            .unwrap_or_default();
+        (frames, tool_message)
+    }
+
+    /// The built-in permission flow's run records, awaited until `count` are written.
+    async fn permission_runs(&self, count: usize) -> Vec<Value> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let runs: Vec<Value> = std::fs::read_dir(self.dirs.data_dir.join("flows/runs"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|dir| std::fs::read_to_string(dir.path().join("runs.jsonl")).ok())
+                .flat_map(|text| {
+                    text.lines()
+                        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                        .collect::<Vec<_>>()
+                })
+                .filter(|run| run["flow_name"] == "permission-default")
+                .collect();
+            if runs.len() >= count {
+                return runs;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "only {} permission runs: {runs:?}",
+                runs.len()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+// Given a coordinator whose catalogue holds only the chat model and whose config.json assigns no
+//   Instinct layer, with a Thunderbird server
+// When its model calls the read-only `listAccounts`, then a bash `ls`
+// Then the permission flow runs for both, fails as provider_error with the unavailable client,
+//   and falls back to the rules: the owner is asked for each, "no permission rule covers this
+//   call", and no answer is invented
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_decision_model_read_only_calls_ask_the_owner() {
+    let provider = MockServer::start().await;
+    script(
+        &provider,
+        "MARK_NO_INSTINCT_TB",
+        "mcp__thunderbird__listAccounts",
+    )
+    .await;
+    script_with(
+        &provider,
+        "MARK_NO_INSTINCT_LS",
+        "bash",
+        json!({"command": "ls"}),
+    )
+    .await;
+    let fixture = Fixture::start_with(&provider, Some(fake_thunderbird().await), None).await;
+
+    for (marker, tool) in [
+        ("MARK_NO_INSTINCT_TB", "mcp__thunderbird__listAccounts"),
+        ("MARK_NO_INSTINCT_LS", "bash"),
+    ] {
+        let (asked, _) = fixture.turn(&provider, marker, tool, "reject").await;
+        assert_eq!(asked["payload"]["tool"], tool, "{asked}");
+        assert_eq!(
+            asked["payload"]["reason"], "no permission rule covers this call",
+            "{asked}"
+        );
+    }
+    let runs = fixture.permission_runs(2).await;
+    for run in &runs {
+        assert_eq!(run["identity"]["model"], "unavailable", "{run}");
+        assert_eq!(run["failure"]["kind"], "provider_error", "{run}");
+    }
+    assert!(
+        chat_requests(&provider)
+            .await
+            .iter()
+            .all(|r| r.get("questions").is_none()),
+        "the chat model was sent a decision request"
+    );
+}
+
+// Given a coordinator whose catalogue holds the owner's System One decision model (opted in) and
+//   whose config.json assigns it to the Instinct layer
+// When its model calls the read-only `listAccounts`, then a bash `ls`, and the decision model
+//   judges each call read-only
+// Then both run without asking the owner, the decision endpoint was asked, and the chat
+//   endpoint never got a decision request
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opted_in_decision_model_lets_the_permission_flow_allow_reads() {
+    let provider = MockServer::start().await;
+    let systemone = fake_systemone(0.95).await;
+    script(
+        &provider,
+        "MARK_INSTINCT_TB",
+        "mcp__thunderbird__listAccounts",
+    )
+    .await;
+    script_with(
+        &provider,
+        "MARK_INSTINCT_LS",
+        "bash",
+        json!({"command": "ls"}),
+    )
+    .await;
+    let fixture = Fixture::start_full(
+        &provider,
+        Some(fake_thunderbird().await),
+        None,
+        None,
+        Some(format!("{}/v1/systemone", systemone.uri())),
+    )
+    .await;
+
+    let (frames, result) = fixture.unattended_turn(&provider, "MARK_INSTINCT_TB").await;
+    assert!(!has(&frames, "permission.requested"), "{frames:?}");
+    assert_eq!(permission_gate(&frames)["flow_verdict"], "allow");
+    assert!(result.contains("THUNDERBIRD_listAccounts"), "{result}");
+    let (frames, result) = fixture.unattended_turn(&provider, "MARK_INSTINCT_LS").await;
+    assert!(!has(&frames, "permission.requested"), "{frames:?}");
+    assert_eq!(permission_gate(&frames)["flow_verdict"], "allow");
+    assert!(!result.contains("permission_denied"), "{result}");
+
+    let runs = fixture.permission_runs(2).await;
+    for run in &runs {
+        assert_eq!(
+            run["identity"]["model"], "assistant-poc-instinct/fake-decision-model",
+            "{run}"
+        );
+        assert!(run["failure"].is_null(), "{run}");
+    }
+    let decisions = systemone.received_requests().await.unwrap();
+    assert!(!decisions.is_empty());
+    for request in &decisions {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["model"], "fake-decision-model");
+    }
+    assert!(
+        provider
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| !r.url.path().ends_with("/systemone")),
+        "a decision request reached the chat endpoint"
+    );
+}
+
+// Given the opted-in decision model, which would judge any call read-only, and a deny rule the
+//   owner wrote for bash
+// When the coordinator's model calls a bash `ls`
+// Then the written deny is final: the call is refused without asking and never runs
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_written_deny_stays_final_with_a_decision_model() {
+    let provider = MockServer::start().await;
+    let systemone = fake_systemone(0.95).await;
+    script_with(
+        &provider,
+        "MARK_INSTINCT_DENY",
+        "bash",
+        json!({"command": "ls"}),
+    )
+    .await;
+    let fixture = Fixture::start_full(
+        &provider,
+        None,
+        None,
+        None,
+        Some(format!("{}/v1/systemone", systemone.uri())),
+    )
+    .await;
+    let added = fixture
+        .post(
+            "/v1/permissions/rules",
+            &json!({"action": "bash", "resource": "*", "effect": "deny", "scope": "global"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(added.status(), 201, "{:?}", added.text().await);
+
+    let (frames, result) = fixture
+        .unattended_turn(&provider, "MARK_INSTINCT_DENY")
+        .await;
+    assert!(!has(&frames, "permission.requested"), "{frames:?}");
+    let gate = permission_gate(&frames);
+    assert_eq!(gate["source"], "rule", "{gate}");
+    assert_eq!(gate["effect"], "deny", "{gate}");
+    assert!(gate["flow_verdict"].is_null(), "{gate}");
+    let ran = frames
+        .iter()
+        .find(|(kind, _)| kind == "tool.post_call")
+        .map(|(_, v)| v["payload"]["status"].clone());
+    assert_eq!(ran, Some(json!("denied")), "{frames:?}");
+    assert!(systemone.received_requests().await.unwrap().is_empty());
+    assert!(result.contains("denied"), "{result}");
 }

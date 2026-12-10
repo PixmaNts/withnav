@@ -39,13 +39,13 @@ fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
 }
 
-fn configure_provider(dirs: &AssistantDirs, server: &MockServer) {
+fn configure_provider(dirs: &AssistantDirs, base: &str) {
     dirs.create().unwrap();
     std::fs::write(
         dirs.models_path(),
         json!({
             "providers": {"mock": {
-                "base_url": format!("{}/v1", server.uri()),
+                "base_url": format!("{base}/v1"),
                 "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET",
                 "headers": {},
                 "connect_timeout_ms": 2000,
@@ -85,14 +85,20 @@ fn reply(first: &str, second: &str) -> ResponseTemplate {
 
 impl Host {
     async fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
         let provider = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(reply("Bonjour ", "propriétaire."))
             .mount(&provider)
             .await;
-        configure_provider(&dirs, &provider);
+        let base = provider.uri();
+        Self::with_provider(provider, &base).await
+    }
+
+    /// A host whose model is served at `base`; `provider` records what reached the mock.
+    async fn with_provider(provider: MockServer, base: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        configure_provider(&dirs, base);
         let engine_db = dirs.data_dir.join("engine.db");
         std::fs::write(demo::marker(&engine_db), "demo\n").unwrap();
         demo::seed(&engine_db, SystemTime::now()).await.unwrap();
@@ -780,5 +786,140 @@ async fn a_refused_model_choice_is_a_conflict_problem() {
     assert_eq!(accepted.status(), StatusCode::OK);
     let accepted = json_body(accepted).await;
     assert_eq!(accepted["ok"], true, "{accepted}");
+    host.personas.close().await;
+}
+
+/// A model endpoint that streams its first delta, then holds the rest of the reply until
+/// `release` is notified: a client can drop its stream between the two.
+struct HeldProvider {
+    base: String,
+    release: std::sync::Arc<tokio::sync::Notify>,
+    turns: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl HeldProvider {
+    async fn start(first: &'static str, rest: &'static str) -> Self {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let release = std::sync::Arc::new(tokio::sync::Notify::new());
+        let turns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (held, counted) = (release.clone(), turns.clone());
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (held, counted) = (held.clone(), counted.clone());
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buffer = [0u8; 8192];
+                    let body_start = loop {
+                        let n = socket.read(&mut buffer).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buffer[..n]);
+                        if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break at + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&request[..body_start]).to_lowercase();
+                    let length: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .map_or(0, |v| v.trim().parse().unwrap());
+                    while request.len() < body_start + length {
+                        let n = socket.read(&mut buffer).await.unwrap();
+                        request.extend_from_slice(&buffer[..n]);
+                    }
+                    if !head.starts_with("post") {
+                        let _ = socket
+                            .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                            .await;
+                        return;
+                    }
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let chunk = |text: &str, finish: Value| {
+                        let chunk = json!({"choices": [{"index": 0, "finish_reason": finish, "delta": {"content": text}}]});
+                        format!("data: {chunk}\n\n")
+                    };
+                    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                    socket.write_all(head.as_bytes()).await.unwrap();
+                    socket
+                        .write_all(chunk(first, Value::Null).as_bytes())
+                        .await
+                        .unwrap();
+                    socket.flush().await.unwrap();
+                    held.notified().await;
+                    let end = format!("{}data: [DONE]\n\n", chunk(rest, json!("stop")));
+                    socket.write_all(end.as_bytes()).await.unwrap();
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        Self {
+            base,
+            release,
+            turns,
+        }
+    }
+}
+
+// Given a conversation whose reply is held after its first delta
+// When the owner's browser drops the stream after that delta, the turn finishes while nobody
+//   listens, and the browser reconnects from the last event it applied
+// Then the reconnect replays the committed reply exactly once, carries no partial text, and the
+//   provider ran one turn
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_finished_offline_is_replayed_once_on_reconnect() {
+    let held = HeldProvider::start("Bonjour ", "propriétaire.").await;
+    let host = Host::with_provider(MockServer::start().await, &held.base).await;
+    let id = host.create(json!({})).await;
+    assert_eq!(host.say(&id, "Bonjour").await.status(), StatusCode::OK);
+    let live = host
+        .frames(&id, None, |f| f.kind() == Some("llm.delta"))
+        .await;
+    assert_eq!(live.last().unwrap().kind(), Some("llm.delta"));
+    // nav's framing: every frame carries its `seq` as its id, the live-only delta included,
+    // and a browser resumes from the last id it applied.
+    let applied = live.last().unwrap().id.expect("the delta's seq");
+    // The stream is dropped; the turn finishes with nobody listening.
+    held.release.notify_one();
+    let session = id.parse().unwrap();
+    let mut idle = false;
+    for _ in 0..100 {
+        let summary = host.service().session_summary(session).await.unwrap();
+        if summary.actor_state == "idle" && summary.current_seq > applied + 1 {
+            let kinds = stored_kinds(&host, &id).await;
+            if kinds.iter().any(|k| k == "turn.end") {
+                idle = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(idle, "the turn finished offline");
+    // The conversation is live, so its stream stays open: read the replay up to the turn's end.
+    let replay = host
+        .frames(&id, Some(applied), |f| f.kind() == Some("turn.end"))
+        .await;
+    assert!(
+        replay.iter().all(|f| f.id.is_some_and(|seq| seq > applied)),
+        "{replay:?}"
+    );
+    assert!(
+        replay.iter().all(|f| f.kind() != Some("llm.delta")),
+        "{replay:?}"
+    );
+    let replies: Vec<_> = replay
+        .iter()
+        .filter(|f| f.kind() == Some("llm.response"))
+        .collect();
+    assert_eq!(replies.len(), 1, "{replay:?}");
+    let committed = serde_json::to_string(&replies[0].data).unwrap();
+    assert!(committed.contains("Bonjour propriétaire."), "{committed}");
+    let whole =
+        serde_json::to_string(&replay.iter().map(|f| f.data.clone()).collect::<Vec<_>>()).unwrap();
+    assert_eq!(whole.matches("Bonjour propriétaire.").count(), 1, "{whole}");
+    assert_eq!(held.turns.load(std::sync::atomic::Ordering::SeqCst), 1);
     host.personas.close().await;
 }

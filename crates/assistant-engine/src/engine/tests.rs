@@ -473,3 +473,19 @@ fn reopening_shows_the_same_workflows_runs_and_outputs() {
     assert_eq!(reopened.runs(&RunQuery::default()).unwrap(), all);
     assert_eq!(reopened.run(&format!("event:1:{MATIN}")).unwrap(), run);
 }
+
+#[test]
+fn a_long_path_is_bounded_and_marked_truncated() {
+    let (_dir, engine) = seeded();
+    let run = format!("event:1:{MATIN}");
+    runtime().block_on(engine.store.execute_batch_for_test(format!(
+        "INSERT INTO node_result(run_id,node_id,iteration)
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<205)
+         SELECT '{run}','more',i FROM n"
+    )));
+    let detail = engine.run(&run).unwrap().unwrap();
+    assert_eq!(detail.path.len(), 200);
+    assert!(detail.truncated);
+    assert_eq!(detail.path[0].node_id, "morning_check");
+    assert_eq!(detail.path[199].iteration, 199);
+}

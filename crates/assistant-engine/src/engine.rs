@@ -214,7 +214,8 @@ impl Engine {
 
     /// One run: its path in commit order (structure only), its outputs and its effects.
     pub fn run(&self, id: &str) -> Result<Option<RunDetail>, EngineError> {
-        let Some(record) = self.store.run_detail(id.to_owned())? else {
+        // One node past the bound, so the projection can say the path was cut.
+        let Some(record) = self.store.run_detail(id.to_owned(), PATH_LIMIT + 1)? else {
             return Ok(None);
         };
         let state = RUN_STATES

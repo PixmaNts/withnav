@@ -169,8 +169,13 @@ impl Store {
         })
     }
 
-    /// One run with its finished nodes in commit order, its outputs and its effects.
-    pub(crate) fn run_detail(&self, id: String) -> Result<Option<RunRecord>, StoreError> {
+    /// One run with at most `nodes` finished nodes in commit order, its outputs and its effects.
+    pub(crate) fn run_detail(
+        &self,
+        id: String,
+        nodes: usize,
+    ) -> Result<Option<RunRecord>, StoreError> {
+        let nodes = i64::try_from(nodes).unwrap_or(i64::MAX);
         self.read(move |tx| {
             let Some((item, external)) = tx
                 .query_row(
@@ -189,8 +194,8 @@ impl Store {
                 Provenance::Workflow
             };
             let nodes = tx
-                .prepare("SELECT node_id,iteration,duration_ms FROM node_result WHERE run_id=?1 ORDER BY rowid")?
-                .query_map([&id], |row| {
+                .prepare("SELECT node_id,iteration,duration_ms FROM node_result WHERE run_id=?1 ORDER BY rowid LIMIT ?2")?
+                .query_map(params![id, nodes], |row| {
                     Ok(NodeHistory {
                         node_id: row.get(0)?,
                         iteration: unsigned(row, 1)?,

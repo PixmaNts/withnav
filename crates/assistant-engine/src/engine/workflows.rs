@@ -8,11 +8,15 @@ use serde_json::Value;
 /// The graph's trigger node. `event` is a reserved step id, so no step can take it.
 const TRIGGER: &str = "event";
 
-/// What a step does: the key naming its executor (`output`, `decide`, `ask`, ...).
-fn executor(step: &Value) -> &str {
-    step.as_object()
-        .and_then(|fields| fields.keys().find(|key| key.as_str() != "id"))
-        .map_or("unknown", String::as_str)
+/// The step executors the workflow schema defines a shape for; any other step is `unknown`.
+const EXECUTORS: [&str; 4] = ["output", "decide", "ask", "find_tasks"];
+
+/// What a step does: the key naming its executor, never another field of the step.
+fn executor(step: &Value) -> &'static str {
+    EXECUTORS
+        .into_iter()
+        .find(|key| step.get(key).is_some())
+        .unwrap_or("unknown")
 }
 
 fn id(step: &Value) -> String {
@@ -89,12 +93,13 @@ fn block(
     ends
 }
 
-fn kinds(subscriptions: &[KindRef]) -> String {
+/// The subscribed kinds as `kind@version`, joined by `separator`.
+fn kinds(subscriptions: &[KindRef], separator: &str) -> String {
     subscriptions
         .iter()
         .map(|s| format!("{}@{}", s.kind, s.version))
         .collect::<Vec<_>>()
-        .join(" ou ")
+        .join(separator)
 }
 
 /// The definition as a graph: the trigger, then every step, each edge labelled with its branch.
@@ -103,7 +108,7 @@ pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
         nodes: vec![GraphNode {
             id: TRIGGER.into(),
             kind: "trigger".into(),
-            label: kinds(subscriptions),
+            label: kinds(subscriptions, ", "),
         }],
         edges: vec![],
     };
@@ -120,7 +125,7 @@ pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String 
     let trigger = if subscriptions.is_empty() {
         "Quand un autre workflow l’appelle".to_owned()
     } else {
-        format!("Quand un événement {} arrive", kinds(subscriptions))
+        format!("Quand un événement {} arrive", kinds(subscriptions, " ou "))
     };
     let steps: Vec<String> = definition["steps"]
         .as_array()
@@ -151,6 +156,31 @@ pub(super) fn outputs(definition: &Value) -> Vec<OutputDeclaration> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_trigger_lists_every_kind_and_a_step_is_named_by_its_executor_key() {
+        let subscriptions = [
+            KindRef {
+                kind: "mail.received".into(),
+                version: 1,
+            },
+            KindRef {
+                kind: "demo.reading".into(),
+                version: 2,
+            },
+        ];
+        // `comment` sorts before `id` and `output`: it must not be taken for the executor.
+        let definition = json!({"steps": [{"comment": "x", "id": "s", "output": {"a": "True"}}]});
+        let drawn = graph(&definition, &subscriptions);
+        assert_eq!(drawn.nodes[0].label, "mail.received@1, demo.reading@2");
+        assert_eq!(drawn.nodes[1].kind, "output");
+        assert_eq!(drawn.nodes[1].label, "a = True");
+        assert_eq!(
+            executor(&json!({"id": "s", "note": {}})),
+            "unknown",
+            "a step without a known executor"
+        );
+    }
 
     #[test]
     fn nested_branches_draw_one_edge_per_arm_and_join_the_next_step() {

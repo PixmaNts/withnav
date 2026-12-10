@@ -585,3 +585,85 @@ async fn mutations_need_the_owner_and_a_typed_body() {
     assert_eq!(provider_turns(&host.provider).await, 0);
     host.personas.close().await;
 }
+
+/// The kinds of the conversation's stored events, read through the harness.
+async fn stored_kinds(host: &Host, id: &str) -> Vec<String> {
+    let id = id.parse().unwrap();
+    let subscription = host.service().subscribe(id, None).await.unwrap();
+    match subscription.replay {
+        withnav_harness::bus::ResumeOutcome::Replay(events) => {
+            events.into_iter().map(|e| e.kind).collect()
+        }
+        other => panic!("no replay: {other:?}"),
+    }
+}
+
+// Given a live conversation
+// When a message carries an unknown field inside a content block or an ask answer, and stop or
+//   delete carries a body that is not empty
+// Then each is a 400 malformed problem, nothing is sent, and the conversation is neither stopped
+//   nor deleted
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nested_unknown_fields_and_stray_bodies_are_refused_before_acting() {
+    let host = Host::new().await;
+    let id = host.create(json!({})).await;
+    let before = stored_kinds(&host, &id).await;
+    let messages = format!("/api/v1/conversations/{id}/messages");
+    for body in [
+        json!({"content": [{"type": "text", "text": "hi", "extra": true}]}),
+        json!({"content": [{"type": "text", "text": "hi"}, {"type": "skill", "name": "workflow-authoring", "origin": "model"}]}),
+        json!({"content": [{"type": "text", "text": "hi"}], "answer": {"question_call_id": "q", "selected": [0], "extra": 1}}),
+    ] {
+        let response = host.owner("POST", &messages, body.clone()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+        assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
+    }
+    for (method, path) in [
+        ("POST", format!("/api/v1/conversations/{id}/stop")),
+        ("DELETE", format!("/api/v1/conversations/{id}")),
+    ] {
+        for body in [r#"{"force": true}"#, "not json", "[]"] {
+            let response = host
+                .send(
+                    method,
+                    &path,
+                    body,
+                    &[
+                        ("cookie", &host.cookie),
+                        ("x-assistant-request", "1"),
+                        ("origin", ORIGIN),
+                    ],
+                )
+                .await;
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "{method} {body}"
+            );
+            assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
+        }
+    }
+    let summary = json_body(host.read(&format!("/api/v1/conversations/{id}")).await).await;
+    assert_eq!(summary["actor_state"], "idle", "{summary}");
+    assert_eq!(stored_kinds(&host, &id).await, before);
+    assert_eq!(provider_turns(&host.provider).await, 0);
+    // An empty body and `{}` are both an empty request.
+    let stopped = host
+        .send(
+            "POST",
+            &format!("/api/v1/conversations/{id}/stop"),
+            "",
+            &[
+                ("cookie", &host.cookie),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let deleted = host
+        .owner("DELETE", &format!("/api/v1/conversations/{id}"), json!({}))
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    host.personas.close().await;
+}

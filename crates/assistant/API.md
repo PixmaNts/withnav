@@ -109,7 +109,9 @@ Coordinator's own session service (`data/personas/coordinator.db`) in its own wo
 - The sender of a message is the server's (`user:http`); its `content` is text blocks and at
   most one skill the conversation lists (an unknown skill is refused before anything is sent),
   plus an optional `answer` to an `ask`; `mode` is `next-turn` (default), `steer` or
-  `interrupt`. Images, tool blocks, a `target_actor_id` and unknown fields are `400 malformed`.
+  `interrupt`. Images, tool blocks, a `target_actor_id` and unknown fields, inside a block or an
+  `answer` too, are `400 malformed`. Stop and delete take no body: nothing or `{}`; any other body
+  is `400 malformed` and nothing is stopped or deleted.
 - The model is chosen by the typed `/model` operation, which runs the same session operation as
   `nav`'s `/model` and `/variant` commands. There is no generic command, bypass, MCP call or
   attachment route.

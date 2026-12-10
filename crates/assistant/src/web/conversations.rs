@@ -280,10 +280,12 @@ pub(super) async fn delete(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
     raw: Result<UrlPath<String>, PathRejection>,
+    request: Result<Bytes, BytesRejection>,
 ) -> Response {
     try_response!(owner(caller));
     let chat = try_response!(conversations(&state));
     let raw = try_response!(id(raw));
+    try_response!(empty_body(request));
     let result = async {
         let id = chat.reachable(raw).await?;
         chat.service.delete(id).await
@@ -304,7 +306,46 @@ struct OwnerMessage {
     answer: Option<withnav_harness::tools::control::AskAnswer>,
     #[serde(default)]
     mode: Option<String>,
-    content: Vec<ContentBlock>,
+    content: Vec<OwnerBlock>,
+}
+
+/// The blocks the owner may send, each with exactly its fields. Stricter than nav's shared
+/// `ContentBlock`, which ignores unknown fields inside a block: here any other field or block
+/// type is malformed input, refused before the conversation sees the message.
+///
+/// Each variant is its own struct: serde ignores `deny_unknown_fields` on the struct variants of
+/// an internally tagged enum, but applies it to a newtype variant's struct once the tag is
+/// taken out.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum OwnerBlock {
+    Text(TextBlock),
+    Skill(SkillBlock),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextBlock {
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillBlock {
+    name: String,
+}
+
+/// A body that must be empty: no bytes, or the empty JSON object `{}`. Anything else (a field,
+/// an array, text) is malformed, refused before the operation acts.
+fn empty_body(raw: Result<Bytes, BytesRejection>) -> Result<(), Refused> {
+    let raw = raw.map_err(|_| Box::new(problem::malformed()))?;
+    if raw.is_empty() {
+        return Ok(());
+    }
+    match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&raw) {
+        Ok(object) if object.is_empty() => Ok(()),
+        _ => Err(Box::new(problem::malformed())),
+    }
 }
 
 /// `POST /api/v1/conversations/{id}/messages`: the owner's message, acknowledged once the
@@ -350,21 +391,18 @@ pub(super) async fn send(
 /// The owner's blocks: each text passes through [`OwnerText`], the only form the owner's words
 /// take in this crate, and at most one skill is named. Anything else (images, tool blocks) is
 /// refused before the conversation sees it.
-fn owner_content(
-    blocks: Vec<ContentBlock>,
-    answers: bool,
-) -> Result<Vec<ContentBlock>, ServerError> {
+fn owner_content(blocks: Vec<OwnerBlock>, answers: bool) -> Result<Vec<ContentBlock>, ServerError> {
     let mut content = Vec::with_capacity(blocks.len());
     let mut skills = 0;
     for block in blocks {
         match block {
-            ContentBlock::Text { text } => {
+            OwnerBlock::Text(TextBlock { text }) => {
                 let text = OwnerText::authenticated(text);
                 content.push(ContentBlock::Text {
                     text: text.as_str().to_owned(),
                 });
             }
-            ContentBlock::Skill { name } => {
+            OwnerBlock::Skill(SkillBlock { name }) => {
                 skills += 1;
                 if skills > 1 {
                     return Err(ServerError::MalformedBody(
@@ -372,11 +410,6 @@ fn owner_content(
                     ));
                 }
                 content.push(ContentBlock::Skill { name });
-            }
-            _ => {
-                return Err(ServerError::MalformedBody(
-                    "message content is text and at most one skill".into(),
-                ));
             }
         }
     }
@@ -396,10 +429,12 @@ pub(super) async fn stop(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
     raw: Result<UrlPath<String>, PathRejection>,
+    request: Result<Bytes, BytesRejection>,
 ) -> Response {
     try_response!(owner(caller));
     let chat = try_response!(conversations(&state));
     let raw = try_response!(id(raw));
+    try_response!(empty_body(request));
     json(
         async {
             let id = chat.reachable(raw).await?;

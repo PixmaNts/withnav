@@ -60,8 +60,8 @@ A card item: `id`, `state`, `subject` (`{"kind": "change", "change_id"}` or `{"k
 
 **Errors** are RFC 9457 problems, `Content-Type: application/problem+json`:
 `{"status": 401, "title": "Unauthorized", "code": "unauthenticated"}`. Codes: `400 malformed`
-(bad JSON, unknown body field or query parameter), `401 unauthenticated`, `403 owner_only`,
-`403 csrf`, `403 origin`, `404 not_found`, `422 invalid` (with `errors: [{code, path,
+(bad JSON, an unknown body field or query parameter, a body over 2 MiB), `401 unauthenticated`, `403 owner_only`,
+`403 csrf`, `403 origin`, `404 not_found` (also for an id that is not UTF-8), `422 invalid` (with `errors: [{code, path,
 message}]`), `429 rate_limited`, `500 internal`. Every `/api/` answer is `Cache-Control: no-store`.
 
 ## Proof-of-concept API (`legacy-serve`, `/v1/`)

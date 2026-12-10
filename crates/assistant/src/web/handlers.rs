@@ -3,7 +3,8 @@
 use assistant_api::web::{CardQuery, PairExchange, Session, TaskQuery};
 use assistant_engine::{Engine, EngineError};
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State, rejection::QueryRejection};
+use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
@@ -35,11 +36,15 @@ pub(super) async fn health() -> Response {
 pub(super) async fn exchange(
     State(state): State<HostState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
     if foreign_origin(&headers, &state.origins) {
         return problem::forbidden("origin");
     }
+    // A body over the limit or cut short is malformed input, like bad JSON.
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
     let Ok(PairExchange { code }) = serde_json::from_slice(&body) else {
         return problem::malformed();
     };
@@ -132,7 +137,14 @@ pub(super) async fn tasks(
     json(engine_read(state.engine, move |engine| engine.tasks(&query)).await)
 }
 
-pub(super) async fn task(State(state): State<HostState>, Path(id): Path<String>) -> Response {
+pub(super) async fn task(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+) -> Response {
+    // An id that does not decode (not UTF-8) names no resource.
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
     match engine_read(state.engine, move |engine| engine.task(&id)).await {
         Ok(Some(task)) => {
             let etag = HeaderValue::from_str(&format!("\"{}\"", task.item.revision))
@@ -154,7 +166,14 @@ pub(super) async fn cards(
     json(engine_read(state.engine, move |engine| engine.cards(&query)).await)
 }
 
-pub(super) async fn card(State(state): State<HostState>, Path(id): Path<String>) -> Response {
+pub(super) async fn card(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+) -> Response {
+    // An id that does not decode (not UTF-8) names no resource.
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
     match engine_read(state.engine, move |engine| engine.card(&id)).await {
         Ok(Some(card)) => Json(card).into_response(),
         Ok(None) => problem::not_found(),

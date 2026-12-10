@@ -479,3 +479,32 @@ async fn public_routes_are_rate_limited() {
         .await;
     assert_eq!(tasks.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn framework_rejections_are_problems_with_the_specified_codes() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let with = [("cookie", cookie.as_str())];
+    // An oversized pairing body is malformed input, refused before any code is spent.
+    let code = host.code();
+    let oversized = format!(
+        r#"{{"code":"{code}","pad":"{}"}}"#,
+        "x".repeat(3 * 1024 * 1024)
+    );
+    let response = host
+        .send(
+            "POST",
+            "/api/v1/pair/exchange",
+            &oversized,
+            &[("origin", ORIGIN)],
+        )
+        .await;
+    assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
+    let paired = host.exchange(&code, Some(ORIGIN)).await;
+    assert_eq!(paired.status(), StatusCode::NO_CONTENT);
+    // An id that is not UTF-8 names no resource.
+    for path in ["/api/v1/tasks/%FF", "/api/v1/cards/%FF%FE"] {
+        let response = host.get(path, &with).await;
+        assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
+    }
+}

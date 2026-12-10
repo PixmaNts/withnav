@@ -131,14 +131,17 @@ pub fn card_snapshot(path: &Path) -> (String, Option<String>, Option<String>, bo
     crate::store::card_fixture::snapshot(path)
 }
 
-/// Seed a demo home in a separate process. `demo-park` parks just before the second
-/// demonstration run is finished; `demo-resume` seeds again two minutes later, after that
-/// run's claim expired.
+/// Seed a demo home in a separate process. `demo-park` and `demo-park-first` park just before
+/// the second or the first claimed demonstration run is finished; `demo-resume-early` seeds
+/// again 30 seconds later, while a parked run's one-minute claim still holds, and
+/// `demo-resume` two minutes later, after it expired.
 pub fn demo_child(path: &Path, stage: &str) {
     use std::time::{Duration, UNIX_EPOCH};
     let morning = UNIX_EPOCH + Duration::from_secs(1_796_806_800);
     let (now, park_on) = match stage {
         "demo-park" => (morning, Some(crate::demo::workflows::WORKFLOWS[1])),
+        "demo-park-first" => (morning, Some(crate::demo::workflows::WORKFLOWS[0])),
+        "demo-resume-early" => (morning + Duration::from_secs(30), None),
         "demo-resume" => (morning + Duration::from_secs(120), None),
         other => panic!("unknown demo stage {other}"),
     };

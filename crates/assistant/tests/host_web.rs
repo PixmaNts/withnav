@@ -138,6 +138,10 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/tasks/{id}", Class::Read),
         ("GET", "/api/v1/cards", Class::Read),
         ("GET", "/api/v1/cards/{id}", Class::Read),
+        ("GET", "/api/v1/workflows", Class::Read),
+        ("GET", "/api/v1/workflows/{id}", Class::Read),
+        ("GET", "/api/v1/runs", Class::Read),
+        ("GET", "/api/v1/runs/{id}", Class::Read),
     ]
     .map(|(method, path, class)| Route {
         method,
@@ -151,9 +155,17 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
     for (method, path) in [
         ("GET", "/api/v1/unknown"),
         ("GET", "/api/v1"),
-        ("GET", "/api/v1/workflows"),
-        ("GET", "/api/v1/runs"),
         ("GET", "/api/v1/settings"),
+        ("GET", "/api/v1/simulations/demo"),
+        ("POST", "/api/v1/workflows/demo-releve-matin/simulations"),
+        (
+            "POST",
+            "/api/v1/workflows/demo-releve-matin/simulations/estimate",
+        ),
+        ("GET", "/api/v1/workflows/demo-releve-matin/versions/1"),
+        ("POST", "/api/v1/workflows/demo-releve-matin/disable"),
+        ("POST", "/api/v1/runs/event:1:demo-releve-matin/cancel"),
+        ("DELETE", "/api/v1/workflows/demo-releve-matin"),
         ("POST", "/api/v1/pair"),
         ("GET", "/api/v1/pair/exchange"),
         ("POST", "/api/v1/tasks"),
@@ -508,5 +520,103 @@ async fn framework_rejections_are_problems_with_the_specified_codes() {
     for path in ["/api/v1/tasks/%FF", "/api/v1/cards/%FF%FE"] {
         let response = host.get(path, &with).await;
         assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
+    }
+}
+
+const WORKFLOW_ROUTES: [&str; 4] = [
+    "/api/v1/workflows",
+    "/api/v1/workflows/demo-releve-matin",
+    "/api/v1/runs?workflow=demo-releve-matin",
+    "/api/v1/runs/event%3A1%3Ademo-releve-matin",
+];
+
+#[tokio::test]
+async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer() {
+    let host = Host::new().await;
+    for path in WORKFLOW_ROUTES {
+        let unpaired = host.get(path, &[]).await;
+        assert_problem(unpaired, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    }
+    let bearer = format!("Bearer {TOKEN}");
+    let cookie = host.pair().await;
+    for credential in [
+        ("authorization", bearer.as_str()),
+        ("cookie", cookie.as_str()),
+    ] {
+        let mut bodies = Vec::new();
+        for path in WORKFLOW_ROUTES {
+            let response = host.get(path, &[credential]).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            bodies.push(json_body(response).await);
+        }
+        let [list, detail, runs, run] = <[Value; 4]>::try_from(bodies).unwrap();
+        let ids: Vec<_> = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["demo-releve-weekend", "demo-releve-matin"]);
+        assert_eq!(list["watermark"], 0);
+        assert_eq!(
+            list["items"][1]["sentence"],
+            "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12."
+        );
+        assert_eq!(detail["id"], "demo-releve-matin");
+        assert_eq!(detail["active_version"], 1);
+        assert_eq!(
+            detail["graph"]["edges"],
+            json!([{"from": "event", "to": "morning_check"}])
+        );
+        assert_eq!(
+            detail["outputs"],
+            json!([{"name": "morning", "type": "boolean"}])
+        );
+        assert_eq!(runs["items"].as_array().unwrap().len(), 1);
+        assert_eq!(runs["items"][0]["id"], "event:1:demo-releve-matin");
+        assert_eq!(run["state"], "succeeded");
+        assert_eq!(run["path"][0]["node_id"], "morning_check");
+        assert_eq!(
+            run["outputs"],
+            json!([{"name": "morning", "value": true, "triggering_time": "2026-12-07T08:30:00Z", "provenance": "external"}])
+        );
+        assert_eq!(run["effects"], json!([]));
+        // Structure only: no node result, input or event payload reaches the wire.
+        let text = run.to_string();
+        assert!(!text.contains("kwh") && !text.contains("result"), "{text}");
+    }
+    let with = [("cookie", cookie.as_str())];
+    let unescaped = json_body(
+        host.get("/api/v1/runs/event:1:demo-releve-weekend", &with)
+            .await,
+    )
+    .await;
+    assert_eq!(unescaped["outputs"][0]["value"], false);
+    for path in ["/api/v1/workflows/nope", "/api/v1/runs/nope"] {
+        assert_problem(
+            host.get(path, &with).await,
+            StatusCode::NOT_FOUND,
+            "not_found",
+        )
+        .await;
+    }
+    let invalid = host.get("/api/v1/runs?state=open&workflow=", &with).await;
+    let invalid = assert_problem(invalid, StatusCode::UNPROCESSABLE_ENTITY, "invalid").await;
+    let paths: Vec<_> = invalid["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["workflow", "state"]);
+    for query in ["/api/v1/workflows?state=enabled", "/api/v1/runs?limit=many"] {
+        assert_problem(
+            host.get(query, &with).await,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        )
+        .await;
     }
 }

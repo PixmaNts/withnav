@@ -71,6 +71,10 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/tasks/{id}", Class::Read),
     route("GET", "/api/v1/cards", Class::Read),
     route("GET", "/api/v1/cards/{id}", Class::Read),
+    route("GET", "/api/v1/workflows", Class::Read),
+    route("GET", "/api/v1/workflows/{id}", Class::Read),
+    route("GET", "/api/v1/runs", Class::Read),
+    route("GET", "/api/v1/runs/{id}", Class::Read),
 ];
 
 /// Requests a client address may make to public routes per [`PUBLIC_WINDOW`].
@@ -169,6 +173,10 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/tasks/{id}") => get(handlers::task),
         ("GET", "/api/v1/cards") => get(handlers::cards),
         ("GET", "/api/v1/cards/{id}") => get(handlers::card),
+        ("GET", "/api/v1/workflows") => get(handlers::workflows),
+        ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
+        ("GET", "/api/v1/runs") => get(handlers::runs),
+        ("GET", "/api/v1/runs/{id}") => get(handlers::run),
         (method, path) => panic!("route {method} {path} has no handler"),
     }
 }

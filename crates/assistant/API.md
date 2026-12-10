@@ -21,6 +21,10 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/tasks/{id}` | Read | one task with `ETag: "<revision>"` |
 | `GET /api/v1/cards?state=&cursor=&limit=` | Read | a page of cards |
 | `GET /api/v1/cards/{id}` | Read | one card |
+| `GET /api/v1/workflows?cursor=&limit=` | Read | a page of workflows, each with the sentence of its active version |
+| `GET /api/v1/workflows/{id}` | Read | one workflow with its active version's hash, graph and declared outputs |
+| `GET /api/v1/runs?workflow=&state=&cursor=&limit=` | Read | a page of runs |
+| `GET /api/v1/runs/{id}` | Read | one run with its path, outputs and effects |
 
 - **Public**: no credential; at most 120 requests per minute per client address
   (`429 rate_limited` with `Retry-After`).
@@ -44,7 +48,8 @@ fragment, removes it from the address bar and exchanges it. No route mints a cod
 `watermark`, the highest change-log sequence of the snapshot it was read from. Filters are
 equality: task `state` (`todo`, `running`, `waiting`, `blocked`, `done`, `failure`, `cancelled`),
 `assignee` (`owner`, `unassigned`, `persona:<id>`), `category`; card `state` (`pending`,
-`approved`, `refused`, `expired`, `withdrawn`). Times are RFC 3339 in UTC; ids are opaque.
+`approved`, `refused`, `expired`, `withdrawn`); run `workflow` (an id) and `state` (`held`,
+`queued`, `running`, `waiting`, `succeeded`, `failed`, `timed_out`, `stopped`, `cancelled`). Times are RFC 3339 in UTC; ids are opaque.
 
 ```json
 {"items": [{"id": "demo-task-edf", "title": "Payer la facture EDF de décembre (82,00 €)",
@@ -57,6 +62,29 @@ equality: task `state` (`todo`, `running`, `waiting`, `blocked`, `done`, `failur
 A card item: `id`, `state`, `subject` (`{"kind": "change", "change_id"}` or `{"kind": "step",
 "run_id", "node_id", "iteration"}`), `request` (exactly what it shows), `options`, `urgent`,
 `binding`, `created_at`, `expires_at`, and once answered `answered_at`, `answer`, `surface`.
+
+A workflow item: `id`, `state` (`enabled`, `disabled`, `invalid`), `mode`, `active_version`,
+`subscriptions` (`[{"kind", "version"}]`), `sentence` and `failure_streak`. Its detail adds
+`definition_hash`, `outputs` (`[{"name", "type"}]`) and `graph`, which the server computes from
+the definition's nested blocks: a `trigger` node (id `event`), one node per step named by its
+executor, and edges labelled with the branch they follow.
+
+```json
+{"id": "demo-releve-matin", "state": "enabled", "mode": "parallel", "active_version": 1,
+  "subscriptions": [{"kind": "demo.reading", "version": 1}],
+  "sentence": "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.",
+  "failure_streak": 0, "definition_hash": "…", "outputs": [{"name": "morning", "type": "boolean"}],
+  "graph": {"nodes": [{"id": "event", "kind": "trigger", "label": "demo.reading@1"},
+    {"id": "morning_check", "kind": "output", "label": "morning = dates.hour(now) < 12"}],
+    "edges": [{"from": "event", "to": "morning_check"}]}}
+```
+
+A run item: `id`, `workflow_id`, `definition_version` (the pinned version), `state`,
+`event_kind`, `occurred_at`, `finished_at`, `failure_cause`. Its detail adds `path` (finished nodes
+in commit order: `node_id`, `iteration`, `duration_ms`; never a node's input or result),
+`truncated`, `outputs` (`name`, the schema-typed `value`, `triggering_time`, `provenance`) and
+`effects` (`node_id`, `iteration`, `attempt`, `class`, `state`). An empty `effects` means nothing
+left the assistant.
 
 **Errors** are RFC 9457 problems, `Content-Type: application/problem+json`:
 `{"status": 401, "title": "Unauthorized", "code": "unauthenticated"}`. Codes: `400 malformed`

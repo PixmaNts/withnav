@@ -804,7 +804,12 @@ the later 0.6 scope, not this contract.
 
 - The personal assistant's engine state lives in `assistant-engine` (sole writer of `engine.db`);
   `crates/assistant` composes the web host, pairing and the harness host. See the
-  [assistant README](crates/assistant/README.md).
+  [assistant README](crates/assistant/README.md). SQL stays in `assistant-engine`'s `store/`: a
+  new web read is a store projection (`store/views.rs` for tasks and cards,
+  `store/workflow_views.rs` for workflows and runs) behind an `Engine` method returning an
+  `assistant-api` body, then one row in the host's route table (`crates/assistant/src/web/mod.rs`).
+  Demo-home data, including the demonstration workflows and the event that runs them, is written
+  only by `assistant_engine::demo` (`seed-demo`); it is not the production install path.
 
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,

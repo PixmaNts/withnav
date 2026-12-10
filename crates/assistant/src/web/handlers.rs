@@ -1,6 +1,6 @@
 //! Route handlers. Engine reads are short blocking snapshots, run off the async threads.
 
-use assistant_api::web::{CardQuery, PairExchange, Session, TaskQuery};
+use assistant_api::web::{CardQuery, PairExchange, RunQuery, Session, TaskQuery, WorkflowQuery};
 use assistant_engine::{Engine, EngineError};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
@@ -173,8 +173,55 @@ pub(super) async fn card(
     let Ok(Path(id)) = id else {
         return problem::not_found();
     };
-    match engine_read(state.engine, move |engine| engine.card(&id)).await {
-        Ok(Some(card)) => Json(card).into_response(),
+    found(engine_read(state.engine, move |engine| engine.card(&id)).await)
+}
+
+pub(super) async fn workflows(
+    State(state): State<HostState>,
+    query: Result<Query<WorkflowQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return problem::malformed();
+    };
+    json(engine_read(state.engine, move |engine| engine.workflows(&query)).await)
+}
+
+pub(super) async fn workflow(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+) -> Response {
+    // An id that does not decode (not UTF-8) names no resource.
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    found(engine_read(state.engine, move |engine| engine.workflow(&id)).await)
+}
+
+pub(super) async fn runs(
+    State(state): State<HostState>,
+    query: Result<Query<RunQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(query)) = query else {
+        return problem::malformed();
+    };
+    json(engine_read(state.engine, move |engine| engine.runs(&query)).await)
+}
+
+pub(super) async fn run(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+) -> Response {
+    // An id that does not decode (not UTF-8) names no resource.
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    found(engine_read(state.engine, move |engine| engine.run(&id)).await)
+}
+
+/// A read of one resource: its body, or `404 not_found` when it does not exist.
+fn found<T: Serialize>(result: Result<Option<T>, Box<ReadFailure>>) -> Response {
+    match result {
+        Ok(Some(value)) => Json(value).into_response(),
         Ok(None) => problem::not_found(),
         Err(failure) => failure.0,
     }

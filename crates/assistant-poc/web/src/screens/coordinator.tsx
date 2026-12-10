@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowClockwiseIcon, CaretDownIcon, PlusIcon, ChatCircleTextIcon, CheckCircleIcon, EnvelopeSimpleIcon, FilePlusIcon, FlowArrowIcon, PaperPlaneRightIcon,
   PencilSimpleIcon, QuestionIcon, ShieldWarningIcon, SparkleIcon, StopIcon, TerminalIcon, WarningCircleIcon, WarningIcon, WifiSlashIcon, XCircleIcon,
@@ -14,7 +14,7 @@ import type { Note } from "../store"
 import { HttpError, permissionAnswerError, withnav, type PermissionDecision } from "../withnav/client"
 import type { Connection } from "../withnav/connection"
 import type { NewResult } from "../withnav/bootstrap"
-import { approvable, decideProposal, proposalOf, type ProposalStatus, type ToolProposal } from "../withnav/proposal"
+import { approvable, decideProposal, proposalOf, replacedCalls, type ProposalStatus, type ToolProposal } from "../withnav/proposal"
 import type { Workflow } from "../api"
 import { openPermissions, type Item, type Permission, type SessionView, type ToolCall, type Turn } from "../withnav/reducer"
 import { alwaysFr, argList, describeTool, isFileTool, isKnownTool, parseToolName, permissionSentence, reasonFr, type Lookup } from "../withnav/toolLabel"
@@ -67,6 +67,7 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
   const running = view.activity === "running"
   const waiting = openPermissions(view)
   const replaying = status === "connecting" && view.lastSeq === null
+  const replaced = useMemo(() => replacedCalls(orderedCalls(view)), [view.items, view.tools])
   const [creating, setCreating] = useState(false)
   const [newIssue, setNewIssue] = useState<{ kind: "rejected" | "unknown"; message: string } | null>(null)
   const creatingRef = useRef(false)
@@ -184,7 +185,9 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
         {replaying ? <Loading rows={3} label="Lecture de la conversation" />
           : empty ? <EmptyState onPick={fill} />
             : <>
-              {view.items.map((item) => <ItemView key={item.key} item={item} view={view} connection={connection} />)}
+              <ReplacedCtx.Provider value={replaced}>
+                {view.items.map((item) => <ItemView key={item.key} item={item} view={view} connection={connection} />)}
+              </ReplacedCtx.Provider>
               {outgoing.map((o) => <OwnerBubble key={`o${o.key}`} text={o.text} pending={o.status} note={o.note} />)}
             </>}
       </section>
@@ -375,7 +378,18 @@ const TOOL_STATE: Record<ToolCall["status"], { label: string; tone: "muted" | "o
   denied: { label: "Refusé", tone: "warn" }, interrupted: { label: "Interrompu", tone: "warn" },
 }
 
+/** The proposal cards a later proposal replaced (tool call ids), for the whole conversation shown. */
+const ReplacedCtx = createContext<Set<string>>(new Set())
+
+/** Every tool call of the conversation, in the order shown. */
+function orderedCalls(view: SessionView): ToolCall[] {
+  const out: ToolCall[] = []
+  for (const item of view.items) if (item.kind === "turn") for (const part of item.parts) if (part.type === "tools") for (const id of part.calls) { const c = view.tools[id]; if (c) out.push(c) }
+  return out
+}
+
 function ToolGroup({ calls }: { calls: ToolCall[] }) {
+  const replaced = useContext(ReplacedCtx)
   return (
     <div className="flex flex-col gap-2">
       {calls.map((c) => {
@@ -383,7 +397,7 @@ function ToolGroup({ calls }: { calls: ToolCall[] }) {
         return (
           <div key={c.id} className="flex flex-col gap-2">
             <ToolRow call={c} />
-            {proposal && <ProposalCard p={proposal} />}
+            {proposal && <ProposalCard p={proposal} replaced={replaced.has(c.id)} />}
           </div>
         )
       })}
@@ -642,9 +656,10 @@ function Outcome({ perm }: { perm: Permission }) {
   }
 }
 
-const STATUS_LABEL: Record<ProposalStatus, { label: string; tone: "accent" | "ok" | "muted" | "warn" }> = {
+const STATUS_LABEL: Record<ProposalStatus, { label: string; tone: "accent" | "ok" | "muted" | "warn" | "bad" }> = {
   pending: { label: "Changement à approuver", tone: "accent" }, approved: { label: "Approuvée", tone: "ok" },
-  refused: { label: "Refusée", tone: "muted" }, superseded: { label: "Remplacée", tone: "muted" }, unknown: { label: "Statut inconnu", tone: "warn" },
+  refused: { label: "Refusée", tone: "muted" }, superseded: { label: "Remplacée", tone: "muted" }, invalid: { label: "Invalide", tone: "bad" },
+  unknown: { label: "Statut inconnu", tone: "warn" },
 }
 const sameWorkflow = (a: Workflow, b: Workflow) => JSON.stringify(a) === JSON.stringify(b)
 
@@ -655,7 +670,7 @@ const sameWorkflow = (a: Workflow, b: Workflow) => JSON.stringify(a) === JSON.st
  * decision, so the server is the judge when acting (a 409 says it no longer holds the proposal). A lost answer is never
  * resent; the state is read again to say what is now active.
  */
-function ProposalCard({ p }: { p: ToolProposal }) {
+function ProposalCard({ p, replaced }: { p: ToolProposal; replaced: boolean }) {
   const { refresh } = useStore()
   const [local, setLocal] = useState<{ state: "sending" | "approved" | "refused" | "gone" | "unknown" | "failed"; approve: boolean; note: string } | null>(null)
   const busy = useRef(false)
@@ -688,6 +703,23 @@ function ProposalCard({ p }: { p: ToolProposal }) {
     }
   }
   const s = STATUS_LABEL[local?.state === "approved" ? "approved" : local?.state === "refused" ? "refused" : local?.state === "gone" || local?.state === "unknown" ? "unknown" : p.status]
+  // Replaced, by its own status or by a later proposal naming it: one line, no action. A decision this tab recorded or
+  // whose outcome is unknown keeps its full card, since it says something the replacement does not.
+  const keepsLocal = local?.state === "approved" || local?.state === "refused" || local?.state === "unknown" || local?.state === "sending"
+  if ((p.status === "superseded" || replaced) && !keepsLocal) return (
+    <details className="group rounded-lg border bg-card/70 text-meta" aria-label={`Proposition remplacée : ${title}`}>
+      <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-1.5 hover:bg-muted/50 [&::-webkit-details-marker]:hidden pointer-coarse:min-h-11">
+        <FlowArrowIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1 truncate"><span className="font-medium text-foreground">Proposition remplacée</span><span className="text-muted-foreground"> · {title}</span></span>
+        <CaretDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none" />
+      </summary>
+      <div className="flex flex-col gap-2 border-t px-3 py-2.5">
+        <p className="m-0 text-muted-foreground">Une proposition plus récente l’a remplacée : celle-ci ne peut plus être approuvée.</p>
+        {p.explanation && <p className="m-0 text-muted-foreground [overflow-wrap:anywhere]">{p.explanation}</p>}
+        {p.workflow && <RuleSentence workflow={p.workflow} />}
+      </div>
+    </details>
+  )
   return (
     <article aria-label={`Proposition de workflow : ${title}`} className={cn("flex flex-col gap-3 rounded-xl border bg-card p-4", live && "border-foreground/15 shadow-xs", live && !canApprove && "border-destructive/40")}>
       <div className="flex flex-wrap items-center gap-2">
@@ -732,7 +764,7 @@ function ProposalCard({ p }: { p: ToolProposal }) {
             : local?.state === "gone" ? <span>{local.note}</span>
               : local?.state === "approved" || p.status === "approved" ? <><CheckCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-ok" /><span>Approuvée : la règle est active. Voir les <a className="text-accent-text underline underline-offset-4" href="#workflows">workflows</a>.</span></>
                 : local?.state === "refused" || p.status === "refused" ? <><XCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span>Refusée : rien n’a changé dans les règles actives.</span></>
-                  : p.status === "superseded" ? <span>Remplacée par une proposition plus récente : elle ne peut plus être approuvée.</span>
+                  : p.status === "invalid" ? <><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" /><span>Proposition invalide : elle ne peut pas être approuvée. Décrivez la correction dans un nouveau message.</span></>
                     : <span>Statut « inconnu » pour cette page : aucune action possible d’ici.</span>}
         </p>
       )}

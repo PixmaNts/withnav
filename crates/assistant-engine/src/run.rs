@@ -70,6 +70,10 @@ pub struct Run {
     position: Option<RunPosition>,
 }
 
+/// The position after a run's last step, where it waits to be finished. `$` is never part of a
+/// step id, so no step can take it.
+pub(crate) const END_NODE: &str = "$end";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RunPosition {
     pub(crate) next_node: String,

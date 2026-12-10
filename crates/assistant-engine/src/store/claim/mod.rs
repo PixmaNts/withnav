@@ -53,6 +53,12 @@ impl RecoveryHold {
 /// Limits come from validated configuration, never from the definition's provisional hash.
 pub(crate) trait Limits: Send + Sync {
     fn parallel_limit(&self, workflow_id: &str) -> Option<u32>;
+
+    /// Whether this caller claims runs of `workflow_id` at all, whatever the workflow's mode;
+    /// a caller scoped to some workflows leaves every other run queued for its own worker.
+    fn claims(&self, _workflow_id: &str) -> bool {
+        true
+    }
 }
 
 const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.remaining_allowance_ms, w.mode,
@@ -176,6 +182,7 @@ impl Store {
                 let active: i64 = row.get(5)?;
                 let prior: bool = row.get(6)?;
                 let waiting: bool = row.get(7)?;
+                if !limits.claims(&workflow) { continue; }
                 let eligible = if mode == "queued" { active == 0 && !prior && !waiting } else {
                     let Some(limit) = limits.parallel_limit(&workflow) else { tracing::error!(workflow_id=%workflow, "parallel limit unavailable; skipping run"); continue; };
                     active < i64::from(limit)

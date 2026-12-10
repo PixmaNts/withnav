@@ -22,7 +22,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::admission::ParsedEvent;
 use crate::engine::EngineError;
 use crate::ports::clock::{Clock, Wait};
-use crate::run::{ClaimToken, RunError};
+use crate::run::{ClaimToken, END_NODE, RunError};
 use crate::store::{
     Store,
     checkpoint::NodeOutput,
@@ -41,9 +41,6 @@ pub const WORKFLOWS: [&str; 2] = ["demo-releve-matin", "demo-releve-weekend"];
 
 /// The demonstration event: a meter reading taken on Monday 2026-12-07 at 09:30 in Paris.
 const EVENT: &str = r#"{"id":"demo-reading-2026-12-07","kind":"demo.reading@1","occurred":"2026-12-07T08:30:00Z","payload":{"demo":true,"meter":"compteur EDF","kwh":4213}}"#;
-
-/// The position after a run's last step. `$` is never part of a step id, so no step can take it.
-pub(crate) const END: &str = "$end";
 
 /// Who claims the runs, and for how long a claim holds without renewal.
 const OWNER: &str = "demo-seed";
@@ -178,14 +175,21 @@ impl Clock for SeedClock {
     }
 }
 
-/// One run of a demonstration workflow at a time.
-struct OneAtATime;
+/// One run at a time of each seeded demonstration workflow, and no run of any other: a demo
+/// home may hold other workflows, whose runs are not this driver's to execute.
+struct OneAtATime(Vec<String>);
 
 impl Limits for OneAtATime {
     fn parallel_limit(&self, _: &str) -> Option<u32> {
         Some(1)
     }
+    fn claims(&self, workflow_id: &str) -> bool {
+        self.0.iter().any(|seeded| seeded == workflow_id)
+    }
 }
+
+/// Expired claims looked at per seeding; demonstration runs are a handful.
+const EXPIRED_BATCH: u32 = 64;
 
 /// Install `values`, admit the demonstration event, and drive every queued run to its end.
 pub(crate) async fn seed(
@@ -218,13 +222,21 @@ pub(crate) async fn seed(
         assistant_api::input::Admission::Duplicate { .. } => {}
         other => return Err(store_error(format!("demonstration event: {other:?}"))),
     }
+    let seeded = Arc::new(OneAtATime(
+        entries.iter().map(|(id, _)| id.clone()).collect(),
+    ));
     store.bind_demo_entries(entries).await?;
     // A seeding stopped mid-run left its claim behind; once expired, the run is queued again.
+    // Only demonstration runs: another workflow's expired claim belongs to its own recovery.
     for run_id in store
-        .expired_runs(16, clock.clone())
+        .expired_runs(EXPIRED_BATCH, clock.clone())
         .await
         .map_err(run_error)?
     {
+        let workflow = store.run_workflow(run_id.clone())?;
+        if !workflow.is_some_and(|workflow| seeded.claims(&workflow)) {
+            continue;
+        }
         let outcome = store
             .reclaim_expired(
                 run_id,
@@ -240,7 +252,7 @@ pub(crate) async fn seed(
         }
     }
     while let Some(claimed) = store
-        .claim_next(OWNER.into(), LEASE_MS, clock.clone(), Arc::new(OneAtATime))
+        .claim_next(OWNER.into(), LEASE_MS, clock.clone(), seeded.clone())
         .await
         .map_err(run_error)?
     {
@@ -275,7 +287,7 @@ async fn drive(
             .position()
             .cloned()
             .ok_or_else(|| run_error(RunError::InvalidTransition))?;
-        if position.next_node == END {
+        if position.next_node == END_NODE {
             break;
         }
         let Some(index) = steps.iter().position(|s| s["id"] == position.next_node) else {
@@ -297,7 +309,7 @@ async fn drive(
         let next_node = steps
             .get(index + 1)
             .and_then(|s| s["id"].as_str())
-            .unwrap_or(END)
+            .unwrap_or(END_NODE)
             .to_owned();
         checkpoint::checkpoint(
             store,
@@ -421,7 +433,7 @@ mod tests {
             assert_eq!(run.run_id, format!("event:1:{workflow}"));
             assert_eq!(run.workflow_id, workflow);
             assert_eq!(run.state, "succeeded");
-            assert_eq!(run.event_admission_id, 1);
+            assert_eq!(run.event_admission_id, Some(1));
             assert!(run.pinned_active);
             assert_eq!(run.failure_streak, 0);
             assert!(!run.claimed);
@@ -453,6 +465,62 @@ mod tests {
         assert_eq!(sibling.state, "succeeded");
         assert_eq!(sibling.failure_streak, 0);
         assert_eq!(sibling.outputs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn seeding_leaves_runs_of_other_workflows_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.db");
+        let store = Store::open(&path).unwrap();
+        // A queued workflow and a parallel one, each with a queued run, and one more run whose
+        // claim expired long ago: none of them belongs to the demonstration.
+        store
+            .execute_batch_for_test(
+                "INSERT INTO definition_version VALUES ('workflow','other-queued',1,'h','{}'),('workflow','other-parallel',1,'h','{}');
+                     INSERT INTO workflow(id,mode,state,active_version) VALUES ('other-queued','queued','enabled',1),('other-parallel','parallel','enabled',1);
+                     INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,next_node,remaining_allowance_ms)
+                       VALUES ('other-queued-run','other-queued',1,'queued',1,'x',1000),('other-parallel-run','other-parallel',1,'queued',2,'x',1000);
+                     INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms)
+                       VALUES ('other-expired-run','other-parallel',1,'running',3,'someone',4,1,'x',1000);"
+                    .into(),
+            )
+            .await;
+        let before: Vec<_> = runs(&path)
+            .into_iter()
+            .filter(|r| r.workflow_id.starts_with("other-"))
+            .collect();
+        let report = seed(&store, definitions(), morning(), None).await.unwrap();
+        store.close();
+        assert_eq!(report.runs_finished, 2);
+        let after = runs(&path);
+        let others: Vec<_> = after
+            .iter()
+            .filter(|r| r.workflow_id.starts_with("other-"))
+            .cloned()
+            .collect();
+        assert_eq!(others, before);
+        assert_eq!(
+            others
+                .iter()
+                .map(|r| (r.run_id.as_str(), r.state.as_str(), r.claimed))
+                .collect::<Vec<_>>(),
+            [
+                ("other-expired-run", "running", true),
+                ("other-parallel-run", "queued", false),
+                ("other-queued-run", "queued", false),
+            ]
+        );
+        let reopened = Store::open(&path).unwrap();
+        let owner =
+            reopened.text_for_test("SELECT claim_owner FROM run WHERE id='other-expired-run'");
+        reopened.close();
+        assert_eq!(owner.as_deref(), Some("someone"));
+        assert!(
+            after
+                .iter()
+                .filter(|r| r.workflow_id.starts_with("demo-"))
+                .all(|r| r.state == "succeeded")
+        );
     }
 
     #[test]

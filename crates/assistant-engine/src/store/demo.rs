@@ -189,6 +189,16 @@ impl Store {
         .await
     }
 
+    /// The workflow `run_id` belongs to, if the run exists.
+    pub(crate) fn run_workflow(&self, run_id: String) -> Result<Option<String>, StoreError> {
+        self.read(move |tx| {
+            tx.query_row("SELECT workflow_id FROM run WHERE id=?1", [run_id], |r| {
+                r.get(0)
+            })
+            .optional()
+        })
+    }
+
     /// The pinned definition and event time of `run_id`, if it has both.
     pub(crate) fn step_context(&self, run_id: String) -> Result<Option<StepContext>, StoreError> {
         self.read(move |tx| {
@@ -217,7 +227,7 @@ pub struct RunRow {
     pub run_id: String,
     pub workflow_id: String,
     pub state: String,
-    pub event_admission_id: i64,
+    pub event_admission_id: Option<i64>,
     /// The run's pinned version equals its workflow's active version.
     pub pinned_active: bool,
     pub failure_streak: i64,

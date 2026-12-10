@@ -300,5 +300,17 @@ fn configure(connection: &Connection, reader: bool) -> Result<()> {
     Ok(())
 }
 
+/// Raw SQL for tests outside the store that set up rows no store operation writes.
+#[cfg(test)]
+impl Store {
+    pub(crate) async fn execute_batch_for_test(&self, sql: String) {
+        self.write(move |tx| tx.execute_batch(&sql)).await.unwrap();
+    }
+
+    pub(crate) fn text_for_test(&self, sql: &'static str) -> Option<String> {
+        self.read(|tx| tx.query_row(sql, [], |r| r.get(0))).unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests;

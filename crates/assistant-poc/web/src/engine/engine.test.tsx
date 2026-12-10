@@ -202,7 +202,42 @@ describe("engine host", () => {
     expect(calls.every((c) => c.method === "GET" || c.path === "/api/v1/pair/exchange")).toBe(true)
     expect(calls.every((c) => !("authorization" in c.headers))).toBe(true)
     expect(calls.some((c) => c.path === "/api/v1/runs/event%3A1%3Ademo-releve-matin")).toBe(true)
-    expect(calls.some((c) => c.path.startsWith("/api/v1/runs?workflow=demo-releve-weekend"))).toBe(true)
+    // One page of the 20 newest runs, and no note when there are no more.
+    expect(calls.filter((c) => c.path.startsWith("/api/v1/runs?")).map((c) => c.path)).toEqual([
+      "/api/v1/runs?workflow=demo-releve-matin&limit=20", "/api/v1/runs?workflow=demo-releve-weekend&limit=20",
+    ])
+    expect(screen.queryByText(/d’autres existent/)).toBeNull()
+  })
+
+  it("opens only the 20 newest runs of a history and says when older ones exist", async () => {
+    const host = engineHost({ paired: true })
+    serve((c) => {
+      const r = host(c)
+      if (c.path.startsWith("/api/v1/runs?workflow=")) return { ...r!, body: { ...(r!.body as object), next_cursor: "7" } }
+      return r
+    })
+    await open("workflows")
+    const matin = await screen.findByRole("article", { name: "demo-releve-matin" })
+    fireEvent.click(within(matin).getByRole("button", { name: "Historique de demo-releve-matin" }))
+    const history = await screen.findByRole("region", { name: "Historique de demo-releve-matin" })
+    expect(await within(history).findByText("Les 20 dernières exécutions, d’autres existent.")).toBeTruthy()
+    expect(calls.filter((c) => c.path.startsWith("/api/v1/runs?")).map((c) => c.path)).toEqual(["/api/v1/runs?workflow=demo-releve-matin&limit=20"])
+  })
+
+  it("says an active version's definition is unreadable rather than that there is none", async () => {
+    const host = engineHost({ paired: true })
+    serve((c) => {
+      const r = host(c)
+      const strip = (w: Record<string, unknown>) => { const { sentence: _, graph: __, ...rest } = w; return rest }
+      if (c.path.startsWith("/api/v1/workflows?")) return { status: 200, body: { items: WORKFLOWS.map(strip), watermark: 0 } }
+      if (c.path.startsWith("/api/v1/workflows/")) return { ...r!, body: strip(r!.body as Record<string, unknown>) }
+      return r
+    })
+    await open("workflows")
+    const matin = await screen.findByRole("article", { name: "demo-releve-matin" })
+    expect(within(matin).getByText("La définition de la version active est illisible : rien à montrer.")).toBeTruthy()
+    expect(screen.queryByText(/Aucune version active/)).toBeNull()
+    expect(within(matin).queryByRole("list", { name: "Graphe de demo-releve-matin" })).toBeNull()
   })
 
   it("signs this browser out with the CSRF header, then shows how to pair", async () => {

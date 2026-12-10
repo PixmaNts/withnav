@@ -4,13 +4,13 @@ import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Page } from "../app"
 import { H1, H2, Loading, Observed, Pill } from "../ui"
-import { EngineError, getRun, getWorkflow, listRuns, listWorkflows, type RunDetail, type WorkflowDetail } from "./api"
+import { EngineError, getRun, getWorkflow, listWorkflows, recentRuns, type RunDetail, type WorkflowDetail } from "./api"
 
 type Load<T> = { status: "loading" } | { status: "ready"; data: T } | { status: "error"; error: string }
 
 const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
 
-/** At most this many runs of one workflow are opened in its history. */
+/** A history opens this many newest runs of one workflow, read as one page. */
 const HISTORY_RUNS = 20
 
 /** Read `load` once, and again on `retry`; a 401 means this browser is no longer paired. */
@@ -84,7 +84,8 @@ function WorkflowCard({ workflow, open, toggle }: { workflow: WorkflowDetail; op
         {workflow.active_version !== undefined && <Pill>version {workflow.active_version}</Pill>}
       </div>
       {workflow.sentence ? <p className="m-0 [overflow-wrap:anywhere]">{workflow.sentence}</p>
-        : <p className="m-0 text-muted-foreground">Aucune version active : rien à lire.</p>}
+        : workflow.active_version === undefined ? <p className="m-0 text-muted-foreground">Aucune version active : rien à lire.</p>
+          : <p className="m-0 text-destructive">La définition de la version active est illisible : rien à montrer.</p>}
       {workflow.graph && <Graph id={workflow.id} graph={workflow.graph} />}
       {workflow.outputs.length > 0 && (
         <p className="m-0 text-meta text-muted-foreground">Sorties déclarées : {workflow.outputs.map((o) => `${o.name} (${o.type})`).join(", ")}</p>
@@ -136,18 +137,19 @@ const dateFr = (iso: string | undefined) => {
 /** One workflow's runs, newest first, each with its path, outputs and effects. */
 function History({ workflow, onSignedOut }: { workflow: string; onSignedOut: () => void }) {
   const loadRuns = useCallback(async () => {
-    const items = (await listRuns(workflow)).slice(0, HISTORY_RUNS)
-    const details = await Promise.all(items.map((r) => getRun(r.id)))
-    return details.filter((d): d is RunDetail => d !== null)
+    const { runs, more } = await recentRuns(workflow, HISTORY_RUNS)
+    const details = await Promise.all(runs.map((r) => getRun(r.id)))
+    return { runs: details.filter((d): d is RunDetail => d !== null), more }
   }, [workflow])
   const [load, retry] = useRead(loadRuns, onSignedOut)
   return (
     <section id={`history-${workflow}`} aria-label={`Historique de ${workflow}`} className="flex flex-col gap-3">
-      <H2 count={load.status === "ready" ? load.data.length : undefined}>Historique de <code className="font-mono">{workflow}</code></H2>
+      <H2 count={load.status === "ready" ? load.data.runs.length : undefined}>Historique de <code className="font-mono">{workflow}</code></H2>
+      {load.status === "ready" && load.data.more && <p className="m-0 text-meta text-muted-foreground">Les {HISTORY_RUNS} dernières exécutions, d’autres existent.</p>}
       {load.status === "loading" ? <Loading rows={1} label="Lecture de l’historique" />
         : load.status === "error" ? <Failed error={load.error} retry={() => void retry()} />
-          : load.data.length === 0 ? <p className="m-0 rounded-xl border border-dashed px-4 py-3 text-muted-foreground">Aucune exécution.</p>
-            : <ol className="m-0 flex list-none flex-col gap-2 p-0">{load.data.map((r) => <li key={r.id}><Run run={r} /></li>)}</ol>}
+          : load.data.runs.length === 0 ? <p className="m-0 rounded-xl border border-dashed px-4 py-3 text-muted-foreground">Aucune exécution.</p>
+            : <ol className="m-0 flex list-none flex-col gap-2 p-0">{load.data.runs.map((r) => <li key={r.id}><Run run={r} /></li>)}</ol>}
     </section>
   )
 }

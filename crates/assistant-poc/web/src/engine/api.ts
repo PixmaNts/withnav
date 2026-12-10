@@ -264,8 +264,11 @@ export async function getWorkflow(id: string): Promise<WorkflowDetail | null> {
   const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}`)
   return body && workflowDetail(body)
 }
-export const listRuns = async (workflow: string) =>
-  (await all(`/api/v1/runs?workflow=${encodeURIComponent(workflow)}`)).map(runItem).filter((r): r is RunItem => r !== null)
+/** The `limit` newest runs of `workflow`, one page; `more` when older runs exist. */
+export async function recentRuns(workflow: string, limit: number): Promise<{ runs: RunItem[]; more: boolean }> {
+  const page = await getPage(`/api/v1/runs?workflow=${encodeURIComponent(workflow)}&limit=${limit}`)
+  return { runs: page.items.map(runItem).filter((r): r is RunItem => r !== null), more: page.next_cursor !== undefined }
+}
 export async function getRun(id: string): Promise<RunDetail | null> {
   const body = await getOne(`/api/v1/runs/${encodeURIComponent(id)}`)
   return body && runDetail(body)

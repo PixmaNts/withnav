@@ -182,6 +182,10 @@ pub fn router(state: HostState) -> Router {
             Class::Read => handler.layer(from_fn_with_state(state.clone(), read)),
             Class::Owner => handler.layer(from_fn_with_state(state.clone(), owner)),
         };
+        // Outermost, so it runs before the class's checks: axum answers HEAD with the GET
+        // handler, which would make HEAD a mounted method the route table never declared.
+        let declared = Method::from_bytes(route.method.as_bytes()).expect("a valid method");
+        let guarded = guarded.layer(from_fn_with_state(declared, declared_method));
         router = router.route(route.path, guarded);
     }
     router
@@ -190,6 +194,15 @@ pub fn router(state: HostState) -> Router {
         .method_not_allowed_fallback(|| async { problem::not_found() })
         .layer(middleware::from_fn(no_store_api))
         .with_state(state)
+}
+
+/// Any method other than the route's declared one is an unclassified route: `404 not_found`.
+async fn declared_method(State(declared): State<Method>, request: Request, next: Next) -> Response {
+    if request.method() == declared {
+        next.run(request).await
+    } else {
+        problem::not_found()
+    }
 }
 
 /// Every `/api/` answer is private to its caller and never cached.

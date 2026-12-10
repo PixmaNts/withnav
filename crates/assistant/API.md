@@ -8,6 +8,7 @@ is only served by the hidden `legacy-serve` command until the engine replaces it
 ## Engine host (`/api/v1/`)
 
 Every route has one class; any other method or path answers `404 not_found`, never the page.
+`HEAD` is not declared on any route, so it gets that `404` too (with no body, as HEAD requires).
 
 | Method and path | Class | Answer |
 | --- | --- | --- |

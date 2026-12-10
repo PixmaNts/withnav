@@ -165,6 +165,34 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         let response = host.send(method, path, "", &[("cookie", &cookie)]).await;
         assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
     }
+    // GET routes declare GET only: HEAD is an unclassified method on a known path, before any
+    // credential check, for Public and Read routes alike, with or without a credential.
+    let bearer = format!("Bearer {TOKEN}");
+    for (path, credential) in [
+        ("/", None),
+        ("/api/v1/health", None),
+        ("/api/v1/tasks", None),
+        ("/api/v1/tasks", Some(("cookie", cookie.as_str()))),
+        ("/api/v1/session", Some(("authorization", bearer.as_str()))),
+        (
+            "/api/v1/cards/demo-card-edf",
+            Some(("cookie", cookie.as_str())),
+        ),
+    ] {
+        let headers: Vec<(&str, &str)> = credential.into_iter().collect();
+        let response = host.send("HEAD", path, "", &headers).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "HEAD {path}");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            PROBLEM,
+            "HEAD {path}"
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        // A HEAD answer never has a body (RFC 9110), so the problem's code is not sent; the GET
+        // checks above prove the same refusal carries `not_found`.
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.is_empty(), "HEAD {path}");
+    }
     let missing = host.get("/assets/missing.js", &[]).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert_eq!(missing.headers()[header::CONTENT_TYPE], PROBLEM);

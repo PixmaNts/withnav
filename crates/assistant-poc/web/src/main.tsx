@@ -23,8 +23,16 @@ const applyTheme = () => {
 applyTheme()
 dark.addEventListener("change", applyTheme)
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-)
+async function start() {
+  // Dev server only (?mock=<scene>): a fake Coordinator server for screenshots. The production build drops this branch.
+  if (import.meta.env.DEV) {
+    const scene = new URLSearchParams(location.search).get("mock")
+    if (scene) (await import("./withnav/mock-server")).installMock(scene)
+  }
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  )
+}
+void start()

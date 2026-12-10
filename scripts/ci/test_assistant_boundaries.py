@@ -26,7 +26,7 @@ def edge(metadata, source, target, kind=None, target_platform=None):
 
 def fixture():
     metadata = {"packages": [], "workspace_members": [], "resolve": {"nodes": []}}
-    for name in boundaries.WITHNAV_MEMBERS | boundaries.ASSISTANT_MEMBERS:
+    for name in boundaries.WITHNAV_MEMBERS | boundaries.ASSISTANT_MEMBERS | boundaries.PROTOTYPE_MEMBERS:
         add_package(metadata, name, workspace=True)
     for name in ("serde", "serde_json", "sha2", "tokio", "rusqlite", "reqwest", "axum", "nix"):
         add_package(metadata, name)
@@ -44,6 +44,16 @@ def fixture():
         ("assistant-engine", "tokio"), ("assistant-engine", "rusqlite"),
         ("assistant-engine", "reqwest"), ("assistant-n1-worker", "assistant-api"),
         ("assistant-launcher", "assistant-api"),
+        ("withnav", "withnav-session-http"), ("assistant", "withnav-session-http"),
+        ("withnav-session-http", "withnav-harness"),
+        ("withnav-session-http", "withnav-client-api"),
+        # The prototype as it is today: the coordinator depends on the WithNav root until the
+        # prototype is retired, and the prototype server on the coordinator and the assistant.
+        ("assistant-poc-coordinator", "withnav"), ("assistant-poc", "assistant-poc-coordinator"),
+        ("assistant-poc", "assistant-poc-app"), ("assistant-poc", "assistant"),
+        ("assistant-poc-app", "assistant-poc-engine"), ("assistant-poc-app", "assistant-poc-store"),
+        ("assistant-poc-app", "assistant-poc-mail"), ("assistant-poc-app", "assistant-poc-model"),
+        ("assistant-poc-engine", "assistant-core"), ("assistant-poc-mail", "assistant"),
     ):
         edge(metadata, source, target)
     edge(metadata, "assistant-launcher", "nix", target_platform="cfg(target_os = \"linux\")")
@@ -97,6 +107,30 @@ class AssistantBoundaries(unittest.TestCase):
                 metadata = fixture()
                 edge(metadata, "assistant", "withnav", kind, "cfg(windows)")
                 self.assert_error(metadata, "assistant dependency on WithNav root: assistant reaches withnav")
+
+    def test_prototype_may_reach_the_withnav_root_but_production_assistant_may_not(self):
+        metadata = fixture()
+        self.assertEqual(boundaries.check(metadata), [])
+        for source in sorted(boundaries.ASSISTANT_MEMBERS):
+            with self.subTest(source=source):
+                metadata = fixture()
+                edge(metadata, source, "withnav")
+                self.assert_error(metadata, f"assistant dependency on WithNav root: {source} reaches withnav")
+
+    def test_production_assistant_never_reaches_the_prototype(self):
+        for kind in (None, "build", "dev"):
+            with self.subTest(kind=kind):
+                metadata = fixture()
+                edge(metadata, "assistant-engine", "assistant-poc-store", kind)
+                self.assert_error(metadata, "assistant dependency on the prototype: assistant-engine reaches assistant-poc-store")
+
+    def test_withnav_reaches_neither_assistant_nor_prototype(self):
+        for target in ("assistant-poc-coordinator", "assistant-poc-store", "assistant"):
+            for source in ("withnav-session-http", "withnav-harness", "instinct-flow"):
+                with self.subTest(source=source, target=target):
+                    metadata = fixture()
+                    edge(metadata, source, target, "build")
+                    self.assert_error(metadata, f"non-assistant dependency: {source} reaches {target}")
 
     def test_assistant_engine_excludes_harness_and_axum(self):
         for target in ("withnav-harness", "axum", "withnav-provider", "assistant-launcher"):

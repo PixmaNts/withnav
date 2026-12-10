@@ -16,8 +16,12 @@ WITHNAV_MEMBERS = frozenset({
 ASSISTANT_MEMBERS = frozenset({
     "assistant", "assistant-api", "assistant-core", "assistant-engine",
     "assistant-n1-worker", "assistant-launcher",
-    # The proof-of-concept crates are assistant code: they may depend on the
-    # assistant crates, never the other way round.
+})
+# The proof-of-concept crates, to be retired. They may depend on the assistant
+# crates and, for now, on the WithNav root (the prototype coordinator serves
+# WithNav's own routes); neither WithNav nor the production assistant may
+# depend on them.
+PROTOTYPE_MEMBERS = frozenset({
     "assistant-poc", "assistant-poc-app", "assistant-poc-coordinator",
     "assistant-poc-engine", "assistant-poc-mail", "assistant-poc-model",
     "assistant-poc-store",
@@ -132,7 +136,7 @@ def check(metadata):
     members = {packages[id]["name"]: id for id in member_ids}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
     errors = []
-    expected = WITHNAV_MEMBERS | ASSISTANT_MEMBERS
+    expected = WITHNAV_MEMBERS | ASSISTANT_MEMBERS | PROTOTYPE_MEMBERS
     if set(members) != expected or len(members) != len(metadata["workspace_members"]):
         errors.append(
             "workspace member closure differs: "
@@ -168,10 +172,12 @@ def check(metadata):
             errors.append(f"{label}: {source} reaches {', '.join(found)}")
 
     # Inspect unexpected members too: closure errors must not hide reverse edges.
-    for name in sorted(set(members) - ASSISTANT_MEMBERS):
-        forbid(name, ASSISTANT_MEMBERS, "non-assistant dependency", workspace_only=True)
+    assistant_side = ASSISTANT_MEMBERS | PROTOTYPE_MEMBERS
+    for name in sorted(set(members) - assistant_side):
+        forbid(name, assistant_side, "non-assistant dependency", workspace_only=True)
     for name in sorted(ASSISTANT_MEMBERS):
         forbid(name, {"withnav"}, "assistant dependency on WithNav root")
+        forbid(name, PROTOTYPE_MEMBERS, "assistant dependency on the prototype", workspace_only=True)
     forbid("assistant-engine", {"withnav-harness", "axum"}, "engine boundary")
     for name in ("assistant-api", "assistant-core"):
         forbid(name, IO_DEPENDENCIES | {"withnav-harness", "withnav"}, "pure crate boundary")

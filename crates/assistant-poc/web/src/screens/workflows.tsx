@@ -119,8 +119,11 @@ function WorkflowCard({ w, i }: { w: Workflow; i: number }) {
         {!on ? <span className="text-meta text-muted-foreground">En pause : il ne se rejoue pas.</span>
           : shared && <span className="text-meta text-muted-foreground">Identifiant partagé avec un autre workflow : rejouez-les tous.</span>}
       </div>
-      <StatusLine note={op?.note ?? null} className="text-meta" id={`wf-${i}-op`} />
-      <StatusLine note={mine ? replay.note : null} className="text-meta" id={`wf-${i}-replay`} />
+      {/* Both live regions stay mounted (so a change is announced) in one block, so the empty ones take no gap. */}
+      <div className="-mt-1 flex flex-col">
+        <StatusLine note={op?.note ?? null} className="text-meta" id={`wf-${i}-op`} />
+        <StatusLine note={mine ? replay.note : null} className="text-meta" id={`wf-${i}-replay`} />
+      </div>
       <details className="rounded-lg border">
         <summary className="flex min-h-9 items-center px-3 text-meta font-medium pointer-coarse:min-h-11">Règle exacte · {plural(steps.length, "étape")}</summary>
         <div className="border-t p-3"><WorkflowSteps workflow={w} /></div>

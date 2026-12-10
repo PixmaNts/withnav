@@ -355,7 +355,7 @@ async fn serve_runs_due_work_unattended() {
     command
         .env("ASSISTANT_TOKEN", "0123456789abcdef0123456789abcdef")
         .args([
-            "serve",
+            "legacy-serve",
             "--listen",
             "127.0.0.1:0",
             "--interval-secs",

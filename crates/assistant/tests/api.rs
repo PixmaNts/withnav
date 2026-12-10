@@ -566,7 +566,7 @@ fn invalid_bearer_never_opens_telegram_worker() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_assistant"))
         .arg("--home")
         .arg(home.path())
-        .arg("serve")
+        .arg("legacy-serve")
         .env("ASSISTANT_TOKEN", "short")
         .env("ASSISTANT_TELEGRAM_BOT_TOKEN", "123:local-test-token")
         .output()

@@ -348,7 +348,7 @@ fn cli_probe_tick_and_serve_use_the_configured_mail_source() {
     );
     let calls = std::fs::read_to_string(&log).unwrap();
     assert_eq!(
-        run(&["serve", "--ticks", "1", "--listen", "127.0.0.1:0"])["source_status"],
+        run(&["legacy-serve", "--ticks", "1", "--listen", "127.0.0.1:0"])["source_status"],
         "ok"
     );
     assert!(std::fs::read_to_string(log).unwrap().len() > calls.len());

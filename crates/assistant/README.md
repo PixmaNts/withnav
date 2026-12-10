@@ -103,7 +103,9 @@ One pass (`assistant tick`) does, in order:
 
 ```sh
 assistant --home <dir> tick [--now 2026-12-01T08:05:00Z] [--model <alias>] [--timeout-secs 300]
-assistant --home <dir> serve [--listen 127.0.0.1:8711] [--interval-secs 60] [--ticks <n>] [--model <alias>]
+assistant --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://assistant.example]
+assistant --home <dir> pair [--url http://127.0.0.1:8711] [--revoke-all]
+assistant --home <fresh-dir> seed-demo
 assistant --home <fresh-dir> seed <demo|worst-case|empty>
 assistant --home <dir> status
 assistant --home <dir> health
@@ -114,8 +116,18 @@ assistant telegram-whoami
 
 - `tick` runs one pass and prints a JSON report. `--now` sets the clock of the pass, to replay
   or demonstrate several days in a few seconds.
-- `serve` requires `ASSISTANT_TOKEN` and serves the HTTP API alongside periodic passes, until
-  Ctrl-C (or `--ticks` passes). See [`API.md`](API.md) for authentication and the wire contract.
+- `serve` requires `ASSISTANT_TOKEN` (the read-only bearer, at least 32 visible ASCII
+  characters) and serves the web app and the engine API on `data/engine.db`, creating or
+  upgrading it, until Ctrl-C or SIGTERM. It does not read or create `work.db`. See
+  [`API.md`](API.md) for the routes, their classes and the wire contract.
+- `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
+  opening it; `--revoke-all` signs out every browser. It needs a home `serve` already created.
+- `seed-demo` writes three demonstration tasks and one pending card (labelled `démo`) into the
+  engine of an explicit `--home`. An empty home becomes a demo home (`data/demo-home`); a home
+  holding anything else without that marker is refused. Running it again adds nothing. Stop
+  `serve` on that home first.
+- The proof-of-concept digest and invoice loop with its `/v1/` API now runs only under the hidden
+  `legacy-serve` command (`--interval-secs`, `--ticks`, `--model`), until the engine replaces it.
 - `seed` creates a local fixture in a fresh, explicit `--home`; it refuses existing data.
 - `status` prints the work store: each source's health and cursor, mail by status, digests and
   where they were delivered. It also shows Telegram health and queued instructions.
@@ -166,7 +178,7 @@ It runs two mails through a scripted model, then checks: one digest on the due d
 again the same day; a lost cursor re-reads the mailbox and admits or analyses nothing twice; a
 lost delivery record rewrites the same file, no second digest; a later mail goes into the next
 day's digest; an unreadable mailbox gives a digest saying "NOT CHECKED"; an unusable answer is
-retried three times, then reported; `serve` does the due work unattended.
+retried three times, then reported; `legacy-serve` does the due work unattended.
 
 By hand, with a local OpenAI-compatible server on `http://127.0.0.1:8080/v1` serving a model
 named `local` (llama.cpp's `llama-server`, for one):
@@ -251,7 +263,7 @@ for the remote-access and cookie rules.
     }
     ```
 
-4. Set `ASSISTANT_TELEGRAM_BOT_TOKEN` in the assistant service's environment and start `serve`.
+4. Set `ASSISTANT_TELEGRAM_BOT_TOKEN` in the assistant service's environment and start `legacy-serve`.
    `tick` performs one non-blocking poll. No token or no Telegram configuration disables the
    gateway; `health` and `status` report `disabled`.
 

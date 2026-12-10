@@ -72,8 +72,26 @@ enum Commands {
         #[command(flatten)]
         analysis: Analysis,
     },
-    /// Run a pass now and then every interval, on the system clock, until interrupted.
+    /// Serve the web app and the owner's API on engine.db, until interrupted. The read-only
+    /// bearer token comes from `ASSISTANT_TOKEN`; browsers pair with `assistant pair`.
     Serve {
+        /// Address to listen on. Use a private interface for remote access.
+        #[arg(long, default_value = "127.0.0.1:8711")]
+        listen: std::net::SocketAddr,
+        /// The origin browsers use behind a trusted HTTPS proxy (`https://assistant.example`).
+        /// Without it, the allowed origin is `http://<listen>` (and `http://localhost:<port>`
+        /// on a loopback address), and session cookies are not marked `Secure`.
+        #[arg(long)]
+        public_origin: Option<String>,
+    },
+    /// Write demonstration tasks and one pending card into an explicit --home made for the
+    /// demo. Refused for a home that already holds other data and is not marked as a demo home.
+    /// Stop `serve` on that home first.
+    SeedDemo,
+    /// The proof-of-concept invoice runtime on work.db and its /v1 API, kept only until the
+    /// engine replaces it: a pass now and then every interval, until interrupted.
+    #[command(hide = true)]
+    LegacyServe {
         #[arg(long, default_value_t = 60)]
         interval_secs: u64,
         /// Stop after this many passes (by default, run until Ctrl-C).
@@ -269,9 +287,12 @@ async fn poll_telegram(
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     if let Commands::Pair { url, revoke_all } = &cli.command {
-        let db = dirs(cli.home)?.work_db();
-        anyhow::ensure!(db.is_file(), "run seed or serve first");
-        let mut store = assistant::pairing::PairingStore::open(&db.with_file_name("browser.db"))?;
+        let dirs = dirs(cli.home)?;
+        anyhow::ensure!(
+            dirs.engine_db().is_file() || dirs.work_db().is_file(),
+            "run serve first"
+        );
+        let mut store = assistant::pairing::PairingStore::open(&dirs.browser_db())?;
         if *revoke_all {
             let (sessions, _) = store.clear()?;
             println!("revoked {sessions} browser sessions");
@@ -331,6 +352,22 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             "{}",
             serde_json::json!({"work_db":dirs.work_db(),"dataset":format!("{dataset:?}")})
         );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Commands::Serve {
+        listen,
+        public_origin,
+    } = cli.command
+    {
+        assistant::web::serve(dirs(cli.home)?, listen, public_origin).await?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if matches!(cli.command, Commands::SeedDemo) {
+        let home = cli
+            .home
+            .ok_or_else(|| anyhow::anyhow!("seed-demo requires an explicit --home"))?;
+        let report = assistant::demo_home::seed(dirs(Some(home))?).await?;
+        println!("{}", serde_json::to_string(&report)?);
         return Ok(ExitCode::SUCCESS);
     }
     let assistant = Assistant::start(dirs(cli.home)?)?;
@@ -416,7 +453,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
             }
         }
-        Commands::Serve {
+        Commands::LegacyServe {
             interval_secs,
             ticks,
             listen,
@@ -543,7 +580,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("{}", serde_json::to_string_pretty(&report)?);
             ExitCode::SUCCESS
         }
-        Commands::Seed { .. } | Commands::Pair { .. } | Commands::Fixture { .. } => {
+        Commands::Seed { .. }
+        | Commands::Pair { .. }
+        | Commands::Fixture { .. }
+        | Commands::Serve { .. }
+        | Commands::SeedDemo => {
             unreachable!("local commands are handled before the assistant starts")
         }
         Commands::TelegramWhoami => {

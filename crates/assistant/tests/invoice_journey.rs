@@ -192,7 +192,7 @@ impl Home {
         let child = self
             .command(false)
             .args([
-                "serve",
+                "legacy-serve",
                 "--listen",
                 &addr.to_string(),
                 "--interval-secs",
@@ -627,7 +627,7 @@ async fn serve_restart_admits_waiting_paid_before_due_reminder() {
         move || {
             command
                 .args([
-                    "serve",
+                    "legacy-serve",
                     "--ticks",
                     "1",
                     "--listen",
@@ -704,7 +704,7 @@ async fn failed_telegram_input_check_defers_due_reminder() {
         move || {
             command
                 .args([
-                    "serve",
+                    "legacy-serve",
                     "--ticks",
                     "1",
                     "--listen",

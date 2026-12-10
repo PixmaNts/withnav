@@ -1,0 +1,132 @@
+//! The engine host's command line: `serve` on a fresh home, `pair`, and `seed-demo`.
+
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+use serde_json::Value;
+
+const BIN: &str = env!("CARGO_BIN_EXE_assistant");
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+fn assistant(home: &Path) -> Command {
+    let mut command = Command::new(BIN);
+    command.arg("--home").arg(home).env_remove("ASSISTANT_HOME");
+    command
+}
+
+fn seed_demo(home: &Path) -> std::process::Output {
+    assistant(home).arg("seed-demo").output().unwrap()
+}
+
+/// `serve` on an ephemeral port; returns the child and its address once it listens.
+fn serve(home: &Path) -> (Child, String) {
+    let mut child = assistant(home)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("ASSISTANT_TOKEN", TOKEN)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let mut lines = BufReader::new(stderr).lines();
+    let address = loop {
+        let line = lines.next().expect("serve printed its address").unwrap();
+        if let Some(address) = line.strip_prefix("assistant listening on http://") {
+            break address.to_owned();
+        }
+    };
+    (child, address)
+}
+
+#[test]
+fn seed_demo_marks_an_empty_home_and_adds_nothing_the_second_time() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("demo");
+    let first = seed_demo(&home);
+    assert!(first.status.success(), "{first:?}");
+    let report: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(report["tasks_created"], 3);
+    assert_eq!(report["cards_created"], 1);
+    assert_eq!(
+        report["engine_db"].as_str().unwrap(),
+        home.join("data/engine.db").to_str().unwrap()
+    );
+    assert!(home.join("data/demo-home").is_file());
+    let second = seed_demo(&home);
+    assert!(second.status.success(), "{second:?}");
+    let report: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(
+        (
+            report["tasks_created"].clone(),
+            report["cards_created"].clone()
+        ),
+        (0.into(), 0.into())
+    );
+}
+
+#[test]
+fn seed_demo_refuses_a_home_holding_other_data_and_an_implicit_home() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("real");
+    std::fs::create_dir_all(home.join("data")).unwrap();
+    std::fs::write(home.join("data/work.db"), b"preserve").unwrap();
+    let refused = seed_demo(&home);
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("not a demo home"),
+        "{refused:?}"
+    );
+    assert!(!home.join("data/engine.db").exists());
+    assert!(!home.join("data/demo-home").exists());
+    assert_eq!(
+        std::fs::read(home.join("data/work.db")).unwrap(),
+        b"preserve"
+    );
+    let implicit = Command::new(BIN)
+        .arg("seed-demo")
+        .env("ASSISTANT_HOME", root.path().join("other"))
+        .output()
+        .unwrap();
+    assert!(!implicit.status.success());
+    assert!(String::from_utf8_lossy(&implicit.stderr).contains("explicit --home"));
+    assert!(!root.path().join("other").exists());
+}
+
+#[test]
+fn serve_creates_engine_db_without_the_prototype_store_and_pair_prints_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("fresh");
+    let unpaired = assistant(&home)
+        .args(["pair", "--url", "http://127.0.0.1:1"])
+        .output()
+        .unwrap();
+    assert!(!unpaired.status.success());
+    assert!(String::from_utf8_lossy(&unpaired.stderr).contains("run serve first"));
+    let (mut child, address) = serve(&home);
+    let paired = assistant(&home)
+        .args(["pair", "--url", &format!("http://{address}/")])
+        .output()
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(paired.status.success(), "{paired:?}");
+    let stdout = String::from_utf8(paired.stdout).unwrap();
+    let link = stdout.lines().next().unwrap();
+    let code = link
+        .strip_prefix(&format!("open http://{address}/#pair="))
+        .expect("a pairing link");
+    assert_eq!(code.len(), 64);
+    let data = home.join("data");
+    assert!(data.join("engine.db").is_file());
+    assert!(data.join("browser.db").is_file());
+    assert!(!data.join("work.db").exists());
+    assert!(!data.join("assistant.db").exists());
+    let token = assistant(&home)
+        .arg("serve")
+        .env_remove("ASSISTANT_TOKEN")
+        .output()
+        .unwrap();
+    assert!(!token.status.success());
+    assert!(String::from_utf8_lossy(&token.stderr).contains("ASSISTANT_TOKEN"));
+}

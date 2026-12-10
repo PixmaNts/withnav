@@ -115,6 +115,13 @@ impl MailConfig {
             .iter()
             .map(|s| (s.account_id.as_str(), s.folder_path.as_str()))
     }
+
+    /// The harness MCP declaration of the Thunderbird server: every source of one file shares
+    /// it (the multi-account form has one `mcp`), and [`Self::parse`] refuses an empty list.
+    /// It may hold a command line or an endpoint; never print it.
+    pub fn mcp_declaration(&self) -> &Value {
+        &self.sources[0].mcp
+    }
 }
 
 /// Where a message was read and the exact id Thunderbird fetched it by, which may be a

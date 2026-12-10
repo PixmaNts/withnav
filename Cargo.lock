@@ -291,6 +291,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assistant-poc-app",
+ "assistant-poc-mail",
  "assistant-poc-model",
  "axum",
  "directories",

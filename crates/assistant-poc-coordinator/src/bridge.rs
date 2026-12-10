@@ -10,14 +10,18 @@
 //! ([`crate::Coordinator::start_with_bridge`]), and every call still goes through WithNav's
 //! permission decision: without an owner rule the owner is asked, and a refusal is final.
 //!
-//! Only read-only tools are offered: `state` and `workflow_list`.
+//! The tools are the prototype's own services ([`TOOLS`]); approving a proposed workflow is not
+//! one of them and stays the owner's, in the page.
+//!
+//! The owner's Thunderbird MCP server, when the prototype's mail config names one, is declared
+//! to the coordinator beside the bridge with only its read-only tools ([`THUNDERBIRD_TOOLS`]).
 
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use assistant_poc_app::App;
+use assistant_poc_app::{App, ProposeRequest, ReadRequest, Reply};
 use axum::Router;
 use axum::extract::Request;
 use axum::http::{StatusCode, header};
@@ -40,17 +44,47 @@ use crate::CoordinatorDirs;
 pub const SERVER: &str = "poc";
 /// The path the prototype's listener serves the bridge under.
 pub const PATH: &str = "/mcp";
-/// The original MCP names the bridge offers, all read-only.
-pub const TOOLS: [&str; 2] = ["state", "workflow_list"];
+/// The original MCP names the bridge offers. The harness asks the owner before each call
+/// unless an owner rule decides it; `workflow_propose` only leaves a proposal pending.
+pub const TOOLS: [&str; 10] = [
+    "state",
+    "mail_read",
+    "mail_ask",
+    "workflow_list",
+    "workflow_propose",
+    "task_done",
+    "task_reopen",
+    "workflow_enable",
+    "workflow_disable",
+    "workflow_replay",
+];
 /// The token file, in the coordinator's data directory.
 const TOKEN_FILE: &str = "poc-mcp.token";
 /// The shortest token accepted from the file: [`withnav::server::owner::generate_token`]
 /// writes 64 hex characters.
 const MIN_TOKEN: usize = 32;
 
+/// The server id of the owner's Thunderbird MCP server, as declared to the coordinator.
+pub const THUNDERBIRD: &str = "thunderbird";
+/// The only Thunderbird tools admitted: the ones the prototype's own mail reading uses, none
+/// that changes, moves, sends or deletes a message, or refreshes a folder.
+pub const THUNDERBIRD_TOOLS: [&str; 4] = [
+    "listAccounts",
+    "listFolders",
+    "searchMessages",
+    "getMessage",
+];
+
 /// The wire names of [`TOOLS`] as the coordinator's model sees them.
 pub fn wire_names() -> impl Iterator<Item = String> {
     TOOLS.iter().map(|tool| format!("mcp__{SERVER}__{tool}"))
+}
+
+/// The wire names of [`THUNDERBIRD_TOOLS`].
+pub fn thunderbird_wire_names() -> impl Iterator<Item = String> {
+    THUNDERBIRD_TOOLS
+        .iter()
+        .map(|tool| format!("mcp__{THUNDERBIRD}__{tool}"))
 }
 
 /// The path of the bridge token for the coordinator whose directories are `dirs`.
@@ -117,6 +151,7 @@ fn read_token(path: &Path) -> anyhow::Result<String> {
 pub struct BridgeLink {
     url: String,
     token: String,
+    thunderbird: Option<Value>,
 }
 
 impl std::fmt::Debug for BridgeLink {
@@ -136,22 +171,41 @@ impl BridgeLink {
         Ok(Self {
             url: format!("http://127.0.0.1:{port}{PATH}"),
             token,
+            thunderbird: None,
         })
+    }
+
+    /// Also declares the owner's Thunderbird MCP server, `declaration` being the harness MCP
+    /// declaration of the prototype's mail config, with only [`THUNDERBIRD_TOOLS`] admitted.
+    pub fn with_thunderbird(mut self, declaration: Value) -> Self {
+        self.thunderbird = Some(declaration);
+        self
+    }
+
+    /// Whether [`Self::with_thunderbird`] declared Thunderbird.
+    pub fn has_thunderbird(&self) -> bool {
+        self.thunderbird.is_some()
     }
 
     /// WithNav's MCP declaration of the bridge: Streamable HTTP, the token in a header the
     /// harness redacts, and only [`TOOLS`] admitted.
     pub fn scope(&self) -> anyhow::Result<withnav::mcp::config::ToolScope> {
+        let mut servers = json!({SERVER: {
+            "type": "http",
+            "url": self.url,
+            "headers": {"Authorization": format!("Bearer {}", self.token)},
+            "startup_timeout_ms": 10_000,
+            // Reading mail and proposing a workflow wait on the prototype's model.
+            "call_timeout_ms": 300_000,
+        }});
+        if let Some(declaration) = &self.thunderbird {
+            servers[THUNDERBIRD] = declaration.clone();
+        }
         withnav::mcp::config::ToolScope::parse(
-            &json!({SERVER: {
-                "type": "http",
-                "url": self.url,
-                "headers": {"Authorization": format!("Bearer {}", self.token)},
-                "startup_timeout_ms": 10_000,
-                "call_timeout_ms": 30_000,
-            }}),
-            &[(SERVER, &TOOLS)],
+            &servers,
+            &[(SERVER, &TOOLS), (THUNDERBIRD, &THUNDERBIRD_TOOLS)],
         )
+        // The harness message names the server, never the declaration's values.
         .map_err(anyhow::Error::msg)
     }
 }
@@ -162,13 +216,179 @@ struct PocTools {
     app: App,
 }
 
-fn tool(name: &'static str, description: &'static str) -> Tool {
-    let schema = json!({"type": "object", "properties": {}, "additionalProperties": false});
+/// One bridge tool: its name, what the model is told, whether it changes nothing, and the
+/// JSON Schema of its arguments.
+struct Spec {
+    name: &'static str,
+    description: &'static str,
+    read_only: bool,
+    properties: fn() -> Value,
+    required: &'static [&'static str],
+}
+
+fn no_args() -> Value {
+    json!({})
+}
+fn read_args() -> Value {
+    json!({"days": {"type": "integer", "minimum": 1, "maximum": 90},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 30}})
+}
+fn question_args() -> Value {
+    json!({"question": {"type": "string"}})
+}
+fn message_args() -> Value {
+    json!({"message": {"type": "string"}})
+}
+fn task_args() -> Value {
+    json!({"task_id": {"type": "string"}})
+}
+fn workflow_args() -> Value {
+    json!({"workflow_id": {"type": "string"}})
+}
+
+const SPECS: [Spec; 10] = [
+    Spec {
+        name: "state",
+        description: "L'état courant du prototype : workflows, tâches, notifications, mails lus, \
+            trace. Ne change rien.",
+        read_only: true,
+        properties: no_args,
+        required: &[],
+    },
+    Spec {
+        name: "mail_read",
+        description: "Lit les mails récents de Thunderbird (lecture seule côté boîte), les fait \
+            classer par le modèle et les enregistre dans l'état du prototype.",
+        read_only: false,
+        properties: read_args,
+        required: &["days", "limit"],
+    },
+    Spec {
+        name: "mail_ask",
+        description: "Pose une question au modèle sur les mails déjà enregistrés ; la réponse \
+            cite les mails utilisés. N'enregistre rien.",
+        read_only: true,
+        properties: question_args,
+        required: &["question"],
+    },
+    Spec {
+        name: "workflow_list",
+        description: "Les workflows approuvés, avec leur état activé ou non. Ne change rien.",
+        read_only: true,
+        properties: no_args,
+        required: &[],
+    },
+    Spec {
+        name: "workflow_propose",
+        description: "Demande au modèle du prototype une proposition de workflow. La proposition \
+            reste en attente : seul le propriétaire l'approuve ou la refuse, dans la page.",
+        read_only: false,
+        properties: message_args,
+        required: &["message"],
+    },
+    Spec {
+        name: "task_done",
+        description: "Marque une tâche comme faite.",
+        read_only: false,
+        properties: task_args,
+        required: &["task_id"],
+    },
+    Spec {
+        name: "task_reopen",
+        description: "Rouvre une tâche faite.",
+        read_only: false,
+        properties: task_args,
+        required: &["task_id"],
+    },
+    Spec {
+        name: "workflow_enable",
+        description: "Active un workflow approuvé.",
+        read_only: false,
+        properties: workflow_args,
+        required: &["workflow_id"],
+    },
+    Spec {
+        name: "workflow_disable",
+        description: "Désactive un workflow approuvé.",
+        read_only: false,
+        properties: workflow_args,
+        required: &["workflow_id"],
+    },
+    Spec {
+        name: "workflow_replay",
+        description: "Rejoue les workflows approuvés et activés sur les mails déjà lus, ou \
+            seulement celui de workflow_id. Ne lit pas Thunderbird et n'appelle pas le modèle.",
+        read_only: false,
+        properties: workflow_args,
+        required: &[],
+    },
+];
+
+fn tool(spec: &Spec) -> Tool {
+    let schema = json!({"type": "object", "properties": (spec.properties)(),
+        "required": spec.required, "additionalProperties": false});
     let Value::Object(schema) = schema else {
         unreachable!("a JSON object literal")
     };
-    Tool::new(name, description, Arc::new(schema))
-        .with_annotations(ToolAnnotations::new().read_only(true))
+    Tool::new(spec.name, spec.description, Arc::new(schema))
+        .with_annotations(ToolAnnotations::new().read_only(spec.read_only))
+}
+
+/// A service's reply as a tool result: the success body, or the failure's body marked as an
+/// error with its kind, so that the model sees the prototype's own French message.
+fn result(reply: Reply) -> CallToolResult {
+    match reply {
+        Ok(body) => CallToolResult::structured(body),
+        Err(failure) => {
+            let mut body = failure.body;
+            body["kind"] = json!(format!("{:?}", failure.kind));
+            CallToolResult::structured_error(body)
+        }
+    }
+}
+
+fn bad_arguments(expected: &str) -> CallToolResult {
+    CallToolResult::structured_error(
+        json!({"error": format!("Arguments invalides : {expected} attendu."), "kind": "BadRequest"}),
+    )
+}
+
+fn string_arg(args: &Value, name: &str) -> Option<String> {
+    args[name].as_str().map(str::to_owned)
+}
+
+impl PocTools {
+    async fn call(&self, name: &str, args: Value) -> CallToolResult {
+        let app = &self.app;
+        match name {
+            "state" => CallToolResult::structured(app.view()),
+            "workflow_list" => CallToolResult::structured(json!({"workflows": app.view()["workflows"]})),
+            "mail_read" => match serde_json::from_value::<ReadRequest>(args) {
+                Ok(request) => result(app.read_mail(request).await),
+                Err(_) => bad_arguments("{\"days\": 1-90, \"limit\": 1-30}"),
+            },
+            "mail_ask" => result(app.ask(args.to_string().as_bytes()).await),
+            "workflow_propose" => match serde_json::from_value::<ProposeRequest>(args) {
+                // The pending proposal waits for the owner's decision in the page; nothing here
+                // approves it.
+                Ok(request) => result(app.propose(request).await.map(|body| {
+                    json!({"proposal_id": body["proposal_id"], "explanation": body["explanation"],
+                        "workflow": body["workflow"], "errors": body["errors"], "status": "pending"})
+                })),
+                Err(_) => bad_arguments("{\"message\": \"…\"}"),
+            },
+            "task_done" | "task_reopen" => match string_arg(&args, "task_id") {
+                Some(id) => result(app.set_task(&id, name == "task_done")),
+                None => bad_arguments("{\"task_id\": \"…\"}"),
+            },
+            "workflow_enable" | "workflow_disable" => match string_arg(&args, "workflow_id") {
+                Some(id) => result(app.set_workflow(&id, name == "workflow_enable")),
+                None => bad_arguments("{\"workflow_id\": \"…\"}"),
+            },
+            "workflow_replay" => result(app.replay(args.to_string().as_bytes())),
+            _ => CallToolResult::error(vec![ContentBlock::text("unknown tool")]),
+        }
+    }
 }
 
 impl ServerHandler for PocTools {
@@ -181,17 +401,9 @@ impl ServerHandler for PocTools {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(vec![
-            tool(
-                "state",
-                "L'état courant du prototype : workflows, tâches, notifications, mails lus, \
-                 trace. Lecture seule.",
-            ),
-            tool(
-                "workflow_list",
-                "Les workflows approuvés, avec leur état activé ou non. Lecture seule.",
-            ),
-        ]))
+        Ok(ListToolsResult::with_all_items(
+            SPECS.iter().map(tool).collect(),
+        ))
     }
 
     async fn call_tool(
@@ -199,15 +411,8 @@ impl ServerHandler for PocTools {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let view = self.app.view();
-        let body = match &*request.name {
-            "state" => view,
-            "workflow_list" => json!({"workflows": view["workflows"]}),
-            _ => {
-                return Ok(CallToolResult::error(vec![ContentBlock::text("unknown tool")]).into());
-            }
-        };
-        Ok(CallToolResult::structured(body).into())
+        let args = Value::Object(request.arguments.clone().unwrap_or_default());
+        Ok(self.call(&request.name, args).await.into())
     }
 }
 

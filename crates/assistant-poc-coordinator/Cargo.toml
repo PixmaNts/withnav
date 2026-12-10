@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 withnav = { path = "../.." }
 assistant-poc-app = { path = "../assistant-poc-app" }
+assistant-poc-mail = { path = "../assistant-poc-mail" }
 assistant-poc-model = { path = "../assistant-poc-model" }
 # The bridge serves the prototype's tools over Streamable HTTP; the harness is the client.
 rmcp = { version = "3.5", default-features = false, features = ["server", "transport-streamable-http-server"] }

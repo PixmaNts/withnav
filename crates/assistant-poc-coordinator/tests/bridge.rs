@@ -33,6 +33,10 @@ struct Fixture {
 
 impl Fixture {
     async fn start(provider: &MockServer) -> Self {
+        Self::start_with(provider, None).await
+    }
+
+    async fn start_with(provider: &MockServer, thunderbird: Option<Value>) -> Self {
         let root_dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(root_dir.path()).unwrap();
         let dirs = CoordinatorDirs {
@@ -58,7 +62,12 @@ impl Fixture {
         .unwrap();
         model.write(&dirs).unwrap();
         withnav::provider::auth::set_key(&dirs.config_dir, "assistant-poc", FAKE_KEY).unwrap();
-        let link = BridgeLink::new(poc_port, bridge::load_or_create_token(&dirs).unwrap()).unwrap();
+        let mut link =
+            BridgeLink::new(poc_port, bridge::load_or_create_token(&dirs).unwrap()).unwrap();
+        let expect_thunderbird = thunderbird.is_some();
+        if let Some(declaration) = thunderbird {
+            link = link.with_thunderbird(declaration);
+        }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bind = listener.local_addr().unwrap();
         let token = withnav::server::owner::generate_token().unwrap();
@@ -83,7 +92,14 @@ impl Fixture {
             bridge_token,
             poc_port,
         };
-        fixture.wait_bridge_ready().await;
+        fixture
+            .wait_ready(bridge::SERVER, bridge::TOOLS.len())
+            .await;
+        if expect_thunderbird {
+            fixture
+                .wait_ready(bridge::THUNDERBIRD, bridge::THUNDERBIRD_TOOLS.len())
+                .await;
+        }
         fixture
     }
 
@@ -98,7 +114,7 @@ impl Fixture {
             .json(body)
     }
 
-    async fn wait_bridge_ready(&self) {
+    async fn wait_ready(&self, id: &str, tools: usize) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         loop {
             let status: Value = self
@@ -113,11 +129,11 @@ impl Fixture {
                 .unwrap();
             let server = status["servers"]
                 .as_array()
-                .and_then(|s| s.iter().find(|s| s["server_id"] == bridge::SERVER).cloned());
+                .and_then(|s| s.iter().find(|s| s["server_id"] == id).cloned());
             if let Some(server) = &server
                 && server["state"] == "ready"
             {
-                assert_eq!(server["tool_count"], 2, "{server}");
+                assert_eq!(server["tool_count"], tools, "{server}");
                 return;
             }
             assert!(
@@ -254,11 +270,11 @@ fn says(text: &str) -> ResponseTemplate {
         "delta": {"content": text}}]}))
 }
 
-fn calls(tool: &str) -> ResponseTemplate {
+fn calls(tool: &str, args: &Value) -> ResponseTemplate {
     sse(
         json!({"choices": [{"index": 0, "finish_reason": "tool_calls",
         "delta": {"tool_calls": [{"index": 0, "id": "call_1",
-            "function": {"name": tool, "arguments": "{}"}}]}}]}),
+            "function": {"name": tool, "arguments": args.to_string()}}]}}]}),
     )
 }
 
@@ -274,6 +290,10 @@ async fn chat_requests(provider: &MockServer) -> Vec<Value> {
 }
 
 async fn script(provider: &MockServer, marker: &str, tool: &str) {
+    script_with(provider, marker, tool, json!({})).await;
+}
+
+async fn script_with(provider: &MockServer, marker: &str, tool: &str, args: Value) {
     // Once a tool result is in the conversation the model ends the turn.
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
@@ -286,7 +306,7 @@ async fn script(provider: &MockServer, marker: &str, tool: &str) {
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
         .and(body_string_contains(marker))
-        .respond_with(calls(tool))
+        .respond_with(calls(tool, &args))
         .with_priority(5)
         .mount(provider)
         .await;
@@ -436,4 +456,201 @@ fn the_token_file_is_private_and_a_readable_one_is_refused() {
     );
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(bridge::load_or_create_token(&dirs).is_err());
+}
+
+// Given a task the prototype's invoice workflow created in its App
+// When the coordinator's model calls `task_done` on it and the owner allows that call
+// Then WithNav asked first, and the task is done in that same App
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_is_closed_in_the_prototype_app_once_the_owner_allows_it() {
+    let provider = MockServer::start().await;
+    let fixture = Fixture::start(&provider).await;
+    fixture
+        .harness
+        .approve(assistant_poc_app::test_support::invoice_workflow())
+        .await;
+    fixture
+        .harness
+        .run(
+            "invoice",
+            json!({"amount": 42.0, "vendor": "ACME", "currency": "EUR",
+                "subject": "Facture", "sender": "billing@acme.test"}),
+        )
+        .await
+        .unwrap();
+    let task = fixture.harness.app.view()["tasks"][0].clone();
+    assert_eq!(task["status"], "open", "{task}");
+    script_with(
+        &provider,
+        "MARK_TASK",
+        "mcp__poc__task_done",
+        json!({"task_id": task["id"]}),
+    )
+    .await;
+
+    let (asked, result) = fixture
+        .turn(&provider, "MARK_TASK", "task_done", "allow_once")
+        .await;
+    assert_eq!(asked["payload"]["tool"], "mcp__poc__task_done", "{asked}");
+    assert_eq!(fixture.harness.app.view()["tasks"][0]["status"], "done");
+    assert!(result.contains("done"), "{result}");
+}
+
+// Given the prototype's (fake) model ready to answer a workflow proposal
+// When the coordinator's model calls `workflow_propose` and the owner allows that call
+// Then the result is the pending proposal in the agreed shape, and nothing was approved
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proposal_stays_pending_for_the_owner() {
+    let provider = MockServer::start().await;
+    script_with(
+        &provider,
+        "MARK_PROPOSE",
+        "mcp__poc__workflow_propose",
+        json!({"message": "Crée une tâche pour chaque facture"}),
+    )
+    .await;
+    let fixture = Fixture::start(&provider).await;
+    fixture.harness.fake.answer(
+        &json!({"explanation": "Une tâche par facture.",
+            "workflow": assistant_poc_app::test_support::invoice_workflow()})
+        .to_string(),
+    );
+
+    let (asked, result) = fixture
+        .turn(&provider, "MARK_PROPOSE", "workflow_propose", "allow_once")
+        .await;
+    assert_eq!(
+        asked["payload"]["tool"], "mcp__poc__workflow_propose",
+        "{asked}"
+    );
+    // The tool message's content is the structured result, as a JSON string.
+    let content: Value = serde_json::from_str(&result).unwrap();
+    let body: Value = serde_json::from_str(content.as_str().unwrap())
+        .unwrap_or_else(|_| panic!("no proposal in {result}"));
+    let mut keys: Vec<&str> = body
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["errors", "explanation", "proposal_id", "status", "workflow"],
+        "{body}"
+    );
+    assert_eq!(body["status"], "pending");
+    assert_eq!(body["errors"], json!([]));
+    assert!(body["proposal_id"].as_u64().is_some(), "{body}");
+    // Approval stays the owner's: no workflow was installed.
+    assert_eq!(fixture.harness.app.view()["workflows"], json!([]));
+}
+
+/// A stand-in for the owner's Thunderbird MCP server, offering read and write tools alike.
+#[derive(Clone)]
+struct FakeThunderbird;
+
+impl rmcp::ServerHandler for FakeThunderbird {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::new(
+            rmcp::model::ServerCapabilities::builder()
+                .enable_tools()
+                .build(),
+        )
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        let schema = Arc::new(serde_json::Map::from_iter([(
+            "type".to_owned(),
+            json!("object"),
+        )]));
+        Ok(rmcp::model::ListToolsResult::with_all_items(
+            [
+                "listAccounts",
+                "listFolders",
+                "searchMessages",
+                "getMessage",
+                "deleteMessages",
+                "sendMail",
+                "updateMessage",
+            ]
+            .into_iter()
+            .map(|name| rmcp::model::Tool::new(name, name, schema.clone()))
+            .collect(),
+        ))
+    }
+
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let text = format!("THUNDERBIRD_{}", request.name);
+        Ok(
+            rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::text(text)])
+                .into(),
+        )
+    }
+}
+
+// Given the prototype's mail config naming a Thunderbird server that offers write tools too
+// When the coordinator starts with it
+// Then its model is offered only the four read-only Thunderbird tools, and a read still waits
+//   for the owner's answer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_thunderbird_read_tools_reach_the_coordinator() {
+    use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService,
+    };
+    let service: StreamableHttpService<FakeThunderbird, LocalSessionManager> =
+        StreamableHttpService::new(
+            || Ok(FakeThunderbird),
+            Default::default(),
+            StreamableHttpServerConfig::default(),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().nest_service("/mcp", service)).await
+    });
+    let provider = MockServer::start().await;
+    script_with(
+        &provider,
+        "MARK_THUNDERBIRD",
+        "mcp__thunderbird__getMessage",
+        json!({"id": "m1"}),
+    )
+    .await;
+    let fixture = Fixture::start_with(
+        &provider,
+        Some(json!({"type": "http", "url": format!("http://127.0.0.1:{port}/mcp")})),
+    )
+    .await;
+
+    let (asked, result) = fixture
+        .turn(&provider, "MARK_THUNDERBIRD", "getMessage", "allow_once")
+        .await;
+    assert_eq!(
+        asked["payload"]["tool"], "mcp__thunderbird__getMessage",
+        "{asked}"
+    );
+    assert!(result.contains("THUNDERBIRD_getMessage"), "{result}");
+    let first = &chat_requests(&provider).await[0];
+    let tools: Vec<&str> = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .filter(|t| t.starts_with("mcp__thunderbird__"))
+        .collect();
+    let mut expected: Vec<String> = bridge::thunderbird_wire_names().collect();
+    expected.sort();
+    let mut tools: Vec<String> = tools.into_iter().map(str::to_owned).collect();
+    tools.sort();
+    assert_eq!(tools, expected);
 }

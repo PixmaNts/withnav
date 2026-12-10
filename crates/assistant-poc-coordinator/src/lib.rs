@@ -378,6 +378,9 @@ impl Coordinator {
                 let scope = bridge.scope()?;
                 if let ToolCeiling::Only(names) = &mut Arc::make_mut(&mut host).tools {
                     names.extend(bridge::wire_names());
+                    if bridge.has_thunderbird() {
+                        names.extend(bridge::thunderbird_wire_names());
+                    }
                 }
                 Service::with_composition_and_mcp(
                     dirs.session_config(),

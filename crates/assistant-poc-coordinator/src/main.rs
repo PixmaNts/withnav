@@ -14,6 +14,7 @@ const PORT_ENV: &str = "ASSISTANT_POC_COORDINATOR_PORT";
 const DEFAULT_PORT: u16 = 8791;
 const POC_PORT_ENV: &str = "ASSISTANT_POC_PORT";
 const DEFAULT_POC_PORT: u16 = 8790;
+const MAIL_CONFIG_ENV: &str = "ASSISTANT_POC_MAIL_CONFIG";
 
 #[tokio::main]
 async fn main() {
@@ -88,7 +89,20 @@ async fn serve() -> anyhow::Result<()> {
             .with_context(|| format!("{POC_PORT_ENV} must be a port number"))?,
         Err(_) => DEFAULT_POC_PORT,
     };
-    let link = BridgeLink::new(poc_port, bridge::load_or_create_token(&dirs)?)?;
+    let mut link = BridgeLink::new(poc_port, bridge::load_or_create_token(&dirs)?)?;
+    // The owner's Thunderbird server, read-only tools only, from the prototype's mail config.
+    if let Some(path) = std::env::var_os(MAIL_CONFIG_ENV) {
+        match std::fs::read(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|raw| {
+                assistant_poc_mail::MailConfig::parse(&raw).map_err(|error| error.to_string())
+            }) {
+            Ok(config) => link = link.with_thunderbird(config.mcp_declaration().clone()),
+            Err(error) => {
+                eprintln!("assistant-poc-coordinator: Thunderbird tools disabled: {error}")
+            }
+        }
+    }
     let coordinator =
         Coordinator::start_with_bridge(&dirs, bind, token.clone(), model, cache, &link)?;
     let listener = tokio::net::TcpListener::bind(bind)

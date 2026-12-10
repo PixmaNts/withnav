@@ -67,13 +67,16 @@ impl Conversations {
     }
 }
 
-fn conversations(state: &HostState) -> Result<&Conversations, Response> {
+/// A refusal decided before the operation runs; boxed, since a response is large.
+type Refused = Box<Response>;
+
+fn conversations(state: &HostState) -> Result<&Conversations, Refused> {
     state.conversations.as_ref().ok_or_else(|| {
-        problem::problem(
+        Box::new(problem::problem(
             StatusCode::SERVICE_UNAVAILABLE,
             "conversations_unavailable",
             vec![],
-        )
+        ))
     })
 }
 
@@ -138,23 +141,22 @@ fn json<T: serde::Serialize>(result: Result<T, ServerError>) -> Response {
 
 /// A strict JSON body: anything unreadable, over the limit, or with an unknown field is
 /// `400 malformed`.
-fn body<T: serde::de::DeserializeOwned>(
-    body: Result<Bytes, BytesRejection>,
-) -> Result<T, Response> {
-    let body = body.map_err(|_| problem::malformed())?;
-    serde_json::from_slice(&body).map_err(|_| problem::malformed())
+fn body<T: serde::de::DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> Result<T, Refused> {
+    let body = body.map_err(|_| Box::new(problem::malformed()))?;
+    serde_json::from_slice(&body).map_err(|_| Box::new(problem::malformed()))
 }
 
-fn id(id: Result<UrlPath<String>, PathRejection>) -> Result<String, Response> {
-    id.map(|UrlPath(id)| id).map_err(|_| problem::not_found())
+fn id(id: Result<UrlPath<String>, PathRejection>) -> Result<String, Refused> {
+    id.map(|UrlPath(id)| id)
+        .map_err(|_| Box::new(problem::not_found()))
 }
 
 /// The Owner class admits only the paired cookie; kept here too, so the owner's words can only
 /// ever be built behind that guard.
-fn owner(caller: Caller) -> Result<(), Response> {
+fn owner(caller: Caller) -> Result<(), Refused> {
     match caller {
         Caller::Cookie { .. } => Ok(()),
-        Caller::Bearer => Err(problem::forbidden("owner_only")),
+        Caller::Bearer => Err(Box::new(problem::forbidden("owner_only"))),
     }
 }
 
@@ -162,7 +164,7 @@ macro_rules! try_response {
     ($value:expr) => {
         match $value {
             Ok(value) => value,
-            Err(response) => return response,
+            Err(refused) => return *refused,
         }
     };
 }

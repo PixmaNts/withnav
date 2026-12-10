@@ -69,7 +69,7 @@ export function CoordinatorChat() {
         <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-xl bg-nav/14 text-nav ring-1 ring-nav/20"><SparkleIcon weight="fill" className="size-5" /></span>
         <div className="flex min-w-0 flex-1 flex-col">
           <h1 className="m-0 font-heading text-lead font-semibold tracking-tight">Coordinateur</h1>
-          <p className="m-0 truncate text-meta text-muted-foreground">Répond, cherche et agit pour vous. Toute action sensible attend votre accord ici.</p>
+          <p className="m-0 truncate text-meta text-muted-foreground @max-lg:hidden">Répond, cherche et agit pour vous. Toute action sensible attend votre accord ici.</p>
         </div>
         <LinkBadge link={link} onRetry={reconnect} />
       </header>
@@ -78,7 +78,7 @@ export function CoordinatorChat() {
 
       <section ref={scroller} aria-label="Conversation avec le coordinateur" aria-busy={last?.status === "running"} tabIndex={0}
         onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96 }}
-        className="relative -mx-1 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto rounded-lg px-1 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+        className="relative -mx-1 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto rounded-lg px-1 py-3 outline-none [mask-image:linear-gradient(to_bottom,transparent,black_0.75rem,black_calc(100%-0.75rem),transparent)] focus-visible:ring-2 focus-visible:ring-ring/50">
         {history.status === "loading" && chat.items.length === 0 ? <Loading rows={3} label="Lecture de la conversation" /> : <>
           {history.status === "error" && (
             <div role="alert" className="flex flex-col items-start gap-2 self-center rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]">
@@ -107,8 +107,8 @@ export function CoordinatorChat() {
             placeholder={running?.certain ? "Le coordinateur répond… vous pouvez préparer la suite" : "Écrivez au coordinateur…"}
             className="max-h-48 min-h-10 flex-1 resize-none border-0 bg-transparent px-2.5 py-2 text-body shadow-none focus-visible:ring-0 md:text-body dark:bg-transparent" />
           {running && (
-            <Button type="button" variant="outline" onClick={() => void cancel()} disabled={cancelling} aria-label="Arrêter le tour en cours" className="size-10 shrink-0 rounded-xl">
-              {cancelling ? <Spinner /> : <StopIcon aria-hidden weight="fill" />}
+            <Button type="button" variant="outline" onClick={() => void cancel()} disabled={cancelling} aria-label="Arrêter le tour en cours" className="h-10 shrink-0 gap-1.5 rounded-xl px-3">
+              {cancelling ? <Spinner /> : <StopIcon aria-hidden weight="fill" className="text-destructive" />}<span aria-hidden>{cancelling ? "Arrêt…" : "Arrêter"}</span>
             </Button>
           )}
           {!running?.certain && (
@@ -141,8 +141,8 @@ function LinkBadge({ link, onRetry }: { link: Link; onRetry: () => void }) {
 
 function EmptyState({ onPick }: { onPick: (t: string) => void }) {
   return (
-    <div className="m-auto flex w-full max-w-2xl flex-col items-center gap-5 py-6 text-center">
-      <span aria-hidden className="coord-emblem grid size-14 place-items-center rounded-2xl bg-nav/12 text-nav"><SparkleIcon weight="fill" className="size-7" /></span>
+    <div className="m-auto flex w-full max-w-2xl flex-col items-center gap-4 py-4 text-center @lg:gap-5 @lg:py-6">
+      <span aria-hidden className="coord-emblem grid size-14 @max-lg:hidden place-items-center rounded-2xl bg-nav/12 text-nav"><SparkleIcon weight="fill" className="size-7" /></span>
       <div className="flex flex-col gap-1.5">
         <h2 className="m-0 font-heading text-title font-semibold tracking-tight">Que puis-je faire pour vous ?</h2>
         <p className="m-0 max-w-md text-muted-foreground">Posez une question, demandez une action sur vos mails, ou décrivez un workflow. Avant chaque action sensible, je vous demande ici.</p>
@@ -151,7 +151,7 @@ function EmptyState({ onPick }: { onPick: (t: string) => void }) {
         {EXAMPLES.map((ex) => (
           <li key={ex.label} className="flex">
             <button type="button" onClick={() => onPick(ex.text)}
-              className="group flex w-full flex-col gap-2 rounded-xl border bg-card p-3.5 text-left transition-colors hover:border-foreground/20 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/40">
+              className="group flex w-full flex-col gap-1.5 rounded-xl border bg-card px-3.5 py-3 text-left transition-colors hover:border-foreground/20 hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/40">
               <span className="flex items-center gap-2 text-meta font-medium text-accent-text"><ex.icon aria-hidden className="size-4" />{ex.label}</span>
               <span className="text-body leading-snug">{ex.text}</span>
             </button>
@@ -296,7 +296,7 @@ function PermissionCard({ b }: { b: PermissionBlock }) {
       {live ? (
         b.options.length ? (
           <>
-            <div className="flex flex-wrap gap-2">
+            <div className="grid grid-cols-1 gap-2 @md:flex @md:flex-wrap">
               {b.options.map((o) => (
                 <Button key={o} variant={o === "allow_once" ? "default" : o === "deny" ? "destructive" : "outline"} disabled={b.state !== "pending"}
                   onClick={() => void decide(b.request_id, o)} aria-label={`${OPTION_LABEL[o]} : ${title}`} className="min-h-10 pointer-coarse:min-h-11">

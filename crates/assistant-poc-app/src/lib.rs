@@ -94,6 +94,7 @@ pub const CAPABILITIES: &[&str] = &[
     "conversation",
     "ask",
     "busy_state",
+    "mail_reclassify",
 ];
 
 /// The long operations that run one at a time each: a second request for an operation already

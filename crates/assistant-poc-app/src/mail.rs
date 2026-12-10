@@ -1,12 +1,14 @@
 use std::collections::HashSet;
 
-use assistant_poc_mail::{AccountMail, MailConfig, read_recent, upsert};
+use assistant_poc_mail::{
+    AccountMail, FetchError, Locator, MailConfig, fetch_body, read_recent, upsert,
+};
 use assistant_poc_model::{Failure as ModelFailure, Model};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::{Date, OffsetDateTime, format_description::well_known::Rfc3339};
 
-use assistant_poc_store::StoredMail;
+use assistant_poc_store::{MailSource, StoredMail};
 
 use crate::{
     App, ErrorKind, Failure, Operation, Reply, ServerState, engine, persist_failed,
@@ -31,6 +33,10 @@ pub struct MailResult {
     classification: Option<Classification>,
     sent_to_model: String,
     error: Option<String>,
+    /// Where it was read, to fetch it again; never served. `None` for a mail read before it was
+    /// kept, and for a rejected one.
+    #[serde(skip)]
+    locator: Option<Locator>,
 }
 
 /// The event kinds a mail emits, in the order its workflows run.
@@ -65,6 +71,10 @@ impl MailResult {
                 .as_ref()
                 .map(|c| serde_json::to_value(c).expect("classification is serializable")),
             error: self.error.clone(),
+            source: self.locator.as_ref().map(|l| MailSource {
+                folder_path: l.folder_path.clone(),
+                locator: l.message.clone(),
+            }),
         }
     }
 
@@ -78,9 +88,10 @@ impl MailResult {
                 })
             })
             .transpose()?;
+        let account_id = stored.account_id;
         Ok(Self {
             id: stored.message_id,
-            account_id: stored.account_id,
+            account_id: account_id.clone(),
             body_excerpt: stored.body_excerpt,
             sender: stored.sender,
             subject: stored.subject,
@@ -88,6 +99,14 @@ impl MailResult {
             classification,
             sent_to_model: NOT_KEPT.into(),
             error: stored.error,
+            locator: match (&account_id, stored.source) {
+                (Some(account_id), Some(source)) => Some(Locator {
+                    account_id: account_id.clone(),
+                    folder_path: source.folder_path,
+                    message: source.locator,
+                }),
+                _ => None,
+            },
         })
     }
 
@@ -299,69 +318,196 @@ impl App {
     ) -> Result<(), String> {
         for entry in mails {
             let mail = entry.mail;
-            let date = mail.received_at.format(&Rfc3339).unwrap_or_default();
-            let row = if [&entry.key, &mail.sender, &mail.subject, &mail.body]
-                .iter()
-                .any(|text| model.leaks(text))
-            {
-                if model.leaks(&entry.key) {
-                    // Not even the identity can be kept; there is nothing to show or remember.
-                    continue;
-                }
-                MailResult {
-                    id: entry.key,
-                    account_id: Some(entry.account_id),
-                    body_excerpt: String::new(),
-                    sender: String::new(),
-                    subject: String::new(),
-                    date,
-                    classification: None,
-                    sent_to_model: String::new(),
-                    error: Some(REJECTED.into()),
-                }
-            } else {
-                let input =
-                json!({"sender":mail.sender,"subject":mail.subject,"date":date,"body":mail.body})
-                    .to_string();
-                let messages = vec![
-                    json!({"role":"system","content":PROMPT}),
-                    json!({"role":"user","content":input}),
-                ];
-                let sent = serde_json::to_string(&messages).expect("messages serialize");
-                let classified = model
-                    .complete_validated(&messages, "mail_extraction", schema(), validate)
-                    .await;
-                // Nothing of the model's answer is kept on failure: only a fixed error text.
-                let (classification, error) = match classified {
-                    Ok(c) => (Some(c), None),
-                    Err(ModelFailure::Model(e)) => {
-                        (None, Some(format!("{CLASSIFICATION_FAILED} : {e}")))
-                    }
-                    Err(ModelFailure::Invalid(e)) => (
-                        None,
-                        Some(format!(
-                            "{CLASSIFICATION_FAILED} : {e} La réponse corrigée par le modèle est \
-                         restée invalide."
-                        )),
-                    ),
-                };
-                MailResult {
-                    id: entry.key,
-                    account_id: Some(entry.account_id),
-                    body_excerpt: mail.body.chars().take(2000).collect(),
-                    sender: mail.sender,
-                    subject: mail.subject,
-                    date,
-                    classification,
-                    sent_to_model: sent,
-                    error,
-                }
+            let read = Read {
+                key: entry.key,
+                account_id: entry.account_id,
+                locator: entry.locator,
+                sender: mail.sender,
+                subject: mail.subject,
+                date: mail.received_at.format(&Rfc3339).unwrap_or_default(),
+                body: mail.body,
+            };
+            let Some(row) = classify(model, read).await else {
+                continue;
             };
             let mut state = self.lock();
-            record(&mut state, row)?;
+            record(&mut state, row, "mail")?;
         }
         Ok(())
     }
+
+    /// `POST /api/mails/{id}/reclassify`: fetches the mail with the public id `id` again from
+    /// Thunderbird, read-only, from the exact account, folder and message id it was read by, and
+    /// classifies it again, as a read would (see [`record`]). Only a mail whose classification
+    /// failed qualifies. It counts as a mail read, so it is refused while a read runs and a read
+    /// is refused while it runs. Until the new classification is saved nothing changes: a mail
+    /// that cannot be fetched keeps its error, its place and its replay state. A new failure is
+    /// saved as the mail's error and leaves it replayable.
+    pub async fn reclassify(&self, id: &str) -> Reply {
+        let running = self.begin(Operation::ReadMail)?;
+        let target = self
+            .lock()
+            .app
+            .mails
+            .iter()
+            .find(|mail| mail.public_id().as_deref() == Some(id))
+            .cloned();
+        let Some(target) = target else {
+            return Err(Failure::new(ErrorKind::NotFound, "Ce mail n'existe pas."));
+        };
+        if !target.classification_failed() {
+            return Err(Failure::new(
+                ErrorKind::Conflict,
+                "Seul un mail dont la classification a échoué peut être reclassé.",
+            ));
+        }
+        let Some(model) = &self.model else {
+            return Err(Failure::new(
+                ErrorKind::Unavailable,
+                "Aucun modèle configuré.",
+            ));
+        };
+        let Some(config) = self.mail_config.clone() else {
+            return Err(Failure::new(
+                ErrorKind::Unavailable,
+                "Configuration Thunderbird absente ou invalide.",
+            ));
+        };
+        let (Some(locator), Some(account_id)) = (target.locator.clone(), target.account_id.clone())
+        else {
+            return Err(Failure::new(
+                ErrorKind::Conflict,
+                "Ce mail a été lu avant que sa référence Thunderbird soit conservée ; relisez vos \
+                 mails pour pouvoir le reclasser.",
+            ));
+        };
+        let body = match fetch_body(&config, &locator).await {
+            Ok(body) => body,
+            Err(FetchError::NotConfigured) => {
+                return Err(Failure::new(
+                    ErrorKind::Unavailable,
+                    "Le compte ou le dossier de ce mail n'est plus dans la configuration \
+                     Thunderbird.",
+                ));
+            }
+            Err(FetchError::Read(error)) => {
+                let kind = if matches!(error, assistant::mail::MailError::Configuration) {
+                    ErrorKind::Unavailable
+                } else {
+                    ErrorKind::BadGateway
+                };
+                return Err(Failure::new(
+                    kind,
+                    &format!("Relecture Thunderbird impossible (compte {account_id}) : {error}"),
+                ));
+            }
+        };
+        let read = Read {
+            key: target.id,
+            account_id,
+            locator,
+            sender: target.sender,
+            subject: target.subject,
+            date: target.date,
+            body,
+        };
+        // A saved identity holding the credential would have been dropped when first read.
+        let row = classify(model, read).await.ok_or_else(|| {
+            Failure::new(
+                ErrorKind::Internal,
+                "L'identité de ce mail contient une donnée confidentielle.",
+            )
+        })?;
+        record(&mut self.lock(), row, "reclassify").map_err(persist_failed)?;
+        drop(running);
+        Ok(self.view())
+    }
+}
+
+/// A mail as Thunderbird gave it, about to be classified.
+struct Read {
+    key: String,
+    account_id: String,
+    locator: Locator,
+    sender: String,
+    subject: String,
+    date: String,
+    body: String,
+}
+
+/// Classifies `read` with `model`. A mail holding the credential is not sent: it becomes a
+/// rejected row with its identity only, or `None` when even the identity holds it, since there is
+/// then nothing to show or remember. Neither keeps where it was read.
+async fn classify(model: &Model, read: Read) -> Option<MailResult> {
+    let Read {
+        key,
+        account_id,
+        locator,
+        sender,
+        subject,
+        date,
+        body,
+    } = read;
+    if [
+        &key,
+        &sender,
+        &subject,
+        &body,
+        &locator.folder_path,
+        &locator.message,
+    ]
+    .iter()
+    .any(|text| model.leaks(text))
+    {
+        if model.leaks(&key) {
+            return None;
+        }
+        return Some(MailResult {
+            id: key,
+            account_id: Some(account_id),
+            body_excerpt: String::new(),
+            sender: String::new(),
+            subject: String::new(),
+            date,
+            classification: None,
+            sent_to_model: String::new(),
+            error: Some(REJECTED.into()),
+            locator: None,
+        });
+    }
+    let input = json!({"sender":sender,"subject":subject,"date":date,"body":body}).to_string();
+    let messages = vec![
+        json!({"role":"system","content":PROMPT}),
+        json!({"role":"user","content":input}),
+    ];
+    let sent = serde_json::to_string(&messages).expect("messages serialize");
+    let classified = model
+        .complete_validated(&messages, "mail_extraction", schema(), validate)
+        .await;
+    // Nothing of the model's answer is kept on failure: only a fixed error text.
+    let (classification, error) = match classified {
+        Ok(c) => (Some(c), None),
+        Err(ModelFailure::Model(e)) => (None, Some(format!("{CLASSIFICATION_FAILED} : {e}"))),
+        Err(ModelFailure::Invalid(e)) => (
+            None,
+            Some(format!(
+                "{CLASSIFICATION_FAILED} : {e} La réponse corrigée par le modèle est restée \
+                 invalide."
+            )),
+        ),
+    };
+    Some(MailResult {
+        id: key,
+        account_id: Some(account_id),
+        body_excerpt: body.chars().take(2000).collect(),
+        sender,
+        subject,
+        date,
+        classification,
+        sent_to_model: sent,
+        error,
+        locator: Some(locator),
+    })
 }
 
 /// Adds a mail just read, or replaces in place the entry with the same identity, runs the
@@ -371,7 +517,9 @@ impl App {
 /// account or another, from making its workflows act twice. Every read, repeated or not, logs a
 /// `mail_read` event with the headers and classification, never the body, and each workflow run
 /// a `workflow_run` event.
-fn record(state: &mut ServerState, row: MailResult) -> Result<(), String> {
+///
+/// `source` tags the events: `mail` for a read, `reclassify` for one mail fetched again.
+fn record(state: &mut ServerState, row: MailResult, source: &str) -> Result<(), String> {
     let checkpoint = state.checkpoint();
     let index = upsert(&mut state.app.mails, row, |m| m.id.as_str());
     let row = state.app.mails[index].clone();
@@ -388,7 +536,7 @@ fn record(state: &mut ServerState, row: MailResult) -> Result<(), String> {
         "vendor": c.and_then(|c| c.vendor.as_ref()), "amount": c.and_then(|c| c.amount),
         "currency": c.and_then(|c| c.currency.as_ref()), "error": row.error});
     events.insert(0, ("mail_read", read));
-    state.persist(checkpoint, "mail", events)
+    state.persist(checkpoint, source, events)
 }
 
 /// Runs the workflow of `kind` on `mail` unless it is disabled or already processed that mail,
@@ -648,6 +796,7 @@ mod tests {
                 classification: Some(parse(classification).unwrap()),
                 sent_to_model: "full body sent to the model".into(),
                 error: None,
+                locator: None,
             }];
             state.persist(checkpoint, "manual", Vec::new()).unwrap();
         }
@@ -698,6 +847,7 @@ mod tests {
             classification: Some(parse(r#"{"is_invoice":true,"is_payment_receipt":false,"amount":42,"currency":"EUR","vendor":"Acme","due_date":null}"#).unwrap()),
             sent_to_model: String::new(),
             error: None,
+            locator: None,
         }
     }
 
@@ -720,11 +870,13 @@ mod tests {
             record(
                 &mut state,
                 invoice_mail("rfc:a@acme.test", "account1", "Facture A"),
+                "mail",
             )
             .unwrap();
             record(
                 &mut state,
                 invoice_mail("rfc:b@acme.test", "account1", "Facture B"),
+                "mail",
             )
             .unwrap();
             // A later read that no longer sees A keeps it; B read again from another account is
@@ -732,11 +884,13 @@ mod tests {
             record(
                 &mut state,
                 invoice_mail("rfc:b@acme.test", "account2", "Facture B v2"),
+                "mail",
             )
             .unwrap();
             record(
                 &mut state,
                 invoice_mail("rfc:c@acme.test", "account2", "Facture C"),
+                "mail",
             )
             .unwrap();
             let view: Vec<_> = state
@@ -767,6 +921,7 @@ mod tests {
         record(
             &mut state,
             invoice_mail("rfc:a@acme.test", "account1", "Facture A"),
+            "mail",
         )
         .unwrap();
         assert_eq!(state.app.engine.tasks.len(), 3);
@@ -798,6 +953,7 @@ mod tests {
             record(
                 &mut state,
                 invoice_mail("rfc:a@acme.test", "account1", "Facture A"),
+                "mail",
             )
         };
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -830,8 +986,8 @@ mod tests {
         rejected.error = Some(REJECTED.into());
         {
             let mut state = shared.lock();
-            record(&mut state, rejected.clone()).unwrap();
-            record(&mut state, rejected).unwrap();
+            record(&mut state, rejected.clone(), "mail").unwrap();
+            record(&mut state, rejected, "mail").unwrap();
             assert_eq!(state.app.mails.len(), 1);
             assert!(state.app.engine.tasks.is_empty());
         }
@@ -850,6 +1006,7 @@ mod tests {
             classification: None,
             sent_to_model: String::new(),
             error: None,
+            locator: None,
         }
         .to_stored();
         stored.classification = Some(json!({"is_invoice": true}));
@@ -866,7 +1023,8 @@ mod tests {
         //! is the loopback fake, never a real endpoint.
 
         use super::*;
-        use crate::test_support::{Harness, NOW, account_mail, invoice};
+        use crate::test_support::{Harness, NOW, account_mail, invoice, outcome};
+        use crate::{ErrorKind, Operation, Reply};
         use time::Duration;
 
         fn invoice_workflow() -> Value {
@@ -1028,6 +1186,128 @@ mod tests {
             );
             assert_eq!(mail["classification_failed"], true);
             assert_eq!(h.fake.requests.lock().unwrap().len(), 1);
+        }
+
+        /// A config whose only source is `folder` of `account1`, with a bridge that starts and
+        /// never answers, so a fetch fails after `startup_ms` without reading anything.
+        fn silent(folder: &str, startup_ms: u64) -> MailConfig {
+            let raw = json!({"account_id": "account1", "folder_path": folder,
+                "mcp": {"command": ["sleep", "20"], "enabled": true,
+                    "startup_timeout_ms": startup_ms}});
+            MailConfig::parse(raw.to_string().as_bytes()).unwrap()
+        }
+
+        /// The state minus what a restart changes by design: the model input, which is not kept
+        /// on disk.
+        fn comparable(mut view: Value) -> Value {
+            for mail in view["mails"].as_array_mut().unwrap() {
+                mail.as_object_mut().unwrap().remove("sent_to_model");
+            }
+            view
+        }
+
+        #[tokio::test]
+        async fn reclassify_refuses_what_it_cannot_fetch_and_changes_nothing() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("s.sqlite3");
+            let mut h = Harness::new(&path, NOW).await;
+            h.approve(invoice_workflow()).await;
+            let mail = account_mail("a@acme", "Facture Acme", NOW - Duration::hours(1), "Corps");
+            let failed = h.read_unclassified(mail).await;
+            let classified = {
+                h.fake.answer(&invoice("Acme", 42.0).to_string());
+                let model = h.app.model.clone().unwrap();
+                let other = account_mail("b@acme", "Autre", NOW - Duration::hours(1), "Corps");
+                h.app.ingest(&model, vec![other]).await.unwrap();
+                assistant_poc_mail::public_id("rfc:b@acme").unwrap()
+            };
+            let before = h.app.view();
+            let calls = h.fake.requests.lock().unwrap().len();
+            let check = |h: &Harness, reply: Reply, kind: ErrorKind, text: &str| {
+                let (status, body) = outcome(reply);
+                assert_eq!(status, Err(kind), "{body}");
+                let error = body["error"].as_str().unwrap();
+                assert!(error.contains(text), "{error}");
+                // Neither the folder nor the message id ever reaches an answer.
+                assert!(
+                    !body.to_string().contains("fake://") && !body.to_string().contains("a@acme")
+                );
+                assert_eq!(comparable(h.app.view()), comparable(before.clone()));
+            };
+            check(
+                &h,
+                h.app.reclassify("mail-unknown").await,
+                ErrorKind::NotFound,
+                "n'existe pas",
+            );
+            check(
+                &h,
+                h.app.reclassify(&classified).await,
+                ErrorKind::Conflict,
+                "a échoué",
+            );
+            check(
+                &h,
+                h.app.reclassify(&failed).await,
+                ErrorKind::Unavailable,
+                "Configuration Thunderbird",
+            );
+            h.app.mail_config = Some(silent("fake://elsewhere", 200));
+            check(
+                &h,
+                h.app.reclassify(&failed).await,
+                ErrorKind::Unavailable,
+                "n'est plus dans la configuration",
+            );
+            h.app.mail_config = Some(silent("fake://inbox", 200));
+            check(
+                &h,
+                h.app.reclassify(&failed).await,
+                ErrorKind::BadGateway,
+                "Relecture Thunderbird impossible (compte account1)",
+            );
+            assert_eq!(
+                h.fake.requests.lock().unwrap().len(),
+                calls,
+                "no model call"
+            );
+            assert!(!before.to_string().contains("fake://inbox"));
+
+            // The location survives a restart; a mail saved without one is refused, not guessed.
+            drop(h);
+            let mut h = Harness::new(&path, NOW).await;
+            {
+                let mut state = h.app.lock();
+                let mail = state
+                    .app
+                    .mails
+                    .iter_mut()
+                    .find(|m| m.id == "rfc:a@acme")
+                    .unwrap();
+                let locator = mail.locator.clone().unwrap();
+                assert_eq!(
+                    (
+                        locator.account_id.as_str(),
+                        locator.folder_path.as_str(),
+                        locator.message.as_str()
+                    ),
+                    ("account1", "fake://inbox", "a@acme")
+                );
+                mail.locator = None;
+            }
+            h.app.mail_config = Some(silent("fake://inbox", 200));
+            check(
+                &h,
+                h.app.reclassify(&failed).await,
+                ErrorKind::Conflict,
+                "relisez vos mails",
+            );
+            // While a read runs, a reclassification is refused as that read.
+            let reading = h.app.begin(Operation::ReadMail).unwrap();
+            let (status, body) = outcome(h.app.reclassify(&failed).await);
+            assert_eq!(status, Err(ErrorKind::Conflict));
+            assert_eq!(body["operation"], "read_mail");
+            drop(reading);
         }
 
         #[test]

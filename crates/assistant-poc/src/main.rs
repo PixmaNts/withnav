@@ -98,6 +98,10 @@ async fn ask(State(app): State<App>, body: Bytes) -> Answer {
     answer(app.ask(&body).await)
 }
 
+async fn reclassify(State(app): State<App>, Path(id): Path<String>) -> Answer {
+    answer(app.reclassify(&id).await)
+}
+
 async fn page() -> impl IntoResponse {
     (
         StatusCode::OK,
@@ -130,6 +134,7 @@ fn app(app: App) -> Router {
         .route("/api/replay", post(replay))
         .route("/api/digest", post(digest))
         .route("/api/ask", post(ask))
+        .route("/api/mails/{id}/reclassify", post(reclassify))
         .route("/api/tasks/{id}/done", post(task_done))
         .route("/api/tasks/{id}/reopen", post(task_reopen))
         .route("/api/workflows/{id}/enable", post(workflow_enable))

@@ -58,7 +58,9 @@ CREATE TABLE IF NOT EXISTS mails (
     body_excerpt TEXT NOT NULL,
     classification TEXT,
     error TEXT,
-    account_id TEXT
+    account_id TEXT,
+    source_folder TEXT,
+    source_locator TEXT
 );
 CREATE TABLE IF NOT EXISTS processed (
     revision INTEGER NOT NULL,
@@ -178,6 +180,23 @@ pub struct StoredMail {
     pub body_excerpt: String,
     pub classification: Option<Value>,
     pub error: Option<String>,
+    /// Where the mail was read: its folder in `account_id` and the exact id Thunderbird fetched it
+    /// by, to fetch it again. `None` for a mail read before it was recorded, or with no account.
+    pub source: Option<MailSource>,
+}
+
+/// The private Thunderbird location of a saved mail; never shown.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MailSource {
+    pub folder_path: String,
+    pub locator: String,
+}
+
+// The folder path and id can name the mailbox; never print them.
+impl std::fmt::Debug for MailSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailSource").finish_non_exhaustive()
+    }
 }
 
 /// The latest approval, which replay applies.
@@ -303,6 +322,7 @@ impl Store {
             Some(other) => return Err(StoreError::Version(other.to_owned())),
         }
         add_enabled_column(&mut conn)?;
+        add_source_columns(&mut conn)?;
         Ok(Self { conn })
     }
 
@@ -343,7 +363,7 @@ impl Store {
         let mut mails = Vec::new();
         let mut stmt = self.conn.prepare(
             "SELECT message_id, sender, subject, date, body_excerpt, classification, error,
-             account_id FROM mails ORDER BY position",
+             account_id, source_folder, source_locator FROM mails ORDER BY position",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -359,6 +379,13 @@ impl Store {
                     .transpose()?,
                 error: row.get(6)?,
                 account_id: row.get(7)?,
+                source: match (row.get(8)?, row.get(9)?) {
+                    (Some(folder_path), Some(locator)) => Some(MailSource {
+                        folder_path,
+                        locator,
+                    }),
+                    _ => None,
+                },
             });
         }
 
@@ -500,7 +527,8 @@ impl Store {
         for (position, mail) in snapshot.mails.iter().enumerate() {
             tx.execute(
                 "INSERT INTO mails (position, message_id, sender, subject, date, body_excerpt,
-                 classification, error, account_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 classification, error, account_id, source_folder, source_locator)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     to_i64(position as u64)?,
                     mail.message_id,
@@ -510,7 +538,9 @@ impl Store {
                     mail.body_excerpt,
                     mail.classification.as_ref().map(Value::to_string),
                     mail.error,
-                    mail.account_id
+                    mail.account_id,
+                    mail.source.as_ref().map(|s| &s.folder_path),
+                    mail.source.as_ref().map(|s| &s.locator)
                 ],
             )?;
         }
@@ -706,6 +736,24 @@ fn add_enabled_column(conn: &mut Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Files written before mails kept where they were read have no `source_folder` and
+/// `source_locator` columns: they are added empty, so those mails cannot be fetched again until a
+/// read records them; nothing is guessed. Older servers ignore the columns, and a save by one
+/// clears them.
+fn add_source_columns(conn: &mut Connection) -> Result<(), StoreError> {
+    for column in ["source_folder", "source_locator"] {
+        let present: bool = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('mails') WHERE name = ?1",
+            [column],
+            |r| r.get::<_, i64>(0).map(|n| n > 0),
+        )?;
+        if !present {
+            conn.execute(&format!("ALTER TABLE mails ADD COLUMN {column} TEXT"), [])?;
+        }
+    }
+    Ok(())
+}
+
 /// `(account, version 2 name)` of a version 1 mail name.
 fn rename_v1(old: &str) -> (Option<String>, String) {
     // One length-prefixed field: `<len>:<value>:`, returning the value and the rest.
@@ -786,6 +834,10 @@ mod tests {
                         "currency": "EUR", "vendor": "Acme", "due_date": null
                     })),
                     error: None,
+                    source: Some(MailSource {
+                        folder_path: "imap://account1/INBOX".into(),
+                        locator: "local-17".into(),
+                    }),
                 },
                 StoredMail {
                     message_id: "m-2".into(),
@@ -796,6 +848,7 @@ mod tests {
                     body_excerpt: String::new(),
                     classification: None,
                     error: Some("Réponse JSON invalide.".into()),
+                    source: None,
                 },
             ],
             processed: vec![
@@ -1146,6 +1199,7 @@ mod tests {
             body_excerpt: String::new(),
             classification: None,
             error: None,
+            source: None,
         }
     }
 
@@ -1294,5 +1348,23 @@ mod tests {
             kinds(store.events_between(0, 10_000).unwrap()),
             ["second", "first"]
         );
+    }
+
+    #[test]
+    fn a_file_without_mail_sources_gains_empty_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite3");
+        Store::open(&path).unwrap().save(&sample(), &[]).unwrap();
+        // As a server from before the columns left it.
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE mails DROP COLUMN source_folder; ALTER TABLE mails DROP COLUMN source_locator;",
+        )
+        .unwrap();
+        drop(conn);
+        let loaded = Store::open(&path).unwrap().load().unwrap();
+        assert!(loaded.mails.iter().all(|m| m.source.is_none()));
+        assert_eq!(loaded.mails[0].message_id, "rfc:m-1@acme.test");
+        assert!(!format!("{:?}", sample().mails[0]).contains("local-17"));
     }
 }

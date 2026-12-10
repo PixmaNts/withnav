@@ -69,6 +69,12 @@ for line in sys.stdin:
             assert not (args["rawSource"] or args["saveAttachments"] or args["includeInlineImages"])
             assert args["messageId"].startswith("id")
             payload = {"id": args["messageId"], "body": "fixture body"}
+            if mode == "message-mismatch":
+                payload["id"] = "id99"
+            elif mode == "withheld":
+                payload["encryptedContentWithheld"] = True
+            elif mode == "message-gone":
+                payload = {"error": "Message not found"}
         elif name == "searchMessages":
             assert args["folderPath"] == folder and args["query"] == ""
             assert args["includeSubfolders"] is False and args["searchBody"] is False

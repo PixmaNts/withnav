@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use time::OffsetDateTime;
 
 pub use crate::mailbox::Mail;
-pub use thunderbird::{ThunderbirdConfig, ThunderbirdProbe, ThunderbirdSource};
+pub use thunderbird::{LocatedMail, ThunderbirdConfig, ThunderbirdProbe, ThunderbirdSource};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MailError {

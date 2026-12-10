@@ -60,6 +60,15 @@ pub struct ProbeFolder {
     pub path: String,
 }
 
+/// A message of [`ThunderbirdSource::recent_read_only`] with the exact id it was fetched by: the
+/// Thunderbird-local id when the server exposes one, else its RFC Message-ID. Only meaningful
+/// inside the source's own account and folder; [`ThunderbirdSource::message_read_only`] fetches
+/// the same message again by it.
+pub struct LocatedMail {
+    pub mail: Mail,
+    pub locator: String,
+}
+
 /// Owns a dedicated harness rmcp manager. Never install its tools in an agent registry.
 pub struct ThunderbirdSource {
     mcp: std::sync::Arc<McpManager>,
@@ -156,7 +165,7 @@ impl ThunderbirdSource {
         now: OffsetDateTime,
         days: u16,
         limit: usize,
-    ) -> Result<Vec<Mail>, MailError> {
+    ) -> Result<Vec<LocatedMail>, MailError> {
         if !(1..=90).contains(&days) || !(1..=30).contains(&limit) {
             return Err(MailError::Configuration);
         }
@@ -170,29 +179,7 @@ impl ThunderbirdSource {
                 ReadTool::Message,
             ],
         )?;
-        let accounts: Vec<Account> = self.call_read_only("listAccounts", json!({})).await?;
-        if accounts
-            .iter()
-            .filter(|a| a.id == self.config.account_id)
-            .count()
-            != 1
-        {
-            return Err(MailError::Scope);
-        }
-        let folders: Vec<Folder> = self
-            .call_read_only("listFolders", json!({"folderPath":self.config.folder_path}))
-            .await?;
-        if folders
-            .iter()
-            .filter(|f| f.path == self.config.folder_path)
-            .count()
-            != 1
-            || !folders.iter().any(|f| {
-                f.path == self.config.folder_path && f.account_id == self.config.account_id
-            })
-        {
-            return Err(MailError::Scope);
-        }
+        self.check_scope().await?;
         let start = now
             .checked_sub(Duration::days(days.into()))
             .ok_or(MailError::Configuration)?;
@@ -237,25 +224,81 @@ impl ThunderbirdSource {
                 .filter(|id| valid_id(id))
                 .or_else(|| header.message_id.as_deref().filter(|id| valid_id(id)))
                 .ok_or(MailError::Incomplete)?;
-            let detail: Message = self.call_read_only("getMessage", json!({
-                "messageId":locator, "folderPath":self.config.folder_path, "saveAttachments":false,
-                "includeInlineImages":false, "bodyFormat":"text", "rawSource":false
-            })).await?;
-            if detail.id != locator
-                || detail.encrypted_content_withheld
-                || detail.body.len() > 256 * 1024
-            {
-                return Err(MailError::Response("getMessage"));
-            }
-            mails.push(Mail {
-                message_id: format!("{}{identity}", self.prefix()),
-                received_at,
-                sender: header.author,
-                subject: header.subject,
-                body: detail.body,
+            let body = self.body(locator).await?;
+            mails.push(LocatedMail {
+                mail: Mail {
+                    message_id: format!("{}{identity}", self.prefix()),
+                    received_at,
+                    sender: header.author,
+                    subject: header.subject,
+                    body,
+                },
+                locator: locator.to_owned(),
             });
         }
         Ok(mails)
+    }
+
+    /// Fetches the body of one message of the configured folder again, by the exact `locator`
+    /// [`ThunderbirdSource::recent_read_only`] gave it. Read-only and targeted: it checks the
+    /// account and folder like a read does, then calls `getMessage` once, never
+    /// `searchMessages`, a refresh or any mail mutation. A message that is gone, answered under
+    /// another id, encrypted or over 256 KiB is an error, never a guess.
+    pub async fn message_read_only(&self, locator: &str) -> Result<String, MailError> {
+        if !valid_id(locator) {
+            return Err(MailError::Configuration);
+        }
+        let inventory = self.inventory().await?;
+        Self::check_tools(
+            &inventory,
+            &[ReadTool::Accounts, ReadTool::Folders, ReadTool::Message],
+        )?;
+        self.check_scope().await?;
+        self.body(locator).await
+    }
+
+    /// The configured account exists once, and the configured folder exists once, in it.
+    async fn check_scope(&self) -> Result<(), MailError> {
+        let accounts: Vec<Account> = self.call_read_only("listAccounts", json!({})).await?;
+        if accounts
+            .iter()
+            .filter(|a| a.id == self.config.account_id)
+            .count()
+            != 1
+        {
+            return Err(MailError::Scope);
+        }
+        let folders: Vec<Folder> = self
+            .call_read_only("listFolders", json!({"folderPath":self.config.folder_path}))
+            .await?;
+        if folders
+            .iter()
+            .filter(|f| f.path == self.config.folder_path)
+            .count()
+            != 1
+            || !folders.iter().any(|f| {
+                f.path == self.config.folder_path && f.account_id == self.config.account_id
+            })
+        {
+            return Err(MailError::Scope);
+        }
+        Ok(())
+    }
+
+    /// The text body of the message of the configured folder named `locator`, checked to be that
+    /// message: same id back, nothing withheld, at most 256 KiB.
+    async fn body(&self, locator: &str) -> Result<String, MailError> {
+        let detail: Message = self.call_read_only("getMessage", json!({
+            "messageId":locator, "folderPath":self.config.folder_path, "saveAttachments":false,
+            "includeInlineImages":false, "bodyFormat":"text", "rawSource":false
+        })).await?;
+        if detail.id != locator
+            || detail.encrypted_content_withheld
+            || detail.body.len() > 256 * 1024
+        {
+            return Err(MailError::Response("getMessage"));
+        }
+        Ok(detail.body)
     }
 
     async fn call_read_only<T: serde::de::DeserializeOwned>(

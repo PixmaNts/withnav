@@ -70,7 +70,7 @@ A follow-up chat message refines the pending proposal; approval always activates
 The server saves its state to `~/.local/share/withnav-assistant-poc/state.sqlite3`, or to the path in `ASSISTANT_POC_STATE_DB`, after every change, and reloads it at start. The file is created `0600` in a `0700` directory, and an existing file is narrowed to `0600`. It holds:
 
 - approved workflows, with the revision that keeps replay from acting twice, whether the owner enabled or disabled each one, and the latest approval;
-- the mails already read, accumulated across reads: their identity, the account they were read from, sender, subject, date, the first 2,000 body characters (the `mail` event that replay sends needs them), the model's classification or error;
+- the mails already read, accumulated across reads: their identity, the account they were read from, the folder and exact Thunderbird id to fetch them again (private, see [Reclassifying one mail](#reclassifying-one-mail)), sender, subject, date, the first 2,000 body characters (the `mail` event that replay sends needs them), the model's classification or error;
 - the simulated tasks and notifications, the last trace, and which mail each approved workflow already processed;
 - an append-only log of time-stamped events, written in the same transaction as the change it describes: each mail read (headers and classification, never the body; a mail read again logs a new read), each task opened, closed or reopened, each notification, each workflow run, each workflow enabled or disabled, tagged with what caused it (`mail`, `manual` for `/api/run`, `replay`, `owner` for a task closed or reopened or a workflow switched by hand); a notification also records its position, which tells identical notifications apart. The morning digest reads it, and the times the state shows come from it (see [Times](#times)).
 - which mails may have been read before that log started, whose first read and number of reads are therefore unknown;
@@ -103,6 +103,7 @@ All routes take and return JSON on `127.0.0.1`, unauthenticated, with `Cache-Con
 | `POST /api/replay` | none, `{}` or `{"workflow_id"}` | `{"app": state, "runs", "errors", "workflows"}` (see [Replay](#replay)) |
 | `POST /api/digest` | — | `{"summary", "window", "sent_to_model"}` |
 | `POST /api/ask` | `{"question"}` | `{"answer", "sources", "sent_to_model"}` (see [Questions about the mails](#questions-about-the-mails)) |
+| `POST /api/mails/{id}/reclassify` | — | the state (see [Reclassifying one mail](#reclassifying-one-mail)) |
 | `POST /api/tasks/{id}/done`, `POST /api/tasks/{id}/reopen` | — | the state (see [Tasks](#tasks)) |
 | `POST /api/workflows/{id}/enable`, `POST /api/workflows/{id}/disable` | — | the state (see [Enabling and disabling workflows](#enabling-and-disabling-workflows)) |
 
@@ -160,13 +161,33 @@ Every state response (`GET /api/state`, every route that answers the state, and 
 - `workflow_toggle`: `POST /api/workflows/{id}/enable` and `/disable`, and `enabled`, `last_run_at` and `run_count` on each workflow (see [Enabling and disabling workflows](#enabling-and-disabling-workflows)).
 - `conversation`: `GET /api/conversation` (see [Conversation](#conversation)).
 - `ask`: `POST /api/ask`, `id` on each mail and `source_mail_id` on each task (see [Questions about the mails](#questions-about-the-mails)).
+- `mail_reclassify`: `POST /api/mails/{id}/reclassify` (see [Reclassifying one mail](#reclassifying-one-mail)).
 - `busy_state`: `busy` in every state response, and the 409 refusal of an operation already running (see [Operations already running](#operations-already-running)).
 
 ### Operations already running
 
-Four long operations run one at a time each: `read_mail` (`POST /api/read-mail`), `ask` (`POST /api/ask`), `digest` (`POST /api/digest`) and `propose` (`POST /api/propose`, a first request or a refinement alike). A request for an operation that is already running answers 409 with `{"error": "<message en français>", "operation": "read_mail" | "ask" | "digest" | "propose"}`, before anything else: it reads no mail, calls no model, adds nothing to the conversation and leaves the pending proposal as it was, even if it would have been refused for another reason. Different operations run side by side.
+Four long operations run one at a time each: `read_mail` (`POST /api/read-mail` and `POST /api/mails/{id}/reclassify`, which never run together), `ask` (`POST /api/ask`), `digest` (`POST /api/digest`) and `propose` (`POST /api/propose`, a first request or a refinement alike). A request for an operation that is already running answers 409 with `{"error": "<message en français>", "operation": "read_mail" | "ask" | "digest" | "propose"}`, before anything else: it reads no mail, calls no model, adds nothing to the conversation and leaves the pending proposal as it was, even if it would have been refused for another reason. Different operations run side by side.
 
 Every state response carries `busy`: `{"read_mail": bool, "ask": bool, "digest": bool, "propose": bool}`, `true` while that operation runs. The answer of a mail read already says `read_mail: false`, since the read is over. An operation is marked done however it ends: answered, refused by the model or Thunderbird, timed out, or dropped because the client went away. A state without `busy` (an older server) means none is running.
+
+### Reclassifying one mail
+
+`POST /api/mails/{id}/reclassify` takes no body; `{id}` is the mail's public id. It fetches that one mail again from Thunderbird and classifies it, as a read would, then answers the state. Only a mail with `classification_failed: true` qualifies. The fetch is read-only and targeted: it checks the account and folder (`listAccounts`, `listFolders`), then calls `getMessage` once with the exact Thunderbird id the mail was first read by, in the folder it was read from; it never searches, refreshes, or looks for the mail in another folder or account. The answer must come back under that same id, unencrypted and at most 256 KiB, or the fetch fails.
+
+On success the classification replaces the error in place, the enabled workflows act on the mail as on a fresh read (once: the processed marks still apply), and the mail, its effects and a `mail_read` event tagged `reclassify` are saved in one transaction. If the model fails again, the new error is saved and the mail stays replayable. A disabled workflow is skipped and acts on replay once enabled again.
+
+Refusals change nothing (the mail keeps its error, place and replay state, and no model is called):
+
+| Status | When |
+| --- | --- |
+| 404 | no mail has this id |
+| 409 | the mail is not one whose classification failed; or it was read before its Thunderbird reference was kept (read your mails again first); or a mail read or another reclassification runs (`operation: "read_mail"`) |
+| 503 | no model, no or invalid mail config, or the config no longer lists the mail's account and folder |
+| 502 | Thunderbird unavailable, the mail gone or answered under another id, or its body withheld; the error names the account only |
+
+The Thunderbird reference (folder path and message id, which may be a Thunderbird-local id distinct from the RFC Message-ID) is kept privately in the state file, columns `source_folder` and `source_locator` of `mails`. It is never served, sent to the model, logged or put in an error; the API names the mail by its public id and account only. A rejected mail (holding the model credential) keeps no reference.
+
+Migration: a state file from before this version gains the two columns, empty, the first time this server opens it; nothing is guessed, so its mails answer 409 until a read records their reference. An older server opening the file ignores the columns, and its next save clears them.
 
 ### Conversation
 
@@ -247,4 +268,4 @@ Idempotence: each approved workflow revision records the mails it processed, in 
 - The workflow engine (validation, N0 conditions and arguments, simulated tools, run trace) lives in `crates/assistant-poc-engine` with its own tests (`cargo test -p assistant-poc-engine`); this crate keeps the HTTP server, routes, wiring and page.
 - The digest tests (`cargo test -p assistant-poc digest`) use a loopback fake model that records the request, fake mails through the real classification path, a fixed clock and a temporary state file.
 - The small-model tests (`cargo test -p assistant-poc-model` and `cargo test -p assistant-poc small_model`) use only the loopback fake model: answers with prose and fences, broken, partial and mistyped JSON, the repair round, a timeout, and a failed mail kept across a restart.
-- Model failures and invalid structured outputs appear per mail. No real model or real mail is needed for `python3 crates/assistant-poc/tests/smoke.py`, the scripted mail smoke test `mail_smoke.py` (one-account config) and `mail_accounts_smoke.py` (two accounts, a shared message, restart, legacy and invalid config) after building `assistant-poc`.
+- Model failures and invalid structured outputs appear per mail. No real model or real mail is needed for `python3 crates/assistant-poc/tests/smoke.py`, the scripted mail smoke test `mail_smoke.py` (one-account config) and `mail_accounts_smoke.py` (two accounts, a shared message, restart, legacy and invalid config), `mail_reclassify_smoke.py` (reclassifying one mail after a restart, same local id in two folders) after building `assistant-poc`.

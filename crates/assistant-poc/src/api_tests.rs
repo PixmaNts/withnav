@@ -1516,6 +1516,72 @@ async fn a_second_mail_read_while_one_runs_is_refused_and_cancelling_frees_it() 
     .await;
 }
 
+#[tokio::test]
+async fn a_reclassification_and_a_mail_read_never_run_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let failed = h
+        .read_unclassified(account_mail(
+            "a@acme",
+            "Facture",
+            NOW - Duration::hours(2),
+            "Corps",
+        ))
+        .await;
+    let calls = h.fake.requests.lock().unwrap().len();
+    let mut app = h.app.clone();
+    // The mail's own account and folder, behind a bridge that never answers.
+    app.mail_config = Some(silent_bridge(20_000));
+    let base = serve_app(app).await;
+    let path = format!("/api/mails/{failed}/reclassify");
+    let read = r#"{"days": 7, "limit": 5}"#;
+    bounded(async {
+        let state = get_state(&base).await;
+        assert!(
+            state["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("mail_reclassify"))
+        );
+        assert_eq!(state["mails"][0]["id"], json!(failed));
+        assert_eq!(state["mails"][0]["classification_failed"], true);
+        let text = state.to_string();
+        assert!(
+            !text.contains("fake://inbox") && !text.contains("a@acme"),
+            "{text}"
+        );
+
+        let hanging = {
+            let (base, path) = (base.clone(), path.clone());
+            tokio::spawn(async move { post(&base, &path, None).await })
+        };
+        until_busy(&base, "read_mail", true).await;
+        let (status, body) = post(&base, "/api/read-mail", Some(read)).await;
+        assert_busy(status, &body, "read_mail");
+        let (status, body) = post(&base, &path, None).await;
+        assert_busy(status, &body, "read_mail");
+        hanging.abort();
+        let state = until_busy(&base, "read_mail", false).await;
+        assert_eq!(state["mails"][0]["classification_failed"], true);
+
+        let hanging = {
+            let base = base.clone();
+            tokio::spawn(async move { post(&base, "/api/read-mail", Some(read)).await })
+        };
+        until_busy(&base, "read_mail", true).await;
+        let (status, body) = post(&base, &path, None).await;
+        assert_busy(status, &body, "read_mail");
+        hanging.abort();
+        until_busy(&base, "read_mail", false).await;
+        assert_eq!(
+            h.fake.requests.lock().unwrap().len(),
+            calls,
+            "no model call"
+        );
+    })
+    .await;
+}
+
 fn ask_answer(answer: &str, sources: &[&Value]) -> String {
     json!({"answer": answer, "sources": sources}).to_string()
 }

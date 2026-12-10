@@ -368,3 +368,69 @@ fn cli_probe_tick_and_serve_use_the_configured_mail_source() {
         );
     }
 }
+
+#[tokio::test]
+async fn one_message_is_fetched_again_by_its_locator_without_searching() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = |log: &std::path::Path| -> Vec<String> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let log = dir.path().join("ok");
+    let source = ThunderbirdSource::start(config("ok", &log)).unwrap();
+    assert_eq!(
+        source.message_read_only("id07").await.unwrap(),
+        "fixture body"
+    );
+    assert_eq!(calls(&log), ["listAccounts", "listFolders", "getMessage"]);
+    // A locator that could not have come from a read is refused before any call.
+    for bad in ["", " ", "id07|other", "id\n07"] {
+        assert!(matches!(
+            source.message_read_only(bad).await,
+            Err(MailError::Configuration)
+        ));
+    }
+    assert_eq!(calls(&log).len(), 3);
+    source.shutdown().await;
+
+    for (mode, tools) in [
+        ("message-mismatch", 3),
+        ("withheld", 3),
+        ("message-gone", 3),
+        ("missing-scope", 2),
+        ("missing", 0),
+    ] {
+        let log = dir.path().join(mode);
+        let source = ThunderbirdSource::start(config(mode, &log)).unwrap();
+        let result = source.message_read_only("id07").await;
+        match mode {
+            "message-mismatch" | "withheld" => {
+                assert!(
+                    matches!(result, Err(MailError::Response("getMessage"))),
+                    "{mode}"
+                )
+            }
+            "message-gone" => {
+                assert!(
+                    matches!(result, Err(MailError::Request("getMessage"))),
+                    "{mode}"
+                )
+            }
+            "missing-scope" => assert!(matches!(result, Err(MailError::Scope)), "{mode}"),
+            _ => assert!(
+                matches!(result, Err(MailError::Capability("getMessage"))),
+                "{mode}"
+            ),
+        }
+        let made = calls(&log);
+        assert_eq!(made.len(), tools, "{mode}: {made:?}");
+        assert!(
+            made.iter()
+                .all(|c| c != "searchMessages" && c != "refreshFolder")
+        );
+        source.shutdown().await;
+    }
+}

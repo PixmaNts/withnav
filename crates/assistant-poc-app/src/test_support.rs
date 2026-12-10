@@ -77,6 +77,17 @@ impl Harness {
         self.app.ingest(&model, entries).await.unwrap();
     }
 
+    /// Reads `mail` through the real classification path with a model that answers garbage
+    /// twice, so that its classification fails; returns its public id.
+    pub async fn read_unclassified(&self, mail: AccountMail) -> String {
+        let key = mail.key.clone();
+        self.fake.answer("pas du JSON");
+        self.fake.answer("toujours pas");
+        let model = self.app.model.clone().unwrap();
+        self.app.ingest(&model, vec![mail]).await.unwrap();
+        assistant_poc_mail::public_id(&key).unwrap()
+    }
+
     /// Asks for the digest; the fake model answers `summary`. Returns the outcome, the answer
     /// and the request body the fake model received.
     pub async fn digest(&self, summary: &str) -> (Result<(), ErrorKind>, Value, Value) {
@@ -110,6 +121,11 @@ pub fn account_mail(id: &str, subject: &str, received: OffsetDateTime, body: &st
     AccountMail {
         account_id: "account1".into(),
         key: format!("rfc:{id}"),
+        locator: assistant_poc_mail::Locator {
+            account_id: "account1".into(),
+            folder_path: "fake://inbox".into(),
+            message: id.into(),
+        },
         mail: assistant::mail::Mail {
             message_id: id.into(),
             received_at: received,

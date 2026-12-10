@@ -3,12 +3,13 @@
 //! entry per message.
 //!
 //! Every source goes through `ThunderbirdSource::recent_read_only`, which only ever calls
-//! `listAccounts`, `listFolders`, `searchMessages` and `getMessage`; this crate dispatches no MCP
-//! tool of its own.
+//! `listAccounts`, `listFolders`, `searchMessages` and `getMessage`, and one message is fetched
+//! again through `ThunderbirdSource::message_read_only` (`listAccounts`, `listFolders`,
+//! `getMessage`); this crate dispatches no MCP tool of its own.
 
 use std::collections::HashSet;
 
-use assistant::mail::{Mail, MailError, ThunderbirdConfig, ThunderbirdSource};
+use assistant::mail::{LocatedMail, Mail, MailError, ThunderbirdConfig, ThunderbirdSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -116,6 +117,23 @@ impl MailConfig {
     }
 }
 
+/// Where a message was read and the exact id Thunderbird fetched it by, which may be a
+/// Thunderbird-local id distinct from its RFC Message-ID: what [`fetch_body`] needs to fetch that
+/// same message again. Private: kept in the prototype's state file, never shown, sent to the
+/// model, logged or put in an error, since the folder path and the id can name the mailbox.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Locator {
+    pub account_id: String,
+    pub folder_path: String,
+    pub message: String,
+}
+
+impl std::fmt::Debug for Locator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Locator").finish_non_exhaustive()
+    }
+}
+
 /// One message of a merged read.
 #[derive(Clone, Debug)]
 pub struct AccountMail {
@@ -123,6 +141,8 @@ pub struct AccountMail {
     pub account_id: String,
     /// The identity used to de-duplicate, see [`dedup_key`].
     pub key: String,
+    /// Where it was read from: the same source as `account_id`.
+    pub locator: Locator,
     pub mail: Mail,
 }
 
@@ -177,17 +197,22 @@ pub fn public_id(key: &str) -> Option<String> {
 /// from the first source holding it, sorted by reception time then key so that the result does
 /// not depend on the order a server returned messages in.
 pub fn merge<'a>(
-    reads: impl IntoIterator<Item = (&'a str, &'a str, Vec<Mail>)>,
+    reads: impl IntoIterator<Item = (&'a str, &'a str, Vec<LocatedMail>)>,
 ) -> Vec<AccountMail> {
     let mut seen = HashSet::new();
     let mut merged = Vec::new();
     for (account_id, folder_path, mails) in reads {
-        for mail in mails {
+        for LocatedMail { mail, locator } in mails {
             let key = dedup_key(account_id, folder_path, &mail.message_id);
             if seen.insert(key.clone()) {
                 merged.push(AccountMail {
                     account_id: account_id.to_owned(),
                     key,
+                    locator: Locator {
+                        account_id: account_id.to_owned(),
+                        folder_path: folder_path.to_owned(),
+                        message: locator,
+                    },
                     mail,
                 });
             }
@@ -222,6 +247,31 @@ pub async fn read_recent(
         ));
     }
     Ok(merge(reads))
+}
+
+/// Why one message could not be fetched again.
+#[derive(Debug, thiserror::Error)]
+pub enum FetchError {
+    /// The config no longer lists the account and folder the message was read from.
+    #[error("the mail config no longer lists this message's account and folder")]
+    NotConfigured,
+    #[error(transparent)]
+    Read(MailError),
+}
+
+/// Fetches the body of the message at `locator` again, read-only, from the source the config
+/// lists with exactly its account and folder (see [`ThunderbirdSource::message_read_only`]).
+/// Never looks for the message anywhere else.
+pub async fn fetch_body(config: &MailConfig, locator: &Locator) -> Result<String, FetchError> {
+    let source = config
+        .sources
+        .iter()
+        .find(|s| s.account_id == locator.account_id && s.folder_path == locator.folder_path)
+        .ok_or(FetchError::NotConfigured)?;
+    let reader = ThunderbirdSource::start(source.clone()).map_err(FetchError::Read)?;
+    let result = reader.message_read_only(&locator.message).await;
+    reader.shutdown().await;
+    result.map_err(FetchError::Read)
 }
 
 /// Inserts `item`, or replaces in place the entry with the same key, keeping its position.
@@ -265,13 +315,18 @@ mod tests {
         )
     }
 
-    fn mail(message_id: String, at: OffsetDateTime, subject: &str) -> Mail {
-        Mail {
-            message_id,
-            received_at: at,
-            sender: "s@test".into(),
-            subject: subject.into(),
-            body: String::new(),
+    fn mail(message_id: String, at: OffsetDateTime, subject: &str) -> LocatedMail {
+        // The locator is the identity's last part, as a server would give it.
+        let locator = message_id.rsplit(':').next().unwrap().to_owned();
+        LocatedMail {
+            mail: Mail {
+                message_id,
+                received_at: at,
+                sender: "s@test".into(),
+                subject: subject.into(),
+                body: String::new(),
+            },
+            locator,
         }
     }
 
@@ -406,6 +461,27 @@ mod tests {
             ]
         );
         assert_eq!(merged[3].key, "rfc:dup@test");
+        // Each entry keeps the source it is shown under, even for a shared local id.
+        let sources: Vec<_> = merged
+            .iter()
+            .map(|m| {
+                (
+                    m.locator.account_id.as_str(),
+                    m.locator.folder_path.as_str(),
+                    m.locator.message.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                ("a1", "f1", "only@test"),
+                ("a1", "f1", "1"),
+                ("a2", "f2", "1"),
+                ("a2", "f2", "dup@test"),
+            ]
+        );
+        assert!(!format!("{:?}", merged[0].locator).contains("only@test"));
     }
 
     #[test]

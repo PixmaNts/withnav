@@ -9,6 +9,7 @@
 //! permission bypass.
 
 pub mod bridge;
+pub mod n1;
 pub mod proxy;
 
 use std::net::SocketAddr;
@@ -380,6 +381,9 @@ impl Coordinator {
                     names.extend(bridge::wire_names());
                     if bridge.has_thunderbird() {
                         names.extend(bridge::thunderbird_wire_names());
+                    }
+                    if bridge.has_n1() {
+                        names.insert(format!("mcp__{}__{}", n1::SERVER, n1::TOOL));
                     }
                 }
                 Service::with_composition_and_mcp(

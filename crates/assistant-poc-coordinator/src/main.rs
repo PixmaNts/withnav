@@ -22,8 +22,16 @@ async fn main() {
     let result = match command.as_str() {
         "serve" => serve().await,
         "pair" => pair().await,
+        // The coordinator's MCP manager starts this as N1's stdio server.
+        "n1-mcp" => {
+            let prefix = match (std::env::args().nth(2).as_deref(), std::env::args().nth(3)) {
+                (Some("--unit-prefix"), Some(prefix)) => prefix,
+                _ => assistant_poc_coordinator::n1::UNIT_PREFIX.to_owned(),
+            };
+            assistant_poc_coordinator::n1::serve_stdio(&prefix).await
+        }
         _ => Err(anyhow::anyhow!(
-            "usage: assistant-poc-coordinator [serve|pair]"
+            "usage: assistant-poc-coordinator [serve|pair|n1-mcp]"
         )),
     };
     if let Err(error) = result {
@@ -103,6 +111,8 @@ async fn serve() -> anyhow::Result<()> {
             }
         }
     }
+    let exe = std::env::current_exe().context("cannot locate this executable for N1")?;
+    link = link.with_n1(vec![exe.display().to_string(), "n1-mcp".into()]);
     let coordinator =
         Coordinator::start_with_bridge(&dirs, bind, token.clone(), model, cache, &link)?;
     let listener = tokio::net::TcpListener::bind(bind)

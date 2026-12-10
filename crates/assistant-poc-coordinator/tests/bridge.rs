@@ -6,11 +6,11 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use assistant_poc_app::test_support::{Harness, NOW};
 use assistant_poc_coordinator::bridge::{self, BridgeLink};
-use assistant_poc_coordinator::{Coordinator, CoordinatorDirs, ModelBridge};
+use assistant_poc_coordinator::{Coordinator, CoordinatorDirs, ModelBridge, n1};
 use serde_json::{Value, json};
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -33,10 +33,15 @@ struct Fixture {
 
 impl Fixture {
     async fn start(provider: &MockServer) -> Self {
-        Self::start_with(provider, None).await
+        Self::start_with(provider, None, None).await
     }
 
-    async fn start_with(provider: &MockServer, thunderbird: Option<Value>) -> Self {
+    /// `n1_prefix`: declare N1 (this package's binary, `n1-mcp`), naming its scopes with it.
+    async fn start_with(
+        provider: &MockServer,
+        thunderbird: Option<Value>,
+        n1_prefix: Option<&str>,
+    ) -> Self {
         let root_dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(root_dir.path()).unwrap();
         let dirs = CoordinatorDirs {
@@ -67,6 +72,14 @@ impl Fixture {
         let expect_thunderbird = thunderbird.is_some();
         if let Some(declaration) = thunderbird {
             link = link.with_thunderbird(declaration);
+        }
+        if let Some(prefix) = n1_prefix {
+            link = link.with_n1(vec![
+                env!("CARGO_BIN_EXE_assistant-poc-coordinator").to_owned(),
+                "n1-mcp".into(),
+                "--unit-prefix".into(),
+                prefix.to_owned(),
+            ]);
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let bind = listener.local_addr().unwrap();
@@ -99,6 +112,9 @@ impl Fixture {
             fixture
                 .wait_ready(bridge::THUNDERBIRD, bridge::THUNDERBIRD_TOOLS.len())
                 .await;
+        }
+        if n1_prefix.is_some() {
+            fixture.wait_ready(n1::SERVER, 1).await;
         }
         fixture
     }
@@ -241,7 +257,8 @@ impl Fixture {
             .await
             .unwrap();
         assert!(answered.status().is_success(), "{}", answered.status());
-        self.events(&id, |f| has(f, "turn.end")).await;
+        // The replay starts with the turn that yielded to the permission request.
+        self.events(&id, finished).await;
         let tool_message = chat_requests(provider)
             .await
             .iter()
@@ -252,6 +269,13 @@ impl Fixture {
             .unwrap_or_else(|| panic!("{tool}: no tool result reached the model"));
         (asked, tool_message)
     }
+}
+
+/// Whether a turn ended other than by yielding to a permission request.
+fn finished(frames: &[(String, Value)]) -> bool {
+    frames
+        .iter()
+        .any(|(k, v)| k == "turn.end" && v["payload"]["outcome"] != "yielded")
 }
 
 fn has(frames: &[(String, Value)], kind: &str) -> bool {
@@ -629,6 +653,7 @@ async fn only_thunderbird_read_tools_reach_the_coordinator() {
     let fixture = Fixture::start_with(
         &provider,
         Some(json!({"type": "http", "url": format!("http://127.0.0.1:{port}/mcp")})),
+        None,
     )
     .await;
 
@@ -653,4 +678,130 @@ async fn only_thunderbird_read_tools_reach_the_coordinator() {
     let mut tools: Vec<String> = tools.into_iter().map(str::to_owned).collect();
     tools.sort();
     assert_eq!(tools, expected);
+}
+
+/// The N1 scopes still running under `prefix`.
+fn n1_scopes(prefix: &str) -> Vec<String> {
+    let output = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "list-units",
+            "--type=scope",
+            "--state=active",
+            "--plain",
+        ])
+        .args(["--no-legend", &format!("{prefix}-*")])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
+        .collect()
+}
+
+fn n1_prefix(test: &str) -> String {
+    format!("assistant-n1-{test}-{}", std::process::id())
+}
+
+// Given a coordinator with N1 declared through WithNav's MCP manager
+// When its model asks to transform data, and the owner allows that one run
+// Then WithNav asked first, and the sandboxed result reaches the model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transform_runs_in_the_sandbox_once_the_owner_allows_it() {
+    let provider = MockServer::start().await;
+    script_with(
+        &provider,
+        "MARK_N1",
+        "mcp__n1__transform",
+        json!({"code": "result = {'n1_total': sum(data)}", "input": [1, 2, 39]}),
+    )
+    .await;
+    let prefix = n1_prefix("ok");
+    let fixture = Fixture::start_with(&provider, None, Some(&prefix)).await;
+    let (asked, result) = fixture
+        .turn(&provider, "MARK_N1", "transform", "allow_once")
+        .await;
+    assert_eq!(asked["payload"]["tool"], "mcp__n1__transform", "{asked}");
+    assert!(result.contains(r#"\"n1_total\":42"#), "{result}");
+    assert!(n1_scopes(&prefix).is_empty());
+}
+
+// Given the same coordinator
+// When the owner refuses the transform
+// Then nothing runs: the model gets the refusal and no scope was started
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_transform_never_runs() {
+    let provider = MockServer::start().await;
+    script_with(
+        &provider,
+        "MARK_N1_REFUSED",
+        "mcp__n1__transform",
+        json!({"code": "result = 'N1-RAN'", "input": null}),
+    )
+    .await;
+    let prefix = n1_prefix("refused");
+    let fixture = Fixture::start_with(&provider, None, Some(&prefix)).await;
+    let (_, result) = fixture
+        .turn(&provider, "MARK_N1_REFUSED", "transform", "reject")
+        .await;
+    assert!(result.contains("permission_denied"), "{result}");
+    assert!(!result.contains("N1-RAN"), "{result}");
+}
+
+// Given an allowed transform that never ends
+// When the owner stops the session's turn
+// Then the turn ends and the run's scope is gone, at the latest at N1's own timeout
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_the_turn_ends_a_running_transform() {
+    let provider = MockServer::start().await;
+    script_with(
+        &provider,
+        "MARK_N1_STOP",
+        "mcp__n1__transform",
+        json!({"code": "while True: pass", "input": null}),
+    )
+    .await;
+    let prefix = n1_prefix("stop");
+    let fixture = Fixture::start_with(&provider, None, Some(&prefix)).await;
+    let id = fixture.create_session().await;
+    fixture.say(&id, "MARK_N1_STOP").await;
+    let frames = fixture
+        .events(&id, |f| has(f, "permission.requested"))
+        .await;
+    let asked = &frames
+        .iter()
+        .find(|(k, _)| k == "permission.requested")
+        .unwrap()
+        .1;
+    let request_id = asked["payload"]["request_id"].as_str().unwrap();
+    let answered = fixture
+        .post(
+            &format!("/v1/sessions/{id}/permissions/{request_id}"),
+            &json!({"decision": "allow_once"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(answered.status().is_success());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while n1_scopes(&prefix).is_empty() {
+        assert!(Instant::now() < deadline, "the transform never started");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let stopped_at = Instant::now();
+    let stopped = fixture
+        .post(&format!("/v1/sessions/{id}/stop"), &json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert!(stopped.status().is_success(), "{}", stopped.status());
+    fixture.events(&id, finished).await;
+    while !n1_scopes(&prefix).is_empty() {
+        assert!(
+            stopped_at.elapsed() < n1::TIMEOUT + Duration::from_secs(3),
+            "the transform outlived the stop and N1's timeout"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!("N1 scope gone {:?} after the stop", stopped_at.elapsed());
 }

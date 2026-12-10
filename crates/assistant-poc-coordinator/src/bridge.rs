@@ -152,6 +152,7 @@ pub struct BridgeLink {
     url: String,
     token: String,
     thunderbird: Option<Value>,
+    n1: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for BridgeLink {
@@ -172,7 +173,20 @@ impl BridgeLink {
             url: format!("http://127.0.0.1:{port}{PATH}"),
             token,
             thunderbird: None,
+            n1: None,
         })
+    }
+
+    /// Also declares N1 ([`crate::n1`]), the stdio MCP server started as `command` (an argv,
+    /// normally this executable with `n1-mcp`).
+    pub fn with_n1(mut self, command: Vec<String>) -> Self {
+        self.n1 = Some(command);
+        self
+    }
+
+    /// Whether [`Self::with_n1`] declared N1.
+    pub fn has_n1(&self) -> bool {
+        self.n1.is_some()
     }
 
     /// Also declares the owner's Thunderbird MCP server, `declaration` being the harness MCP
@@ -201,9 +215,27 @@ impl BridgeLink {
         if let Some(declaration) = &self.thunderbird {
             servers[THUNDERBIRD] = declaration.clone();
         }
+        if let Some(command) = &self.n1 {
+            // The user manager's address reaches `systemd-run`; XDG_* already passes through.
+            let mut env = serde_json::Map::new();
+            if let Ok(bus) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+                env.insert("DBUS_SESSION_BUS_ADDRESS".into(), bus.into());
+            }
+            servers[crate::n1::SERVER] = json!({
+                "type": "stdio",
+                "command": command,
+                "env": env,
+                "startup_timeout_ms": 20_000,
+                "call_timeout_ms": 30_000,
+            });
+        }
         withnav::mcp::config::ToolScope::parse(
             &servers,
-            &[(SERVER, &TOOLS), (THUNDERBIRD, &THUNDERBIRD_TOOLS)],
+            &[
+                (SERVER, &TOOLS),
+                (THUNDERBIRD, &THUNDERBIRD_TOOLS),
+                (crate::n1::SERVER, &[crate::n1::TOOL]),
+            ],
         )
         // The harness message names the server, never the declaration's values.
         .map_err(anyhow::Error::msg)

@@ -20,7 +20,7 @@ assistant-poc-app = { path = "../assistant-poc-app" }
 assistant-poc-mail = { path = "../assistant-poc-mail" }
 assistant-poc-model = { path = "../assistant-poc-model" }
 # The bridge serves the prototype's tools over Streamable HTTP; the harness is the client.
-rmcp = { version = "3.5", default-features = false, features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "3.5", default-features = false, features = ["server", "transport-streamable-http-server", "transport-io"] }
 anyhow = "1.0.104"
 axum = "0.8.9"
 directories = "6.0"
@@ -28,7 +28,7 @@ directories = "6.0"
 # them off and forward each body with its own encoding.
 reqwest = { workspace = true, features = ["rustls", "json", "stream", "gzip", "brotli", "deflate"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "signal", "fs"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "signal", "fs", "process", "io-util", "time"] }
 
 [dev-dependencies]
 assistant-poc-app = { path = "../assistant-poc-app", features = ["test-support"] }

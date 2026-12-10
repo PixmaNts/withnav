@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 /**
  * The page on the engine host: pairing from the CLI link, then Today and Tasks read from /api/v1 with the cookie only.
@@ -135,11 +135,21 @@ describe("engine host", () => {
   it("signs this browser out with the CSRF header, then shows how to pair", async () => {
     serve(engineHost({ paired: true }))
     await open("")
-    fireEvent.click(await screen.findByRole("button", { name: "Déconnecter ce navigateur" }))
+    const sidebar = await screen.findByRole("navigation", { name: "Écrans" })
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Déconnecter ce navigateur" }))
     await waitFor(() => expect(screen.getByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy())
     const logout = calls.find((c) => c.path === "/api/v1/logout")!
     expect(logout.method).toBe("POST")
     expect(logout.headers["x-assistant-request"]).toBe("1")
+  })
+
+  it("offers sign-out in the narrow-screen header too, where the sidebar is hidden", async () => {
+    serve(engineHost({ paired: true }))
+    await open("")
+    const header = await screen.findByRole("banner", { name: "En-tête de l’écran étroit" })
+    fireEvent.click(within(header).getByRole("button", { name: "Déconnecter ce navigateur" }))
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy())
+    expect(calls.filter((c) => c.path === "/api/v1/logout")).toHaveLength(1)
   })
 })
 

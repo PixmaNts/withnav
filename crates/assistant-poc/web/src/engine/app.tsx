@@ -58,6 +58,15 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
         </div>
       </nav>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Below 760 px the sidebar is hidden: its refresh and sign-out live here instead. */}
+        <header aria-label="En-tête de l’écran étroit" className="hidden h-12 shrink-0 items-center gap-1 border-b bg-sidebar px-3 pt-[env(safe-area-inset-top)] max-[760px]:flex">
+          <Brand />
+          <span className="ml-auto" />
+          <Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={busy} aria-label="Actualiser">
+            <ArrowClockwiseIcon aria-hidden className={cn(busy && "animate-spin motion-reduce:animate-none")} />
+          </Button>
+          <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
+        </header>
         <aside aria-label="Mode" className="shrink-0 border-b bg-tint/60 px-4 py-1.5 text-meta max-[760px]:px-3">
           <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Lecture seule : tâches et cartes viennent de engine.db ; rien ne peut encore y être modifié depuis cette page.</p>
         </aside>

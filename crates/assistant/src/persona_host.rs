@@ -80,6 +80,18 @@ impl PersonaHost {
     /// every persona's model; without it a persona uses the model `config.json` assigns to its
     /// agent, then the default agent's (`assistant`).
     pub fn start(dirs: &AssistantDirs, model: Option<String>) -> Result<Self, HostError> {
+        Self::start_only(dirs, model, &CONVERSATIONAL)
+    }
+
+    /// [`PersonaHost::start`] for `personas` alone: the others get no service, so nothing of
+    /// their composition, conversation database or MCP servers is opened. The Coordinator's
+    /// shipped skills are installed and checked whichever personas start, since its workspace
+    /// is where any of them would look for skills.
+    pub fn start_only(
+        dirs: &AssistantDirs,
+        model: Option<String>,
+        personas: &[Persona],
+    ) -> Result<Self, HostError> {
         dirs.create()?;
         let root = Self::history_dir(dirs);
         let mut builder = std::fs::DirBuilder::new();
@@ -95,14 +107,14 @@ impl PersonaHost {
         let coordinator_workspace = install_coordinator_skills(dirs, &root)?;
         let cache = Arc::new(ClientCache::new());
         let mut services = BTreeMap::new();
-        for persona in CONVERSATIONAL {
-            let config = SessionConfig {
-                history_db: root.join(format!("{}.db", persona.id())),
-                ..dirs.session_config()
-            };
-            let service =
-                crate::persona_mcp::start_service(config, Some(persona), Arc::clone(&cache))?;
-            services.insert(persona.id(), (persona, service));
+        for &persona in personas {
+            services.insert(
+                persona.id(),
+                (
+                    persona,
+                    start_persona(dirs, &root, persona, Arc::clone(&cache))?,
+                ),
+            );
         }
         Ok(Self {
             dirs: dirs.clone(),
@@ -239,6 +251,21 @@ impl PersonaHost {
             service.close_all().await;
         }
     }
+}
+
+/// One persona's session service over its own conversation database `<root>/<persona>.db`,
+/// with the persona's composition and MCP scope.
+fn start_persona(
+    dirs: &AssistantDirs,
+    root: &std::path::Path,
+    persona: Persona,
+    cache: Arc<ClientCache>,
+) -> Result<Service, HostError> {
+    let config = SessionConfig {
+        history_db: root.join(format!("{}.db", persona.id())),
+        ..dirs.session_config()
+    };
+    crate::persona_mcp::start_service(config, Some(persona), cache)
 }
 
 /// Tools whose call changes nothing anywhere: `skill` returns instructions shipped in the binary.
@@ -453,6 +480,48 @@ mod tests {
             all[0].content_sha256,
             shipped_digest(COORDINATOR_SKILLS[0].1)
         );
+    }
+
+    // Given a fresh home
+    // When only the Coordinator is started
+    // Then it alone has a service and a conversation database, in its own workspace with its
+    //   validated skill, and closing the host drains it
+    #[tokio::test]
+    async fn starting_the_coordinator_alone_opens_nothing_of_the_other_personas() {
+        let (_root, dirs) = home();
+        let host = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator]).unwrap();
+        for persona in CONVERSATIONAL {
+            assert_eq!(
+                host.service(persona).is_some(),
+                persona == Persona::Coordinator,
+                "{persona:?}"
+            );
+            assert_eq!(
+                dirs.data_dir
+                    .join(format!("personas/{}.db", persona.id()))
+                    .exists(),
+                persona == Persona::Coordinator,
+                "{persona:?}"
+            );
+        }
+        assert_eq!(
+            host.workspace(Persona::Coordinator),
+            dirs.data_dir.join("personas/coordinator")
+        );
+        assert_eq!(validations(&dirs).len(), 1);
+        let service = host.service(Persona::Coordinator).unwrap().clone();
+        let id = service
+            .create_session_as(
+                host.workspace(Persona::Coordinator),
+                None,
+                false,
+                Some(Persona::Coordinator.id()),
+            )
+            .await;
+        host.close().await;
+        if let Ok(id) = id {
+            assert!(service.session_handle(id).is_none());
+        }
     }
 
     // Given a file added next to the shipped skill, or a configured skills path

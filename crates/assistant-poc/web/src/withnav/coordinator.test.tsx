@@ -17,7 +17,7 @@ import type { Envelope } from "./types"
 // ── Fake prototype + WithNav servers ────────────────────────────────────────────────────────────────────────────
 
 type Call = { method: string; origin: string; path: string; body: string | null; headers: Headers }
-type Reply = { status: number; body?: unknown } | "network"
+type Reply = { status: number; body?: unknown } | "network" | Response
 let calls: Call[] = []
 let stream: MockStream
 let streamStatus = 200
@@ -35,6 +35,7 @@ function serve(extra?: (c: Call) => Reply | undefined, state: object = STATE) {
     calls.push(c)
     const e = extra?.(c)
     if (e === "network") throw new TypeError("Failed to fetch")
+    if (e instanceof Response) return e
     if (e) return new Response(e.body === undefined ? null : JSON.stringify(e.body), { status: e.status })
     if (c.path === `${S}/events`) return stream.respond(init, streamStatus)
     const r = c.path === "/api/state" ? { status: 200, body: state }
@@ -266,6 +267,115 @@ describe("Coordinator chat: production entry", () => {
     await waitFor(() => expect(exchanges()).toHaveLength(2))
     expect(body(exchanges()[1])).toEqual({ code: "code-2" })
     await waitFor(() => expect(stream.requests.at(-1)?.authorization).toBe("Bearer cred-2"))
+  })
+
+  describe("Nouvelle conversation", () => {
+    const NEW = "01MOCKSESS10N0000000000009"
+    const WS = "/home/owner/.assistant"
+    let created: (c: Call) => Reply
+    let newStream: MockStream
+    const withNew = (c: Call): Reply | undefined => {
+      if (c.path === "/v1/sessions" && c.method === "POST") return created(c)
+      if (c.path === `/v1/sessions/${NEW}/events`) return newStream.respond({ headers: c.headers })
+      if (c.path === `/v1/sessions/${NEW}` && c.method === "GET") return { status: 200, body: { session_id: NEW, actor_state: "idle", workspace: WS } }
+      return pairing(c)
+    }
+    beforeEach(() => {
+      newStream = new MockStream()
+      summary = () => ({ status: 200, body: { session_id: SID, actor_state: "idle", workspace: WS } })
+      created = () => ({ status: 200, body: { session_id: NEW, root_actor_id: "agent:main", actor_state: "idle" } })
+    })
+    const button = () => screen.getByRole("button", { name: "Nouvelle conversation" })
+    const creations = () => calls.filter((c) => c.path === "/v1/sessions" && c.method === "POST")
+    const openIdle = async () => {
+      serve(withNew)
+      await openPage()
+      await waitFor(() => expect(stream.open).toBe(true))
+      await push(envelope(0, "session.start", sessionStart()), envelope(1, "message.received", ownerMessage(ASK)), envelope(2, "turn.start", turnStart()), envelope(3, "llm.response", { finish_reason: "stop", message: { text: "Ancienne réponse", thinking: "", tool_calls: [] }, step_id: "s", turn_id: TURN }), envelope(4, "turn.end", turnEnd("done")), envelope(5, "agent.state", agentState("running", "idle")))
+    }
+
+    it("creates a coordinator session with the session's own workspace, once, then streams the new id and closes the old stream", async () => {
+      await openIdle()
+      fireEvent.click(button())
+      fireEvent.click(button())
+      await settle()
+      expect(creations()).toHaveLength(1)
+      expect(body(creations()[0])).toEqual({ workspace: WS })
+      expect(creations()[0].origin).toBe(PAGE)
+      expect(creations()[0].headers.get("authorization")).toBe("Bearer cred-1")
+      await waitFor(() => expect(newStream.requests).toHaveLength(1))
+      expect(newStream.requests[0].authorization).toBe("Bearer cred-1")
+      // The old stream was aborted: pushing into it changes nothing on screen.
+      await push(envelope(6, "message.received", ownerMessage("VIEUX FLUX")))
+      await act(async () => newStream.send(envelope(0, "session.start", sessionStart())))
+      await settle()
+      expect(log().textContent).not.toContain("Ancienne réponse")
+      expect(log().textContent).not.toContain("VIEUX FLUX")
+      expect(within(log()).getAllByRole("button")).toHaveLength(3) // the empty state's examples
+      fireEvent.change(composer(), { target: { value: "Bonjour" } })
+      fireEvent.keyDown(composer(), { key: "Enter" })
+      await settle()
+      expect(calls.filter((c) => c.method === "POST" && c.path === `/v1/sessions/${NEW}/messages`)).toHaveLength(1)
+      expect(posts("/messages")).toHaveLength(0)
+      expect(exchanges()).toHaveLength(1)
+      expect(discoveries()).toHaveLength(1)
+    })
+
+    it("keeps the old conversation and says why when the server rejects the creation", async () => {
+      created = () => ({ status: 403, body: { error: "workspace not allowed" } })
+      await openIdle()
+      fireEvent.click(button())
+      await settle()
+      expect(screen.getByRole("alert").textContent).toContain("Nouvelle conversation non créée : workspace not allowed (HTTP 403)")
+      expect(log().textContent).toContain("Ancienne réponse")
+      expect(button().hasAttribute("disabled")).toBe(false)
+    })
+
+    it("on a lost answer never creates again, keeps the old conversation, and offers to open the most recent", async () => {
+      created = () => "network"
+      await openIdle()
+      fireEvent.click(button())
+      await settle()
+      expect(screen.getByRole("alert").textContent).toContain("Nouvelle conversation : résultat inconnu.")
+      expect(log().textContent).toContain("Ancienne réponse")
+      await settle()
+      expect(creations()).toHaveLength(1)
+      // Connect now names the conversation the server created, if it did.
+      discovery = () => ({ status: 200, body: { pairing_code: `code-${++codes}`, session_id: NEW } })
+      fireEvent.click(screen.getByRole("button", { name: "Ouvrir la plus récente" }))
+      await waitFor(() => expect(newStream.requests).toHaveLength(1))
+      expect(creations()).toHaveLength(1)
+      expect(exchanges()).toHaveLength(1) // the kept credential is reused
+    })
+
+    it("treats an answer without a usable id as unknown, never as the new session", async () => {
+      created = () => ({ status: 200, body: { session_id: "../x" } })
+      await openIdle()
+      fireEvent.click(button())
+      await settle()
+      expect(screen.getByRole("alert").textContent).toContain("résultat inconnu")
+      expect(newStream.requests).toHaveLength(0)
+    })
+
+    it("is disabled, with the reason shown, while a turn runs or a permission waits", async () => {
+      serve(withNew)
+      await openPage()
+      await waitFor(() => expect(stream.open).toBe(true))
+      await push(...scenario())
+      expect(button().hasAttribute("disabled")).toBe(true)
+      expect(document.getElementById("coordinator-new-hint")?.textContent).toContain("aucune autorisation n’attend")
+      fireEvent.click(button())
+      await settle()
+      expect(creations()).toHaveLength(0)
+    })
+
+    it("is not offered when the session read gives no workspace", async () => {
+      summary = () => ({ status: 200, body: { session_id: SID, actor_state: "idle" } })
+      serve(withNew)
+      await openPage()
+      await waitFor(() => expect(stream.open).toBe(true))
+      expect(screen.queryByRole("button", { name: "Nouvelle conversation" })).toBeNull()
+    })
   })
 
   it("shows a stopped conversation's history with a note", async () => {

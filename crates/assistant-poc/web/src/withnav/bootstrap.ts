@@ -87,7 +87,11 @@ export async function pair(): Promise<PairResult> {
   return { kind: "ok", endpoint: endpoint(BASE, out.credential), sessionId, fresh: true }
 }
 
-export type OpenResult = { kind: "ok"; connection: Connection; stopped: boolean } | PairFailure | { kind: "refused"; message: string }
+/**
+ * workspace: the session's own workspace as the server reports it, the one a new coordinator conversation must name
+ * (the server refuses another with 403). null when the server sent none: no new conversation is offered then.
+ */
+export type OpenResult = { kind: "ok"; connection: Connection; stopped: boolean; workspace: string | null } | PairFailure | { kind: "refused"; message: string }
 
 /** Reads the session through WithNav's session read route; 401/403 means the credential was not accepted. */
 async function readSession(ep: Endpoint, sessionId: string): Promise<OpenResult> {
@@ -102,7 +106,8 @@ async function readSession(ep: Endpoint, sessionId: string): Promise<OpenResult>
   try { body = await res.json() } catch { /* reported below */ }
   if (!res.ok) return { kind: "error", message: `Conversation du coordinateur illisible (HTTP ${res.status}${typeof body?.error === "string" ? ` : ${body.error}` : ""}).` }
   if (typeof body?.session_id === "string" && body.session_id !== sessionId) return { kind: "error", message: "Le serveur a répondu pour une autre conversation que celle du coordinateur." }
-  return { kind: "ok", connection, stopped: body?.actor_state === "stopped" }
+  const workspace = typeof body?.workspace === "string" && body.workspace.startsWith("/") ? body.workspace : null
+  return { kind: "ok", connection, stopped: body?.actor_state === "stopped", workspace }
 }
 
 /**
@@ -129,4 +134,31 @@ let inflight: Promise<OpenResult> | null = null
 export function openCoordinator(): Promise<OpenResult> {
   inflight ??= openOnce().finally(() => { inflight = null })
   return inflight
+}
+
+/**
+ * "Nouvelle conversation": POST /v1/sessions through the prototype's proxy with the current session's workspace and no
+ * agent, which the backend confirmed (2026-12-10) creates a coordinator conversation (its persona, its workspace); the
+ * next connect names it as the most recent, so a reload continues it. Answer {session_id, root_actor_id, actor_state}.
+ * "unknown": no complete answer, so a conversation may or may not exist; it is never created again on its own.
+ */
+export type NewResult = { kind: "ok"; connection: Connection } | { kind: "rejected"; message: string; status: number } | { kind: "unknown"; message: string }
+export async function createSession(from: Connection, workspace: string): Promise<NewResult> {
+  const headers = new Headers(from.headers())
+  headers.set("content-type", "application/json")
+  let res: Response
+  try { res = await fetch("/v1/sessions", { method: "POST", cache: "no-store", headers, body: JSON.stringify({ workspace }) }) } catch {
+    return { kind: "unknown", message: "Le serveur n’a pas répondu : une nouvelle conversation a pu être créée ou non." }
+  }
+  let text = ""
+  try { text = await res.text() } catch {
+    return { kind: "unknown", message: `Réponse interrompue (HTTP ${res.status}) : une nouvelle conversation a pu être créée ou non.` }
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let body: any = null
+  try { body = text ? JSON.parse(text) : null } catch { /* reported below */ }
+  if (!res.ok) return { kind: "rejected", status: res.status, message: `${typeof body?.error === "string" ? body.error : text.trim().slice(0, 200) || "aucun détail"} (HTTP ${res.status})` }
+  const id = typeof body?.session_id === "string" && SESSION_ID.test(body.session_id) ? body.session_id : null
+  if (!id) return { kind: "unknown", message: "Réponse illisible : une nouvelle conversation a pu être créée, sans identifiant utilisable." }
+  return { kind: "ok", connection: { base: from.base, sessionId: id, headers: from.headers } }
 }

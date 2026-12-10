@@ -10,9 +10,9 @@ import { useStore, type Card, type Msg } from "../store"
 import { BusyElsewhere, Divider, Loading, More, Pill, RuleSentence, Spinner, Unverified, WorkflowSteps, plural, stamp } from "../ui"
 import { CoordinatorChat } from "./coordinator"
 import { useConnection, type Connection } from "../withnav/connection"
-import { forgetCredential, openCoordinator } from "../withnav/bootstrap"
+import { createSession, forgetCredential, openCoordinator, type NewResult } from "../withnav/bootstrap"
 
-type Coordinator = { state: "off" } | { state: "checking" } | { state: "absent" } | { state: "error"; message: string } | { state: "ready"; connection: Connection; stopped: boolean }
+type Coordinator = { state: "off" } | { state: "checking" } | { state: "absent" } | { state: "error"; message: string } | { state: "ready"; connection: Connection; stopped: boolean; workspace: string | null }
 
 /** Only the capabilities list gates the coordinator: an older server gets no request it doesn't know. */
 export const hasCoordinator = (caps: string[] | null | undefined) => !!caps?.includes("coordinator")
@@ -37,15 +37,26 @@ export function Conversation() {
     void openCoordinator().then((r) => {
       if (!live) return
       if (r.kind === "absent") setCo({ state: "absent" })
-      else if (r.kind === "ok") setCo({ state: "ready", connection: r.connection, stopped: r.stopped })
+      else if (r.kind === "ok") setCo({ state: "ready", connection: r.connection, stopped: r.stopped, workspace: r.workspace })
       else setCo({ state: "error", message: r.message })
     })
     return () => { live = false }
   }, [gated, injected, attempt])
   // A refused credential is dropped and a new code asked for, on the owner's click only.
   const repair = () => { forgetCredential(); setAttempt((n) => n + 1) }
+  // Opens the conversation connect names now (the most recent one), keeping the credential.
+  const reopen = () => setAttempt((n) => n + 1)
+  // The old conversation stays on screen until the server has acknowledged the new one; then the chat is remounted on
+  // the new id, which closes the old stream.
+  const startNew = async (): Promise<NewResult> => {
+    if (co.state !== "ready" || !co.workspace) return { kind: "rejected", status: 0, message: "Espace de travail du coordinateur inconnu." }
+    const r = await createSession(co.connection, co.workspace)
+    if (r.kind === "ok") setCo({ state: "ready", connection: r.connection, stopped: false, workspace: co.workspace })
+    return r
+  }
   if (injected) return <CoordinatorChat connection={injected} />
-  if (co.state === "ready") return <CoordinatorChat key={co.connection.sessionId} connection={co.connection} stopped={co.stopped} onRepair={repair} />
+  if (co.state === "ready") return <CoordinatorChat key={co.connection.sessionId} connection={co.connection} stopped={co.stopped} onRepair={repair}
+    onNew={co.workspace ? startNew : undefined} onReopen={reopen} />
   if (co.state === "checking") return <div className="mx-auto w-full max-w-3xl p-4"><Loading rows={2} label="Ouverture de la conversation du coordinateur" /></div>
   return (
     <>

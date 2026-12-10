@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
-  ArrowClockwiseIcon, CaretDownIcon, ChatCircleTextIcon, CheckCircleIcon, EnvelopeSimpleIcon, FilePlusIcon, FlowArrowIcon, PaperPlaneRightIcon,
+  ArrowClockwiseIcon, CaretDownIcon, PlusIcon, ChatCircleTextIcon, CheckCircleIcon, EnvelopeSimpleIcon, FilePlusIcon, FlowArrowIcon, PaperPlaneRightIcon,
   PencilSimpleIcon, QuestionIcon, ShieldWarningIcon, SparkleIcon, StopIcon, TerminalIcon, WarningCircleIcon, WarningIcon, WifiSlashIcon, XCircleIcon,
 } from "@phosphor-icons/react"
 import { cn } from "cn"
@@ -13,6 +13,7 @@ import { Loading, More, Pill, RuleSentence, Spinner, StatusLine, WorkflowSteps, 
 import type { Note } from "../store"
 import { HttpError, permissionAnswerError, withnav, type PermissionDecision } from "../withnav/client"
 import type { Connection } from "../withnav/connection"
+import type { NewResult } from "../withnav/bootstrap"
 import { approvable, decideProposal, proposalOf, type ProposalStatus, type ToolProposal } from "../withnav/proposal"
 import type { Workflow } from "../api"
 import { openPermissions, type Item, type Permission, type SessionView, type ToolCall, type Turn } from "../withnav/reducer"
@@ -36,7 +37,12 @@ const countOwner = (view: SessionView, text: string) => view.items.filter((i) =>
  * webui, rendered in the prototype's Moss look. Streamed text is never announced token by token: the conversation
  * region is not a live region, one polite status line says when a turn runs, asks for something, and ends.
  */
-export function CoordinatorChat({ connection, onRepair, stopped }: { connection: Connection; onRepair?: () => void; stopped?: boolean }) {
+export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen }: {
+  connection: Connection; onRepair?: () => void; stopped?: boolean
+  /** Creates a new coordinator conversation and switches to it; absent when the page can't (dev mock, unknown workspace). */
+  onNew?: () => Promise<NewResult>
+  onReopen?: () => void
+}) {
   const { view, status, error, errorStatus, reconnect } = useSessionStream(connection)
   const refused = errorStatus === 401 || errorStatus === 403
   const { app } = useStore()
@@ -53,6 +59,21 @@ export function CoordinatorChat({ connection, onRepair, stopped }: { connection:
   const running = view.activity === "running"
   const waiting = openPermissions(view)
   const replaying = status === "connecting" && view.lastSeq === null
+  const [creating, setCreating] = useState(false)
+  const [newIssue, setNewIssue] = useState<{ kind: "rejected" | "unknown"; message: string } | null>(null)
+  const creatingRef = useRef(false)
+  // A running turn, a permission waiting for an answer, or a message on its way would be left behind: the button waits.
+  const blocked = running || waiting.length > 0 || sending || outgoing.some((o) => o.status === "sending")
+  const startNew = async () => {
+    if (!onNew || creatingRef.current || blocked) return
+    creatingRef.current = true
+    setCreating(true)
+    setNewIssue(null)
+    const r = await onNew()
+    creatingRef.current = false
+    setCreating(false)
+    if (r.kind !== "ok") setNewIssue(r)
+  }
 
   // A sent message leaves the "outgoing" list once the stream shows it as the owner's message.
   useEffect(() => {
@@ -117,8 +138,24 @@ export function CoordinatorChat({ connection, onRepair, stopped }: { connection:
           <h1 className="m-0 font-heading text-lead font-semibold tracking-tight">Coordinateur</h1>
           <p className="m-0 truncate text-meta text-muted-foreground @max-lg:hidden">Répond, cherche et agit pour vous. Toute action sensible attend votre accord ici.</p>
         </div>
+        {onNew && (
+          <Button variant="outline" size="sm" onClick={() => void startNew()} disabled={creating || blocked} aria-describedby={blocked ? "coordinator-new-hint" : undefined}
+            aria-label="Nouvelle conversation" className="shrink-0 gap-1.5 pointer-coarse:min-h-11">
+            {creating ? <Spinner /> : <PlusIcon aria-hidden />}<span className="@max-lg:sr-only">{creating ? "Création…" : "Nouvelle conversation"}</span>
+          </Button>
+        )}
         <LinkBadge status={status} onRetry={refused && onRepair ? onRepair : reconnect} retryLabel={refused && onRepair ? "Appairer de nouveau" : "Reconnecter"} />
       </header>
+      {onNew && blocked && !creating && <p id="coordinator-new-hint" className="m-0 mb-2 text-right text-meta text-muted-foreground">Nouvelle conversation : disponible quand le tour en cours est fini et qu’aucune autorisation n’attend.</p>}
+      {newIssue && (
+        <div role="alert" className={cn("m-0 mb-2 flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-meta [overflow-wrap:anywhere]", newIssue.kind === "unknown" ? "border-warn/50 bg-warn/8" : "border-destructive/50 bg-destructive/6")}>
+          {newIssue.kind === "unknown" ? <QuestionIcon aria-hidden className="size-4 shrink-0 text-warn" /> : <WarningIcon aria-hidden className="size-4 shrink-0 text-destructive" />}
+          <span className="min-w-0 flex-1">{newIssue.kind === "unknown"
+            ? <>Nouvelle conversation : résultat inconnu. {newIssue.message} Elle n’est pas recréée automatiquement ; cette conversation reste affichée.</>
+            : <>Nouvelle conversation non créée : {newIssue.message} Cette conversation reste affichée.</>}</span>
+          {newIssue.kind === "unknown" && onReopen && <Button variant="outline" size="sm" onClick={onReopen}><ArrowClockwiseIcon aria-hidden />Ouvrir la plus récente</Button>}
+        </div>
+      )}
       {noModel && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />Aucun modèle configuré pour le prototype.</p>}
       {stopped && view.activity !== "running" && <p className="m-0 mb-2 rounded-md border bg-muted/60 px-3 py-2 text-meta text-muted-foreground">Conversation arrêtée sur le serveur : son historique est affiché. Un nouveau message sera refusé tant que le serveur ne l’a pas rouverte.</p>}
       {error && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]"><WifiSlashIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />{error}</p>}

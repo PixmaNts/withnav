@@ -1,0 +1,266 @@
+//! Read-only projections of tasks and cards as the web API shows them. Each page is one short
+//! read transaction, and its watermark is the change log's highest sequence in that snapshot.
+#![allow(clippy::disallowed_macros)]
+
+use super::{Store, StoreError};
+use assistant_api::web::{CardItem, CardSubject, Page, Party, Provenance, TaskDetail, TaskItem};
+use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
+
+/// Validated task list filters. `after` is the creation sequence of the last item already read.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TaskFilter {
+    pub(crate) state: Option<String>,
+    /// Assignee kind, with the persona id for `persona`.
+    pub(crate) assignee: Option<(String, Option<String>)>,
+    pub(crate) category: Option<String>,
+    pub(crate) after: Option<i64>,
+    pub(crate) limit: u32,
+}
+
+/// Validated card list filters.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CardFilter {
+    pub(crate) state: Option<String>,
+    pub(crate) after: Option<i64>,
+    pub(crate) limit: u32,
+}
+
+// The creation sequence is the row id. Tasks and cards are never deleted, and the store never
+// runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
+// may renumber row ids of a table keyed by text; a renumbering would reorder pages.
+const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason";
+const CARD_COLUMNS: &str = "rowid,id,state,change_id,run_id,node_id,iteration,request,options,urgent,binding,created_at,expires_at,answered_at,answer,surface,replaced_by";
+
+impl Store {
+    pub(crate) fn task_page(&self, filter: TaskFilter) -> Result<Page<TaskItem>, StoreError> {
+        self.read(move |tx| {
+            let (assignee_kind, assignee_id) = filter.assignee.clone().unzip();
+            let rows = tx
+                .prepare(&format!(
+                    "SELECT {TASK_COLUMNS} FROM task
+                     WHERE (?1 IS NULL OR state=?1)
+                       AND (?2 IS NULL OR (assignee_kind=?2 AND assignee_id IS ?3))
+                       AND (?4 IS NULL OR category=?4)
+                       AND (?5 IS NULL OR rowid<?5)
+                     ORDER BY rowid DESC LIMIT ?6"
+                ))?
+                .query_map(
+                    params![
+                        filter.state,
+                        assignee_kind,
+                        assignee_id.flatten(),
+                        filter.category,
+                        filter.after,
+                        i64::from(filter.limit) + 1
+                    ],
+                    |row| Ok((row.get::<_, i64>(0)?, task_item(row)?)),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            page(tx, rows, filter.limit)
+        })
+    }
+
+    pub(crate) fn task_detail(&self, id: String) -> Result<Option<TaskDetail>, StoreError> {
+        self.read(move |tx| {
+            tx.query_row(
+                &format!("SELECT {TASK_COLUMNS} FROM task WHERE id=?1"),
+                [id],
+                |row| {
+                    Ok(TaskDetail {
+                        item: task_item(row)?,
+                        required_rights: strings(row, 16)?,
+                        evidence: strings(row, 17)?,
+                        data: optional_json(row, 18)?,
+                        result: optional_json(row, 19)?,
+                        waiting_for: optional_json(row, 20)?,
+                        block_reason: row.get(21)?,
+                        wake_reason: row.get(22)?,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    pub(crate) fn card_page(&self, filter: CardFilter) -> Result<Page<CardItem>, StoreError> {
+        self.read(move |tx| {
+            let rows = tx
+                .prepare(&format!(
+                    "SELECT {CARD_COLUMNS} FROM card
+                     WHERE (?1 IS NULL OR state=?1) AND (?2 IS NULL OR rowid<?2)
+                     ORDER BY rowid DESC LIMIT ?3"
+                ))?
+                .query_map(
+                    params![filter.state, filter.after, i64::from(filter.limit) + 1],
+                    |row| Ok((row.get::<_, i64>(0)?, card_item(row)?)),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            page(tx, rows, filter.limit)
+        })
+    }
+
+    pub(crate) fn card_detail(&self, id: String) -> Result<Option<CardItem>, StoreError> {
+        self.read(move |tx| {
+            tx.query_row(
+                &format!("SELECT {CARD_COLUMNS} FROM card WHERE id=?1"),
+                [id],
+                card_item,
+            )
+            .optional()
+        })
+    }
+}
+
+fn page<T>(tx: &Transaction<'_>, mut rows: Vec<(i64, T)>, limit: u32) -> rusqlite::Result<Page<T>> {
+    let watermark: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(sequence),0) FROM change_log",
+        [],
+        |r| r.get(0),
+    )?;
+    let more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let next_cursor = more
+        .then(|| rows.last().map(|(sequence, _)| sequence.to_string()))
+        .flatten();
+    Ok(Page {
+        items: rows.into_iter().map(|(_, item)| item).collect(),
+        next_cursor,
+        watermark: u64::try_from(watermark)
+            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, watermark))?,
+    })
+}
+
+fn invalid(column: usize, message: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(column, Type::Text, message.into())
+}
+
+/// Milliseconds since the epoch as RFC 3339 in UTC.
+fn instant(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<String>> {
+    row.get::<_, Option<i64>>(column)?
+        .map(|ms| {
+            time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+                .ok()
+                .and_then(|t| {
+                    t.format(&time::format_description::well_known::Rfc3339)
+                        .ok()
+                })
+                .ok_or_else(|| invalid(column, "instant out of range"))
+        })
+        .transpose()
+}
+
+fn json(row: &Row<'_>, column: usize) -> rusqlite::Result<serde_json::Value> {
+    serde_json::from_str(&row.get::<_, String>(column)?)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(e)))
+}
+
+fn strings(row: &Row<'_>, column: usize) -> rusqlite::Result<Vec<String>> {
+    serde_json::from_str(&row.get::<_, String>(column)?)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(e)))
+}
+
+fn optional_json(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<serde_json::Value>> {
+    row.get::<_, Option<String>>(column)?
+        .map(|text| {
+            serde_json::from_str(&text).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(e))
+            })
+        })
+        .transpose()
+}
+
+fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
+    let creator_kind: String = row.get(9)?;
+    let provenance = match creator_kind.as_str() {
+        "owner" => Provenance::Owner,
+        "persona" => Provenance::Persona,
+        // Workflows and the engine's own incident writers.
+        _ => Provenance::Workflow,
+    };
+    let revision: i64 = row.get(15)?;
+    Ok(TaskItem {
+        id: row.get(1)?,
+        title: row.get(2)?,
+        description: row.get(3)?,
+        kind: row.get(4)?,
+        category: row.get(5)?,
+        state: row.get(6)?,
+        assignee: Party {
+            kind: row.get(7)?,
+            id: row.get(8)?,
+        },
+        creator: Party {
+            kind: creator_kind,
+            id: row.get(10)?,
+        },
+        parent_id: row.get(11)?,
+        due_at: instant(row, 12)?,
+        expires_at: instant(row, 13)?,
+        source_label: row.get(14)?,
+        provenance,
+        revision: u64::try_from(revision).map_err(|_| invalid(15, "negative revision"))?,
+    })
+}
+
+fn card_item(row: &Row<'_>) -> rusqlite::Result<CardItem> {
+    let change_id: Option<String> = row.get(3)?;
+    let subject = match change_id {
+        Some(change_id) => CardSubject::Change { change_id },
+        None => {
+            let iteration: i64 = row.get(6)?;
+            CardSubject::Step {
+                run_id: row.get(4)?,
+                node_id: row.get(5)?,
+                iteration: u64::try_from(iteration)
+                    .map_err(|_| invalid(6, "negative iteration"))?,
+            }
+        }
+    };
+    Ok(CardItem {
+        id: row.get(1)?,
+        state: row.get(2)?,
+        subject,
+        request: json(row, 7)?,
+        options: strings(row, 8)?,
+        urgent: row.get::<_, i64>(9)? != 0,
+        binding: row.get(10)?,
+        created_at: instant(row, 11)?.ok_or_else(|| invalid(11, "missing creation"))?,
+        expires_at: instant(row, 12)?.ok_or_else(|| invalid(12, "missing deadline"))?,
+        answered_at: instant(row, 13)?,
+        answer: row.get(14)?,
+        surface: row.get(15)?,
+        replaced_by: row.get(16)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn each_page_carries_the_change_log_watermark_of_its_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("engine.db")).unwrap();
+        let filter = || TaskFilter {
+            limit: 50,
+            ..TaskFilter::default()
+        };
+        assert_eq!(store.task_page(filter()).unwrap().watermark, 0);
+        store
+            .write(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO change_log(entity_type,revision,projection) VALUES ('task',1,'{}'),('card',1,'{}');",
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(store.task_page(filter()).unwrap().watermark, 2);
+        let cards = store
+            .card_page(CardFilter {
+                limit: 50,
+                ..CardFilter::default()
+            })
+            .unwrap();
+        assert_eq!(cards.watermark, 2);
+    }
+}

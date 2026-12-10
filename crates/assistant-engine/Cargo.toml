@@ -17,7 +17,7 @@ rusqlite = { version = "0.42", features = ["bundled", "hooks"] }
 tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
 thiserror.workspace = true
-time.workspace = true
+time = { workspace = true, features = ["formatting"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["fs"] }

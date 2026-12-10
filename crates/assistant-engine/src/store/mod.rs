@@ -22,6 +22,7 @@ pub(crate) mod checkpoint;
 pub(crate) mod claim;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod crash_fixture;
+mod demo;
 mod disk;
 pub(crate) mod dispatcher;
 pub(crate) mod effects;
@@ -32,6 +33,7 @@ mod migrations;
 pub(crate) mod runs;
 #[cfg(test)]
 mod settings;
+pub(crate) mod views;
 
 const QUEUE_CAPACITY: usize = 64;
 const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
@@ -51,6 +53,8 @@ pub(crate) enum StoreError {
     Setting(&'static str),
     #[error(transparent)]
     Migration(#[from] migrations::MigrationError),
+    #[error("refused input: {0}")]
+    Input(&'static str),
 }
 
 type Result<T> = std::result::Result<T, StoreError>;

@@ -6,8 +6,10 @@
 
 mod admission;
 pub mod cards;
+pub mod demo;
 pub mod dispatcher;
 pub mod effects;
+mod engine;
 mod guard;
 pub mod history;
 pub mod kanban;
@@ -18,6 +20,7 @@ pub mod steps;
 mod store;
 pub mod workers;
 
+pub use engine::{Engine, EngineError};
 pub use guard::Permit;
 
 // Cargo's dev-derived profiles are not necessarily tests or non-production.

@@ -21,7 +21,48 @@ struct Setup {
     page: String,
     port: u16,
     _provider: MockServer,
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    running: Option<Running>,
+}
+
+/// A running coordinator: its stop trigger and its serve task.
+struct Running {
+    stop: tokio::sync::oneshot::Sender<()>,
+    served: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+
+/// Starts the coordinator over `dirs` and publishes its owner record, as its binary does.
+async fn start_coordinator(dirs: &CoordinatorDirs, model: String) -> Running {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bind = listener.local_addr().unwrap();
+    let token = withnav::server::owner::generate_token().unwrap();
+    let coordinator = Coordinator::start(
+        dirs,
+        bind,
+        token.clone(),
+        Some(model),
+        Arc::new(withnav::provider::openai::ClientCache::new()),
+    )
+    .unwrap();
+    let paths = OwnerPaths::resolve(&dirs.history_db()).unwrap();
+    paths.ensure_dir().unwrap();
+    Record {
+        protocol: PROTOCOL,
+        build: "test".into(),
+        instance: coordinator.state().instance().to_owned(),
+        pid: std::process::id(),
+        port: bind.port(),
+        token,
+        config_dir: dirs.config_dir.clone(),
+        models_path: Some(dirs.models_path()),
+        started_at: String::new(),
+    }
+    .write_to(&paths)
+    .unwrap();
+    let (stop, rx) = tokio::sync::oneshot::channel::<()>();
+    let served = tokio::spawn(coordinator.serve(listener, async {
+        let _ = rx.await;
+    }));
+    Running { stop, served }
 }
 
 fn says(text: &str) -> ResponseTemplate {
@@ -64,38 +105,11 @@ impl Setup {
         withnav::provider::auth::set_key(&dirs.config_dir, "assistant-poc", "fake-key").unwrap();
         let workspace = std::fs::canonicalize(&dirs.workspace).unwrap();
 
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        if running {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let bind = listener.local_addr().unwrap();
-            let token = withnav::server::owner::generate_token().unwrap();
-            let coordinator = Coordinator::start(
-                &dirs,
-                bind,
-                token.clone(),
-                Some(bridge.alias()),
-                Arc::new(withnav::provider::openai::ClientCache::new()),
-            )
-            .unwrap();
-            let paths = OwnerPaths::resolve(&dirs.history_db()).unwrap();
-            paths.ensure_dir().unwrap();
-            Record {
-                protocol: PROTOCOL,
-                build: "test".into(),
-                instance: coordinator.state().instance().to_owned(),
-                pid: std::process::id(),
-                port: bind.port(),
-                token,
-                config_dir: dirs.config_dir.clone(),
-                models_path: Some(dirs.models_path()),
-                started_at: String::new(),
-            }
-            .write_to(&paths)
-            .unwrap();
-            tokio::spawn(coordinator.serve(listener, async {
-                let _ = rx.await;
-            }));
-        }
+        let running = if running {
+            Some(start_coordinator(&dirs, bridge.alias()).await)
+        } else {
+            None
+        };
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -108,7 +122,7 @@ impl Setup {
             page: format!("http://127.0.0.1:{port}"),
             port,
             _provider: provider,
-            stop: Some(tx),
+            running,
         }
     }
 
@@ -126,6 +140,11 @@ impl Setup {
     }
 
     async fn connect(&self) -> String {
+        self.connect_both().await.0
+    }
+
+    /// `(pairing_code, session_id)` from connect.
+    async fn connect_both(&self) -> (String, String) {
         let response = self
             .page_request(reqwest::Method::GET, "/api/coordinator/connect")
             .send()
@@ -141,8 +160,11 @@ impl Setup {
         );
         let body: Value = response.json().await.unwrap();
         let object = body.as_object().unwrap();
-        assert_eq!(object.len(), 1, "{body}");
-        body["pairing_code"].as_str().unwrap().to_owned()
+        assert_eq!(object.len(), 2, "{body}");
+        (
+            body["pairing_code"].as_str().unwrap().to_owned(),
+            body["session_id"].as_str().unwrap().to_owned(),
+        )
     }
 
     async fn exchange(&self, code: &str) -> reqwest::Response {
@@ -197,10 +219,26 @@ impl Setup {
     }
 }
 
+impl Setup {
+    /// Stops the coordinator, waits until it released its database, and starts it again over
+    /// the same directories, on a new port with a new owner token.
+    async fn restart(&mut self) {
+        let running = self.running.take().expect("a running coordinator");
+        let _ = running.stop.send(());
+        tokio::time::timeout(Duration::from_secs(20), running.served)
+            .await
+            .expect("the coordinator stops")
+            .unwrap()
+            .unwrap();
+        let alias = format!("assistant-poc/{}", "fake-model");
+        self.running = Some(start_coordinator(&self.dirs, alias).await);
+    }
+}
+
 impl Drop for Setup {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
+        if let Some(running) = self.running.take() {
+            let _ = running.stop.send(());
         }
     }
 }
@@ -546,4 +584,137 @@ async fn permission_answers_and_stop_pass_through_the_proxy() {
         .post_json(&credential, &format!("/v1/sessions/{id}/stop"), json!({}))
         .await;
     assert!(stopped.status().is_success(), "{}", stopped.status());
+}
+
+async fn listed(setup: &Setup, credential: &str) -> Vec<Value> {
+    let response = setup
+        .page_request(reqwest::Method::GET, "/v1/sessions")
+        .query(&[("workspace", setup.workspace.to_str().unwrap())])
+        .bearer_auth(credential)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    body["sessions"].as_array().unwrap().clone()
+}
+
+// Given a running coordinator with no conversation yet
+// When several pages connect at the same time, then the page is refreshed
+// Then they all get the same coordinator conversation, created once, live and in the
+//   coordinator's workspace
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_connects_and_refreshes_share_one_conversation() {
+    let setup = Arc::new(Setup::start(true).await);
+    let mut tasks = Vec::new();
+    for _ in 0..6 {
+        let setup = Arc::clone(&setup);
+        tasks.push(tokio::spawn(async move { setup.connect_both().await }));
+    }
+    let mut ids = Vec::new();
+    for task in tasks {
+        ids.push(task.await.unwrap().1);
+    }
+    ids.dedup();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let (_, again) = setup.connect_both().await;
+    assert_eq!(again, ids[0]);
+    let credential = setup.credential().await;
+    let sessions = listed(&setup, &credential).await;
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    assert_eq!(sessions[0]["id"], ids[0].as_str());
+    assert_eq!(sessions[0]["agent"], "coordinator");
+    assert_eq!(sessions[0]["live"], true);
+}
+
+// Given a conversation with one exchange
+// When the coordinator restarts and the page connects again
+// Then connect names the same conversation, live again, with its history, and a new message
+//   continues it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_conversation_survives_a_coordinator_restart() {
+    let mut setup = Setup::start(true).await;
+    Mock::given(method("POST"))
+        .respond_with(says("Réponse du coordinateur."))
+        .mount(&setup._provider)
+        .await;
+    let (code, id) = setup.connect_both().await;
+    let credential = {
+        let response = setup.exchange(&code).await;
+        let body: Value = response.json().await.unwrap();
+        body["credential"].as_str().unwrap().to_owned()
+    };
+    setup.say(&credential, &id, "Premier message").await;
+    events(setup.page.clone(), credential, id.clone(), |f| {
+        has(f, "turn.end")
+    })
+    .await;
+
+    setup.restart().await;
+    let (code, resumed) = setup.connect_both().await;
+    assert_eq!(resumed, id);
+    let credential = {
+        let response = setup.exchange(&code).await;
+        assert_eq!(response.status(), 200);
+        let body: Value = response.json().await.unwrap();
+        body["credential"].as_str().unwrap().to_owned()
+    };
+    let sessions = listed(&setup, &credential).await;
+    assert_eq!(sessions.len(), 1, "{sessions:?}");
+    assert_eq!(sessions[0]["live"], true);
+    // History: the stored exchange replays through the proxy, through WithNav's read route.
+    let summary = setup
+        .page_request(reqwest::Method::GET, &format!("/v1/sessions/{id}"))
+        .bearer_auth(&credential)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(summary.status(), 200);
+    let history = events(setup.page.clone(), credential.clone(), id.clone(), |f| {
+        has(f, "turn.end")
+    })
+    .await;
+    assert!(
+        history
+            .iter()
+            .any(|(_, v)| v.to_string().contains("Premier message")),
+        "{history:?}"
+    );
+    setup.say(&credential, &id, "Deuxième message").await;
+    let (_, again) = setup.connect_both().await;
+    assert_eq!(again, id);
+}
+
+// Given a paired page
+// When it creates a conversation with POST /v1/sessions through the proxy, without naming an
+//   agent
+// Then it is a coordinator conversation in the coordinator's workspace, and the next connect
+//   names it as the most recent
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_conversation_through_the_proxy_is_a_coordinator_one() {
+    let setup = Setup::start(true).await;
+    let (_, first) = setup.connect_both().await;
+    let credential = setup.credential().await;
+    let created = setup.create_session(&credential).await;
+    assert_ne!(created, first);
+    let sessions = listed(&setup, &credential).await;
+    let entry = sessions
+        .iter()
+        .find(|s| s["id"] == created.as_str())
+        .unwrap();
+    assert_eq!(entry["agent"], "coordinator");
+    let other_agent = setup
+        .post_json(
+            &credential,
+            "/v1/sessions",
+            json!({ "workspace": setup.workspace, "agent": "build" }),
+        )
+        .await;
+    assert!(
+        other_agent.status().is_client_error(),
+        "{}",
+        other_agent.status()
+    );
+    let (_, latest) = setup.connect_both().await;
+    assert_eq!(latest, created);
 }

@@ -1,11 +1,13 @@
 import { post, type Result, type Workflow } from "../api"
 import type { ToolCall } from "./reducer"
+import { isProposalTool } from "./toolLabel"
 
 /**
  * The prototype's proposal tool, as fixed by the pilot on 2026-12-10 (a correction of the name given earlier that day):
  * named `workflow_propose`, its result in the tool end event (`tool.post_call.output`) is JSON {proposal_id (integer),
  * explanation, workflow (object or null), errors (array), status ("pending")}. Only that tool becomes a proposal card;
- * any other tool is an ordinary tool row, whatever its output looks like.
+ * any other tool is an ordinary tool row, whatever its output looks like. It reaches WithNav as `mcp__poc__workflow_propose`;
+ * the bare name is accepted too, but not the same tool name from another MCP server (see isProposalTool).
  */
 export const PROPOSE_TOOL = "workflow_propose"
 export const PROPOSAL_STATUSES = ["pending", "approved", "refused", "superseded"] as const
@@ -27,7 +29,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof
 
 /** The proposal of a finished workflow_propose call, or null for any other call or an unreadable result. */
 export function proposalOf(call: ToolCall): ToolProposal | null {
-  if (call.name !== PROPOSE_TOOL || call.status !== "ok" || !call.output) return null
+  if (!isProposalTool(call.name) || call.status !== "ok" || !call.output) return null
   let v: unknown
   try { v = JSON.parse(call.output) } catch { return null }
   if (!isObj(v)) return null

@@ -1,0 +1,112 @@
+/**
+ * What a coordinator tool call is, in plain French, for the folded tool row: a label and one line built from its
+ * arguments. The raw tool name and arguments stay inside the unfolded block, never on the folded line.
+ *
+ * Names: WithNav sends an MCP tool as `mcp__<server>__<tool>` (crates/withnav-harness/src/mcp/tool.rs wire_name; a
+ * server id never contains "__"). The prototype's tools come from server `poc`, Thunderbird's from `thunderbird`, but
+ * the match is on the tool part whatever the server. WithNav's own tools (read, write, bash…) are matched only when the
+ * name has no MCP prefix: an MCP server's own `read` is another tool and gets the generic label.
+ *
+ * The summary says what is asked, never that it was done (the row's status says that), and only from arguments the owner
+ * would recognise: a question, a search, a folder path, a period, a count. No ids, no message bodies, no code, no file
+ * content, no URL query (it may carry a token): an id is replaced by the name the prototype state gives it, or dropped.
+ */
+
+export type ToolName = { server: string | null; tool: string }
+
+/** `mcp__<server>__<tool>` split into its parts; any other name is a built-in tool. */
+export function parseToolName(name: string): ToolName {
+  if (name.startsWith("mcp__")) {
+    const rest = name.slice(5)
+    const cut = rest.indexOf("__")
+    if (cut > 0 && cut + 2 < rest.length) return { server: rest.slice(0, cut), tool: rest.slice(cut + 2) }
+  }
+  return { server: null, tool: name }
+}
+
+/** The prototype's proposal tool, bare or from the prototype's own MCP server only: its card can approve a workflow. */
+export function isProposalTool(name: string): boolean {
+  const { server, tool } = parseToolName(name)
+  return tool === "workflow_propose" && (server === null || server === "poc")
+}
+
+/** Names for ids the prototype state knows; an id it doesn't know is never shown. */
+export type Lookup = { task: (id: string) => string | null; workflow: (id: string) => string | null }
+export const noLookup: Lookup = { task: () => null, workflow: () => null }
+
+export type ToolDescription = { label: string; summary: string }
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Args = Record<string, any>
+const str = (a: Args, k: string) => (typeof a[k] === "string" ? (a[k] as string).replace(/\s+/g, " ").trim() : "")
+const int = (a: Args, k: string) => (typeof a[k] === "number" && Number.isInteger(a[k]) && a[k] >= 0 ? (a[k] as number) : null)
+const cap = (t: string, n = 80) => (t.length > n ? `${t.slice(0, n - 1)}…` : t)
+const quote = (t: string) => (t ? `« ${cap(t)} »` : "")
+/** A path with the home folder as ~, so ~/.assistant reads as it is called. */
+const home = (p: string) => cap(p.replace(/^\/home\/[^/]+(?=\/|$)/, "~").replace(/^\/Users\/[^/]+(?=\/|$)/, "~"))
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+function day(raw: string): string {
+  const d = new Date(raw)
+  return raw && !Number.isNaN(d.getTime()) ? new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "short" }).format(d) : ""
+}
+function origin(raw: string): string {
+  try { const u = new URL(raw); return u.protocol === "http:" || u.protocol === "https:" ? u.host : "" } catch { return "" }
+}
+const join = (...parts: string[]) => parts.filter(Boolean).join(" · ")
+
+type Spec = (a: Args, l: Lookup) => ToolDescription
+
+const PROTOTYPE: Record<string, Spec> = {
+  state: () => ({ label: "État du prototype", summary: "Tâches, workflows et mails enregistrés" }),
+  mail_read: (a) => {
+    const days = int(a, "days"), limit = int(a, "limit")
+    return { label: "Lecture des mails", summary: join(days !== null ? `${plural(days, "dernier jour", "derniers jours")}` : "", limit !== null ? `${limit} au plus` : "") || "Mails récents" }
+  },
+  mail_ask: (a) => ({ label: "Question sur les mails", summary: quote(str(a, "question")) || "Question sur les mails enregistrés" }),
+  workflow_list: () => ({ label: "Liste des workflows", summary: "Workflows enregistrés" }),
+  workflow_propose: (a) => ({ label: "Proposition de workflow", summary: quote(str(a, "message")) || "Nouvelle règle à approuver" }),
+  task_done: (a, l) => ({ label: "Clôture d’une tâche", summary: quote(l.task(str(a, "task_id")) ?? "") || "Une tâche" }),
+  task_reopen: (a, l) => ({ label: "Réouverture d’une tâche", summary: quote(l.task(str(a, "task_id")) ?? "") || "Une tâche" }),
+  workflow_enable: (a, l) => ({ label: "Réactivation d’un workflow", summary: quote(l.workflow(str(a, "workflow_id")) ?? "") || "Un workflow" }),
+  workflow_disable: (a, l) => ({ label: "Mise en pause d’un workflow", summary: quote(l.workflow(str(a, "workflow_id")) ?? "") || "Un workflow" }),
+  workflow_replay: (a, l) => {
+    const id = str(a, "workflow_id")
+    return { label: "Rejeu des workflows", summary: id ? quote(l.workflow(id) ?? "") || "Un workflow, sur les mails enregistrés" : "Tous les workflows actifs, sur les mails enregistrés" }
+  },
+  transform: () => ({ label: "Calcul sur des données", summary: "Petit programme local sur les données fournies" }),
+}
+
+const THUNDERBIRD: Record<string, Spec> = {
+  listAccounts: () => ({ label: "Comptes de messagerie", summary: "Comptes configurés dans Thunderbird" }),
+  listFolders: (a) => ({ label: "Dossiers de messagerie", summary: str(a, "folderPath") ? "Sous-dossiers d’un dossier" : "Dossiers des comptes Thunderbird" }),
+  searchMessages: (a) => {
+    const from = day(str(a, "startDate")), to = day(str(a, "endDate")), max = int(a, "maxResults")
+    const period = from && to ? `du ${from} au ${to}` : from ? `depuis le ${from}` : to ? `jusqu’au ${to}` : ""
+    return { label: "Recherche de mails", summary: join(quote(str(a, "query")), period, max !== null ? `${max} au plus` : "") || "Mails de la boîte" }
+  },
+  getMessage: () => ({ label: "Lecture d’un mail", summary: "Un mail de la boîte" }),
+}
+
+const WITHNAV: Record<string, Spec> = {
+  read: (a) => ({ label: "Lecture d’un fichier", summary: home(str(a, "path")) || "Un fichier" }),
+  write: (a) => ({ label: "Écriture d’un fichier", summary: home(str(a, "path")) || "Un fichier" }),
+  edit: (a) => ({ label: "Modification d’un fichier", summary: home(str(a, "path")) || "Un fichier" }),
+  grep: (a) => ({ label: "Recherche dans les fichiers", summary: join(quote(str(a, "pattern")), str(a, "path") ? `dans ${home(str(a, "path"))}` : "") || "Un texte" }),
+  glob: (a) => ({ label: "Recherche de fichiers", summary: quote(str(a, "pattern")) || "Des fichiers" }),
+  fetch: (a) => ({ label: "Lecture d’une page web", summary: origin(str(a, "url")) || "Une page web" }),
+  bash: (a) => ({ label: "Commande", summary: cap(str(a, "command")) || "Une commande" }),
+  ask: (a) => ({ label: "Question pour vous", summary: quote(str(a, "question")) || "Une question" }),
+  skill: (a) => ({ label: "Compétence", summary: quote(str(a, "name")) || "Une compétence" }),
+}
+
+export function describeTool(name: string, args: unknown, lookup: Lookup = noLookup): ToolDescription {
+  const a: Args = args !== null && typeof args === "object" && !Array.isArray(args) ? (args as Args) : {}
+  const { server, tool } = parseToolName(name)
+  // Own keys only, so a name like "toString" or "__proto__" is an unknown tool, not an object method.
+  const pick = (table: Record<string, Spec>) => (Object.hasOwn(table, tool) ? table[tool] : undefined)
+  const spec = pick(PROTOTYPE) ?? pick(THUNDERBIRD) ?? (server === null ? pick(WITHNAV) : undefined)
+  if (spec) {
+    try { return spec(a, lookup) } catch { /* malformed arguments: generic below */ }
+  }
+  return { label: "Action", summary: server ? "Outil d’un service connecté" : "Outil du coordinateur" }
+}

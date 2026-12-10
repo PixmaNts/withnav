@@ -17,7 +17,7 @@ import type { NewResult } from "../withnav/bootstrap"
 import { approvable, decideProposal, proposalOf, type ProposalStatus, type ToolProposal } from "../withnav/proposal"
 import type { Workflow } from "../api"
 import { openPermissions, type Item, type Permission, type SessionView, type ToolCall, type Turn } from "../withnav/reducer"
-import { toolLine } from "../withnav/toolText"
+import { describeTool, type Lookup } from "../withnav/toolLabel"
 import { useSessionStream, type StreamStatus } from "../withnav/useSessionStream"
 
 /** Three starting points, one per kind of request; a click fills the composer, sending stays the owner's act. */
@@ -365,16 +365,14 @@ function ToolGroup({ calls }: { calls: ToolCall[] }) {
   )
 }
 
-/** The prototype's own tools (2026-12-10 list), named in plain French on the folded row; the exact name stays beside it. */
-const PROTO_TOOLS: Record<string, string> = {
-  state: "Lire l’état du prototype", mail_read: "Lire les mails", mail_ask: "Question sur les mails", workflow_list: "Lister les workflows",
-  workflow_propose: "Proposer un workflow", task_done: "Clôturer une tâche", task_reopen: "Rouvrir une tâche", workflow_enable: "Réactiver un workflow",
-  workflow_disable: "Mettre un workflow en pause", workflow_replay: "Rejouer les workflows", transform: "Transformer des données",
-}
-
-/** A tool call, folded to one line (webui's toolLine: verb, target, short result); arguments and output one click away. */
+/** A tool call, folded to one line: a French label and a summary from its arguments (withnav/toolLabel.ts); the raw name, arguments and output one click away. */
 function ToolRow({ call }: { call: ToolCall }) {
-  const line = toolLine(call)
+  const { app } = useStore()
+  const lookup: Lookup = {
+    task: (id) => { const t = app?.tasks.find((x) => String(x.id) === id); return t ? String(t.title) : null },
+    workflow: (id) => { const w = app?.workflows.find((x) => String(x.id) === id); return w ? String(w.name) : null },
+  }
+  const d = describeTool(call.name, call.args, lookup)
   const s = TOOL_STATE[call.status]
   const icon = call.status === "running" ? <Spinner className="size-4 text-muted-foreground" />
     : call.status === "ok" ? <CheckCircleIcon aria-hidden weight="fill" className="size-4 text-ok" />
@@ -387,10 +385,8 @@ function ToolRow({ call }: { call: ToolCall }) {
         {icon}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 flex-col gap-0.5 @lg:flex-row @lg:items-baseline @lg:gap-2">
-            {PROTO_TOOLS[call.name]
-              ? <span className="shrink-0 text-foreground">{PROTO_TOOLS[call.name]} <span className="font-mono text-muted-foreground">{call.name}</span></span>
-              : <span className="shrink-0 font-mono text-foreground">{line.verb}</span>}
-            <span className="min-w-0 truncate text-muted-foreground">{line.target}</span>
+            <span className="shrink-0 text-foreground">{d.label}</span>
+            <span className="min-w-0 truncate text-muted-foreground" title={d.summary}>{d.summary}</span>
           </span>
           {failed && <span className="min-w-0 text-destructive [overflow-wrap:anywhere]">{call.output!.split("\n")[0].slice(0, 200)}</span>}
         </span>
@@ -398,6 +394,7 @@ function ToolRow({ call }: { call: ToolCall }) {
         <CaretDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none" />
       </summary>
       <div className="flex flex-col gap-2 border-t px-3 py-2.5">
+        <p className="m-0 text-muted-foreground">Outil : <code className="font-mono text-foreground [overflow-wrap:anywhere]">{call.name}</code></p>
         {call.output ? (
           <figure className="m-0 flex flex-col gap-1">
             <figcaption className="text-muted-foreground">Sortie de l’outil</figcaption>
@@ -406,7 +403,7 @@ function ToolRow({ call }: { call: ToolCall }) {
         ) : <p className="m-0 text-muted-foreground">{call.status === "running" ? "En attente du résultat." : "Aucune sortie."}</p>}
         {call.args !== undefined && (
           <More label="Arguments envoyés à l’outil">
-            <pre className="m-0 max-h-56 overflow-auto rounded-md bg-code p-2.5 font-mono whitespace-pre-wrap text-code-foreground [overflow-wrap:anywhere]">{pretty(call.args)}</pre>
+            <pre className="m-0 max-h-56 overflow-auto rounded-md bg-code p-2.5 font-mono whitespace-pre-wrap text-code-foreground [overflow-wrap:anywhere]">{(() => { const t = pretty(call.args); return t.length > 4000 ? `${t.slice(0, 4000)}\n…` : t })()}</pre>
           </More>
         )}
       </div>
@@ -419,7 +416,7 @@ function preview(perm: Permission): { title: string; path?: string; lines: { kin
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let args: any
   try { args = JSON.parse(perm.arguments) } catch {
-    return { title: perm.tool, lines: [{ kind: "ctx", text: perm.arguments }], extra: "Arguments raccourcis par le serveur : l’appel complet n’est pas affiché." }
+    return { title: describeTool(perm.tool, undefined).label, lines: [{ kind: "ctx", text: perm.arguments }], extra: "Arguments raccourcis par le serveur : l’appel complet n’est pas affiché." }
   }
   const s = (key: string) => (typeof args?.[key] === "string" ? (args[key] as string) : "")
   const cap = (text: string) => text.split("\n").slice(0, 40)
@@ -430,7 +427,7 @@ function preview(perm: Permission): { title: string; path?: string; lines: { kin
       title: "Modifier un fichier", path: s("path"),
       lines: [...cap(s("old_string")).map((text) => ({ kind: "del" as const, text: `- ${text}` })), ...cap(s("new_string")).map((text) => ({ kind: "add" as const, text: `+ ${text}` }))],
     }
-    default: return { title: `Utiliser « ${perm.tool} »`, lines: [{ kind: "ctx", text: JSON.stringify(args, null, 2) }] }
+    default: return { title: describeTool(perm.tool, args).label, lines: [{ kind: "ctx", text: JSON.stringify(args, null, 2) }] }
   }
 }
 const PERM_ICON = { write: FilePlusIcon, edit: PencilSimpleIcon, bash: TerminalIcon } as const
@@ -473,11 +470,10 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
   const LABEL: Record<PermissionDecision, string> = { allow_once: "Autoriser une fois", allow_always: "Toujours autoriser", reject: "Refuser" }
   const title = view.title
   return (
-    <article aria-label={`Autorisation : ${perm.agent} veut utiliser ${perm.tool}`} className={cn("flex flex-col gap-3 rounded-xl border p-4", waiting ? "border-warn/55 bg-warn/6 shadow-xs" : "bg-card")}>
+    <article aria-label={`Autorisation : ${view.title}`} className={cn("flex flex-col gap-3 rounded-xl border p-4", waiting ? "border-warn/55 bg-warn/6 shadow-xs" : "bg-card")}>
       <div className="flex flex-wrap items-center gap-2">
         <Icon aria-hidden className={cn("size-5", waiting ? "text-warn" : "text-muted-foreground")} />
         <Pill tone={waiting ? "warn" : "muted"}>{waiting ? "Autorisation demandée" : "Autorisation"}</Pill>
-        <code className="rounded bg-muted px-1.5 font-mono text-meta text-muted-foreground">{perm.tool}</code>
       </div>
       <h3 className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}{view.path && <span className="mt-0.5 block font-mono text-meta font-normal text-muted-foreground">{view.path}</span>}</h3>
       {perm.reason && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{perm.reason}</p>}
@@ -486,6 +482,7 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
       </div>
       {view.extra && <p className="m-0 text-meta text-muted-foreground">{view.extra}</p>}
       {perm.scope.value && <p className="m-0 text-meta text-muted-foreground"><span>{perm.scope.kind === "origin" ? "Site" : "Dossier"} : </span><code className="font-mono [overflow-wrap:anywhere]">{perm.scope.value}</code></p>}
+      <More label="Détails techniques"><p>Outil : <code className="font-mono [overflow-wrap:anywhere]">{perm.tool}</code></p></More>
       {waiting && perm.review && <ReviewLine review={perm.review} />}
       {live ? (
         <>

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use assistant_engine::{Engine, demo};
+use assistant_engine::demo;
 use serde::Serialize;
 
 use crate::AssistantDirs;
@@ -20,7 +20,8 @@ pub struct DemoSeeded {
 ///
 /// A home whose data folder is missing or empty becomes a demo home (a `demo-home` marker file);
 /// a home already holding anything else without that marker is refused, so the owner's real
-/// data never receives demonstration records. Seeding again adds nothing.
+/// data never receives demonstration records. The engine checks the marker again at its write
+/// entry and refuses while `assistant serve` holds the home. Seeding again adds nothing.
 pub async fn seed(dirs: AssistantDirs) -> anyhow::Result<DemoSeeded> {
     dirs.check_apart_from_withnav()?;
     let marker = dirs.demo_marker();
@@ -41,8 +42,7 @@ pub async fn seed(dirs: AssistantDirs) -> anyhow::Result<DemoSeeded> {
             "This home holds demonstration data written by `assistant seed-demo`.\n",
         )?;
     }
-    let engine = Engine::open(dirs.engine_db())?;
-    let report = demo::seed(&engine, SystemTime::now()).await?;
+    let report = demo::seed(&dirs.engine_db(), SystemTime::now()).await?;
     Ok(DemoSeeded {
         engine_db: dirs.engine_db(),
         tasks_created: report.tasks_created,

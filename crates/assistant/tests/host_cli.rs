@@ -19,6 +19,23 @@ fn seed_demo(home: &Path) -> std::process::Output {
     assistant(home).arg("seed-demo").output().unwrap()
 }
 
+/// Every task and card id in a home's engine.db, read after its server stopped.
+fn engine_rows(home: &Path) -> (Vec<String>, Vec<String>) {
+    let db = rusqlite::Connection::open(home.join("data/engine.db")).unwrap();
+    let ids = |sql: &str| {
+        db.prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    (
+        ids("SELECT id FROM task ORDER BY id"),
+        ids("SELECT id FROM card ORDER BY id"),
+    )
+}
+
 /// `serve` on an ephemeral port; returns the child and its address once it listens.
 fn serve(home: &Path) -> (Child, String) {
     let mut child = assistant(home)
@@ -129,4 +146,80 @@ fn serve_creates_engine_db_without_the_prototype_store_and_pair_prints_a_link() 
         .unwrap();
     assert!(!token.status.success());
     assert!(String::from_utf8_lossy(&token.stderr).contains("ASSISTANT_TOKEN"));
+}
+
+/// Run `command`, expected to fail quickly; a command still running after ten seconds is
+/// stopped and reported, so a missing refusal fails the test instead of hanging it.
+fn refused_within(command: &mut Command) -> String {
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..100 {
+        if let Some(status) = child.try_wait().unwrap() {
+            let mut stderr = String::new();
+            std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+            assert!(!status.success(), "{stderr}");
+            return stderr;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    panic!("still running after ten seconds");
+}
+
+#[test]
+fn seed_demo_refuses_a_served_home_without_the_demo_mark_and_writes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("served");
+    let (mut child, _) = serve(&home);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let before = engine_rows(&home);
+    let refused = seed_demo(&home);
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("not a demo home"),
+        "{refused:?}"
+    );
+    assert!(!home.join("data/demo-home").exists());
+    assert_eq!(engine_rows(&home), before);
+    assert_eq!(before, (vec![], vec![]));
+}
+
+#[test]
+fn seed_demo_refuses_while_serve_holds_the_home_and_writes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("demo");
+    std::fs::create_dir_all(home.join("data")).unwrap();
+    std::fs::write(home.join("data/demo-home"), "demo\n").unwrap();
+    let (mut child, _) = serve(&home);
+    let refused = seed_demo(&home);
+    let second = refused_within(
+        assistant(&home)
+            .args(["serve", "--listen", "127.0.0.1:0"])
+            .env("ASSISTANT_TOKEN", TOKEN),
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(refused.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("stop `assistant serve`"),
+        "{refused:?}"
+    );
+    assert_eq!(engine_rows(&home), (vec![], vec![]));
+    // A second server on the same home is refused the same way.
+    assert!(
+        second.contains("stop `assistant serve`"),
+        "the second server did not stop with the expected error: {second}"
+    );
+    // Once the server stopped, the demo home seeds.
+    let seeded = seed_demo(&home);
+    assert!(seeded.status.success(), "{seeded:?}");
+    assert_eq!(engine_rows(&home).0.len(), 3);
+    assert_eq!(engine_rows(&home).1, ["demo-card-edf"]);
 }

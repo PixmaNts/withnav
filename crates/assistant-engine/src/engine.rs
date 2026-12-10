@@ -26,6 +26,12 @@ const CARD_STATES: &[&str] = &["pending", "approved", "refused", "expired", "wit
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
+    /// Another process (a running `assistant serve`) holds this engine.db.
+    #[error("{0} is in use by another process; stop `assistant serve` on this home first")]
+    InUse(String),
+    /// Demonstration data goes only into a home marked as a demo home.
+    #[error("{0} is not a demo home: its demo marker is missing")]
+    NotDemo(String),
     /// The database could not be opened, upgraded or read. The text names the cause, never data.
     #[error("engine store: {0}")]
     Store(String),
@@ -36,16 +42,21 @@ pub enum EngineError {
 
 impl From<crate::store::StoreError> for EngineError {
     fn from(error: crate::store::StoreError) -> Self {
-        Self::Store(error.to_string())
+        match error {
+            crate::store::StoreError::InUse(path) => Self::InUse(path.display().to_string()),
+            other => Self::Store(other.to_string()),
+        }
     }
 }
 
-/// An open `engine.db`. Cloning shares the one writer thread.
+/// An open `engine.db`. Cloning shares the one writer thread. While it lives, no other
+/// `Engine` (in this or another process) can open the same file: the second gets
+/// [`EngineError::InUse`].
 ///
 /// Every read is a short blocking snapshot: an async caller runs it on a blocking thread.
 #[derive(Clone)]
 pub struct Engine {
-    pub(crate) store: Store,
+    store: Store,
 }
 
 impl Engine {
@@ -55,6 +66,12 @@ impl Engine {
         Ok(Self {
             store: Store::open(path)?,
         })
+    }
+
+    /// Wait until this handle's writer closed engine.db and released it (when no clone of the
+    /// handle remains), so another `open` finds it free at once.
+    pub fn close(self) {
+        self.store.close();
     }
 
     /// Tasks, newest first, filtered by equality on state, assignee and category.

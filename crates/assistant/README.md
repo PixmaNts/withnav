@@ -124,8 +124,10 @@ assistant telegram-whoami
   opening it; `--revoke-all` signs out every browser. It needs a home `serve` already created.
 - `seed-demo` writes three demonstration tasks and one pending card (labelled `démo`) into the
   engine of an explicit `--home`. An empty home becomes a demo home (`data/demo-home`); a home
-  holding anything else without that marker is refused. Running it again adds nothing. Stop
-  `serve` on that home first.
+  holding anything else without that marker is refused, and the engine checks the marker again
+  before writing. Running it again adds nothing. It is refused while `serve` runs on that home:
+  the engine holds `data/engine.db.lock` for as long as it is open, so a second `serve` on the
+  same home is refused too.
 - The proof-of-concept digest and invoice loop with its `/v1/` API now runs only under the hidden
   `legacy-serve` command (`--interval-secs`, `--ticks`, `--model`), until the engine replaces it.
 - `seed` creates a local fixture in a fresh, explicit `--home`; it refuses existing data.

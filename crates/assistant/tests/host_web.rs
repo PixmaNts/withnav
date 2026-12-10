@@ -42,8 +42,10 @@ impl Host {
 
     async fn with(config: HostConfig, adjust: impl FnOnce(HostState) -> HostState) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-        demo::seed(&engine, SystemTime::now()).await.unwrap();
+        let path = dir.path().join("engine.db");
+        std::fs::write(demo::marker(&path), "demo\n").unwrap();
+        demo::seed(&path, SystemTime::now()).await.unwrap();
+        let engine = Engine::open(&path).unwrap();
         let state =
             HostState::new(engine, dir.path().join("browser.db"), TOKEN.into(), &config).unwrap();
         Self {

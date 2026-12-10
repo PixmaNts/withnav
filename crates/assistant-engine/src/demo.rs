@@ -2,7 +2,12 @@
 //! written through the store's own task and card operations so every rule they enforce applies.
 //! Every record says it is a demonstration (`source_label` and data), and seeding twice adds
 //! nothing.
+//!
+//! Seeding is its own entry, apart from the read-only [`Engine`] handle: it checks the demo
+//! marker beside engine.db before opening anything, and then takes the store's writer lock, so
+//! it is refused while a server holds that engine.db.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -11,7 +16,18 @@ use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
 use serde_json::json;
 
 use crate::cards::{self, CreateOutcome, NewCard, Subject};
-use crate::engine::{Engine, EngineError};
+#[cfg(doc)]
+use crate::engine::Engine;
+use crate::engine::EngineError;
+use crate::store::Store;
+
+/// The file that marks the folder of an engine.db as a demo home.
+pub const MARKER: &str = "demo-home";
+
+/// The demo marker of `engine_db`: [`MARKER`] in the same folder.
+pub fn marker(engine_db: &Path) -> PathBuf {
+    engine_db.with_file_name(MARKER)
+}
 use crate::kanban::{CreateResult, CreateTask};
 
 /// The label every demonstration task carries.
@@ -78,9 +94,27 @@ fn millis(at: SystemTime) -> Result<i64, EngineError> {
         .ok_or_else(|| EngineError::Store("the clock is out of range".into()))
 }
 
-/// Add the demonstration tasks and card that are not there yet, as of `now`.
-pub async fn seed(engine: &Engine, now: SystemTime) -> Result<DemoReport, EngineError> {
-    let store = &engine.store;
+/// Add the demonstration tasks and card that are not there yet, as of `now`, into `engine_db`.
+///
+/// Refused, with nothing opened or written, when [`marker`] is missing; refused with
+/// [`EngineError::InUse`] while another process holds `engine_db`.
+pub async fn seed(engine_db: &Path, now: SystemTime) -> Result<DemoReport, EngineError> {
+    if !marker(engine_db).is_file() {
+        return Err(EngineError::NotDemo(
+            engine_db
+                .parent()
+                .unwrap_or(engine_db)
+                .display()
+                .to_string(),
+        ));
+    }
+    let store = Store::open(engine_db)?;
+    let report = seed_store(&store, now).await;
+    store.close();
+    report
+}
+
+async fn seed_store(store: &Store, now: SystemTime) -> Result<DemoReport, EngineError> {
     let mut report = DemoReport::default();
     for demo in tasks() {
         let due_at_ms = demo

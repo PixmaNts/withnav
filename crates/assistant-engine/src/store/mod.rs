@@ -55,6 +55,11 @@ pub(crate) enum StoreError {
     Migration(#[from] migrations::MigrationError),
     #[error("refused input: {0}")]
     Input(&'static str),
+    /// Another `Store::open` (in this or another process) holds the database's writer lock.
+    #[error("{0} is open in another process")]
+    InUse(PathBuf),
+    #[error("writer lock file: {0}")]
+    Lock(std::io::Error),
 }
 
 type Result<T> = std::result::Result<T, StoreError>;
@@ -78,6 +83,8 @@ pub(crate) struct Store {
     disk_identity: std::result::Result<disk::real::DatabaseIdentity, String>,
     sender: mpsc::Sender<Job>,
     metrics: Arc<Metrics>,
+    /// The writer thread, joined by [`Store::close`] on the last handle.
+    writer: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
 impl Store {
@@ -88,12 +95,25 @@ impl Store {
     fn open_with_capacity(path: impl AsRef<Path>, capacity: usize) -> Result<Self> {
         assert!(capacity > 0, "writer queue capacity must be nonzero");
         let path = path.as_ref().to_owned();
+        // One writer per database: SQLite alone lets a second process write between this
+        // writer's transactions (a seeding command beside a running server, two servers),
+        // so every opener first takes an exclusive lock that lives as long as the writer.
+        let lock = lock_writer(&path)?;
         let mut connection = open_writer(&path)?;
         migrations::migrate(&mut connection, &path)?;
-        Self::start_writer(path, connection, capacity)
+        Self::start_writer_holding(path, connection, capacity, Some(lock))
     }
 
     fn start_writer(path: PathBuf, connection: Connection, capacity: usize) -> Result<Self> {
+        Self::start_writer_holding(path, connection, capacity, None)
+    }
+
+    fn start_writer_holding(
+        path: PathBuf,
+        connection: Connection,
+        capacity: usize,
+        lock: Option<std::fs::File>,
+    ) -> Result<Self> {
         #[cfg(unix)]
         let disk_identity = disk::real::DatabaseIdentity::capture(&connection, &path)
             .map_err(|error| error.to_string());
@@ -101,9 +121,11 @@ impl Store {
         let (sender, mut receiver) = mpsc::channel::<Job>(capacity);
         let metrics = Arc::new(Metrics::default());
         let thread_metrics = Arc::clone(&metrics);
-        std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name("assistant-sqlite-writer".into())
             .spawn(move || {
+                // Released only after the connection below is closed.
+                let _lock = lock;
                 let mut connection = connection;
                 while let Some(job) = receiver.blocking_recv() {
                     thread_metrics.queue_jobs.fetch_add(1, Ordering::Relaxed);
@@ -113,6 +135,7 @@ impl Store {
                     );
                     (job.operation)(&mut connection);
                 }
+                drop(connection);
             })
             .map_err(StoreError::Thread)?;
         Ok(Self {
@@ -121,7 +144,21 @@ impl Store {
             disk_identity,
             sender,
             metrics,
+            writer: Arc::new(std::sync::Mutex::new(Some(writer))),
         })
+    }
+
+    /// Stop taking writes and, on the last handle, wait until the writer has closed the
+    /// database and released its lock, so the next `open` (here or in another process) finds
+    /// it free. Blocks for at most the jobs already queued.
+    pub(crate) fn close(self) {
+        let Self { sender, writer, .. } = self;
+        drop(sender);
+        if let Ok(writer) = Arc::try_unwrap(writer)
+            && let Some(handle) = writer.into_inner().unwrap_or_else(|e| e.into_inner())
+        {
+            let _ = handle.join();
+        }
     }
 
     /// Each accepted job is committed before its result is acknowledged. Dropping
@@ -193,6 +230,23 @@ impl Store {
 
 fn elapsed_us(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+/// The exclusive writer lock on `<database>.lock`, refused at once while another holder lives.
+/// The operating system releases it when its holder exits, even when killed.
+fn lock_writer(path: &Path) -> Result<std::fs::File> {
+    let lock_path = migrations::sidecar(path, ".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(StoreError::Lock)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(StoreError::InUse(path.to_owned())),
+        Err(std::fs::TryLockError::Error(error)) => Err(StoreError::Lock(error)),
+    }
 }
 
 fn open_writer(path: &Path) -> Result<Connection> {

@@ -89,7 +89,7 @@ pub(super) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), Mi
     apply(connection, path, MIGRATIONS)
 }
 
-fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+pub(super) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name: OsString = path.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)

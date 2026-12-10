@@ -112,7 +112,8 @@ async fn engine_read<T: Serialize + Send + 'static>(
             "invalid",
             errors,
         )),
-        Ok(Err(EngineError::Store(error))) => {
+        // A read never opens the store or seeds, so the other errors only report a fault here.
+        Ok(Err(error)) => {
             tracing::error!(%error, "engine read failed");
             failure(problem::internal())
         }

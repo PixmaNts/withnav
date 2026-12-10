@@ -148,9 +148,10 @@ impl AssistantDirs {
         self.data_dir.join("browser.db")
     }
 
-    /// Present only in a home `assistant seed-demo` made for demonstration data.
+    /// Present only in a home `assistant seed-demo` made for demonstration data; the engine
+    /// refuses demonstration writes without it.
     pub fn demo_marker(&self) -> PathBuf {
-        self.data_dir.join("demo-home")
+        assistant_engine::demo::marker(&self.engine_db())
     }
 
     /// The model catalogue: always the assistant's own, never one found in a workspace.

@@ -14,13 +14,22 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
+/// A demo home seeded once, then opened for reading.
 fn seeded() -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().unwrap();
-    let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-    let report = runtime().block_on(demo::seed(&engine, morning())).unwrap();
+    let path = dir.path().join("engine.db");
+    std::fs::write(demo::marker(&path), "demo\n").unwrap();
+    let report = runtime().block_on(demo::seed(&path, morning())).unwrap();
     assert_eq!(report.tasks_created, 3);
     assert_eq!(report.cards_created, 1);
-    (dir, engine)
+    (dir, Engine::open(&path).unwrap())
+}
+
+fn counts(engine: &Engine) -> (usize, usize) {
+    (
+        engine.tasks(&TaskQuery::default()).unwrap().items.len(),
+        engine.cards(&CardQuery::default()).unwrap().items.len(),
+    )
 }
 
 fn ids(page: &Page<TaskItem>) -> Vec<&str> {
@@ -49,9 +58,12 @@ fn a_fresh_engine_lists_nothing_at_watermark_zero() {
 
 #[test]
 fn demo_seed_lists_its_tasks_newest_first_and_one_pending_card_once() {
-    let (_dir, engine) = seeded();
-    let again = runtime().block_on(demo::seed(&engine, morning())).unwrap();
+    let (dir, engine) = seeded();
+    engine.close();
+    let path = dir.path().join("engine.db");
+    let again = runtime().block_on(demo::seed(&path, morning())).unwrap();
     assert_eq!(again, demo::DemoReport::default());
+    let engine = Engine::open(&path).unwrap();
     let tasks = engine.tasks(&TaskQuery::default()).unwrap();
     assert_eq!(
         ids(&tasks),
@@ -194,17 +206,54 @@ fn reopening_shows_the_same_ids_and_revisions() {
     let (dir, engine) = seeded();
     let before = engine.tasks(&TaskQuery::default()).unwrap();
     let cards = engine.cards(&CardQuery::default()).unwrap();
-    drop(engine);
-    let path = dir.path().join("engine.db");
-    let reopened = (0..200)
-        .find_map(|_| match Engine::open(&path) {
-            Ok(engine) => Some(engine),
-            Err(_) => {
-                std::thread::sleep(Duration::from_millis(10));
-                None
-            }
-        })
-        .expect("the previous writer released the database");
+    engine.close();
+    let reopened = Engine::open(dir.path().join("engine.db")).unwrap();
     assert_eq!(reopened.tasks(&TaskQuery::default()).unwrap(), before);
     assert_eq!(reopened.cards(&CardQuery::default()).unwrap(), cards);
+}
+
+#[test]
+fn seeding_an_unmarked_engine_is_refused_before_anything_is_opened_or_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let refused = runtime().block_on(demo::seed(&path, morning()));
+    assert!(
+        matches!(refused, Err(EngineError::NotDemo(_))),
+        "{refused:?}"
+    );
+    assert!(!path.exists());
+    // An existing engine without the marker keeps exactly its rows.
+    Engine::open(&path).unwrap().close();
+    let refused = runtime().block_on(demo::seed(&path, morning()));
+    assert!(
+        matches!(refused, Err(EngineError::NotDemo(_))),
+        "{refused:?}"
+    );
+    let engine = Engine::open(&path).unwrap();
+    assert_eq!(counts(&engine), (0, 0));
+}
+
+#[test]
+fn an_open_engine_holds_its_file_against_seeding_and_a_second_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    std::fs::write(demo::marker(&path), "demo\n").unwrap();
+    let engine = Engine::open(&path).unwrap();
+    let refused = runtime().block_on(demo::seed(&path, morning()));
+    assert!(matches!(refused, Err(EngineError::InUse(_))), "{refused:?}");
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("stop `assistant serve`")
+    );
+    assert!(matches!(Engine::open(&path), Err(EngineError::InUse(_))));
+    assert_eq!(counts(&engine), (0, 0));
+    // A clone keeps the file held; closing the last handle releases it at once.
+    let clone = engine.clone();
+    engine.close();
+    assert!(matches!(Engine::open(&path), Err(EngineError::InUse(_))));
+    clone.close();
+    let report = runtime().block_on(demo::seed(&path, morning())).unwrap();
+    assert_eq!((report.tasks_created, report.cards_created), (3, 1));
 }

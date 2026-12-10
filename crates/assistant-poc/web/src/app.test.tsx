@@ -100,7 +100,8 @@ describe("older server", () => {
     // Without a capabilities field the checks are OPTIONS only; the conversation is not read once its check says no.
     expect(calls.filter((c) => c.method === "OPTIONS").map((c) => c.path).sort()).toEqual(
       ["/api/ask", "/api/conversation", "/api/tasks/_/done", "/api/tasks/_/reopen", "/api/workflows/_/disable", "/api/workflows/_/enable"])
-    expect(calls.filter((c) => c.method !== "OPTIONS").map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/state"])
+    // The one backend probe (the engine host's session route, absent here) comes first.
+    expect(calls.filter((c) => c.method !== "OPTIONS").map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/session", "GET /api/state"])
     expect(screen.getByText(/Lien vers le mail indisponible/)).toBeTruthy()
   })
 
@@ -327,7 +328,7 @@ describe("state.capabilities", () => {
     expect(screen.queryByText(/impossible de vérifier/)).toBeNull()
     cleanup(); serve(listing([])); await open("conversation")
     expect(screen.getByText(/La conversation n’est gardée que dans cet onglet/)).toBeTruthy()
-    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/state"])
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/session", "GET /api/state"])
   })
 
   it("shows only what is listed and ignores unknown names", async () => {

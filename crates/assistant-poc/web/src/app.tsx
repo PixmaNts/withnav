@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
 import { SunHorizonIcon, ChatsCircleIcon, KanbanIcon, EnvelopeSimpleIcon, FlowArrowIcon, ArrowClockwiseIcon, FlaskIcon, CloudSlashIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -9,10 +9,12 @@ import { Tasks } from "./screens/tasks"
 import { Mails } from "./screens/mails"
 import { Workflows } from "./screens/workflows"
 import { Loading } from "./ui"
+import { EngineError, exchange, probe, takePairingCode, type Backend } from "./engine/api"
+import { EngineApp, PairingPrompt } from "./engine/app"
 
 export type ScreenId = "aujourdhui" | "conversation" | "taches" | "mails" | "workflows"
 type Item = { id: ScreenId; label: string; tab: string; icon: typeof SunHorizonIcon }
-const ITEMS: Item[] = [
+export const ITEMS: Item[] = [
   { id: "aujourdhui", label: "Aujourd’hui", tab: "Aujourd’hui", icon: SunHorizonIcon },
   { id: "conversation", label: "Conversation", tab: "Chat", icon: ChatsCircleIcon },
   { id: "taches", label: "Tâches", tab: "Tâches", icon: KanbanIcon },
@@ -39,8 +41,42 @@ const subscribeHash = (cb: () => void) => { window.addEventListener("hashchange"
 export const useScreen = () => useSyncExternalStore(subscribeHash, readHash, () => "aujourdhui" as ScreenId)
 export const go = (id: ScreenId) => { location.hash = id }
 
+/** The pairing code of this page load's link, exchanged once even if the first render runs twice. */
+let pairing: Promise<string | null> | null = null
+function pairOnce(): Promise<string | null> {
+  pairing ??= (async () => {
+    const code = takePairingCode()
+    if (!code) return null
+    try { await exchange(code); return null } catch (e) {
+      if (e instanceof EngineError && e.status === 401) return "Ce lien d’appairage est expiré ou a déjà servi. Demandez-en un nouveau."
+      if (e instanceof EngineError && e.status === 404) return null
+      return `L’appairage a échoué (${e instanceof Error ? e.message : String(e)}).`
+    }
+  })()
+  return pairing
+}
+
+/**
+ * One page for two servers: the engine host (its /api/v1/session answers, with or without a paired cookie) and the
+ * prototype server (no such route), whose screens stay as they are.
+ */
 export function App() {
-  return <StoreProvider><Layout /></StoreProvider>
+  const [backend, setBackend] = useState<Backend | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    void (async () => {
+      const refused = await pairOnce()
+      const found = await probe()
+      if (live) { setProblem(refused); setBackend(found) }
+    })()
+    return () => { live = false }
+  }, [])
+  const signedOut = useCallback(() => { setProblem(null); void probe().then(setBackend) }, [])
+  if (backend === null) return <div className="mx-auto max-w-4xl p-4"><Loading rows={3} label="Connexion au serveur" /></div>
+  if (backend.kind === "prototype") return <StoreProvider><Layout /></StoreProvider>
+  if (!backend.paired) return <PairingPrompt problem={problem} />
+  return <EngineApp onSignedOut={signedOut} />
 }
 
 function Layout() {

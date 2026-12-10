@@ -1,0 +1,272 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { ArrowClockwiseIcon, CloudSlashIcon, LinkSimpleIcon, PlugsIcon, SignOutIcon, KanbanIcon } from "@phosphor-icons/react"
+import { cn } from "cn"
+import { Button } from "@/components/ui/button"
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { ITEMS, Page, useScreen, type ScreenId } from "../app"
+import { Callout, H1, H2, Loading, Observed, Pill, plural } from "../ui"
+import { EngineError, closed, listCards, listTasks, logout, shown, type EngineCard, type EngineTask } from "./api"
+
+/** How often the page reads the engine again while it is open: the change stream is not served yet. */
+export const POLL_MS = 30_000
+
+type Data = { tasks: EngineTask[]; cards: EngineCard[]; at: Date }
+type Load = { status: "loading" } | { status: "ready"; data: Data; error: string | null } | { status: "error"; error: string }
+
+const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
+
+/** The page on the engine host, for a paired browser: Today and Tasks from engine data, the rest not wired yet. */
+export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
+  const screen = useScreen()
+  const [load, setLoad] = useState<Load>({ status: "loading" })
+  const [busy, setBusy] = useState(false)
+  const main = useRef<HTMLElement>(null)
+  const refresh = useCallback(async () => {
+    setBusy(true)
+    try {
+      const [tasks, cards] = await Promise.all([listTasks(), listCards()])
+      setLoad({ status: "ready", data: { tasks, cards, at: new Date() }, error: null })
+    } catch (e) {
+      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
+      // Keep what was read before, and say the last read failed.
+      setLoad((l) => (l.status === "ready" ? { ...l, error: describe(e) } : { status: "error", error: describe(e) }))
+    } finally { setBusy(false) }
+  }, [onSignedOut])
+  useEffect(() => {
+    void refresh()
+    const timer = setInterval(() => void refresh(), POLL_MS)
+    return () => clearInterval(timer)
+  }, [refresh])
+  const label = ITEMS.find((i) => i.id === screen)!.label
+  useEffect(() => { document.title = `${label} — Assistant WithNav` }, [label])
+  const signOut = async () => {
+    try { await logout() } catch { /* the cookie may already be gone; the probe decides */ }
+    onSignedOut()
+  }
+  const open = load.status === "ready" ? load.data.tasks.filter((t) => !closed(t)).length : 0
+  return (
+    <div className="relative flex h-dvh overflow-hidden bg-background text-foreground">
+      <nav aria-label="Écrans" className="flex w-56 shrink-0 flex-col gap-3 overflow-auto border-r bg-sidebar p-2.5 max-[760px]:hidden">
+        <div className="px-2 pt-1"><Brand /></div>
+        <NavList screen={screen} open={open} />
+        <div className="mt-auto flex flex-col gap-1 border-t pt-2 text-meta text-muted-foreground">
+          <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => void refresh()} disabled={busy}>
+            <ArrowClockwiseIcon aria-hidden className={cn(busy && "animate-spin motion-reduce:animate-none")} />{busy ? "Actualisation…" : "Actualiser"}
+          </Button>
+          <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => void signOut()}><SignOutIcon aria-hidden />Déconnecter ce navigateur</Button>
+          {load.status === "ready" && load.error && <p role="status" className="m-0 px-2 text-destructive [overflow-wrap:anywhere]">Dernière lecture échouée : {load.error}. L’écran montre l’état lu avant.</p>}
+        </div>
+      </nav>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <aside aria-label="Mode" className="shrink-0 border-b bg-tint/60 px-4 py-1.5 text-meta max-[760px]:px-3">
+          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Lecture seule : tâches et cartes viennent de engine.db ; rien ne peut encore y être modifié depuis cette page.</p>
+        </aside>
+        <main id="contenu" ref={main} tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 flex-1 flex-col overflow-auto outline-none">
+          <Screen screen={screen} load={load} retry={() => void refresh()} />
+        </main>
+        <nav aria-label="Onglets" className="hidden shrink-0 border-t bg-sidebar pb-[env(safe-area-inset-bottom)] max-[760px]:block">
+          <NavList screen={screen} open={open} tabs />
+        </nav>
+      </div>
+    </div>
+  )
+}
+
+function Brand() {
+  return <span className="flex items-center gap-2"><span className="size-2.5 rounded-full bg-nav" aria-hidden /><span className="font-heading font-semibold">Assistant</span></span>
+}
+
+function NavList({ screen, open, tabs }: { screen: ScreenId; open: number; tabs?: boolean }) {
+  return (
+    <ul className={cn("m-0 list-none p-0", tabs ? "flex" : "flex flex-col gap-0.5")}>
+      {ITEMS.map((it) => {
+        const on = screen === it.id
+        const badge = it.id === "taches" ? open : 0
+        return (
+          <li key={it.id} className={cn(tabs && "flex-1")}>
+            <a href={`#${it.id}`} aria-current={on ? "page" : undefined}
+              className={cn(tabs
+                ? cn("flex min-h-14 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-meta leading-tight no-underline", on ? "font-medium text-accent-text" : "text-muted-foreground")
+                : cn("flex min-h-9 items-center gap-2.5 rounded-md px-2 text-muted-foreground no-underline hover:bg-muted hover:text-foreground", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text"))}>
+              <it.icon aria-hidden weight={on ? "fill" : "regular"} className={tabs ? "size-5" : "size-4 shrink-0"} />
+              <span className={cn(!tabs && "flex-1")}>{tabs ? it.tab : it.label}</span>
+              {!tabs && badge > 0 && <span className="num rounded-full bg-tint px-1.5 text-meta text-accent-text"><span aria-hidden>{badge}</span><span className="sr-only">, {badge} ouverte{badge > 1 ? "s" : ""}</span></span>}
+            </a>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function Screen({ screen, load, retry }: { screen: ScreenId; load: Load; retry: () => void }) {
+  if (screen === "conversation" || screen === "mails" || screen === "workflows") return <NotWired screen={screen} />
+  if (load.status === "loading") return <Page><Loading rows={4} label="Lecture du moteur" /></Page>
+  if (load.status === "error") return (
+    <Page>
+      <div role="alert" className="flex flex-col items-start gap-3 rounded-xl border border-destructive/50 bg-destructive/6 p-5">
+        <CloudSlashIcon aria-hidden className="size-6 text-destructive" />
+        <h1 className="m-0 font-heading text-title font-semibold tracking-tight">Moteur illisible</h1>
+        <p className="m-0 [overflow-wrap:anywhere]">{load.error}</p>
+        <p className="m-0 text-muted-foreground">Rien n’est affiché tant que le moteur n’a pas été lu : cette page ne montre jamais de données inventées.</p>
+        <Button onClick={retry}><ArrowClockwiseIcon aria-hidden />Réessayer</Button>
+      </div>
+    </Page>
+  )
+  return screen === "taches" ? <EngineTasks data={load.data} /> : <EngineToday data={load.data} />
+}
+
+const NOT_WIRED: Record<"conversation" | "mails" | "workflows", string> = {
+  conversation: "La conversation avec le coordinateur",
+  mails: "La lecture des mails",
+  workflows: "La liste et l’édition des workflows",
+}
+
+/** An honest empty state: this screen has no engine data yet, so it shows none. */
+function NotWired({ screen }: { screen: "conversation" | "mails" | "workflows" }) {
+  return (
+    <Page>
+      <H1>{ITEMS.find((i) => i.id === screen)!.label}</H1>
+      <Callout title="Pas encore branché sur le moteur">
+        <p className="m-0">{NOT_WIRED[screen]} n’est pas encore servie par le moteur. Cet écran reste vide plutôt que d’afficher des données d’exemple.</p>
+      </Callout>
+    </Page>
+  )
+}
+
+const STATE_FR: Record<string, string> = {
+  todo: "À faire", running: "En cours", waiting: "En attente", blocked: "Bloquée", done: "Terminée", failure: "Échouée", cancelled: "Annulée",
+}
+const stateFr = (s: string) => STATE_FR[s] ?? s
+
+const dateFr = (iso: string | undefined) => {
+  if (!iso) return null
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
+}
+
+function assigneeFr(t: EngineTask) {
+  if (t.assignee.kind === "owner") return "vous"
+  if (t.assignee.kind === "unassigned") return "personne"
+  return t.assignee.id ?? t.assignee.kind
+}
+
+/** A title from outside data is quoted as an observation, never shown as an instruction. */
+function Title({ task }: { task: EngineTask }) {
+  if (task.provenance === "external") return <Observed label="Titre lu dans une source externe" compact>{task.title}</Observed>
+  return <h3 className="m-0 font-medium [overflow-wrap:anywhere]">{task.title}</h3>
+}
+
+function EngineTaskCard({ task }: { task: EngineTask }) {
+  const due = dateFr(task.due_at)
+  return (
+    <article aria-label={task.title} className="flex flex-col gap-1.5 rounded-xl border bg-card p-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Pill tone={closed(task) ? "muted" : "accent"}>{stateFr(task.state)}</Pill>
+        {task.category && <Pill>{task.category}</Pill>}
+        {task.source_label && <Pill tone="warn">{task.source_label}</Pill>}
+      </div>
+      <Title task={task} />
+      {task.description && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{task.description}</p>}
+      <p className="m-0 text-meta text-muted-foreground">Pour {assigneeFr(task)}{due && <> · échéance {due}</>}</p>
+    </article>
+  )
+}
+
+function CardView({ card }: { card: EngineCard }) {
+  const late = new Date(card.expires_at).getTime() < Date.now()
+  return (
+    <article aria-label="Carte à décider" className="flex flex-col gap-2 rounded-xl border border-foreground/15 bg-card p-4 shadow-xs">
+      <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
+        <Pill tone="accent">{card.subject.kind === "change" ? "Changement à approuver" : "Étape à confirmer"}</Pill>
+        {card.urgent && <Pill tone="bad">Urgent</Pill>}
+        {isDemo(card) && <Pill tone="warn">démo</Pill>}
+      </div>
+      <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{shown(card)}</p>
+      {card.options.length > 0 && <p className="m-0 text-meta text-muted-foreground">Choix proposés : {card.options.join(", ")}, ou refuser.</p>}
+      <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateFr(card.expires_at)}.`} Répondre depuis cette page n’est pas encore branché.</p>
+    </article>
+  )
+}
+
+const isDemo = (c: EngineCard) => typeof c.request === "object" && c.request !== null && (c.request as Record<string, unknown>).demo === true
+
+function EngineToday({ data }: { data: Data }) {
+  const pending = data.cards.filter((c) => c.state === "pending")
+  const open = data.tasks.filter((t) => !closed(t))
+  const needYou = pending.length + open.length
+  return (
+    <Page wide>
+      <H1 sub={`Lu dans le moteur à ${data.at.toLocaleTimeString("fr-FR")}.`}>
+        {needYou === 0 ? "Rien ne vous attend." : `${plural(needYou, "chose")} ${needYou === 1 ? "vous attend" : "vous attendent"}.`}
+      </H1>
+      <section aria-labelledby="e-cards" className="flex flex-col gap-3">
+        <H2 id="e-cards" count={pending.length}>À décider</H2>
+        {pending.length === 0 ? <p className="m-0 rounded-xl border border-dashed px-4 py-3 text-muted-foreground">Aucune carte en attente.</p>
+          : pending.map((c) => <CardView key={c.id} card={c} />)}
+      </section>
+      <section aria-labelledby="e-open" className="flex flex-col gap-3">
+        <H2 id="e-open" count={open.length}>Tâches ouvertes</H2>
+        {open.length === 0 ? <p className="m-0 rounded-xl border border-dashed px-4 py-3 text-muted-foreground">Aucune tâche ouverte.</p>
+          : <ul className="m-0 flex list-none flex-col gap-2 p-0">{open.map((t) => <li key={t.id}><EngineTaskCard task={t} /></li>)}</ul>}
+      </section>
+    </Page>
+  )
+}
+
+function EngineTasks({ data }: { data: Data }) {
+  const open = data.tasks.filter((t) => !closed(t))
+  const done = data.tasks.filter(closed)
+  return (
+    <Page wide>
+      <H1 sub="Le tableau des tâches du moteur, de la plus récente à la plus ancienne. Lecture seule pour l’instant.">Tâches</H1>
+      {data.tasks.length === 0 ? (
+        <Empty className="border">
+          <EmptyHeader>
+            <EmptyMedia variant="icon"><KanbanIcon /></EmptyMedia>
+            <EmptyTitle>Aucune tâche</EmptyTitle>
+            <EmptyDescription>Le moteur n’a encore aucune tâche.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      ) : (
+        <div className="grid items-start gap-4 @3xl:grid-cols-2">
+          <Column id="e-col-open" title="Ouvertes" tasks={open} />
+          <Column id="e-col-done" title="Closes" tasks={done} />
+        </div>
+      )}
+    </Page>
+  )
+}
+
+function Column({ id, title, tasks }: { id: string; title: string; tasks: EngineTask[] }) {
+  return (
+    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-2 rounded-xl bg-muted/50 p-2">
+      <h2 id={id} className="m-0 flex items-baseline gap-2 px-1.5 pt-1 font-heading font-semibold">{title}<span className="num text-meta font-normal text-muted-foreground">{tasks.length}</span></h2>
+      {tasks.length === 0 ? <p className="m-0 rounded-lg border border-dashed px-3 py-4 text-center text-meta text-muted-foreground">Aucune.</p>
+        : <ul className="m-0 flex list-none flex-col gap-2 p-0">{tasks.map((t) => <li key={t.id}><EngineTaskCard task={t} /></li>)}</ul>}
+    </section>
+  )
+}
+
+/** Unpaired: how to pair, never a way to obtain a code from the page itself. */
+export function PairingPrompt({ problem }: { problem: string | null }) {
+  const url = location.origin
+  useEffect(() => { document.title = "Appairer — Assistant WithNav" }, [])
+  return (
+    <div className="flex min-h-dvh items-center justify-center bg-background p-4 text-foreground">
+      <Page className="max-w-xl">
+        <H1 sub="Ce navigateur n’est pas encore appairé avec l’assistant.">Appairer ce navigateur</H1>
+        {problem && <Callout tone="bad" title="Appairage refusé"><p className="m-0">{problem}</p></Callout>}
+        <ol className="m-0 flex flex-col gap-2 pl-5">
+          <li>Sur la machine de l’assistant, lancez :<Code>assistant pair --url {url}</Code></li>
+          <li>Ouvrez le lien qu’elle affiche (<LinkSimpleIcon aria-hidden className="inline size-4" /> <code>{url}/#pair=…</code>) dans ce navigateur, dans les cinq minutes.</li>
+        </ol>
+        <p className="m-0 text-meta text-muted-foreground">Le code ne sert qu’une fois. Aucune page ne peut en créer : seule la ligne de commande de la machine le peut.</p>
+      </Page>
+    </div>
+  )
+}
+
+function Code({ children }: { children: ReactNode }) {
+  return <pre className="mt-1 mb-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-meta"><code>{children}</code></pre>
+}

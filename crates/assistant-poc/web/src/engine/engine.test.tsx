@@ -1,0 +1,143 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+
+/**
+ * The page on the engine host: pairing from the CLI link, then Today and Tasks read from /api/v1 with the cookie only.
+ * Each request is recorded with its method, path, headers and body, to prove what the page sends.
+ */
+type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
+type Reply = { status: number; body?: unknown; problem?: string }
+let calls: Call[] = []
+
+function serve(handler: (c: Call) => Reply | undefined) {
+  calls = []
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://127.0.0.1:8711")
+    const headers: Record<string, string> = {}
+    new Headers(init?.headers).forEach((v, k) => { headers[k] = v })
+    const c: Call = { method: init?.method ?? "GET", path: url.pathname + url.search, headers, body: typeof init?.body === "string" ? init.body : null }
+    calls.push(c)
+    const r = handler(c) ?? { status: 404 }
+    if (r.problem) return new Response(JSON.stringify({ status: r.status, title: "x", code: r.problem }), { status: r.status, headers: { "content-type": "application/problem+json" } })
+    if (r.status === 204) return new Response(null, { status: 204 })
+    return new Response(r.body === undefined ? "" : JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } })
+  }))
+}
+
+const TASKS = [
+  { id: "demo-task-parcel", title: "Suivre le colis de la commande Fnac", description: "", kind: "task", category: "achats", state: "todo", assignee: { kind: "persona", id: "shopper" }, creator: { kind: "persona", id: "shopper" }, source_label: "démo", provenance: "persona", revision: 0 },
+  { id: "demo-task-edf", title: "Payer la facture EDF de décembre (82,00 €)", description: "Facture reçue par mail.", kind: "task", category: "factures", state: "todo", assignee: { kind: "owner" }, creator: { kind: "workflow", id: "budget" }, due_at: "2026-12-12T09:00:00Z", source_label: "démo", provenance: "workflow", revision: 0 },
+  { id: "old", title: "Classer les relevés", description: "", kind: "task", category: "maison", state: "done", assignee: { kind: "owner" }, creator: { kind: "owner" }, provenance: "owner", revision: 2 },
+]
+const CARDS = [{
+  id: "demo-card-edf", state: "pending", subject: { kind: "change", change_id: "demo-change-edf" },
+  request: { demo: true, shown: "Activer le workflow « Factures EDF » ?" }, options: ["Activer"], urgent: false, binding: "0".repeat(64),
+  created_at: "2026-12-09T09:00:00Z", expires_at: "2099-12-09T10:00:00Z",
+}]
+
+/** The engine host with one browser: `paired` flips when the exchange or the logout succeeds. */
+function engineHost(opts: { paired?: boolean; codes?: string[] } = {}) {
+  let paired = opts.paired ?? false
+  const codes = new Set(opts.codes ?? [])
+  return (c: Call): Reply | undefined => {
+    if (c.path === "/api/v1/pair/exchange" && c.method === "POST") {
+      const code = JSON.parse(c.body ?? "{}").code
+      if (!codes.delete(code)) return { status: 401, problem: "unauthenticated" }
+      paired = true
+      return { status: 204 }
+    }
+    if (c.path === "/api/v1/logout" && c.method === "POST") { paired = false; return { status: 204 } }
+    if (!paired && c.path.startsWith("/api/v1/")) return { status: 401, problem: "unauthenticated" }
+    if (c.path === "/api/v1/session") return { status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } }
+    if (c.path.startsWith("/api/v1/tasks?")) return { status: 200, body: { items: TASKS, watermark: 0 } }
+    if (c.path.startsWith("/api/v1/cards?")) return { status: 200, body: { items: CARDS, watermark: 0 } }
+    return undefined
+  }
+}
+
+const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)) })
+
+/** A fresh module per test: the pairing link is read once per page load. */
+async function open(hash: string) {
+  location.hash = hash
+  vi.resetModules()
+  const { App } = await import("../app")
+  render(<App />)
+  await settle()
+}
+
+beforeEach(() => { location.hash = "" })
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+describe("engine host", () => {
+  it("shows how to pair an unpaired browser and asks for nothing else", async () => {
+    serve(engineHost())
+    await open("")
+    expect(await screen.findByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy()
+    expect(screen.getByText(/assistant pair --url http:\/\/localhost/)).toBeTruthy()
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/session"])
+  })
+
+  it("exchanges the link's code once, strips it, and shows the engine's tasks and pending card", async () => {
+    serve(engineHost({ codes: ["abc123"] }))
+    await open("pair=abc123")
+    expect(await screen.findByText("Activer le workflow « Factures EDF » ?")).toBeTruthy()
+    expect(location.hash).toBe("")
+    expect(screen.getByRole("heading", { name: "3 choses vous attendent." })).toBeTruthy()
+    expect(screen.getByText("Payer la facture EDF de décembre (82,00 €)")).toBeTruthy()
+    expect(screen.queryByText("Classer les relevés")).toBeNull()
+    const exchanges = calls.filter((c) => c.path === "/api/v1/pair/exchange")
+    expect(exchanges).toHaveLength(1)
+    expect(JSON.parse(exchanges[0].body!)).toEqual({ code: "abc123" })
+    expect(exchanges[0].headers["content-type"]).toBe("application/json")
+    // Cookie only: no request carries a bearer, and nothing reads the prototype's routes.
+    expect(calls.every((c) => !("authorization" in c.headers))).toBe(true)
+    expect(calls.some((c) => c.path.startsWith("/api/state"))).toBe(false)
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1)
+  })
+
+  it("says a used or expired link is refused and still shows how to pair", async () => {
+    serve(engineHost({ codes: [] }))
+    await open("pair=spent")
+    expect(await screen.findByText(/expiré ou a déjà servi/)).toBeTruthy()
+    expect(location.hash).toBe("")
+    expect(screen.getByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy()
+  })
+
+  it("lists every task on the board and marks demonstration data", async () => {
+    serve(engineHost({ paired: true }))
+    await open("taches")
+    expect(await screen.findByRole("heading", { name: /Ouvertes/ })).toBeTruthy()
+    expect(screen.getByText("Classer les relevés")).toBeTruthy()
+    expect(screen.getAllByText("démo")).toHaveLength(2)
+    expect(screen.getByText("Terminée")).toBeTruthy()
+  })
+
+  it.each(["mails", "conversation", "workflows"])("shows %s as not wired yet, without data", async (hash) => {
+    serve(engineHost({ paired: true }))
+    await open(hash)
+    expect(await screen.findByText("Pas encore branché sur le moteur")).toBeTruthy()
+    expect(screen.queryByText("Payer la facture EDF de décembre (82,00 €)")).toBeNull()
+    expect(calls.some((c) => !c.path.startsWith("/api/v1/"))).toBe(false)
+  })
+
+  it("signs this browser out with the CSRF header, then shows how to pair", async () => {
+    serve(engineHost({ paired: true }))
+    await open("")
+    fireEvent.click(await screen.findByRole("button", { name: "Déconnecter ce navigateur" }))
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy())
+    const logout = calls.find((c) => c.path === "/api/v1/logout")!
+    expect(logout.method).toBe("POST")
+    expect(logout.headers["x-assistant-request"]).toBe("1")
+  })
+})
+
+describe("prototype server", () => {
+  it("keeps the prototype screens when the engine's session route does not exist", async () => {
+    serve((c) => (c.path === "/api/state" ? { status: 200, body: { workflows: [], outbox: [], tasks: [], trace: [], model_configured: true, mails: [], capabilities: [] } } : undefined))
+    await open("")
+    expect(await screen.findByLabelText("Avertissement prototype")).toBeTruthy()
+    expect(calls[0].path).toBe("/api/v1/session")
+  })
+})

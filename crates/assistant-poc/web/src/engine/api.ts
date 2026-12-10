@@ -1,0 +1,157 @@
+// The engine host's /api/v1 contract (crates/assistant-api/src/web.rs), read with the paired browser cookie only:
+// the page never holds a bearer token. Every value is untrusted and rendered as text.
+
+export type Party = { kind: string; id?: string }
+export type Provenance = "owner" | "persona" | "workflow" | "external"
+export type EngineTask = {
+  id: string
+  title: string
+  description: string
+  kind: string
+  category: string
+  state: string
+  assignee: Party
+  creator: Party
+  due_at?: string
+  source_label?: string
+  provenance: Provenance | string
+  revision: number
+}
+export type EngineCard = {
+  id: string
+  state: string
+  subject: { kind: string; change_id?: string; run_id?: string; node_id?: string; iteration?: number }
+  request: unknown
+  options: string[]
+  urgent: boolean
+  created_at: string
+  expires_at: string
+}
+export type Page<T> = { items: T[]; next_cursor?: string; watermark: number }
+
+/** What GET /api/v1/session says about this page's server. "prototype": not the engine host (no such route). */
+export type Backend = { kind: "engine"; paired: true; expiresAt: string | null } | { kind: "engine"; paired: false } | { kind: "prototype" }
+
+/** A refusal with the problem's stable code, or a request that got no usable answer. */
+export class EngineError extends Error {
+  constructor(readonly status: number | null, readonly code: string | null) {
+    super(code ?? (status === null ? "réseau" : `HTTP ${status}`))
+  }
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
+const str = (v: unknown) => (typeof v === "string" ? v : undefined)
+
+async function problemCode(response: Response): Promise<string | null> {
+  if (!(response.headers.get("content-type") ?? "").startsWith("application/problem+json")) return null
+  try {
+    const body: unknown = await response.json()
+    return isObject(body) && typeof body.code === "string" ? body.code : null
+  } catch { return null }
+}
+
+/** Which server this is, and whether this browser is paired with it. Never throws. */
+export async function probe(): Promise<Backend> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/session", { credentials: "same-origin", headers: { accept: "application/json" } })
+  } catch { return { kind: "prototype" } }
+  if (response.status === 401 && (await problemCode(response)) === "unauthenticated") return { kind: "engine", paired: false }
+  if (response.ok) {
+    try {
+      const body: unknown = await response.json()
+      if (isObject(body) && (body.via === "cookie" || body.via === "bearer")) return { kind: "engine", paired: true, expiresAt: str(body.expires_at) ?? null }
+    } catch { /* not the engine host */ }
+  }
+  return { kind: "prototype" }
+}
+
+/**
+ * The pairing code of a link printed by `assistant pair` (`/#pair=<code>`), removed from the address bar and the
+ * history at once so it is neither bookmarked nor shown again. null without one.
+ */
+export function takePairingCode(): string | null {
+  if (!location.hash.startsWith("#pair=")) return null
+  const code = location.hash.slice("#pair=".length)
+  history.replaceState(history.state, "", location.pathname + location.search)
+  return code === "" ? null : code
+}
+
+/** Trade a pairing code for the session cookie (set by the server, unreadable by the page). */
+export async function exchange(code: string): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/pair/exchange", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ code }),
+    })
+  } catch { throw new EngineError(null, null) }
+  if (response.status !== 204) throw new EngineError(response.status, await problemCode(response))
+}
+
+export async function logout(): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/logout", { method: "POST", credentials: "same-origin", headers: { "x-assistant-request": "1" } })
+  } catch { throw new EngineError(null, null) }
+  if (response.status !== 204) throw new EngineError(response.status, await problemCode(response))
+}
+
+async function getPage(path: string): Promise<Page<unknown>> {
+  let response: Response
+  try {
+    response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" } })
+  } catch { throw new EngineError(null, null) }
+  if (!response.ok) throw new EngineError(response.status, await problemCode(response))
+  const body: unknown = await response.json().catch(() => null)
+  if (!isObject(body) || !Array.isArray(body.items)) throw new EngineError(response.status, "réponse illisible")
+  return { items: body.items, next_cursor: str(body.next_cursor), watermark: typeof body.watermark === "number" ? body.watermark : 0 }
+}
+
+/** Every page of a list, following next_cursor (a bounded number of pages). */
+async function all(path: string): Promise<unknown[]> {
+  const items: unknown[] = []
+  let cursor: string | undefined
+  for (let i = 0; i < 20; i++) {
+    const page = await getPage(cursor ? `${path}?limit=200&cursor=${encodeURIComponent(cursor)}` : `${path}?limit=200`)
+    items.push(...page.items)
+    cursor = page.next_cursor
+    if (!cursor) break
+  }
+  return items
+}
+
+const party = (v: unknown): Party => (isObject(v) && typeof v.kind === "string" ? { kind: v.kind, id: str(v.id) } : { kind: "inconnu" })
+
+function task(v: unknown): EngineTask | null {
+  if (!isObject(v) || typeof v.id !== "string" || typeof v.title !== "string" || typeof v.state !== "string") return null
+  return {
+    id: v.id, title: v.title, description: str(v.description) ?? "", kind: str(v.kind) ?? "task", category: str(v.category) ?? "",
+    state: v.state, assignee: party(v.assignee), creator: party(v.creator), due_at: str(v.due_at), source_label: str(v.source_label),
+    provenance: str(v.provenance) ?? "external", revision: typeof v.revision === "number" ? v.revision : 0,
+  }
+}
+
+function card(v: unknown): EngineCard | null {
+  if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string" || typeof v.expires_at !== "string") return null
+  const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as EngineCard["subject"]) : { kind: "inconnu" }
+  return {
+    id: v.id, state: v.state, subject, request: v.request,
+    options: Array.isArray(v.options) ? v.options.filter((o): o is string => typeof o === "string") : [],
+    urgent: v.urgent === true, created_at: str(v.created_at) ?? "", expires_at: v.expires_at,
+  }
+}
+
+export const listTasks = async () => (await all("/api/v1/tasks")).map(task).filter((t): t is EngineTask => t !== null)
+export const listCards = async () => (await all("/api/v1/cards")).map(card).filter((c): c is EngineCard => c !== null)
+
+/** A terminal task state: done, failure or cancelled. */
+export const closed = (t: EngineTask) => t.state === "done" || t.state === "failure" || t.state === "cancelled"
+
+/** What a card shows: its request's "shown" sentence, else the request as JSON text. */
+export function shown(c: EngineCard): string {
+  if (isObject(c.request) && typeof c.request.shown === "string") return c.request.shown
+  return JSON.stringify(c.request)
+}

@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { App } from "../app"
 import { Markdown, safeHref } from "../lib/markdown"
 import { setConnection } from "./connection"
-import { DISCOVERY_PATH, loopbackBase, setSessionSelector } from "./bootstrap"
+import { DISCOVERY_PATH, setSessionSelector } from "./bootstrap"
 import { BACKOFF } from "./sse"
 import {
   ASK, FINAL, MOCK_PROPOSE_TOOL, MockStream, OPENING, PROPOSAL_OUTPUT, STEP, TURN, WRITE_ARGS, afterPermission, agentState, envelope, frame, ownerMessage, permissionRequested,
@@ -16,7 +16,7 @@ import type { Envelope } from "./types"
 
 // ── Fake prototype + WithNav servers ────────────────────────────────────────────────────────────────────────────
 
-type Call = { method: string; path: string; body: string | null; headers: Headers }
+type Call = { method: string; origin: string; path: string; body: string | null; headers: Headers }
 type Reply = { status: number; body?: unknown } | "network"
 let calls: Call[] = []
 let stream: MockStream
@@ -30,7 +30,7 @@ function serve(extra?: (c: Call) => Reply | undefined, state: object = STATE) {
   streamStatus = 200
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://127.0.0.1")
-    const c: Call = { method: init?.method ?? "GET", path: url.pathname, body: typeof init?.body === "string" ? init.body : null, headers: new Headers(init?.headers) }
+    const c: Call = { method: init?.method ?? "GET", origin: url.origin, path: url.pathname, body: typeof init?.body === "string" ? init.body : null, headers: new Headers(init?.headers) }
     calls.push(c)
     const e = extra?.(c)
     if (e === "network") throw new TypeError("Failed to fetch")
@@ -88,10 +88,21 @@ describe("Coordinator chat: when it shows", () => {
     await settle()
     expect(calls.some((c) => c.path.startsWith("/v1/") || c.path === DISCOVERY_PATH)).toBe(false)
   })
+
+  it("keeps the proposal chat and asks nothing when the server doesn't list coordinator, even with a connection or a selector", async () => {
+    setSessionSelector(async () => ({ ok: false, message: "jamais appelé" }))
+    serve(undefined, { ...STATE, capabilities: ["conversation"] })
+    location.hash = "conversation"
+    render(<App />)
+    await screen.findByRole("heading", { name: "Conversation" })
+    await settle()
+    expect(calls.some((c) => c.path.startsWith("/v1/") || c.path === DISCOVERY_PATH)).toBe(false)
+    setSessionSelector(null)
+  })
 })
 
-describe("Coordinator chat: discovery and pairing", () => {
-  const LISTENER = "http://127.0.0.1:8791"
+describe("Coordinator chat: same-origin pairing", () => {
+  const PAGE = "http://127.0.0.1"
   let codes = 0
   let discovery: (c: Call) => Reply
   let exchange: (c: Call) => Reply
@@ -102,7 +113,7 @@ describe("Coordinator chat: discovery and pairing", () => {
     setConnection(null)
     codes = 0
     selected.length = 0
-    discovery = () => ({ status: 200, body: { url: LISTENER, pairing_code: `code-${++codes}` } })
+    discovery = () => ({ status: 200, body: { pairing_code: `code-${++codes}` } })
     exchange = () => ({ status: 200, body: { credential: `cred-${codes}`, expires_at: new Date(Date.now() + 12 * 3600_000).toISOString() } })
     setSessionSelector(async (endpoint) => { selected.push(endpoint.base); return { ok: true, connection: { base: endpoint.base, sessionId: "S", headers: endpoint.headers } } })
   })
@@ -110,7 +121,7 @@ describe("Coordinator chat: discovery and pairing", () => {
   const exchanges = () => calls.filter((c) => c.path === "/v1/pair/exchange")
   const openPage = async () => { location.hash = "conversation"; render(<App />); await settle(); await settle() }
 
-  it("keeps the proposal chat when the prototype has no coordinator (404)", async () => {
+  it("keeps the proposal chat when the prototype has no coordinator access (404)", async () => {
     discovery = () => ({ status: 404 })
     serve(pairing)
     await openPage()
@@ -119,13 +130,14 @@ describe("Coordinator chat: discovery and pairing", () => {
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
-  it("pairs with the discovered loopback listener, keeps only the credential, and sends it as Bearer", async () => {
+  it("exchanges the code on the page's own origin, keeps only the credential, and sends it as Bearer on relative /v1", async () => {
     serve(pairing)
     await openPage()
     await waitFor(() => expect(stream.open).toBe(true))
-    expect(exchanges().map(body)).toEqual([{ code: "code-1" }])
+    expect(exchanges().map((c) => [c.origin, body(c)])).toEqual([[PAGE, { code: "code-1" }]])
     expect(exchanges()[0].headers.get("authorization")).toBeNull()
-    expect(selected).toEqual([LISTENER])
+    expect(selected).toEqual([""])
+    expect(calls.filter((c) => c.path.startsWith("/v1/")).every((c) => c.origin === PAGE)).toBe(true)
     expect(stream.requests[0].authorization).toBe("Bearer cred-1")
     const kept = JSON.stringify({ ...sessionStorage })
     expect(kept).toContain("cred-1")
@@ -135,7 +147,15 @@ describe("Coordinator chat: discovery and pairing", () => {
     expect(screen.getByRole("heading", { name: "Coordinateur" })).toBeTruthy()
   })
 
-  it("reuses this tab's live credential for the same listener instead of exchanging again", async () => {
+  it("ignores any address in the discovery answer: nothing leaves the page's origin", async () => {
+    discovery = () => ({ status: 200, body: { pairing_code: `code-${++codes}`, url: "http://127.0.0.1:9999" } })
+    serve(pairing)
+    await openPage()
+    await waitFor(() => expect(stream.open).toBe(true))
+    expect(calls.every((c) => c.origin === PAGE)).toBe(true)
+  })
+
+  it("reuses this tab's live credential instead of exchanging again, and exchanges once it has expired", async () => {
     serve(pairing)
     await openPage()
     await waitFor(() => expect(stream.open).toBe(true))
@@ -145,29 +165,12 @@ describe("Coordinator chat: discovery and pairing", () => {
     await waitFor(() => expect(stream.open).toBe(true))
     expect(exchanges()).toHaveLength(0)
     expect(stream.requests[0].authorization).toBe("Bearer cred-1")
-  })
-
-  it("exchanges again when the stored credential has expired", async () => {
-    sessionStorage.setItem("assistant-poc.coordinator.credential", JSON.stringify({ base: LISTENER, credential: "old", expires_at: new Date(Date.now() - 1000).toISOString() }))
+    cleanup()
+    sessionStorage.setItem("assistant-poc.coordinator.credential", JSON.stringify({ base: "", credential: "old", expires_at: new Date(Date.now() - 1000).toISOString() }))
     serve(pairing)
     await openPage()
     await waitFor(() => expect(stream.open).toBe(true))
     expect(exchanges()).toHaveLength(1)
-    expect(stream.requests[0].authorization).toBe("Bearer cred-1")
-  })
-
-  it("refuses an address that is not plain http on loopback with a port, and sends no code to it", async () => {
-    for (const url of ["http://example.com:8791", "https://127.0.0.1:8791", "http://127.0.0.1", "http://127.0.0.1:8791/v1", "http://user:pw@127.0.0.1:8791", "http://192.168.1.5:8791", 42]) {
-      discovery = () => ({ status: 200, body: { url, pairing_code: "code-x" } })
-      serve(pairing)
-      await openPage()
-      expect(screen.getByRole("alert").textContent).toContain("Adresse du coordinateur refusée")
-      expect(exchanges()).toHaveLength(0)
-      expect(screen.getByRole("heading", { name: "Conversation" })).toBeTruthy()
-      cleanup()
-    }
-    expect(loopbackBase("http://localhost:9000/")).toBe("http://localhost:9000")
-    expect(loopbackBase("http://[::1]:9000")).toBe("http://[::1]:9000")
   })
 
   it("never resends a refused or lost code; Réessayer asks for a new one", async () => {
@@ -184,6 +187,14 @@ describe("Coordinator chat: discovery and pairing", () => {
     expect(screen.getByRole("alert").textContent).toContain("Le code d’appairage n’est pas renvoyé")
     await settle()
     expect(exchanges()).toHaveLength(2)
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it("rejects an unreadable exchange answer without storing anything", async () => {
+    exchange = () => ({ status: 200, body: { credential: "x" } })
+    serve(pairing)
+    await openPage()
+    expect(screen.getByRole("alert").textContent).toContain("Réponse d’appairage illisible")
     expect(sessionStorage.length).toBe(0)
   })
 

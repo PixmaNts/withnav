@@ -1,39 +1,25 @@
 import type { Connection } from "./connection"
 
 /**
- * How the page reaches the Coordinator's WithNav session, per the pilot's discovery contract (2026-12-10):
- * 1. GET /api/coordinator/connect on the prototype's own origin answers {url, pairing_code}: the second loopback
- *    listener that serves WithNav's /v1 router, and a single-use code valid 60 seconds. 404: no coordinator, the page
- *    keeps its proposal chat.
- * 2. POST {code} to <url>/v1/pair/exchange, the same exchange `nav web` does (src/server/pairing.rs): 200
- *    {credential, expires_at} (12 hours), 403 for a used or expired code.
- * 3. Every /v1 request then carries `Authorization: Bearer <credential>`.
- * The credential lives in this tab's sessionStorage only, with the listener it belongs to; the pairing code is never
- * stored, logged or sent twice: a code that failed is dropped and a retry asks for a new one.
+ * How the page reaches the Coordinator's WithNav session, per the pilot's same-origin contract (2026-12-10, replacing
+ * the second-listener design of earlier that day):
+ * 1. GET /api/coordinator/connect answers {pairing_code}: a single-use code valid 60 seconds. 404: no coordinator, the
+ *    page keeps its proposal chat. Any other field (an address) is ignored: everything stays on this page's origin.
+ * 2. POST {code} to the relative /v1/pair/exchange, the same exchange `nav web` does (src/server/pairing.rs): 200
+ *    {credential, expires_at} (12 hours, Cache-Control no-store), 403 for a used or expired code.
+ * 3. Every relative /v1 request then carries `Authorization: Bearer <credential>`.
+ * The credential lives in this tab's sessionStorage only; the pairing code is never stored, logged or sent twice: a code
+ * that failed is dropped and a retry asks for a new one. Not yet confirmed against the real server (2026-12-10).
  */
 
 export const DISCOVERY_PATH = "/api/coordinator/connect"
 const KEY = "assistant-poc.coordinator.credential"
+/** Same origin: every WithNav path is relative to this page. */
+const BASE = ""
 
 export type Endpoint = { base: string; headers: () => HeadersInit }
 export type PairFailure = { kind: "absent" } | { kind: "error"; message: string; uncertain?: boolean }
 export type PairResult = { kind: "ok"; endpoint: Endpoint } | PairFailure
-
-const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"])
-
-/**
- * The listener's origin when the URL is plain http on a loopback host with an explicit port and nothing else (no user
- * info, query, fragment, or path beyond "/"); null otherwise. A remote or https address is refused rather than trusted
- * with the credential.
- */
-export function loopbackBase(raw: unknown): string | null {
-  if (typeof raw !== "string" || raw.length > 200) return null
-  let u: URL
-  try { u = new URL(raw) } catch { return null }
-  if (u.protocol !== "http:" || !LOOPBACK.has(u.hostname) || !u.port) return null
-  if (u.username || u.password || u.search || u.hash || (u.pathname !== "/" && u.pathname !== "")) return null
-  return u.origin
-}
 
 type Stored = { base: string; credential: string; expires_at: string }
 
@@ -58,15 +44,14 @@ const errText = (body: string) => { try { const v = JSON.parse(body); return typ
 export async function pair(): Promise<PairResult> {
   let res: Response
   try { res = await fetch(DISCOVERY_PATH, { cache: "no-store" }) } catch {
-    return { kind: "error", message: "Le prototype ne répond pas : impossible de trouver le coordinateur." }
+    return { kind: "error", message: "Le prototype ne répond pas : impossible d’ouvrir l’accès au coordinateur." }
   }
   if (res.status === 404 || res.status === 405) return { kind: "absent" }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let body: any = null
   try { body = await res.json() } catch { /* reported below */ }
-  if (!res.ok) return { kind: "error", message: `Le prototype n’a pas donné l’adresse du coordinateur (HTTP ${res.status}${typeof body?.error === "string" ? ` : ${body.error}` : ""}).` }
-  const base = loopbackBase(body?.url)
-  if (!base) return { kind: "error", message: "Adresse du coordinateur refusée : seule une adresse http locale (127.0.0.1, localhost, [::1]) avec un port est acceptée." }
+  if (!res.ok) return { kind: "error", message: `Le prototype n’a pas ouvert l’accès au coordinateur (HTTP ${res.status}${typeof body?.error === "string" ? ` : ${body.error}` : ""}).` }
+  const base = BASE
   const held = readStored(base)
   if (held) return { kind: "ok", endpoint: endpoint(base, held) }
   const code = typeof body?.pairing_code === "string" ? body.pairing_code : ""
@@ -75,8 +60,8 @@ export async function pair(): Promise<PairResult> {
   try {
     ex = await fetch(`${base}/v1/pair/exchange`, { method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) })
   } catch {
-    // Unreachable, or refused by the browser's origin policy. The code may have been used: it is not sent again.
-    return { kind: "error", uncertain: true, message: "Le coordinateur ne répond pas, ou refuse cette page (politique d’origine). Le code d’appairage n’est pas renvoyé ; « Réessayer » en demande un nouveau." }
+    // No complete answer: the code may have been used. It is not sent again.
+    return { kind: "error", uncertain: true, message: "Le serveur n’a pas répondu à l’appairage. Le code d’appairage n’est pas renvoyé ; « Réessayer » en demande un nouveau." }
   }
   if (!ex.ok) {
     const detail = errText(await ex.text().catch(() => ""))

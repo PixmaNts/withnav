@@ -14,19 +14,25 @@ import { forgetCredential, getSessionSelector, pair } from "../withnav/bootstrap
 
 type Coordinator = { state: "off" } | { state: "checking" } | { state: "absent" } | { state: "error"; message: string } | { state: "ready"; connection: Connection }
 
+/** Only the capabilities list gates the coordinator: an older server gets no request it doesn't know. */
+export const hasCoordinator = (caps: string[] | null | undefined) => !!caps?.includes("coordinator")
+
 /**
- * The Coordinator chat when it can reach its WithNav session; the proposal chat otherwise. A connection set directly
- * (tests, the dev mock) is used as is. Else, once a session selector exists, the page asks the prototype where the
- * coordinator listens and pairs with it (withnav/bootstrap.ts); a 404 keeps the proposal chat. No selector is set in
- * the shipped page yet, so it makes no discovery request and shows the proposal chat.
+ * The Coordinator chat when the server lists "coordinator" and the page can reach its WithNav session; the proposal
+ * chat otherwise. A connection set directly (tests, the dev mock) is used as is. Else, once a session selector exists,
+ * the page pairs on its own origin (withnav/bootstrap.ts); a 404 keeps the proposal chat. No selector is set in the
+ * shipped page yet, so it makes no pairing request and shows the proposal chat.
  */
 export function Conversation() {
-  const injected = useConnection()
+  const { app } = useStore()
+  const gated = hasCoordinator(app?.capabilities)
+  const connected = useConnection()
+  const injected = gated ? connected : null
   const [co, setCo] = useState<Coordinator>({ state: "off" })
   const [attempt, setAttempt] = useState(0)
   const selector = getSessionSelector()
   useEffect(() => {
-    if (injected || !selector) { setCo({ state: "off" }); return }
+    if (!gated || injected || !selector) { setCo({ state: "off" }); return }
     let live = true
     setCo({ state: "checking" })
     void (async () => {
@@ -39,7 +45,7 @@ export function Conversation() {
       setCo(s.ok ? { state: "ready", connection: s.connection } : { state: "error", message: `Session du coordinateur indisponible : ${s.message}` })
     })()
     return () => { live = false }
-  }, [injected, selector, attempt])
+  }, [gated, injected, selector, attempt])
   // A refused credential is dropped and a new code asked for, on the owner's click only.
   const repair = () => { forgetCredential(); setAttempt((n) => n + 1) }
   if (injected) return <CoordinatorChat connection={injected} />

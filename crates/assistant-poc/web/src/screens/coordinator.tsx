@@ -20,6 +20,12 @@ import { openPermissions, type Item, type Permission, type SessionView, type Too
 import { describeTool, type Lookup } from "../withnav/toolLabel"
 import { useSessionStream, type StreamStatus } from "../withnav/useSessionStream"
 
+/**
+ * The one column the header, the conversation and the composer share, so their left and right edges line up: the
+ * panel's width less 32 px on each side (16 px on a narrow phone), at most 1200 px of content, centred.
+ */
+export const CHAT_COLUMN = "mx-auto w-full max-w-[calc(1200px+4rem)] px-4 @lg:px-8"
+
 /** Three starting points, one per kind of request; a click fills the composer, sending stays the owner's act. */
 export const EXAMPLES = [
   { icon: ChatCircleTextIcon, label: "Une question", text: "Qu’est-ce que tu peux faire pour moi, et qu’est-ce que tu ne fais jamais sans me demander ?" },
@@ -54,8 +60,10 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
   const [stopping, setStopping] = useState(false)
   const seq = useRef(0)
   const input = useRef<HTMLTextAreaElement>(null)
-  const scroller = useRef<HTMLDivElement>(null)
+  // The whole main panel scrolls (its scrollbar at the panel's right edge); this chat only follows it.
+  const root = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
+  const panel = () => root.current?.closest("main") ?? null
   const running = view.activity === "running"
   const waiting = openPermissions(view)
   const replaying = status === "connecting" && view.lastSeq === null
@@ -84,9 +92,22 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
   }, [view])
   useEffect(() => { if (!running) setStopping(false) }, [running])
   useLayoutEffect(() => {
-    const el = scroller.current
+    const el = panel()
     if (el && pinned.current) el.scrollTop = el.scrollHeight
   }, [view, outgoing])
+  // Follows the newest content while the owner is at the bottom; scrolling up to read stops it until they come back.
+  useEffect(() => {
+    const el = panel()
+    if (!el) return
+    const onScroll = () => { pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96 }
+    el.addEventListener("scroll", onScroll, { passive: true })
+    // The app scrolls a newly opened screen to its top after this mounts; the chat opens on its latest message instead.
+    const frame = requestAnimationFrame(() => { el.scrollTop = el.scrollHeight })
+    // Content also grows without a new event (fonts, an unfolded block, the composer growing): stay at the bottom then too.
+    const grow = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => { if (pinned.current) el.scrollTop = el.scrollHeight })
+    if (grow && root.current) grow.observe(root.current)
+    return () => { el.removeEventListener("scroll", onScroll); cancelAnimationFrame(frame); grow?.disconnect() }
+  }, [])
 
   const fill = (t: string) => { setText(t); setFormError(""); requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(t.length, t.length) }) }
   const submit = async () => {
@@ -131,8 +152,9 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
   const empty = !replaying && view.items.length === 0 && outgoing.length === 0
 
   return (
-    <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col px-3 pt-3 pb-3 @lg:px-5 @3xl:px-6 @3xl:pt-5">
-      <header className="flex items-center gap-3 pb-3">
+    <div ref={root} className="flex min-h-full shrink-0 flex-col">
+      <div className="sticky top-0 z-10 bg-background">
+      <header className={cn(CHAT_COLUMN, "flex items-center gap-3 py-3")}>
         <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-xl bg-nav/14 text-nav ring-1 ring-nav/20"><SparkleIcon weight="fill" className="size-5" /></span>
         <div className="flex min-w-0 flex-1 flex-col">
           <h1 className="m-0 font-heading text-lead font-semibold tracking-tight">Coordinateur</h1>
@@ -141,6 +163,8 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
         {onNew && <NewButton creating={creating} blocked={blocked} onStart={() => void startNew()} />}
         <LinkBadge status={status} onRetry={refused && onRepair ? onRepair : reconnect} retryLabel={refused && onRepair ? "Appairer de nouveau" : "Reconnecter"} />
       </header>
+      </div>
+      <div className={CHAT_COLUMN}>
       {newIssue && (
         <div role="alert" className={cn("m-0 mb-2 flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-meta [overflow-wrap:anywhere]", newIssue.kind === "unknown" ? "border-warn/50 bg-warn/8" : "border-destructive/50 bg-destructive/6")}>
           {newIssue.kind === "unknown" ? <QuestionIcon aria-hidden className="size-4 shrink-0 text-warn" /> : <WarningIcon aria-hidden className="size-4 shrink-0 text-destructive" />}
@@ -154,9 +178,9 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
       {stopped && view.activity !== "running" && <p className="m-0 mb-2 rounded-md border bg-muted/60 px-3 py-2 text-meta text-muted-foreground">Conversation arrêtée sur le serveur : son historique est affiché. Un nouveau message sera refusé tant que le serveur ne l’a pas rouverte.</p>}
       {error && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]"><WifiSlashIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />{error}</p>}
 
-      <section ref={scroller} aria-label="Conversation avec le coordinateur" aria-busy={running} tabIndex={0}
-        onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96 }}
-        className="relative -mx-1 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto rounded-lg px-1 py-3 outline-none [mask-image:linear-gradient(to_bottom,transparent,black_0.75rem,black_calc(100%-0.75rem),transparent)] focus-visible:ring-2 focus-visible:ring-ring/50">
+      </div>
+      <section aria-label="Conversation avec le coordinateur" aria-busy={running}
+        className={cn(CHAT_COLUMN, "flex flex-1 flex-col gap-5 py-3")}>
         {replaying ? <Loading rows={3} label="Lecture de la conversation" />
           : empty ? <EmptyState onPick={fill} />
             : <>
@@ -166,7 +190,8 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
       </section>
       <p role="status" className="sr-only">{status_}</p>
 
-      <form className="mt-2 flex flex-col gap-1.5" noValidate onSubmit={(e) => { e.preventDefault(); void submit() }}>
+      <div className="sticky bottom-0 z-10 bg-background">
+      <form className={cn(CHAT_COLUMN, "flex flex-col gap-1.5 pt-2 pb-3")} noValidate onSubmit={(e) => { e.preventDefault(); void submit() }}>
         <Label htmlFor="coordinator-composer" className="sr-only">Message au coordinateur</Label>
         <div className={cn("flex items-end gap-1.5 rounded-2xl border bg-card p-1.5 shadow-xs transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30", formError && "border-destructive")}>
           <Textarea id="coordinator-composer" ref={input} name="message" value={text} rows={1} enterKeyHint="send"
@@ -191,6 +216,7 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
           {running ? "Un message envoyé maintenant sera traité au tour suivant." : "Rien n’est fait sans trace : chaque action apparaît dans la conversation."}
         </p>
       </form>
+      </div>
     </div>
   )
 }
@@ -261,7 +287,7 @@ function EmptyState({ onPick }: { onPick: (t: string) => void }) {
 
 function OwnerBubble({ text, pending, note }: { text: string; pending?: Outgoing["status"]; note?: string }) {
   return (
-    <div className="coord-in flex max-w-[min(86%,36rem)] flex-col items-end gap-1 self-end">
+    <div className="coord-in flex max-w-[min(86%,48rem)] flex-col items-end gap-1 self-end">
       <span className="sr-only">Vous :</span>
       <div className={cn("rounded-2xl rounded-br-md bg-tint px-3.5 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]", pending && "opacity-75")}>{text}</div>
       {pending === "sending" && <span className="text-meta text-muted-foreground">Envoi…</span>}
@@ -308,7 +334,7 @@ function TurnView({ turn, view, connection }: { turn: Turn; view: SessionView; c
               const t = turn.reasoning[part.stepId]
               return t ? <Reasoning key={`r${i}`} text={t} live={turn.status === "running"} /> : null
             }
-            case "text": return <Markdown key={`t${i}`} text={part.text} className={cn("coord-md leading-relaxed [overflow-wrap:anywhere]", turn.status === "running" && i === lastText && i === turn.parts.length - 1 && "coord-streaming")} />
+            case "text": return <Markdown key={`t${i}`} text={part.text} className={cn("coord-md max-w-[90ch] leading-relaxed [overflow-wrap:anywhere]", turn.status === "running" && i === lastText && i === turn.parts.length - 1 && "coord-streaming")} />
             case "tools": return <ToolGroup key={`c${i}`} calls={part.calls.map((id) => view.tools[id]).filter((c): c is ToolCall => c !== undefined)} />
             case "permission": {
               const perm = view.permissions[part.requestId]

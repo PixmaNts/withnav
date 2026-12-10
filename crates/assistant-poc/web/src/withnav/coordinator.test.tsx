@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { App } from "../app"
+import { CHAT_COLUMN } from "../screens/coordinator"
 import { Markdown, safeHref } from "../lib/markdown"
 import { setConnection } from "./connection"
 import { DISCOVERY_PATH } from "./bootstrap"
@@ -484,6 +485,22 @@ describe("Coordinator chat: WithNav event stream", () => {
 // ── Conversation ────────────────────────────────────────────────────────────────────────────────────────────────
 
 describe("Coordinator chat: conversation", () => {
+  it("scrolls with the main panel: no scroll box of its own, one column for header, conversation and composer", async () => {
+    serve()
+    await openChat(scenario())
+    const main = screen.getByRole("main")
+    const header = main.querySelector("header")!
+    const form = main.querySelector("form")!
+    for (const el of [header, log(), form]) {
+      expect(el.className).toContain(CHAT_COLUMN)
+      expect(el.className).not.toMatch(/overflow-(y-)?auto|overflow-(y-)?scroll/)
+    }
+    expect(log().closest("main")).toBe(main)
+    expect(main.className).toContain("overflow-auto")
+    expect(CHAT_COLUMN).toContain("max-w-[calc(1200px+4rem)]")
+    expect(CHAT_COLUMN).toContain("@lg:px-8")
+  })
+
   it("shows three examples on an empty session; a click fills the composer and sends nothing", async () => {
     serve()
     await openChat()

@@ -736,12 +736,57 @@ describe("Coordinator chat: workflow proposal", () => {
     }
   })
 
-  it("names the prototype's own tools in plain French, keeping the exact name", async () => {
+  it("folds every tool row to a French label and summary; the raw name and arguments only when unfolded", async () => {
     serve()
-    await openChat(scenario())
-    expect(log().textContent).toContain("Lire les mails")
-    expect(log().textContent).toContain("mail_read")
-    expect(log().textContent).toContain("Transformer des données")
+    await openChat([
+      envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
+      envelope(2, "tool.pre_call", toolPre("a", "mcp__poc__mail_read", { days: 7, limit: 20 })),
+      envelope(3, "tool.post_call", toolPost("a", "mcp__poc__mail_read", "ok", "12 mails")),
+      envelope(4, "tool.pre_call", toolPre("b", "mcp__thunderbird__getMessage", { messageId: "<SECRET-ID@example.com>", folderPath: "imap://owner@mail.example/INBOX" })),
+      envelope(5, "tool.pre_call", toolPre("c", "mcp__other__frobnicate", { token: "sk-should-not-show" })),
+    ])
+    const rows = [...log().querySelectorAll("details:not(details details)")] as HTMLDetailsElement[]
+    expect(rows).toHaveLength(3)
+    const folded = rows.map((r) => r.querySelector(":scope > summary")!.textContent ?? "")
+    expect(folded[0]).toContain("Lecture des mails")
+    expect(folded[0]).toContain("7 derniers jours · 20 au plus")
+    expect(folded[1]).toContain("Lecture d’un mail")
+    expect(folded[2]).toContain("Action")
+    for (const f of folded) expect(f).not.toMatch(/mcp__|mail_read|getMessage|frobnicate|SECRET-ID|imap:|sk-should/)
+    // Unfolded: the exact name and the arguments, as text.
+    rows[2].open = true
+    expect(rows[2].textContent).toContain("mcp__other__frobnicate")
+    expect(rows[2].textContent).toContain("sk-should-not-show")
+    expect(rows[2].querySelector("code")?.textContent).toBe("mcp__other__frobnicate")
+  })
+
+  it("shows the prototype's task and workflow names for their ids, never the ids", async () => {
+    serve(undefined, { ...STATE, tasks: [{ id: "task-77", title: "Payer Acme", status: "open" }], workflows: [{ id: "wf-9", name: "Factures", kind: "invoice", schema: null, steps: [] }] })
+    await openChat([
+      envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
+      envelope(2, "tool.pre_call", toolPre("a", "mcp__poc__task_done", { task_id: "task-77" })),
+      envelope(3, "tool.pre_call", toolPre("b", "mcp__poc__workflow_disable", { workflow_id: "wf-9" })),
+      envelope(4, "tool.pre_call", toolPre("c", "mcp__poc__task_reopen", { task_id: "task-unknown" })),
+    ])
+    const folded = [...log().querySelectorAll("details:not(details details) > summary")].map((x) => x.textContent ?? "")
+    expect(folded[0]).toContain("Clôture d’une tâche« Payer Acme »")
+    expect(folded[1]).toContain("Mise en pause d’un workflow« Factures »")
+    expect(folded[2]).toContain("Réouverture d’une tâcheUne tâche")
+    expect(folded.join(" ")).not.toMatch(/task-77|wf-9|task-unknown/)
+  })
+
+  it("renders the prototype's prefixed proposal tool as a card, not the same name from another server", async () => {
+    const turn = (name: string) => [
+      envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
+      envelope(2, "tool.pre_call", toolPre("p", name, { message: "x" })), envelope(3, "tool.post_call", toolPost("p", name, "ok", PROPOSAL_OUTPUT)),
+    ]
+    serve()
+    await openChat(turn("mcp__poc__workflow_propose"))
+    expect(screen.getByRole("article", { name: "Proposition de workflow : Tâche pour chaque facture" })).toBeTruthy()
+    cleanup()
+    serve()
+    await openChat(turn("mcp__other__workflow_propose"))
+    expect(screen.queryByRole("article", { name: /Proposition de workflow/ })).toBeNull()
   })
 })
 

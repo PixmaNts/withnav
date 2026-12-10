@@ -285,6 +285,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "assistant-poc-coordinator"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assistant-poc-model",
+ "axum",
+ "directories",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "wiremock",
+ "withnav",
+]
+
+[[package]]
 name = "assistant-poc-engine"
 version = "0.1.0"
 dependencies = [

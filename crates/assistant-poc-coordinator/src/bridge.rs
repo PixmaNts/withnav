@@ -281,39 +281,35 @@ fn workflow_args() -> Value {
 const SPECS: [Spec; 10] = [
     Spec {
         name: "state",
-        description: "L'état courant du prototype : workflows, tâches, notifications, mails lus, \
-            trace. Ne change rien.",
+        description: "Reads the prototype's current state: workflows, tasks, notifications, processed mail and trace. Does not change state.",
         read_only: true,
         properties: no_args,
         required: &[],
     },
     Spec {
         name: "mail_read",
-        description: "Lit les mails récents de Thunderbird (lecture seule côté boîte), les fait \
-            classer par le modèle et les enregistre dans l'état du prototype.",
+        description: "Reads recent Thunderbird mail (mailbox read only), calls the model to classify it, and writes the results to the prototype's local state.",
         read_only: false,
         properties: read_args,
         required: &["days", "limit"],
     },
     Spec {
         name: "mail_ask",
-        description: "Pose une question au modèle sur les mails déjà enregistrés ; la réponse \
-            cite les mails utilisés. N'enregistre rien.",
+        description: "Calls the model to answer a question about mail already stored in the prototype's local state, citing the mail used. Does not write state.",
         read_only: true,
         properties: question_args,
         required: &["question"],
     },
     Spec {
         name: "workflow_list",
-        description: "Les workflows approuvés, avec leur état activé ou non. Ne change rien.",
+        description: "Reads approved workflows and whether each is enabled. Does not change state.",
         read_only: true,
         properties: no_args,
         required: &[],
     },
     Spec {
         name: "workflow_propose",
-        description: "Demande au modèle du prototype une proposition de workflow. La proposition \
-            reste en attente : seul le propriétaire l'approuve ou la refuse, dans la page.",
+        description: "Calls the prototype's model to create a workflow proposal. It only creates a pending proposal; it does not activate or approve it. Only the owner can approve or refuse it in the page.",
         read_only: false,
         properties: message_args,
         required: &["message"],
@@ -490,4 +486,26 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         return false;
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SPECS, tool};
+
+    #[test]
+    fn permission_relevant_tool_descriptions_and_hints_are_truthful() {
+        for (name, description, read_only) in [
+            ("state", "Does not change state", true),
+            ("mail_read", "calls the model to classify it, and writes the results", false),
+            ("mail_ask", "Does not write state", true),
+            ("workflow_list", "Does not change state", true),
+            ("workflow_propose", "only creates a pending proposal; it does not activate or approve it", false),
+        ] {
+            let spec = SPECS.iter().find(|spec| spec.name == name).unwrap();
+            assert!(spec.description.contains(description), "{name}: {}", spec.description);
+            assert_eq!(spec.read_only, read_only, "{name}");
+            let exposed = tool(spec);
+            assert_eq!(exposed.annotations.unwrap().read_only_hint, Some(read_only), "{name}");
+        }
+    }
 }

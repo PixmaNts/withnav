@@ -193,6 +193,10 @@ impl CoordinatorDirs {
     }
 }
 
+/// The coordinator agent's own model name, at the same endpoint and with the same key as
+/// `ASSISTANT_POC_MODEL`. Unset, the coordinator runs on `ASSISTANT_POC_MODEL`.
+pub const COORDINATOR_MODEL_ENV: &str = "ASSISTANT_POC_COORDINATOR_MODEL";
+
 /// The prototype's model variables (`ASSISTANT_POC_MODEL_URL`, `ASSISTANT_POC_MODEL`) turned
 /// into a WithNav model catalogue. The key stays in `ASSISTANT_POC_API_KEY`: the catalogue only
 /// names that variable, and the harness reads it when it sends a request.
@@ -200,7 +204,11 @@ impl CoordinatorDirs {
 pub struct ModelBridge {
     /// The provider base URL, the prototype's URL without its `/chat/completions`.
     pub base_url: String,
+    /// The prototype's own model (`ASSISTANT_POC_MODEL`), the one that reads mail.
     pub model: String,
+    /// The coordinator agent's model (`ASSISTANT_POC_COORDINATOR_MODEL`) on the same provider;
+    /// `None` runs the coordinator on [`Self::model`].
+    pub coordinator: Option<String>,
     /// The owner's System One decision model, see [`InstinctBridge`]; `None` leaves the
     /// catalogue without one.
     pub instinct: Option<InstinctBridge>,
@@ -303,6 +311,10 @@ impl ModelBridge {
             (Some(url), Some(model)) => Self::new(&url, &model)?,
             _ => return Ok(None),
         };
+        let bridge = match env_value(COORDINATOR_MODEL_ENV) {
+            Some(model) => bridge.with_coordinator(&model)?,
+            None => bridge,
+        };
         Ok(Some(match InstinctBridge::from_env()? {
             Some(instinct) => bridge.with_instinct(instinct),
             None => bridge,
@@ -328,32 +340,59 @@ impl ModelBridge {
         Ok(Self {
             base_url: base.to_owned(),
             model: model.trim().to_owned(),
+            coordinator: None,
             instinct: None,
         })
     }
 
-    /// The model's alias in [`Self::catalog`].
+    /// Runs the coordinator agent on `model`, served by the same endpoint and key as
+    /// [`Self::model`]; a blank name is refused rather than read as "no coordinator model".
+    pub fn with_coordinator(mut self, model: &str) -> anyhow::Result<Self> {
+        if model.trim().is_empty() {
+            bail!("{COORDINATOR_MODEL_ENV} names no model");
+        }
+        self.coordinator = Some(model.trim().to_owned());
+        Ok(self)
+    }
+
+    /// The prototype model's alias in [`Self::catalog`].
     pub fn alias(&self) -> String {
         format!("{PROVIDER}/{}", self.model)
     }
 
-    /// The catalogue: one provider whose key is read from `ASSISTANT_POC_API_KEY`, one chat
-    /// model, and the owner's decision model on its own provider when [`Self::instinct`] is set.
+    /// The alias the coordinator agent runs on: its own model when one is set, else
+    /// [`Self::alias`].
+    pub fn coordinator_alias(&self) -> String {
+        match &self.coordinator {
+            Some(model) => format!("{PROVIDER}/{model}"),
+            None => self.alias(),
+        }
+    }
+
+    /// The catalogue: one provider whose key is read from `ASSISTANT_POC_API_KEY`, its chat
+    /// models (the prototype's, and the coordinator's when [`Self::coordinator`] is set), and
+    /// the owner's decision model on its own provider when [`Self::instinct`] is set.
     pub fn catalog(&self) -> Value {
+        let chat = |model: &str| {
+            json!({
+                "provider": PROVIDER,
+                "model": model,
+                "context_window": BRIDGED_CONTEXT_WINDOW,
+                "supports_tools": true,
+                "variants": {},
+            })
+        };
         let mut catalog = json!({
             "providers": {PROVIDER: {
                 "base_url": self.base_url,
                 "api_key_env": assistant_poc_model::KEY_ENV,
                 "headers": {},
             }},
-            "models": {self.alias(): {
-                "provider": PROVIDER,
-                "model": self.model,
-                "context_window": BRIDGED_CONTEXT_WINDOW,
-                "supports_tools": true,
-                "variants": {},
-            }},
+            "models": {self.alias(): chat(&self.model)},
         });
+        if let Some(model) = &self.coordinator {
+            catalog["models"][self.coordinator_alias()] = chat(model);
+        }
         if let Some(instinct) = &self.instinct {
             catalog["providers"][INSTINCT_PROVIDER] = json!({
                 "base_url": instinct.base_url,

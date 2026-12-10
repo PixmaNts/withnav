@@ -9,8 +9,8 @@ use anyhow::{Context, bail};
 use assistant_poc_coordinator::bridge::{self, BridgeLink};
 use assistant_poc_coordinator::capabilities::Undeclared;
 use assistant_poc_coordinator::{
-    Coordinator, CoordinatorDirs, INSTINCT_URL_ENV, InstinctBridge, ModelBridge,
-    instinct_unavailable,
+    COORDINATOR_MODEL_ENV, Coordinator, CoordinatorDirs, INSTINCT_URL_ENV, InstinctBridge,
+    ModelBridge, instinct_unavailable,
 };
 use withnav::server::owner::{OwnerLock, OwnerPaths, PROTOCOL, Record, generate_token};
 
@@ -61,6 +61,10 @@ async fn serve() -> anyhow::Result<()> {
                 dirs.models_path().display(),
                 assistant_poc_model::KEY_ENV
             );
+            eprintln!(
+                "assistant-poc-coordinator: the coordinator runs on {}",
+                bridge.coordinator_alias()
+            );
         }
         None if !dirs.models_path().exists() => eprintln!(
             "assistant-poc-coordinator: no model configured; set {} and {} (key in {})",
@@ -69,6 +73,15 @@ async fn serve() -> anyhow::Result<()> {
             assistant_poc_model::KEY_ENV
         ),
         None => {}
+    }
+    if bridge.is_none()
+        && std::env::var(COORDINATOR_MODEL_ENV).is_ok_and(|model| !model.trim().is_empty())
+    {
+        eprintln!(
+            "assistant-poc-coordinator: {COORDINATOR_MODEL_ENV} ignored: the coordinator model \
+             joins the catalogue written from {}",
+            assistant_poc_model::URL_ENV
+        );
     }
     if bridge.is_none() && InstinctBridge::from_env()?.is_some() {
         eprintln!(
@@ -104,7 +117,7 @@ async fn serve() -> anyhow::Result<()> {
     let bind = SocketAddr::from(([127, 0, 0, 1], port));
     let token = generate_token()?;
     let cache = Arc::new(withnav::provider::openai::ClientCache::new());
-    let model = bridge.as_ref().map(ModelBridge::alias);
+    let model = bridge.as_ref().map(ModelBridge::coordinator_alias);
     // The prototype's read-only tools, served by its own process (port ASSISTANT_POC_PORT,
     // 8790 by default) behind the bridge token both processes read from the 0600 file.
     let poc_port = match std::env::var(POC_PORT_ENV) {

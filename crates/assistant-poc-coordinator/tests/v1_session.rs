@@ -29,6 +29,12 @@ struct Fixture {
 
 impl Fixture {
     async fn start(provider: &MockServer) -> Self {
+        Self::start_with(provider, None).await
+    }
+
+    /// `coordinator_model`: the coordinator's own model name at the same endpoint, as
+    /// `ASSISTANT_POC_COORDINATOR_MODEL` sets it; `None` is the single-model configuration.
+    async fn start_with(provider: &MockServer, coordinator_model: Option<&str>) -> Self {
         let root_dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(root_dir.path()).unwrap();
         let dirs = CoordinatorDirs {
@@ -42,6 +48,10 @@ impl Fixture {
             "fake-model",
         )
         .unwrap();
+        let bridge = match coordinator_model {
+            Some(model) => bridge.with_coordinator(model).unwrap(),
+            None => bridge,
+        };
         bridge.write(&dirs).unwrap();
         // The bridged catalogue reads its key from the environment; a test must not set a
         // process variable, so the fake key goes to this temporary home's auth store instead.
@@ -53,7 +63,7 @@ impl Fixture {
             &dirs,
             bind,
             token.clone(),
-            Some(bridge.alias()),
+            Some(bridge.coordinator_alias()),
             Arc::new(withnav::provider::openai::ClientCache::new()),
         )
         .unwrap();
@@ -522,6 +532,64 @@ fn the_model_bridge_names_the_key_variable_and_refuses_an_unknown_url() {
     assert!(!catalog.contains("api_key\""), "{catalog}");
     assert!(ModelBridge::new("http://127.0.0.1:9/v1", "m").is_err());
     assert!(ModelBridge::new("http://127.0.0.1:9/v1/chat/completions", " ").is_err());
+    // Without a coordinator model the coordinator runs on the one bridged model.
+    assert_eq!(bridge.coordinator_alias(), "assistant-poc/m");
+}
+
+// Given the bridged mail model and a separate coordinator model at the same endpoint
+// When the catalogue is built
+// Then both chat models are in it on the one provider and key variable, the coordinator alias
+//   names the coordinator model, the mail model keeps its alias, and a blank name is refused
+#[test]
+fn a_coordinator_model_joins_the_catalogue_beside_the_mail_model() {
+    let bridge = ModelBridge::new("http://127.0.0.1:9/v1/chat/completions", "mail")
+        .unwrap()
+        .with_coordinator(" strong ")
+        .unwrap();
+    assert_eq!(bridge.alias(), "assistant-poc/mail");
+    assert_eq!(bridge.coordinator_alias(), "assistant-poc/strong");
+    let catalog = bridge.catalog();
+    for (alias, model) in [
+        ("assistant-poc/mail", "mail"),
+        ("assistant-poc/strong", "strong"),
+    ] {
+        let entry = &catalog["models"][alias];
+        assert_eq!(entry["model"], model, "{catalog}");
+        assert_eq!(entry["provider"], "assistant-poc", "{catalog}");
+        assert_eq!(entry["supports_tools"], true, "{catalog}");
+    }
+    assert_eq!(
+        catalog["providers"].as_object().unwrap().len(),
+        1,
+        "{catalog}"
+    );
+    assert!(
+        ModelBridge::new("http://127.0.0.1:9/v1/chat/completions", "mail")
+            .unwrap()
+            .with_coordinator("  ")
+            .is_err()
+    );
+}
+
+// Given a coordinator whose catalogue holds a mail model and a separate coordinator model
+// When the owner talks to it
+// Then the request goes to the coordinator model, not the mail model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_runs_on_its_own_model_when_one_is_set() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(says("Bonjour."))
+        .mount(&provider)
+        .await;
+    let fixture = Fixture::start_with(&provider, Some("fake-coordinator-model")).await;
+    let id = fixture.create_session().await;
+    fixture.say(&id, "Bonjour").await;
+    fixture.events(&id, |f| has(f, "turn.end")).await;
+    let requests = chat_requests(&provider).await;
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0].0["model"], "fake-coordinator-model");
+    fixture.stop().await;
 }
 
 // Given the owner's decision model opted in beside the chat model

@@ -695,10 +695,62 @@ async fn declared_outputs_commit_with_their_node_result_and_never_twice() {
     // A second write of the same output is refused, and its node result and position with it.
     let mut second = request("worker", 1, "second", "third", 30);
     second.outputs = vec![output("false")];
-    assert!(store.checkpoint(second, clock.clone()).await.is_err());
+    let error = store.checkpoint(second, clock.clone()).await.unwrap_err();
+    assert!(
+        matches!(error, CheckpointError::Store(StoreError::Sqlite(rusqlite::Error::SqliteFailure(ref e, _))) if e.code == ErrorCode::ConstraintViolation && e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE),
+        "{error:?}"
+    );
     assert_eq!(outputs(), written);
     assert_eq!(
         snapshot(&observer),
         ("second".into(), 0, 40, vec!["first".into()])
     );
+}
+
+#[tokio::test]
+async fn a_checkpoint_outside_its_fence_writes_no_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let writer = seeded_database(&path);
+    writer
+        .execute_batch(include_str!("../migrations/output_per_run.sql"))
+        .unwrap();
+    let store = Store::start_writer(path.clone(), writer, 4).unwrap();
+    let observer = open_reader(&path).unwrap();
+    let clock = Arc::new(ControlledClock {
+        now: AtomicI64::new(10),
+        calls: AtomicUsize::new(0),
+    });
+    let with_output = |generation: u64| {
+        let mut request = request("worker", generation, "first", "second", 40);
+        request.outputs = vec![NodeOutput {
+            name: "matched".into(),
+            value: "true".into(),
+            triggering_time: 7,
+        }];
+        request
+    };
+    let count = || -> i64 {
+        observer
+            .query_row("SELECT count(*) FROM output", [], |r| r.get(0))
+            .unwrap()
+    };
+    // A superseded generation, then the right one after its claim expired (expiry 100).
+    assert_eq!(
+        store
+            .checkpoint(with_output(2), clock.clone())
+            .await
+            .unwrap(),
+        CheckpointOutcome::StaleFence
+    );
+    clock.now.store(100, Ordering::SeqCst);
+    assert_eq!(
+        store
+            .checkpoint(with_output(1), clock.clone())
+            .await
+            .unwrap(),
+        CheckpointOutcome::StaleFence
+    );
+    assert_eq!(count(), 0);
+    assert_eq!(snapshot(&observer), ("first".into(), 0, 50, vec![]));
 }

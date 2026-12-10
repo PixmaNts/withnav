@@ -109,7 +109,13 @@ async fn an_endless_run_stops_at_the_timeout_and_leaves_no_process() {
 }
 
 #[tokio::test]
+// KDE notifies the desktop on every user-scope OOM kill; run this deliberately, not in the default suite.
+#[ignore = "causes a desktop OOM notification; requires ASSISTANT_POC_N1_OOM_TEST=1"]
 async fn a_run_over_its_memory_cap_is_killed() {
+    if std::env::var("ASSISTANT_POC_N1_OOM_TEST").as_deref() != Ok("1") {
+        eprintln!("memory-cap test skipped: set ASSISTANT_POC_N1_OOM_TEST=1 to run it");
+        return;
+    }
     let sandbox = sandbox().await;
     let unit = unit();
     let outcome = sandbox

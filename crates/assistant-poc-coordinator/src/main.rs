@@ -6,11 +6,14 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
+use assistant_poc_coordinator::bridge::{self, BridgeLink};
 use assistant_poc_coordinator::{Coordinator, CoordinatorDirs, ModelBridge};
 use withnav::server::owner::{OwnerLock, OwnerPaths, PROTOCOL, Record, generate_token};
 
 const PORT_ENV: &str = "ASSISTANT_POC_COORDINATOR_PORT";
 const DEFAULT_PORT: u16 = 8791;
+const POC_PORT_ENV: &str = "ASSISTANT_POC_PORT";
+const DEFAULT_POC_PORT: u16 = 8790;
 
 #[tokio::main]
 async fn main() {
@@ -76,7 +79,18 @@ async fn serve() -> anyhow::Result<()> {
     let token = generate_token()?;
     let cache = Arc::new(withnav::provider::openai::ClientCache::new());
     let model = bridge.as_ref().map(ModelBridge::alias);
-    let coordinator = Coordinator::start(&dirs, bind, token.clone(), model, cache)?;
+    // The prototype's read-only tools, served by its own process (port ASSISTANT_POC_PORT,
+    // 8790 by default) behind the bridge token both processes read from the 0600 file.
+    let poc_port = match std::env::var(POC_PORT_ENV) {
+        Ok(raw) => raw
+            .trim()
+            .parse::<u16>()
+            .with_context(|| format!("{POC_PORT_ENV} must be a port number"))?,
+        Err(_) => DEFAULT_POC_PORT,
+    };
+    let link = BridgeLink::new(poc_port, bridge::load_or_create_token(&dirs)?)?;
+    let coordinator =
+        Coordinator::start_with_bridge(&dirs, bind, token.clone(), model, cache, &link)?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("cannot listen on {bind}"))?;

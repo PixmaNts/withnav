@@ -8,6 +8,7 @@
 //! layer that refuses a session outside the coordinator's workspace and the per-session
 //! permission bypass.
 
+pub mod bridge;
 pub mod proxy;
 
 use std::net::SocketAddr;
@@ -50,7 +51,8 @@ Garde exacts les noms, montants et dates.";
 /// The registry tools a coordinator session may hold. Each one still goes through WithNav's
 /// permission decision: with no rule a write, an edit, a command, a fetch or any access outside
 /// the workspace asks the owner. `task` (subagents) is left out until a coordinator subagent
-/// roster exists; the prototype's own capabilities join as MCP tools once they are served.
+/// roster exists. The prototype's read-only capabilities join as MCP tools when the coordinator
+/// is started with a bridge ([`Coordinator::start_with_bridge`], [`bridge::wire_names`]).
 pub const TOOLS: [&str; 9] = [
     "read", "write", "edit", "grep", "glob", "fetch", "bash", "ask", "skill",
 ];
@@ -333,6 +335,31 @@ impl Coordinator {
         model: Option<String>,
         cache: Arc<ClientCache>,
     ) -> anyhow::Result<Self> {
+        Self::start_inner(dirs, bind, token, model, cache, None)
+    }
+
+    /// [`Self::start`] with the prototype's MCP bridge declared through WithNav's MCP manager:
+    /// its tools join the ceiling and, like every other tool, run only after WithNav's
+    /// permission decision (no rule means the owner is asked; a refusal is final).
+    pub fn start_with_bridge(
+        dirs: &CoordinatorDirs,
+        bind: SocketAddr,
+        token: String,
+        model: Option<String>,
+        cache: Arc<ClientCache>,
+        bridge: &bridge::BridgeLink,
+    ) -> anyhow::Result<Self> {
+        Self::start_inner(dirs, bind, token, model, cache, Some(bridge))
+    }
+
+    fn start_inner(
+        dirs: &CoordinatorDirs,
+        bind: SocketAddr,
+        token: String,
+        model: Option<String>,
+        cache: Arc<ClientCache>,
+        bridge: Option<&bridge::BridgeLink>,
+    ) -> anyhow::Result<Self> {
         if !bind.ip().is_loopback() {
             bail!("the coordinator only listens on loopback, not {bind}");
         }
@@ -342,12 +369,25 @@ impl Coordinator {
         prepare_settings(dirs)?;
         let workspace = std::fs::canonicalize(&dirs.workspace)
             .with_context(|| format!("cannot resolve {}", dirs.workspace.display()))?;
-        let service = Service::with_composition(
-            dirs.session_config(),
-            Arc::new(NoHooks),
-            composition(model),
-            cache,
-        )?;
+        let mut host = composition(model);
+        let service = match bridge {
+            None => {
+                Service::with_composition(dirs.session_config(), Arc::new(NoHooks), host, cache)?
+            }
+            Some(bridge) => {
+                let scope = bridge.scope()?;
+                if let ToolCeiling::Only(names) = &mut Arc::make_mut(&mut host).tools {
+                    names.extend(bridge::wire_names());
+                }
+                Service::with_composition_and_mcp(
+                    dirs.session_config(),
+                    Arc::new(NoHooks),
+                    host,
+                    cache,
+                    scope,
+                )?
+            }
+        };
         let http = HttpConfig {
             bind,
             allow_non_loopback: false,
@@ -391,8 +431,9 @@ impl Coordinator {
 }
 
 /// The coordinator's narrowing of WithNav's routes: a session is created or resumed only in
-/// `workspace`, and the per-session permission bypass (its route and its `/bypass` command) is
-/// refused, so a write always reaches WithNav's rules and the owner's answer.
+/// `workspace`, the per-session permission bypass (its route and its `/bypass` command) is
+/// refused, so a write always reaches WithNav's rules and the owner's answer, and the direct
+/// MCP routes (`/v1/mcp/{server}/...`) are refused, so an MCP tool runs only in a session.
 pub fn guard(router: Router, workspace: PathBuf) -> Router {
     let workspace = Arc::new(workspace);
     router.layer(middleware::from_fn(move |request: Request, next: Next| {
@@ -402,6 +443,11 @@ pub fn guard(router: Router, workspace: PathBuf) -> Router {
 }
 
 async fn check(request: Request, next: Next, workspace: &Path) -> Response {
+    // A direct MCP call or resource read would reach the bridge without a session's
+    // permission decision; only the status listing stays open.
+    if request.uri().path().starts_with("/v1/mcp/") {
+        return refuse("the coordinator's MCP tools run only inside a session");
+    }
     if request.method() != Method::POST {
         return next.run(request).await;
     }

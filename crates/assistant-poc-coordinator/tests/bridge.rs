@@ -1,0 +1,439 @@
+//! The prototype's MCP bridge, end to end: a prototype `App` (on a temporary state file, with a
+//! fake model) serves its read-only tools on a loopback socket; a coordinator started with the
+//! bridge reaches them through WithNav's MCP manager, inside a `/v1` session driven by a
+//! scripted fake model, and only after the owner's answer to WithNav's permission request.
+//! Every directory is temporary: no owner data, no real model, no real credential.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use assistant_poc_app::test_support::{Harness, NOW};
+use assistant_poc_coordinator::bridge::{self, BridgeLink};
+use assistant_poc_coordinator::{Coordinator, CoordinatorDirs, ModelBridge};
+use serde_json::{Value, json};
+use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const FAKE_KEY: &str = "fake-test-key-not-a-credential";
+/// A workflow name only the prototype's `App` holds: seeing it in a tool result proves the
+/// result was read from that instance.
+const MARKER: &str = "Marqueur-du-pont-7Q4";
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    harness: Harness,
+    workspace: PathBuf,
+    base: String,
+    token: String,
+    poc_base: String,
+    bridge_token: String,
+    poc_port: u16,
+}
+
+impl Fixture {
+    async fn start(provider: &MockServer) -> Self {
+        let root_dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_dir.path()).unwrap();
+        let dirs = CoordinatorDirs {
+            config_dir: root.join("config"),
+            data_dir: root.join("data"),
+            workspace: root.join("assistant"),
+        };
+        dirs.create().unwrap();
+
+        // The prototype side: its App, and the bridge over that same instance.
+        let harness = Harness::new(&root.join("state.sqlite3"), NOW).await;
+        let bridge_token = bridge::load_or_create_token(&dirs).unwrap();
+        let poc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let poc_port = poc_listener.local_addr().unwrap().port();
+        let poc_router = bridge::router(harness.app.clone(), bridge_token.clone(), poc_port);
+        tokio::spawn(async move { axum::serve(poc_listener, poc_router).await });
+
+        // The coordinator side, which reads the same token file.
+        let model = ModelBridge::new(
+            &format!("{}/v1/chat/completions", provider.uri()),
+            "fake-model",
+        )
+        .unwrap();
+        model.write(&dirs).unwrap();
+        withnav::provider::auth::set_key(&dirs.config_dir, "assistant-poc", FAKE_KEY).unwrap();
+        let link = BridgeLink::new(poc_port, bridge::load_or_create_token(&dirs).unwrap()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bind = listener.local_addr().unwrap();
+        let token = withnav::server::owner::generate_token().unwrap();
+        let coordinator = Coordinator::start_with_bridge(
+            &dirs,
+            bind,
+            token.clone(),
+            Some(model.alias()),
+            Arc::new(withnav::provider::openai::ClientCache::new()),
+            &link,
+        )
+        .unwrap();
+        let workspace = coordinator.workspace().to_path_buf();
+        tokio::spawn(coordinator.serve(listener, std::future::pending()));
+        let fixture = Self {
+            _root: root_dir,
+            harness,
+            workspace,
+            base: format!("http://{bind}"),
+            token,
+            poc_base: format!("http://127.0.0.1:{poc_port}"),
+            bridge_token,
+            poc_port,
+        };
+        fixture.wait_bridge_ready().await;
+        fixture
+    }
+
+    fn client(&self) -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
+
+    fn post(&self, route: &str, body: &Value) -> reqwest::RequestBuilder {
+        self.client()
+            .post(format!("{}{route}", self.base))
+            .bearer_auth(&self.token)
+            .json(body)
+    }
+
+    async fn wait_bridge_ready(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let status: Value = self
+                .client()
+                .get(format!("{}/v1/mcp", self.base))
+                .bearer_auth(&self.token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let server = status["servers"]
+                .as_array()
+                .and_then(|s| s.iter().find(|s| s["server_id"] == bridge::SERVER).cloned());
+            if let Some(server) = &server
+                && server["state"] == "ready"
+            {
+                assert_eq!(server["tool_count"], 2, "{server}");
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the bridge never became ready: {status}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn create_session(&self) -> String {
+        let response = self
+            .post("/v1/sessions", &json!({"workspace": self.workspace}))
+            .send()
+            .await
+            .unwrap();
+        let body: Value = response.json().await.unwrap();
+        body["session_id"].as_str().unwrap().to_owned()
+    }
+
+    async fn say(&self, id: &str, text: &str) {
+        let response = self
+            .post(
+                &format!("/v1/sessions/{id}/messages"),
+                &json!({"target_actor_id": "agent:main", "mode": "next-turn",
+                        "content": [{"type": "text", "text": text}]}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{:?}", response.text().await);
+    }
+
+    async fn events(
+        &self,
+        id: &str,
+        until: impl Fn(&[(String, Value)]) -> bool,
+    ) -> Vec<(String, Value)> {
+        let mut response = self
+            .client()
+            .get(format!("{}/v1/sessions/{id}/events", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let mut buffer = String::new();
+        let mut frames = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let chunk = tokio::time::timeout_at(deadline, response.chunk())
+                .await
+                .unwrap_or_else(|_| panic!("no expected event in time: {frames:?}"))
+                .unwrap()
+                .unwrap_or_else(|| panic!("stream ended early: {frames:?}"));
+            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            while let Some(end) = buffer.find("\n\n") {
+                let raw: String = buffer.drain(..end + 2).collect();
+                let data: String = raw
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("data:"))
+                    .map(str::trim)
+                    .collect();
+                if let Ok(value) = serde_json::from_str::<Value>(&data)
+                    && let Some(kind) = value["kind"].as_str()
+                {
+                    frames.push((kind.to_owned(), value.clone()));
+                    if until(&frames) {
+                        return frames;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs one turn whose model calls `tool`, answers WithNav's permission request with
+    /// `decision`, and returns the permission request and the tool message the model got back.
+    async fn turn(
+        &self,
+        provider: &MockServer,
+        marker: &str,
+        tool: &str,
+        decision: &str,
+    ) -> (Value, String) {
+        let id = self.create_session().await;
+        self.say(&id, marker).await;
+        let frames = self
+            .events(&id, |f| {
+                has(f, "permission.requested") || has(f, "turn.end")
+            })
+            .await;
+        let asked = frames
+            .iter()
+            .find(|(kind, _)| kind == "permission.requested")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("{tool}: no permission asked: {frames:?}"));
+        assert!(!has(&frames, "tool.post_call"), "{frames:?}");
+        let request_id = asked["payload"]["request_id"].as_str().unwrap();
+        let answered = self
+            .post(
+                &format!("/v1/sessions/{id}/permissions/{request_id}"),
+                &json!({"decision": decision}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert!(answered.status().is_success(), "{}", answered.status());
+        self.events(&id, |f| has(f, "turn.end")).await;
+        let tool_message = chat_requests(provider)
+            .await
+            .iter()
+            .filter(|r| r.to_string().contains(marker))
+            .flat_map(|r| r["messages"].as_array().cloned().unwrap_or_default())
+            .find(|m| m["role"] == "tool")
+            .map(|m| m["content"].to_string())
+            .unwrap_or_else(|| panic!("{tool}: no tool result reached the model"));
+        (asked, tool_message)
+    }
+}
+
+fn has(frames: &[(String, Value)], kind: &str) -> bool {
+    frames.iter().any(|(k, _)| k == kind)
+}
+
+fn sse(chunk: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(
+        format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+        "text/event-stream",
+    )
+}
+
+fn says(text: &str) -> ResponseTemplate {
+    sse(json!({"choices": [{"index": 0, "finish_reason": "stop",
+        "delta": {"content": text}}]}))
+}
+
+fn calls(tool: &str) -> ResponseTemplate {
+    sse(
+        json!({"choices": [{"index": 0, "finish_reason": "tool_calls",
+        "delta": {"tool_calls": [{"index": 0, "id": "call_1",
+            "function": {"name": tool, "arguments": "{}"}}]}}]}),
+    )
+}
+
+async fn chat_requests(provider: &MockServer) -> Vec<Value> {
+    provider
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST")
+        .filter_map(|r| serde_json::from_slice(&r.body).ok())
+        .collect()
+}
+
+async fn script(provider: &MockServer, marker: &str, tool: &str) {
+    // Once a tool result is in the conversation the model ends the turn.
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains(marker))
+        .and(body_string_contains(r#""role":"tool""#))
+        .respond_with(says("Terminé."))
+        .with_priority(1)
+        .mount(provider)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains(marker))
+        .respond_with(calls(tool))
+        .with_priority(5)
+        .mount(provider)
+        .await;
+}
+
+// Given a coordinator started with the prototype's bridge, and a prototype App holding a
+//   workflow approved after the coordinator started
+// When the coordinator's model calls `state` and the owner allows that one call
+// Then WithNav asked the owner first, and the result the model got is that App's live state
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn state_is_read_from_the_prototype_app_once_the_owner_allows_it() {
+    let provider = MockServer::start().await;
+    script(&provider, "MARK_STATE", "mcp__poc__state").await;
+    let fixture = Fixture::start(&provider).await;
+    let mut workflow = assistant_poc_app::test_support::invoice_workflow();
+    workflow["name"] = json!(MARKER);
+    fixture.harness.approve(workflow).await;
+
+    let (asked, result) = fixture
+        .turn(&provider, "MARK_STATE", "state", "allow_once")
+        .await;
+    assert_eq!(asked["payload"]["tool"], "mcp__poc__state", "{asked}");
+    assert_eq!(asked["payload"]["agent"], "coordinator", "{asked}");
+    assert!(result.contains(MARKER), "{result}");
+
+    // The model was offered the bridge's two tools beside the registry ones, nothing more.
+    let first = &chat_requests(&provider).await[0];
+    let tools: Vec<&str> = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    assert!(tools.contains(&"mcp__poc__state"), "{tools:?}");
+    assert!(tools.contains(&"mcp__poc__workflow_list"), "{tools:?}");
+    assert!(
+        tools
+            .iter()
+            .all(|t| assistant_poc_coordinator::TOOLS.contains(t) || t.starts_with("mcp__poc__")),
+        "{tools:?}"
+    );
+}
+
+// Given the same bridge
+// When the owner refuses the model's `workflow_list` call
+// Then the call never reaches the prototype: the model gets the refusal, not the workflows
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_call_never_reaches_the_prototype() {
+    let provider = MockServer::start().await;
+    script(&provider, "MARK_REFUSED", "mcp__poc__workflow_list").await;
+    let fixture = Fixture::start(&provider).await;
+    let mut workflow = assistant_poc_app::test_support::invoice_workflow();
+    workflow["name"] = json!(MARKER);
+    fixture.harness.approve(workflow).await;
+
+    let (asked, result) = fixture
+        .turn(&provider, "MARK_REFUSED", "workflow_list", "reject")
+        .await;
+    assert_eq!(
+        asked["payload"]["tool"], "mcp__poc__workflow_list",
+        "{asked}"
+    );
+    assert!(!result.contains(MARKER), "{result}");
+    assert!(result.contains("permission_denied"), "{result}");
+}
+
+// Given the bridge on its loopback socket
+// Then it answers no request without the token, none from a page (any Origin), none for
+//   another Host, and the coordinator's direct MCP routes are refused
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_bridge_is_closed_to_anyone_without_the_token_and_to_pages() {
+    let provider = MockServer::start().await;
+    let fixture = Fixture::start(&provider).await;
+    let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"}}});
+    let mcp = |token: Option<&str>| {
+        let request = fixture
+            .client()
+            .post(format!("{}{}", fixture.poc_base, bridge::PATH))
+            .header("accept", "application/json, text/event-stream")
+            .json(&initialize);
+        match token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
+    };
+    assert_eq!(mcp(None).send().await.unwrap().status(), 401);
+    assert_eq!(
+        mcp(Some("wrong-token-of-sufficient-length-000000"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let from_page = mcp(Some(&fixture.bridge_token))
+        .header("origin", format!("http://127.0.0.1:{}", fixture.poc_port))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(from_page.status(), 403);
+    let rebound = mcp(Some(&fixture.bridge_token))
+        .header("host", "evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert!(!rebound.status().is_success(), "{}", rebound.status());
+    assert!(
+        mcp(Some(&fixture.bridge_token))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+
+    let direct = fixture
+        .post(
+            "/v1/mcp/poc/call",
+            &json!({"name": "state", "arguments": {}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(direct.status(), 403);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_token_file_is_private_and_a_readable_one_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let dirs = CoordinatorDirs {
+        config_dir: root.path().join("config"),
+        data_dir: root.path().join("data"),
+        workspace: root.path().join("assistant"),
+    };
+    let token = bridge::load_or_create_token(&dirs).unwrap();
+    assert_eq!(bridge::load_or_create_token(&dirs).unwrap(), token);
+    let link = format!("{:?}", BridgeLink::new(1, token.clone()).unwrap());
+    assert!(!link.contains(&token), "{link}");
+    let path = bridge::token_path(&dirs);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(bridge::load_or_create_token(&dirs).is_err());
+}

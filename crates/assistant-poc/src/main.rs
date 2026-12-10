@@ -181,15 +181,29 @@ async fn main() {
     // The coordinator is a separate process; its routes reach the page through this listener so
     // that the page stays on one origin. Without its directories the routes answer 404.
     let bound_port = listener.local_addr().map_or(port, |addr| addr.port());
-    let router = match assistant_poc_coordinator::CoordinatorDirs::user()
-        .and_then(|dirs| assistant_poc_coordinator::proxy::Link::new(&dirs, bound_port))
-    {
-        Ok(link) => app(shared).merge(assistant_poc_coordinator::proxy::router(link)),
-        Err(error) => {
-            eprintln!("assistant-poc: coordinator routes disabled: {error}");
-            app(shared)
+    let mut router = app(shared.clone());
+    match assistant_poc_coordinator::CoordinatorDirs::user() {
+        Ok(dirs) => {
+            match assistant_poc_coordinator::proxy::Link::new(&dirs, bound_port) {
+                Ok(link) => router = router.merge(assistant_poc_coordinator::proxy::router(link)),
+                Err(error) => eprintln!("assistant-poc: coordinator routes disabled: {error:#}"),
+            }
+            // The coordinator's MCP bridge over this same App: read-only tools under /mcp,
+            // reachable only with the bridge token from the coordinator's 0600 file and never
+            // from a page.
+            match assistant_poc_coordinator::bridge::load_or_create_token(&dirs) {
+                Ok(token) => {
+                    router = router.merge(assistant_poc_coordinator::bridge::router(
+                        shared, token, bound_port,
+                    ));
+                }
+                Err(error) => {
+                    eprintln!("assistant-poc: coordinator MCP bridge disabled: {error:#}")
+                }
+            }
         }
-    };
+        Err(error) => eprintln!("assistant-poc: coordinator routes disabled: {error:#}"),
+    }
     axum::serve(listener, router)
         .await
         .expect("serve prototype");

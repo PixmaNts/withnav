@@ -539,7 +539,7 @@ describe("Coordinator chat: conversation", () => {
     expect(document.body.textContent).toContain("Autorisation demandée : write")
     expect(log().textContent).toContain(WRITE_ARGS.path)
     expect(screen.getByRole("button", { name: /^Toujours autoriser/ })).toBeTruthy()
-    expect(log().textContent).toContain("Toujours pour ce dossier")
+    expect(log().textContent).toContain("Toujours autoriser « Écriture d’un fichier » pour « ~/.assistant/* » dans ce projet, sans redemander")
   })
 
   it("keeps the message when the server refuses it, and never resends a lost one", async () => {
@@ -576,6 +576,38 @@ describe("Coordinator chat: conversation", () => {
 // ── Permissions ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 describe("Coordinator chat: permissions", () => {
+  it("says the server's known English reason and the Always rule in French, keeps both raw under Détails techniques, and hides an empty {}", async () => {
+    serve()
+    await openChat([
+      envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
+      envelope(2, "permission.requested", permissionRequested("p-tb", "mcp__thunderbird__listAccounts", {}, { reason: "no permission rule covers this call", always_label: "Always (global): mcp__thunderbird__listAccounts *" })),
+    ])
+    const card = screen.getByRole("article", { name: "Autorisation : Comptes de messagerie" })
+    const visible = [...card.children].filter((c) => !c.matches("details")).map((c) => c.textContent).join(" ")
+    expect(visible).toContain("Aucune règle ne couvre cette action")
+    expect(visible).toContain("Toujours autoriser « Comptes de messagerie » (Thunderbird), sans redemander")
+    expect(visible).not.toMatch(/no permission rule|Always \(|mcp__/)
+    expect(visible).not.toContain("{}")
+    expect(card.querySelector(".font-mono.text-meta.max-h-56, div.max-h-56")).toBeNull()
+    const details = card.querySelector("details")!
+    expect(details.textContent).toContain("Raison donnée par le serveur : no permission rule covers this call")
+    expect(details.textContent).toContain("Règle « toujours » proposée : Always (global): mcp__thunderbird__listAccounts *")
+    expect(details.textContent).toContain("Outil : mcp__thunderbird__listAccounts")
+  })
+
+  it("shows an unknown reason as the server wrote it, as text, and keeps meaningful arguments", async () => {
+    serve()
+    await openChat([
+      envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
+      envelope(2, "permission.requested", permissionRequested("p-x", "mcp__other__frob", { nested: { a: [1, { b: "<b>x</b>" }] } }, { reason: "Sensitive <script>alert(1)</script> access" })),
+    ])
+    const card = screen.getByRole("article", { name: "Autorisation : Action" })
+    expect(card.textContent).toContain("Sensitive <script>alert(1)</script> access")
+    expect(card.querySelector("script, b")).toBeNull()
+    expect(card.textContent).toContain("\"b\": \"<b>x</b>\"")
+    expect(card.textContent).not.toContain("Raison donnée par le serveur")
+  })
+
   const resolvedRow = (name: RegExp) => screen.getByRole("group", { name })
   it("folds a resolved permission to one line, decision then action, with the details one click away and no action", async () => {
     serve()

@@ -17,7 +17,7 @@ import type { NewResult } from "../withnav/bootstrap"
 import { approvable, decideProposal, proposalOf, type ProposalStatus, type ToolProposal } from "../withnav/proposal"
 import type { Workflow } from "../api"
 import { openPermissions, type Item, type Permission, type SessionView, type ToolCall, type Turn } from "../withnav/reducer"
-import { describeTool, type Lookup } from "../withnav/toolLabel"
+import { alwaysFr, describeTool, reasonFr, type Lookup } from "../withnav/toolLabel"
 import { useSessionStream, type StreamStatus } from "../withnav/useSessionStream"
 
 /**
@@ -501,15 +501,24 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
   }
   const LABEL: Record<PermissionDecision, string> = { allow_once: "Autoriser une fois", allow_always: "Toujours autoriser", reject: "Refuser" }
   const title = view.title
+  const reason = perm.reason ? reasonFr(perm.reason) ?? perm.reason : ""
+  // A call with no arguments sends "{}": nothing to show, so no box.
+  const noArgs = view.lines.length === 1 && view.lines[0].text.trim() === "{}"
   const body = (
     <>
-      {perm.reason && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{perm.reason}</p>}
-      <div className="max-h-56 overflow-auto rounded-md border bg-background/80 px-3 py-2 font-mono text-meta">
-        {view.lines.map((l, i) => <div key={i} className={cn("whitespace-pre-wrap [overflow-wrap:anywhere]", l.kind === "add" && "text-ok", l.kind === "del" && "text-destructive")}>{l.text || " "}</div>)}
-      </div>
+      {reason && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{reason}</p>}
+      {!noArgs && (
+        <div className="max-h-56 overflow-auto rounded-md border bg-background/80 px-3 py-2 font-mono text-meta">
+          {view.lines.map((l, i) => <div key={i} className={cn("whitespace-pre-wrap [overflow-wrap:anywhere]", l.kind === "add" && "text-ok", l.kind === "del" && "text-destructive")}>{l.text || " "}</div>)}
+        </div>
+      )}
       {view.extra && <p className="m-0 text-meta text-muted-foreground">{view.extra}</p>}
       {perm.scope.value && <p className="m-0 text-meta text-muted-foreground"><span>{perm.scope.kind === "origin" ? "Site" : "Dossier"} : </span><code className="font-mono [overflow-wrap:anywhere]">{perm.scope.value}</code></p>}
-      <More label="Détails techniques"><p>Outil : <code className="font-mono [overflow-wrap:anywhere]">{perm.tool}</code></p></More>
+      <More label="Détails techniques">
+        <p>Outil : <code className="font-mono [overflow-wrap:anywhere]">{perm.tool}</code></p>
+        {perm.reason && reason !== perm.reason && <p>Raison donnée par le serveur : <span className="[overflow-wrap:anywhere]">{perm.reason}</span></p>}
+        {perm.alwaysLabel !== undefined && <p>Règle « toujours » proposée : <code className="font-mono [overflow-wrap:anywhere]">{perm.alwaysLabel}</code></p>}
+      </More>
     </>
   )
   if (!waiting) {
@@ -548,7 +557,7 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
             {perm.alwaysLabel !== undefined && <Button variant="outline" disabled={!!sending} onClick={() => void answer("allow_always")} aria-label={`Toujours autoriser : ${title}`} className="min-h-10 pointer-coarse:min-h-11">{sending === "allow_always" && <Spinner />}Toujours autoriser</Button>}
             <Button variant="destructive" disabled={!!sending || bytes > REJECT_MAX} onClick={() => void answer("reject")} aria-label={`Refuser : ${title}`} className="min-h-10 pointer-coarse:min-h-11">{sending === "reject" && <Spinner />}Refuser</Button>
           </div>
-          {perm.alwaysLabel !== undefined && <p className="m-0 text-meta text-muted-foreground"><strong className="font-medium text-foreground">Toujours</strong> : {perm.alwaysLabel} — le serveur enregistre cette règle et ne redemandera plus.</p>}
+          {perm.alwaysLabel !== undefined && <p className="m-0 text-meta text-muted-foreground"><strong className="font-medium text-foreground">Toujours</strong> : {alwaysFr(perm.alwaysLabel)}.</p>}
           <label className="flex flex-col gap-1 text-meta text-muted-foreground">
             <span>Message avec le refus (facultatif)</span>
             <input value={message} disabled={!!sending} onChange={(e) => setMessage(e.target.value)} aria-invalid={bytes > REJECT_MAX || undefined}

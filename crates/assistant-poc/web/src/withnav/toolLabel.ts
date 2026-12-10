@@ -110,3 +110,34 @@ export function describeTool(name: string, args: unknown, lookup: Lookup = noLoo
   }
   return { label: "Action", summary: server ? "Outil d’un service connecté" : "Outil du coordinateur" }
 }
+
+/** The services the coordinator's MCP tools come from, by server id; any other server is named generically. */
+const SERVERS: Record<string, string> = { thunderbird: "Thunderbird", poc: "prototype" }
+export const serverLabel = (server: string) => (Object.hasOwn(SERVERS, server) ? SERVERS[server] : "service connecté")
+
+/**
+ * A permission request's reason in French when it is one the server writes in English and this page knows
+ * (crates/withnav-harness/src/permission/decide.rs); null for any other, which is then shown as the server wrote it.
+ */
+const REASONS: Record<string, string> = { "no permission rule covers this call": "Aucune règle ne couvre cette action" }
+export const reasonFr = (reason: string) => (Object.hasOwn(REASONS, reason.trim()) ? REASONS[reason.trim()] : null)
+
+/**
+ * The "Toujours" answer in plain French, from the server's label `Always (<scope>): <action> <resource>`
+ * (crates/withnav-harness/src/agent/authorize.rs always_label). Only one rule on a known tool is translated: several rules,
+ * another form or an unknown tool get a sentence that promises nothing beyond "the rule the server proposes". Global
+ * scope adds no words; a project or agent scope says it is limited to it.
+ */
+export function alwaysFr(label: string): string {
+  const generic = "Toujours autoriser selon la règle proposée par le serveur, sans redemander"
+  const m = /^Always \((global|project|agent)\): (\S+)(?: (.+))?$/.exec(label.trim())
+  if (!m || (m[3] ?? "").includes(";")) return generic
+  const [, scope, action, resource = ""] = m
+  const d = describeTool(action, undefined)
+  if (d.label === "Action") return generic
+  const { server } = parseToolName(action)
+  const where = server ? ` (${serverLabel(server)})` : ""
+  const what = resource && resource !== "*" ? ` pour « ${home(resource.trim())} »` : ""
+  const limit = scope === "project" ? " dans ce projet" : scope === "agent" ? " pour cet agent" : ""
+  return `Toujours autoriser « ${d.label} »${where}${what}${limit}, sans redemander`
+}

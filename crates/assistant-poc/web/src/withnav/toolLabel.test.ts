@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { describeTool, isProposalTool, parseToolName } from "./toolLabel"
+import { alwaysFr, describeTool, isProposalTool, parseToolName, reasonFr } from "./toolLabel"
 
 const NAMES = /\b(state|mail_read|mail_ask|workflow_list|workflow_propose|task_done|task_reopen|workflow_enable|workflow_disable|workflow_replay|transform|listAccounts|listFolders|searchMessages|getMessage|read|write|edit|grep|glob|fetch|bash|ask|skill)\b|mcp__/
 
@@ -78,5 +78,28 @@ describe("tool labels", () => {
     expect(isProposalTool("mcp__poc__workflow_propose")).toBe(true)
     expect(isProposalTool("mcp__other__workflow_propose")).toBe(false)
     expect(isProposalTool("propose_workflow")).toBe(false)
+  })
+})
+
+describe("permission wording", () => {
+  it("translates only the server's known English reason", () => {
+    expect(reasonFr("no permission rule covers this call")).toBe("Aucune règle ne couvre cette action")
+    expect(reasonFr("  no permission rule covers this call ")).toBe("Aucune règle ne couvre cette action")
+    expect(reasonFr("Sensitive credential/key access requires a typed driver decision")).toBeNull()
+    expect(reasonFr("toString")).toBeNull()
+  })
+
+  it.each([
+    ["Always (global): mcp__thunderbird__listAccounts *", "Toujours autoriser « Comptes de messagerie » (Thunderbird), sans redemander"],
+    ["Always (project): bash git push *", "Toujours autoriser « Commande » pour « git push * » dans ce projet, sans redemander"],
+    ["Always (agent): mcp__poc__mail_read *", "Toujours autoriser « Lecture des mails » (prototype) pour cet agent, sans redemander"],
+    ["Always (project): write /home/owner/.assistant/*", "Toujours autoriser « Écriture d’un fichier » pour « ~/.assistant/* » dans ce projet, sans redemander"],
+    ["Always (global): mcp__mystery__thing *", "Toujours autoriser selon la règle proposée par le serveur, sans redemander"],
+    ["Always (global): bash ls *; bash cat *", "Toujours autoriser selon la règle proposée par le serveur, sans redemander"],
+    ["Always: (global) bash ls *; (project) write x", "Toujours autoriser selon la règle proposée par le serveur, sans redemander"],
+    ["Always (global): validate skill factures at this version", "Toujours autoriser selon la règle proposée par le serveur, sans redemander"],
+    ["anything else", "Toujours autoriser selon la règle proposée par le serveur, sans redemander"],
+  ])("%s", (label, text) => {
+    expect(alwaysFr(label)).toBe(text)
   })
 })

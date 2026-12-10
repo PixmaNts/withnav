@@ -69,7 +69,7 @@ export function scenario(): Envelope[] {
     ["tool.pre_call", toolPre("call-2", "transform", { mail_id: "m-0042", attachment: "facture.pdf" })],
     ["tool.post_call", toolPost("call-2", "transform", "error", "Pièce jointe illisible : PDF protégé par mot de passe")],
     ["tool.pre_call", toolPre("call-perm-1", "write", WRITE_ARGS)],
-    ["permission.requested", permissionRequested("perm-1", "write", WRITE_ARGS, { always_label: "Toujours pour ce dossier", turn_id: TURN, call_digest: "sha256:mock" })],
+    ["permission.requested", permissionRequested("perm-1", "write", WRITE_ARGS, { always_label: "Always (project): write /home/owner/.assistant/*", turn_id: TURN, call_digest: "sha256:mock" })],
     ["turn.end", turnEnd("yielded")],
     ["agent.state", agentState("running", "yielded")],
   ]

@@ -11,8 +11,8 @@ export const TURN = "01MOCKTURN000000000000000A"
 export const TURN2 = "01MOCKTURN000000000000000B"
 export const STEP = "01MOCKSTEP000000000000000A"
 export const STEP2 = "01MOCKSTEP000000000000000B"
-/** The prototype's MCP proposal tool, as named by the pilot. */
-export const MOCK_PROPOSE_TOOL = "propose_workflow"
+/** The prototype's proposal tool, as named by the pilot. */
+export const MOCK_PROPOSE_TOOL = "workflow_propose"
 
 let at = Date.parse("2026-12-10T09:12:00.000Z")
 export function envelope(seq: number, kind: string, payload: object): Envelope {
@@ -64,10 +64,10 @@ export function scenario(): Envelope[] {
     ["agent.state", agentState("idle", "running")],
     ...chunks(OPENING, 8).map((t): [string, object] => ["llm.delta", textDelta(t)]),
     ["llm.response", llmResponse(OPENING)],
-    ["tool.pre_call", toolPre("call-1", "mail.search", { days: 7, folder: "INBOX", limit: 50 })],
-    ["tool.post_call", toolPost("call-1", "mail.search", "ok", "acme@example.com · Facture décembre · 125,00 €\nbureau-plus@example.com · Votre facture · 48,90 €\n… 10 autres")],
-    ["tool.pre_call", toolPre("call-2", "mail.read_attachment", { mail_id: "m-0042", attachment: "facture.pdf" })],
-    ["tool.post_call", toolPost("call-2", "mail.read_attachment", "error", "Pièce jointe illisible : PDF protégé par mot de passe")],
+    ["tool.pre_call", toolPre("call-1", "mail_read", { days: 7, limit: 50 })],
+    ["tool.post_call", toolPost("call-1", "mail_read", "ok", "acme@example.com · Facture décembre · 125,00 €\nbureau-plus@example.com · Votre facture · 48,90 €\n… 10 autres")],
+    ["tool.pre_call", toolPre("call-2", "transform", { mail_id: "m-0042", attachment: "facture.pdf" })],
+    ["tool.post_call", toolPost("call-2", "transform", "error", "Pièce jointe illisible : PDF protégé par mot de passe")],
     ["tool.pre_call", toolPre("call-perm-1", "write", WRITE_ARGS)],
     ["permission.requested", permissionRequested("perm-1", "write", WRITE_ARGS, { always_label: "Toujours pour ce dossier", turn_id: TURN, call_digest: "sha256:mock" })],
     ["turn.end", turnEnd("yielded")],

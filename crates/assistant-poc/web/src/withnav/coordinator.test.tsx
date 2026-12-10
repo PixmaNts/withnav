@@ -339,7 +339,7 @@ describe("Coordinator chat: workflow proposal", () => {
   const PROPOSAL = JSON.parse(PROPOSAL_OUTPUT)
   const approveButton = () => screen.getByRole("button", { name: "Approuver : Tâche pour chaque facture" })
 
-  it("renders the propose_workflow result as a card and approves it once, with its id, on the prototype route", async () => {
+  it("renders the workflow_propose result as a card and approves it once, with its id, on the prototype route", async () => {
     serve()
     const all = scenario()
     await openChat([...all, ...afterPermission(all.length)])
@@ -411,14 +411,30 @@ describe("Coordinator chat: workflow proposal", () => {
     expect(approveButton().hasAttribute("disabled")).toBe(false)
   })
 
-  it("treats any other tool, or a failed or unreadable propose result, as an ordinary tool row", async () => {
-    for (const turn of [proposalTurn(PROPOSAL, "other_tool"), proposalTurn(PROPOSAL, MOCK_PROPOSE_TOOL, "error"), proposalTurn("pas du JSON")]) {
+  it("treats any other tool, the withdrawn name, a failed or unreadable result, or a non-integer id as an ordinary tool row", async () => {
+    const cases = [
+      proposalTurn(PROPOSAL, "workflow_list"),
+      proposalTurn(PROPOSAL, "propose_workflow"), // the name given before the pilot's correction
+      proposalTurn(PROPOSAL, MOCK_PROPOSE_TOOL, "error"),
+      proposalTurn("pas du JSON"),
+      proposalTurn({ ...PROPOSAL, proposal_id: "12" }),
+      proposalTurn({ ...PROPOSAL, proposal_id: 12.5 }),
+    ]
+    for (const turn of cases) {
       serve()
       await openChat(turn)
       expect(screen.queryByRole("article", { name: /Proposition de workflow/ })).toBeNull()
-      expect(within(log()).getAllByRole("group").length + within(log()).queryAllByText(/other_tool|propose_workflow/).length).toBeGreaterThan(0)
+      expect(within(log()).getAllByRole("group").length).toBeGreaterThan(0)
       cleanup()
     }
+  })
+
+  it("names the prototype's own tools in plain French, keeping the exact name", async () => {
+    serve()
+    await openChat(scenario())
+    expect(log().textContent).toContain("Lire les mails")
+    expect(log().textContent).toContain("mail_read")
+    expect(log().textContent).toContain("Transformer des données")
   })
 })
 

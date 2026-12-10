@@ -303,6 +303,13 @@ function ToolGroup({ calls }: { calls: ToolCall[] }) {
   )
 }
 
+/** The prototype's own tools (2026-12-10 list), named in plain French on the folded row; the exact name stays beside it. */
+const PROTO_TOOLS: Record<string, string> = {
+  state: "Lire l’état du prototype", mail_read: "Lire les mails", mail_ask: "Question sur les mails", workflow_list: "Lister les workflows",
+  workflow_propose: "Proposer un workflow", task_done: "Clôturer une tâche", task_reopen: "Rouvrir une tâche", workflow_enable: "Réactiver un workflow",
+  workflow_disable: "Mettre un workflow en pause", workflow_replay: "Rejouer les workflows", transform: "Transformer des données",
+}
+
 /** A tool call, folded to one line (webui's toolLine: verb, target, short result); arguments and output one click away. */
 function ToolRow({ call }: { call: ToolCall }) {
   const line = toolLine(call)
@@ -318,7 +325,9 @@ function ToolRow({ call }: { call: ToolCall }) {
         {icon}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 flex-col gap-0.5 @lg:flex-row @lg:items-baseline @lg:gap-2">
-            <span className="shrink-0 font-mono text-foreground">{line.verb}</span>
+            {PROTO_TOOLS[call.name]
+              ? <span className="shrink-0 text-foreground">{PROTO_TOOLS[call.name]} <span className="font-mono text-muted-foreground">{call.name}</span></span>
+              : <span className="shrink-0 font-mono text-foreground">{line.verb}</span>}
             <span className="min-w-0 truncate text-muted-foreground">{line.target}</span>
           </span>
           {failed && <span className="min-w-0 text-destructive [overflow-wrap:anywhere]">{call.output!.split("\n")[0].slice(0, 200)}</span>}
@@ -480,7 +489,7 @@ const STATUS_LABEL: Record<ProposalStatus, { label: string; tone: "accent" | "ok
 const sameWorkflow = (a: Workflow, b: Workflow) => JSON.stringify(a) === JSON.stringify(b)
 
 /**
- * The card for one propose_workflow result. Approve shows on a pending proposal with a readable workflow and no
+ * The card for one workflow_propose result. Approve shows on a pending proposal with a readable workflow and no
  * error, refuse on any pending one; each is sent once, on the owner's click, to the prototype's /api/approve or
  * /api/refuse. The status shown is the tool's, from when it answered: a reopened conversation can't know a later
  * decision, so the server is the judge when acting (a 409 says it no longer holds the proposal). A lost answer is never

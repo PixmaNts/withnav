@@ -2,19 +2,20 @@ import { post, type Result, type Workflow } from "../api"
 import type { ToolCall } from "./reducer"
 
 /**
- * The prototype's MCP proposal tool, as fixed by the pilot on 2026-12-10: named `propose_workflow`, its result in the
- * tool end event (`tool.post_call.output`) is JSON {proposal_id, explanation, workflow, errors, status}. Only that tool
- * becomes a proposal card; any other tool is an ordinary tool row, whatever its output looks like.
+ * The prototype's proposal tool, as fixed by the pilot on 2026-12-10 (a correction of the name given earlier that day):
+ * named `workflow_propose`, its result in the tool end event (`tool.post_call.output`) is JSON {proposal_id (integer),
+ * explanation, workflow (object or null), errors (array), status ("pending")}. Only that tool becomes a proposal card;
+ * any other tool is an ordinary tool row, whatever its output looks like.
  */
-export const PROPOSE_TOOL = "propose_workflow"
+export const PROPOSE_TOOL = "workflow_propose"
 export const PROPOSAL_STATUSES = ["pending", "approved", "refused", "superseded"] as const
 /** "unknown": a status this page doesn't know; nothing can be done on it from here. */
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number] | "unknown"
 
 export type ToolProposal = {
   proposalId: string
-  /** The id exactly as the tool returned it, sent back as is to /api/approve and /api/refuse. */
-  rawId: number | string
+  /** The integer id the tool returned, sent back as is to /api/approve and /api/refuse. */
+  rawId: number
   explanation: string
   workflow: Workflow | null
   errors: string[]
@@ -24,14 +25,15 @@ export type ToolProposal = {
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 
-/** The proposal of a finished propose_workflow call, or null for any other call or an unreadable result. */
+/** The proposal of a finished workflow_propose call, or null for any other call or an unreadable result. */
 export function proposalOf(call: ToolCall): ToolProposal | null {
   if (call.name !== PROPOSE_TOOL || call.status !== "ok" || !call.output) return null
   let v: unknown
   try { v = JSON.parse(call.output) } catch { return null }
   if (!isObj(v)) return null
   const id = v.proposal_id
-  if (!(typeof id === "number" && Number.isFinite(id)) && !(typeof id === "string" && id)) return null
+  // An integer, as the contract says; anything else is not taken for an id, so the card is never bound to a guess.
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 0) return null
   return {
     proposalId: String(id),
     rawId: id,

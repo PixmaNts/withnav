@@ -39,3 +39,16 @@
 @media (forced-colors: active) {
   [aria-current="page"] { outline: 2px solid CanvasText; outline-offset: -2px; }
 }
+
+/* An on/off switch drawn on a native checkbox (role="switch"): it keeps the checkbox's keyboard, form and screen
+   reader behaviour. The touch rule above would stretch it to 44 px; the label around it carries the touch target. */
+.switch { appearance: none; flex-shrink: 0; inline-size: 2.25rem; block-size: 1.25rem; min-block-size: 0 !important; margin: 0; border-radius: 999px;
+  background: var(--input, var(--border)); border: 1px solid color-mix(in oklab, var(--foreground) 18%, transparent); position: relative; cursor: pointer; }
+.switch::before { content: ""; position: absolute; inset-block-start: 1px; inset-inline-start: 1px; inline-size: calc(1.25rem - 4px); block-size: calc(1.25rem - 4px);
+  border-radius: 999px; background: var(--background); box-shadow: 0 1px 2px rgb(0 0 0 / .25); }
+.switch:checked { background: var(--primary); border-color: var(--primary); }
+.switch:checked::before { translate: 1rem 0; }
+.switch:disabled { opacity: .55; cursor: progress; }
+.switch:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) { .switch::before { transition: translate .16s var(--ease-out-strong, ease); } .switch { transition: background-color .16s; } }
+@media (forced-colors: active) { .switch { border-color: CanvasText; } .switch:checked { background: Highlight; } .switch::before { background: CanvasText; } }

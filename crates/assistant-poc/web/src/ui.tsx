@@ -4,6 +4,7 @@ import { cn } from "cn"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { Json, Step, Workflow } from "./api"
 import type { Note, Tone } from "./store"
+import { fieldLabel, fieldTypes, readCondition, type Condition, type FieldTypes } from "./lib/n0"
 
 /** A screen title, one short line of help, and the longer explanation behind "Détails". */
 export function H1({ children, sub, more }: { children: ReactNode; sub?: ReactNode; more?: ReactNode }) {
@@ -159,9 +160,9 @@ export const show = (v: Json | undefined): string => (v === undefined ? "—" : 
 export const pretty = (v: unknown) => JSON.stringify(v, null, 2)
 
 const TOOL_FR: Record<string, string> = {
-  notify: "Notification simulée (rien n'est envoyé)",
-  create_task: "Créer une tâche simulée",
-  complete_task: "Clôturer une tâche simulée",
+  notify: "Notification (rien n'est envoyé)",
+  create_task: "Créer une tâche",
+  complete_task: "Clôturer une tâche",
 }
 export const toolLabel = (tool: string) => TOOL_FR[tool] ?? `Outil inconnu « ${tool} »`
 const ARG_FR: Record<string, string> = { owner: "destinataire", text: "texte", title: "titre", amount: "montant", vendor: "fournisseur", task_id: "tâche" }
@@ -207,6 +208,136 @@ export function WorkflowSteps({ workflow }: { workflow: Workflow }) {
         <summary className="flex min-h-9 items-center px-3 text-meta font-medium">JSON exact</summary>
         <pre className="m-0 max-h-80 overflow-auto border-t bg-code p-3 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{pretty(workflow)}</pre>
       </details>
+    </div>
+  )
+}
+
+/** Why a button is disabled while the server runs the same operation for another request (another tab, a script). */
+export function BusyElsewhere({ what, id }: { what: string; id?: string }) {
+  return <p id={id} role="status" className="m-0 flex items-start gap-2 text-meta text-muted-foreground"><Spinner className="mt-0.5 size-3.5 shrink-0" /><span>{what} est déjà en cours sur le serveur, lancée ailleurs. Ce bouton se réactive quand elle se termine.</span></p>
+}
+
+/** A spinning mark for a running request; decorative (the button text says it), still when motion is reduced. */
+export function Spinner({ className }: { className?: string }) {
+  return <SpinnerGapIcon aria-hidden className={cn("animate-spin motion-reduce:animate-none", className)} />
+}
+
+const TRIGGER_FR: Record<string, string> = {
+  mail: "un mail est lu",
+  invoice: "un mail lu est classé facture",
+  receipt: "un mail lu est classé reçu de paiement",
+}
+const triggerOf = (kind: string) => TRIGGER_FR[kind] ?? `un événement « ${kind} » arrive`
+
+const isObj = (v: unknown): v is Record<string, Json> => v !== null && typeof v === "object" && !Array.isArray(v)
+/** The text of an argument written as { "n0": "…" }, or null for a plain value. */
+const exprOf = (v: Json | undefined) => (isObj(v) && Object.keys(v).length === 1 && typeof v.n0 === "string" ? v.n0 : null)
+/** "fields.amount" → "amount"; null for any other expression. */
+const fieldOf = (v: Json | undefined) => { const e = exprOf(v); const m = e ? /^fields\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(e) : null; return m ? m[1] : null }
+
+/**
+ * What one step does, in a few plain words. Only what the step says is described: a title written in the rule is
+ * quoted, values read from the mail are named, and anything else is pointed to "Détails" rather than guessed.
+ */
+function actionOf(step: Step): string {
+  const args = isObj(step.args) ? step.args : {}
+  const rest = Object.keys(args).filter((k) => k !== "title" && k !== "text" && k !== "owner" && k !== "task_id")
+  const read = rest.map((k) => fieldOf(args[k])).filter((f): f is string => f !== null)
+  const other = rest.length - read.length
+  const extra = [
+    read.length ? `avec ${read.map((f) => fieldLabel(f)).join(", ").replace(/, ([^,]*)$/, " et $1")} ${read.length > 1 ? "lus" : "lu"} dans le mail` : "",
+    other ? `${plural(other, "autre valeur", "autres valeurs")} (voir Détails)` : "",
+  ].filter(Boolean).join(", ")
+  const tail = extra ? `, ${extra}` : ""
+  switch (step.tool) {
+    case "create_task": {
+      const t = args.title
+      const title = typeof t === "string" ? `la tâche « ${t} »` : fieldOf(t) ? `une tâche intitulée d’après ${fieldLabel(fieldOf(t)!)}` : t === undefined ? "une tâche" : "une tâche au titre calculé (voir Détails)"
+      return `créer ${title}${tail}`
+    }
+    case "complete_task": return `clôturer la tâche correspondante${tail}`
+    case "notify": {
+      const t = args.text
+      const to = typeof args.owner === "string" ? `notifier « ${args.owner} »` : "envoyer une notification"
+      return `${to}${typeof t === "string" ? ` : « ${t} »` : t === undefined ? "" : " (texte calculé, voir Détails)"}${tail}`
+    }
+    default: return `utiliser l’outil inconnu « ${step.tool} »`
+  }
+}
+
+function ConditionTree({ c }: { c: Condition }) {
+  if (c.kind === "test") return <>{c.text}</>
+  const word = c.kind === "all" ? " et " : " ou "
+  if (c.items.every((x) => x.kind === "test")) return <>{c.items.map((x, i) => <span key={i}>{i > 0 && word}{(x as { text: string }).text}</span>)}</>
+  // Mixed and/or: a list per group, so the grouping the server applies is the one read.
+  return (
+    <>
+      {c.kind === "all" ? "toutes ces conditions sont vraies :" : "au moins une de ces conditions est vraie :"}
+      <ul className="m-0 mt-0.5 flex list-disc flex-col gap-0.5 pl-5">{c.items.map((x, i) => <li key={i}><ConditionTree c={x} /></li>)}</ul>
+    </>
+  )
+}
+
+/**
+ * One step condition in French, or "Condition à vérifier" when this page can't read all of it. The exact expression
+ * is always one click away, as the server will evaluate it.
+ */
+export function ConditionView({ when, types, label }: { when: string; types: FieldTypes; label: string }) {
+  const r = readCondition(when, types)
+  return (
+    <span className="flex flex-col gap-1">
+      {r.ok ? <span>si <ConditionTree c={r.condition} /></span>
+        : <span className="flex flex-wrap items-center gap-1.5"><Pill tone="warn">Condition à vérifier</Pill><span className="text-muted-foreground">cette page ne sait pas la traduire en entier ; le serveur l’applique telle qu’écrite.</span></span>}
+      <More label={r.ok ? "Condition exacte" : "Voir la condition exacte"} className="text-meta">
+        <p className="sr-only">{label}</p>
+        <code className="block rounded bg-code px-2 py-1 font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{when}</code>
+        {!r.ok && <p>Non traduite : {r.reason}.</p>}
+      </More>
+    </span>
+  )
+}
+
+/**
+ * A workflow as a sentence: "Quand …, si …, alors …". Each step keeps its own condition; a step without one says so,
+ * so no condition reads as if it covered the steps after it.
+ */
+export function RuleSentence({ workflow, className }: { workflow: Workflow; className?: string }) {
+  const steps = Array.isArray(workflow.steps) ? workflow.steps : []
+  const types = fieldTypes(workflow.schema)
+  const when = (s: Step, i: number) => (typeof s.when === "string"
+    ? <ConditionView when={s.when} types={types} label={`Condition de l’étape ${i + 1}`} />
+    : <span>dans tous les cas</span>)
+  const head = <>Quand {triggerOf(String(workflow.kind))}</>
+  if (steps.length === 0) return <p className={cn("m-0", className)}>{head} : aucune action.</p>
+  if (steps.length === 1 && typeof steps[0].when !== "string") {
+    return <p className={cn("m-0 [overflow-wrap:anywhere]", className)}>{head}, alors <strong className="font-medium">{actionOf(steps[0])}</strong>.</p>
+  }
+  if (steps.length === 1) {
+    const s = steps[0]
+    return (
+      <div className={cn("flex flex-col gap-1 [overflow-wrap:anywhere]", className)}>
+        <p className="m-0">{head},</p>
+        <div className="flex flex-col gap-1 border-l-2 border-border pl-3">
+          {when(s, 0)}
+          <p className="m-0">alors <strong className="font-medium">{actionOf(s)}</strong>.</p>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div className={cn("flex flex-col gap-1 [overflow-wrap:anywhere]", className)}>
+      <p className="m-0">{head}, dans l’ordre :</p>
+      <ol className="m-0 flex list-none flex-col gap-2 p-0">
+        {steps.map((s, i) => (
+          <li key={i} className="flex gap-2">
+            <span aria-hidden className="num mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[0.6875rem] text-muted-foreground">{i + 1}</span>
+            <div className="flex min-w-0 flex-col gap-1">
+              {when(s, i)}
+              <p className="m-0">alors <strong className="font-medium">{actionOf(s)}</strong>.</p>
+            </div>
+          </li>
+        ))}
+      </ol>
     </div>
   )
 }

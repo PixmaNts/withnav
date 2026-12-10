@@ -20,15 +20,13 @@ use serde_json::Value as JsonValue;
 mod api_tests;
 
 fn with_coordinator_capability(mut view: JsonValue, configured: bool) -> JsonValue {
-    if configured {
-        if let Some(capabilities) = view
+    if configured
+        && let Some(capabilities) = view
             .get_mut("capabilities")
             .and_then(JsonValue::as_array_mut)
-        {
-            if !capabilities.iter().any(|value| value == "coordinator") {
-                capabilities.push(JsonValue::String("coordinator".into()));
-            }
-        }
+        && !capabilities.iter().any(|value| value == "coordinator")
+    {
+        capabilities.push(JsonValue::String("coordinator".into()));
     }
     view
 }

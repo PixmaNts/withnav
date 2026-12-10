@@ -97,6 +97,16 @@ describe("engine host", () => {
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(1)
   })
 
+  it("pairs when the link is opened in a tab already showing the prompt (same-document navigation)", async () => {
+    serve(engineHost({ codes: ["later"] }))
+    await open("")
+    expect(await screen.findByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy()
+    await act(async () => { location.hash = "pair=later"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
+    expect(await screen.findByText("Activer le workflow « Factures EDF » ?")).toBeTruthy()
+    expect(location.hash).toBe("")
+    expect(calls.filter((c) => c.path === "/api/v1/pair/exchange")).toHaveLength(1)
+  })
+
   it("says a used or expired link is refused and still shows how to pair", async () => {
     serve(engineHost({ codes: [] }))
     await open("pair=spent")

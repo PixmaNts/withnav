@@ -65,12 +65,21 @@ export function App() {
   const [problem, setProblem] = useState<string | null>(null)
   useEffect(() => {
     let live = true
-    void (async () => {
+    const connect = async () => {
       const refused = await pairOnce()
       const found = await probe()
       if (live) { setProblem(refused); setBackend(found) }
-    })()
-    return () => { live = false }
+    }
+    // A link opened in a tab already on this page only changes the fragment: no reload, so pair from here.
+    const onHash = () => {
+      if (!location.hash.startsWith("#pair=")) return
+      pairing = null
+      setBackend(null)
+      void connect()
+    }
+    window.addEventListener("hashchange", onHash)
+    void connect()
+    return () => { live = false; window.removeEventListener("hashchange", onHash) }
   }, [])
   const signedOut = useCallback(() => { setProblem(null); void probe().then(setBackend) }, [])
   if (backend === null) return <div className="mx-auto max-w-4xl p-4"><Loading rows={3} label="Connexion au serveur" /></div>

@@ -297,8 +297,10 @@ fn read_args() -> Value {
 fn question_args() -> Value {
     json!({"question": {"type": "string"}})
 }
-fn message_args() -> Value {
-    json!({"message": {"type": "string"}})
+fn propose_args() -> Value {
+    json!({"message": {"type": "string"},
+        "replaces": {"type": "integer", "minimum": 1,
+            "description": "The proposal_id of the pending proposal this one corrects."}})
 }
 fn task_args() -> Value {
     json!({"task_id": {"type": "string"}})
@@ -338,9 +340,9 @@ const SPECS: [Spec; 10] = [
     },
     Spec {
         name: "workflow_propose",
-        description: "Calls the prototype's model to create a workflow proposal. It only creates a pending proposal; it does not activate or approve it. Only the owner can approve or refuse it in the page.",
+        description: "Calls the prototype's model to create a workflow proposal. It only creates a pending proposal; it does not activate or approve it. Only the owner can approve or refuse it in the page. When you correct or refine a proposal you made, always pass its proposal_id as replaces: it stays pending until the correction is saved, then becomes superseded and only the new one can be approved. An error names the proposal to correct instead.",
         read_only: false,
-        properties: message_args,
+        properties: propose_args,
         required: &["message"],
     },
     Spec {
@@ -419,7 +421,9 @@ impl PocTools {
         let app = &self.app;
         match name {
             "state" => CallToolResult::structured(app.view()),
-            "workflow_list" => CallToolResult::structured(json!({"workflows": app.view()["workflows"]})),
+            "workflow_list" => {
+                CallToolResult::structured(json!({"workflows": app.view()["workflows"]}))
+            }
             "mail_read" => match serde_json::from_value::<ReadRequest>(args) {
                 Ok(request) => result(app.read_mail(request).await),
                 Err(_) => bad_arguments("{\"days\": 1-90, \"limit\": 1-30}"),
@@ -429,10 +433,18 @@ impl PocTools {
                 // The pending proposal waits for the owner's decision in the page; nothing here
                 // approves it.
                 Ok(request) => result(app.propose(request).await.map(|body| {
-                    json!({"proposal_id": body["proposal_id"], "explanation": body["explanation"],
-                        "workflow": body["workflow"], "errors": body["errors"], "status": "pending"})
+                    let mut out = json!({"proposal_id": body["proposal_id"],
+                        "explanation": body["explanation"], "workflow": body["workflow"],
+                        "errors": body["errors"], "status": "pending"});
+                    // Present only on a correction: the card of that id is superseded.
+                    if let Some(old) = body.get("replaces") {
+                        out["replaces"] = old.clone();
+                    }
+                    out
                 })),
-                Err(_) => bad_arguments("{\"message\": \"…\"}"),
+                Err(_) => {
+                    bad_arguments("{\"message\": \"…\", \"replaces\": proposal_id facultatif}")
+                }
             },
             "task_done" | "task_reopen" => match string_arg(&args, "task_id") {
                 Some(id) => result(app.set_task(&id, name == "task_done")),

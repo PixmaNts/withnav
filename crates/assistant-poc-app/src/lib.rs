@@ -261,6 +261,10 @@ struct ServerState {
     app: AppState,
     generation: u64,
     pending: Option<Pending>,
+    /// The latest replacements, `(old, new)` proposal ids, newest last and at most
+    /// [`SUPERSEDED_KEPT`]: a decision or a correction aimed at an old id is then refused with
+    /// the id that replaced it. Not saved: after a restart no proposal is pending at all.
+    superseded: std::collections::VecDeque<(u64, u64)>,
     processed: HashSet<(u64, String)>,
     latest_approved: Option<(String, u64)>,
     /// `None` only in tests that do not exercise persistence; [`App::open`] always has a store.
@@ -271,6 +275,44 @@ struct ServerState {
 }
 
 type Clock = Arc<dyn Fn() -> time::OffsetDateTime + Send + Sync>;
+
+impl ServerState {
+    /// The latest proposal that replaced `id`, following the chain of replacements.
+    fn replaced_by(&self, id: u64) -> Option<u64> {
+        let mut current = id;
+        let mut found = None;
+        while let Some(&(_, new)) = self.superseded.iter().find(|(old, _)| *old == current) {
+            found = Some(new);
+            current = new;
+        }
+        found
+    }
+
+    /// Refuses a correction of `old` unless it is the pending proposal; the message tells the
+    /// model which id to correct instead.
+    fn replaceable(&self, old: u64) -> Result<(), Failure> {
+        let pending = self.pending.as_ref().map(|p| p.id);
+        if pending == Some(old) {
+            return Ok(());
+        }
+        let instead = match pending {
+            Some(id) => format!(
+                " La proposition en attente est la n° {id} : corrigez-la avec replaces: {id}."
+            ),
+            None => " Aucune proposition n'est en attente : proposez sans replaces.".to_owned(),
+        };
+        let why = match self.replaced_by(old) {
+            Some(new) => format!("La proposition n° {old} a déjà été remplacée par la n° {new}."),
+            None => format!(
+                "La proposition n° {old} n'est pas en attente (déjà approuvée ou refusée, inconnue, ou perdue au redémarrage du serveur)."
+            ),
+        };
+        Err(Failure {
+            kind: ErrorKind::Conflict,
+            body: json!({"error": format!("{why}{instead}"), "replaces": old}),
+        })
+    }
+}
 
 struct Pending {
     id: u64,
@@ -287,7 +329,14 @@ pub struct RunRequest {
 #[derive(Deserialize)]
 pub struct ProposeRequest {
     message: String,
+    /// The pending proposal this request corrects. It stays pending, and approvable, until the
+    /// correction is saved; it then becomes superseded and only the new one can be decided.
+    #[serde(default)]
+    replaces: Option<u64>,
 }
+
+/// How many replacements [`ServerState::superseded`] remembers.
+const SUPERSEDED_KEPT: usize = 64;
 
 #[derive(Deserialize)]
 pub struct Decision {
@@ -459,6 +508,13 @@ impl App {
     /// model). A request refused before reaching the model stores nothing. A failed write
     /// answers [`ErrorKind::Internal`] and changes nothing more. A request made while another
     /// runs is refused as busy before any of this (see [`App::begin`]).
+    ///
+    /// Without `replaces`, the request drops the pending proposal as soon as it is accepted, as
+    /// it always did. With `replaces`, it must name the pending proposal ([`ErrorKind::Conflict`]
+    /// otherwise, naming the id that replaced it when known, and nothing is stored); that
+    /// proposal stays pending until the correction is saved, so a refused request, a model or
+    /// save failure, or an owner decision taken meanwhile leaves it as it was. Once saved, it is
+    /// superseded and the answer carries `replaces`.
     pub async fn propose(&self, request: ProposeRequest) -> Reply {
         let _running = self.begin(Operation::Propose)?;
         let refused = match &self.model {
@@ -474,15 +530,24 @@ impl App {
         };
         let (id, previous) = {
             let mut state = self.lock();
+            if let Some(old) = request.replaces {
+                state.replaceable(old)?;
+                if let Some((kind, error)) = refused {
+                    return Err(Failure::new(kind, error));
+                }
+            }
             if refused.is_none() {
                 state
                     .say(Role::Owner, &request.message, None)
                     .map_err(persist_failed)?;
             }
-            // Any request, even a refused one, supersedes the pending proposal, as before the
-            // conversation was kept.
             state.generation += 1;
-            let previous = state.pending.take().and_then(|pending| pending.workflow);
+            // Without `replaces`, any request, even a refused one, supersedes the pending
+            // proposal, as before the conversation was kept.
+            let previous = match request.replaces {
+                Some(_) => state.pending.as_ref().map(|p| (p.id, p.workflow.clone())),
+                None => state.pending.take().map(|p| (p.id, p.workflow)),
+            };
             (state.generation, previous)
         };
         if let Some((kind, error)) = refused {
@@ -493,10 +558,10 @@ impl App {
             .as_ref()
             .expect("a refused request returned above");
         let mut messages = vec![json!({"role":"system","content":SYSTEM_PROMPT})];
-        if let Some(previous) = previous {
+        if let Some((_, Some(previous))) = &previous {
             messages.push(json!({"role":"user","content":format!(
                 "Voici la proposition actuelle : {}\nModifie-la selon cette demande, en conservant le reste : {}",
-                serde_json::to_string(&previous).expect("workflow is serializable"), request.message
+                serde_json::to_string(previous).expect("workflow is serializable"), request.message
             )}));
         } else {
             messages.push(json!({"role":"user","content":request.message}));
@@ -532,6 +597,18 @@ impl App {
                 "Cette proposition a été remplacée par une demande plus récente.",
             ));
         }
+        // The owner may have approved or refused the proposal being corrected while the model
+        // answered: the correction then replaces nothing and is not kept.
+        if let Some(old) = request.replaces
+            && state.pending.as_ref().map(|p| p.id) != Some(old)
+        {
+            return Err(Failure::new(
+                ErrorKind::Conflict,
+                &format!(
+                    "La proposition n° {old} a été décidée pendant sa correction ; rien n'a été remplacé."
+                ),
+            ));
+        }
         // The model's answers were already checked for the credential; the explanation is the
         // only part kept, never the workflow or the messages sent.
         let reply = if explanation.trim().is_empty() {
@@ -539,15 +616,24 @@ impl App {
         } else {
             explanation.as_str()
         };
-        state
-            .say(Role::Assistant, reply, Some(id))
-            .map_err(persist_failed)?;
+        state.say_proposal(reply, id).map_err(persist_failed)?;
+        if let Some((old, _)) = previous {
+            state.superseded.push_back((old, id));
+            while state.superseded.len() > SUPERSEDED_KEPT {
+                state.superseded.pop_front();
+            }
+        }
         state.pending = Some(Pending {
             id,
             workflow: workflow.clone(),
             valid: errors.is_empty(),
         });
-        Ok(json!({"explanation":explanation,"workflow":workflow,"errors":errors,"proposal_id":id}))
+        let mut body =
+            json!({"explanation":explanation,"workflow":workflow,"errors":errors,"proposal_id":id});
+        if let Some(old) = request.replaces {
+            body["replaces"] = json!(old);
+        }
+        Ok(body)
     }
 
     /// `GET /api/conversation`: every message, oldest first, as the state file holds them.
@@ -586,10 +672,18 @@ impl App {
             .as_ref()
             .filter(|p| p.id == decision.proposal_id)
         else {
-            return Err(Failure::new(
-                ErrorKind::Conflict,
-                "Cette proposition n'est plus disponible.",
-            ));
+            return Err(match state.replaced_by(decision.proposal_id) {
+                Some(new) => Failure::new(
+                    ErrorKind::Conflict,
+                    &format!(
+                        "Cette proposition a été remplacée par la proposition n° {new} ; elle ne peut plus être décidée."
+                    ),
+                ),
+                None => Failure::new(
+                    ErrorKind::Conflict,
+                    "Cette proposition n'est plus disponible.",
+                ),
+            });
         };
         if approve && !pending.valid {
             return Err(Failure::new(

@@ -1537,3 +1537,167 @@ async fn missing_sources_are_named_with_their_reason_and_recover_once_connected(
     assert!(!missing.contains("Assistant du prototype"), "{section}");
     assert!(missing.contains("« files »"), "{section}");
 }
+
+impl Fixture {
+    /// One allowed turn whose model calls `workflow_propose` with `args`: the output of the
+    /// tool's end event (what the page's card reads) and whether it was an error.
+    async fn propose_turn(
+        &self,
+        provider: &MockServer,
+        marker: &str,
+        args: Value,
+    ) -> (Value, bool) {
+        script_with(provider, marker, "mcp__poc__workflow_propose", args).await;
+        let id = self.create_session().await;
+        self.say(&id, marker).await;
+        let frames = self
+            .events(&id, |f| has(f, "permission.requested") || finished(f))
+            .await;
+        let (_, asked) = frames
+            .iter()
+            .find(|(kind, _)| kind == "permission.requested")
+            .unwrap_or_else(|| panic!("{marker}: no permission asked: {frames:?}"));
+        let request_id = asked["payload"]["request_id"].as_str().unwrap();
+        let answered = self
+            .post(
+                &format!("/v1/sessions/{id}/permissions/{request_id}"),
+                &json!({"decision": "allow_once"}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert!(answered.status().is_success());
+        let frames = self.events(&id, finished).await;
+        let (_, end) = frames
+            .iter()
+            .find(|(kind, _)| kind == "tool.post_call")
+            .unwrap_or_else(|| panic!("{marker}: no tool end: {frames:?}"));
+        let output = end["payload"]["output"].as_str().unwrap_or_default();
+        let body: Value = serde_json::from_str(output)
+            .unwrap_or_else(|_| panic!("{marker}: unreadable output {end}"));
+        (body, end["payload"]["status"] != "ok")
+    }
+}
+
+fn decision(id: &Value) -> assistant_poc_app::Decision {
+    serde_json::from_value(json!({ "proposal_id": id })).unwrap()
+}
+
+// Given a coordinator with the prototype's bridge and a pending proposal it made
+// When its model corrects that proposal with `replaces`, then corrects the correction, then
+//   tries to correct the first one again
+// Then each correction's tool result (the card's source) names the id it replaced, the
+//   replaced ids can no longer be approved, the stale correction is a tool error that names the
+//   pending proposal and leaves it untouched, and the latest proposal is the one approved
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_correction_supersedes_the_proposal_it_replaces() {
+    let provider = MockServer::start().await;
+    let fixture = Fixture::start(&provider).await;
+    let answer = |explanation: &str, workflow: Value| {
+        json!({"explanation": explanation, "workflow": workflow}).to_string()
+    };
+    let invoice = assistant_poc_app::test_support::invoice_workflow();
+    let receipt = assistant_poc_app::test_support::receipt_workflow();
+    fixture
+        .harness
+        .fake
+        .answer(&answer("Une tâche.", invoice.clone()));
+    let (first, failed) = fixture
+        .propose_turn(
+            &provider,
+            "MARK_FIX_1",
+            json!({"message": "Une tâche par facture"}),
+        )
+        .await;
+    assert!(!failed, "{first}");
+    assert!(first.get("replaces").is_none(), "{first}");
+
+    fixture
+        .harness
+        .fake
+        .answer(&answer("Corrigée.", invoice.clone()));
+    let (second, failed) = fixture
+        .propose_turn(
+            &provider,
+            "MARK_FIX_2",
+            json!({"message": "Ajoute le fournisseur", "replaces": first["proposal_id"]}),
+        )
+        .await;
+    assert!(!failed, "{second}");
+    assert_eq!(second["replaces"], first["proposal_id"]);
+    assert_eq!(second["status"], "pending");
+
+    fixture
+        .harness
+        .fake
+        .answer(&answer("Les reçus.", receipt.clone()));
+    let (third, failed) = fixture
+        .propose_turn(
+            &provider,
+            "MARK_FIX_3",
+            json!({"message": "Plutôt les reçus", "replaces": second["proposal_id"]}),
+        )
+        .await;
+    assert!(!failed, "{third}");
+    assert_eq!(third["replaces"], second["proposal_id"]);
+
+    let calls = fixture.harness.fake.requests.lock().unwrap().len();
+    let (stale, failed) = fixture
+        .propose_turn(
+            &provider,
+            "MARK_FIX_STALE",
+            json!({"message": "Encore", "replaces": first["proposal_id"]}),
+        )
+        .await;
+    assert!(failed, "{stale}");
+    let error = stale["error"].as_str().unwrap();
+    assert!(
+        error.contains(&format!("replaces: {}", third["proposal_id"])),
+        "{error}"
+    );
+    assert_eq!(fixture.harness.fake.requests.lock().unwrap().len(), calls);
+
+    for old in [&first, &second] {
+        let refused = fixture
+            .harness
+            .app
+            .decide(decision(&old["proposal_id"]), true);
+        let failure = refused.expect_err("a replaced proposal is refused");
+        assert!(
+            failure.body["error"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("n° {}", third["proposal_id"])),
+            "{}",
+            failure.body
+        );
+    }
+    assert_eq!(fixture.harness.app.view()["workflows"], json!([]));
+    let approved = fixture
+        .harness
+        .app
+        .decide(decision(&third["proposal_id"]), true)
+        .unwrap();
+    assert_eq!(approved["workflows"][0]["kind"], receipt["kind"]);
+
+    // The model was told how to correct.
+    let request = request_of(&provider, "MARK_FIX_1").await;
+    let propose = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "mcp__poc__workflow_propose")
+        .unwrap()
+        .clone();
+    assert!(
+        propose["function"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("pass its proposal_id as replaces"),
+        "{propose}"
+    );
+    assert_eq!(
+        propose["function"]["parameters"]["properties"]["replaces"]["type"], "integer",
+        "{propose}"
+    );
+}

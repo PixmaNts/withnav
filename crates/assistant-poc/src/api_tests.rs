@@ -1828,3 +1828,217 @@ async fn ask_without_a_model_or_with_legacy_mails() {
     let (status, _) = post(&bare, "/api/ask", Some(r#"{"question":"Quoi ?"}"#)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
+
+fn answer_with(explanation: &str, workflow: Value) -> String {
+    json!({"explanation": explanation, "workflow": workflow}).to_string()
+}
+
+async fn propose(base: &str, message: &str, replaces: Option<Value>) -> (StatusCode, Value) {
+    let mut body = json!({ "message": message });
+    if let Some(old) = replaces {
+        body["replaces"] = old;
+    }
+    post(base, "/api/propose", Some(&body.to_string())).await
+}
+
+async fn decide(base: &str, route: &str, id: &Value) -> (StatusCode, Value) {
+    post(base, route, Some(&json!({ "proposal_id": id }).to_string())).await
+}
+
+// Given a pending proposal
+// When it is corrected twice with `replaces`, then an old id is corrected or decided again
+// Then each correction names what it replaced, every replaced id is refused with the id that
+//   replaced it (following the chain), a refused correction stores nothing, and only the latest
+//   can be approved
+#[tokio::test]
+async fn corrections_supersede_their_proposal_and_old_ids_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    h.fake
+        .answer(&answer_with("Une tâche.", invoice_workflow()));
+    let (status, a) = propose(&base, "Préviens-moi des factures", None).await;
+    assert_eq!(status, StatusCode::OK, "{a}");
+    assert!(a.get("replaces").is_none(), "{a}");
+
+    h.fake.answer(&answer_with("Corrigée.", invoice_workflow()));
+    let (status, b) = propose(
+        &base,
+        "Ajoute le fournisseur",
+        Some(a["proposal_id"].clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{b}");
+    assert_eq!(b["replaces"], a["proposal_id"]);
+    assert_ne!(b["proposal_id"], a["proposal_id"]);
+    let sent = h
+        .fake
+        .requests
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .1
+        .to_string();
+    assert!(sent.contains("Voici la proposition actuelle"), "{sent}");
+
+    let messages = get_conversation(&base).await["messages"].clone();
+    // A second correction of the replaced id, or of an unknown one, is refused before anything.
+    for old in [a["proposal_id"].clone(), json!(999)] {
+        let (status, refused) = propose(&base, "Encore", Some(old.clone())).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        let error = refused["error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("replaces: {}", b["proposal_id"])),
+            "{error}"
+        );
+        if old == a["proposal_id"] {
+            assert!(error.contains(&format!("remplacée par la n° {}", b["proposal_id"])));
+        }
+    }
+    // A malformed id is refused by the route's JSON check, as any malformed body.
+    let response = reqwest::Client::new()
+        .post(format!("{base}/api/propose"))
+        .json(&json!({"message": "Encore", "replaces": "1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 422);
+    assert_eq!(get_conversation(&base).await["messages"], messages);
+    assert_eq!(h.fake.requests.lock().unwrap().len(), 2, "no model call");
+
+    h.fake
+        .answer(&answer_with("Recorrigée.", receipt_workflow()));
+    let (status, c) = propose(&base, "Plutôt les reçus", Some(b["proposal_id"].clone())).await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    assert_eq!(c["replaces"], b["proposal_id"]);
+    for old in [&a, &b] {
+        for route in ["/api/approve", "/api/refuse"] {
+            let (status, refused) = decide(&base, route, &old["proposal_id"]).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+            let error = refused["error"].as_str().unwrap();
+            assert!(
+                error.contains(&format!("proposition n° {}", c["proposal_id"])),
+                "{error}"
+            );
+        }
+    }
+    assert_eq!(get_state(&base).await["workflows"], json!([]));
+    let (status, state) = decide(&base, "/api/approve", &c["proposal_id"]).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["workflows"].as_array().unwrap().len(), 1);
+    assert_eq!(state["workflows"][0]["kind"], receipt_workflow()["kind"]);
+}
+
+// Given a pending proposal
+// When a correction is refused before the model, or the model fails
+// Then the proposal stays pending and can still be approved
+#[tokio::test]
+async fn a_failed_correction_leaves_the_proposal_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    h.fake
+        .answer(&answer_with("Une tâche.", invoice_workflow()));
+    let (_, a) = propose(&base, "Préviens-moi des factures", None).await;
+    let (status, _) = propose(&base, "  ", Some(a["proposal_id"].clone())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    h.fake
+        .answers
+        .lock()
+        .unwrap()
+        .push((500, json!({"error": "upstream"})));
+    let (status, _) = propose(
+        &base,
+        "Ajoute le fournisseur",
+        Some(a["proposal_id"].clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let (status, state) = decide(&base, "/api/approve", &a["proposal_id"]).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["workflows"][0]["kind"], invoice_workflow()["kind"]);
+}
+
+// Given a pending proposal being corrected
+// When the owner approves it while the model answers the correction
+// Then the approval holds, the correction is refused and installs nothing, and a later
+//   correction of that id is refused
+#[tokio::test]
+async fn an_owner_decision_during_a_correction_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    h.fake
+        .answer(&answer_with("Une tâche.", invoice_workflow()));
+    let (_, a) = propose(&base, "Préviens-moi des factures", None).await;
+    *h.fake.delay.lock().unwrap() = std::time::Duration::from_millis(500);
+    h.fake
+        .answer(&answer_with("Les reçus.", receipt_workflow()));
+    let correcting = {
+        let (base, id) = (base.clone(), a["proposal_id"].clone());
+        tokio::spawn(async move { propose(&base, "Plutôt les reçus", Some(id)).await })
+    };
+    // The correction's request reached the model before the owner decides.
+    bounded(async {
+        while h.fake.requests.lock().unwrap().len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let (status, _) = decide(&base, "/api/approve", &a["proposal_id"]).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, refused) = correcting.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("décidée pendant")
+    );
+    let workflows = get_state(&base).await["workflows"].clone();
+    assert_eq!(workflows.as_array().unwrap().len(), 1, "{workflows}");
+    assert_eq!(workflows[0]["kind"], invoice_workflow()["kind"]);
+    let (status, _) = propose(&base, "Encore", Some(a["proposal_id"].clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+// Given a correction answered, then a restart before any approval
+// When the owner acts on either id, and a new proposal is made
+// Then both ids are refused, and the new proposal never takes an id an old card holds
+#[tokio::test]
+async fn after_a_restart_no_old_proposal_id_is_handed_out_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.sqlite3");
+    let h = Harness::new(&path, NOW - Duration::days(1)).await;
+    let base = serve(&h).await;
+    h.fake
+        .answer(&answer_with("Une tâche.", invoice_workflow()));
+    let (_, a) = propose(&base, "Préviens-moi des factures", None).await;
+    h.fake.answer(&answer_with("Corrigée.", invoice_workflow()));
+    let (_, b) = propose(
+        &base,
+        "Ajoute le fournisseur",
+        Some(a["proposal_id"].clone()),
+    )
+    .await;
+    drop(h);
+
+    let again = Harness::new(&path, NOW).await;
+    let base = serve(&again).await;
+    for old in [&a, &b] {
+        let (status, _) = decide(&base, "/api/approve", &old["proposal_id"]).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = propose(&base, "Encore", Some(old["proposal_id"].clone())).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    again
+        .fake
+        .answer(&answer_with("Nouvelle.", receipt_workflow()));
+    let (status, c) = propose(&base, "Les reçus", None).await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    assert!(
+        c["proposal_id"].as_u64().unwrap() > b["proposal_id"].as_u64().unwrap(),
+        "{c}"
+    );
+}

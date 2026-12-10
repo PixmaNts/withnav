@@ -68,6 +68,7 @@ impl ServerState {
             },
             generation: snapshot.generation,
             pending: None,
+            superseded: Default::default(),
             processed: snapshot.processed.into_iter().collect(),
             latest_approved: snapshot.latest_approved.map(|a| (a.kind, a.revision)),
             store: Some(store),
@@ -91,6 +92,24 @@ impl ServerState {
         };
         store
             .append_message(&message)
+            .map_err(|error| format!("Le message n'a pas pu être enregistré : {error}"))
+    }
+
+    /// The assistant's message presenting proposal `id`, written with `id` as the last proposal
+    /// id handed out (see [`assistant_poc_store::Store::append_proposal_message`]), so that a
+    /// restart never hands the same id out again.
+    pub fn say_proposal(&self, text: &str, id: u64) -> Result<(), String> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        let message = Message {
+            at_ms: unix_ms((self.clock)()),
+            role: Role::Assistant,
+            text: text.to_owned(),
+            proposal_id: Some(id),
+        };
+        store
+            .append_proposal_message(&message, id)
             .map_err(|error| format!("Le message n'a pas pu être enregistré : {error}"))
     }
 

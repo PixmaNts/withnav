@@ -572,6 +572,44 @@ impl Store {
         Ok(())
     }
 
+    /// Appends the assistant `message` presenting a new proposal and records `generation` (its
+    /// proposal id) as the last id handed out, in one transaction. A proposal id reaches the
+    /// owner in that message and in the coordinator's tool result, both outliving a restart; if
+    /// the id were only saved with the next full state, a restart could hand it out again and a
+    /// card still showing the old proposal would approve the new one. The stored generation
+    /// never goes down.
+    pub fn append_proposal_message(
+        &self,
+        message: &Message,
+        generation: u64,
+    ) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let stored: Option<String> = tx
+            .query_row("SELECT value FROM meta WHERE key = 'generation'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let stored = stored
+            .map(|v| v.parse::<u64>().map_err(|_| StoreError::Range))
+            .transpose()?
+            .unwrap_or(0);
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('generation', ?1)",
+            [stored.max(generation).to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO conversation (at_ms, role, text, proposal_id) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                message.at_ms,
+                message.role.as_str(),
+                message.text,
+                message.proposal_id.map(to_i64).transpose()?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The whole conversation, in the order it was appended. A message with a role this build
     /// does not know (written by a newer one) is left out rather than shown under a wrong role.
     pub fn conversation(&self) -> Result<Vec<Message>, StoreError> {
@@ -1270,6 +1308,26 @@ mod tests {
             store.untracked_mails().unwrap(),
             ["rfc:a@test".to_string()].into()
         );
+    }
+
+    #[test]
+    fn a_proposal_message_records_its_id_as_handed_out_and_never_lowers_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.sqlite3");
+        let store = Store::open_at(&path, 0).unwrap();
+        let message = |id| Message {
+            at_ms: 1_000,
+            role: Role::Assistant,
+            text: format!("Proposition {id}"),
+            proposal_id: Some(id),
+        };
+        store.append_proposal_message(&message(5), 5).unwrap();
+        assert_eq!(store.load().unwrap().generation, 5);
+        store.append_proposal_message(&message(3), 3).unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.load().unwrap().generation, 5);
+        assert_eq!(store.conversation().unwrap(), [message(5), message(3)]);
     }
 
     #[test]

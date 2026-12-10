@@ -390,6 +390,19 @@ pub async fn serve_until(
     listener: tokio::net::TcpListener,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServerError> {
+    serve_wrapped_until(state, listener, |router| router, shutdown).await
+}
+
+/// [`serve_until`] with the host's own outer layer around [`app`]: a host that serves the same
+/// routes under a narrower policy (one workspace, no bypass) wraps them here instead of
+/// re-implementing them. A layer `wrap` adds runs before the routes' own host, origin and token
+/// checks, so it may only refuse a request, never admit one those checks would refuse.
+pub async fn serve_wrapped_until(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+    wrap: impl FnOnce(Router) -> Router,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), ServerError> {
     let shutdown_state = state.clone();
     let shutdown = async move {
         shutdown.await;
@@ -397,7 +410,7 @@ pub async fn serve_until(
     };
     let mut state = state;
     Arc::make_mut(&mut state.http).bind = listener.local_addr()?;
-    let app = app(state);
+    let app = wrap(app(state));
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

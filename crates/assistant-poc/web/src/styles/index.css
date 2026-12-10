@@ -75,7 +75,11 @@
 
 /* Mobile baseline (Emil's mobile-native) and native-first defaults (Modern Web Guidance). */
 @layer base {
+  /* Opaque from the canvas up: with html left transparent, a browser or app window that composites with the desktop
+     showed other windows behind the page (owner's 3440 px screen, 2026-12-10). The theme's own background, no literal. */
+  html, body, #root { background-color: var(--background); }
   html {
+    color: var(--foreground);
     -webkit-tap-highlight-color: transparent;
     -webkit-text-size-adjust: 100%;
     interpolate-size: allow-keywords;

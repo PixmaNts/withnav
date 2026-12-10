@@ -8,7 +8,7 @@ import { Markdown, safeHref } from "../lib/markdown"
 import { setConnection } from "./connection"
 import { BACKOFF } from "./sse"
 import {
-  ASK, FINAL, MockStream, OPENING, PROPOSAL_OUTPUT, STEP, TURN, WRITE_ARGS, afterPermission, agentState, envelope, frame, ownerMessage, permissionRequested,
+  ASK, FINAL, MOCK_PROPOSE_TOOL, MockStream, OPENING, PROPOSAL_OUTPUT, STEP, TURN, WRITE_ARGS, afterPermission, agentState, envelope, frame, ownerMessage, permissionRequested,
   permissionResolved, scenario, sessionStart, textDelta, toolPost, toolPre, turnEnd, turnStart,
 } from "./mock"
 import type { Envelope } from "./types"
@@ -40,6 +40,7 @@ function serve(extra?: (c: Call) => Reply | undefined, state: object = STATE) {
         : c.path === `${S}/messages` ? { status: 200, body: { command_id: "C", accepted: true, actor_state: "running" } }
           : c.path === `${S}/stop` ? { status: 200, body: { accepted: true, actor_state: "idle" } }
             : c.path.startsWith(`${S}/permissions/`) ? { status: 200, body: { accepted: true } }
+              : (c.path === "/api/approve" || c.path === "/api/refuse") && c.method === "POST" ? { status: 200, body: state }
               : { status: 404, body: undefined }
     return new Response(r.body === undefined ? "" : JSON.stringify(r.body), { status: r.status })
   }))
@@ -329,26 +330,95 @@ describe("Coordinator chat: permissions", () => {
 // ── Proposal ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 describe("Coordinator chat: workflow proposal", () => {
-  it("shows a proposal tool result as a read-only card, and never approves from the chat", async () => {
+  const proposalTurn = (output: object | string, name = MOCK_PROPOSE_TOOL, status: "ok" | "error" = "ok") => [
+    envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
+    envelope(2, "tool.pre_call", toolPre("p1", name, { message: "x" })),
+    envelope(3, "tool.post_call", toolPost("p1", name, status, typeof output === "string" ? output : JSON.stringify(output))),
+    envelope(4, "turn.end", turnEnd("done")),
+  ]
+  const PROPOSAL = JSON.parse(PROPOSAL_OUTPUT)
+  const approveButton = () => screen.getByRole("button", { name: "Approuver : Tâche pour chaque facture" })
+
+  it("renders the propose_workflow result as a card and approves it once, with its id, on the prototype route", async () => {
     serve()
     const all = scenario()
     await openChat([...all, ...afterPermission(all.length)])
     expect(screen.getByRole("article", { name: "Proposition de workflow : Tâche pour chaque facture" })).toBeTruthy()
     expect(log().textContent).toContain("Quand un mail lu est classé facture")
-    expect(log().textContent).toContain("L’approbation depuis la conversation n’est pas encore reliée")
-    expect(screen.queryByRole("button", { name: /Approuver/ })).toBeNull()
-    expect(posts("/api/approve")).toHaveLength(0)
-    expect(posts("/api/refuse")).toHaveLength(0)
+    const before = calls.filter((c) => c.path === "/api/state").length
+    fireEvent.click(approveButton())
+    fireEvent.click(approveButton())
+    await settle()
+    expect(posts("/api/approve").map(body)).toEqual([{ proposal_id: 12 }])
+    expect(posts("/api/approve")[0].headers.get("authorization")).toBeNull() // same-origin prototype route: no WithNav credential
+    expect(log().textContent).toContain("Approuvée : la règle est active.")
+    expect(calls.filter((c) => c.path === "/api/state").length).toBeGreaterThan(before)
+    expect(screen.queryByRole("button", { name: /^Approuver/ })).toBeNull()
   })
 
-  it("matches the result's shape only: a failed result or other JSON is a plain tool row", async () => {
+  it("refuses on click; with errors or without a workflow only refuse is offered", async () => {
     serve()
-    await openChat([
-      envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
-      envelope(2, "tool.pre_call", toolPre("a", "x", {})), envelope(3, "tool.post_call", toolPost("a", "x", "error", PROPOSAL_OUTPUT)),
-      envelope(4, "tool.pre_call", toolPre("b", "y", {})), envelope(5, "tool.post_call", toolPost("b", "y", "ok", JSON.stringify({ workflow: {} }))),
-    ])
-    expect(screen.queryByRole("article", { name: /Proposition de workflow/ })).toBeNull()
+    await openChat(proposalTurn({ ...PROPOSAL, errors: ["outil inconnu"] }))
+    expect(approveButton().hasAttribute("disabled")).toBe(true)
+    expect(log().textContent).toContain("1 erreur : approbation impossible")
+    fireEvent.click(screen.getByRole("button", { name: "Refuser : Tâche pour chaque facture" }))
+    await settle()
+    expect(posts("/api/refuse").map(body)).toEqual([{ proposal_id: 12 }])
+    expect(posts("/api/approve")).toHaveLength(0)
+    expect(log().textContent).toContain("Refusée : rien n’a changé dans les règles actives.")
+    cleanup()
+    serve()
+    await openChat(proposalTurn({ ...PROPOSAL, workflow: null }))
+    expect(screen.getByRole("button", { name: "Approuver : Proposition sans workflow lisible" }).hasAttribute("disabled")).toBe(true)
+  })
+
+  it("offers nothing on a proposal already approved, refused or superseded", async () => {
+    for (const [status, text] of [["approved", "Approuvée : la règle est active."], ["refused", "Refusée"], ["superseded", "Remplacée par une proposition plus récente"]]) {
+      serve()
+      await openChat(proposalTurn({ ...PROPOSAL, status }))
+      expect(log().textContent).toContain(text)
+      expect(screen.queryByRole("button", { name: /^(Approuver|Refuser) :/ })).toBeNull()
+      cleanup()
+    }
+  })
+
+  it("says the server no longer holds it on 409, and never resends a lost decision", async () => {
+    let reply: Reply = { status: 409, body: { error: "proposition remplacée" } }
+    serve((c) => (c.path === "/api/approve" ? reply : undefined))
+    await openChat(proposalTurn(PROPOSAL))
+    fireEvent.click(approveButton())
+    await settle()
+    expect(log().textContent).toContain("Le serveur ne garde plus cette proposition : proposition remplacée (HTTP 409)")
+    expect(screen.queryByRole("button", { name: /^Approuver/ })).toBeNull()
+    cleanup()
+    reply = "network"
+    serve((c) => (c.path === "/api/approve" ? reply : undefined))
+    await openChat(proposalTurn(PROPOSAL))
+    fireEvent.click(approveButton())
+    await settle()
+    await waitFor(() => expect(log().textContent).toContain("État relu : aucun workflow actif n’est identique à cette proposition."))
+    expect(log().textContent).toContain("L’approbation a pu être enregistré ou non")
+    expect(posts("/api/approve")).toHaveLength(1)
+    expect(screen.queryByRole("button", { name: /^Approuver/ })).toBeNull()
+  })
+
+  it("keeps a refused decision pending with its reason on another error", async () => {
+    serve((c) => (c.path === "/api/approve" ? { status: 500, body: { error: "panne" } } : undefined))
+    await openChat(proposalTurn(PROPOSAL))
+    fireEvent.click(approveButton())
+    await settle()
+    expect(screen.getByRole("alert").textContent).toContain("L’approbation n’a pas été enregistré : panne (HTTP 500)")
+    expect(approveButton().hasAttribute("disabled")).toBe(false)
+  })
+
+  it("treats any other tool, or a failed or unreadable propose result, as an ordinary tool row", async () => {
+    for (const turn of [proposalTurn(PROPOSAL, "other_tool"), proposalTurn(PROPOSAL, MOCK_PROPOSE_TOOL, "error"), proposalTurn("pas du JSON")]) {
+      serve()
+      await openChat(turn)
+      expect(screen.queryByRole("article", { name: /Proposition de workflow/ })).toBeNull()
+      expect(within(log()).getAllByRole("group").length + within(log()).queryAllByText(/other_tool|propose_workflow/).length).toBeGreaterThan(0)
+      cleanup()
+    }
   })
 })
 

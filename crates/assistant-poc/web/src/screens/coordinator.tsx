@@ -13,7 +13,8 @@ import { Loading, More, Pill, RuleSentence, Spinner, StatusLine, WorkflowSteps, 
 import type { Note } from "../store"
 import { HttpError, permissionAnswerError, withnav, type PermissionDecision } from "../withnav/client"
 import type { Connection } from "../withnav/connection"
-import { proposalOf, type ToolProposal } from "../withnav/proposal"
+import { approvable, decideProposal, proposalOf, type ProposalStatus, type ToolProposal } from "../withnav/proposal"
+import type { Workflow } from "../api"
 import { openPermissions, type Item, type Permission, type SessionView, type ToolCall, type Turn } from "../withnav/reducer"
 import { toolLine } from "../withnav/toolText"
 import { useSessionStream, type StreamStatus } from "../withnav/useSessionStream"
@@ -472,24 +473,63 @@ function Outcome({ perm }: { perm: Permission }) {
   }
 }
 
+const STATUS_LABEL: Record<ProposalStatus, { label: string; tone: "accent" | "ok" | "muted" | "warn" }> = {
+  pending: { label: "Changement à approuver", tone: "accent" }, approved: { label: "Approuvée", tone: "ok" },
+  refused: { label: "Refusée", tone: "muted" }, superseded: { label: "Remplacée", tone: "muted" }, unknown: { label: "Statut inconnu", tone: "warn" },
+}
+const sameWorkflow = (a: Workflow, b: Workflow) => JSON.stringify(a) === JSON.stringify(b)
+
 /**
- * A workflow proposal read from a tool result. Read-only for now: which tool carries it and how a decision reaches the
- * prototype's /api/approve and /api/refuse are not settled, so nothing here approves or refuses.
+ * The card for one propose_workflow result. Approve shows on a pending proposal with a readable workflow and no
+ * error, refuse on any pending one; each is sent once, on the owner's click, to the prototype's /api/approve or
+ * /api/refuse. The status shown is the tool's, from when it answered: a reopened conversation can't know a later
+ * decision, so the server is the judge when acting (a 409 says it no longer holds the proposal). A lost answer is never
+ * resent; the state is read again to say what is now active.
  */
 function ProposalCard({ p }: { p: ToolProposal }) {
+  const { refresh } = useStore()
+  const [local, setLocal] = useState<{ state: "sending" | "approved" | "refused" | "gone" | "unknown" | "failed"; approve: boolean; note: string } | null>(null)
+  const busy = useRef(false)
+  const status = useRef<HTMLParagraphElement>(null)
   const title = p.workflow?.name ? String(p.workflow.name) : "Proposition sans workflow lisible"
+  const decided = local && local.state !== "sending" && local.state !== "failed"
+  const live = p.status === "pending" && !decided
+  const canApprove = approvable(p)
+  const sendingNow = local?.state === "sending"
+  useEffect(() => { if (decided) status.current?.focus({ preventScroll: true }) }, [decided])
+  const decide = async (approve: boolean) => {
+    if (busy.current || !live || (approve && !canApprove)) return
+    busy.current = true
+    setLocal({ state: "sending", approve, note: "" })
+    const r = await decideProposal(p, approve)
+    busy.current = false
+    const verb = approve ? "L’approbation" : "Le refus"
+    if (r.ok) {
+      setLocal({ state: approve ? "approved" : "refused", approve, note: "" })
+      void refresh()
+    } else if (r.uncertain) {
+      setLocal({ state: "unknown", approve, note: `${verb} a pu être enregistré ou non : ${r.error} Il n’est pas renvoyé, pour ne pas agir deux fois. Lecture de l’état…` })
+      const fresh = await refresh()
+      const active = fresh && p.workflow ? fresh.workflows.some((w) => sameWorkflow(w, p.workflow!)) : false
+      setLocal({ state: "unknown", approve, note: `${verb} a pu être enregistré ou non : ${r.error} Il n’est pas renvoyé, pour ne pas agir deux fois. ${!fresh ? "L’état n’a pas pu être relu ; réessayez « Actualiser »." : active ? "État relu : un workflow actif est identique à cette proposition." : "État relu : aucun workflow actif n’est identique à cette proposition."}` })
+    } else if (r.status === 409) {
+      setLocal({ state: "gone", approve, note: `Le serveur ne garde plus cette proposition : ${r.error} Elle a pu être remplacée par une plus récente, ou déjà décidée.` })
+    } else {
+      setLocal({ state: "failed", approve, note: `${verb} n’a pas été enregistré : ${r.error}` })
+    }
+  }
+  const s = STATUS_LABEL[local?.state === "approved" ? "approved" : local?.state === "refused" ? "refused" : local?.state === "gone" || local?.state === "unknown" ? "unknown" : p.status]
   return (
-    <article aria-label={`Proposition de workflow : ${title}`} className="flex flex-col gap-3 rounded-xl border bg-card p-4">
+    <article aria-label={`Proposition de workflow : ${title}`} className={cn("flex flex-col gap-3 rounded-xl border bg-card p-4", live && "border-foreground/15 shadow-xs", live && !canApprove && "border-destructive/40")}>
       <div className="flex flex-wrap items-center gap-2">
         <FlowArrowIcon aria-hidden className="size-5 text-accent-text" />
-        <Pill tone="accent">Proposition de workflow</Pill>
-        <Pill tone="muted">Lecture seule</Pill>
+        <Pill tone={s.tone}>{s.label}</Pill>
       </div>
       <h3 className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}</h3>
       {p.explanation && <p className="m-0 text-muted-foreground [overflow-wrap:anywhere]">{p.explanation}</p>}
       {p.errors.length > 0 && (
         <div className="flex flex-col gap-1 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2">
-          <p className="m-0 flex items-center gap-1.5 font-medium text-destructive"><WarningIcon aria-hidden className="size-4" />{plural(p.errors.length, "erreur")}</p>
+          <p className="m-0 flex items-center gap-1.5 font-medium text-destructive"><WarningIcon aria-hidden className="size-4" />{plural(p.errors.length, "erreur")} : approbation impossible</p>
           <ul className="m-0 flex flex-col gap-0.5 pl-5 text-meta [overflow-wrap:anywhere]">{p.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>
         </div>
       )}
@@ -503,8 +543,30 @@ function ProposalCard({ p }: { p: ToolProposal }) {
             </div>
           </More>
         </>
-      ) : <p className="m-0 text-muted-foreground">Aucun workflow lisible dans ce résultat.</p>}
-      <p className="m-0 rounded-md bg-muted/60 px-3 py-2 text-meta text-muted-foreground">L’approbation depuis la conversation n’est pas encore reliée : rien ne s’active d’ici. Voir les <a className="text-accent-text underline underline-offset-4" href="#workflows">workflows</a>.</p>
+      ) : <p className="m-0 text-muted-foreground">Le résultat ne contient pas de workflow lisible : cette proposition ne peut pas être approuvée.</p>}
+      {live ? (
+        <>
+          <div className="grid grid-cols-1 gap-2 @md:flex @md:flex-wrap">
+            <Button onClick={() => void decide(true)} disabled={!canApprove || sendingNow} aria-label={`Approuver : ${title}`} className="min-h-10 pointer-coarse:min-h-11">
+              {sendingNow && local.approve ? <Spinner /> : <CheckCircleIcon aria-hidden />}{sendingNow && local.approve ? "Envoi…" : "Approuver"}
+            </Button>
+            <Button variant="outline" onClick={() => void decide(false)} disabled={sendingNow} aria-label={`Refuser : ${title}`} className="min-h-10 pointer-coarse:min-h-11">
+              {sendingNow && !local.approve ? <Spinner /> : <XCircleIcon aria-hidden />}{sendingNow && !local.approve ? "Envoi…" : "Refuser"}
+            </Button>
+          </div>
+          {local?.state === "failed" && <p role="alert" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{local.note}</p>}
+          <p className="m-0 text-meta text-muted-foreground">{canApprove ? "Approuver active cette règle et l’enregistre, à la place de celle du même type. Ses outils sont simulés : rien n’est envoyé ni payé. Statut au moment de la proposition : si le serveur ne la garde plus, il le dira." : "Seul le refus est possible : la proposition n’est pas complète ou contient des erreurs."}</p>
+        </>
+      ) : (
+        <p ref={status} tabIndex={-1} role="status" className="m-0 flex items-start gap-1.5 rounded-md bg-muted/60 px-3 py-2 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]">
+          {local?.state === "unknown" ? <><QuestionIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" /><span>{local.note}</span></>
+            : local?.state === "gone" ? <span>{local.note}</span>
+              : local?.state === "approved" || p.status === "approved" ? <><CheckCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-ok" /><span>Approuvée : la règle est active. Voir les <a className="text-accent-text underline underline-offset-4" href="#workflows">workflows</a>.</span></>
+                : local?.state === "refused" || p.status === "refused" ? <><XCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span>Refusée : rien n’a changé dans les règles actives.</span></>
+                  : p.status === "superseded" ? <span>Remplacée par une proposition plus récente : elle ne peut plus être approuvée.</span>
+                    : <span>Statut « inconnu » pour cette page : aucune action possible d’ici.</span>}
+        </p>
+      )}
     </article>
   )
 }

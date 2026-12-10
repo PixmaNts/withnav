@@ -60,6 +60,7 @@ export function installMock(scene: string) {
       later(rest, 80)
       return json({ accepted: true })
     }
+    if ((url.pathname === "/api/approve" || url.pathname === "/api/refuse") && method === "POST") return json(STATE)
     if (url.pathname === "/v1/sessions/mock-session/stop" && method === "POST") {
       setTimeout(() => stream.send(envelope(seq++, "turn.end", turnEnd("interrupted"))), 300)
       return json({ accepted: true, actor_state: "idle" })

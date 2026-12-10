@@ -11,7 +11,7 @@ export const TURN = "01MOCKTURN000000000000000A"
 export const TURN2 = "01MOCKTURN000000000000000B"
 export const STEP = "01MOCKSTEP000000000000000A"
 export const STEP2 = "01MOCKSTEP000000000000000B"
-/** A stand-in name for the prototype's propose tool, which is not named yet: the card matches the result's shape. */
+/** The prototype's MCP proposal tool, as named by the pilot. */
 export const MOCK_PROPOSE_TOOL = "propose_workflow"
 
 let at = Date.parse("2026-12-10T09:12:00.000Z")
@@ -50,7 +50,7 @@ export const WORKFLOW = {
   id: "invoice", name: "Tâche pour chaque facture", kind: "invoice", schema: { amount: "number", vendor: "string" },
   steps: [{ id: "task", when: null, tool: "create_task", args: { title: { n0: "fields.vendor" }, amount: { n0: "fields.amount" }, vendor: { n0: "fields.vendor" } } }],
 }
-export const PROPOSAL_OUTPUT = JSON.stringify({ explanation: "Chaque mail classé facture créera une tâche avec le fournisseur et le montant.", workflow: WORKFLOW, errors: [], proposal_id: 12 })
+export const PROPOSAL_OUTPUT = JSON.stringify({ explanation: "Chaque mail classé facture créera une tâche avec le fournisseur et le montant.", workflow: WORKFLOW, errors: [], proposal_id: 12, status: "pending" })
 export const WRITE_ARGS = { path: "/home/owner/assistant/factures-2026-12.csv", content: "fournisseur;montant\nAcme;125,00\nBureau Plus;48,90" }
 
 const chunks = (text: string, size: number) => Array.from({ length: Math.ceil(text.length / size) }, (_, i) => text.slice(i * size, i * size + size))

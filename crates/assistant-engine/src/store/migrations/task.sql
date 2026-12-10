@@ -1,4 +1,4 @@
--- Unregistered schema: migration numbering and cross-domain assembly belong to integration.
+-- Registered migration 3; never edit it, add a new migration instead.
 CREATE TABLE task (
     id TEXT PRIMARY KEY NOT NULL,
     title TEXT NOT NULL,

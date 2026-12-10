@@ -1,4 +1,4 @@
--- Unregistered: definition and effect schema assembly must assign its migration number.
+-- Registered migration 5; never edit it, add a new migration instead.
 CREATE TABLE effect_checkpoint (
     effect_id TEXT PRIMARY KEY NOT NULL REFERENCES effect(id),
     node_result TEXT NOT NULL,

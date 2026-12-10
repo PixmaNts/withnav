@@ -87,11 +87,11 @@ fn newer_database_refused_by_store_without_backup() {
         Store::open(&path),
         Err(StoreError::Migration(MigrationError::Newer {
             found: 99,
-            supported: 0
-        }))
+            supported
+        })) if supported == MIGRATIONS.last().unwrap().version
     ));
     assert!(!sidecar(&path, ".migration-in-progress").exists());
-    assert!(!sidecar(&path, ".pre-migration-99-to-0.db").exists());
+    assert!(!sidecar(&path, ".pre-migration-99-to-9.db").exists());
 }
 
 #[test]
@@ -308,4 +308,77 @@ fn pre_migration_backup_includes_uncheckpointed_wal() {
             .unwrap(),
         "only in wal"
     );
+}
+
+/// The writer thread closes its connection shortly after the last handle is dropped.
+fn reopen_when_released(path: &std::path::Path) -> Store {
+    for _ in 0..200 {
+        match Store::open(path) {
+            Err(StoreError::Sqlite(error))
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            other => return other.unwrap(),
+        }
+    }
+    panic!("the previous writer never released the database");
+}
+
+/// The engine schema an empty file reaches through `Store::open`, the only production entry.
+#[test]
+fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
+    assert_eq!(latest, MIGRATIONS.len() as i64);
+    let store = Store::open(&path).unwrap();
+    let tables = [
+        "definition_version",
+        "workflow",
+        "setting",
+        "event",
+        "run",
+        "task",
+        "node_result",
+        "effect",
+        "effect_checkpoint",
+        "card",
+        "dispatcher_reservation",
+        "waiting_task_key",
+        "change_log",
+    ];
+    let (found, missing, violations) = store
+        .read(|tx| {
+            let found: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            let mut missing = Vec::new();
+            for table in tables {
+                let present: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+                    [table],
+                    |r| r.get(0),
+                )?;
+                if !present {
+                    missing.push(table);
+                }
+            }
+            let violations: i64 =
+                tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                    r.get(0)
+                })?;
+            Ok((found, missing, violations))
+        })
+        .unwrap();
+    assert_eq!(found, latest);
+    assert!(missing.is_empty(), "missing tables: {missing:?}");
+    assert_eq!(violations, 0);
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+    drop(store);
+    // A second start finds the latest version and changes nothing.
+    let store = reopen_when_released(&path);
+    let again: i64 = store
+        .read(|tx| tx.pragma_query_value(None, "user_version", |r| r.get(0)))
+        .unwrap();
+    assert_eq!(again, latest);
+    assert!(!sidecar(&path, &format!(".pre-migration-{latest}-to-{latest}.db")).exists());
 }

@@ -1,4 +1,4 @@
--- Unregistered schema: migration numbering and cross-domain assembly belong to integration.
+-- Registered migration 6; never edit it, add a new migration instead.
 -- Authorization requests. A card is about a structural change or about one step iteration of a
 -- run, is answered at most once, and its approval is applied at most once.
 CREATE TABLE card (

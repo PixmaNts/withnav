@@ -1,4 +1,4 @@
--- Unregistered fixture schema. Integration owns change-log assembly.
+-- Registered migration 9; never edit it, add a new migration instead.
 CREATE TABLE change_log (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     entity_type TEXT NOT NULL,

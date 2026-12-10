@@ -40,8 +40,50 @@ struct Migration {
     sql: &'static str,
 }
 
-// Numbers are assigned only when the corresponding schema is integrated.
-const MIGRATIONS: &[Migration] = &[];
+// A registered migration is never edited or renumbered: a database that already ran it would
+// keep the old schema under the same version. A schema change is a new, higher entry.
+// The order follows the foreign keys: definitions, then events and runs, tasks, effects, cards.
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: include_str!("definition_grant_settings.sql"),
+    },
+    Migration {
+        version: 2,
+        sql: include_str!("event_workflow_run.sql"),
+    },
+    Migration {
+        version: 3,
+        sql: include_str!("task.sql"),
+    },
+    Migration {
+        version: 4,
+        sql: include_str!("node_effect_output.sql"),
+    },
+    Migration {
+        version: 5,
+        sql: include_str!("effect_checkpoint.sql"),
+    },
+    Migration {
+        version: 6,
+        sql: include_str!("card.sql"),
+    },
+    Migration {
+        version: 7,
+        sql: include_str!("dispatcher.sql"),
+    },
+    Migration {
+        version: 8,
+        sql: include_str!("waiting_task.sql"),
+    },
+    // The change log's final shape is settled with the web stream
+    // (docs/architecture/assistant-tech/10-surfaces.md, section 3.5); this is the shape the
+    // settings writer uses today.
+    Migration {
+        version: 9,
+        sql: include_str!("settings_change_log.sql"),
+    },
+];
 
 pub(super) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), MigrationError> {
     apply(connection, path, MIGRATIONS)

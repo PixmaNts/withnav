@@ -1,4 +1,4 @@
--- Unregistered test schema; integration must merge with the task and usage schema.
+-- Registered migration 7; never edit it, add a new migration instead.
 CREATE TABLE dispatcher_reservation (
     task_id TEXT PRIMARY KEY REFERENCES task(id),
     generation INTEGER NOT NULL CHECK (generation > 0),

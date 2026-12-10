@@ -1,4 +1,5 @@
--- Unregistered index for equality lookup of one declared waiting key.
+-- Registered migration 8; never edit it, add a new migration instead.
+-- Index for equality lookup of one declared waiting key.
 CREATE TABLE waiting_task_key (
     task_id TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
     key TEXT NOT NULL,

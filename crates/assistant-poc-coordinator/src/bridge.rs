@@ -496,16 +496,32 @@ mod tests {
     fn permission_relevant_tool_descriptions_and_hints_are_truthful() {
         for (name, description, read_only) in [
             ("state", "Does not change state", true),
-            ("mail_read", "calls the model to classify it, and writes the results", false),
+            (
+                "mail_read",
+                "calls the model to classify it, and writes the results",
+                false,
+            ),
             ("mail_ask", "Does not write state", true),
             ("workflow_list", "Does not change state", true),
-            ("workflow_propose", "only creates a pending proposal; it does not activate or approve it", false),
+            (
+                "workflow_propose",
+                "only creates a pending proposal; it does not activate or approve it",
+                false,
+            ),
         ] {
             let spec = SPECS.iter().find(|spec| spec.name == name).unwrap();
-            assert!(spec.description.contains(description), "{name}: {}", spec.description);
+            assert!(
+                spec.description.contains(description),
+                "{name}: {}",
+                spec.description
+            );
             assert_eq!(spec.read_only, read_only, "{name}");
             let exposed = tool(spec);
-            assert_eq!(exposed.annotations.unwrap().read_only_hint, Some(read_only), "{name}");
+            assert_eq!(
+                exposed.annotations.unwrap().read_only_hint,
+                Some(read_only),
+                "{name}"
+            );
         }
     }
 }

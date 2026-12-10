@@ -8,6 +8,8 @@
 //! layer that refuses a session outside the coordinator's workspace and the per-session
 //! permission bypass.
 
+pub mod proxy;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

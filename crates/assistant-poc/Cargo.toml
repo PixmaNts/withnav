@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 assistant-poc-app = { path = "../assistant-poc-app" }
+assistant-poc-coordinator = { path = "../assistant-poc-coordinator" }
 assistant-poc-model = { path = "../assistant-poc-model" }
 assistant-poc-store = { path = "../assistant-poc-store" }
 axum = "0.8.9"

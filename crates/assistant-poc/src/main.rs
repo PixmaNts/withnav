@@ -178,7 +178,19 @@ async fn main() {
     // Read after the state file, as before the split, so that a refused state file stops the
     // server before any mail configuration message.
     shared.mail_config = assistant_poc_app::config_from_env();
-    axum::serve(listener, app(shared))
+    // The coordinator is a separate process; its routes reach the page through this listener so
+    // that the page stays on one origin. Without its directories the routes answer 404.
+    let bound_port = listener.local_addr().map_or(port, |addr| addr.port());
+    let router = match assistant_poc_coordinator::CoordinatorDirs::user()
+        .and_then(|dirs| assistant_poc_coordinator::proxy::Link::new(&dirs, bound_port))
+    {
+        Ok(link) => app(shared).merge(assistant_poc_coordinator::proxy::router(link)),
+        Err(error) => {
+            eprintln!("assistant-poc: coordinator routes disabled: {error}");
+            app(shared)
+        }
+    };
+    axum::serve(listener, router)
         .await
         .expect("serve prototype");
 }

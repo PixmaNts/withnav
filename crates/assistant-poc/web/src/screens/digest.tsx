@@ -2,7 +2,7 @@ import { CheckCircleIcon, ClockCounterClockwiseIcon, SparkleIcon, WarningIcon } 
 import { Button } from "@/components/ui/button"
 import { factsOf, historyOf, windowOf, type History, type Json } from "../api"
 import { useStore } from "../store"
-import { Callout, Disclosure, More, Spinner, StatusLine, pretty, stamp } from "../ui"
+import { BusyElsewhere, Callout, Disclosure, More, Spinner, StatusLine, pretty, stamp } from "../ui"
 
 const isObject = (v: unknown): v is Record<string, Json> => v !== null && typeof v === "object" && !Array.isArray(v)
 
@@ -78,7 +78,8 @@ export function Sent({ sent, userLabel = "données de la période", keyNote = tr
 
 /** "Résumé des dernières 24 h": asked only on click, since it sends logged mail headers to the configured model. */
 export function DigestCard({ modelConfigured }: { modelConfigured: boolean }) {
-  const { digest, runDigest } = useStore()
+  const { digest, runDigest, serverBusy } = useStore()
+  const elsewhere = serverBusy("digest") && !digest.busy
   const r = digest.result
   const sent = r ? (r.ok ? r.value.sent_to_model : r.sent_to_model) : undefined
   const win = r ? windowFrom(r.ok ? r.value.window : null, sent) : null
@@ -87,11 +88,12 @@ export function DigestCard({ modelConfigured }: { modelConfigured: boolean }) {
   const action = (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-3">
-        <Button variant={shown ? "outline" : "default"} onClick={() => void runDigest()} disabled={digest.busy || !modelConfigured} aria-describedby="t-digest-privacy">
-          {digest.busy ? <Spinner /> : <SparkleIcon aria-hidden />}{digest.busy ? "Résumé en cours…" : r ? "Demander un nouveau résumé" : "Envoyer et résumer"}
+        <Button variant={shown ? "outline" : "default"} onClick={() => void runDigest()} disabled={digest.busy || elsewhere || !modelConfigured} aria-describedby="t-digest-privacy">
+          {digest.busy || elsewhere ? <Spinner /> : <SparkleIcon aria-hidden />}{digest.busy || elsewhere ? "Résumé en cours…" : r ? "Demander un nouveau résumé" : "Envoyer et résumer"}
         </Button>
         {!modelConfigured && <span className="text-meta text-destructive">Aucun modèle configuré : le résumé est indisponible.</span>}
       </div>
+      {elsewhere && <BusyElsewhere what="Un résumé" />}
       <Disclosure id="t-digest-privacy">Au clic, envoie au modèle les expéditeurs, objets et classements des 24 h — jamais le corps des mails.</Disclosure>
       <More className="-mt-1 pl-6">
         <p>Au clic seulement, le serveur envoie au modèle configuré ce que son journal enregistré contient pour les 24 dernières heures :
@@ -108,7 +110,7 @@ export function DigestCard({ modelConfigured }: { modelConfigured: boolean }) {
         {shown && win && <span className="text-meta text-muted-foreground">· <Period win={win} /> (horloge du serveur)</span>}
       </div>
       {!shown && action}
-      <StatusLine note={digest.busy ? { tone: "info", text: "Le modèle rédige le résumé à partir du journal enregistré…" } : null} className="text-meta" />
+      <StatusLine note={digest.busy ? { tone: "info", text: "Le modèle rédige le résumé à partir du journal enregistré…" } : digest.conflict ? { tone: "bad", text: digest.conflict } : null} className="text-meta" />
 
       {r && !digest.busy && (
         <div className="flex flex-col gap-3">

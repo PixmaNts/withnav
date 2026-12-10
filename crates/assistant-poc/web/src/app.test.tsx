@@ -421,91 +421,214 @@ describe("plain reading of workflows, tasks and proposals", () => {
   })
 })
 
-describe("busy and 409 answers", () => {
-  const readButton = () => screen.getByRole("button", { name: /Lire les mails des 7 derniers jours|Lecture en cours/ }) as HTMLButtonElement
-  const PROPOSAL = { explanation: "Je propose ceci.", errors: [], proposal_id: 7,
-    workflow: { id: "releves", name: "Relevés bancaires", kind: "mail", schema: null, steps: [{ id: "v", when: "fields.amount > 100", tool: "create_task", args: { title: "T" } }] } }
+describe("state.busy and busy 409s", () => {
+  const IDLE = { read_mail: false, ask: false, digest: false, propose: false }
+  const CAPS = ["task_actions", "workflow_toggle", "conversation", "ask", "busy_state"]
+  const MSG = {
+    read_mail: "Une lecture des mails est déjà en cours ; attendez qu'elle se termine.",
+    ask: "Une question est déjà en cours ; attendez sa réponse.",
+    digest: "Un résumé est déjà en cours de rédaction ; attendez qu'il se termine.",
+    propose: "Une demande de workflow est déjà en cours ; attendez sa réponse.",
+  }
+  const withBusy = (busy: unknown, extra?: Handler): Handler => (c) => extra?.(c)
+    ?? (c.path === "/api/state" ? { status: 200, body: { ...NEW_STATE, capabilities: CAPS, ...(busy === undefined ? {} : { busy }) } } : newServer()(c))
+  const btn = (name: RegExp | string) => screen.getByRole("button", { name }) as HTMLButtonElement
+  /** The controls each operation governs, on the screen given. */
+  const controls = {
+    read_mail: { screen: "aujourdhui", get: () => btn(/Lire les mails des 7 derniers jours|Lecture en cours/) },
+    ask: { screen: "aujourdhui", get: () => within(screen.getByRole("region", { name: "Question sur mes mails" })).getByRole("button", { name: /Demander|Question en cours/ }) as HTMLButtonElement },
+    digest: { screen: "aujourdhui", get: () => btn(/Envoyer et résumer|Résumé en cours/) },
+    propose: { screen: "conversation", get: () => btn("Envoyer la demande") },
+  } as const
+  type Op = keyof typeof controls
+  const OPS = Object.keys(controls) as Op[]
+  afterEach(() => { vi.useRealTimers() })
 
-  it("ignores a busy field in the state: its shape is not settled, so it never disables a control", async () => {
-    for (const busy of [{ read_mail: true }, true, "yes", [true], { read_mail: "true" }, null]) {
-      serve(newServer((c) => (c.path === "/api/state" ? { status: 200, body: { ...NEW_STATE, busy } } : undefined)))
-      await open("aujourdhui")
-      expect(readButton().disabled).toBe(false)
-      expect((screen.getByRole("button", { name: /Envoyer et résumer/ }) as HTMLButtonElement).disabled).toBe(false)
+  it("treats an absent busy field as all false", async () => {
+    for (const op of OPS) {
+      serve(withBusy(undefined))
+      await open(controls[op].screen)
+      expect(controls[op].get().disabled).toBe(false)
+      expect(screen.queryByText(/lancée ailleurs/)).toBeNull()
       cleanup()
     }
   })
 
-  it("shows the local spinner and disables the read while its own request runs", async () => {
-    let release: (r: Reply) => void = () => {}
-    serve((c) => (c.method === "POST" && c.path === "/api/read-mail" ? undefined : newServer()(c)))
-    // Hold the read open until the test lets it finish.
-    const base = (globalThis.fetch as unknown as (i: RequestInfo, n?: RequestInit) => Promise<Response>)
+  it.each(OPS)("disables only the controls of %s while the server runs it, with a spinner and a status", async (op) => {
+    serve(withBusy({ ...IDLE, [op]: true }))
+    await open(controls[op].screen)
+    const b = controls[op].get()
+    expect(b.disabled).toBe(true)
+    expect(b.querySelector("svg.animate-spin")).toBeTruthy()
+    expect(screen.getByText(/est déjà en cours sur le serveur, lancée ailleurs/)).toBeTruthy()
+    for (const other of OPS) if (other !== op && controls[other].screen === controls[op].screen) expect(controls[other].get().disabled).toBe(false)
+    expect(posts()).toEqual([])
+  })
+
+  it("disables the Mails screen's read too while read_mail is busy", async () => {
+    serve(withBusy({ ...IDLE, read_mail: true }))
+    await open("mails")
+    const read = screen.getByRole("button", { name: /Lire mes mails|Lecture en cours/ }) as HTMLButtonElement
+    expect(read.disabled).toBe(true)
+  })
+
+  it("enables a control again once a later state read says the operation ended", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let busy: unknown = { ...IDLE, read_mail: true }
+    serve((c) => (c.path === "/api/state" ? { status: 200, body: { ...NEW_STATE, capabilities: CAPS, busy } } : newServer()(c)))
+    await open("aujourdhui")
+    expect(controls.read_mail.get().disabled).toBe(true)
+    busy = IDLE
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    await settle()
+    expect(controls.read_mail.get().disabled).toBe(false)
+    expect(posts()).toEqual([])
+  })
+
+  it("stops trusting a busy flag when the state can't be read again, so nothing stays disabled", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let fail = false
+    serve((c) => (c.path === "/api/state" ? (fail ? { status: 500, body: { error: "panne" } } : { status: 200, body: { ...NEW_STATE, capabilities: CAPS, busy: { ...IDLE, read_mail: true } } }) : newServer()(c)))
+    await open("aujourdhui")
+    expect(controls.read_mail.get().disabled).toBe(true)
+    fail = true
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    await settle()
+    expect(controls.read_mail.get().disabled).toBe(false)
+  })
+
+  it("never disables anything on a malformed busy field", async () => {
+    for (const busy of ["yes", [true], { read_mail: "true" }, { read_mail: 1 }, null, { something_new: true }]) {
+      serve(withBusy(busy))
+      await open("aujourdhui")
+      expect(controls.read_mail.get().disabled).toBe(false)
+      expect(controls.digest.get().disabled).toBe(false)
+      cleanup()
+    }
+  })
+
+  it("keeps the local spinner and disables the read while its own request runs", async () => {
+    let release: (body: unknown) => void = () => {}
+    serve(withBusy(IDLE))
+    const base = globalThis.fetch as unknown as (i: RequestInfo, n?: RequestInit) => Promise<Response>
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).endsWith("/api/read-mail")) return new Promise<Response>((res) => { release = (r) => res(new Response(JSON.stringify(r.body), { status: r.status })) })
+      if (String(input).endsWith("/api/read-mail")) return new Promise<Response>((res) => { release = (b) => res(new Response(JSON.stringify(b), { status: 200 })) })
       return base(input as RequestInfo, init)
     }))
     await open("aujourdhui")
-    fireEvent.click(readButton())
+    fireEvent.click(controls.read_mail.get())
     await settle()
-    expect(readButton().disabled).toBe(true)
-    expect(readButton().textContent).toContain("Lecture en cours")
-    expect(readButton().querySelector("svg.animate-spin")).toBeTruthy()
-    await act(async () => { release({ status: 200, body: NEW_STATE }) })
+    expect(controls.read_mail.get().disabled).toBe(true)
+    expect(controls.read_mail.get().querySelector("svg.animate-spin")).toBeTruthy()
+    expect(screen.queryByText(/lancée ailleurs/)).toBeNull()
+    await act(async () => { release({ ...NEW_STATE, capabilities: CAPS, busy: IDLE }) })
     await settle()
-    expect(readButton().disabled).toBe(false)
+    expect(controls.read_mail.get().disabled).toBe(false)
   })
 
-  it("shows a 409 on a mail read with its French message, never as done", async () => {
-    const msg = "Une lecture des mails est déjà en cours ; attendez qu'elle se termine."
-    serve(newServer((c) => (c.method === "POST" && c.path === "/api/read-mail" ? { status: 409, body: { error: msg } } : undefined)))
+  it("shows a busy 409 on a mail read as not started, with the French message intact", async () => {
+    serve(withBusy(IDLE, (c) => (c.method === "POST" && c.path === "/api/read-mail" ? { status: 409, body: { error: MSG.read_mail, operation: "read_mail" } } : undefined)))
     await open("aujourdhui")
-    fireEvent.click(readButton())
+    fireEvent.click(controls.read_mail.get())
     await settle(); await settle()
-    expect(screen.getByText(`Lecture impossible : ${msg} (HTTP 409)`)).toBeTruthy()
+    expect(screen.getByText(`Lecture non lancée : ${MSG.read_mail} (HTTP 409)`)).toBeTruthy()
     expect(screen.queryByText(/Lecture terminée/)).toBeNull()
-    expect(readButton().disabled).toBe(false)
+    expect(controls.read_mail.get().disabled).toBe(true)
+    expect(posts()).toHaveLength(1)
   })
 
-  it("shows a 409 on a question and on a digest with their French messages", async () => {
-    serve(newServer((c) => (c.method === "POST" && c.path === "/api/ask" ? { status: 409, body: { error: "Une question est déjà en cours ; attendez sa réponse." } }
-      : c.method === "POST" && c.path === "/api/digest" ? { status: 409, body: { error: "Un résumé est déjà en cours de rédaction." } } : undefined)))
+  it("keeps the previous answer when a question gets a busy 409", async () => {
+    let first = true
+    serve(withBusy(IDLE, (c) => {
+      if (c.method !== "POST" || c.path !== "/api/ask") return undefined
+      if (first) { first = false; return { status: 200, body: { answer: "Première réponse.", sources: [] } } }
+      return { status: 409, body: { error: MSG.ask, operation: "ask" } }
+    }))
     await open("aujourdhui")
     const box = screen.getByRole("region", { name: "Question sur mes mails" })
-    fireEvent.change(within(box).getByLabelText(/Votre question/), { target: { value: "Q" } })
-    fireEvent.click(within(box).getByRole("button", { name: "Demander" }))
-    fireEvent.click(screen.getByRole("button", { name: /Envoyer et résumer/ }))
-    await settle(); await settle()
-    expect(within(box).getByText(/Une question est déjà en cours ; attendez sa réponse\. \(HTTP 409\)/)).toBeTruthy()
-    expect(screen.getByText(/Pas de résumé : Un résumé est déjà en cours de rédaction\. \(HTTP 409\)/)).toBeTruthy()
-  })
-
-  it("shows a superseded proposal's 409 in the conversation", async () => {
-    serve(newServer((c) => (c.method === "POST" && c.path === "/api/propose" ? { status: 409, body: { error: "Cette proposition a été remplacée par une demande plus récente." } } : undefined)))
-    await open("conversation")
-    fireEvent.change(screen.getByLabelText(/Votre demande/), { target: { value: "Relevés" } })
-    fireEvent.click(screen.getByRole("button", { name: "Envoyer la demande" }))
+    fireEvent.change(within(box).getByLabelText(/Votre question/), { target: { value: "Q1" } })
+    fireEvent.click(controls.ask.get())
     await settle()
-    expect(screen.getByText(/Échec de la demande : Cette proposition a été remplacée par une demande plus récente\. \(HTTP 409\)/)).toBeTruthy()
+    fireEvent.change(within(box).getByLabelText(/Votre question/), { target: { value: "Q2" } })
+    fireEvent.click(controls.ask.get())
+    await settle()
+    expect(within(box).getByText("Première réponse.")).toBeTruthy()
+    expect(within(box).getByText("Question : « Q1 »")).toBeTruthy()
+    expect(within(box).getByText(`Question non envoyée : ${MSG.ask} (HTTP 409)`)).toBeTruthy()
+    expect(controls.ask.get().disabled).toBe(true)
   })
 
-  it("shows a stale proposal's 409 on its card, with the condition read in French and no number", async () => {
-    serve(newServer((c) => (c.method === "POST" && c.path === "/api/propose" ? { status: 200, body: PROPOSAL }
-      : c.method === "POST" && c.path === "/api/approve" ? { status: 409, body: { error: "Cette proposition n'est plus disponible." } } : undefined)))
+  it("shows a busy 409 on a digest as not started", async () => {
+    serve(withBusy(IDLE, (c) => (c.method === "POST" && c.path === "/api/digest" ? { status: 409, body: { error: MSG.digest, operation: "digest" } } : undefined)))
+    await open("aujourdhui")
+    fireEvent.click(controls.digest.get())
+    await settle()
+    expect(screen.getByText(`Résumé non lancé : ${MSG.digest} (HTTP 409)`)).toBeTruthy()
+    expect(screen.queryByText(/Rédigé par le modèle/)).toBeNull()
+    expect(controls.digest.get().disabled).toBe(true)
+  })
+
+  const PROPOSAL = { explanation: "Je propose ceci.", errors: [], proposal_id: 7,
+    workflow: { id: "releves", name: "Relevés bancaires", kind: "mail", schema: null, steps: [{ id: "v", when: "fields.amount > 100", tool: "create_task", args: { title: "T" } }] } }
+
+  it("keeps a pending proposal approvable after a busy 409 on a follow-up, and keeps the message in the composer", async () => {
+    let n = 0
+    serve(withBusy(IDLE, (c) => {
+      if (c.method !== "POST" || c.path !== "/api/propose") return undefined
+      n++
+      return n === 1 ? { status: 200, body: PROPOSAL } : { status: 409, body: { error: MSG.propose, operation: "propose" } }
+    }))
     await open("conversation")
-    fireEvent.change(screen.getByLabelText(/Votre demande/), { target: { value: "Relevés" } })
-    fireEvent.click(screen.getByRole("button", { name: "Envoyer la demande" }))
+    const box = screen.getByLabelText(/Votre demande/) as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: "Relevés" } })
+    fireEvent.click(controls.propose.get())
     await settle()
     expect(screen.getByText("si le montant est supérieur à 100")).toBeTruthy()
     expect(screen.queryByText(/#7/)).toBeNull()
-    fireEvent.click(screen.getByRole("button", { name: "Approuver : Relevés bancaires" }))
+    fireEvent.change(box, { target: { value: "Précision" } })
+    fireEvent.click(controls.propose.get())
+    await settle()
+    expect(screen.getByText(`Demande non envoyée : ${MSG.propose} (HTTP 409) Votre message est resté dans le champ.`)).toBeTruthy()
+    expect(box.value).toBe("Précision")
+    expect(screen.queryByText("Précision", { selector: "div" })).toBeNull()
+    expect(btn("Approuver : Relevés bancaires").disabled).toBe(false)
+    expect(screen.queryByText(/Retirée : une demande plus récente/)).toBeNull()
+    expect(screen.queryByText(/Statut inconnu/)).toBeNull()
+  })
+
+  it("still withdraws the pending proposal on a 409 without a busy operation (superseded request)", async () => {
+    let n = 0
+    serve(withBusy(IDLE, (c) => {
+      if (c.method !== "POST" || c.path !== "/api/propose") return undefined
+      n++
+      return n === 1 ? { status: 200, body: PROPOSAL } : { status: 409, body: { error: "Cette proposition a été remplacée par une demande plus récente." } }
+    }))
+    await open("conversation")
+    fireEvent.change(screen.getByLabelText(/Votre demande/), { target: { value: "Relevés" } })
+    fireEvent.click(controls.propose.get())
+    await settle()
+    fireEvent.change(screen.getByLabelText(/Votre demande/), { target: { value: "Précision" } })
+    fireEvent.click(controls.propose.get())
+    await settle()
+    expect(screen.getByText(/Échec de la demande : Cette proposition a été remplacée par une demande plus récente\. \(HTTP 409\)/)).toBeTruthy()
+    expect(screen.getByText(/Retirée : une demande plus récente/)).toBeTruthy()
+  })
+
+  it("shows a stale proposal's 409 on its card", async () => {
+    serve(withBusy(IDLE, (c) => (c.method === "POST" && c.path === "/api/propose" ? { status: 200, body: PROPOSAL }
+      : c.method === "POST" && c.path === "/api/approve" ? { status: 409, body: { error: "Cette proposition n'est plus disponible." } } : undefined)))
+    await open("conversation")
+    fireEvent.change(screen.getByLabelText(/Votre demande/), { target: { value: "Relevés" } })
+    fireEvent.click(controls.propose.get())
+    await settle()
+    fireEvent.click(btn("Approuver : Relevés bancaires"))
     await settle()
     expect(screen.getByText("Le serveur ne connaît plus cette proposition : Cette proposition n'est plus disponible. (HTTP 409)")).toBeTruthy()
     expect(screen.queryByRole("button", { name: /Approuver/ })).toBeNull()
   })
 
   it("shows a disabled workflow's 409 on its card when replayed", async () => {
-    serve(newServer((c) => (c.method === "POST" && c.path === "/api/replay" ? { status: 409, body: { error: "Ce workflow est désactivé ; activez-le pour l'exécuter." } } : undefined)))
+    serve(withBusy(IDLE, (c) => (c.method === "POST" && c.path === "/api/replay" ? { status: 409, body: { error: "Ce workflow est désactivé ; activez-le pour l'exécuter." } } : undefined)))
     await open("workflows")
     const inv = screen.getByRole("article", { name: "Factures" })
     fireEvent.click(within(inv).getByRole("button", { name: /Rejouer sur les mails déjà lus/ }))

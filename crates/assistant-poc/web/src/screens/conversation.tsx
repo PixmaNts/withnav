@@ -7,10 +7,10 @@ import { Label } from "@/components/ui/label"
 import { ArrowClockwiseIcon } from "@phosphor-icons/react"
 import type { ConversationLine } from "../api"
 import { useStore, type Card, type Msg } from "../store"
-import { Divider, Loading, More, Pill, RuleSentence, Spinner, Unverified, WorkflowSteps, plural, stamp } from "../ui"
+import { BusyElsewhere, Divider, Loading, More, Pill, RuleSentence, Spinner, Unverified, WorkflowSteps, plural, stamp } from "../ui"
 
 export function Conversation() {
-  const { app, messages, cards, current, proposing, deciding, serverMayHold, propose, transcript, loadTranscript, recheck } = useStore()
+  const { app, messages, cards, current, proposing, deciding, serverMayHold, propose, transcript, loadTranscript, recheck, serverBusy } = useStore()
   const [text, setText] = useState("")
   const [error, setError] = useState("")
   const input = useRef<HTMLTextAreaElement>(null)
@@ -21,6 +21,7 @@ export function Conversation() {
   const pending = current !== null && cards[current]?.state === "pending"
   const reading = transcript.status === "loading"
   const saved = transcript.status === "ready"
+  const elsewhere = serverBusy("propose") && !proposing
   const history = saved ? transcript.lines : []
   // A live card is shown once: under this tab's own message when there is one, else under the saved line.
   const liveIds = new Set(messages.flatMap((m) => (m.proposal !== undefined ? [m.proposal] : [])))
@@ -28,7 +29,7 @@ export function Conversation() {
   const send = async () => {
     const t = text.trim()
     if (!t) { setError("Écrivez une demande avant d’envoyer."); input.current?.focus(); return }
-    if (proposing || deciding || reading) return
+    if (proposing || deciding || reading || elsewhere) return
     setError("")
     const ok = await propose(t)
     if (ok) setText("")
@@ -80,8 +81,9 @@ export function Conversation() {
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send() } }}
             placeholder={noModel ? "Indisponible sans modèle" : pending ? "Précisez la proposition en attente…" : "Quand un mail est une facture…"}
             className="min-h-11 flex-1 resize-y" enterKeyHint="send" />
-          <Button type="submit" size="icon-lg" aria-label="Envoyer la demande" disabled={noModel || proposing || deciding || reading} className="size-11 shrink-0">{proposing ? <Spinner /> : <PaperPlaneRightIcon aria-hidden />}</Button>
+          <Button type="submit" size="icon-lg" aria-label="Envoyer la demande" disabled={noModel || proposing || deciding || reading || elsewhere} className="size-11 shrink-0">{proposing || elsewhere ? <Spinner /> : <PaperPlaneRightIcon aria-hidden />}</Button>
         </div>
+        {elsewhere && <BusyElsewhere what="Une demande de workflow" />}
         {error && <p id="composer-error" role="alert" className="m-0 text-meta text-destructive">{error}</p>}
         <p id="composer-hint" className="m-0 text-meta text-muted-foreground">
           <span className="@max-xl:hidden">Entrée pour envoyer, Maj+Entrée pour aller à la ligne. </span>{reading ? "Envoi possible une fois la conversation enregistrée relue." : deciding ? "Envoi impossible pendant qu’une réponse à une proposition est en cours." : pending ? "Votre message modifie la proposition en attente, et la retire même s’il échoue." : serverMayHold ? "Une réponse s’est perdue : si le serveur garde encore une proposition, votre message la précisera ; sinon il en crée une nouvelle." : "Sans proposition en attente, votre message en crée une nouvelle."}

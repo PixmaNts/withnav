@@ -106,7 +106,7 @@ All routes take and return JSON on `127.0.0.1`, unauthenticated, with `Cache-Con
 | `POST /api/tasks/{id}/done`, `POST /api/tasks/{id}/reopen` | — | the state (see [Tasks](#tasks)) |
 | `POST /api/workflows/{id}/enable`, `POST /api/workflows/{id}/disable` | — | the state (see [Enabling and disabling workflows](#enabling-and-disabling-workflows)) |
 
-The state is `{"workflows", "outbox", "tasks", "trace", "model_configured", "mails", "capabilities"}`. Each entry of `mails` is:
+The state is `{"workflows", "outbox", "tasks", "trace", "model_configured", "mails", "capabilities", "busy"}` (see [Operations already running](#operations-already-running) for `busy`). Each entry of `mails` is:
 
 ```json
 {
@@ -160,6 +160,13 @@ Every state response (`GET /api/state`, every route that answers the state, and 
 - `workflow_toggle`: `POST /api/workflows/{id}/enable` and `/disable`, and `enabled`, `last_run_at` and `run_count` on each workflow (see [Enabling and disabling workflows](#enabling-and-disabling-workflows)).
 - `conversation`: `GET /api/conversation` (see [Conversation](#conversation)).
 - `ask`: `POST /api/ask`, `id` on each mail and `source_mail_id` on each task (see [Questions about the mails](#questions-about-the-mails)).
+- `busy_state`: `busy` in every state response, and the 409 refusal of an operation already running (see [Operations already running](#operations-already-running)).
+
+### Operations already running
+
+Four long operations run one at a time each: `read_mail` (`POST /api/read-mail`), `ask` (`POST /api/ask`), `digest` (`POST /api/digest`) and `propose` (`POST /api/propose`, a first request or a refinement alike). A request for an operation that is already running answers 409 with `{"error": "<message en français>", "operation": "read_mail" | "ask" | "digest" | "propose"}`, before anything else: it reads no mail, calls no model, adds nothing to the conversation and leaves the pending proposal as it was, even if it would have been refused for another reason. Different operations run side by side.
+
+Every state response carries `busy`: `{"read_mail": bool, "ask": bool, "digest": bool, "propose": bool}`, `true` while that operation runs. The answer of a mail read already says `read_mail: false`, since the read is over. An operation is marked done however it ends: answered, refused by the model or Thunderbird, timed out, or dropped because the client went away. A state without `busy` (an older server) means none is running.
 
 ### Conversation
 
@@ -171,7 +178,7 @@ What `/api/propose` keeps:
 - an accepted request: the owner's message, written before the model is asked; if that write fails the answer is 500 and the model is not called;
 - the model's proposal: the assistant's message, its `explanation` (or a fixed note if it gave none) with the `proposal_id`, written before the proposal can be approved; if that write fails the answer is 500 and the proposal is not kept;
 - a model failure (unreachable, HTTP error, unreadable answer, credential echoed): the assistant's message is the French error text `/api/propose` returns, which never quotes the model, without `proposal_id`;
-- a request superseded by a newer one before its answer came back (409): its owner message stays, without an answer; its stale answer is not kept.
+- a request made while another `/api/propose` runs: nothing; it answers 409 with `operation: "propose"` (see [Operations already running](#operations-already-running)). Since requests run one at a time, an accepted request is never overtaken by a newer one.
 
 Messages are in the order the requests were accepted, whatever the clock says. Only the texts typed by the owner and the model's explanations are kept: no mail, no model request, no workflow definition, never the credential.
 

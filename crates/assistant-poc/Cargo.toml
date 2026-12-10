@@ -14,9 +14,11 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
 
 [dev-dependencies]
 assistant-poc-app = { path = "../assistant-poc-app", features = ["test-support"] }
+assistant-poc-mail = { path = "../assistant-poc-mail" }
 assistant-poc-model = { path = "../assistant-poc-model", features = ["test-support"] }
 reqwest = { workspace = true, features = ["rustls", "json"] }
 # Reads the state file directly and writes old versions of it by hand, in the route tests.
 rusqlite = { version = "0.42", features = ["bundled"] }
 tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 time = { workspace = true, features = ["macros", "formatting"] }

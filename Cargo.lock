@@ -255,6 +255,7 @@ name = "assistant-poc"
 version = "0.1.0"
 dependencies = [
  "assistant-poc-app",
+ "assistant-poc-mail",
  "assistant-poc-model",
  "assistant-poc-store",
  "axum",

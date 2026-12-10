@@ -7,7 +7,10 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use assistant_poc_model::Model;
@@ -33,8 +36,8 @@ pub enum ErrorKind {
     BadRequest,
     /// The task or workflow named does not exist.
     NotFound,
-    /// The request conflicts with the current state (superseded proposal, disabled workflow,
-    /// ambiguous workflow id).
+    /// The request conflicts with the current state (operation already running, superseded
+    /// proposal, disabled workflow, ambiguous workflow id).
     Conflict,
     /// The state file could not be read or written, or saved data holds the credential.
     Internal,
@@ -85,7 +88,102 @@ pub struct AppState {
 /// The optional features this server implements, listed in every state response so the page shows
 /// a control only when the server behind it supports it (an older server sends no list, which the
 /// page reads as none). Only ever extended: removing an entry hides a control existing pages rely on.
-pub const CAPABILITIES: &[&str] = &["task_actions", "workflow_toggle", "conversation", "ask"];
+pub const CAPABILITIES: &[&str] = &[
+    "task_actions",
+    "workflow_toggle",
+    "conversation",
+    "ask",
+    "busy_state",
+];
+
+/// The long operations that run one at a time each: a second request for an operation already
+/// running is refused with [`ErrorKind::Conflict`], while different operations may run together.
+/// Every state response says which are running, under `busy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    /// `POST /api/read-mail`: reads Thunderbird, then classifies each mail with the model.
+    ReadMail,
+    /// `POST /api/ask`.
+    Ask,
+    /// `POST /api/digest`.
+    Digest,
+    /// `POST /api/propose`, a first request or a refinement alike.
+    Propose,
+}
+
+impl Operation {
+    const ALL: [Operation; 4] = [
+        Operation::ReadMail,
+        Operation::Ask,
+        Operation::Digest,
+        Operation::Propose,
+    ];
+
+    /// The name the page reads, in `busy` and in the `operation` of a refusal.
+    pub fn name(self) -> &'static str {
+        match self {
+            Operation::ReadMail => "read_mail",
+            Operation::Ask => "ask",
+            Operation::Digest => "digest",
+            Operation::Propose => "propose",
+        }
+    }
+
+    fn busy_message(self) -> &'static str {
+        match self {
+            Operation::ReadMail => {
+                "Une lecture des mails est déjà en cours ; réessayez quand elle sera terminée."
+            }
+            Operation::Ask => {
+                "Une question est déjà en cours ; réessayez quand la réponse sera arrivée."
+            }
+            Operation::Digest => {
+                "Un résumé est déjà en préparation ; réessayez quand il sera prêt."
+            }
+            Operation::Propose => {
+                "Une proposition est déjà en préparation ; réessayez quand elle sera prête."
+            }
+        }
+    }
+}
+
+/// One flag per [`Operation`], set while a request for it runs. Plain atomics rather than a lock:
+/// nothing waits on them, and reading them never blocks a request.
+#[derive(Default)]
+struct Busy([AtomicBool; 4]);
+
+impl Busy {
+    fn flag(&self, operation: Operation) -> &AtomicBool {
+        &self.0[operation as usize]
+    }
+
+    fn view(&self) -> JsonValue {
+        let mut busy = serde_json::Map::new();
+        for operation in Operation::ALL {
+            busy.insert(
+                operation.name().into(),
+                json!(self.flag(operation).load(Ordering::Acquire)),
+            );
+        }
+        JsonValue::Object(busy)
+    }
+}
+
+/// Marks its operation as running until dropped, so the flag is cleared however the request
+/// ends: answered, failed, cancelled by a client that went away (the server drops the request's
+/// future), or panicked.
+pub(crate) struct OperationGuard {
+    busy: Arc<Busy>,
+    operation: Operation,
+}
+
+impl Drop for OperationGuard {
+    fn drop(&mut self) {
+        self.busy
+            .flag(self.operation)
+            .store(false, Ordering::Release);
+    }
+}
 
 impl AppState {
     /// The state as every route returns it: the saved entries, the owner's switch on each
@@ -153,6 +251,7 @@ impl AppState {
 #[derive(Clone)]
 pub struct App {
     state: Arc<Mutex<ServerState>>,
+    busy: Arc<Busy>,
     pub model: Option<Model>,
     pub mail_config: Option<assistant_poc_mail::MailConfig>,
 }
@@ -263,6 +362,7 @@ impl App {
     ) -> Self {
         Self {
             state: Arc::new(Mutex::new(state)),
+            busy: Arc::default(),
             model,
             mail_config,
         }
@@ -272,9 +372,34 @@ impl App {
         self.state.lock().expect("state lock poisoned")
     }
 
-    /// `GET /api/state`: the current view (see [`AppState::view`]).
+    /// `GET /api/state`: the current view (see [`App::view_of`]).
     pub fn view(&self) -> JsonValue {
-        self.lock().app.view()
+        self.view_of(&self.lock().app)
+    }
+
+    /// The state as every route answers it: [`AppState::view`] plus `busy`, which operations are
+    /// running at this moment.
+    fn view_of(&self, app: &AppState) -> JsonValue {
+        let mut view = app.view();
+        view["busy"] = self.busy.view();
+        view
+    }
+
+    /// Marks `operation` as running, or refuses with [`ErrorKind::Conflict`] and the operation's
+    /// name if it already is. Taken before anything else the request does, so a refused request
+    /// changes nothing, reads nothing and calls no model.
+    pub(crate) fn begin(&self, operation: Operation) -> Result<OperationGuard, Failure> {
+        self.busy
+            .flag(operation)
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Failure {
+                kind: ErrorKind::Conflict,
+                body: json!({"error": operation.busy_message(), "operation": operation.name()}),
+            })?;
+        Ok(OperationGuard {
+            busy: self.busy.clone(),
+            operation,
+        })
     }
 
     /// `POST /api/run`: runs the approved workflow of the event's kind on its payload, by hand.
@@ -300,7 +425,7 @@ impl App {
         state
             .persist(checkpoint, "manual", runs)
             .map_err(persist_failed)?;
-        Ok(state.app.view())
+        Ok(self.view_of(&state.app))
     }
 
     /// `POST /api/tasks/{id}/done` and `/reopen`: the owner closes or reopens a task by hand.
@@ -314,12 +439,12 @@ impl App {
                 ErrorKind::NotFound,
                 "Cette tâche n'existe pas.",
             )),
-            Some(false) => Ok(state.app.view()),
+            Some(false) => Ok(self.view_of(&state.app)),
             Some(true) => {
                 state
                     .persist(checkpoint, "owner", Vec::new())
                     .map_err(persist_failed)?;
-                Ok(state.app.view())
+                Ok(self.view_of(&state.app))
             }
         }
     }
@@ -331,8 +456,10 @@ impl App {
     /// only if no newer request superseded this one: the proposal's explanation with its
     /// `proposal_id`, or the model's error message (fixed French text that never quotes the
     /// model). A request refused before reaching the model stores nothing. A failed write
-    /// answers [`ErrorKind::Internal`] and changes nothing more.
+    /// answers [`ErrorKind::Internal`] and changes nothing more. A request made while another
+    /// runs is refused as busy before any of this (see [`App::begin`]).
     pub async fn propose(&self, request: ProposeRequest) -> Reply {
+        let _running = self.begin(Operation::Propose)?;
         let refused = match &self.model {
             None => Some((ErrorKind::Unavailable, "Aucun modèle configuré.")),
             Some(_) if request.message.trim().is_empty() => {
@@ -396,6 +523,8 @@ impl App {
         }
         let (explanation, workflow, errors) = result;
         let mut state = self.lock();
+        // Unreachable while the busy guard keeps proposals one at a time; kept so that an answer
+        // can never install a proposal that a newer request replaced.
         if state.generation != id {
             return Err(Failure::new(
                 ErrorKind::Conflict,
@@ -485,7 +614,7 @@ impl App {
                 return Err(persist_failed(error));
             }
         }
-        Ok(state.app.view())
+        Ok(self.view_of(&state.app))
     }
 
     /// `POST /api/workflows/{id}/enable` and `/disable`: the owner turns a workflow on or off.
@@ -526,7 +655,7 @@ impl App {
                 .persist(checkpoint, "owner", vec![(event, data)])
                 .map_err(persist_failed)?;
         }
-        Ok(state.app.view())
+        Ok(self.view_of(&state.app))
     }
 }
 
@@ -534,6 +663,62 @@ impl App {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    fn bare() -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = assistant_poc_store::Store::open(&dir.path().join("s.sqlite3")).unwrap();
+        let app = App::open(store, None, None).unwrap();
+        (dir, app)
+    }
+
+    #[test]
+    fn an_operation_runs_once_at_a_time_and_others_run_beside_it() {
+        let (_dir, app) = bare();
+        let all_idle = json!({"read_mail": false, "ask": false, "digest": false, "propose": false});
+        assert_eq!(app.view()["busy"], all_idle);
+        let reading = app.begin(Operation::ReadMail).unwrap();
+        let refused = app.begin(Operation::ReadMail).err().unwrap();
+        assert_eq!(refused.kind, ErrorKind::Conflict);
+        assert_eq!(refused.body["operation"], "read_mail");
+        assert!(
+            refused.body["error"]
+                .as_str()
+                .unwrap()
+                .contains("déjà en cours")
+        );
+        // A clone shares the flags, as every request does.
+        assert!(app.clone().begin(Operation::ReadMail).is_err());
+        let asking = app.begin(Operation::Ask).unwrap();
+        assert_eq!(
+            app.view()["busy"],
+            json!({"read_mail": true, "ask": true, "digest": false, "propose": false})
+        );
+        drop(reading);
+        assert_eq!(app.view()["busy"]["read_mail"], false);
+        assert_eq!(app.view()["busy"]["ask"], true);
+        drop(asking);
+        assert_eq!(app.view()["busy"], all_idle);
+        assert!(
+            app.view()["capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("busy_state"))
+        );
+    }
+
+    #[test]
+    fn a_panic_while_running_clears_the_flag() {
+        let (_dir, app) = bare();
+        let held = app.clone();
+        let result = std::thread::spawn(move || {
+            let _running = held.begin(Operation::Digest).unwrap();
+            panic!("the digest failed");
+        })
+        .join();
+        assert!(result.is_err());
+        assert_eq!(app.view()["busy"]["digest"], false);
+        assert!(app.begin(Operation::Digest).is_ok());
+    }
 
     #[tokio::test]
     async fn failed_save_is_reported_and_undone() {

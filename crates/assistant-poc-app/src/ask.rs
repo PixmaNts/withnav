@@ -9,7 +9,7 @@ use assistant_poc_model::ask;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::{App, ErrorKind, Failure, Reply, mail::MailResult};
+use crate::{App, ErrorKind, Failure, Operation, Reply, mail::MailResult};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +21,7 @@ impl App {
     /// Answers the question in `body`, the raw request body (`{"question": "…"}` only, checked
     /// after the model so that no model answers 503 whatever the body).
     pub async fn ask(&self, body: &[u8]) -> Reply {
+        let _running = self.begin(Operation::Ask)?;
         let error = |kind, message: &str| Err(Failure::new(kind, message));
         let Some(model) = &self.model else {
             return error(ErrorKind::Unavailable, "Aucun modèle configuré.");

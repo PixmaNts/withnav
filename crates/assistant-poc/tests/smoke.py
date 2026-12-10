@@ -188,6 +188,8 @@ def main():
         assert request(port, "/api/conversation")["messages"] == conversation
         assert "conversation" in restored["capabilities"]
         assert "ask" in restored["capabilities"]
+        assert "busy_state" in restored["capabilities"]
+        assert restored["busy"] == {"read_mail": False, "ask": False, "digest": False, "propose": False}
         assert restored["tasks"][0]["source_mail_id"] is None
         request(port, "/api/ask", {"question": "Quoi ?"}, 503)
         assert restored["capabilities"].count("task_actions") == 1

@@ -1,7 +1,15 @@
 //! End-to-end checks of the times added to the state and of `POST /api/replay`, through the real
 //! routes, a fake model, fake mails, a fixed clock and a temporary state file.
 
-use std::os::unix::fs::PermissionsExt;
+use std::{
+    os::unix::fs::PermissionsExt,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use tokio::sync::Notify;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -1200,33 +1208,29 @@ async fn a_failed_write_stores_nothing_and_asks_no_model() {
     assert_eq!(get_conversation(&base).await["messages"], json!([]));
 }
 
-/// A model endpoint that holds its first answer until `release` is notified, so that a second
-/// request can overtake the first.
+/// A chat endpoint whose first request waits for `release` before answering `first`; every later
+/// request answers `rest` at once. Returns its URL and the number of requests that arrived. The
+/// wait is a `Notify`, never a lock, so nothing the test holds can block the server's answers.
 async fn gated_model(
-    release: std::sync::Arc<tokio::sync::Notify>,
-) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    release: Arc<Notify>,
+    first: String,
+    rest: String,
+) -> (String, Arc<AtomicUsize>) {
     let seen = Arc::new(AtomicUsize::new(0));
     let counter = seen.clone();
     let router = axum::Router::new().route(
         "/v1/chat/completions",
         axum::routing::post(move || {
-            let release = release.clone();
-            let counter = counter.clone();
+            let (release, counter) = (release.clone(), counter.clone());
+            let (first, rest) = (first.clone(), rest.clone());
             async move {
-                let n = counter.fetch_add(1, Ordering::SeqCst);
-                let explanation = if n == 0 {
+                let content = if counter.fetch_add(1, Ordering::SeqCst) == 0 {
                     release.notified().await;
-                    "Réponse dépassée"
+                    first
                 } else {
-                    "Réponse récente"
+                    rest
                 };
-                axum::Json(
-                    json!({"choices": [{"message": {"content": proposal_answer(explanation)}}]}),
-                )
+                axum::Json(json!({"choices": [{"message": {"content": content}}]}))
             }
         }),
     );
@@ -1239,47 +1243,277 @@ async fn gated_model(
     (url, seen)
 }
 
-#[tokio::test]
-async fn a_superseded_request_keeps_its_question_but_not_its_stale_answer() {
-    use std::sync::{Arc, atomic::Ordering};
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("s.sqlite3");
-    let h = Harness::new(&path, NOW - Duration::days(1)).await;
-    let release = Arc::new(tokio::sync::Notify::new());
-    let (url, seen) = gated_model(release.clone()).await;
-    let mut app = h.app.clone();
-    app.model = Some(assistant_poc_model::Model::new(&url, KEY, "gated").unwrap());
+/// Serves `app` on an ephemeral loopback port; returns its base URL.
+async fn serve_app(app: assistant_poc_app::App) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let router = crate::app(app);
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    base
+}
 
-    let (old_at, new_at) = (NOW - Duration::hours(2), NOW - Duration::hours(1));
-    h.at(old_at);
-    let slow = {
-        let base = base.clone();
-        tokio::spawn(async move {
-            post(&base, "/api/propose", Some(r#"{"message":"Première"}"#)).await
-        })
-    };
-    while seen.load(Ordering::SeqCst) == 0 {
-        tokio::task::yield_now().await;
+/// Runs a concurrency test body with a bound, so that a deadlock fails the test instead of
+/// hanging it.
+async fn bounded<T>(body: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(30), body)
+        .await
+        .expect("the concurrency test did not finish within 30 s")
+}
+
+/// Waits, without holding anything, until `counter` reached `count`.
+async fn until_seen(counter: &AtomicUsize, count: usize) {
+    while counter.load(Ordering::SeqCst) < count {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    h.at(new_at);
-    let (status, recent) = post(&base, "/api/propose", Some(r#"{"message":"Seconde"}"#)).await;
-    assert_eq!(status, StatusCode::OK);
-    release.notify_one();
-    let (status, _) = slow.await.unwrap();
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(
-        get_conversation(&base).await,
-        json!({"messages": [
-            {"role": "owner", "text": "Première", "at": rfc(old_at)},
-            {"role": "owner", "text": "Seconde", "at": rfc(new_at)},
-            {"role": "assistant", "text": "Réponse récente", "at": rfc(new_at),
-                "proposal_id": recent["proposal_id"]},
-        ]})
+}
+
+/// Waits until the served state says `operation` is `busy`, and returns that state.
+async fn until_busy(base: &str, operation: &str, busy: bool) -> Value {
+    loop {
+        let state = get_state(base).await;
+        if state["busy"][operation] == busy {
+            return state;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+fn idle() -> Value {
+    json!({"read_mail": false, "ask": false, "digest": false, "propose": false})
+}
+
+/// Checks a refusal for a busy operation: 409, a French message, and the operation's name.
+fn assert_busy(status: StatusCode, body: &Value, operation: &str) {
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["operation"], operation, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("déjà en"),
+        "{body}"
     );
+    assert_eq!(body.as_object().unwrap().len(), 2, "{body}");
+}
+
+#[tokio::test]
+async fn a_second_proposal_while_one_runs_is_refused_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let release = Arc::new(Notify::new());
+    let (url, seen) = gated_model(
+        release.clone(),
+        proposal_answer("Réponse lente"),
+        proposal_answer("Réponse rapide"),
+    )
+    .await;
+    let mut app = h.app.clone();
+    app.model = Some(assistant_poc_model::Model::new(&url, KEY, "gated").unwrap());
+    let base = serve_app(app).await;
+    bounded(async {
+        let at = NOW - Duration::hours(1);
+        h.at(at);
+        let slow = {
+            let base = base.clone();
+            tokio::spawn(async move {
+                post(&base, "/api/propose", Some(r#"{"message":"Première"}"#)).await
+            })
+        };
+        until_seen(&seen, 1).await;
+        assert_eq!(get_state(&base).await["busy"]["propose"], true);
+        // Refused before anything: no owner message, no model call, the pending proposal kept;
+        // even a request that would be refused for another reason is refused as busy.
+        let (status, body) = post(&base, "/api/propose", Some(r#"{"message":"Seconde"}"#)).await;
+        assert_busy(status, &body, "propose");
+        let (status, body) = post(&base, "/api/propose", Some(r#"{"message":" "}"#)).await;
+        assert_busy(status, &body, "propose");
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            get_conversation(&base).await["messages"],
+            json!([{"role": "owner", "text": "Première", "at": rfc(at)}])
+        );
+
+        release.notify_one();
+        let (status, slow) = slow.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{slow}");
+        assert_eq!(slow["explanation"], "Réponse lente");
+        assert_eq!(get_state(&base).await["busy"], idle());
+        assert_eq!(
+            get_conversation(&base).await["messages"],
+            json!([
+                {"role": "owner", "text": "Première", "at": rfc(at)},
+                {"role": "assistant", "text": "Réponse lente", "at": rfc(at),
+                    "proposal_id": slow["proposal_id"]},
+            ])
+        );
+        // Once it is done, a refinement runs as usual and the first proposal can be approved.
+        let (status, refined) = post(
+            &base,
+            "/api/propose",
+            Some(r#"{"message":"Ajoute le fournisseur"}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{refined}");
+        assert_eq!(refined["explanation"], "Réponse rapide");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_second_question_while_one_runs_is_refused_and_other_operations_proceed() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let release = Arc::new(Notify::new());
+    let (url, seen) = gated_model(
+        release.clone(),
+        ask_answer("Réponse lente.", &[]),
+        ask_answer("Réponse rapide.", &[]),
+    )
+    .await;
+    let mut app = h.app.clone();
+    app.model = Some(assistant_poc_model::Model::new(&url, KEY, "gated").unwrap());
+    let base = serve_app(app).await;
+    bounded(async {
+        let slow = {
+            let base = base.clone();
+            tokio::spawn(
+                async move { post(&base, "/api/ask", Some(r#"{"question":"Quoi ?"}"#)).await },
+            )
+        };
+        until_seen(&seen, 1).await;
+        // Every state response says so, not only GET /api/state.
+        let (status, state) = post(
+            &base,
+            "/api/run",
+            Some(r#"{"kind":"nothing","payload":{}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{state}");
+        assert_eq!(
+            state["busy"],
+            json!({"read_mail": false, "ask": true, "digest": false, "propose": false})
+        );
+        let (status, body) = post(&base, "/api/ask", Some(r#"{"question":"Encore ?"}"#)).await;
+        assert_busy(status, &body, "ask");
+        assert_eq!(
+            seen.load(Ordering::SeqCst),
+            1,
+            "the refused question reached no model"
+        );
+        // Another operation is not held up by the running question.
+        let (status, digest) = post(&base, "/api/digest", None).await;
+        assert_eq!(status, StatusCode::OK, "{digest}");
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+
+        release.notify_one();
+        let (status, answer) = slow.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["answer"], "Réponse lente.");
+        assert_eq!(get_state(&base).await["busy"], idle());
+        let (status, again) = post(&base, "/api/ask", Some(r#"{"question":"Et ?"}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_cancelled_or_timed_out_digest_frees_its_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    // Never released: the first request to each endpoint hangs until the test ends.
+    let (url, seen) = gated_model(Arc::new(Notify::new()), String::new(), "Résumé".into()).await;
+    let mut app = h.app.clone();
+    app.model = Some(assistant_poc_model::Model::new(&url, KEY, "gated").unwrap());
+    let base = serve_app(app).await;
+    let (slow_url, slow_seen) =
+        gated_model(Arc::new(Notify::new()), String::new(), String::new()).await;
+    let mut slow_app = h.app.clone();
+    slow_app.model = Some(
+        assistant_poc_model::Model::with_timeout(
+            &slow_url,
+            KEY,
+            "slow",
+            std::time::Duration::from_millis(300),
+        )
+        .unwrap(),
+    );
+    let slow_base = serve_app(slow_app).await;
+    bounded(async {
+        let hanging = {
+            let base = base.clone();
+            tokio::spawn(async move { post(&base, "/api/digest", None).await })
+        };
+        until_seen(&seen, 1).await;
+        assert_eq!(get_state(&base).await["busy"]["digest"], true);
+        let (status, body) = post(&base, "/api/digest", None).await;
+        assert_busy(status, &body, "digest");
+        // The client goes away: the server drops the request, and with it the busy mark.
+        hanging.abort();
+        assert_eq!(until_busy(&base, "digest", false).await["busy"], idle());
+        let (status, digest) = post(&base, "/api/digest", None).await;
+        assert_eq!(status, StatusCode::OK, "{digest}");
+        assert_eq!(digest["summary"], "Résumé");
+
+        // A model that runs out of time fails the digest and frees the operation too.
+        let (status, body) = post(&slow_base, "/api/digest", None).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("délai"), "{body}");
+        assert_eq!(slow_seen.load(Ordering::SeqCst), 1);
+        assert_eq!(get_state(&slow_base).await["busy"], idle());
+    })
+    .await;
+}
+
+/// A mail config whose Thunderbird bridge starts and never answers: a read waits for it until
+/// `startup_ms` ran out, then fails without reading anything.
+fn silent_bridge(startup_ms: u64) -> assistant_poc_mail::MailConfig {
+    let raw = json!({"account_id": "account1", "folder_path": "fake://inbox",
+        "mcp": {"command": ["sleep", "20"], "enabled": true, "startup_timeout_ms": startup_ms}});
+    assistant_poc_mail::MailConfig::parse(raw.to_string().as_bytes()).unwrap()
+}
+
+#[tokio::test]
+async fn a_second_mail_read_while_one_runs_is_refused_and_cancelling_frees_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("s.sqlite3"), NOW - Duration::days(1)).await;
+    let mut app = h.app.clone();
+    app.mail_config = Some(silent_bridge(20_000));
+    let base = serve_app(app).await;
+    let mut quick = h.app.clone();
+    quick.mail_config = Some(silent_bridge(200));
+    let quick_base = serve_app(quick).await;
+    let read = r#"{"days": 7, "limit": 5}"#;
+    bounded(async {
+        let hanging = {
+            let base = base.clone();
+            tokio::spawn(async move { post(&base, "/api/read-mail", Some(read)).await })
+        };
+        until_busy(&base, "read_mail", true).await;
+        let (status, body) = post(&base, "/api/read-mail", Some(read)).await;
+        assert_busy(status, &body, "read_mail");
+        // A digest runs beside the read; its model call is the only one.
+        h.fake.answer("Résumé");
+        let (status, digest) = post(&base, "/api/digest", None).await;
+        assert_eq!(status, StatusCode::OK, "{digest}");
+        assert_eq!(h.fake.requests.lock().unwrap().len(), 1);
+        hanging.abort();
+        assert_eq!(until_busy(&base, "read_mail", false).await["busy"], idle());
+
+        // A read that ends on its own, here because Thunderbird never answered, frees it too.
+        let (status, body) = post(&quick_base, "/api/read-mail", Some(read)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("Lecture Thunderbird impossible")
+        );
+        assert_eq!(get_state(&quick_base).await["busy"], idle());
+        assert!(h.app.view()["mails"].as_array().unwrap().is_empty());
+        assert_eq!(
+            h.fake.requests.lock().unwrap().len(),
+            1,
+            "no mail reached the model"
+        );
+    })
+    .await;
 }
 
 fn ask_answer(answer: &str, sources: &[&Value]) -> String {

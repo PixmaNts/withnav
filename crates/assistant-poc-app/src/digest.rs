@@ -7,11 +7,12 @@
 use assistant_poc_model::digest;
 use serde_json::json;
 
-use crate::{App, ErrorKind, Failure, Reply, persist::unix_ms};
+use crate::{App, ErrorKind, Failure, Operation, Reply, persist::unix_ms};
 
 impl App {
     /// Asks the model for the digest of the 24 hours ending at the clock's current time.
     pub async fn digest(&self) -> Reply {
+        let _running = self.begin(Operation::Digest)?;
         let error = |kind, message: &str| Err(Failure::new(kind, message));
         let Some(model) = &self.model else {
             return error(ErrorKind::Unavailable, "Aucun modèle configuré.");

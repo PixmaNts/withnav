@@ -194,6 +194,9 @@ def main():
                 request(port, "/api/approve", {"proposal_id": proposal["proposal_id"]})
             result = request(port, "/api/read-mail", {"days": 7, "limit": 30})
             assert len(result["mails"]) == 3
+            # The read's own answer says it is no longer running.
+            assert result["busy"] == {"read_mail": False, "ask": False, "digest": False, "propose": False}
+            assert "busy_state" in result["capabilities"]
             assert len(result["tasks"]) == 1 and result["tasks"][0]["vendor"] == "Acme"
             assert result["tasks"][0]["status"] != "open"
             assert all("UNRELATED_FIXTURE" not in row["sent_to_model"] or not row["classification"]["is_invoice"] for row in result["mails"])

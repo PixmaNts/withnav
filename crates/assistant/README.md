@@ -74,7 +74,10 @@ Workflows read the engine: Workflows shows each workflow's sentence and graph fr
 version, and opens its own run history (path, outputs, effects). Mails and Conversation say they
 are not wired to the engine yet. The server already serves the owner's Coordinator
 conversations (list, new, resume, send, stream, model and skill choice; see `API.md`) from the
-Coordinator's own session service; the Conversation tab does not use them yet.
+Coordinator's own session service; the Conversation tab does not use them yet. Only the Coordinator's root
+conversations exist there: one in another workspace, and the child conversations of delegated
+tasks, answer `404` and are not listed. nav web shows children under their parent; the
+assistant hides them on purpose until it has a read-only view for them.
 
 For a phone, bind `serve --listen <tailscale-ip>:8711` and run
 `assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass

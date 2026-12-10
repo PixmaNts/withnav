@@ -431,47 +431,110 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
     host.personas.close().await;
 }
 
-// Given a conversation of the Coordinator's service in another workspace
-// When the web host is asked for it, to send to it, to stream it or to resume it
-// Then every answer is 404 not_found, and nothing reaches the provider
+// Given, in the Coordinator's database, a root conversation in another workspace and a child
+//   conversation in the Coordinator's own workspace
+// When the web host is asked to read, list, stream, resume, send to, answer for, stop or delete
+//   either of them
+// Then every answer is 404 not_found, neither is listed, both still exist unchanged, and
+//   nothing reaches the provider
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_conversation_outside_the_coordinator_workspace_does_not_exist_here() {
+async fn foreign_and_child_conversations_do_not_exist_here() {
+    use withnav_harness::bus::event::{EventEnvelope, EventKind};
     let host = Host::new().await;
+    let history = host.service().history();
     let elsewhere = host.dirs.data_dir.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     let foreign = host
         .service()
         .create_session_as(&elsewhere, None, false, Some("coordinator"))
         .await
-        .unwrap()
+        .unwrap();
+    // A stored parent and its child, both in the Coordinator's workspace, linked as the harness
+    // links a delegated task.
+    let workspace = host
+        .personas
+        .workspace(Persona::Coordinator)
+        .display()
         .to_string();
-    for response in [
-        host.read(&format!("/api/v1/conversations/{foreign}")).await,
-        host.read(&format!("/api/v1/conversations/{foreign}/events"))
-            .await,
-        host.read(&format!("/api/v1/conversations/{foreign}/skills"))
-            .await,
-        host.say(&foreign, "hello").await,
-        host.owner("POST", "/api/v1/conversations", json!({"resume": foreign}))
-            .await,
-        host.owner(
-            "POST",
-            &format!("/api/v1/conversations/{foreign}/model"),
-            json!({"model": "mock/mock-model"}),
-        )
-        .await,
-        host.owner(
-            "DELETE",
-            &format!("/api/v1/conversations/{foreign}"),
-            json!({}),
-        )
-        .await,
-        host.read("/api/v1/conversations/not-an-id").await,
-    ] {
-        assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
+    let (parent, child) = (ulid::Ulid::generate(), ulid::Ulid::generate());
+    for id in [parent, child] {
+        history
+            .record_session(id, &workspace, "mock/mock-model", false)
+            .await
+            .unwrap();
     }
+    history
+        .create_child_link(
+            child,
+            "helper".into(),
+            "summarize".into(),
+            "{}".into(),
+            4,
+            EventEnvelope::new(parent, 0, EventKind::SubagentSpawned, json!({})),
+        )
+        .await
+        .unwrap();
+    for id in [foreign.to_string(), child.to_string()] {
+        let request = ulid::Ulid::generate();
+        for response in [
+            host.read(&format!("/api/v1/conversations/{id}")).await,
+            host.read(&format!("/api/v1/conversations/{id}/events"))
+                .await,
+            host.read(&format!("/api/v1/conversations/{id}/skills"))
+                .await,
+            host.read(&format!("/api/v1/conversations/{id}/context"))
+                .await,
+            host.say(&id, "hello").await,
+            host.owner(
+                "POST",
+                &format!("/api/v1/conversations/{id}/messages"),
+                json!({"content": [], "answer": {"question_call_id": "q", "selected": [0]}}),
+            )
+            .await,
+            host.owner(
+                "POST",
+                &format!("/api/v1/conversations/{id}/permissions/{request}"),
+                json!({"decision": "allow_once"}),
+            )
+            .await,
+            host.owner("POST", "/api/v1/conversations", json!({"resume": id}))
+                .await,
+            host.owner(
+                "POST",
+                &format!("/api/v1/conversations/{id}/model"),
+                json!({"model": "mock/mock-model"}),
+            )
+            .await,
+            host.owner(
+                "POST",
+                &format!("/api/v1/conversations/{id}/stop"),
+                json!({}),
+            )
+            .await,
+            host.owner("DELETE", &format!("/api/v1/conversations/{id}"), json!({}))
+                .await,
+        ] {
+            assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
+        }
+    }
+    assert_problem(
+        host.read("/api/v1/conversations/not-an-id").await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
     let listed = json_body(host.read("/api/v1/conversations").await).await;
-    assert_eq!(listed, json!({"sessions": []}));
+    let ids: Vec<&str> = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [parent.to_string()], "only the root of this workspace");
+    // Nothing was stopped or deleted behind the 404s.
+    assert!(host.service().session_handle(foreign).is_some());
+    let child_summary = host.service().session_summary(child).await.unwrap();
+    assert_eq!(child_summary.parent_session_id, Some(parent.to_string()));
     assert_eq!(provider_turns(&host.provider).await, 0);
     host.personas.close().await;
 }

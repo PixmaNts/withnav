@@ -28,11 +28,52 @@ fn rfc(time: OffsetDateTime) -> Value {
 
 /// Serves the harness's state on an ephemeral loopback port; returns its base URL.
 async fn serve(h: &Harness) -> String {
+    serve_with_coordinator(h, false).await
+}
+
+async fn serve_with_coordinator(h: &Harness, coordinator_available: bool) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let router = crate::app(h.app.clone());
+    let router = crate::app(h.app.clone(), coordinator_available);
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     base
+}
+
+#[tokio::test]
+async fn state_reports_coordinator_only_when_routes_are_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("state.sqlite3"), NOW).await;
+    let disabled = get_state(&serve_with_coordinator(&h, false).await).await;
+    assert!(
+        !disabled["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "coordinator")
+    );
+    let enabled = get_state(&serve_with_coordinator(&h, true).await).await;
+    assert!(
+        enabled["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "coordinator")
+    );
+    assert_eq!(disabled["busy"], enabled["busy"]);
+}
+
+#[tokio::test]
+async fn configured_link_advertises_capability_even_when_connect_is_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(&dir.path().join("state.sqlite3"), NOW).await;
+    let enabled = get_state(&serve_with_coordinator(&h, true).await).await;
+    assert!(
+        enabled["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "coordinator")
+    );
 }
 
 /// Posts `body` as raw bytes (`None`: no body at all) and returns the status and JSON answer,
@@ -1247,7 +1288,7 @@ async fn gated_model(
 async fn serve_app(app: assistant_poc_app::App) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let router = crate::app(app);
+    let router = crate::app(app, false);
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     base
 }
@@ -1782,7 +1823,7 @@ async fn ask_without_a_model_or_with_legacy_mails() {
     app.model = None;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bare = format!("http://{}", listener.local_addr().unwrap());
-    let router = crate::app(app);
+    let router = crate::app(app, false);
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let (status, _) = post(&bare, "/api/ask", Some(r#"{"question":"Quoi ?"}"#)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);

@@ -163,6 +163,7 @@ Every state response (`GET /api/state`, every route that answers the state, and 
 - `ask`: `POST /api/ask`, `id` on each mail and `source_mail_id` on each task (see [Questions about the mails](#questions-about-the-mails)).
 - `mail_reclassify`: `POST /api/mails/{id}/reclassify` (see [Reclassifying one mail](#reclassifying-one-mail)).
 - `busy_state`: `busy` in every state response, and the 409 refusal of an operation already running (see [Operations already running](#operations-already-running)).
+- `coordinator`: the same-origin coordinator proxy route is configured. This advertises route availability only; it does not start or probe the coordinator process, and its credentials are never included in the state. If the process is offline, connect returns 404.
 
 ### Operations already running
 

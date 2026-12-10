@@ -6,7 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { App } from "../app"
 import { Markdown, safeHref } from "../lib/markdown"
 import { setConnection } from "./connection"
-import { DISCOVERY_PATH, setSessionSelector } from "./bootstrap"
+import { DISCOVERY_PATH } from "./bootstrap"
 import { BACKOFF } from "./sse"
 import {
   ASK, FINAL, MOCK_PROPOSE_TOOL, MockStream, OPENING, PROPOSAL_OUTPUT, STEP, TURN, WRITE_ARGS, afterPermission, agentState, envelope, frame, ownerMessage, permissionRequested,
@@ -21,7 +21,8 @@ type Reply = { status: number; body?: unknown } | "network"
 let calls: Call[] = []
 let stream: MockStream
 let streamStatus = 200
-const S = "/v1/sessions/S"
+const SID = "01MOCKSESS10N0000000000000"
+const S = `/v1/sessions/${SID}`
 const STATE = { workflows: [], outbox: [], tasks: [], trace: [], mails: [], model_configured: true, capabilities: ["conversation", "coordinator"] }
 
 function serve(extra?: (c: Call) => Reply | undefined, state: object = STATE) {
@@ -37,6 +38,7 @@ function serve(extra?: (c: Call) => Reply | undefined, state: object = STATE) {
     if (e) return new Response(e.body === undefined ? null : JSON.stringify(e.body), { status: e.status })
     if (c.path === `${S}/events`) return stream.respond(init, streamStatus)
     const r = c.path === "/api/state" ? { status: 200, body: state }
+      : c.path === S && c.method === "GET" ? { status: 200, body: { session_id: SID, actor_state: "idle", current_seq: 0, workspace: "/home/owner/.assistant" } }
       : c.path === "/api/conversation" ? { status: 200, body: { messages: [] } }
         : c.path === `${S}/messages` ? { status: 200, body: { command_id: "C", accepted: true, actor_state: "running" } }
           : c.path === `${S}/stop` ? { status: 200, body: { accepted: true, actor_state: "idle" } }
@@ -59,7 +61,7 @@ beforeEach(() => {
   BACKOFF.startMs = 5
   BACKOFF.maxMs = 20
   // The connection is injected, never guessed: here with a test credential to prove it is what the requests carry.
-  setConnection({ base: "", sessionId: "S", headers: () => ({ authorization: "Bearer test-token" }) })
+  setConnection({ base: "", sessionId: SID, headers: () => ({ authorization: "Bearer test-token" }) })
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); setConnection(null) })
 
@@ -78,79 +80,97 @@ const body = (c: Call) => JSON.parse(c.body ?? "null")
 
 // ── Gate ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-describe("Coordinator chat: when it shows", () => {
-  it("keeps the proposal chat and asks nothing without a connection or a session selector (the shipped page today)", async () => {
-    setConnection(null)
-    serve()
-    location.hash = "conversation"
-    render(<App />)
-    await screen.findByRole("heading", { name: "Conversation" })
-    await settle()
-    expect(calls.some((c) => c.path.startsWith("/v1/") || c.path === DISCOVERY_PATH)).toBe(false)
-  })
-
-  it("keeps the proposal chat and asks nothing when the server doesn't list coordinator, even with a connection or a selector", async () => {
-    setSessionSelector(async () => ({ ok: false, message: "jamais appelé" }))
-    serve(undefined, { ...STATE, capabilities: ["conversation"] })
-    location.hash = "conversation"
-    render(<App />)
-    await screen.findByRole("heading", { name: "Conversation" })
-    await settle()
-    expect(calls.some((c) => c.path.startsWith("/v1/") || c.path === DISCOVERY_PATH)).toBe(false)
-    setSessionSelector(null)
-  })
-})
-
-describe("Coordinator chat: same-origin pairing", () => {
+describe("Coordinator chat: production entry", () => {
   const PAGE = "http://127.0.0.1"
   let codes = 0
   let discovery: (c: Call) => Reply
   let exchange: (c: Call) => Reply
+  let summary: (c: Call) => Reply | undefined
   const pairing = (c: Call): Reply | undefined =>
-    c.path === DISCOVERY_PATH ? discovery(c) : c.path === "/v1/pair/exchange" && c.method === "POST" ? exchange(c) : undefined
-  const selected: string[] = []
+    c.path === DISCOVERY_PATH ? discovery(c)
+      : c.path === "/v1/pair/exchange" && c.method === "POST" ? exchange(c)
+        : c.path === S && c.method === "GET" ? summary(c) : undefined
   beforeEach(() => {
+    // The shipped page: no injected connection, everything comes from /api/coordinator/connect.
     setConnection(null)
     codes = 0
-    selected.length = 0
-    discovery = () => ({ status: 200, body: { pairing_code: `code-${++codes}` } })
+    discovery = () => ({ status: 200, body: { pairing_code: `code-${++codes}`, session_id: SID } })
     exchange = () => ({ status: 200, body: { credential: `cred-${codes}`, expires_at: new Date(Date.now() + 12 * 3600_000).toISOString() } })
-    setSessionSelector(async (endpoint) => { selected.push(endpoint.base); return { ok: true, connection: { base: endpoint.base, sessionId: "S", headers: endpoint.headers } } })
+    summary = () => undefined
   })
-  afterEach(() => { setSessionSelector(null); sessionStorage.clear() })
+  afterEach(() => { sessionStorage.clear() })
   const exchanges = () => calls.filter((c) => c.path === "/v1/pair/exchange")
+  const discoveries = () => calls.filter((c) => c.path === DISCOVERY_PATH)
   const openPage = async () => { location.hash = "conversation"; render(<App />); await settle(); await settle() }
+  const oldChat = () => expect(screen.getByRole("heading", { name: "Conversation" })).toBeTruthy()
 
-  it("keeps the proposal chat when the prototype has no coordinator access (404)", async () => {
-    discovery = () => ({ status: 404 })
-    serve(pairing)
-    await openPage()
-    expect(screen.getByRole("heading", { name: "Conversation" })).toBeTruthy()
-    expect(exchanges()).toHaveLength(0)
-    expect(screen.queryByRole("alert")).toBeNull()
-  })
-
-  it("exchanges the code on the page's own origin, keeps only the credential, and sends it as Bearer on relative /v1", async () => {
+  it("opens the coordinator session named by connect: pairs, reads it, then streams and posts on its id, all relative, once each", async () => {
     serve(pairing)
     await openPage()
     await waitFor(() => expect(stream.open).toBe(true))
-    expect(exchanges().map((c) => [c.origin, body(c)])).toEqual([[PAGE, { code: "code-1" }]])
+    expect(discoveries()).toHaveLength(1)
+    expect(exchanges().map((c) => [c.origin, c.path, body(c)])).toEqual([[PAGE, "/v1/pair/exchange", { code: "code-1" }]])
     expect(exchanges()[0].headers.get("authorization")).toBeNull()
-    expect(selected).toEqual([""])
-    expect(calls.filter((c) => c.path.startsWith("/v1/")).every((c) => c.origin === PAGE)).toBe(true)
+    const read = calls.filter((c) => c.path === S && c.method === "GET")
+    expect(read).toHaveLength(1)
+    expect(read[0].headers.get("authorization")).toBe("Bearer cred-1")
+    expect(stream.requests).toHaveLength(1)
     expect(stream.requests[0].authorization).toBe("Bearer cred-1")
+    await push(envelope(0, "session.start", sessionStart()), ...scenario().slice(1))
+    expect(screen.getByRole("heading", { name: "Coordinateur" })).toBeTruthy()
+    fireEvent.change(composer(), { target: { value: "Bonjour" } })
+    fireEvent.keyDown(composer(), { key: "Enter" })
+    fireEvent.click(screen.getByRole("button", { name: /^Autoriser une fois/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Arrêter le tour en cours" }))
+    await settle()
+    for (const rest of ["/messages", "/permissions/perm-1", "/stop"]) {
+      const sent = posts(rest)
+      expect(sent).toHaveLength(1)
+      expect(sent[0].headers.get("authorization")).toBe("Bearer cred-1")
+    }
+    expect(calls.every((c) => c.origin === PAGE)).toBe(true)
     const kept = JSON.stringify({ ...sessionStorage })
     expect(kept).toContain("cred-1")
     expect(kept).not.toContain("code-1")
-    expect(JSON.stringify({ ...localStorage })).not.toContain("cred-1")
-    await push(envelope(0, "session.start", sessionStart()))
-    expect(screen.getByRole("heading", { name: "Coordinateur" })).toBeTruthy()
+    expect(kept).not.toContain(SID)
+    expect(JSON.stringify({ ...localStorage })).toBe("{}")
   })
 
-  it("ignores a malicious or extra url in the discovery answer and never fetches it", async () => {
+  it("keeps the old chat and sends nothing to connect or /v1 without the coordinator capability", async () => {
+    serve(pairing, { ...STATE, capabilities: ["conversation"] })
+    await openPage()
+    oldChat()
+    expect(calls.some((c) => c.path.startsWith("/v1/") || c.path === DISCOVERY_PATH)).toBe(false)
+  })
+
+  it("keeps the old chat, quietly, on a 404 or an answer without session_id, spending no code", async () => {
+    for (const reply of [{ status: 404 }, { status: 200, body: { pairing_code: "code-x" } }, { status: 200, body: { pairing_code: "code-x", session_id: null } }] as Reply[]) {
+      discovery = () => reply
+      serve(pairing)
+      await openPage()
+      oldChat()
+      expect(screen.queryByRole("alert")).toBeNull()
+      expect(calls.some((c) => c.path.startsWith("/v1/"))).toBe(false)
+      cleanup()
+    }
+  })
+
+  it("refuses a malformed session_id before spending the code, and never puts it in a path", async () => {
+    for (const bad of ["../../state", "a/b", "", 42, "S", "01MOCK?x=1", { id: SID }]) {
+      discovery = () => ({ status: 200, body: { pairing_code: "code-x", session_id: bad } })
+      serve(pairing)
+      await openPage()
+      oldChat()
+      expect(screen.getByRole("alert").textContent).toContain("identifiant de conversation illisible")
+      expect(calls.some((c) => c.path.startsWith("/v1/"))).toBe(false)
+      cleanup()
+    }
+  })
+
+  it("ignores a malicious or extra url in the connect answer and never fetches it", async () => {
     const hostile = ["http://evil.example:8790", "http://127.0.0.1:9999", "//evil.example/v1", "javascript:alert(1)", "http://127.0.0.1@evil.example"]
     for (const url of hostile) {
-      discovery = () => ({ status: 200, body: { pairing_code: `code-${++codes}`, url, base: url, listener: url } })
+      discovery = () => ({ status: 200, body: { pairing_code: `code-${++codes}`, session_id: SID, url, base: url, listener: url } })
       serve(pairing)
       const spy = vi.mocked(fetch)
       await openPage()
@@ -159,13 +179,12 @@ describe("Coordinator chat: same-origin pairing", () => {
       expect(requested.some((r) => r.includes("evil") || r.includes(":9999") || r.startsWith("javascript:"))).toBe(false)
       expect(requested.every((r) => r.startsWith("/"))).toBe(true)
       expect(calls.every((c) => c.origin === PAGE)).toBe(true)
-      expect(exchanges().map((c) => [c.path, body(c)])).toEqual([["/v1/pair/exchange", { code: `code-${codes}` }]])
       cleanup()
       sessionStorage.clear()
     }
   })
 
-  it("reuses this tab's live credential instead of exchanging again, and exchanges once it has expired", async () => {
+  it("reuses this tab's live credential without exchanging, and exchanges once it has expired", async () => {
     serve(pairing)
     await openPage()
     await waitFor(() => expect(stream.open).toBe(true))
@@ -181,6 +200,35 @@ describe("Coordinator chat: same-origin pairing", () => {
     await openPage()
     await waitFor(() => expect(stream.open).toBe(true))
     expect(exchanges()).toHaveLength(1)
+  })
+
+  it("re-pairs once with a new code when a kept credential is refused (a server restart), never in a loop", async () => {
+    sessionStorage.setItem("assistant-poc.coordinator.credential", JSON.stringify({ base: "", credential: "stale", expires_at: new Date(Date.now() + 3600_000).toISOString() }))
+    summary = (c) => (c.headers.get("authorization") === "Bearer stale" ? { status: 401, body: { error: "unauthorized" } } : undefined)
+    serve(pairing)
+    await openPage()
+    await waitFor(() => expect(stream.open).toBe(true))
+    expect(exchanges().map(body)).toEqual([{ code: "code-2" }])
+    expect(stream.requests[0].authorization).toBe("Bearer cred-2")
+    cleanup()
+    sessionStorage.clear()
+    summary = () => ({ status: 403, body: { error: "forbidden" } })
+    serve(pairing)
+    await openPage()
+    await settle()
+    expect(screen.getByRole("alert").textContent).toContain("Accès refusé par le serveur WithNav (HTTP 403).")
+    expect(exchanges()).toHaveLength(1)
+    expect(sessionStorage.length).toBe(0)
+    oldChat()
+  })
+
+  it("says when the session can't be read, and keeps the old chat", async () => {
+    summary = () => ({ status: 404, body: { error: "session not found" } })
+    serve(pairing)
+    await openPage()
+    expect(screen.getByRole("alert").textContent).toContain("Conversation du coordinateur illisible (HTTP 404 : session not found)")
+    expect(stream.requests).toHaveLength(0)
+    oldChat()
   })
 
   it("never resends a refused or lost code; Réessayer asks for a new one", async () => {
@@ -218,6 +266,16 @@ describe("Coordinator chat: same-origin pairing", () => {
     await waitFor(() => expect(exchanges()).toHaveLength(2))
     expect(body(exchanges()[1])).toEqual({ code: "code-2" })
     await waitFor(() => expect(stream.requests.at(-1)?.authorization).toBe("Bearer cred-2"))
+  })
+
+  it("shows a stopped conversation's history with a note", async () => {
+    summary = () => ({ status: 200, body: { session_id: SID, actor_state: "stopped" } })
+    serve(pairing)
+    await openPage()
+    await waitFor(() => expect(stream.open).toBe(true))
+    await push(envelope(0, "session.start", sessionStart()), envelope(1, "message.received", ownerMessage(ASK)))
+    expect(log().textContent).toContain(ASK)
+    expect(document.body.textContent).toContain("Conversation arrêtée sur le serveur")
   })
 })
 

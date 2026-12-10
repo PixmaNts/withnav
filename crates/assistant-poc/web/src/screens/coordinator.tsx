@@ -36,7 +36,7 @@ const countOwner = (view: SessionView, text: string) => view.items.filter((i) =>
  * webui, rendered in the prototype's Moss look. Streamed text is never announced token by token: the conversation
  * region is not a live region, one polite status line says when a turn runs, asks for something, and ends.
  */
-export function CoordinatorChat({ connection, onRepair }: { connection: Connection; onRepair?: () => void }) {
+export function CoordinatorChat({ connection, onRepair, stopped }: { connection: Connection; onRepair?: () => void; stopped?: boolean }) {
   const { view, status, error, errorStatus, reconnect } = useSessionStream(connection)
   const refused = errorStatus === 401 || errorStatus === 403
   const { app } = useStore()
@@ -120,6 +120,7 @@ export function CoordinatorChat({ connection, onRepair }: { connection: Connecti
         <LinkBadge status={status} onRetry={refused && onRepair ? onRepair : reconnect} retryLabel={refused && onRepair ? "Appairer de nouveau" : "Reconnecter"} />
       </header>
       {noModel && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />Aucun modèle configuré pour le prototype.</p>}
+      {stopped && view.activity !== "running" && <p className="m-0 mb-2 rounded-md border bg-muted/60 px-3 py-2 text-meta text-muted-foreground">Conversation arrêtée sur le serveur : son historique est affiché. Un nouveau message sera refusé tant que le serveur ne l’a pas rouverte.</p>}
       {error && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]"><WifiSlashIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />{error}</p>}
 
       <section ref={scroller} aria-label="Conversation avec le coordinateur" aria-busy={running} tabIndex={0}

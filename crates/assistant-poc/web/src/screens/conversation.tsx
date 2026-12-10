@@ -10,18 +10,18 @@ import { useStore, type Card, type Msg } from "../store"
 import { BusyElsewhere, Divider, Loading, More, Pill, RuleSentence, Spinner, Unverified, WorkflowSteps, plural, stamp } from "../ui"
 import { CoordinatorChat } from "./coordinator"
 import { useConnection, type Connection } from "../withnav/connection"
-import { forgetCredential, getSessionSelector, pair } from "../withnav/bootstrap"
+import { forgetCredential, openCoordinator } from "../withnav/bootstrap"
 
-type Coordinator = { state: "off" } | { state: "checking" } | { state: "absent" } | { state: "error"; message: string } | { state: "ready"; connection: Connection }
+type Coordinator = { state: "off" } | { state: "checking" } | { state: "absent" } | { state: "error"; message: string } | { state: "ready"; connection: Connection; stopped: boolean }
 
 /** Only the capabilities list gates the coordinator: an older server gets no request it doesn't know. */
 export const hasCoordinator = (caps: string[] | null | undefined) => !!caps?.includes("coordinator")
 
 /**
- * The Coordinator chat when the server lists "coordinator" and the page can reach its WithNav session; the proposal
- * chat otherwise. A connection set directly (tests, the dev mock) is used as is. Else, once a session selector exists,
- * the page pairs on its own origin (withnav/bootstrap.ts); a 404 keeps the proposal chat. No selector is set in the
- * shipped page yet, so it makes no pairing request and shows the proposal chat.
+ * The Coordinator chat when the server lists "coordinator" and gives the coordinator's session; the proposal chat
+ * otherwise. A connection set directly (tests, the dev mock) is used as is. Else the page asks the prototype for a
+ * pairing code and the coordinator's session id, pairs on its own origin and reads that session
+ * (withnav/bootstrap.ts). A 404 or an answer without session_id keeps the proposal chat.
  */
 export function Conversation() {
   const { app } = useStore()
@@ -30,27 +30,23 @@ export function Conversation() {
   const injected = gated ? connected : null
   const [co, setCo] = useState<Coordinator>({ state: "off" })
   const [attempt, setAttempt] = useState(0)
-  const selector = getSessionSelector()
   useEffect(() => {
-    if (!gated || injected || !selector) { setCo({ state: "off" }); return }
+    if (!gated || injected) { setCo({ state: "off" }); return }
     let live = true
     setCo({ state: "checking" })
-    void (async () => {
-      const r = await pair()
+    void openCoordinator().then((r) => {
       if (!live) return
-      if (r.kind === "absent") return setCo({ state: "absent" })
-      if (r.kind === "error") return setCo({ state: "error", message: r.message })
-      const s = await selector(r.endpoint)
-      if (!live) return
-      setCo(s.ok ? { state: "ready", connection: s.connection } : { state: "error", message: `Session du coordinateur indisponible : ${s.message}` })
-    })()
+      if (r.kind === "absent") setCo({ state: "absent" })
+      else if (r.kind === "ok") setCo({ state: "ready", connection: r.connection, stopped: r.stopped })
+      else setCo({ state: "error", message: r.message })
+    })
     return () => { live = false }
-  }, [gated, injected, selector, attempt])
+  }, [gated, injected, attempt])
   // A refused credential is dropped and a new code asked for, on the owner's click only.
   const repair = () => { forgetCredential(); setAttempt((n) => n + 1) }
   if (injected) return <CoordinatorChat connection={injected} />
-  if (co.state === "ready") return <CoordinatorChat connection={co.connection} onRepair={repair} />
-  if (co.state === "checking") return <div className="mx-auto w-full max-w-3xl p-4"><Loading rows={2} label="Recherche du coordinateur" /></div>
+  if (co.state === "ready") return <CoordinatorChat key={co.connection.sessionId} connection={co.connection} stopped={co.stopped} onRepair={repair} />
+  if (co.state === "checking") return <div className="mx-auto w-full max-w-3xl p-4"><Loading rows={2} label="Ouverture de la conversation du coordinateur" /></div>
   return (
     <>
       {co.state === "error" && (

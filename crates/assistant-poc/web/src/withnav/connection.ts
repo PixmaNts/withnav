@@ -4,10 +4,8 @@ import { useSyncExternalStore } from "react"
  * Where the Coordinator's WithNav session lives: the server's base URL (empty for the page's own origin), the session
  * id, and the headers each request carries (a Bearer credential when the server requires one).
  *
- * Set only when a session has been chosen. The page reaches WithNav's /v1 router on its own origin, paired as
- * `nav web` is (withnav/bootstrap.ts); which session it opens (create, resume, or a fixed one) is not settled yet
- * (2026-12-10). Until it is, nothing sets a connection in the shipped page and the prototype's proposal chat is shown.
- * Tests and the dev mock set one.
+ * Set directly by tests and the dev mock only. The shipped page builds its connection from the coordinator session the
+ * prototype names in GET /api/coordinator/connect, after pairing on its own origin (withnav/bootstrap.ts).
  */
 export type Connection = { base: string; sessionId: string; headers: () => HeadersInit }
 

@@ -42,6 +42,17 @@ impl Fixture {
         thunderbird: Option<Value>,
         n1_prefix: Option<&str>,
     ) -> Self {
+        Self::start_full(provider, thunderbird, n1_prefix, None).await
+    }
+
+    /// `owner_mcp`: the `mcp` object written to the coordinator's `config.json`, the owner's
+    /// own servers; each one is awaited until ready.
+    async fn start_full(
+        provider: &MockServer,
+        thunderbird: Option<Value>,
+        n1_prefix: Option<&str>,
+        owner_mcp: Option<Value>,
+    ) -> Self {
         let root_dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(root_dir.path()).unwrap();
         let dirs = CoordinatorDirs {
@@ -50,6 +61,18 @@ impl Fixture {
             workspace: root.join("assistant"),
         };
         dirs.create().unwrap();
+        let owner_servers: Vec<String> = owner_mcp
+            .as_ref()
+            .and_then(Value::as_object)
+            .map(|servers| servers.keys().cloned().collect())
+            .unwrap_or_default();
+        if let Some(servers) = owner_mcp {
+            std::fs::write(
+                dirs.config_dir.join("config.json"),
+                json!({"default_agent": "coordinator", "mcp": servers}).to_string(),
+            )
+            .unwrap();
+        }
 
         // The prototype side: its App, and the bridge over that same instance.
         let harness = Harness::new(&root.join("state.sqlite3"), NOW).await;
@@ -115,6 +138,9 @@ impl Fixture {
         }
         if n1_prefix.is_some() {
             fixture.wait_ready(n1::SERVER, 1).await;
+        }
+        for id in &owner_servers {
+            fixture.wait_ready(id, 1).await;
         }
         fixture
     }
@@ -804,4 +830,158 @@ async fn stopping_the_turn_ends_a_running_transform() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     eprintln!("N1 scope gone {:?} after the stop", stopped_at.elapsed());
+}
+
+#[path = "../../../tests/common/python.rs"]
+mod python;
+
+/// The owner's own server as declared in the coordinator's `config.json`, WithNav's MCP format:
+/// WithNav's stdio fixture offering `echo` and `drop`, the second denied by a `tools` glob.
+fn owner_files_server() -> Value {
+    json!({"files": {
+        "command": [python::python(),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/mcp_server.py")],
+        "env": {"TOOL_NAMES": "[\"echo\", \"drop\"]"},
+        "tools": {"drop": false},
+    }})
+}
+
+// Given a coordinator whose config.json declares one owner MCP server, beside the prototype's
+//   bridge, the Thunderbird server and N1
+// When its model calls the owner server's tool, and the owner allows it, then calls it again in
+//   another session and the owner refuses
+// Then every declared server is ready, the owner server's tools are offered except the denied
+//   one, WithNav asked before each call, the allowed call's result reaches the model and the
+//   refused one does not
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_mcp_server_joins_the_builtin_ones_behind_the_owners_permission() {
+    use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+    use rmcp::transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService,
+    };
+    let service: StreamableHttpService<FakeThunderbird, LocalSessionManager> =
+        StreamableHttpService::new(
+            || Ok(FakeThunderbird),
+            Default::default(),
+            StreamableHttpServerConfig::default(),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().nest_service("/mcp", service)).await
+    });
+    let provider = MockServer::start().await;
+    script_with(
+        &provider,
+        "MARK_OWNER_ALLOWED",
+        "mcp__files__echo",
+        json!({"text": "OWNER-ECHO-ALLOWED"}),
+    )
+    .await;
+    script_with(
+        &provider,
+        "MARK_OWNER_REFUSED",
+        "mcp__files__echo",
+        json!({"text": "OWNER-ECHO-REFUSED"}),
+    )
+    .await;
+    let prefix = n1_prefix("owner");
+    let fixture = Fixture::start_full(
+        &provider,
+        Some(json!({"type": "http", "url": format!("http://127.0.0.1:{port}/mcp")})),
+        Some(&prefix),
+        Some(owner_files_server()),
+    )
+    .await;
+
+    let (asked, result) = fixture
+        .turn(&provider, "MARK_OWNER_ALLOWED", "echo", "allow_once")
+        .await;
+    assert_eq!(asked["payload"]["tool"], "mcp__files__echo", "{asked}");
+    assert!(result.contains("OWNER-ECHO-ALLOWED"), "{result}");
+
+    let first = &chat_requests(&provider).await[0];
+    let tools: Vec<&str> = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    for expected in [
+        "mcp__files__echo",
+        "mcp__poc__state",
+        "mcp__thunderbird__getMessage",
+        "mcp__n1__transform",
+    ] {
+        assert!(tools.contains(&expected), "{expected}: {tools:?}");
+    }
+    // The denied owner tool and Thunderbird's write tools stay out.
+    for absent in ["mcp__files__drop", "mcp__thunderbird__sendMail"] {
+        assert!(!tools.contains(&absent), "{absent}: {tools:?}");
+    }
+
+    let (asked, result) = fixture
+        .turn(&provider, "MARK_OWNER_REFUSED", "echo", "reject")
+        .await;
+    assert_eq!(asked["payload"]["tool"], "mcp__files__echo", "{asked}");
+    assert!(!result.contains("OWNER-ECHO-REFUSED"), "{result}");
+    assert!(result.contains("permission_denied"), "{result}");
+}
+
+// Given owner MCP declarations that take a coordinator server id, repeat nothing valid, or
+//   carry a credential in an invalid place
+// When the coordinator starts
+// Then it refuses to start, names the server, and never prints a declared value
+#[tokio::test]
+async fn owner_mcp_servers_that_cannot_be_admitted_stop_the_coordinator() {
+    const SECRET: &str = "owner-secret-value-not-printed";
+    let stdio = json!({"command": ["true"]});
+    for (servers, named) in [
+        (json!({"poc": stdio}), "poc"),
+        (json!({"thunderbird": stdio}), "thunderbird"),
+        (json!({"n1": stdio}), "n1"),
+        (
+            json!({"web": {"type": "http", "url": format!("https://user:{SECRET}@h/mcp")}}),
+            "web",
+        ),
+        (
+            json!({"files": {"command": ["true"], "headers": {"Authorization": SECRET}}}),
+            "files",
+        ),
+        (
+            json!({"files": {"command": ["true"], "unknown": SECRET}}),
+            "files",
+        ),
+        (json!({"Files": stdio}), "Files"),
+        (json!([SECRET]), "mcp"),
+    ] {
+        let root_dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_dir.path()).unwrap();
+        let dirs = CoordinatorDirs {
+            config_dir: root.join("config"),
+            data_dir: root.join("data"),
+            workspace: root.join("assistant"),
+        };
+        dirs.create().unwrap();
+        std::fs::write(
+            dirs.config_dir.join("config.json"),
+            json!({"default_agent": "coordinator", "mcp": servers}).to_string(),
+        )
+        .unwrap();
+        let token = withnav::server::owner::generate_token().unwrap();
+        let link = BridgeLink::new(9, token.clone()).unwrap();
+        for bridged in [false, true] {
+            let cache = Arc::new(withnav::provider::openai::ClientCache::new());
+            let bind = "127.0.0.1:9".parse().unwrap();
+            let started = if bridged {
+                Coordinator::start_with_bridge(&dirs, bind, token.clone(), None, cache, &link)
+            } else {
+                Coordinator::start(&dirs, bind, token.clone(), None, cache)
+            };
+            let error = format!("{:#}", started.err().expect("the start is refused"));
+            assert!(error.contains(named), "{error}");
+            assert!(error.contains("config.json"), "{error}");
+            assert!(!error.contains(SECRET), "{error}");
+        }
+    }
 }

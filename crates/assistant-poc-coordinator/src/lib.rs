@@ -53,7 +53,8 @@ Garde exacts les noms, montants et dates.";
 /// permission decision: with no rule a write, an edit, a command, a fetch or any access outside
 /// the workspace asks the owner. `task` (subagents) is left out until a coordinator subagent
 /// roster exists. The prototype's read-only capabilities join as MCP tools when the coordinator
-/// is started with a bridge ([`Coordinator::start_with_bridge`], [`bridge::wire_names`]).
+/// is started with a bridge ([`Coordinator::start_with_bridge`], [`bridge::wire_names`]), and
+/// the owner's own MCP servers with every tool they offer ([`add_owner_servers`]).
 pub const TOOLS: [&str; 9] = [
     "read", "write", "edit", "grep", "glob", "fetch", "bash", "ask", "skill",
 ];
@@ -296,6 +297,41 @@ pub fn prepare_settings(dirs: &CoordinatorDirs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The MCP server ids the coordinator declares itself: an owner server may not take one, even
+/// when that server is not configured on this machine, so that a name never means two servers.
+pub const RESERVED_MCP_SERVERS: [&str; 3] = [bridge::SERVER, bridge::THUNDERBIRD, n1::SERVER];
+
+/// The owner's own MCP servers: the `mcp` object of the coordinator's `config.json`, in
+/// WithNav's own MCP format (the one `nav serve` reads from WithNav's `config.json`). `None`
+/// when the key is absent.
+pub fn owner_mcp_servers(dirs: &CoordinatorDirs) -> anyhow::Result<Option<Value>> {
+    let path = dirs.config_dir.join("config.json");
+    let settings = withnav::settings::load(&dirs.config_dir)
+        .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
+    Ok(settings.as_object().get("mcp").cloned())
+}
+
+/// Adds the owner's servers (`servers`, see [`owner_mcp_servers`]) to `scope`: every tool each
+/// one offers, except those its `tools` globs deny, still behind WithNav's permission decision
+/// and tool-only (no resources, prompts or app calls). A reserved id, an id already in the
+/// scope or an invalid declaration refuses the whole configuration; the message names the
+/// server, never a value of its declaration. Returns the ids added.
+pub fn add_owner_servers(
+    scope: &mut withnav::mcp::config::ToolScope,
+    servers: &Value,
+) -> anyhow::Result<std::collections::BTreeSet<String>> {
+    if let Some(reserved) = servers.as_object().and_then(|map| {
+        map.keys()
+            .find(|id| RESERVED_MCP_SERVERS.contains(&id.as_str()))
+    }) {
+        bail!("mcp: {reserved}: this MCP server id is reserved by the coordinator");
+    }
+    let added = scope
+        .add_configured(servers)
+        .map_err(|error| anyhow::anyhow!("mcp: {error}"))?;
+    Ok(added.into_iter().collect())
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
     let dir = path.parent().context("a file path has a parent")?;
@@ -328,7 +364,9 @@ impl Coordinator {
     /// [`CoordinatorDirs::create`]) and prepares WithNav's routes for `bind` behind `token`.
     /// `model` is the alias the coordinator agent prefers, see [`composition`].
     /// `bind` must be a loopback address and `token` at least 32 characters: the routes are
-    /// never served without the owner token.
+    /// never served without the owner token. The owner's own MCP servers, declared under
+    /// `mcp` in the coordinator's `config.json` ([`owner_mcp_servers`]), are started with or
+    /// without a bridge, and a declaration that cannot be admitted stops the start.
     pub fn start(
         dirs: &CoordinatorDirs,
         bind: SocketAddr,
@@ -368,16 +406,18 @@ impl Coordinator {
             bail!("the owner token is too short");
         }
         prepare_settings(dirs)?;
+        let owner = owner_mcp_servers(dirs)?;
         let workspace = std::fs::canonicalize(&dirs.workspace)
             .with_context(|| format!("cannot resolve {}", dirs.workspace.display()))?;
         let mut host = composition(model);
-        let service = match bridge {
-            None => {
-                Service::with_composition(dirs.session_config(), Arc::new(NoHooks), host, cache)?
-            }
-            Some(bridge) => {
-                let scope = bridge.scope()?;
-                if let ToolCeiling::Only(names) = &mut Arc::make_mut(&mut host).tools {
+        let service = if bridge.is_none() && owner.is_none() {
+            Service::with_composition(dirs.session_config(), Arc::new(NoHooks), host, cache)?
+        } else {
+            let mut names: std::collections::BTreeSet<String> =
+                TOOLS.iter().map(|name| (*name).to_owned()).collect();
+            let mut scope = match bridge {
+                None => withnav::mcp::config::ToolScope::default(),
+                Some(bridge) => {
                     names.extend(bridge::wire_names());
                     if bridge.has_thunderbird() {
                         names.extend(bridge::thunderbird_wire_names());
@@ -385,15 +425,27 @@ impl Coordinator {
                     if bridge.has_n1() {
                         names.insert(format!("mcp__{}__{}", n1::SERVER, n1::TOOL));
                     }
+                    bridge.scope()?
                 }
-                Service::with_composition_and_mcp(
-                    dirs.session_config(),
-                    Arc::new(NoHooks),
-                    host,
-                    cache,
-                    scope,
-                )?
-            }
+            };
+            let mcp_servers = match &owner {
+                None => Default::default(),
+                Some(servers) => add_owner_servers(&mut scope, servers).with_context(|| {
+                    format!("{}", dirs.config_dir.join("config.json").display())
+                })?,
+            };
+            Arc::make_mut(&mut host).tools = if mcp_servers.is_empty() {
+                ToolCeiling::Only(names)
+            } else {
+                ToolCeiling::OnlyWithServers { names, mcp_servers }
+            };
+            Service::with_composition_and_mcp(
+                dirs.session_config(),
+                Arc::new(NoHooks),
+                host,
+                cache,
+                scope,
+            )?
         };
         let http = HttpConfig {
             bind,

@@ -528,7 +528,7 @@ async fn discover(
             || server
                 .tool_allowlist
                 .as_ref()
-                .is_some_and(|names| !names.contains(definition.name.as_ref()))
+                .is_some_and(|admission| !admission.admits(definition.name.as_ref()))
         {
             continue;
         }

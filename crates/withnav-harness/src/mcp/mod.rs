@@ -223,7 +223,8 @@ pub(crate) struct Server {
     id: String,
     config: config::ServerConfig,
     /// A host-supplied ceiling on original MCP names, before provider name normalization.
-    tool_allowlist: Option<Arc<std::collections::BTreeSet<String>>>,
+    /// `Some` also makes the server tool-only: no resources, prompts or MCP App calls.
+    tool_allowlist: Option<config::ToolAdmission>,
     ready: Mutex<Option<Ready>>,
     status: Mutex<ServerStatus>,
     stderr: Mutex<redaction::StderrTail>,
@@ -297,7 +298,7 @@ impl McpManager {
             let tool_allowlist = match &allowlists {
                 None => None,
                 Some(lists) => match lists.get(&id) {
-                    Some(names) => Some(Arc::clone(names)),
+                    Some(admission) => Some(admission.clone()),
                     None => continue,
                 },
             };

@@ -206,7 +206,10 @@ impl PersonaHost {
     pub fn may_have_effects(&self, persona: Persona) -> bool {
         let ceiling = match &service_composition(persona).tools {
             withnav_harness::agent::host::ToolCeiling::Unbounded => return true,
-            withnav_harness::agent::host::ToolCeiling::Only(names) => names.clone(),
+            withnav_harness::agent::host::ToolCeiling::Only(names)
+            | withnav_harness::agent::host::ToolCeiling::OnlyWithServers { names, .. } => {
+                names.clone()
+            }
         };
         ceiling
             .iter()

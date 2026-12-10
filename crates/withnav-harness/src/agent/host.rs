@@ -27,6 +27,13 @@ pub enum ToolCeiling {
     Unbounded,
     /// Only these names; any other tool is absent from requests and refused at dispatch.
     Only(BTreeSet<String>),
+    /// [`Self::Only`]'s names, plus every tool of these MCP server ids (wire names
+    /// `mcp__<id>__…`): for servers the host starts without knowing their tools in advance.
+    /// Server ids never contain `__`, so one id's prefix never covers another id's tools.
+    OnlyWithServers {
+        names: BTreeSet<String>,
+        mcp_servers: BTreeSet<String>,
+    },
 }
 
 impl ToolCeiling {
@@ -42,6 +49,15 @@ impl ToolCeiling {
         match self {
             Self::Unbounded => true,
             Self::Only(names) => names.contains(name),
+            Self::OnlyWithServers { names, mcp_servers } => {
+                names.contains(name)
+                    || name
+                        .strip_prefix("mcp__")
+                        .and_then(|rest| rest.split_once("__"))
+                        .is_some_and(|(server, tool)| {
+                            !tool.is_empty() && mcp_servers.contains(server)
+                        })
+            }
         }
     }
 }
@@ -109,6 +125,33 @@ mod tests {
         assert!(ceiling.permits("ask"));
         for tool in [
             "read", "write", "edit", "bash", "grep", "glob", "fetch", "skill", "task",
+        ] {
+            assert!(!ceiling.permits(tool), "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_server_ceiling_permits_its_names_and_only_the_named_servers_tools() {
+        let ceiling = ToolCeiling::OnlyWithServers {
+            names: ["ask".to_owned(), "mcp__poc__state".to_owned()].into(),
+            mcp_servers: ["files".to_owned()].into(),
+        };
+        for tool in [
+            "ask",
+            "mcp__poc__state",
+            "mcp__files__read",
+            "mcp__files__a__b",
+        ] {
+            assert!(ceiling.permits(tool), "{tool}");
+        }
+        for tool in [
+            "read",
+            "mcp__poc__mail_read",
+            "mcp__files__",
+            "mcp__files_x__read",
+            "mcp__file__read",
+            "files__read",
+            "mcp__other__read",
         ] {
             assert!(!ceiling.permits(tool), "{tool}");
         }

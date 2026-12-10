@@ -1,5 +1,5 @@
 import { call, post, type Failure, type Result } from "../api"
-import { parseHistory, type History, type PermissionOption } from "./model"
+import { parseSnapshot, type PermissionOption, type Snapshot } from "./model"
 
 const NO_ANSWER = "Pas de réponse du serveur (réseau coupé ou serveur arrêté). La requête a pu être traitée ou non."
 
@@ -35,14 +35,22 @@ export const coordinatorApi = {
     if ((typeof t !== "string" || !t) && typeof t !== "number") return { ok: false, uncertain: true, status: 200, error: "Réponse inattendue du serveur : pas d’identifiant de tour. Le message a pu être reçu ou non." }
     return { ok: true, value: { turn_id: String(t) } }
   },
-  async history(): Promise<Result<History>> {
+  async history(): Promise<Result<Snapshot>> {
     const r = await call("/api/coordinator/history")
     if (!r.ok) return r
-    const h = parseHistory(r.value)
+    const h = parseSnapshot(r.value)
     return h ? { ok: true, value: h } : { ok: false, error: "Réponse inattendue du serveur : pas de liste de messages." }
   },
   decide: (request_id: string, decision: PermissionOption) => postEmpty(`/api/coordinator/permissions/${encodeURIComponent(request_id)}`, { decision }),
   cancel: () => postEmpty("/api/coordinator/cancel"),
+  /**
+   * The existing approve/refuse routes, with the proposal id exactly as the stream sent it. A 2xx answers with the
+   * state: the decision is recorded. Any other answer is returned as is for the caller to word.
+   */
+  async decideProposal(raw_id: number | string, approve: boolean): Promise<Result<null>> {
+    const r = await post(approve ? "/api/approve" : "/api/refuse", { proposal_id: raw_id })
+    return r.ok ? { ok: true, value: null } : r
+  },
 }
 
 export const STREAM_URL = "/api/coordinator/events"

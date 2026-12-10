@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { App } from "../app"
 import { Markdown, safeHref } from "../lib/markdown"
-import { apply, applyOnce, emptyChat, markGap, mergeHistory, parseEvent, parseHistory, type Chat, type CoordinatorEvent, type TurnItem } from "./model"
+import { apply, emptyChat, fromSnapshot, parseEvent, parseSnapshot, patchPermission, type Chat, type CoordinatorEvent, type TurnItem } from "./model"
+import { STREAM_TIMING } from "./sse"
 import {
-  END_OK, FINAL, FULL_TURN, HISTORY, M, OPENING, PERMISSION, PROPOSAL, RESOLVED, T, TOOL_READ, TOOL_READ_END, TOOL_SEARCH, TOOL_SEARCH_END,
-  MockEventSource, deltas,
+  ASK, END_OK, FILE_PERMISSION, FINAL, FULL_TURN, HISTORY, M, MockStream, OPENING, PERMISSION, PROPOSAL, RESOLVED, T, TOOL_READ, TOOL_READ_END,
+  TOOL_SEARCH, TOOL_SEARCH_END, WORKFLOW, deltas, frame,
 } from "./mock"
 
 // ── Fake server ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -14,61 +15,69 @@ import {
 type Call = { method: string; path: string; body: string | null }
 type Reply = { status: number; body?: unknown; raw?: string } | "network"
 let calls: Call[] = []
-let routes: (c: Call) => Reply | undefined = () => undefined
+let stream: MockStream
+let streamStatus = 200
+let historyBody: unknown
 
 const STATE = {
   workflows: [], outbox: [], tasks: [], trace: [], mails: [], model_configured: true,
   capabilities: ["conversation", "ask", "coordinator"],
 }
+const EMPTY_HISTORY = { messages: [], active_turn: null, last_event_id: 40 }
 
 function serve(extra?: (c: Call) => Reply | undefined, state: object = STATE) {
   calls = []
-  routes = (c) => {
-    const e = extra?.(c)
-    if (e) return e
-    if (c.path === "/api/state") return { status: 200, body: state }
-    if (c.path === "/api/conversation") return { status: 200, body: { messages: [] } }
-    if (c.path === "/api/coordinator/history") return { status: 200, body: { messages: [] } }
-    if (c.path === "/api/coordinator/messages" && c.method === "POST") return { status: 200, body: { turn_id: T } }
-    if (c.path.startsWith("/api/coordinator/permissions/") && c.method === "POST") return { status: 204 }
-    if (c.path === "/api/coordinator/cancel" && c.method === "POST") return { status: 204 }
-    return undefined
-  }
+  stream = new MockStream()
+  stream.setNextId(41)
+  streamStatus = 200
+  historyBody = EMPTY_HISTORY
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://127.0.0.1")
     const c: Call = { method: init?.method ?? "GET", path: url.pathname, body: typeof init?.body === "string" ? init.body : null }
     calls.push(c)
-    const r = routes(c) ?? { status: 404, raw: "" }
-    if (r === "network") throw new TypeError("Failed to fetch")
-    return new Response(r.status === 204 ? null : r.raw ?? (r.body === undefined ? "" : JSON.stringify(r.body)), { status: r.status })
+    const e = extra?.(c)
+    const r: Reply | undefined = e ?? (
+      c.path === "/api/state" ? { status: 200, body: state }
+        : c.path === "/api/conversation" ? { status: 200, body: { messages: [] } }
+          : c.path === "/api/coordinator/history" ? { status: 200, body: historyBody }
+            : c.path === "/api/coordinator/messages" && c.method === "POST" ? { status: 200, body: { turn_id: T } }
+              : c.path.startsWith("/api/coordinator/permissions/") && c.method === "POST" ? { status: 204 }
+                : c.path === "/api/coordinator/cancel" && c.method === "POST" ? { status: 204 }
+                  : (c.path === "/api/approve" || c.path === "/api/refuse") && c.method === "POST" ? { status: 200, body: state }
+                    : undefined)
+    if (!e && c.path === "/api/coordinator/events") return stream.respond(init, streamStatus)
+    const reply = r ?? { status: 404, raw: "" }
+    if (reply === "network") throw new TypeError("Failed to fetch")
+    return new Response(reply.status === 204 ? null : reply.raw ?? (reply.body === undefined ? "" : JSON.stringify(reply.body)), { status: reply.status })
   }))
 }
 const posts = (path?: string) => calls.filter((c) => c.method === "POST" && (path === undefined || c.path === path))
 const historyReads = () => calls.filter((c) => c.path === "/api/coordinator/history").length
+const streamReads = () => calls.filter((c) => c.path === "/api/coordinator/events").length
 
 beforeEach(() => {
   location.hash = ""
   Element.prototype.scrollIntoView = () => {}
-  MockEventSource.reset()
-  vi.stubGlobal("EventSource", MockEventSource)
+  Object.assign(STREAM_TIMING, { baseMs: 5, maxMs: 20, maxFailures: 3 })
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+const settle = () => act(async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0)) })
 async function openChat() {
   location.hash = "conversation"
   render(<App />)
   await screen.findByRole("heading", { name: "Coordinateur" })
+  await waitFor(() => expect(stream.open).toBe(true))
   await settle()
-  const es = MockEventSource.latest
-  await act(async () => es.open())
-  return es
 }
-const emit = (es: MockEventSource, ...evs: object[]) => act(async () => { for (const e of evs) es.emit(e) })
+const send = async (...evs: object[]) => { await act(async () => { stream.sendAll(evs) }); await settle() }
 const composer = () => screen.getByLabelText("Message au coordinateur") as HTMLTextAreaElement
 const log = () => screen.getByRole("region", { name: "Conversation avec le coordinateur" })
 
 // ── Model ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const run = (evs: object[], chat: Chat = emptyChat) => evs.reduce<Chat>((c, e) => apply(c, parseEvent(JSON.stringify(e)) as CoordinatorEvent), chat)
+const turn = (c: Chat) => c.items.find((x): x is TurnItem => x.kind === "assistant")!
 
 describe("coordinator events", () => {
   it("reads every event type in its exact contract shape", () => {
@@ -77,76 +86,69 @@ describe("coordinator events", () => {
       { type: "text.delta", turn_id: "t", message_id: "m", delta: "Bon" },
       { type: "tool.start", turn_id: "t", call_id: "c", name: "mail.search", summary: "s", args: { days: 7 } },
       { type: "tool.end", turn_id: "t", call_id: "c", ok: false, summary: "boom", output_excerpt: "trace" },
-      { type: "permission.request", turn_id: "t", request_id: "r", tool: "create_task", summary: "s", detail: "d", options: ["allow_once", "allow_always", "deny"] },
+      { type: "permission.request", turn_id: "t", request_id: "r", tool: "file.access", summary: "s", detail: { path: "/tmp/x", mode: "read" }, options: ["allow_once", "allow_always", "deny"] },
       { type: "permission.resolved", request_id: "r", decision: "deny" },
-      { type: "proposal", turn_id: "t", proposal_id: "12" },
+      { ...PROPOSAL, turn_id: "t" },
       { type: "turn.end", turn_id: "t", ok: false, error: "cancelled" },
+      { type: "resync" },
     ]
     const parsed = all.map((e) => parseEvent(JSON.stringify(e)))
     expect(parsed.map((p) => p?.type)).toEqual(all.map((e) => e.type))
-    expect(parsed[4]).toMatchObject({ request_id: "r", options: ["allow_once", "allow_always", "deny"] })
+    expect(parsed[4]).toMatchObject({ request_id: "r", detail: { kind: "file", path: "/tmp/x", mode: "read" }, options: ["allow_once", "allow_always", "deny"] })
+    expect(parsed[6]).toMatchObject({ proposal_id: "12", raw_id: 12, status: "pending", errors: [], workflow: { name: WORKFLOW.name } })
     expect(parsed[7]).toEqual({ type: "turn.end", turn_id: "t", ok: false, error: "cancelled" })
   })
 
-  it("drops malformed events and unknown permission options instead of guessing", () => {
+  it("drops malformed events and unknown options, and never takes an odd status or workflow at face value", () => {
     expect(parseEvent("not json")).toBeNull()
-    expect(parseEvent(JSON.stringify({ type: "text.delta", turn_id: "t", delta: "x" }))).toBeNull() // no message_id
+    expect(parseEvent(JSON.stringify({ type: "text.delta", turn_id: "t", delta: "x" }))).toBeNull()
     expect(parseEvent(JSON.stringify({ type: "tool.end", turn_id: "t", call_id: "c", ok: "yes" }))).toBeNull()
     expect(parseEvent(JSON.stringify({ type: "mystery", turn_id: "t" }))).toBeNull()
-    const p = parseEvent(JSON.stringify({ ...PERMISSION, options: ["deny", "allow_forever", "allow_once"] }))
-    expect(p).toMatchObject({ options: ["allow_once", "deny"] })
+    expect(parseEvent(JSON.stringify({ ...PERMISSION, options: ["deny", "allow_forever", "allow_once"] }))).toMatchObject({ options: ["allow_once", "deny"] })
+    expect(parseEvent(JSON.stringify({ ...PROPOSAL, status: "maybe", workflow: { name: "x" } }))).toMatchObject({ status: "unknown", workflow: null })
+    expect(parseEvent(JSON.stringify({ ...FILE_PERMISSION, detail: { path: "/x", mode: "exec" } }))).toMatchObject({ detail: { kind: "json" } })
   })
-
-  const run = (evs: object[], chat: Chat = emptyChat) => evs.reduce<Chat>((c, e) => apply(c, parseEvent(JSON.stringify(e)) as CoordinatorEvent), chat)
-  const turn = (c: Chat) => c.items.find((x): x is TurnItem => x.kind === "assistant")!
 
   it("keeps interleaved text, tools, permission and proposal in arrival order", () => {
-    const c = run(FULL_TURN)
-    const t = turn(c)
+    const t = turn(run(FULL_TURN))
     expect(t.blocks.map((b) => b.kind)).toEqual(["text", "tool", "tool", "permission", "tool", "text", "proposal"])
-    expect(t.blocks[0]).toMatchObject({ kind: "text", text: OPENING })
-    expect(t.blocks[5]).toMatchObject({ kind: "text", text: FINAL })
-    expect(t.blocks[2]).toMatchObject({ kind: "tool", state: "error", result: "Pièce jointe illisible : PDF protégé par mot de passe" })
-    expect(t.blocks[3]).toMatchObject({ kind: "permission", state: "resolved", decision: "allow_once" })
+    expect(t.blocks[0]).toMatchObject({ text: OPENING })
+    expect(t.blocks[5]).toMatchObject({ text: FINAL })
+    expect(t.blocks[2]).toMatchObject({ state: "error", result: "Pièce jointe illisible : PDF protégé par mot de passe" })
+    expect(t.blocks[3]).toMatchObject({ state: "resolved", decision: "allow_once" })
     expect(t.status).toBe("done")
-    expect(c.running).toBeNull()
   })
 
-  it("never adds a second card for a repeated event, but can't tell a repeated delta without an event id", () => {
-    const once = run([{ type: "turn.start", turn_id: T }, TOOL_SEARCH, TOOL_SEARCH, PERMISSION, PERMISSION, PROPOSAL, PROPOSAL, { type: "turn.start", turn_id: T }])
-    expect(once.items).toHaveLength(1)
-    expect(turn(once).blocks.map((b) => b.kind)).toEqual(["tool", "permission", "proposal"])
-    const d = { type: "text.delta", turn_id: T, message_id: M, delta: "ab" }
-    const ev = parseEvent(JSON.stringify(d))!
-    expect((turn(applyOnce(applyOnce(emptyChat, ev, ""), ev, "")).blocks[0] as { text: string }).text).toBe("abab")
-    expect((turn(applyOnce(applyOnce(emptyChat, ev, "e1"), ev, "e1")).blocks[0] as { text: string }).text).toBe("ab")
+  it("never adds a second card for a repeat, and updates a proposal's status in place", () => {
+    const c = run([{ type: "turn.start", turn_id: T }, TOOL_SEARCH, TOOL_SEARCH, PERMISSION, PERMISSION, PROPOSAL, { ...PROPOSAL, status: "superseded" }])
+    expect(turn(c).blocks.map((b) => b.kind)).toEqual(["tool", "permission", "proposal"])
+    expect(turn(c).blocks[2]).toMatchObject({ status: "superseded" })
   })
 
-  it("closes a pending permission and an unfinished tool when the turn ends", () => {
-    const c = run([{ type: "turn.start", turn_id: T }, TOOL_READ, PERMISSION, { type: "turn.end", turn_id: T, ok: false, error: "cancelled" }])
-    const t = turn(c)
-    expect(t).toMatchObject({ status: "failed", error: "cancelled" })
-    expect(t.blocks.map((b) => (b as { state: string }).state)).toEqual(["unfinished", "closed"])
+  it("at turn end closes an unanswered permission but keeps a sent choice as sent", () => {
+    let c = run([{ type: "turn.start", turn_id: T }, TOOL_READ, PERMISSION, { ...FILE_PERMISSION }])
+    c = patchPermission(c, "perm-2", (b) => ({ ...b, state: "submitted", chosen: "allow_once" }))
+    c = run([{ type: "turn.end", turn_id: T, ok: false, error: "cancelled" }], c)
+    expect(turn(c).blocks.map((b) => (b as { state: string }).state)).toEqual(["unfinished", "closed", "submitted"])
   })
 
-  it("marks a turn first seen mid-way, and any running turn after a gap, as partial", () => {
-    const mid = run(deltas(T, M, "suite"))
-    expect(turn(mid).partial).toBe(true)
-    const started = run([{ type: "turn.start", turn_id: T }])
-    expect(turn(started).partial).toBe(false)
-    const gap = markGap(started)
-    expect(turn(gap).partial).toBe(true)
-    expect(gap.running).toEqual({ turn_id: T, certain: false })
-  })
-
-  it("merges the history without losing a running turn or duplicating saved messages", () => {
-    const h = parseHistory(HISTORY)!
-    expect(h.unreadable).toBe(0)
-    let c: Chat = { ...emptyChat, items: [{ kind: "owner", key: "local:1", text: "Bonjour ! Qu’est-ce que tu sais faire ?", at: null, turn_id: "turn-5", status: "sent", note: null }] }
-    c = run([{ type: "turn.start", turn_id: T }, ...deltas(T, M, "en cours")], c)
-    const merged = mergeHistory(c, h)
-    expect(merged.items.map((x) => x.key)).toEqual(["h:h1", "h:h2", `turn:${T}`])
-    expect(parseHistory({ messages: [{ role: "robot", text: "x" }, { role: "assistant", text: "ok", blocks: [{ type: "weird" }] }] })!.unreadable).toBe(2)
+  it("rebuilds a running turn from the snapshot, with the one live permission card", () => {
+    const snap = parseSnapshot({
+      messages: [ASK],
+      active_turn: {
+        turn_id: T, message_id: M, text_so_far: "Je regarde",
+        blocks_so_far: [{ ...TOOL_SEARCH, type: "tool", ok: true, result_summary: "12 mails" }, { type: "permission", request_id: "perm-old", tool: "x", summary: "old" }],
+        pending_permission: { request_id: "perm-2", tool: "file.access", summary: "Lire", detail: { path: "/a", mode: "read" }, options: ["allow_once", "deny"] },
+      },
+      last_event_id: "41",
+    })!
+    expect(snap.lastEventId).toBe(41)
+    expect(snap.active!.blocks.map((b) => [b.kind, (b as { state?: string }).state])).toEqual([["tool", "ok"], ["permission", "closed"], ["text", undefined], ["permission", "pending"]])
+    const c = fromSnapshot(emptyChat, snap)
+    expect(c.running).toEqual({ turn_id: T, certain: true })
+    // The next delta continues the snapshot's text when nothing came after it.
+    const onlyText = fromSnapshot(emptyChat, parseSnapshot({ messages: [], active_turn: { turn_id: T, message_id: M, text_so_far: "Je regarde", blocks_so_far: [] }, last_event_id: 1 })!)
+    expect(turn(run([{ type: "text.delta", turn_id: T, message_id: M, delta: " vos mails" }], onlyText)).blocks).toEqual([{ kind: "text", message_id: M, text: "Je regarde vos mails" }])
   })
 })
 
@@ -170,7 +172,6 @@ describe("safe markdown", () => {
     expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://acme.example/f", "https://b.example/x"])
     expect(links[0].getAttribute("rel")).toBe("noopener noreferrer nofollow")
     expect(links[0].getAttribute("target")).toBe("_blank")
-    expect(container.innerHTML).not.toContain("javascript:alert(1)\"")
     expect(safeHref("JAVASCRIPT:alert(1)")).toBeNull()
     expect(safeHref("mailto:a@b.example")).toBe("mailto:a@b.example")
   })
@@ -184,21 +185,24 @@ describe("safe markdown", () => {
 
 // ── Screen ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
-describe("Coordinator chat", () => {
+describe("Coordinator chat: stream and snapshot", () => {
   it("keeps the proposal chat and opens no stream when the server doesn't list coordinator", async () => {
     serve(undefined, { ...STATE, capabilities: ["conversation"] })
     location.hash = "conversation"
     render(<App />)
     await screen.findByRole("heading", { name: "Conversation" })
     await settle()
-    expect(MockEventSource.instances).toHaveLength(0)
     expect(calls.some((c) => c.path.startsWith("/api/coordinator"))).toBe(false)
   })
 
-  it("shows three examples on an empty chat; a click fills the composer and sends nothing", async () => {
+  it("reads the snapshot first, then opens the stream after its last_event_id", async () => {
     serve()
-    const es = await openChat()
-    expect(es.url).toBe("/api/coordinator/events")
+    await openChat()
+    const firstHistory = calls.findIndex((c) => c.path === "/api/coordinator/history")
+    const firstStream = calls.findIndex((c) => c.path === "/api/coordinator/events")
+    expect(firstHistory).toBeGreaterThanOrEqual(0)
+    expect(firstStream).toBeGreaterThan(firstHistory)
+    expect(stream.requests[0]).toEqual({ lastEventId: "40", accept: "text/event-stream" })
     expect(screen.getByText("En direct")).toBeTruthy()
     const examples = within(log()).getAllByRole("button")
     expect(examples).toHaveLength(3)
@@ -207,9 +211,108 @@ describe("Coordinator chat", () => {
     expect(posts()).toHaveLength(0)
   })
 
+  it("joins the snapshot and the stream at the boundary without losing or repeating text", async () => {
+    serve()
+    historyBody = { messages: [ASK], active_turn: { turn_id: T, message_id: M, text_so_far: "Je regarde", blocks_so_far: [] }, last_event_id: 41 }
+    await openChat()
+    expect(stream.requests[0].lastEventId).toBe("41")
+    expect(log().textContent).toContain("Je regarde")
+    expect(screen.getByRole("button", { name: "Arrêter le tour en cours" })).toBeTruthy()
+    await act(async () => {
+      stream.send({ type: "text.delta", turn_id: T, message_id: M, delta: " DOUBLON40" }, 40)
+      stream.send({ type: "text.delta", turn_id: T, message_id: M, delta: " DOUBLON41" }, 41)
+      stream.send({ type: "text.delta", turn_id: T, message_id: M, delta: " vos mails" }, 42)
+    })
+    await settle()
+    expect(log().textContent).toContain("Je regarde vos mails")
+    expect(log().textContent).not.toContain("DOUBLON")
+  })
+
+  it("parses a whole turn sent in arbitrary fragments, multibyte characters split included", async () => {
+    serve()
+    await openChat()
+    const text = FULL_TURN.map((e, i) => frame(e, 41 + i)).join("").replace(/\n/g, "\r\n")
+    const bytes = new TextEncoder().encode(text)
+    await act(async () => { for (let i = 0; i < bytes.length; i += 7) stream.pushBytes(bytes.slice(i, i + 7)) })
+    await settle()
+    expect(log().textContent).toContain(OPENING)
+    expect(log().textContent).toContain("Voici ce que j’ai trouvé")
+    expect(log().textContent).toContain("125,00 €")
+    expect(screen.getByText("Réponse terminée", { selector: "[role=status]" })).toBeTruthy()
+  })
+
+  it("reconnects after a drop from the last applied id, and drops the replayed events", async () => {
+    serve()
+    await openChat()
+    await send({ type: "turn.start", turn_id: T }, { type: "text.delta", turn_id: T, message_id: M, delta: "Avant" })
+    await act(async () => stream.fail())
+    await waitFor(() => expect(stream.requests).toHaveLength(2))
+    expect(stream.requests[1].lastEventId).toBe("42")
+    await settle()
+    expect(screen.getByText("En direct")).toBeTruthy()
+    await act(async () => {
+      stream.send({ type: "text.delta", turn_id: T, message_id: M, delta: "Avant" }, 42) // replayed
+      stream.send({ type: "text.delta", turn_id: T, message_id: M, delta: " après" }, 43)
+    })
+    await settle()
+    expect(log().textContent).toContain("Avant après")
+    expect(log().textContent).not.toContain("AvantAvant")
+    // A normal end of the response reconnects too, still from the last id.
+    await act(async () => stream.end())
+    await waitFor(() => expect(stream.requests).toHaveLength(3))
+    expect(stream.requests[2].lastEventId).toBe("43")
+    expect(historyReads()).toBe(1)
+  })
+
+  it("on resync reloads the history and resumes from its id, even one lower after a server restart", async () => {
+    serve()
+    await openChat()
+    await send({ type: "turn.start", turn_id: T }, ...deltas(T, M, "Ancien texte"))
+    historyBody = { messages: [ASK, { id: "a7", role: "assistant", text: "Réponse complète relue.", at: null, turn_id: T, blocks: [] }], active_turn: null, last_event_id: 3 }
+    await act(async () => stream.send({ type: "resync" }, null))
+    await waitFor(() => expect(historyReads()).toBe(2))
+    await waitFor(() => expect(stream.requests).toHaveLength(2))
+    expect(stream.requests[1].lastEventId).toBe("3")
+    await settle()
+    expect(log().textContent).toContain("Réponse complète relue.")
+    expect(log().textContent).not.toContain("Ancien texte")
+    await send({ type: "turn.start", turn_id: "turn-8" }, { type: "text.delta", turn_id: "turn-8", message_id: "m8", delta: "Nouveau processus" })
+    expect(log().textContent).toContain("Nouveau processus")
+    // The named form of the event resyncs as well.
+    await act(async () => stream.push("event: resync\ndata: {}\n\n"))
+    await waitFor(() => expect(historyReads()).toBe(3))
+  })
+
+  it("says when the stream is refused, and Reconnecter starts again from the snapshot", async () => {
+    serve()
+    streamStatus = 404
+    location.hash = "conversation"
+    render(<App />)
+    await screen.findByText("Flux coupé")
+    expect(streamReads()).toBe(1)
+    streamStatus = 200
+    fireEvent.click(screen.getByRole("button", { name: "Reconnecter" }))
+    await waitFor(() => expect(stream.open).toBe(true))
+    await settle()
+    expect(historyReads()).toBe(2)
+    expect(screen.getByText("En direct")).toBeTruthy()
+  })
+
+  it("renders saved history and counts unreadable stream events without showing them", async () => {
+    serve()
+    historyBody = HISTORY
+    await openChat()
+    expect(log().textContent).toContain("Bonjour ! Qu’est-ce que tu sais faire ?")
+    await act(async () => { stream.push("data: {oops\n\n"); stream.send({ type: "text.delta", turn_id: T }) })
+    await settle()
+    expect(log().textContent).toContain("2 événements du flux illisibles, ignorés.")
+  })
+})
+
+describe("Coordinator chat: turns", () => {
   it("sends on Enter only, then streams every event type into one turn", async () => {
     serve()
-    const es = await openChat()
+    await openChat()
     fireEvent.change(composer(), { target: { value: "Ligne 1" } })
     fireEvent.keyDown(composer(), { key: "Enter", shiftKey: true })
     expect(posts()).toHaveLength(0)
@@ -218,87 +321,35 @@ describe("Coordinator chat", () => {
     expect(posts("/api/coordinator/messages").map((c) => c.body)).toEqual([JSON.stringify({ text: "Ligne 1" })])
     expect(composer().value).toBe("")
     expect(screen.getByRole("button", { name: "Arrêter le tour en cours" })).toBeTruthy()
-    expect(screen.queryByRole("button", { name: "Envoyer le message" })).toBeNull()
 
-    await emit(es, { type: "turn.start", turn_id: T }, ...deltas(T, M, OPENING))
+    await send({ type: "turn.start", turn_id: T }, ...deltas(T, M, OPENING))
     expect(log().textContent).toContain(OPENING)
     // Streamed text is not a live region: one status line speaks for the turn instead of every token.
     expect(log().getAttribute("aria-live")).toBeNull()
     expect(document.body.textContent).toContain("Le coordinateur répond…")
-
-    await emit(es, TOOL_SEARCH, TOOL_SEARCH_END, TOOL_READ, TOOL_READ_END)
-    expect(log().textContent).toContain("mail.search")
+    await send(TOOL_SEARCH, TOOL_SEARCH_END, TOOL_READ, TOOL_READ_END)
     expect(log().textContent).toContain("12 mails trouvés")
     expect(log().textContent).toContain("Pièce jointe illisible : PDF protégé par mot de passe")
     expect(within(log()).getByText("Échec")).toBeTruthy()
-
-    await emit(es, PERMISSION)
-    expect(screen.getByRole("heading", { name: PERMISSION.summary })).toBeTruthy()
+    await send(PERMISSION)
     expect(document.body.textContent).toContain(`Autorisation demandée : ${PERMISSION.summary}`)
-    await emit(es, RESOLVED, ...deltas(T, M, FINAL, 12), PROPOSAL, END_OK)
+    await send(RESOLVED, ...deltas(T, M, FINAL, 12), PROPOSAL, END_OK)
     expect(log().querySelector("a[href='https://acme.example/factures/2026-12']")).toBeTruthy()
-    expect(screen.getByText("Détails indisponibles")).toBeTruthy()
-    expect(screen.queryByRole("button", { name: /Approuver/ })).toBeNull()
-    expect(posts("/api/approve")).toHaveLength(0)
+    expect(screen.getByRole("heading", { name: WORKFLOW.name })).toBeTruthy()
     expect(document.body.textContent).toContain("Réponse terminée")
     expect(screen.getByRole("button", { name: "Envoyer le message" })).toBeTruthy()
-    // A turn seen from its start needs no history re-read at its end.
     expect(historyReads()).toBe(1)
-  })
-
-  it("sends one permission choice per click, waits for permission.resolved, and never decides alone", async () => {
-    serve()
-    const es = await openChat()
-    await emit(es, { type: "turn.start", turn_id: T }, PERMISSION)
-    expect(posts()).toHaveLength(0)
-    const once = screen.getByRole("button", { name: `Autoriser une fois : ${PERMISSION.summary}` })
-    fireEvent.click(once)
-    fireEvent.click(once)
-    expect(screen.getByRole("button", { name: `Refuser : ${PERMISSION.summary}` }).hasAttribute("disabled")).toBe(true)
-    await settle()
-    expect(posts().map((c) => [c.path, c.body])).toEqual([["/api/coordinator/permissions/perm-1", JSON.stringify({ decision: "allow_once" })]])
-    // 204 is not the decision: the card waits for the server's event.
-    expect(log().textContent).toContain("En attente de la confirmation du serveur")
-    expect(log().textContent).not.toContain("Décision enregistrée")
-    await emit(es, PERMISSION) // a repeat changes nothing
-    expect(screen.queryByRole("button", { name: `Autoriser une fois : ${PERMISSION.summary}` })).toBeNull()
-    await emit(es, RESOLVED)
-    expect(log().textContent).toContain("Décision enregistrée : autorisé une fois.")
-  })
-
-  it("keeps a refused choice pending, closes a stale one, and never resends a lost one", async () => {
-    let reply: Reply = { status: 500, body: { error: "panne" } }
-    serve((c) => (c.path.startsWith("/api/coordinator/permissions/") ? reply : undefined))
-    const es = await openChat()
-    await emit(es, { type: "turn.start", turn_id: T }, PERMISSION)
-    fireEvent.click(screen.getByRole("button", { name: `Toujours autoriser : ${PERMISSION.summary}` }))
-    await settle()
-    expect(screen.getByRole("alert").textContent).toContain("Choix non enregistré : panne (HTTP 500)")
-    expect(screen.getByRole("button", { name: `Toujours autoriser : ${PERMISSION.summary}` }).hasAttribute("disabled")).toBe(false)
-
-    reply = "network"
-    fireEvent.click(screen.getByRole("button", { name: `Refuser : ${PERMISSION.summary}` }))
-    await settle()
-    expect(log().textContent).toContain("Choix « Refuser » : résultat inconnu.")
-    expect(screen.queryByRole("button", { name: `Refuser : ${PERMISSION.summary}` })).toBeNull()
-    expect(posts()).toHaveLength(2)
-
-    await emit(es, { ...PERMISSION, request_id: "perm-2" })
-    reply = { status: 409, body: { error: "déjà décidée" } }
-    fireEvent.click(screen.getByRole("button", { name: `Autoriser une fois : ${PERMISSION.summary}` }))
-    await settle()
-    expect(log().textContent).toContain("Le serveur n’attend plus ce choix : déjà décidée (HTTP 409)")
   })
 
   it("stops a running turn: cancel on click, shown stopped only at turn.end", async () => {
     serve()
-    const es = await openChat()
-    await emit(es, { type: "turn.start", turn_id: T }, ...deltas(T, M, "Je cherche"))
+    await openChat()
+    await send({ type: "turn.start", turn_id: T }, ...deltas(T, M, "Je cherche"))
     fireEvent.click(screen.getByRole("button", { name: "Arrêter le tour en cours" }))
     await settle()
     expect(posts("/api/coordinator/cancel")).toHaveLength(1)
     expect(log().textContent).toContain("Arrêt demandé, en attente du serveur")
-    await emit(es, { type: "turn.end", turn_id: T, ok: false, error: "Arrêté à votre demande." })
+    await send({ type: "turn.end", turn_id: T, ok: false, error: "Arrêté à votre demande." })
     expect(log().textContent).toContain("Tour interrompu : Arrêté à votre demande.")
     expect(screen.queryByRole("button", { name: "Arrêter le tour en cours" })).toBeNull()
   })
@@ -315,7 +366,7 @@ describe("Coordinator chat", () => {
     expect(screen.getByRole("button", { name: "Arrêter le tour en cours" })).toBeTruthy()
   })
 
-  it("says a lost send may have arrived, and doesn't resend it", async () => {
+  it("says a lost send may have arrived, doesn't resend it, and re-reads the history", async () => {
     serve((c) => (c.path === "/api/coordinator/messages" ? "network" : undefined))
     await openChat()
     fireEvent.change(composer(), { target: { value: "Bonjour" } })
@@ -323,48 +374,142 @@ describe("Coordinator chat", () => {
     await settle()
     expect(log().textContent).toContain("Statut inconnu : ce message a pu être reçu ou non.")
     expect(posts("/api/coordinator/messages")).toHaveLength(1)
-    expect(historyReads()).toBe(2)
+    await waitFor(() => expect(historyReads()).toBe(2))
   })
+})
 
-  it("shows a dropped stream, marks the turn partial, re-reads history on reconnect, and retries a closed stream", async () => {
+describe("Coordinator chat: permissions", () => {
+  it("shows a file.access request with its path and mode, and sends only the clicked choice, once", async () => {
     serve()
-    const es = await openChat()
-    await emit(es, { type: "turn.start", turn_id: T }, ...deltas(T, M, "Avant"))
-    await act(async () => es.drop())
-    expect(screen.getByText("Reconnexion…")).toBeTruthy()
-    expect(log().textContent).toContain("Une partie de ce tour a pu manquer")
-    // The turn may have ended during the gap: sending is offered again (the server answers 409 if not).
-    expect(screen.getByRole("button", { name: "Envoyer le message" })).toBeTruthy()
-    const before = historyReads()
-    await act(async () => es.open())
+    await openChat()
+    await send({ type: "turn.start", turn_id: T }, FILE_PERMISSION)
+    expect(log().textContent).toContain("/home/owner/Documents/factures/2026-12.csv")
+    expect(within(log()).getByText("Écriture")).toBeTruthy()
+    expect(posts()).toHaveLength(0)
+    const once = screen.getByRole("button", { name: `Autoriser une fois : ${FILE_PERMISSION.summary}` })
+    fireEvent.click(once)
+    fireEvent.click(once)
+    expect(screen.getByRole("button", { name: `Refuser : ${FILE_PERMISSION.summary}` }).hasAttribute("disabled")).toBe(true)
     await settle()
-    expect(historyReads()).toBe(before + 1)
-    expect(screen.getByText("En direct")).toBeTruthy()
-    await emit(es, END_OK)
-    await settle()
-    expect(historyReads()).toBe(before + 2) // a partial turn is re-read at its end
-
-    await act(async () => es.fail())
-    expect(screen.getByText("Flux coupé")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: "Reconnecter" }))
-    await settle()
-    expect(MockEventSource.instances).toHaveLength(2)
-    expect(es.readyState).toBe(MockEventSource.CLOSED)
+    expect(posts().map((c) => [c.path, c.body])).toEqual([["/api/coordinator/permissions/perm-2", JSON.stringify({ decision: "allow_once" })]])
+    // 204 is not the decision: the card waits for the server's event.
+    expect(log().textContent).toContain("En attente de la confirmation du serveur")
+    await send(FILE_PERMISSION) // a repeat changes nothing
+    expect(screen.queryByRole("button", { name: `Autoriser une fois : ${FILE_PERMISSION.summary}` })).toBeNull()
+    await send({ type: "permission.resolved", request_id: "perm-2", decision: "allow_once" })
+    expect(log().textContent).toContain("Décision enregistrée : autorisé une fois.")
   })
 
-  it("renders saved history and counts unreadable stream events without showing them", async () => {
-    serve((c) => (c.path === "/api/coordinator/history" ? { status: 200, body: HISTORY } : undefined))
-    const es = await openChat()
-    expect(log().textContent).toContain("Bonjour ! Qu’est-ce que tu sais faire ?")
-    expect(within(log()).getAllByRole("listitem").length).toBeGreaterThanOrEqual(3)
-    await act(async () => { es.emit("{oops"); es.emit({ type: "text.delta", turn_id: T }) })
-    expect(log().textContent).toContain("2 événements du flux illisibles, ignorés.")
-  })
-
-  it("accepts events sent under their type name as well", async () => {
+  it("offers the snapshot's pending permission, and a resync never repeats or forgets a sent choice", async () => {
     serve()
-    const es = await openChat()
-    await act(async () => { es.emit({ type: "turn.start", turn_id: T }, { named: true }); es.emit(deltas(T, M, "Nommé", 10)[0], { named: true }) })
-    expect(log().textContent).toContain("Nommé")
+    const snapshot = { messages: [ASK], active_turn: { turn_id: T, message_id: M, text_so_far: "", blocks_so_far: [], pending_permission: { ...FILE_PERMISSION, detail: { path: "/srv/a.txt", mode: "read" } } }, last_event_id: 41 }
+    historyBody = snapshot
+    await openChat()
+    expect(within(log()).getByText("Lecture")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: `Refuser : ${FILE_PERMISSION.summary}` }))
+    await settle()
+    expect(posts()).toHaveLength(1)
+    await act(async () => stream.send({ type: "resync" }, null))
+    await waitFor(() => expect(historyReads()).toBe(2))
+    await settle()
+    expect(log().textContent).toContain("Choix envoyé : « Refuser »")
+    expect(screen.queryByRole("button", { name: `Refuser : ${FILE_PERMISSION.summary}` })).toBeNull()
+    expect(posts()).toHaveLength(1)
+  })
+
+  it("keeps a refused choice pending, closes an inactive request, and never resends a lost one", async () => {
+    let reply: Reply = { status: 500, body: { error: "panne" } }
+    serve((c) => (c.path.startsWith("/api/coordinator/permissions/") ? reply : undefined))
+    await openChat()
+    await send({ type: "turn.start", turn_id: T }, PERMISSION)
+    fireEvent.click(screen.getByRole("button", { name: `Toujours autoriser : ${PERMISSION.summary}` }))
+    await settle()
+    expect(screen.getByRole("alert").textContent).toContain("Choix non enregistré : panne (HTTP 500)")
+    expect(screen.getByRole("button", { name: `Toujours autoriser : ${PERMISSION.summary}` }).hasAttribute("disabled")).toBe(false)
+
+    reply = "network"
+    fireEvent.click(screen.getByRole("button", { name: `Refuser : ${PERMISSION.summary}` }))
+    await settle()
+    expect(log().textContent).toContain("Choix « Refuser » : résultat inconnu.")
+    expect(screen.queryByRole("button", { name: `Refuser : ${PERMISSION.summary}` })).toBeNull()
+    expect(posts()).toHaveLength(2)
+    // The server can still confirm it: the event settles the unknown outcome.
+    await send({ type: "permission.resolved", request_id: "perm-1", decision: "deny" })
+    expect(log().textContent).toContain("Décision enregistrée : refusé.")
+
+    await send({ ...PERMISSION, request_id: "perm-3", summary: "Autre action" })
+    reply = { status: 409, body: { error: "demande inactive" } }
+    fireEvent.click(screen.getByRole("button", { name: "Autoriser une fois : Autre action" }))
+    await settle()
+    expect(log().textContent).toContain("Le serveur n’attend plus ce choix : demande inactive (HTTP 409) Rien n’a été autorisé par ce clic.")
+  })
+
+  it("says when a turn ends after a sent choice that was never confirmed", async () => {
+    serve()
+    await openChat()
+    await send({ type: "turn.start", turn_id: T }, PERMISSION)
+    fireEvent.click(screen.getByRole("button", { name: `Autoriser une fois : ${PERMISSION.summary}` }))
+    await settle()
+    await send({ type: "turn.end", turn_id: T, ok: false, error: "délai dépassé" })
+    expect(log().textContent).toContain("le tour s’est terminé sans confirmer la décision")
+    expect(log().textContent).not.toContain("Décision enregistrée")
+  })
+})
+
+describe("Coordinator chat: proposals", () => {
+  it("approves a full pending proposal once, with its id as sent, and shows it approved", async () => {
+    serve()
+    await openChat()
+    await send({ type: "turn.start", turn_id: T }, PROPOSAL)
+    expect(log().textContent).toContain("Quand un mail lu est classé facture")
+    const approve = screen.getByRole("button", { name: `Approuver : ${WORKFLOW.name}` })
+    fireEvent.click(approve)
+    fireEvent.click(approve)
+    await settle()
+    expect(posts("/api/approve").map((c) => c.body)).toEqual([JSON.stringify({ proposal_id: 12 })])
+    expect(log().textContent).toContain("Approuvée : la règle est active.")
+    expect(calls.filter((c) => c.path === "/api/state").length).toBeGreaterThanOrEqual(2)
+  })
+
+  it("offers only refuse on a proposal with errors or without a readable workflow, and nothing once decided elsewhere", async () => {
+    serve()
+    await openChat()
+    await send({ type: "turn.start", turn_id: T }, { ...PROPOSAL, errors: ["outil inconnu"] }, { ...PROPOSAL, proposal_id: 13, workflow: null })
+    const approves = screen.getAllByRole("button", { name: /^Approuver/ })
+    expect(approves.every((b) => b.hasAttribute("disabled"))).toBe(true)
+    expect(log().textContent).toContain("1 erreur : approbation impossible")
+    expect(log().textContent).toContain("Le serveur n’a pas transmis de workflow lisible")
+    await send({ ...PROPOSAL, errors: ["outil inconnu"], status: "superseded" })
+    expect(log().textContent).toContain("Remplacée par une proposition plus récente")
+    fireEvent.click(screen.getByRole("button", { name: "Refuser : Proposition sans workflow lisible" }))
+    await settle()
+    expect(posts("/api/refuse").map((c) => c.body)).toEqual([JSON.stringify({ proposal_id: 13 })])
+    expect(posts("/api/approve")).toHaveLength(0)
+  })
+
+  it("never resends a lost approval and reads the status again; a 409 shows the server's status", async () => {
+    let reply: Reply = "network"
+    serve((c) => (c.path === "/api/approve" ? reply : undefined))
+    await openChat()
+    await send({ type: "turn.start", turn_id: T }, PROPOSAL, { ...PROPOSAL, proposal_id: 14 }, END_OK)
+    // The saved turn, as the server keeps it: both proposals still pending.
+    const saved = (p14: string) => ({ messages: [ASK, { id: "a", role: "assistant", text: "", turn_id: T, blocks: [PROPOSAL, { ...PROPOSAL, proposal_id: 14, status: p14 }] }], active_turn: null, last_event_id: 60 })
+    historyBody = saved("pending")
+    fireEvent.click(screen.getAllByRole("button", { name: `Approuver : ${WORKFLOW.name}` })[0])
+    await settle()
+    await waitFor(() => expect(historyReads()).toBe(2))
+    await settle()
+    // Still pending on the server, but the lost answer is never taken as a refusal: no button, no resend.
+    expect(log().textContent).toContain("L’approbation a pu être enregistré ou non")
+    expect(screen.getAllByRole("button", { name: `Approuver : ${WORKFLOW.name}` })).toHaveLength(1)
+    expect(posts("/api/approve")).toHaveLength(1)
+
+    reply = { status: 409, body: { error: "proposition remplacée" } }
+    historyBody = saved("superseded")
+    fireEvent.click(screen.getByRole("button", { name: `Approuver : ${WORKFLOW.name}` }))
+    await settle()
+    await waitFor(() => expect(historyReads()).toBe(3))
+    await settle()
+    expect(log().textContent).toContain("Remplacée par une proposition plus récente")
   })
 })

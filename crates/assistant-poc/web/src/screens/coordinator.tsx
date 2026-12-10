@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
   ArrowClockwiseIcon, CaretDownIcon, ChatCircleTextIcon, CheckCircleIcon, EnvelopeSimpleIcon, FlowArrowIcon, PaperPlaneRightIcon,
-  QuestionIcon, ShieldWarningIcon, SparkleIcon, StopIcon, WarningCircleIcon, WarningIcon, WifiSlashIcon,
+  FileTextIcon, PencilSimpleIcon, QuestionIcon, ShieldWarningIcon, SparkleIcon, StopIcon, WarningCircleIcon, WarningIcon, WifiSlashIcon, XCircleIcon,
 } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -10,8 +10,8 @@ import { Label } from "@/components/ui/label"
 import { Markdown } from "../lib/markdown"
 import { useStore } from "../store"
 import { useCoordinator, type Link } from "../coordinator/store"
-import { hasOutput, type Block, type OwnerItem, type PermissionBlock, type PermissionOption, type ProposalBlock, type ToolBlock, type TurnItem } from "../coordinator/model"
-import { Loading, More, Pill, Spinner, StatusLine, pretty, stamp } from "../ui"
+import { approvable, hasOutput, type Block, type OwnerItem, type PermissionBlock, type PermissionOption, type ProposalBlock, type ToolBlock, type TurnItem } from "../coordinator/model"
+import { Loading, More, Pill, RuleSentence, Spinner, StatusLine, WorkflowSteps, plural, pretty, stamp } from "../ui"
 
 /** Three starting points, one per kind of request; a click fills the composer, sending stays the owner's act. */
 export const EXAMPLES = [
@@ -29,7 +29,7 @@ const DECISION_LABEL: Record<string, string> = { allow_once: "autorisé une fois
  * no live region of its own, and one polite status line says when a turn starts, asks for something, and ends.
  */
 export function CoordinatorChat() {
-  const { chat, link, history, unreadableEvents, sending, sendError, notice, send, cancel, cancelling, reconnect, reloadHistory } = useCoordinator()
+  const { chat, link, syncing, history, unreadableEvents, sending, sendError, notice, send, cancel, cancelling, resync } = useCoordinator()
   const { app } = useStore()
   const [text, setText] = useState("")
   const [error, setError] = useState("")
@@ -71,7 +71,7 @@ export function CoordinatorChat() {
           <h1 className="m-0 font-heading text-lead font-semibold tracking-tight">Coordinateur</h1>
           <p className="m-0 truncate text-meta text-muted-foreground @max-lg:hidden">Répond, cherche et agit pour vous. Toute action sensible attend votre accord ici.</p>
         </div>
-        <LinkBadge link={link} onRetry={reconnect} />
+        <LinkBadge link={link} syncing={syncing} onRetry={() => void resync()} />
       </header>
 
       {noModel && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />Aucun modèle configuré : le coordinateur ne pourra pas répondre.</p>}
@@ -83,7 +83,7 @@ export function CoordinatorChat() {
           {history.status === "error" && (
             <div role="alert" className="flex flex-col items-start gap-2 self-center rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]">
               <span className="flex items-start gap-2"><WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive" />Historique illisible : {history.error} Les messages d’avant ne sont pas affichés.</span>
-              <Button variant="outline" size="sm" onClick={() => void reloadHistory()}><ArrowClockwiseIcon aria-hidden />Relire</Button>
+              <Button variant="outline" size="sm" onClick={() => void resync()}><ArrowClockwiseIcon aria-hidden />Relire</Button>
             </div>
           )}
           {(history.unreadable > 0 || unreadableEvents > 0) && (
@@ -128,7 +128,8 @@ export function CoordinatorChat() {
   )
 }
 
-function LinkBadge({ link, onRetry }: { link: Link; onRetry: () => void }) {
+function LinkBadge({ link, syncing, onRetry }: { link: Link; syncing: boolean; onRetry: () => void }) {
+  if (syncing && link !== "closed") return <Pill tone="muted" icon={<Spinner className="size-3" />}>Synchronisation…</Pill>
   if (link === "open") return <Pill tone="ok" className="gap-1.5"><span aria-hidden className="size-1.5 rounded-full bg-ok" />En direct</Pill>
   if (link === "closed") return (
     <span className="flex items-center gap-1.5">
@@ -192,7 +193,7 @@ function Turn({ t }: { t: TurnItem }) {
           {at && <>· <time dateTime={at.iso}>{at.label}</time></>}
           {live && !t.stopping && <span className="ml-1 inline-flex items-center gap-1"><span className="coord-pulse size-1.5 rounded-full bg-ok" aria-hidden />en cours</span>}
         </span>
-        {t.blocks.map((b, i) => <BlockView key={blockKey(b, i)} b={b} streaming={live && b === lastText && i === t.blocks.length - 1} />)}
+        {t.blocks.map((b, i) => <BlockView key={blockKey(b, i)} b={b} live={live} streaming={live && b === lastText && i === t.blocks.length - 1} />)}
         {live && !hasOutput(t) && <p className="shimmer m-0">Réfléchit…</p>}
         {t.stopping && live && <p className="m-0 flex items-center gap-1.5 text-meta text-muted-foreground"><Spinner className="size-3.5" />Arrêt demandé, en attente du serveur…</p>}
         {t.status === "failed" && (
@@ -213,12 +214,12 @@ function Turn({ t }: { t: TurnItem }) {
 
 const blockKey = (b: Block, i: number) => b.kind === "tool" ? `t:${b.call_id}` : b.kind === "permission" ? `p:${b.request_id}` : b.kind === "proposal" ? `w:${b.proposal_id}` : `x:${i}`
 
-function BlockView({ b, streaming }: { b: Block; streaming: boolean }) {
+function BlockView({ b, streaming, live }: { b: Block; streaming: boolean; live: boolean }) {
   switch (b.kind) {
     case "text": return <Markdown text={b.text} className={cn("coord-md leading-relaxed [overflow-wrap:anywhere]", streaming && "coord-streaming")} />
     case "tool": return <ToolCall b={b} />
-    case "permission": return <PermissionCard b={b} />
-    case "proposal": return <ProposalNotice b={b} />
+    case "permission": return <PermissionCard b={b} turnLive={live} />
+    case "proposal": return <ProposalCard b={b} />
   }
 }
 
@@ -272,7 +273,7 @@ function ToolCall({ b }: { b: ToolBlock }) {
  * A permission the coordinator asks for. Buttons live only while the request is pending and nothing is on its way; a
  * 204 says the server took the choice, and the card says "decided" only when permission.resolved confirms it.
  */
-function PermissionCard({ b }: { b: PermissionBlock }) {
+function PermissionCard({ b, turnLive }: { b: PermissionBlock; turnLive: boolean }) {
   const { decide } = useCoordinator()
   const status = useRef<HTMLDivElement>(null)
   const prev = useRef(b.state)
@@ -292,7 +293,7 @@ function PermissionCard({ b }: { b: PermissionBlock }) {
         {b.tool && <code className="rounded bg-muted px-1.5 font-mono text-meta text-muted-foreground">{b.tool}</code>}
       </div>
       <h3 id={titleId} className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}</h3>
-      {b.detail && <p className="m-0 rounded-md border bg-background/80 px-3 py-2 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{b.detail}</p>}
+      <PermissionDetailView b={b} />
       {live ? (
         b.options.length ? (
           <>
@@ -315,7 +316,9 @@ function PermissionCard({ b }: { b: PermissionBlock }) {
         ) : <p className="m-0 text-meta text-destructive">Aucune option reconnue dans cette demande : impossible d’y répondre d’ici. Rien n’est autorisé.</p>
       ) : (
         <div ref={status} tabIndex={-1} role="status" className="flex flex-col gap-1 rounded-md bg-muted/60 px-3 py-2 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]">
-          {b.state === "submitted" && <span className="flex items-start gap-1.5"><Spinner className="mt-0.5 size-3.5 shrink-0" /><span>Choix envoyé : « {OPTION_LABEL[b.chosen!]} ». En attente de la confirmation du serveur.</span></span>}
+          {b.state === "submitted" && (turnLive
+            ? <span className="flex items-start gap-1.5"><Spinner className="mt-0.5 size-3.5 shrink-0" /><span>Choix envoyé : « {OPTION_LABEL[b.chosen!]} ». En attente de la confirmation du serveur.</span></span>
+            : <span className="flex items-start gap-1.5 text-warn"><QuestionIcon aria-hidden className="mt-0.5 size-4 shrink-0" /><span>Choix « {OPTION_LABEL[b.chosen!]} » reçu par le serveur, mais le tour s’est terminé sans confirmer la décision.</span></span>)}
           {b.state === "resolved" && (
             <span className="flex items-start gap-1.5 font-medium">
               {b.decision === "deny" ? <WarningCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-muted-foreground" /> : <CheckCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-ok" />}
@@ -330,23 +333,102 @@ function PermissionCard({ b }: { b: PermissionBlock }) {
   )
 }
 
+const STATUS_LABEL: Record<ProposalBlock["status"], { label: string; tone: "accent" | "ok" | "muted" | "warn" }> = {
+  pending: { label: "Changement à approuver", tone: "accent" }, approved: { label: "Approuvée", tone: "ok" },
+  refused: { label: "Refusée", tone: "muted" }, superseded: { label: "Remplacée", tone: "muted" }, unknown: { label: "Statut inconnu", tone: "warn" },
+}
+
 /**
- * A workflow proposal announced by the stream. The contract sends only its number, not the workflow, so this page can't
- * show the exact change nor approve it: approving something unseen is never offered.
+ * A workflow proposal: the exact rule, its errors and its status as the server keeps it. Approve shows only on a
+ * pending proposal with a readable workflow and no error; refuse on any pending one. A decision is sent once; a lost
+ * answer is never resent, and the status is read again from the server.
  */
-function ProposalNotice({ b }: { b: ProposalBlock }) {
+function ProposalCard({ b }: { b: ProposalBlock }) {
+  const { proposalOps, decideProposal } = useCoordinator()
+  const op = proposalOps[b.proposal_id]
+  const sendingNow = op?.state === "sending"
+  const live = b.status === "pending" && op?.state !== "unknown"
+  const canApprove = approvable(b)
+  const title = b.workflow?.name ? String(b.workflow.name) : "Proposition sans workflow lisible"
+  const s = STATUS_LABEL[b.status]
+  const titleId = `prop-${b.proposal_id}`
+  const status = useRef<HTMLParagraphElement>(null)
+  const prev = useRef(b.status)
+  useEffect(() => {
+    // After this tab's decision the buttons go away: focus moves to the line that says what was recorded.
+    if (prev.current === "pending" && b.status !== "pending") status.current?.focus()
+    prev.current = b.status
+  }, [b.status])
   return (
-    <article aria-label="Proposition de workflow" className="flex flex-col gap-2 rounded-xl border border-dashed bg-card p-4">
+    <article aria-labelledby={titleId} className={cn("flex flex-col gap-3 rounded-xl border bg-card p-4", live && "border-foreground/15 shadow-xs", live && !canApprove && "border-destructive/40")}>
       <div className="flex flex-wrap items-center gap-2">
         <FlowArrowIcon aria-hidden className="size-5 text-accent-text" />
-        <Pill tone="accent">Proposition de workflow</Pill>
-        <Pill tone="warn">Détails indisponibles</Pill>
+        <Pill tone={s.tone}>{s.label}</Pill>
+        {op?.state === "unknown" && <Pill tone="warn">Résultat inconnu</Pill>}
       </div>
-      <p className="m-0">Le coordinateur propose un workflow, mais ses détails ne sont pas encore transmis à cette page. Elle ne peut ni montrer la règle exacte ni l’approuver d’ici ; rien ne s’active sans approbation.</p>
-      <More label="Détails">
-        <p>Proposition n° <span className="font-mono">{b.proposal_id}</span> pour le serveur.</p>
-        <p>Voir les <a className="text-accent-text underline underline-offset-4" href="#workflows">workflows actifs</a>.</p>
-      </More>
+      <h3 id={titleId} className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}</h3>
+      {b.explanation && <p className="m-0 text-muted-foreground [overflow-wrap:anywhere]">{b.explanation}</p>}
+      {b.errors.length > 0 && (
+        <div className="flex flex-col gap-1 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2">
+          <p className="m-0 flex items-center gap-1.5 font-medium text-destructive"><WarningIcon aria-hidden className="size-4" />{plural(b.errors.length, "erreur")} : approbation impossible</p>
+          <ul className="m-0 flex flex-col gap-0.5 pl-5 text-meta [overflow-wrap:anywhere]">{b.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>
+        </div>
+      )}
+      {b.workflow ? (
+        <>
+          <RuleSentence workflow={b.workflow} />
+          <More label={`Détails : règle exacte · ${plural(Array.isArray(b.workflow.steps) ? b.workflow.steps.length : 0, "étape")}`}>
+            <div className="rounded-lg border bg-background p-3 text-body text-foreground">
+              <WorkflowSteps workflow={b.workflow} />
+              <p className="mt-2 text-meta text-muted-foreground">Proposition n° <span className="font-mono">{b.proposal_id}</span> pour le serveur.</p>
+            </div>
+          </More>
+        </>
+      ) : <p className="m-0 text-muted-foreground">Le serveur n’a pas transmis de workflow lisible : cette proposition ne peut pas être approuvée d’ici.</p>}
+      {live ? (
+        <>
+          <div className="grid grid-cols-1 gap-2 @md:flex @md:flex-wrap">
+            <Button onClick={() => void decideProposal(b.proposal_id, true)} disabled={!canApprove || sendingNow} aria-label={`Approuver : ${title}`} className="min-h-10 pointer-coarse:min-h-11">
+              {sendingNow && op.approve ? <Spinner /> : <CheckCircleIcon aria-hidden />}{sendingNow && op.approve ? "Envoi…" : "Approuver"}
+            </Button>
+            <Button variant="outline" onClick={() => void decideProposal(b.proposal_id, false)} disabled={sendingNow} aria-label={`Refuser : ${title}`} className="min-h-10 pointer-coarse:min-h-11">
+              {sendingNow && !op.approve ? <Spinner /> : <XCircleIcon aria-hidden />}{sendingNow && !op.approve ? "Envoi…" : "Refuser"}
+            </Button>
+          </div>
+          {op?.state === "failed" && <p role="alert" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{op.note}</p>}
+          <p className="m-0 text-meta text-muted-foreground">{canApprove ? "Approuver active cette règle et l’enregistre, à la place de celle du même type. Ses outils sont simulés : rien n’est envoyé ni payé." : "Seul le refus est possible : la proposition n’est pas complète ou contient des erreurs."}</p>
+        </>
+      ) : (
+        <p ref={status} tabIndex={-1} role="status" className="m-0 flex items-start gap-1.5 rounded-md bg-muted/60 px-3 py-2 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]">
+          {op?.state === "unknown" ? <><QuestionIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" /><span>{op.note}</span></>
+            : b.status === "approved" ? <><CheckCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-ok" /><span>Approuvée : la règle est active. Voir les <a className="text-accent-text underline underline-offset-4" href="#workflows">workflows</a>.</span></>
+              : b.status === "refused" ? <><XCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span>Refusée : rien n’a changé dans les règles actives.</span></>
+                : b.status === "superseded" ? <span>Remplacée par une proposition plus récente : elle ne peut plus être approuvée.</span>
+                  : <span>Statut « inconnu » pour cette page : aucune action possible d’ici.</span>}
+        </p>
+      )}
     </article>
   )
+}
+
+const MODE_LABEL = { read: "Lecture", write: "Écriture" } as const
+
+/** What the permission is about: a file and its access mode for file.access, else the text or JSON the server sent. */
+function PermissionDetailView({ b }: { b: PermissionBlock }) {
+  const d = b.detail
+  switch (d.kind) {
+    case "none": return null
+    case "file": return (
+      <div className={cn("flex flex-col gap-1.5 rounded-md border bg-background/80 px-3 py-2", d.mode === "write" && "border-destructive/40")}>
+        <span className="flex flex-wrap items-center gap-2 text-meta">
+          {d.mode === "write" ? <PencilSimpleIcon aria-hidden className="size-4 text-destructive" /> : <FileTextIcon aria-hidden className="size-4 text-muted-foreground" />}
+          <Pill tone={d.mode === "write" ? "bad" : "muted"}>{MODE_LABEL[d.mode]}</Pill>
+          <span className="text-muted-foreground">{d.mode === "write" ? "le fichier peut être créé ou modifié" : "le contenu du fichier est lu, rien n’est modifié"}</span>
+        </span>
+        <code className="block font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{d.path}</code>
+      </div>
+    )
+    case "text": return <p className="m-0 rounded-md border bg-background/80 px-3 py-2 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{d.text}</p>
+    case "json": return <pre className="m-0 max-h-56 overflow-auto rounded-md border bg-background/80 px-3 py-2 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{pretty(d.value)}</pre>
+  }
 }

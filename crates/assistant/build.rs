@@ -16,7 +16,9 @@ fn copy_files(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 fn main() -> std::io::Result<()> {
-    println!("cargo:rerun-if-changed=web/dist");
+    // The shared assistant web app; its committed bundle is rebuilt by `npm run build` there.
+    let source = Path::new("../assistant-poc/web/dist-single");
+    println!("cargo:rerun-if-changed=../assistant-poc/web/dist-single");
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))
         .join("web-dist");
     // Cargo owns OUT_DIR; replacing its staging copy prevents removed assets from surviving.
@@ -24,7 +26,6 @@ fn main() -> std::io::Result<()> {
         std::fs::remove_dir_all(&output)?;
     }
     std::fs::create_dir_all(&output)?;
-    let source = Path::new("web/dist");
     if source.is_dir() {
         copy_files(source, &output)?;
     }

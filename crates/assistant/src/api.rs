@@ -153,7 +153,7 @@ fn error_response(status: StatusCode, code: &'static str) -> Response {
     no_store((status, Json(json!({"error":code}))).into_response())
 }
 
-struct BrowserError;
+pub(crate) struct BrowserError;
 
 impl IntoResponse for BrowserError {
     fn into_response(self) -> Response {
@@ -161,7 +161,7 @@ impl IntoResponse for BrowserError {
     }
 }
 
-async fn browser_operation<T: Send + 'static>(
+pub(crate) async fn browser_operation<T: Send + 'static>(
     path: PathBuf,
     operation: impl FnOnce(&mut PairingStore) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, BrowserError> {

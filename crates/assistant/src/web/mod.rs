@@ -1,0 +1,336 @@
+//! The owner's web host on the engine: the embedded web app and the `/api/v1/` routes.
+//!
+//! Every route belongs to one class, and the router is built from [`ROUTES`] alone, so a route
+//! without a class is not mounted and answers `404 not_found` like any unknown path:
+//!
+//! - **Public**: no credential, a request budget per client address.
+//! - **Read**: the paired browser cookie or the service's bearer token; `GET` only.
+//! - **Owner**: the paired browser cookie only (a bearer gets `403 owner_only`); every non-`GET`
+//!   also needs `X-Assistant-Request: 1` (`403 csrf`) and an `Origin` equal to an allowed origin
+//!   (`403 origin`), a missing `Origin` included.
+//!
+//! Pairing codes are minted only by the local `assistant pair` command; no route mints one.
+
+mod handlers;
+mod limit;
+mod page;
+mod problem;
+mod serve;
+
+pub use serve::serve;
+
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use assistant_engine::Engine;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use axum::routing::{MethodRouter, get, post};
+use axum::{Router, middleware::from_fn_with_state};
+
+use crate::auth;
+
+/// The credential a route accepts and the checks it adds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Class {
+    Public,
+    Read,
+    Owner,
+}
+
+/// One mounted route: method, axum path and class.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Route {
+    pub method: &'static str,
+    pub path: &'static str,
+    pub class: Class,
+}
+
+const fn route(method: &'static str, path: &'static str, class: Class) -> Route {
+    Route {
+        method,
+        path,
+        class,
+    }
+}
+
+/// Every route the host mounts. Nothing else is reachable.
+pub const ROUTES: &[Route] = &[
+    route("GET", "/", Class::Public),
+    route("GET", "/assets/{*path}", Class::Public),
+    route("GET", "/api/v1/health", Class::Public),
+    route("POST", "/api/v1/pair/exchange", Class::Public),
+    route("GET", "/api/v1/session", Class::Read),
+    route("POST", "/api/v1/logout", Class::Owner),
+    route("GET", "/api/v1/tasks", Class::Read),
+    route("GET", "/api/v1/tasks/{id}", Class::Read),
+    route("GET", "/api/v1/cards", Class::Read),
+    route("GET", "/api/v1/cards/{id}", Class::Read),
+];
+
+/// Requests a client address may make to public routes per [`PUBLIC_WINDOW`].
+pub const PUBLIC_BUDGET: u32 = 120;
+pub const PUBLIC_WINDOW: Duration = Duration::from_secs(60);
+
+/// Where the host listens and the origin browsers reach it at.
+#[derive(Clone, Debug)]
+pub struct HostConfig {
+    pub listen: SocketAddr,
+    /// The public origin behind a trusted HTTPS proxy (`https://assistant.example`). Without
+    /// it, the allowed origin is derived from the listen address.
+    pub public_origin: Option<String>,
+}
+
+impl HostConfig {
+    /// The origins a browser mutation may come from: the public origin alone when set, else
+    /// `http://<listen>`, plus `http://localhost:<port>` for a loopback address.
+    pub fn allowed_origins(&self) -> Vec<String> {
+        if let Some(origin) = &self.public_origin {
+            return vec![origin.trim_end_matches('/').to_owned()];
+        }
+        let mut origins = vec![format!("http://{}", self.listen)];
+        if self.listen.ip().is_loopback() {
+            origins.push(format!("http://localhost:{}", self.listen.port()));
+        }
+        origins
+    }
+
+    /// Session cookies carry `Secure` when browsers reach the host over HTTPS.
+    pub fn secure_cookies(&self) -> bool {
+        self.public_origin
+            .as_deref()
+            .is_some_and(|origin| origin.starts_with("https://"))
+    }
+}
+
+/// What every route shares.
+#[derive(Clone)]
+pub struct HostState {
+    engine: Engine,
+    browser_db: PathBuf,
+    token: Arc<str>,
+    origins: Arc<[String]>,
+    secure_cookies: bool,
+    public_limit: Arc<limit::RateLimit>,
+}
+
+impl HostState {
+    /// `token` is the read-only bearer; it must hold at least 32 visible ASCII characters.
+    pub fn new(
+        engine: Engine,
+        browser_db: PathBuf,
+        token: String,
+        config: &HostConfig,
+    ) -> Result<Self, &'static str> {
+        auth::validate_token(&token)?;
+        if let Some(origin) = &config.public_origin
+            && !(origin.starts_with("https://") || origin.starts_with("http://"))
+        {
+            return Err("the public origin must start with https:// or http://");
+        }
+        Ok(Self {
+            engine,
+            browser_db,
+            token: token.into(),
+            origins: config.allowed_origins().into(),
+            secure_cookies: config.secure_cookies(),
+            public_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
+        })
+    }
+
+    /// Replace the public request budget (tests).
+    pub fn with_public_budget(mut self, budget: u32, window: Duration) -> Self {
+        self.public_limit = Arc::new(limit::RateLimit::new(budget, window));
+        self
+    }
+}
+
+/// How a request on a Read or Owner route authenticated.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Caller {
+    Bearer,
+    Cookie { expires_at: i64 },
+}
+
+fn handler(route: &Route) -> MethodRouter<HostState> {
+    match (route.method, route.path) {
+        ("GET", "/") => get(page::page),
+        ("GET", "/assets/{*path}") => get(page::asset),
+        ("GET", "/api/v1/health") => get(handlers::health),
+        ("POST", "/api/v1/pair/exchange") => post(handlers::exchange),
+        ("GET", "/api/v1/session") => get(handlers::session),
+        ("POST", "/api/v1/logout") => post(handlers::logout),
+        ("GET", "/api/v1/tasks") => get(handlers::tasks),
+        ("GET", "/api/v1/tasks/{id}") => get(handlers::task),
+        ("GET", "/api/v1/cards") => get(handlers::cards),
+        ("GET", "/api/v1/cards/{id}") => get(handlers::card),
+        (method, path) => panic!("route {method} {path} has no handler"),
+    }
+}
+
+/// The host's router, built from [`ROUTES`].
+pub fn router(state: HostState) -> Router {
+    let mut router = Router::new();
+    for route in ROUTES {
+        let handler = handler(route);
+        let guarded = match route.class {
+            Class::Public => handler.layer(from_fn_with_state(state.clone(), public)),
+            Class::Read => handler.layer(from_fn_with_state(state.clone(), read)),
+            Class::Owner => handler.layer(from_fn_with_state(state.clone(), owner)),
+        };
+        router = router.route(route.path, guarded);
+    }
+    router
+        .fallback(|| async { problem::not_found() })
+        // A mounted path with another method is an unclassified route too.
+        .method_not_allowed_fallback(|| async { problem::not_found() })
+        .layer(middleware::from_fn(no_store_api))
+        .with_state(state)
+}
+
+/// Every `/api/` answer is private to its caller and never cached.
+async fn no_store_api(request: Request, next: Next) -> Response {
+    let api = request.uri().path().starts_with("/api/");
+    let mut response = next.run(request).await;
+    if api {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    response
+}
+
+fn client(request: &Request) -> Option<IpAddr> {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip())
+}
+
+async fn public(State(state): State<HostState>, request: Request, next: Next) -> Response {
+    match state.public_limit.admit(client(&request), Instant::now()) {
+        Ok(()) => next.run(request).await,
+        Err(retry_after) => problem::rate_limited(retry_after),
+    }
+}
+
+/// Why a request carries no usable credential.
+enum Refusal {
+    Unauthenticated,
+    /// browser.db could not be read.
+    Internal,
+}
+
+impl Refusal {
+    fn response(self) -> Response {
+        match self {
+            Self::Unauthenticated => problem::unauthenticated(),
+            Self::Internal => problem::internal(),
+        }
+    }
+}
+
+/// The caller's credential: a bearer if one is presented (valid or not), else the cookie.
+async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, Refusal> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return if auth::authorized(headers, &state.token) {
+            Ok(Caller::Bearer)
+        } else {
+            Err(Refusal::Unauthenticated)
+        };
+    }
+    let Some(secret) = auth::session_cookie(headers) else {
+        return Err(Refusal::Unauthenticated);
+    };
+    let secret = secret.to_owned();
+    match crate::api::browser_operation(state.browser_db.clone(), move |store| {
+        store.session_expiry(&secret, handlers::now_ms())
+    })
+    .await
+    {
+        Ok(Some(expires_at)) => Ok(Caller::Cookie { expires_at }),
+        Ok(None) => Err(Refusal::Unauthenticated),
+        Err(_) => Err(Refusal::Internal),
+    }
+}
+
+async fn read(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
+    match authenticate(&state, request.headers()).await {
+        Ok(caller) => {
+            request.extensions_mut().insert(caller);
+            next.run(request).await
+        }
+        Err(refusal) => refusal.response(),
+    }
+}
+
+async fn owner(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
+    let caller = match authenticate(&state, request.headers()).await {
+        Ok(Caller::Bearer) => return problem::forbidden("owner_only"),
+        Ok(caller) => caller,
+        Err(refusal) => return refusal.response(),
+    };
+    if request.method() != Method::GET {
+        let headers = request.headers();
+        if headers
+            .get("x-assistant-request")
+            .is_none_or(|value| value != "1")
+        {
+            return problem::forbidden("csrf");
+        }
+        if !origin_allowed(headers, &state.origins) {
+            return problem::forbidden("origin");
+        }
+    }
+    request.extensions_mut().insert(caller);
+    next.run(request).await
+}
+
+/// Exactly one `Origin` header, equal to an allowed origin.
+fn origin_allowed(headers: &HeaderMap, origins: &[String]) -> bool {
+    let mut values = headers.get_all(header::ORIGIN).iter();
+    match (values.next(), values.next()) {
+        (Some(origin), None) => origin
+            .to_str()
+            .is_ok_and(|origin| origins.iter().any(|allowed| allowed == origin)),
+        _ => false,
+    }
+}
+
+/// A foreign `Origin` on a public mutation; a request without one (a script) passes.
+fn foreign_origin(headers: &HeaderMap, origins: &[String]) -> bool {
+    headers.contains_key(header::ORIGIN) && !origin_allowed(headers, origins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_origins_follow_the_listen_address_or_the_public_origin() {
+        let local = HostConfig {
+            listen: "127.0.0.1:8711".parse().unwrap(),
+            public_origin: None,
+        };
+        assert_eq!(
+            local.allowed_origins(),
+            ["http://127.0.0.1:8711", "http://localhost:8711"]
+        );
+        assert!(!local.secure_cookies());
+        let lan = HostConfig {
+            listen: "192.168.1.4:9000".parse().unwrap(),
+            public_origin: None,
+        };
+        assert_eq!(lan.allowed_origins(), ["http://192.168.1.4:9000"]);
+        let proxied = HostConfig {
+            listen: "127.0.0.1:8711".parse().unwrap(),
+            public_origin: Some("https://assistant.example/".into()),
+        };
+        assert_eq!(proxied.allowed_origins(), ["https://assistant.example"]);
+        assert!(proxied.secure_cookies());
+    }
+}

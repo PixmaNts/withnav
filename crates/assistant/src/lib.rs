@@ -16,6 +16,7 @@ pub mod assets;
 pub mod auth;
 pub mod channels;
 pub mod decision_flows;
+pub mod demo_home;
 pub mod dirs;
 pub mod domain;
 pub mod facts;
@@ -32,6 +33,7 @@ pub mod routine;
 pub mod seed;
 pub mod settings;
 pub mod store;
+pub mod web;
 pub mod workflow;
 
 pub use dirs::AssistantDirs;

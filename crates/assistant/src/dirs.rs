@@ -138,6 +138,21 @@ impl AssistantDirs {
         self.data_dir.join(crate::store::WORK_DB)
     }
 
+    /// The engine's database: definitions, events, runs, tasks and cards.
+    pub fn engine_db(&self) -> PathBuf {
+        self.data_dir.join("engine.db")
+    }
+
+    /// Paired browser sessions and pending pairing codes, apart from the engine's data.
+    pub fn browser_db(&self) -> PathBuf {
+        self.data_dir.join("browser.db")
+    }
+
+    /// Present only in a home `assistant seed-demo` made for demonstration data.
+    pub fn demo_marker(&self) -> PathBuf {
+        self.data_dir.join("demo-home")
+    }
+
     /// The model catalogue: always the assistant's own, never one found in a workspace.
     pub fn models_path(&self) -> PathBuf {
         self.config_dir.join("models.json")

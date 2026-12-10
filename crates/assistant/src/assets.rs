@@ -1,10 +1,16 @@
-//! Embedded static files, including a placeholder when the web app has not been built.
+//! Embedded static files: the shared assistant web app built in `crates/assistant-poc/web`,
+//! or a placeholder page when its bundle is missing.
 
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use include_dir::{Dir, include_dir};
 
 static DIST: Dir<'static> = include_dir!("$OUT_DIR/web-dist");
+
+/// One embedded file by its path in the bundle.
+pub(crate) fn file(name: &str) -> Option<&'static [u8]> {
+    DIST.get_file(name).map(|file| file.contents())
+}
 
 pub async fn serve(method: Method, uri: Uri) -> Response {
     if uri.path() == "/v1" || uri.path().starts_with("/v1/") {
@@ -43,7 +49,7 @@ pub async fn serve(method: Method, uri: Uri) -> Response {
     response
 }
 
-fn content_type(name: &str) -> &'static str {
+pub(crate) fn content_type(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or("") {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",

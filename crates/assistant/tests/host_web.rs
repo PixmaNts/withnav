@@ -1,0 +1,453 @@
+//! The engine host's web routes, through the router as a browser or a script reaches them.
+
+use std::time::{Duration, SystemTime};
+
+use assistant::pairing::{CODE_TTL, PairingStore, SESSION_TTL};
+use assistant::web::{Class, HostConfig, HostState, ROUTES, Route, router};
+use assistant_engine::{Engine, demo};
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode, header},
+    response::Response,
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const ORIGIN: &str = "http://127.0.0.1:8711";
+const PROBLEM: &str = "application/problem+json";
+
+struct Host {
+    dir: tempfile::TempDir,
+    app: Router,
+}
+
+fn now_ms() -> i64 {
+    i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
+}
+
+fn config(public_origin: Option<&str>) -> HostConfig {
+    HostConfig {
+        listen: "127.0.0.1:8711".parse().unwrap(),
+        public_origin: public_origin.map(str::to_owned),
+    }
+}
+
+impl Host {
+    async fn new() -> Self {
+        Self::with(config(None), |state| state).await
+    }
+
+    async fn with(config: HostConfig, adjust: impl FnOnce(HostState) -> HostState) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+        demo::seed(&engine, SystemTime::now()).await.unwrap();
+        let state =
+            HostState::new(engine, dir.path().join("browser.db"), TOKEN.into(), &config).unwrap();
+        Self {
+            app: router(adjust(state)),
+            dir,
+        }
+    }
+
+    fn pairing(&self) -> PairingStore {
+        PairingStore::open(&self.dir.path().join("browser.db")).unwrap()
+    }
+
+    fn code(&self) -> String {
+        self.pairing().mint_code(now_ms()).unwrap()
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        headers: &[(&str, &str)],
+    ) -> Response {
+        let mut request = Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        self.app
+            .clone()
+            .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn get(&self, path: &str, headers: &[(&str, &str)]) -> Response {
+        self.send("GET", path, "", headers).await
+    }
+
+    async fn exchange(&self, code: &str, origin: Option<&str>) -> Response {
+        let body = json!({ "code": code }).to_string();
+        match origin {
+            Some(origin) => {
+                self.send(
+                    "POST",
+                    "/api/v1/pair/exchange",
+                    &body,
+                    &[("origin", origin)],
+                )
+                .await
+            }
+            None => self.send("POST", "/api/v1/pair/exchange", &body, &[]).await,
+        }
+    }
+
+    /// Pair a browser and return its `Cookie` header.
+    async fn pair(&self) -> String {
+        let response = self.exchange(&self.code(), Some(ORIGIN)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        cookie.split_once("; ").unwrap().0.to_owned()
+    }
+}
+
+async fn json_body(response: Response) -> Value {
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+/// Assert a problem response: status, content type, no caching and its code.
+async fn assert_problem(response: Response, status: StatusCode, code: &str) -> Value {
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], PROBLEM);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let body = json_body(response).await;
+    assert_eq!(body["code"], code);
+    assert_eq!(body["status"], status.as_u16());
+    assert!(body["title"].is_string());
+    body
+}
+
+#[tokio::test]
+async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
+    let expected = [
+        ("GET", "/", Class::Public),
+        ("GET", "/assets/{*path}", Class::Public),
+        ("GET", "/api/v1/health", Class::Public),
+        ("POST", "/api/v1/pair/exchange", Class::Public),
+        ("GET", "/api/v1/session", Class::Read),
+        ("POST", "/api/v1/logout", Class::Owner),
+        ("GET", "/api/v1/tasks", Class::Read),
+        ("GET", "/api/v1/tasks/{id}", Class::Read),
+        ("GET", "/api/v1/cards", Class::Read),
+        ("GET", "/api/v1/cards/{id}", Class::Read),
+    ]
+    .map(|(method, path, class)| Route {
+        method,
+        path,
+        class,
+    });
+    assert_eq!(ROUTES, expected);
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    // Unknown paths, the replaced prototype routes, a minting route and unmounted methods.
+    for (method, path) in [
+        ("GET", "/api/v1/unknown"),
+        ("GET", "/api/v1"),
+        ("GET", "/api/v1/workflows"),
+        ("GET", "/api/v1/runs"),
+        ("GET", "/api/v1/settings"),
+        ("POST", "/api/v1/pair"),
+        ("GET", "/api/v1/pair/exchange"),
+        ("POST", "/api/v1/tasks"),
+        ("PATCH", "/api/v1/tasks/demo-task-edf"),
+        ("DELETE", "/api/v1/session"),
+        ("GET", "/v1/today"),
+        ("POST", "/v1/pair/exchange"),
+        ("GET", "/today"),
+        ("POST", "/"),
+    ] {
+        let response = host.send(method, path, "", &[("cookie", &cookie)]).await;
+        assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
+    }
+    let missing = host.get("/assets/missing.js", &[]).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(missing.headers()[header::CONTENT_TYPE], PROBLEM);
+}
+
+#[tokio::test]
+async fn an_unpaired_browser_gets_the_page_and_no_data() {
+    let host = Host::new().await;
+    let tasks = host.get("/api/v1/tasks", &[]).await;
+    assert_problem(tasks, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    let unknown = host
+        .get("/api/v1/tasks", &[("cookie", "assistant_session=00")])
+        .await;
+    assert_problem(unknown, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    let page = host.get("/", &[]).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(
+        page.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(page.headers()[header::REFERRER_POLICY], "no-referrer");
+    let policy = page.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let script_src = policy
+        .split(';')
+        .find(|d| d.trim().starts_with("script-src"))
+        .unwrap();
+    assert!(!script_src.contains("unsafe-inline"), "{policy}");
+    assert!(policy.contains("default-src 'none'") && policy.contains("frame-ancestors 'none'"));
+    let html = page.into_body().collect().await.unwrap().to_bytes();
+    assert!(html.starts_with(b"<!doctype html>") || html.starts_with(b"<!DOCTYPE html>"));
+    let health = host.get("/api/v1/health", &[]).await;
+    assert_eq!(health.status(), StatusCode::OK);
+    assert_eq!(json_body(health).await, json!({"status": "ok"}));
+}
+
+#[tokio::test]
+async fn a_pairing_code_is_exchanged_once_for_a_strict_cookie() {
+    let host = Host::new().await;
+    let code = host.code();
+    // A foreign page cannot spend the code, and the refusal leaves it usable.
+    let foreign = host.exchange(&code, Some("http://evil.example")).await;
+    assert_problem(foreign, StatusCode::FORBIDDEN, "origin").await;
+    let paired = host.exchange(&code, Some(ORIGIN)).await;
+    assert_eq!(paired.status(), StatusCode::NO_CONTENT);
+    assert_eq!(paired.headers()[header::CACHE_CONTROL], "no-store");
+    let cookie = paired.headers()[header::SET_COOKIE].to_str().unwrap();
+    let (pair, attributes) = cookie.split_once("; ").unwrap();
+    assert!(pair.starts_with("assistant_session=") && pair.len() > 20);
+    assert_eq!(
+        attributes,
+        format!(
+            "Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
+            SESSION_TTL / 1000
+        )
+    );
+    let replay = host.exchange(&code, Some(ORIGIN)).await;
+    assert_problem(replay, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    // A script without Origin can pair with a fresh code.
+    let scripted = host.exchange(&host.code(), None).await;
+    assert_eq!(scripted.status(), StatusCode::NO_CONTENT);
+    let expired = host.pairing().mint_code(now_ms() - CODE_TTL - 1).unwrap();
+    let late = host.exchange(&expired, Some(ORIGIN)).await;
+    assert_problem(late, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    for body in ["{", r#"{"code":"c","colour":"red"}"#, r#"{"code":1}"#] {
+        let response = host
+            .send("POST", "/api/v1/pair/exchange", body, &[("origin", ORIGIN)])
+            .await;
+        assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
+    }
+}
+
+#[tokio::test]
+async fn the_cookie_is_secure_behind_a_trusted_https_origin() {
+    let host = Host::with(config(Some("https://assistant.example")), |s| s).await;
+    let code = host.code();
+    let local = host.exchange(&code, Some(ORIGIN)).await;
+    assert_problem(local, StatusCode::FORBIDDEN, "origin").await;
+    let paired = host
+        .exchange(&code, Some("https://assistant.example"))
+        .await;
+    assert_eq!(paired.status(), StatusCode::NO_CONTENT);
+    let cookie = paired.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.ends_with("; Secure"), "{cookie}");
+    assert!(cookie.contains("; HttpOnly; SameSite=Strict;"), "{cookie}");
+}
+
+#[tokio::test]
+async fn a_paired_browser_reads_tasks_and_cards() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let with = [("cookie", cookie.as_str())];
+    let session = host.get("/api/v1/session", &with).await;
+    assert_eq!(session.status(), StatusCode::OK);
+    let session = json_body(session).await;
+    assert_eq!(session["via"], "cookie");
+    assert!(session["expires_at"].as_str().unwrap().ends_with('Z'));
+
+    let tasks = host.get("/api/v1/tasks", &with).await;
+    assert_eq!(tasks.status(), StatusCode::OK);
+    assert_eq!(tasks.headers()[header::CONTENT_TYPE], "application/json");
+    assert_eq!(tasks.headers()[header::CACHE_CONTROL], "no-store");
+    let tasks = json_body(tasks).await;
+    let ids: Vec<_> = tasks["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        ids,
+        ["demo-task-parcel", "demo-task-insurance", "demo-task-edf"]
+    );
+    assert_eq!(tasks["watermark"], 0);
+    assert!(tasks.get("next_cursor").is_none());
+    assert_eq!(tasks["items"][2]["source_label"], demo::DEMO_LABEL);
+
+    let owner = json_body(
+        host.get("/api/v1/tasks?assignee=owner&limit=1", &with)
+            .await,
+    )
+    .await;
+    assert_eq!(owner["items"].as_array().unwrap().len(), 1);
+    assert_eq!(owner["items"][0]["id"], "demo-task-insurance");
+    let next = owner["next_cursor"].as_str().unwrap();
+    let rest = json_body(
+        host.get(
+            &format!("/api/v1/tasks?assignee=owner&limit=1&cursor={next}"),
+            &with,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(rest["items"][0]["id"], "demo-task-edf");
+    assert!(rest.get("next_cursor").is_none());
+
+    let detail = host.get("/api/v1/tasks/demo-task-edf", &with).await;
+    assert_eq!(detail.status(), StatusCode::OK);
+    assert_eq!(detail.headers()[header::ETAG], "\"0\"");
+    let detail = json_body(detail).await;
+    assert_eq!(detail["data"], json!({"demo": true}));
+    assert_eq!(detail["revision"], 0);
+
+    let cards = json_body(host.get("/api/v1/cards?state=pending", &with).await).await;
+    assert_eq!(cards["items"].as_array().unwrap().len(), 1);
+    assert_eq!(cards["items"][0]["id"], "demo-card-edf");
+    assert_eq!(cards["items"][0]["subject"]["kind"], "change");
+    let card = host.get("/api/v1/cards/demo-card-edf", &with).await;
+    assert_eq!(card.status(), StatusCode::OK);
+    assert!(card.headers().get(header::ETAG).is_none());
+    assert_eq!(json_body(card).await, cards["items"][0]);
+
+    let missing = host.get("/api/v1/tasks/nope", &with).await;
+    assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
+    let missing = host.get("/api/v1/cards/nope", &with).await;
+    assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
+    let invalid = host.get("/api/v1/tasks?state=open&limit=500", &with).await;
+    let invalid = assert_problem(invalid, StatusCode::UNPROCESSABLE_ENTITY, "invalid").await;
+    let paths: Vec<_> = invalid["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["state", "limit"]);
+    for query in ["colour=red", "limit=many"] {
+        let response = host.get(&format!("/api/v1/cards?{query}"), &with).await;
+        assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
+    }
+}
+
+#[tokio::test]
+async fn the_bearer_reads_but_never_acts_as_the_owner() {
+    let host = Host::new().await;
+    let bearer = format!("Bearer {TOKEN}");
+    let with = [("authorization", bearer.as_str())];
+    let tasks = host.get("/api/v1/tasks", &with).await;
+    assert_eq!(tasks.status(), StatusCode::OK);
+    assert_eq!(json_body(tasks).await["items"].as_array().unwrap().len(), 3);
+    let session = json_body(host.get("/api/v1/session", &with).await).await;
+    assert_eq!(session, json!({"via": "bearer"}));
+    let logout = host
+        .send(
+            "POST",
+            "/api/v1/logout",
+            "",
+            &[
+                ("authorization", bearer.as_str()),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await;
+    assert_problem(logout, StatusCode::FORBIDDEN, "owner_only").await;
+    let wrong = host
+        .get(
+            "/api/v1/tasks",
+            &[("authorization", "Bearer 0123456789abcdef0123456789abcdeX")],
+        )
+        .await;
+    assert_problem(wrong, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+}
+
+#[tokio::test]
+async fn logout_needs_the_csrf_header_and_the_allowed_origin_then_ends_the_session() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let logout = |headers: Vec<(&'static str, String)>| {
+        let host = &host;
+        let mut all = vec![("cookie", cookie.clone())];
+        all.extend(headers);
+        async move {
+            let refs: Vec<(&str, &str)> = all.iter().map(|(n, v)| (*n, v.as_str())).collect();
+            host.send("POST", "/api/v1/logout", "", &refs).await
+        }
+    };
+    let no_csrf = logout(vec![("origin", ORIGIN.into())]).await;
+    assert_problem(no_csrf, StatusCode::FORBIDDEN, "csrf").await;
+    let no_origin = logout(vec![("x-assistant-request", "1".into())]).await;
+    assert_problem(no_origin, StatusCode::FORBIDDEN, "origin").await;
+    let foreign = logout(vec![
+        ("x-assistant-request", "1".into()),
+        ("origin", "http://127.0.0.1:9999".into()),
+    ])
+    .await;
+    assert_problem(foreign, StatusCode::FORBIDDEN, "origin").await;
+    // Still signed in after the refusals.
+    let tasks = host.get("/api/v1/tasks", &[("cookie", &cookie)]).await;
+    assert_eq!(tasks.status(), StatusCode::OK);
+    let done = logout(vec![
+        ("x-assistant-request", "1".into()),
+        ("origin", "http://localhost:8711".into()),
+    ])
+    .await;
+    assert_eq!(done.status(), StatusCode::NO_CONTENT);
+    assert_eq!(done.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        done.headers()[header::SET_COOKIE],
+        "assistant_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+    );
+    let after = host.get("/api/v1/tasks", &[("cookie", &cookie)]).await;
+    assert_problem(after, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    let logged_out = host.send("POST", "/api/v1/logout", "", &[]).await;
+    assert_problem(logged_out, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+}
+
+#[tokio::test]
+async fn an_expired_session_is_unauthenticated() {
+    let host = Host::new().await;
+    let past = now_ms() - SESSION_TTL - 10_000;
+    let mut pairing = host.pairing();
+    let code = pairing.mint_code(past).unwrap();
+    let (secret, expires_at) = pairing.exchange(&code, past + 1).unwrap().unwrap();
+    assert!(expires_at < now_ms());
+    let cookie = format!("assistant_session={secret}");
+    let response = host.get("/api/v1/session", &[("cookie", &cookie)]).await;
+    assert_problem(response, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+}
+
+#[tokio::test]
+async fn public_routes_are_rate_limited() {
+    let host = Host::with(config(None), |state| {
+        state.with_public_budget(2, Duration::from_secs(60))
+    })
+    .await;
+    assert_eq!(
+        host.get("/api/v1/health", &[]).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(host.get("/", &[]).await.status(), StatusCode::OK);
+    let limited = host.exchange("guess", Some(ORIGIN)).await;
+    let retry = limited.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(retry.parse::<u64>().unwrap() > 0);
+    assert_problem(limited, StatusCode::TOO_MANY_REQUESTS, "rate_limited").await;
+    // Authenticated reads have no public budget.
+    let bearer = format!("Bearer {TOKEN}");
+    let tasks = host
+        .get("/api/v1/tasks", &[("authorization", &bearer)])
+        .await;
+    assert_eq!(tasks.status(), StatusCode::OK);
+}

@@ -1,0 +1,55 @@
+//! RFC 9457 problem responses with the web API's stable codes.
+
+use assistant_api::web::{Diagnostic, PROBLEM_CONTENT_TYPE, Problem};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+
+/// A problem response: `application/problem+json`, never cached.
+pub(crate) fn problem(status: StatusCode, code: &str, errors: Vec<Diagnostic>) -> Response {
+    let body = Problem {
+        status: status.as_u16(),
+        title: status.canonical_reason().unwrap_or("Error").to_owned(),
+        code: code.to_owned(),
+        errors,
+    };
+    let mut response = (
+        status,
+        serde_json::to_vec(&body).expect("a problem serializes"),
+    )
+        .into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(PROBLEM_CONTENT_TYPE),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+pub(crate) fn not_found() -> Response {
+    problem(StatusCode::NOT_FOUND, "not_found", vec![])
+}
+
+pub(crate) fn unauthenticated() -> Response {
+    problem(StatusCode::UNAUTHORIZED, "unauthenticated", vec![])
+}
+
+pub(crate) fn forbidden(code: &str) -> Response {
+    problem(StatusCode::FORBIDDEN, code, vec![])
+}
+
+pub(crate) fn malformed() -> Response {
+    problem(StatusCode::BAD_REQUEST, "malformed", vec![])
+}
+
+pub(crate) fn internal() -> Response {
+    problem(StatusCode::INTERNAL_SERVER_ERROR, "internal", vec![])
+}
+
+pub(crate) fn rate_limited(retry_after_secs: u64) -> Response {
+    let mut response = problem(StatusCode::TOO_MANY_REQUESTS, "rate_limited", vec![]);
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_secs));
+    response
+}

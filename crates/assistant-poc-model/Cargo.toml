@@ -14,8 +14,8 @@ reqwest = { workspace = true, features = ["rustls", "json"] }
 serde_json.workspace = true
 time = { workspace = true, features = ["formatting"] }
 axum = { version = "0.8.9", optional = true }
-tokio = { workspace = true, features = ["rt", "net"], optional = true }
+tokio = { workspace = true, features = ["rt", "net", "time"], optional = true }
 
 [dev-dependencies]
 axum = "0.8.9"
-tokio = { workspace = true, features = ["macros", "rt", "net"] }
+tokio = { workspace = true, features = ["macros", "rt", "net", "time"] }

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use assistant_poc_mail::{AccountMail, MailConfig, read_recent, upsert};
-use assistant_poc_model::Model;
+use assistant_poc_model::{Failure, Model};
 use axum::{Json, body::Bytes, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +37,12 @@ const KINDS: [&str; 3] = ["mail", "invoice", "receipt"];
 /// The error of a mail that held the model credential: nothing else about it is kept, and no
 /// workflow sees it.
 const REJECTED: &str = "Mail rejeté : contient une donnée confidentielle.";
+
+/// How the error of a mail the model could not classify starts. Such a mail is kept with its
+/// identity and headers, shown with `classification_failed`, and no workflow sees it until a
+/// later read classifies it: running the `mail` workflow on null fields could act as if the mail
+/// were known to be neither an invoice nor a receipt, and would mark it processed for good.
+pub const CLASSIFICATION_FAILED: &str = "Classification échouée";
 
 /// Shown instead of the model input for mail restored from disk: that input holds the full body,
 /// which is not stored.
@@ -113,9 +119,27 @@ impl MailResult {
         })
     }
 
-    /// Whether workflows may see this mail: not a rejected one, nor one with no identity.
+    /// Whether this mail may be cited: not a rejected one, nor one with no identity.
     fn actionable(&self) -> bool {
         !self.id.is_empty() && self.error.as_deref() != Some(REJECTED)
+    }
+
+    /// Whether the model failed to classify this mail: no classification and an error other than
+    /// a rejection. Also true for a mail an earlier version saved with a bare model error
+    /// (`Réponse JSON invalide.`, `Impossible de joindre le modèle.`). An early version wrote
+    /// `Mail rejeté` without the rest of [`REJECTED`], hence the prefix test.
+    pub fn classification_failed(&self) -> bool {
+        self.classification.is_none()
+            && self
+                .error
+                .as_deref()
+                .is_some_and(|error| !error.starts_with("Mail rejeté"))
+    }
+
+    /// Whether workflows may act on this mail: citable and classified, or never sent to the
+    /// model by a version that kept no error.
+    fn workflow_ready(&self) -> bool {
+        self.actionable() && !self.classification_failed()
     }
 }
 
@@ -162,8 +186,17 @@ fn schema() -> Value {
     }})
 }
 
-fn parse(content: &str) -> Result<Classification, &'static str> {
+/// Parses a stored classification: exact JSON only, then [`validate`].
+fn parse(content: &str) -> Result<Classification, String> {
     let value: Value = serde_json::from_str(content).map_err(|_| "Réponse JSON invalide.")?;
+    validate(&value)
+}
+
+/// Checks a classification as strictly as the schema says and more: exactly the six fields, the
+/// right types, not both an invoice and a receipt, a finite non-negative amount, an upper-case
+/// three-letter currency, a non-blank vendor and a real `YYYY-MM-DD` date. The errors are fixed
+/// texts: they are sent back to the model for its repair round and shown on the page.
+fn validate(value: &Value) -> Result<Classification, String> {
     let object = value.as_object().ok_or("Réponse non structurée.")?;
     let required: HashSet<&str> = [
         "is_invoice",
@@ -176,10 +209,10 @@ fn parse(content: &str) -> Result<Classification, &'static str> {
     .into_iter()
     .collect();
     if object.len() != required.len() || !required.iter().all(|key| object.contains_key(*key)) {
-        return Err("Champs manquants ou inattendus.");
+        return Err("Champs manquants ou inattendus.".into());
     }
     let c: Classification =
-        serde_json::from_value(value).map_err(|_| "Types de champs invalides.")?;
+        serde_json::from_value(value.clone()).map_err(|_| "Types de champs invalides.")?;
     if c.is_invoice && c.is_payment_receipt
         || c.amount.is_some_and(|v| !v.is_finite() || v < 0.0)
         || c.currency
@@ -195,7 +228,7 @@ fn parse(content: &str) -> Result<Classification, &'static str> {
             .is_err()
         })
     {
-        return Err("Valeurs extraites invalides.");
+        return Err("Valeurs extraites invalides.".into());
     }
     Ok(c)
 }
@@ -292,12 +325,19 @@ pub(crate) async fn ingest(
             ];
             let sent = serde_json::to_string(&messages).expect("messages serialize");
             let classified = model
-                .completion_schema(&messages, Some(schema()))
-                .await
-                .and_then(|text| parse(&text).map_err(str::to_owned));
+                .complete_validated(&messages, "mail_extraction", schema(), validate)
+                .await;
+            // Nothing of the model's answer is kept on failure: only a fixed error text.
             let (classification, error) = match classified {
                 Ok(c) => (Some(c), None),
-                Err(e) => (None, Some(e)),
+                Err(Failure::Model(e)) => (None, Some(format!("{CLASSIFICATION_FAILED} : {e}"))),
+                Err(Failure::Invalid(e)) => (
+                    None,
+                    Some(format!(
+                        "{CLASSIFICATION_FAILED} : {e} La réponse corrigée par le modèle est \
+                         restée invalide."
+                    )),
+                ),
             };
             MailResult {
                 id: entry.key,
@@ -329,7 +369,7 @@ fn record(state: &mut ServerState, row: MailResult) -> Result<(), String> {
     let index = upsert(&mut state.app.mails, row, |m| m.id.as_str());
     let row = state.app.mails[index].clone();
     let mut events = Vec::new();
-    if row.actionable() {
+    if row.workflow_ready() {
         for kind in KINDS {
             run_event(state, &row, kind, &mut events);
         }
@@ -506,7 +546,7 @@ pub async fn replay(State(shared): State<Shared>, body: Bytes) -> (StatusCode, J
         .app
         .mails
         .iter()
-        .filter(|mail| mail.actionable())
+        .filter(|mail| mail.workflow_ready())
         .cloned()
         .enumerate()
         .collect();
@@ -835,5 +875,191 @@ mod tests {
         assert!(parse(r#"{"is_invoice":true}"#).is_err());
         assert!(parse(r#"{"is_invoice":true,"is_payment_receipt":false,"amount":10,"currency":"EUR","vendor":"Acme","due_date":null}"#).is_ok());
         assert!(parse(r#"{"is_invoice":true,"is_payment_receipt":true,"amount":10,"currency":"EUR","vendor":"Acme","due_date":null}"#).is_err());
+    }
+    mod small_model {
+        //! A small local model answering through the real classification path; every model here
+        //! is the loopback fake, never a real endpoint.
+
+        use super::*;
+        use crate::digest::tests::{Harness, NOW, account_mail, invoice};
+        use time::Duration;
+
+        fn invoice_workflow() -> Value {
+            json!({"id": "invoice", "name": "Invoice", "kind": "invoice",
+                "schema": {"type": "object", "required": ["amount", "vendor"],
+                    "properties": {"amount": {"type": "number"}, "vendor": {"type": "string"}}},
+                "steps": [{"id": "task", "when": null, "tool": "create_task",
+                    "args": {"title": "Review", "vendor": {"n0": "fields.vendor"}}}]})
+        }
+
+        /// A `mail` workflow acts on every mail, so it would act on a failed one if allowed.
+        fn any_mail_workflow() -> Value {
+            json!({"id": "any", "name": "Any mail", "kind": "mail",
+                "schema": {"type": "object", "required": ["subject"],
+                    "properties": {"subject": {"type": "string"}}},
+                "steps": [{"id": "note", "when": null, "tool": "notify",
+                    "args": {"owner": "owner", "text": {"n0": "fields.subject"}}}]})
+        }
+
+        async fn read(h: &Harness, answers: &[&str]) {
+            for answer in answers {
+                h.fake.answer(answer);
+            }
+            let model = h.shared.model.clone().unwrap();
+            let mail = account_mail("a@acme", "Facture Acme", NOW - Duration::hours(1), "Corps");
+            ingest(&h.shared, &model, vec![mail]).await.unwrap();
+        }
+
+        fn mail_view(h: &Harness) -> Value {
+            h.shared.state.lock().unwrap().app.view()["mails"][0].clone()
+        }
+
+        #[tokio::test]
+        async fn prose_and_fences_around_the_answer_still_classify() {
+            let dir = tempfile::tempdir().unwrap();
+            let h = Harness::new(&dir.path().join("s.sqlite3"), NOW).await;
+            h.approve(invoice_workflow()).await;
+            let answer = format!(
+                "Voici l'extraction demandée :\n```json\n{}\n```\nN'hésitez pas !",
+                invoice("Acme", 42.0)
+            );
+            read(&h, &[&answer]).await;
+            let mail = mail_view(&h);
+            assert_eq!(mail["classification"]["vendor"], "Acme");
+            assert_eq!(mail["error"], Value::Null);
+            assert_eq!(mail["classification_failed"], false);
+            assert_eq!(h.shared.state.lock().unwrap().app.engine.tasks.len(), 1);
+            assert_eq!(h.fake.requests.lock().unwrap().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_repaired_answer_is_used_and_the_repair_names_the_error() {
+            let dir = tempfile::tempdir().unwrap();
+            let h = Harness::new(&dir.path().join("s.sqlite3"), NOW).await;
+            h.approve(invoice_workflow()).await;
+            let mut extra = invoice("Acme", 42.0);
+            extra["pay_now"] = json!(true);
+            read(
+                &h,
+                &[&extra.to_string(), &invoice("Acme", 42.0).to_string()],
+            )
+            .await;
+            assert_eq!(mail_view(&h)["classification"]["amount"], 42.0);
+            let requests = h.fake.requests.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            let repair = requests[1].1["messages"][3]["content"].as_str().unwrap();
+            assert!(
+                repair.contains("Champs manquants ou inattendus."),
+                "{repair}"
+            );
+            assert_eq!(
+                requests[1].1["response_format"]["json_schema"]["name"],
+                "mail_extraction"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_mail_left_unclassified_is_kept_marked_and_never_acted_on() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("s.sqlite3");
+            let h = Harness::new(&path, NOW).await;
+            h.approve(invoice_workflow()).await;
+            h.approve(any_mail_workflow()).await;
+            // Broken JSON, then wrong types: one repair, then the mail fails.
+            let marker = "MODEL-TEXT-MARKER";
+            let wrong = json!({"is_invoice": "oui", "is_payment_receipt": false, "amount": marker,
+                "currency": "EUR", "vendor": marker, "due_date": null});
+            read(
+                &h,
+                &[
+                    &format!("{{\"is_invoice\": true, \"vendor\": \"{marker}"),
+                    &wrong.to_string(),
+                ],
+            )
+            .await;
+            assert_eq!(
+                h.fake.requests.lock().unwrap().len(),
+                2,
+                "exactly one repair"
+            );
+            let mail = mail_view(&h);
+            let error = mail["error"].as_str().unwrap();
+            assert!(error.starts_with(CLASSIFICATION_FAILED), "{error}");
+            assert!(error.contains("Types de champs invalides."), "{error}");
+            assert_eq!(mail["classification"], Value::Null);
+            assert_eq!(mail["classification_failed"], true);
+            assert_eq!(mail["subject"], "Facture Acme");
+            assert!(mail["id"].as_str().unwrap().starts_with("mail-"));
+            {
+                let state = h.shared.state.lock().unwrap();
+                assert!(state.app.engine.tasks.is_empty() && state.app.engine.outbox.is_empty());
+                assert!(state.processed.is_empty(), "left replayable");
+            }
+            assert_eq!(replay_runs(&h.shared).await, 0);
+            // Nothing the model wrote reaches the state file.
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains(marker));
+
+            // After a restart the mail is still there, still failed, with the same id.
+            let id = mail["id"].clone();
+            drop(h);
+            let h = Harness::new(&path, NOW).await;
+            let restored = mail_view(&h);
+            assert_eq!(restored["id"], id);
+            assert_eq!(restored["classification_failed"], true);
+            assert_eq!(restored["error"], mail["error"]);
+
+            // A later read that classifies it lets the workflows act, once.
+            read(&h, &[&invoice("Acme", 42.0).to_string()]).await;
+            let classified = mail_view(&h);
+            assert_eq!(classified["id"], id);
+            assert_eq!(classified["classification_failed"], false);
+            let state = h.shared.state.lock().unwrap();
+            assert_eq!(state.app.engine.tasks.len(), 1);
+            assert_eq!(state.app.engine.outbox.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_slow_model_fails_the_mail_with_the_timeout_and_no_retry() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = Harness::new(&dir.path().join("s.sqlite3"), NOW).await;
+            let url = h.fake.start().await;
+            h.shared.model = Some(
+                Model::with_timeout(
+                    &url,
+                    crate::digest::tests::KEY,
+                    "slow",
+                    std::time::Duration::from_millis(200),
+                )
+                .unwrap(),
+            );
+            *h.fake.delay.lock().unwrap() = std::time::Duration::from_secs(5);
+            read(&h, &[&invoice("Acme", 42.0).to_string()]).await;
+            let mail = mail_view(&h);
+            let error = mail["error"].as_str().unwrap();
+            assert!(
+                error.starts_with(CLASSIFICATION_FAILED) && error.contains("délai"),
+                "{error}"
+            );
+            assert_eq!(mail["classification_failed"], true);
+            assert_eq!(h.fake.requests.lock().unwrap().len(), 1);
+        }
+
+        #[test]
+        fn legacy_model_errors_count_as_failed_but_rejections_do_not() {
+            let mut mail = invoice_mail("m", "account1", "s");
+            assert!(!mail.classification_failed() && mail.workflow_ready());
+            mail.classification = None;
+            assert!(
+                !mail.classification_failed() && mail.workflow_ready(),
+                "never classified"
+            );
+            mail.error = Some("Réponse JSON invalide.".into());
+            assert!(mail.classification_failed() && !mail.workflow_ready());
+            mail.error = Some(REJECTED.into());
+            assert!(!mail.classification_failed() && !mail.workflow_ready());
+            mail.error = Some("Mail rejeté".into());
+            assert!(!mail.classification_failed());
+        }
     }
 }

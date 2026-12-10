@@ -45,6 +45,16 @@ cargo run -p assistant-poc
 
 Open <http://127.0.0.1:8790/>. `ASSISTANT_POC_PORT` changes the port. The model URL is the complete OpenAI-compatible chat-completions endpoint. Each manual mail read sends the sender, subject, date and body to that model; choose and trust the configured endpoint. The exact messages sent are shown per mail. No background polling occurs.
 
+`ASSISTANT_POC_MODEL_TIMEOUT_SECS` sets how long one model request may take, connection and whole answer included: a whole number of seconds above 0, 120 by default. A value that is zero, negative or not a whole number is reported once on stderr at start and replaced by 120; zero does not mean "no timeout", since a hung endpoint would then hold the request forever. A request that runs out of time fails with `Le modèle n'a pas répondu dans le délai de N s (ASSISTANT_POC_MODEL_TIMEOUT_SECS).`, distinct from an unreachable endpoint (`Impossible de joindre le modèle.`) and an HTTP error (`Le modèle a refusé la requête (HTTP N).`).
+
+### Small local models
+
+The server expects a small local model (for example a quantized 35B MoE behind OmniRoute) to answer slowly and to wrap or break its JSON:
+
+- The first complete JSON object of an answer is used, alone, inside a Markdown code fence or among prose; braces inside JSON strings do not count, and of several objects the first wins. An answer that ends inside its first object counts as incomplete. This applies to mail classification, `/api/propose` and `/api/ask`.
+- A mail classification is then checked as strictly as before (exactly the six fields, their types, not both invoice and receipt, a non-negative amount, an ISO 4217 currency, a non-blank vendor, a real date). An answer with no object, an incomplete one or one that fails these checks gets exactly one repair round: the answer and the fixed French error go back to the model with a request to correct it. A request failure (timeout, unreachable, HTTP error) or an answer echoing the credential is never retried.
+- A mail still unclassified after that is kept with its identity and headers; its `error` starts with `Classification échouée :` followed by the reason, and `classification_failed` is `true`. Nothing the model wrote is saved. No workflow sees it, not even the `mail` workflow, and it gets no processed mark, so a later read that classifies it lets the workflows act on it once.
+
 ## Try it
 
 1. Ask in French for an invoice workflow that creates a task; inspect and approve it.
@@ -108,6 +118,7 @@ The state is `{"workflows", "outbox", "tasks", "trace", "model_configured", "mai
   "classification": { "is_invoice": true, "is_payment_receipt": false, "amount": 42.5, "currency": "EUR", "vendor": "Acme", "due_date": null },
   "sent_to_model": "…",
   "error": null,
+  "classification_failed": false,
   "first_read_at": "2026-12-01T10:05:00Z",
   "last_read_at": "2026-12-02T08:00:00Z",
   "read_count": 2,
@@ -121,6 +132,7 @@ Additions for multi-account reading, compatible with existing clients:
 - `account_id` (new) is the Thunderbird account the mail is shown under; `null` for a mail saved before accounts were recorded.
 - `mails` now holds every mail read so far, oldest first in the order first seen, rather than only the last read; a mail read again is updated in place.
 - A mail that contained the model credential keeps only `account_id`, `date` and `error`, and no workflow sees it.
+- `classification_failed` (new) is `true` for a mail the model could not classify, including one an earlier version saved with a bare model error; see [Small local models](#small-local-models).
 
 `date` is the reception time. Trace entries carry no time.
 
@@ -227,4 +239,5 @@ Idempotence: each approved workflow revision records the mails it processed, in 
 - Processed mail identities are saved, so a restart does not repeat an action already taken. The same receipt can be matched only to an open task already present when processed.
 - The workflow engine (validation, N0 conditions and arguments, simulated tools, run trace) lives in `crates/assistant-poc-engine` with its own tests (`cargo test -p assistant-poc-engine`); this crate keeps the HTTP server, routes, wiring and page.
 - The digest tests (`cargo test -p assistant-poc digest`) use a loopback fake model that records the request, fake mails through the real classification path, a fixed clock and a temporary state file.
+- The small-model tests (`cargo test -p assistant-poc-model` and `cargo test -p assistant-poc small_model`) use only the loopback fake model: answers with prose and fences, broken, partial and mistyped JSON, the repair round, a timeout, and a failed mail kept across a restart.
 - Model failures and invalid structured outputs appear per mail. No real model or real mail is needed for `python3 crates/assistant-poc/tests/smoke.py`, the scripted mail smoke test `mail_smoke.py` (one-account config) and `mail_accounts_smoke.py` (two accounts, a shared message, restart, legacy and invalid config) after building `assistant-poc`.

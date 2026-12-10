@@ -72,6 +72,7 @@ impl AppState {
         if let Some(mails) = view["mails"].as_array_mut() {
             for (mail, served) in self.mails.iter().zip(mails) {
                 served["id"] = json!(mail.public_id());
+                served["classification_failed"] = json!(mail.classification_failed());
             }
         }
         // Tasks created by a manual run, or saved before mails were linked, have no source.

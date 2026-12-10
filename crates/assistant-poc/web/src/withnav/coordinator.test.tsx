@@ -769,6 +769,117 @@ describe("Coordinator chat: workflow proposal", () => {
   const PROPOSAL = JSON.parse(PROPOSAL_OUTPUT)
   const approveButton = () => screen.getByRole("button", { name: "Approuver : Tâche pour chaque facture" })
 
+  // Several proposals over several turns: each entry is [proposal fields, turn id]; ids are tool call ids p0, p1…
+  const proposals = (...list: [object, string][]) => {
+    let seq = 1
+    const out = [envelope(0, "session.start", sessionStart())]
+    list.forEach(([fields, turn], i) => {
+      out.push(envelope(seq++, "turn.start", turnStart(turn)))
+      out.push(envelope(seq++, "tool.pre_call", toolPre(`p${i}`, "mcp__poc__workflow_propose", { message: "x" })))
+      out.push(envelope(seq++, "tool.post_call", toolPost(`p${i}`, "mcp__poc__workflow_propose", "ok", JSON.stringify({ ...PROPOSAL, ...fields }))))
+      out.push(envelope(seq++, "turn.end", turnEnd("done", turn)))
+    })
+    return out
+  }
+  const named = (name: string) => ({ workflow: { ...PROPOSAL.workflow, name } })
+  const collapsed = () => screen.queryAllByRole("group", { name: /^Proposition remplacée/ })
+  const fullCards = () => screen.queryAllByRole("article", { name: /^Proposition de workflow/ })
+
+  it("collapses the proposal a later one replaces to one line, with no action, and shows the new one in full", async () => {
+    serve()
+    await openChat(proposals([{ ...named("Première règle"), proposal_id: 12 }, "T1"], [{ ...named("Règle corrigée"), proposal_id: 13, replaces: 12 }, "T2"]))
+    expect(collapsed().map((g) => g.getAttribute("aria-label"))).toEqual(["Proposition remplacée : Première règle"])
+    const line = collapsed()[0] as HTMLDetailsElement
+    expect(line.open).toBe(false)
+    expect(line.querySelector(":scope > summary")!.textContent).toBe("Proposition remplacée · Première règle")
+    expect(within(line).queryAllByRole("button")).toHaveLength(0)
+    expect(fullCards().map((c) => c.getAttribute("aria-label"))).toEqual(["Proposition de workflow : Règle corrigée"])
+    expect(screen.getByRole("button", { name: "Approuver : Règle corrigée" }).hasAttribute("disabled")).toBe(false)
+    expect(screen.queryByRole("button", { name: "Approuver : Première règle" })).toBeNull()
+    // The same turn works too, and ids stay out of the one-line view.
+    expect(line.querySelector("summary")!.textContent).not.toMatch(/12|13/)
+  })
+
+  it("shows an invalid proposal's errors as text, offers no approval nor refusal, and lets a later valid one replace it", async () => {
+    serve()
+    await openChat(proposals(
+      [{ ...named("Règle cassée"), proposal_id: 20, status: "invalid", errors: ["L’outil « <b>envoyer</b> » n’existe pas.", "Étape 2 : montant manquant."] }, "T1"],
+    ))
+    const card = screen.getByRole("article", { name: "Proposition de workflow : Règle cassée" })
+    expect(card.textContent).toContain("2 erreurs : approbation impossible")
+    expect(card.textContent).toContain("L’outil « <b>envoyer</b> » n’existe pas.")
+    expect(card.querySelector("b")).toBeNull()
+    expect(card.textContent).toContain("Proposition invalide : elle ne peut pas être approuvée.")
+    expect(within(card).queryAllByRole("button", { name: /^(Approuver|Refuser) :/ })).toHaveLength(0)
+    expect(within(card).getByText("Invalide")).toBeTruthy()
+    cleanup()
+    serve()
+    await openChat(proposals(
+      [{ ...named("Règle cassée"), proposal_id: 20, status: "invalid", errors: ["Étape 2 : montant manquant."] }, "T1"],
+      [{ ...named("Règle réparée"), proposal_id: 21, replaces: 20 }, "T2"],
+    ))
+    expect(collapsed().map((g) => g.getAttribute("aria-label"))).toEqual(["Proposition remplacée : Règle cassée"])
+    expect(screen.getByRole("button", { name: "Approuver : Règle réparée" })).toBeTruthy()
+  })
+
+  it("never collapses on an invalid, unknown-status or unreadable replacement, nor without a matching earlier proposal", async () => {
+    serve()
+    await openChat(proposals(
+      [{ ...named("A"), proposal_id: 30 }, "T1"],
+      [{ ...named("B"), proposal_id: 31, replaces: 30, status: "invalid", errors: ["x"] }, "T2"],
+      [{ ...named("C"), proposal_id: 32, replaces: 30, status: "peut-être" }, "T3"],
+      [{ ...named("D"), proposal_id: 33, replaces: "30" }, "T4"],
+      [{ ...named("E"), proposal_id: 34, replaces: 999 }, "T5"],
+      [{ ...named("F"), proposal_id: 35, replaces: 35 }, "T6"],
+      [{ ...named("G"), proposal_id: 36 }, "T7"],
+    ))
+    expect(collapsed()).toHaveLength(0)
+    expect(fullCards()).toHaveLength(7)
+    // An unexpected status is never approvable.
+    expect(screen.queryByRole("button", { name: "Approuver : C" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Approuver : A" })).toBeTruthy()
+  })
+
+  it("collapses only the nearest earlier card with that number, and a full replay or resync never revives it", async () => {
+    serve()
+    // The prototype's numbers restart with the server: an old card 40 from before a restart keeps its own state.
+    const all = proposals(
+      [{ ...named("Avant redémarrage"), proposal_id: 40, status: "refused" }, "T1"],
+      [{ ...named("Après redémarrage"), proposal_id: 40 }, "T2"],
+      [{ ...named("Correction"), proposal_id: 41, replaces: 40 }, "T3"],
+    )
+    await openChat(all)
+    expect(collapsed().map((g) => g.getAttribute("aria-label"))).toEqual(["Proposition remplacée : Après redémarrage"])
+    expect(fullCards().map((c) => c.getAttribute("aria-label"))).toEqual(["Proposition de workflow : Avant redémarrage", "Proposition de workflow : Correction"])
+    await push(...all) // duplicates are dropped by seq
+    await act(async () => { stream.push("event: resync\ndata: {}\n\n"); stream.end() })
+    await waitFor(() => expect(stream.requests).toHaveLength(2))
+    await push(...all, ...all.slice(-2))
+    expect(collapsed()).toHaveLength(1)
+    expect(fullCards()).toHaveLength(2)
+  })
+
+  it("keeps the full card of a proposal this tab approved, even if a later one names it", async () => {
+    serve()
+    await openChat(proposals([{ ...named("Tâche pour chaque facture"), proposal_id: 12 }, "T1"]))
+    fireEvent.click(approveButton())
+    await settle()
+    expect(log().textContent).toContain("Approuvée : la règle est active.")
+    await push(envelope(5, "turn.start", turnStart("T9")), envelope(6, "tool.pre_call", toolPre("px", "mcp__poc__workflow_propose", { message: "x" })),
+      envelope(7, "tool.post_call", toolPost("px", "mcp__poc__workflow_propose", "ok", JSON.stringify({ ...PROPOSAL, ...named("Autre"), proposal_id: 13, replaces: 12 }))))
+    expect(log().textContent).toContain("Approuvée : la règle est active.")
+    expect(collapsed()).toHaveLength(0)
+  })
+
+  it("reads older results without status or replaces as before", async () => {
+    serve()
+    const { status: _s, ...old } = PROPOSAL
+    await openChat(proposals([{ ...old, ...named("Ancienne forme"), status: undefined }, "T1"]))
+    const card = screen.getByRole("article", { name: "Proposition de workflow : Ancienne forme" })
+    expect(within(card).getByText("Statut inconnu")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Approuver : Ancienne forme" })).toBeNull()
+  })
+
   it("renders the workflow_propose result as a card and approves it once, with its id, on the prototype route", async () => {
     serve()
     const all = scenario()
@@ -803,7 +914,7 @@ describe("Coordinator chat: workflow proposal", () => {
   })
 
   it("offers nothing on a proposal already approved, refused or superseded", async () => {
-    for (const [status, text] of [["approved", "Approuvée : la règle est active."], ["refused", "Refusée"], ["superseded", "Remplacée par une proposition plus récente"]]) {
+    for (const [status, text] of [["approved", "Approuvée : la règle est active."], ["refused", "Refusée"], ["superseded", "Proposition remplacée"]]) {
       serve()
       await openChat(proposalTurn({ ...PROPOSAL, status }))
       expect(log().textContent).toContain(text)

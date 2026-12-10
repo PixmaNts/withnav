@@ -10,7 +10,7 @@ import { isProposalTool } from "./toolLabel"
  * the bare name is accepted too, but not the same tool name from another MCP server (see isProposalTool).
  */
 export const PROPOSE_TOOL = "workflow_propose"
-export const PROPOSAL_STATUSES = ["pending", "approved", "refused", "superseded"] as const
+export const PROPOSAL_STATUSES = ["pending", "approved", "refused", "superseded", "invalid"] as const
 /** "unknown": a status this page doesn't know; nothing can be done on it from here. */
 export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number] | "unknown"
 
@@ -23,6 +23,8 @@ export type ToolProposal = {
   errors: string[]
   /** The status when the tool answered. A later decision is not in the replay; the server is asked when acting. */
   status: ProposalStatus
+  /** The earlier proposal this one replaces, when the server says so (an integer id); null when absent or unreadable. */
+  replaces: number | null
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
@@ -43,7 +45,34 @@ export function proposalOf(call: ToolCall): ToolProposal | null {
     workflow: isObj(v.workflow) && Array.isArray(v.workflow.steps) ? (v.workflow as unknown as Workflow) : null,
     errors: Array.isArray(v.errors) ? v.errors.map((e) => (typeof e === "string" ? e : JSON.stringify(e))) : [],
     status: (PROPOSAL_STATUSES as readonly unknown[]).includes(v.status) ? (v.status as ProposalStatus) : "unknown",
+    replaces: typeof v.replaces === "number" && Number.isSafeInteger(v.replaces) && v.replaces >= 0 && v.replaces !== id ? v.replaces : null,
   }
+}
+
+/**
+ * Statuses of a proposal that really took the server's pending slot, so its `replaces` is authoritative. An invalid
+ * proposal, or one whose status this page doesn't know, replaces nothing here, whatever field it carries.
+ */
+const REPLACING = new Set<ProposalStatus>(["pending", "approved", "refused", "superseded"])
+
+/**
+ * The tool calls whose proposal a later one replaced, from the conversation in display order (the event order). Each
+ * `replaces: N` collapses the nearest earlier proposal N, not any card with that number: the prototype's numbers restart
+ * with the server, so an older card may share it. Recomputed from the whole view, so a replayed or repeated event
+ * neither revives nor double-counts anything.
+ */
+export function replacedCalls(ordered: ToolCall[]): Set<string> {
+  const out = new Set<string>()
+  const seen: { call: string; id: number }[] = []
+  for (const call of ordered) {
+    const p = proposalOf(call)
+    if (!p) continue
+    if (p.replaces !== null && REPLACING.has(p.status)) {
+      for (let i = seen.length - 1; i >= 0; i--) if (seen[i].id === p.replaces) { out.add(seen[i].call); break }
+    }
+    seen.push({ call: call.id, id: p.rawId })
+  }
+  return out
 }
 
 /** Approve only a pending proposal shown in full: a readable workflow and no error. */

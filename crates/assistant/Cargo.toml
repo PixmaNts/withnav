@@ -45,7 +45,6 @@ hex.workspace = true
 reqwest = { workspace = true, features = ["rustls", "json"] }
 getrandom = "0.2"
 subtle = { version = "2.6", default-features = false }
-jiff = "0.2"
 
 [dev-dependencies]
 withnav-harness = { path = "../withnav-harness", features = ["test-support"] }

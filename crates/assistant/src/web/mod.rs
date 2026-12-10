@@ -11,6 +11,7 @@
 //!
 //! Pairing codes are minted only by the local `assistant pair` command; no route mints one.
 
+mod browser;
 mod handlers;
 mod limit;
 mod page;
@@ -260,7 +261,7 @@ async fn authenticate(state: &HostState, headers: &HeaderMap) -> Result<Caller, 
         return Err(Refusal::Unauthenticated);
     };
     let secret = secret.to_owned();
-    match crate::api::browser_operation(state.browser_db.clone(), move |store| {
+    match browser::browser_operation(state.browser_db.clone(), move |store| {
         store.session_expiry(&secret, handlers::now_ms())
     })
     .await

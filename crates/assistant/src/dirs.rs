@@ -133,11 +133,6 @@ impl AssistantDirs {
         self.data_dir.join(HISTORY_DB)
     }
 
-    /// The work store: mail, cursors, source health, digests (`store` module).
-    pub fn work_db(&self) -> PathBuf {
-        self.data_dir.join(crate::store::WORK_DB)
-    }
-
     /// The engine's database: definitions, events, runs, tasks and cards.
     pub fn engine_db(&self) -> PathBuf {
         self.data_dir.join("engine.db")

@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Serialize;
 
-use super::{Caller, HostState, foreign_origin, problem};
+use super::{Caller, HostState, browser, foreign_origin, problem};
 use crate::auth;
 use crate::pairing::SESSION_TTL;
 
@@ -48,7 +48,7 @@ pub(super) async fn exchange(
     let Ok(PairExchange { code }) = serde_json::from_slice(&body) else {
         return problem::malformed();
     };
-    match crate::api::browser_operation(state.browser_db.clone(), move |store| {
+    match browser::browser_operation(state.browser_db.clone(), move |store| {
         store.exchange(&code, now_ms())
     })
     .await
@@ -87,10 +87,8 @@ pub(super) async fn logout(State(state): State<HostState>, headers: HeaderMap) -
     let Some(secret) = auth::session_cookie(&headers).map(str::to_owned) else {
         return problem::unauthenticated();
     };
-    match crate::api::browser_operation(state.browser_db.clone(), move |store| {
-        store.revoke(&secret)
-    })
-    .await
+    match browser::browser_operation(state.browser_db.clone(), move |store| store.revoke(&secret))
+        .await
     {
         Ok(_) => cookie("", 0, state.secure_cookies),
         Err(_) => problem::internal(),

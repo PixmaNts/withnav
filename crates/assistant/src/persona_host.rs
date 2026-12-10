@@ -40,6 +40,10 @@ const OWNER_SOURCE: &str = "user:http";
 pub struct OwnerText(String);
 
 impl OwnerText {
+    // No route builds one while the owner's conversation is not served by the engine host:
+    // the work.db message queue that did was removed with the proof-of-concept loop
+    // (2026-12-10). Kept so the authenticated-channel rule survives for that route.
+    #[allow(dead_code)]
     pub(crate) fn authenticated(text: impl Into<String>) -> Self {
         Self(text.into())
     }

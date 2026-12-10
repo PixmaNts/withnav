@@ -5,22 +5,18 @@ edition = "2024"
 publish = false
 
 [dependencies]
-assistant = { path = "../assistant" }
-assistant-poc-engine = { path = "../assistant-poc-engine" }
-assistant-poc-mail = { path = "../assistant-poc-mail" }
+assistant-poc-app = { path = "../assistant-poc-app" }
 assistant-poc-model = { path = "../assistant-poc-model" }
 assistant-poc-store = { path = "../assistant-poc-store" }
 axum = "0.8.9"
-reqwest = { workspace = true, features = ["rustls", "json"] }
-serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
-time = { workspace = true, features = ["formatting", "parsing"] }
 
 [dev-dependencies]
-assistant-poc-engine = { path = "../assistant-poc-engine", features = ["test-support"] }
+assistant-poc-app = { path = "../assistant-poc-app", features = ["test-support"] }
 assistant-poc-model = { path = "../assistant-poc-model", features = ["test-support"] }
-# Writes a version 2 state file by hand, to check the upgrade path end to end.
+reqwest = { workspace = true, features = ["rustls", "json"] }
+# Reads the state file directly and writes old versions of it by hand, in the route tests.
 rusqlite = { version = "0.42", features = ["bundled"] }
 tempfile = "3"
-time = { workspace = true, features = ["macros"] }
+time = { workspace = true, features = ["macros", "formatting"] }

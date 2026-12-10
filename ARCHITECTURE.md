@@ -785,7 +785,12 @@ the later 0.6 scope, not this contract.
 ## Where new code goes
 
 - The assistant prototype (`crates/assistant-poc`, throwaway) holds only the HTTP server, its
-  routes, the wiring between crates and the embedded page. Its workflow engine (workflow format,
+  axum routes (thin adapters mapping each service's `ErrorKind` to a status), the start-up wiring
+  and the embedded page. Its application services live in `crates/assistant-poc-app`, which has no
+  HTTP server: the shared state and how it is saved, restored and undone on a failed save, manual
+  runs, proposals and their approval, the conversation, mail reading and classification, replay,
+  the digest and `/api/ask`; its `test-support` feature gives the server's route tests a harness
+  with a fake model and a settable clock. Its workflow engine (workflow format,
   validation before approval, N0 conditions and arguments, simulated tools, run trace) lives in
   `crates/assistant-poc-engine`, which knows nothing of HTTP, mail or persistence; its saved state lives in `crates/assistant-poc-store` (one private SQLite file under
   `~/.local/share/withnav-assistant-poc/`, apart from WithNav's databases), which knows nothing of

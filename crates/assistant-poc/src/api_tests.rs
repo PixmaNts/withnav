@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 
-use crate::digest::tests::{
+use assistant_poc_app::test_support::{
     Harness, KEY, NOW, account_mail, invoice, invoice_workflow, receipt, receipt_workflow,
 };
 
@@ -22,7 +22,7 @@ fn rfc(time: OffsetDateTime) -> Value {
 async fn serve(h: &Harness) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let router = crate::app(h.shared.clone());
+    let router = crate::app(h.app.clone());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     base
 }
@@ -103,13 +103,13 @@ async fn times_come_from_the_log_and_survive_a_restart() {
     assert_eq!(
         h.run("invoice", json!({"amount": 5, "vendor": "Acme"}))
             .await,
-        StatusCode::OK
+        Ok(())
     );
     h.at(t5);
     assert_eq!(
         h.run("invoice", json!({"amount": 5, "vendor": "Acme"}))
             .await,
-        StatusCode::OK
+        Ok(())
     );
 
     let base = serve(&h).await;
@@ -395,13 +395,13 @@ async fn a_failed_save_leaves_no_time_behind() {
         .run("invoice", json!({"amount": 5, "vendor": "Acme"}))
         .await;
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, Err(assistant_poc_app::ErrorKind::Internal));
     assert_eq!(get_state(&base).await, before);
     // The next successful run takes the next position and gets its own time only.
     assert_eq!(
         h.run("invoice", json!({"amount": 5, "vendor": "Acme"}))
             .await,
-        StatusCode::OK
+        Ok(())
     );
     let state = get_state(&base).await;
     assert_eq!(state["outbox"].as_array().unwrap().len(), 1);
@@ -491,10 +491,10 @@ async fn identical_notifications_keep_their_times_when_the_clock_went_back() {
     let (later, earlier) = (NOW - Duration::hours(1), NOW - Duration::hours(5));
     h.at(later);
     let manual = json!({"amount": 5, "vendor": "Acme"});
-    assert_eq!(h.run("invoice", manual.clone()).await, StatusCode::OK);
+    assert_eq!(h.run("invoice", manual.clone()).await, Ok(()));
     // The clock is set back before the second, identical, notification.
     h.at(earlier);
-    assert_eq!(h.run("invoice", manual).await, StatusCode::OK);
+    assert_eq!(h.run("invoice", manual).await, Ok(()));
     let expected = [rfc(later), rfc(earlier)];
     let sent = |state: &Value| -> Vec<Value> {
         state["outbox"]
@@ -566,7 +566,7 @@ fn task_events(path: &std::path::Path, task_id: &str) -> Vec<(String, i64, Strin
 }
 
 fn ms(time: OffsetDateTime) -> i64 {
-    crate::persist::unix_ms(time)
+    assistant_poc_app::test_support::unix_ms(time)
 }
 
 #[tokio::test]
@@ -711,7 +711,7 @@ async fn a_failed_task_change_is_undone() {
     assert_eq!(
         h.run("invoice", json!({"amount": 5, "vendor": "Acme"}))
             .await,
-        StatusCode::OK
+        Ok(())
     );
     let base = serve(&h).await;
     let before = get_state(&base).await;
@@ -1247,11 +1247,11 @@ async fn a_superseded_request_keeps_its_question_but_not_its_stale_answer() {
     let h = Harness::new(&path, NOW - Duration::days(1)).await;
     let release = Arc::new(tokio::sync::Notify::new());
     let (url, seen) = gated_model(release.clone()).await;
-    let mut shared = h.shared.clone();
-    shared.model = Some(assistant_poc_model::Model::new(&url, KEY, "gated").unwrap());
+    let mut app = h.app.clone();
+    app.model = Some(assistant_poc_model::Model::new(&url, KEY, "gated").unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let router = crate::app(shared);
+    let router = crate::app(app);
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
     let (old_at, new_at) = (NOW - Duration::hours(2), NOW - Duration::hours(1));
@@ -1325,7 +1325,7 @@ async fn ask_answers_from_saved_headers_and_cites_only_sent_mails() {
     assert_eq!(
         h.run("invoice", json!({"amount": 5, "vendor": "Manuel"}))
             .await,
-        StatusCode::OK
+        Ok(())
     );
     let base = serve(&h).await;
     let state = get_state(&base).await;
@@ -1478,11 +1478,11 @@ async fn ask_without_a_model_or_with_legacy_mails() {
     assert!(!answer["sent_to_model"].to_string().contains("corps ancien"));
 
     // No model configured: 503, whatever the body.
-    let mut shared = h.shared.clone();
-    shared.model = None;
+    let mut app = h.app.clone();
+    app.model = None;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bare = format!("http://{}", listener.local_addr().unwrap());
-    let router = crate::app(shared);
+    let router = crate::app(app);
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let (status, _) = post(&bare, "/api/ask", Some(r#"{"question":"Quoi ?"}"#)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);

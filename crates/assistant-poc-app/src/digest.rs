@@ -2,222 +2,91 @@
 //! model from the saved event log and the saved tasks only.
 //!
 //! Everything comes from the state file, never from memory: a change whose save failed, or that
-//! is still running, cannot appear in a digest. Nothing is saved by this route.
+//! is still running, cannot appear in a digest. Nothing is saved by this service.
 
 use assistant_poc_model::digest;
-use axum::{Json, extract::State, http::StatusCode};
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::{Shared, persist::unix_ms};
+use crate::{App, ErrorKind, Failure, Reply, persist::unix_ms};
 
-pub async fn digest(State(shared): State<Shared>) -> (StatusCode, Json<Value>) {
-    let error = |status, message: &str| (status, Json(json!({ "error": message })));
-    let Some(model) = &shared.model else {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "Aucun modèle configuré.");
-    };
-    let collected = {
-        let state = shared.state.lock().expect("state lock poisoned");
-        let now_ms = unix_ms((state.clock)());
-        state.store.as_ref().map(|store| {
-            let events = store.events_between(now_ms - digest::WINDOW_MS, now_ms)?;
-            let since = store.tracking_since_ms()?;
-            let tasks = store.tasks()?;
-            Ok::<_, assistant_poc_store::StoreError>((now_ms, since, events, tasks))
-        })
-    };
-    let (now_ms, since, events, tasks) = match collected {
-        Some(Ok(collected)) => collected,
-        Some(Err(e)) => {
+impl App {
+    /// Asks the model for the digest of the 24 hours ending at the clock's current time.
+    pub async fn digest(&self) -> Reply {
+        let error = |kind, message: &str| Err(Failure::new(kind, message));
+        let Some(model) = &self.model else {
+            return error(ErrorKind::Unavailable, "Aucun modèle configuré.");
+        };
+        let collected = {
+            let state = self.lock();
+            let now_ms = unix_ms((state.clock)());
+            state.store.as_ref().map(|store| {
+                let events = store.events_between(now_ms - digest::WINDOW_MS, now_ms)?;
+                let since = store.tracking_since_ms()?;
+                let tasks = store.tasks()?;
+                Ok::<_, assistant_poc_store::StoreError>((now_ms, since, events, tasks))
+            })
+        };
+        let (now_ms, since, events, tasks) = match collected {
+            Some(Ok(collected)) => collected,
+            Some(Err(e)) => {
+                return error(
+                    ErrorKind::Internal,
+                    &format!("L'état enregistré n'a pas pu être lu : {e}"),
+                );
+            }
+            None => {
+                return error(ErrorKind::Internal, "Aucun état enregistré.");
+            }
+        };
+        let events: Vec<_> = events
+            .into_iter()
+            .map(|e| digest::Event {
+                at_ms: e.at_ms,
+                kind: e.kind,
+                data: e.data,
+            })
+            .collect();
+        let facts = digest::facts(now_ms, since, &events, &tasks);
+        let request = model.request(&digest::messages(&facts), None);
+        if model.leaks_json(&request) {
             return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("L'état enregistré n'a pas pu être lu : {e}"),
+                ErrorKind::Internal,
+                "Les données du résumé contiennent une donnée confidentielle ; rien n'est envoyé.",
             );
         }
-        None => {
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "Aucun état enregistré.");
+        let window = &facts["window"];
+        let failed = |body| {
+            Err(Failure {
+                kind: ErrorKind::BadGateway,
+                body,
+            })
+        };
+        match model.send(&request).await {
+            Ok(summary) if !summary.trim().is_empty() => {
+                Ok(json!({"summary": summary.trim(), "window": window, "sent_to_model": request}))
+            }
+            Ok(_) => failed(
+                json!({"error": "Le modèle a renvoyé un résumé vide.", "sent_to_model": request}),
+            ),
+            Err(e) => failed(json!({"error": e, "sent_to_model": request})),
         }
-    };
-    let events: Vec<_> = events
-        .into_iter()
-        .map(|e| digest::Event {
-            at_ms: e.at_ms,
-            kind: e.kind,
-            data: e.data,
-        })
-        .collect();
-    let facts = digest::facts(now_ms, since, &events, &tasks);
-    let request = model.request(&digest::messages(&facts), None);
-    if model.leaks_json(&request) {
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Les données du résumé contiennent une donnée confidentielle ; rien n'est envoyé.",
-        );
-    }
-    let window = &facts["window"];
-    match model.send(&request).await {
-        Ok(summary) if !summary.trim().is_empty() => (
-            StatusCode::OK,
-            Json(json!({"summary": summary.trim(), "window": window, "sent_to_model": request})),
-        ),
-        Ok(_) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"error": "Le modèle a renvoyé un résumé vide.", "sent_to_model": request})),
-        ),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"error": e, "sent_to_model": request})),
-        ),
     }
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use assistant_poc_mail::AccountMail;
-    use assistant_poc_model::{Model, fake::Fake};
-    use assistant_poc_store::Store;
-    use serde_json::json;
-    use time::{Duration, OffsetDateTime, macros::datetime};
+mod tests {
+    use serde_json::{Value, json};
+    use time::Duration;
 
     use super::*;
-    use crate::{Decision, Pending, ServerState, Workflow, decide, mail, run};
-
-    pub(crate) const KEY: &str = "digest-test-only-key";
-    /// The morning the digests below are asked for.
-    pub(crate) const NOW: OffsetDateTime = datetime!(2026-12-09 08:00 UTC);
-
-    pub(crate) struct Harness {
-        pub(crate) shared: Shared,
-        pub(crate) fake: Fake,
-        clock: Arc<Mutex<OffsetDateTime>>,
-    }
-
-    impl Harness {
-        /// A server on the state file `path`, whose log starts at `tracking_since` if the file is
-        /// new, with a fake model and a clock set to `now`.
-        pub(crate) async fn new(path: &std::path::Path, tracking_since: OffsetDateTime) -> Self {
-            let fake = Fake::default();
-            let model = Model::new(&fake.start().await, KEY, "fake-model").unwrap();
-            let store = Store::open_at(path, unix_ms(tracking_since)).unwrap();
-            let mut state = ServerState::restore(store, true).unwrap();
-            let clock = Arc::new(Mutex::new(NOW));
-            let read = clock.clone();
-            state.clock = Arc::new(move || *read.lock().unwrap());
-            Self {
-                shared: Shared {
-                    state: Arc::new(Mutex::new(state)),
-                    model: Some(model),
-                    mail_config: None,
-                },
-                fake,
-                clock,
-            }
-        }
-
-        pub(crate) fn at(&self, time: OffsetDateTime) {
-            *self.clock.lock().unwrap() = time;
-        }
-
-        pub(crate) async fn approve(&self, workflow: Value) {
-            let workflow: Workflow = serde_json::from_value(workflow).unwrap();
-            let id = {
-                let mut state = self.shared.state.lock().unwrap();
-                state.generation += 1;
-                state.pending = Some(Pending {
-                    id: state.generation,
-                    workflow: Some(workflow),
-                    valid: true,
-                });
-                state.generation
-            };
-            let (status, _) = decide(self.shared.clone(), Decision { proposal_id: id }, true).await;
-            assert_eq!(status, StatusCode::OK);
-        }
-
-        pub(crate) async fn run(&self, kind: &str, payload: Value) -> StatusCode {
-            let request = serde_json::from_value(json!({"kind": kind, "payload": payload}));
-            run(State(self.shared.clone()), Json(request.unwrap()))
-                .await
-                .0
-        }
-
-        /// Reads `mails` through the real classification path; the fake model answers each with
-        /// the matching classification.
-        pub(crate) async fn read(&self, mails: Vec<(AccountMail, Value)>) {
-            let model = self.shared.model.clone().unwrap();
-            let mut entries = Vec::new();
-            for (mail, classification) in mails {
-                self.fake.answer(&classification.to_string());
-                entries.push(mail);
-            }
-            mail::ingest(&self.shared, &model, entries).await.unwrap();
-        }
-
-        /// Asks for the digest; the fake model answers `summary`. Returns the status, the answer
-        /// and the request body the fake model received.
-        async fn digest(&self, summary: &str) -> (StatusCode, Value, Value) {
-            self.fake.answer(summary);
-            let before = self.fake.requests.lock().unwrap().len();
-            let (status, Json(body)) = digest(State(self.shared.clone())).await;
-            let requests = self.fake.requests.lock().unwrap();
-            assert_eq!(requests.len(), before + 1, "exactly one model call");
-            (status, body, requests[before].1.clone())
-        }
-    }
+    use crate::test_support::{
+        Harness, KEY, NOW, account_mail, invoice, invoice_workflow, outcome, receipt,
+        receipt_workflow,
+    };
 
     fn facts_of(request: &Value) -> Value {
         let user = request["messages"][1]["content"].as_str().unwrap();
         serde_json::from_str(user.split_once('\n').unwrap().1).unwrap()
-    }
-
-    pub(crate) fn account_mail(
-        id: &str,
-        subject: &str,
-        received: OffsetDateTime,
-        body: &str,
-    ) -> AccountMail {
-        AccountMail {
-            account_id: "account1".into(),
-            key: format!("rfc:{id}"),
-            mail: assistant::mail::Mail {
-                message_id: id.into(),
-                received_at: received,
-                sender: "billing@acme.test".into(),
-                subject: subject.into(),
-                body: body.into(),
-            },
-        }
-    }
-
-    pub(crate) fn invoice(vendor: &str, amount: f64) -> Value {
-        json!({"is_invoice": true, "is_payment_receipt": false, "amount": amount,
-            "currency": "EUR", "vendor": vendor, "due_date": null})
-    }
-
-    pub(crate) fn receipt(vendor: &str, amount: f64) -> Value {
-        json!({"is_invoice": false, "is_payment_receipt": true, "amount": amount,
-            "currency": "EUR", "vendor": vendor, "due_date": null})
-    }
-
-    pub(crate) fn invoice_workflow() -> Value {
-        json!({"id": "invoice", "name": "Factures", "kind": "invoice",
-            "schema": {"type": "object", "required": ["amount", "vendor"],
-                "properties": {"amount": {"type": "number"}, "vendor": {"type": "string"}}},
-            "steps": [
-                {"id": "notify", "when": null, "tool": "notify",
-                    "args": {"owner": "owner", "text": {"n0": "fields.vendor"}}},
-                {"id": "task", "when": null, "tool": "create_task",
-                    "args": {"title": "Payer la facture", "amount": {"n0": "fields.amount"},
-                        "vendor": {"n0": "fields.vendor"}}}]})
-    }
-
-    pub(crate) fn receipt_workflow() -> Value {
-        json!({"id": "receipt", "name": "Reçus", "kind": "receipt",
-            "schema": {"type": "object", "required": ["task_id"],
-                "properties": {"task_id": {"type": "string"}}},
-            "steps": [{"id": "done", "when": "fields.task_id != ''", "tool": "complete_task",
-                "args": {"task_id": {"n0": "fields.task_id"}}}]})
     }
 
     #[tokio::test]
@@ -260,14 +129,14 @@ pub(crate) mod tests {
         assert_eq!(
             h.run("invoice", json!({"amount": 5, "vendor": "Manuel"}))
                 .await,
-            StatusCode::OK
+            Ok(())
         );
 
         h.at(NOW);
         let (status, body, sent) = h
             .digest("Hier, une facture Acme a été lue et réglée.")
             .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(status, Ok(()), "{body}");
         assert_eq!(
             body["summary"],
             "Hier, une facture Acme a été lue et réglée."
@@ -359,13 +228,13 @@ pub(crate) mod tests {
                 assert_eq!(
                     h.run("invoice", json!({"amount": 1, "vendor": vendor}))
                         .await,
-                    StatusCode::OK
+                    Ok(())
                 );
             }
         }
         let h = Harness::new(&path, NOW).await;
         let (status, _, sent) = h.digest("Résumé").await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, Ok(()));
         let facts = facts_of(&sent);
         let vendors: Vec<_> = facts["tasks_opened"]
             .as_array()
@@ -390,9 +259,8 @@ pub(crate) mod tests {
         // Approved after the reads, the workflow acts on the saved mail only through replay.
         h.at(NOW - Duration::hours(3));
         h.approve(invoice_workflow()).await;
-        let (status, Json(body)) =
-            mail::replay(State(h.shared.clone()), axum::body::Bytes::new()).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = outcome(h.app.replay(b""));
+        assert_eq!(status, Ok(()), "{body}");
         assert_eq!(body["runs"], 1);
         h.at(NOW);
         let (_, _, sent) = h.digest("Résumé").await;
@@ -426,7 +294,7 @@ pub(crate) mod tests {
             .run("invoice", json!({"amount": 9, "vendor": "Perdu"}))
             .await;
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(status, Err(ErrorKind::Internal));
         h.at(NOW);
         let (_, _, sent) = h.digest("Résumé").await;
         let facts = facts_of(&sent);
@@ -453,7 +321,7 @@ pub(crate) mod tests {
         // Upgraded two hours ago: the log only covers the last two hours of the window.
         let h = Harness::new(&path, NOW - Duration::hours(2)).await;
         let (status, _, sent) = h.digest("Résumé").await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, Ok(()));
         let facts = facts_of(&sent);
         assert_eq!(facts["history_complete"], false);
         assert_eq!(facts["tracking_since"], "2026-12-09T06:00:00Z");
@@ -467,18 +335,18 @@ pub(crate) mod tests {
         let h = Harness::new(&dir.path().join("s.sqlite3"), NOW).await;
         // An answer echoing the key is refused; the request is still shown.
         let (status, body, sent) = h.digest(&format!("voici {KEY}")).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(status, Err(ErrorKind::BadGateway));
         assert!(body["error"].as_str().unwrap().contains("confidentielle"));
         assert_eq!(body["sent_to_model"], sent);
         assert!(!body.to_string().contains(KEY));
         let (status, body, _) = h.digest("  ").await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(status, Err(ErrorKind::BadGateway));
         assert!(body["error"].as_str().unwrap().contains("vide"));
 
-        let mut shared = h.shared.clone();
-        shared.model = None;
-        let (status, Json(body)) = digest(State(shared)).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let mut app = h.app.clone();
+        app.model = None;
+        let (status, body) = outcome(app.digest().await);
+        assert_eq!(status, Err(ErrorKind::Unavailable));
         assert_eq!(body["error"], "Aucun modèle configuré.");
     }
 }

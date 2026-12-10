@@ -254,13 +254,27 @@ dependencies = [
 name = "assistant-poc"
 version = "0.1.0"
 dependencies = [
+ "assistant-poc-app",
+ "assistant-poc-model",
+ "assistant-poc-store",
+ "axum",
+ "reqwest",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+]
+
+[[package]]
+name = "assistant-poc-app"
+version = "0.1.0"
+dependencies = [
  "assistant",
  "assistant-poc-engine",
  "assistant-poc-mail",
  "assistant-poc-model",
  "assistant-poc-store",
- "axum",
- "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

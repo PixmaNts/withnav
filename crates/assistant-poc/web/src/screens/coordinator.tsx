@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import {
-  ArrowClockwiseIcon, CaretDownIcon, ChatCircleTextIcon, CheckCircleIcon, EnvelopeSimpleIcon, FlowArrowIcon, PaperPlaneRightIcon,
-  FileTextIcon, PencilSimpleIcon, QuestionIcon, ShieldWarningIcon, SparkleIcon, StopIcon, WarningCircleIcon, WarningIcon, WifiSlashIcon, XCircleIcon,
+  ArrowClockwiseIcon, CaretDownIcon, ChatCircleTextIcon, CheckCircleIcon, EnvelopeSimpleIcon, FilePlusIcon, FlowArrowIcon, PaperPlaneRightIcon,
+  PencilSimpleIcon, QuestionIcon, ShieldWarningIcon, SparkleIcon, StopIcon, TerminalIcon, WarningCircleIcon, WarningIcon, WifiSlashIcon, XCircleIcon,
 } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -9,9 +9,14 @@ import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import { Markdown } from "../lib/markdown"
 import { useStore } from "../store"
-import { useCoordinator, type Link } from "../coordinator/store"
-import { approvable, hasOutput, type Block, type OwnerItem, type PermissionBlock, type PermissionOption, type ProposalBlock, type ToolBlock, type TurnItem } from "../coordinator/model"
-import { Loading, More, Pill, RuleSentence, Spinner, StatusLine, WorkflowSteps, plural, pretty, stamp } from "../ui"
+import { Loading, More, Pill, RuleSentence, Spinner, StatusLine, WorkflowSteps, plural, pretty } from "../ui"
+import type { Note } from "../store"
+import { HttpError, permissionAnswerError, withnav, type PermissionDecision } from "../withnav/client"
+import type { Connection } from "../withnav/connection"
+import { proposalOf, type ToolProposal } from "../withnav/proposal"
+import { openPermissions, type Item, type Permission, type SessionView, type ToolCall, type Turn } from "../withnav/reducer"
+import { toolLine } from "../withnav/toolText"
+import { useSessionStream, type StreamStatus } from "../withnav/useSessionStream"
 
 /** Three starting points, one per kind of request; a click fills the composer, sending stays the owner's act. */
 export const EXAMPLES = [
@@ -20,48 +25,87 @@ export const EXAMPLES = [
   { icon: FlowArrowIcon, label: "Un workflow", text: "Quand un mail est une facture, crée une tâche avec le fournisseur et le montant." },
 ] as const
 
-const OPTION_LABEL: Record<PermissionOption, string> = { allow_once: "Autoriser une fois", allow_always: "Toujours autoriser", deny: "Refuser" }
-const DECISION_LABEL: Record<string, string> = { allow_once: "autorisé une fois", allow_always: "toujours autorisé", deny: "refusé" }
+/** A message this tab sent and the stream has not shown yet: removed when its message.received arrives. */
+type Outgoing = { key: number; text: string; status: "sending" | "unknown"; note: string; seen: number }
+
+const countOwner = (view: SessionView, text: string) => view.items.filter((i) => i.kind === "captain" && i.text === text).length
 
 /**
- * The Coordinator chat: a conversation with one agent that answers, and acts only through visible steps (tool calls,
- * permission cards, workflow proposals). Streamed text is never announced token by token: the conversation region has
- * no live region of its own, and one polite status line says when a turn starts, asks for something, and ends.
+ * The Coordinator chat over a WithNav session: the session's event stream, projected by the reducer copied from
+ * webui, rendered in the prototype's Moss look. Streamed text is never announced token by token: the conversation
+ * region is not a live region, one polite status line says when a turn runs, asks for something, and ends.
  */
-export function CoordinatorChat() {
-  const { chat, link, syncing, history, unreadableEvents, sending, sendError, notice, send, cancel, cancelling, resync } = useCoordinator()
+export function CoordinatorChat({ connection }: { connection: Connection }) {
+  const { view, status, error, reconnect } = useSessionStream(connection)
   const { app } = useStore()
   const [text, setText] = useState("")
-  const [error, setError] = useState("")
+  const [formError, setFormError] = useState("")
+  const [sending, setSending] = useState(false)
+  const [outgoing, setOutgoing] = useState<Outgoing[]>([])
+  const [notice, setNotice] = useState<Note | null>(null)
+  const [stopping, setStopping] = useState(false)
+  const seq = useRef(0)
   const input = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
-  const running = chat.running
-  const turns = chat.items.filter((x): x is TurnItem => x.kind === "assistant")
-  const last = turns[turns.length - 1]
-  const empty = history.status !== "loading" && chat.items.length === 0
+  const running = view.activity === "running"
+  const waiting = openPermissions(view)
+  const replaying = status === "connecting" && view.lastSeq === null
 
-  // Follows the newest text while the owner is at the bottom; scrolling up to read stops it until they come back.
+  // A sent message leaves the "outgoing" list once the stream shows it as the owner's message.
+  useEffect(() => {
+    setOutgoing((list) => {
+      const next = list.filter((o) => countOwner(view, o.text) <= o.seen)
+      return next.length === list.length ? list : next
+    })
+  }, [view])
+  useEffect(() => { if (!running) setStopping(false) }, [running])
   useLayoutEffect(() => {
     const el = scroller.current
     if (el && pinned.current) el.scrollTop = el.scrollHeight
-  }, [chat.items])
+  }, [view, outgoing])
 
-  const fill = (t: string) => { setText(t); setError(""); requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(t.length, t.length) }) }
+  const fill = (t: string) => { setText(t); setFormError(""); requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(t.length, t.length) }) }
   const submit = async () => {
     const t = text.trim()
-    if (!t) { setError("Écrivez un message avant d’envoyer."); input.current?.focus(); return }
-    if (sending || running?.certain) return
-    setError("")
+    if (!t) { setFormError("Écrivez un message avant d’envoyer."); input.current?.focus(); return }
+    if (sending) return
+    setFormError("")
+    setSending(true)
     pinned.current = true
-    if (await send(t)) setText("")
+    const key = ++seq.current
+    setOutgoing((l) => [...l, { key, text: t, status: "sending", note: "", seen: countOwner(view, t) }])
+    try {
+      const r = await withnav.send(connection, t)
+      setText("")
+      if (r?.accepted === false) setNotice({ tone: "bad", text: `Le serveur n’a pas accepté le message${r.notice ? ` : ${r.notice}` : "."}` })
+      else if (r?.notice) setNotice({ tone: "muted", text: r.notice })
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 0) {
+        // No complete answer: the message may be in the session. It is never resent on its own; the stream will show it if it arrived.
+        setText("")
+        setOutgoing((l) => l.map((o) => (o.key === key ? { ...o, status: "unknown", note: e.message } : o)))
+      } else {
+        setOutgoing((l) => l.filter((o) => o.key !== key))
+        setFormError(`Message non envoyé : ${e instanceof Error ? e.message : String(e)} Votre message est resté dans le champ.`)
+      }
+    } finally { setSending(false) }
+  }
+  const stop = async () => {
+    if (stopping) return
+    setStopping(true)
+    try {
+      await withnav.stop(connection)
+      setNotice({ tone: "muted", text: "Arrêt demandé. Le tour s’affichera arrêté quand le serveur le confirmera." })
+    } catch (e) {
+      setStopping(false)
+      setNotice({ tone: "bad", text: e instanceof HttpError && e.status === 0 ? `Arrêt : résultat inconnu. ${e.message}` : `Arrêt refusé : ${e instanceof Error ? e.message : String(e)}` })
+    }
   }
 
-  const pendingPermission = last?.blocks.find((b): b is PermissionBlock => b.kind === "permission" && b.state === "pending")
-  const status = !last ? "" : last.status === "running"
-    ? pendingPermission ? `Autorisation demandée : ${pendingPermission.summary || pendingPermission.tool}` : "Le coordinateur répond…"
-    : last.status === "failed" ? "Tour terminé en erreur" : "Réponse terminée"
+  const status_ = waiting.length ? `Autorisation demandée : ${waiting[0].tool}` : running ? "Le coordinateur répond…" : view.items.some((i) => i.kind === "turn") ? "Réponse terminée" : ""
   const noModel = app ? !app.model_configured : false
+  const empty = !replaying && view.items.length === 0 && outgoing.length === 0
 
   return (
     <div className="mx-auto flex h-full min-h-0 w-full max-w-3xl flex-col px-3 pt-3 pb-3 @lg:px-5 @3xl:px-6 @3xl:pt-5">
@@ -71,79 +115,67 @@ export function CoordinatorChat() {
           <h1 className="m-0 font-heading text-lead font-semibold tracking-tight">Coordinateur</h1>
           <p className="m-0 truncate text-meta text-muted-foreground @max-lg:hidden">Répond, cherche et agit pour vous. Toute action sensible attend votre accord ici.</p>
         </div>
-        <LinkBadge link={link} syncing={syncing} onRetry={() => void resync()} />
+        <LinkBadge status={status} onRetry={reconnect} />
       </header>
+      {noModel && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />Aucun modèle configuré pour le prototype.</p>}
+      {error && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]"><WifiSlashIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />{error}</p>}
 
-      {noModel && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />Aucun modèle configuré : le coordinateur ne pourra pas répondre.</p>}
-
-      <section ref={scroller} aria-label="Conversation avec le coordinateur" aria-busy={last?.status === "running"} tabIndex={0}
+      <section ref={scroller} aria-label="Conversation avec le coordinateur" aria-busy={running} tabIndex={0}
         onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96 }}
         className="relative -mx-1 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto rounded-lg px-1 py-3 outline-none [mask-image:linear-gradient(to_bottom,transparent,black_0.75rem,black_calc(100%-0.75rem),transparent)] focus-visible:ring-2 focus-visible:ring-ring/50">
-        {history.status === "loading" && chat.items.length === 0 ? <Loading rows={3} label="Lecture de la conversation" /> : <>
-          {history.status === "error" && (
-            <div role="alert" className="flex flex-col items-start gap-2 self-center rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]">
-              <span className="flex items-start gap-2"><WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive" />Historique illisible : {history.error} Les messages d’avant ne sont pas affichés.</span>
-              <Button variant="outline" size="sm" onClick={() => void resync()}><ArrowClockwiseIcon aria-hidden />Relire</Button>
-            </div>
-          )}
-          {(history.unreadable > 0 || unreadableEvents > 0) && (
-            <p className="m-0 self-center text-meta text-muted-foreground">
-              {history.unreadable > 0 && `${history.unreadable} élément${history.unreadable > 1 ? "s" : ""} de l’historique illisible${history.unreadable > 1 ? "s" : ""}, non affiché${history.unreadable > 1 ? "s" : ""}. `}
-              {unreadableEvents > 0 && `${unreadableEvents} événement${unreadableEvents > 1 ? "s" : ""} du flux illisible${unreadableEvents > 1 ? "s" : ""}, ignoré${unreadableEvents > 1 ? "s" : ""}.`}
-            </p>
-          )}
-          {empty ? <EmptyState onPick={fill} /> : chat.items.map((x) => x.kind === "owner" ? <OwnerBubble key={x.key} m={x} /> : <Turn key={x.key} t={x} />)}
-        </>}
+        {replaying ? <Loading rows={3} label="Lecture de la conversation" />
+          : empty ? <EmptyState onPick={fill} />
+            : <>
+              {view.items.map((item) => <ItemView key={item.key} item={item} view={view} connection={connection} />)}
+              {outgoing.map((o) => <OwnerBubble key={`o${o.key}`} text={o.text} pending={o.status} note={o.note} />)}
+            </>}
       </section>
-      <p role="status" className="sr-only">{status}</p>
+      <p role="status" className="sr-only">{status_}</p>
 
       <form className="mt-2 flex flex-col gap-1.5" noValidate onSubmit={(e) => { e.preventDefault(); void submit() }}>
         <Label htmlFor="coordinator-composer" className="sr-only">Message au coordinateur</Label>
-        <div className={cn("flex items-end gap-1.5 rounded-2xl border bg-card p-1.5 shadow-xs transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30", error && "border-destructive")}>
+        <div className={cn("flex items-end gap-1.5 rounded-2xl border bg-card p-1.5 shadow-xs transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30", formError && "border-destructive")}>
           <Textarea id="coordinator-composer" ref={input} name="message" value={text} rows={1} enterKeyHint="send"
-            aria-invalid={error ? true : undefined} aria-describedby={cn("coordinator-hint", (error || sendError) && "coordinator-error")}
-            onChange={(e) => { setText(e.target.value); if (error) setError("") }}
+            aria-invalid={formError ? true : undefined} aria-describedby={cn("coordinator-hint", formError && "coordinator-error")}
+            onChange={(e) => { setText(e.target.value); if (formError) setFormError("") }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit() } }}
-            placeholder={running?.certain ? "Le coordinateur répond… vous pouvez préparer la suite" : "Écrivez au coordinateur…"}
+            placeholder={running ? "Le coordinateur répond… votre message attendra la fin du tour" : "Écrivez au coordinateur…"}
             className="max-h-48 min-h-10 flex-1 resize-none border-0 bg-transparent px-2.5 py-2 text-body shadow-none focus-visible:ring-0 md:text-body dark:bg-transparent" />
           {running && (
-            <Button type="button" variant="outline" onClick={() => void cancel()} disabled={cancelling} aria-label="Arrêter le tour en cours" className="h-10 shrink-0 gap-1.5 rounded-xl px-3">
-              {cancelling ? <Spinner /> : <StopIcon aria-hidden weight="fill" className="text-destructive" />}<span aria-hidden>{cancelling ? "Arrêt…" : "Arrêter"}</span>
+            <Button type="button" variant="outline" onClick={() => void stop()} disabled={stopping} aria-label="Arrêter le tour en cours" className="h-10 shrink-0 gap-1.5 rounded-xl px-3">
+              {stopping ? <Spinner /> : <StopIcon aria-hidden weight="fill" className="text-destructive" />}<span aria-hidden>{stopping ? "Arrêt…" : "Arrêter"}</span>
             </Button>
           )}
-          {!running?.certain && (
-            <Button type="submit" aria-label="Envoyer le message" disabled={sending || !text.trim()} className="size-10 shrink-0 rounded-xl p-0">
-              {sending ? <Spinner /> : <PaperPlaneRightIcon aria-hidden weight="fill" />}
-            </Button>
-          )}
+          <Button type="submit" aria-label="Envoyer le message" disabled={sending || !text.trim()} className="size-10 shrink-0 rounded-xl p-0">
+            {sending ? <Spinner /> : <PaperPlaneRightIcon aria-hidden weight="fill" />}
+          </Button>
         </div>
-        {(error || sendError) && <p id="coordinator-error" role="alert" className="m-0 px-1 text-meta text-destructive [overflow-wrap:anywhere]">{error || sendError}</p>}
+        {formError && <p id="coordinator-error" role="alert" className="m-0 px-1 text-meta text-destructive [overflow-wrap:anywhere]">{formError}</p>}
         <StatusLine note={notice} className="px-1 text-meta" />
         <p id="coordinator-hint" className="m-0 px-1 text-meta text-muted-foreground">
           <span className="@max-xl:hidden">Entrée pour envoyer, Maj+Entrée pour aller à la ligne. </span>
-          {running?.certain ? "Un tour est en cours : arrêtez-le ou attendez sa fin pour envoyer." : running ? "Un tour tourne peut-être encore sur le serveur ; l’envoi vous le dira." : "Rien n’est fait sans trace : chaque action apparaît dans la conversation."}
+          {running ? "Un message envoyé maintenant sera traité au tour suivant." : "Rien n’est fait sans trace : chaque action apparaît dans la conversation."}
         </p>
       </form>
     </div>
   )
 }
 
-function LinkBadge({ link, syncing, onRetry }: { link: Link; syncing: boolean; onRetry: () => void }) {
-  if (syncing && link !== "closed") return <Pill tone="muted" icon={<Spinner className="size-3" />}>Synchronisation…</Pill>
-  if (link === "open") return <Pill tone="ok" className="gap-1.5"><span aria-hidden className="size-1.5 rounded-full bg-ok" />En direct</Pill>
-  if (link === "closed") return (
+function LinkBadge({ status, onRetry }: { status: StreamStatus; onRetry: () => void }) {
+  if (status === "live") return <Pill tone="ok" className="gap-1.5"><span aria-hidden className="size-1.5 rounded-full bg-ok" />En direct</Pill>
+  if (status === "ended" || status === "error") return (
     <span className="flex items-center gap-1.5">
-      <Pill tone="bad" icon={<WifiSlashIcon aria-hidden className="size-3.5" />}>Flux coupé</Pill>
+      <Pill tone={status === "error" ? "bad" : "muted"} icon={<WifiSlashIcon aria-hidden className="size-3.5" />}>{status === "error" ? "Flux refusé" : "Flux fermé"}</Pill>
       <Button variant="outline" size="sm" onClick={onRetry}><ArrowClockwiseIcon aria-hidden />Reconnecter</Button>
     </span>
   )
-  return <Pill tone={link === "reconnecting" ? "warn" : "muted"} icon={<Spinner className="size-3" />}>{link === "reconnecting" ? "Reconnexion…" : "Connexion…"}</Pill>
+  return <Pill tone={status === "reconnecting" ? "warn" : "muted"} icon={<Spinner className="size-3" />}>{status === "reconnecting" ? "Reconnexion…" : "Connexion…"}</Pill>
 }
 
 function EmptyState({ onPick }: { onPick: (t: string) => void }) {
   return (
     <div className="m-auto flex w-full max-w-2xl flex-col items-center gap-4 py-4 text-center @lg:gap-5 @lg:py-6">
-      <span aria-hidden className="coord-emblem grid size-14 @max-lg:hidden place-items-center rounded-2xl bg-nav/12 text-nav"><SparkleIcon weight="fill" className="size-7" /></span>
+      <span aria-hidden className="coord-emblem grid size-14 place-items-center rounded-2xl bg-nav/12 text-nav @max-lg:hidden"><SparkleIcon weight="fill" className="size-7" /></span>
       <div className="flex flex-col gap-1.5">
         <h2 className="m-0 font-heading text-title font-semibold tracking-tight">Que puis-je faire pour vous ?</h2>
         <p className="m-0 max-w-md text-muted-foreground">Posez une question, demandez une action sur vos mails, ou décrivez un workflow. Avant chaque action sensible, je vous demande ici.</p>
@@ -164,271 +196,315 @@ function EmptyState({ onPick }: { onPick: (t: string) => void }) {
   )
 }
 
-function OwnerBubble({ m }: { m: OwnerItem }) {
-  const at = stamp(m.at)
+function OwnerBubble({ text, pending, note }: { text: string; pending?: Outgoing["status"]; note?: string }) {
   return (
     <div className="coord-in flex max-w-[min(86%,36rem)] flex-col items-end gap-1 self-end">
-      <div className="rounded-2xl rounded-br-md bg-tint px-3.5 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{m.text}</div>
-      <span className="text-meta text-muted-foreground">
-        <span className="sr-only">Vous</span>
-        {m.status === "sending" ? "Envoi…" : at ? <time dateTime={at.iso}>{at.label}</time> : null}
-      </span>
-      {m.status === "unknown" && (
-        <p className="m-0 flex items-start gap-1.5 text-right text-meta text-warn [overflow-wrap:anywhere]"><QuestionIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" /><span>Statut inconnu : ce message a pu être reçu ou non. {m.note}</span></p>
+      <span className="sr-only">Vous :</span>
+      <div className={cn("rounded-2xl rounded-br-md bg-tint px-3.5 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]", pending && "opacity-75")}>{text}</div>
+      {pending === "sending" && <span className="text-meta text-muted-foreground">Envoi…</span>}
+      {pending === "unknown" && (
+        <p className="m-0 flex items-start gap-1.5 text-right text-meta text-warn [overflow-wrap:anywhere]"><QuestionIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" /><span>Statut inconnu : ce message a pu être reçu ou non. {note} Il n’est pas renvoyé automatiquement ; il apparaîtra ici s’il est arrivé.</span></p>
       )}
     </div>
   )
 }
 
-function Turn({ t }: { t: TurnItem }) {
-  const at = stamp(t.at)
-  const live = t.status === "running"
-  const lastText = [...t.blocks].reverse().find((b) => b.kind === "text")
+function ItemView({ item, view, connection }: { item: Item; view: SessionView; connection: Connection }) {
+  switch (item.kind) {
+    case "captain": return <OwnerBubble text={item.text} />
+    case "turn": return <TurnView turn={item} view={view} connection={connection} />
+    case "permission": {
+      const perm = view.permissions[item.requestId]
+      return perm ? <PermissionCard perm={perm} connection={connection} /> : null
+    }
+    case "notice": return <p className={cn("m-0 self-center rounded-md bg-muted px-3 py-1.5 text-meta [overflow-wrap:anywhere]", item.tone === "error" ? "text-destructive" : "text-muted-foreground")}>{item.text}</p>
+    // Other session lines (wake, beacon, subagent result, memory, goal) are shown as quiet notes, as text.
+    case "wake": case "beacon": case "subagent-result":
+      return <div className="self-center max-w-prose rounded-md border border-dashed px-3 py-2 text-meta text-muted-foreground"><Markdown text={item.text} className="coord-md" /></div>
+    case "remembered": return <p className="m-0 self-center text-meta text-muted-foreground">Mémorisé : {item.title}</p>
+    case "goal-note": return <p className="m-0 self-center text-meta text-muted-foreground">{item.text}</p>
+  }
+}
+
+function TurnView({ turn, view, connection }: { turn: Turn; view: SessionView; connection: Connection }) {
+  const live = turn.status === "running" || turn.status === "yielded"
+  const lastText = turn.parts.length - 1 - [...turn.parts].reverse().findIndex((p) => p.type === "text")
+  const hasOutput = turn.parts.length > 0
   return (
     <article aria-label="Réponse du coordinateur" className="coord-in grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-3">
       <span aria-hidden className="mt-0.5 grid size-7 place-items-center rounded-lg bg-nav/14 text-nav"><SparkleIcon weight="fill" className="size-4" /></span>
       <div className="flex min-w-0 flex-col gap-2.5">
         <span className="flex items-center gap-1.5 text-meta text-muted-foreground">
           <span className="font-medium text-foreground">Coordinateur</span>
-          {at && <>· <time dateTime={at.iso}>{at.label}</time></>}
-          {live && !t.stopping && <span className="ml-1 inline-flex items-center gap-1"><span className="coord-pulse size-1.5 rounded-full bg-ok" aria-hidden />en cours</span>}
+          {turn.status === "running" && <span className="ml-1 inline-flex items-center gap-1"><span className="coord-pulse size-1.5 rounded-full bg-ok" aria-hidden />en cours</span>}
+          {turn.status === "yielded" && <span className="ml-1">· attend votre réponse</span>}
         </span>
-        {t.blocks.map((b, i) => <BlockView key={blockKey(b, i)} b={b} live={live} streaming={live && b === lastText && i === t.blocks.length - 1} />)}
-        {live && !hasOutput(t) && <p className="shimmer m-0">Réfléchit…</p>}
-        {t.stopping && live && <p className="m-0 flex items-center gap-1.5 text-meta text-muted-foreground"><Spinner className="size-3.5" />Arrêt demandé, en attente du serveur…</p>}
-        {t.status === "failed" && (
+        {turn.parts.map((part, i) => {
+          switch (part.type) {
+            case "reasoning": {
+              const t = turn.reasoning[part.stepId]
+              return t ? <Reasoning key={`r${i}`} text={t} live={turn.status === "running"} /> : null
+            }
+            case "text": return <Markdown key={`t${i}`} text={part.text} className={cn("coord-md leading-relaxed [overflow-wrap:anywhere]", turn.status === "running" && i === lastText && i === turn.parts.length - 1 && "coord-streaming")} />
+            case "tools": return <ToolGroup key={`c${i}`} calls={part.calls.map((id) => view.tools[id]).filter((c): c is ToolCall => c !== undefined)} />
+            case "permission": {
+              const perm = view.permissions[part.requestId]
+              return perm ? <PermissionCard key={`p${i}`} perm={perm} connection={connection} /> : null
+            }
+            case "question": return (
+              <div key={`q${i}`} className="rounded-lg border bg-card px-3 py-2">
+                <p className="m-0 text-meta font-medium text-muted-foreground">Question</p>
+                <Markdown text={part.text} className="coord-md" />
+                <p className="m-0 mt-1 text-meta text-muted-foreground">Répondez dans le champ ci-dessous.</p>
+              </div>
+            )
+          }
+        })}
+        {live && !hasOutput && <p className="shimmer m-0">Réfléchit…</p>}
+        {turn.status === "error" && (
           <p className="m-0 flex items-start gap-1.5 rounded-md bg-destructive/8 px-3 py-2 text-meta text-destructive [overflow-wrap:anywhere]">
-            <WarningCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0" /><span>Tour interrompu : {t.error ?? "le serveur n’a pas donné de raison."}</span>
+            <WarningCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0" /><span>Tour en erreur : {turn.error || "le serveur n’a pas donné de raison."}</span>
           </p>
         )}
-        {t.partial && (
-          <p className="m-0 text-meta text-muted-foreground">
-            {live ? "Une partie de ce tour a pu manquer (connexion coupée, ou ouverte en cours de route). Il sera relu depuis l’historique à sa fin."
-              : "Une partie de ce tour a pu manquer : l’historique n’a pas pu le compléter."}
-          </p>
-        )}
+        {turn.status === "interrupted" && <p className="m-0 text-meta text-muted-foreground">Arrêté.</p>}
       </div>
     </article>
   )
 }
 
-const blockKey = (b: Block, i: number) => b.kind === "tool" ? `t:${b.call_id}` : b.kind === "permission" ? `p:${b.request_id}` : b.kind === "proposal" ? `w:${b.proposal_id}` : `x:${i}`
-
-function BlockView({ b, streaming, live }: { b: Block; streaming: boolean; live: boolean }) {
-  switch (b.kind) {
-    case "text": return <Markdown text={b.text} className={cn("coord-md leading-relaxed [overflow-wrap:anywhere]", streaming && "coord-streaming")} />
-    case "tool": return <ToolCall b={b} />
-    case "permission": return <PermissionCard b={b} turnLive={live} />
-    case "proposal": return <ProposalCard b={b} />
-  }
-}
-
-const TOOL_STATE: Record<ToolBlock["state"], { label: string; tone: "muted" | "ok" | "bad" | "warn" }> = {
-  running: { label: "En cours", tone: "muted" }, ok: { label: "Terminé", tone: "ok" }, error: { label: "Échec", tone: "bad" }, unfinished: { label: "Fin inconnue", tone: "warn" },
-}
-
-/** A tool call, folded to one line: what ran, why, and how it ended; arguments and output one click away. */
-function ToolCall({ b }: { b: ToolBlock }) {
-  const s = TOOL_STATE[b.state]
-  const icon = b.state === "running" ? <Spinner className="size-4 text-muted-foreground" />
-    : b.state === "ok" ? <CheckCircleIcon aria-hidden weight="fill" className="size-4 text-ok" />
-      : b.state === "error" ? <WarningCircleIcon aria-hidden weight="fill" className="size-4 text-destructive" />
-        : <QuestionIcon aria-hidden className="size-4 text-warn" />
-  const hasBody = b.result || b.excerpt || b.args !== undefined
+function Reasoning({ text, live }: { text: string; live: boolean }) {
   return (
-    <details className={cn("group rounded-lg border bg-card/70 text-meta", b.state === "error" && "border-destructive/40 bg-destructive/4")}>
+    <details className="more text-meta text-muted-foreground">
+      <summary className="inline-flex min-h-7 items-center gap-1 rounded text-accent-text">{live ? "Réflexion en cours" : "Raisonnement"}</summary>
+      <p className="m-0 mt-1 whitespace-pre-wrap border-l-2 border-border pl-3 [overflow-wrap:anywhere]">{text}</p>
+    </details>
+  )
+}
+
+const TOOL_STATE: Record<ToolCall["status"], { label: string; tone: "muted" | "ok" | "bad" | "warn" }> = {
+  running: { label: "En cours", tone: "muted" }, ok: { label: "Terminé", tone: "ok" }, error: { label: "Échec", tone: "bad" },
+  denied: { label: "Refusé", tone: "warn" }, interrupted: { label: "Interrompu", tone: "warn" },
+}
+
+function ToolGroup({ calls }: { calls: ToolCall[] }) {
+  return (
+    <div className="flex flex-col gap-2">
+      {calls.map((c) => {
+        const proposal = proposalOf(c)
+        return (
+          <div key={c.id} className="flex flex-col gap-2">
+            <ToolRow call={c} />
+            {proposal && <ProposalCard p={proposal} />}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/** A tool call, folded to one line (webui's toolLine: verb, target, short result); arguments and output one click away. */
+function ToolRow({ call }: { call: ToolCall }) {
+  const line = toolLine(call)
+  const s = TOOL_STATE[call.status]
+  const icon = call.status === "running" ? <Spinner className="size-4 text-muted-foreground" />
+    : call.status === "ok" ? <CheckCircleIcon aria-hidden weight="fill" className="size-4 text-ok" />
+      : call.status === "error" ? <WarningCircleIcon aria-hidden weight="fill" className="size-4 text-destructive" />
+        : <QuestionIcon aria-hidden className="size-4 text-warn" />
+  const failed = call.status === "error" && call.output
+  return (
+    <details className={cn("group rounded-lg border bg-card/70 text-meta", call.status === "error" && "border-destructive/40 bg-destructive/4")}>
       <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-1.5 hover:bg-muted/50 [&::-webkit-details-marker]:hidden">
         {icon}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 flex-col gap-0.5 @lg:flex-row @lg:items-baseline @lg:gap-2">
-            <span className="shrink-0 font-mono text-foreground">{b.name || "outil inconnu"}</span>
-            <span className="min-w-0 truncate text-muted-foreground">{b.summary}</span>
+            <span className="shrink-0 font-mono text-foreground">{line.verb}</span>
+            <span className="min-w-0 truncate text-muted-foreground">{line.target}</span>
           </span>
-          {/* A failure is read without unfolding: its reason sits on the folded line. */}
-          {b.state === "error" && b.result && <span className="min-w-0 text-destructive [overflow-wrap:anywhere]">{b.result}</span>}
+          {failed && <span className="min-w-0 text-destructive [overflow-wrap:anywhere]">{call.output!.split("\n")[0].slice(0, 200)}</span>}
         </span>
         <Pill tone={s.tone}>{s.label}</Pill>
         <CaretDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-180 motion-reduce:transition-none" />
       </summary>
       <div className="flex flex-col gap-2 border-t px-3 py-2.5">
-        {b.result && <p className={cn("m-0 [overflow-wrap:anywhere]", b.state === "error" && "text-destructive")}><span className="text-muted-foreground">Résultat : </span>{b.result}</p>}
-        {b.excerpt && (
+        {call.output ? (
           <figure className="m-0 flex flex-col gap-1">
-            <figcaption className="text-muted-foreground">Extrait de la sortie</figcaption>
-            <pre className="m-0 max-h-56 overflow-auto rounded-md bg-code p-2.5 font-mono whitespace-pre-wrap text-code-foreground [overflow-wrap:anywhere]">{b.excerpt}</pre>
+            <figcaption className="text-muted-foreground">Sortie de l’outil</figcaption>
+            <pre className="m-0 max-h-56 overflow-auto rounded-md bg-code p-2.5 font-mono whitespace-pre-wrap text-code-foreground [overflow-wrap:anywhere]">{call.output.length > 4000 ? `${call.output.slice(0, 4000)}\n…` : call.output}</pre>
           </figure>
-        )}
-        {b.args !== undefined && (
+        ) : <p className="m-0 text-muted-foreground">{call.status === "running" ? "En attente du résultat." : "Aucune sortie."}</p>}
+        {call.args !== undefined && (
           <More label="Arguments envoyés à l’outil">
-            <pre className="m-0 max-h-56 overflow-auto rounded-md bg-code p-2.5 font-mono whitespace-pre-wrap text-code-foreground [overflow-wrap:anywhere]">{pretty(b.args)}</pre>
+            <pre className="m-0 max-h-56 overflow-auto rounded-md bg-code p-2.5 font-mono whitespace-pre-wrap text-code-foreground [overflow-wrap:anywhere]">{pretty(call.args)}</pre>
           </More>
         )}
-        {!hasBody && <p className="m-0 text-muted-foreground">{b.state === "running" ? "En attente du résultat." : "Aucun détail transmis."}</p>}
       </div>
     </details>
   )
 }
 
+/** What the held call would do, as webui's PermissionCard preview: the command, or the path and the lines it writes. */
+function preview(perm: Permission): { title: string; path?: string; lines: { kind: "add" | "del" | "ctx"; text: string }[]; extra?: string } {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let args: any
+  try { args = JSON.parse(perm.arguments) } catch {
+    return { title: perm.tool, lines: [{ kind: "ctx", text: perm.arguments }], extra: "Arguments raccourcis par le serveur : l’appel complet n’est pas affiché." }
+  }
+  const s = (key: string) => (typeof args?.[key] === "string" ? (args[key] as string) : "")
+  const cap = (text: string) => text.split("\n").slice(0, 40)
+  switch (perm.tool) {
+    case "bash": return { title: "Exécuter une commande", lines: [{ kind: "ctx", text: `$ ${s("command")}` }] }
+    case "write": return { title: "Écrire un fichier", path: s("path"), lines: cap(s("content")).map((text) => ({ kind: "add", text: `+ ${text}` })) }
+    case "edit": return {
+      title: "Modifier un fichier", path: s("path"),
+      lines: [...cap(s("old_string")).map((text) => ({ kind: "del" as const, text: `- ${text}` })), ...cap(s("new_string")).map((text) => ({ kind: "add" as const, text: `+ ${text}` }))],
+    }
+    default: return { title: `Utiliser « ${perm.tool} »`, lines: [{ kind: "ctx", text: JSON.stringify(args, null, 2) }] }
+  }
+}
+const PERM_ICON = { write: FilePlusIcon, edit: PencilSimpleIcon, bash: TerminalIcon } as const
+const REJECT_MAX = 2048
+
 /**
- * A permission the coordinator asks for. Buttons live only while the request is pending and nothing is on its way; a
- * 204 says the server took the choice, and the card says "decided" only when permission.resolved confirms it.
+ * A permission the session waits on. Only an explicit click answers it, once, bound to its call and turn. The server's
+ * accept is not the decision: the card says decided when permission.resolved arrives. A lost answer is never resent on
+ * its own; "Renvoyer" is the owner's own click (the server refuses a second answer as stale).
  */
-function PermissionCard({ b, turnLive }: { b: PermissionBlock; turnLive: boolean }) {
-  const { decide } = useCoordinator()
+function PermissionCard({ perm, connection }: { perm: Permission; connection: Connection }) {
+  const [sending, setSending] = useState<PermissionDecision | null>(null)
+  const [sent, setSent] = useState<PermissionDecision | null>(null)
+  const [unknown, setUnknown] = useState<PermissionDecision | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [closed, setClosed] = useState(false)
+  const [message, setMessage] = useState("")
   const status = useRef<HTMLDivElement>(null)
-  const prev = useRef(b.state)
-  useEffect(() => {
-    // The buttons vanish once the choice is sent: focus moves to what the card now says, not to the page's start.
-    if (prev.current === "sending" && b.state !== "sending" && b.state !== "pending") status.current?.focus()
-    prev.current = b.state
-  }, [b.state])
-  const title = b.summary || (b.tool ? `Utiliser l’outil « ${b.tool} »` : "Action à autoriser")
-  const live = b.state === "pending" || b.state === "sending"
-  const titleId = `perm-${b.request_id}`
+  const view = preview(perm)
+  const Icon = PERM_ICON[perm.tool as keyof typeof PERM_ICON] ?? ShieldWarningIcon
+  const waiting = !perm.resolution
+  const live = waiting && !sent && !closed
+  const bytes = new TextEncoder().encode(message).length
+  useEffect(() => { if (!waiting) status.current?.focus({ preventScroll: true }) }, [waiting])
+  const answer = async (decision: PermissionDecision) => {
+    if (sending) return
+    setSending(decision)
+    setError(null)
+    setUnknown(null)
+    try {
+      const r = await withnav.answerPermission(connection, perm.requestId, decision, { callDigest: perm.callDigest, turnId: perm.turnId }, decision === "reject" ? message.trim() || undefined : undefined)
+      if (r && r.accepted === false) setError("Le serveur n’a pas accepté ce choix : rien n’a été autorisé par ce clic.")
+      else setSent(decision)
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 0) setUnknown(decision)
+      else if (e instanceof HttpError && e.status === 409) setClosed(true)
+      setError(permissionAnswerError(e))
+    } finally { setSending(null) }
+  }
+  const LABEL: Record<PermissionDecision, string> = { allow_once: "Autoriser une fois", allow_always: "Toujours autoriser", reject: "Refuser" }
+  const title = view.title
   return (
-    <article aria-labelledby={titleId} className={cn("flex flex-col gap-3 rounded-xl border p-4", live ? "border-warn/55 bg-warn/6 shadow-xs" : "bg-card")}>
+    <article aria-label={`Autorisation : ${perm.agent} veut utiliser ${perm.tool}`} className={cn("flex flex-col gap-3 rounded-xl border p-4", waiting ? "border-warn/55 bg-warn/6 shadow-xs" : "bg-card")}>
       <div className="flex flex-wrap items-center gap-2">
-        <ShieldWarningIcon aria-hidden weight="fill" className={cn("size-5", live ? "text-warn" : "text-muted-foreground")} />
-        <Pill tone={live ? "warn" : b.state === "resolved" ? "muted" : "warn"}>{live ? "Autorisation demandée" : b.state === "resolved" ? "Autorisation" : "Autorisation sans réponse confirmée"}</Pill>
-        {b.tool && <code className="rounded bg-muted px-1.5 font-mono text-meta text-muted-foreground">{b.tool}</code>}
+        <Icon aria-hidden className={cn("size-5", waiting ? "text-warn" : "text-muted-foreground")} />
+        <Pill tone={waiting ? "warn" : "muted"}>{waiting ? "Autorisation demandée" : "Autorisation"}</Pill>
+        <code className="rounded bg-muted px-1.5 font-mono text-meta text-muted-foreground">{perm.tool}</code>
       </div>
-      <h3 id={titleId} className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}</h3>
-      <PermissionDetailView b={b} />
-      {live ? (
-        b.options.length ? (
-          <>
-            <div className="grid grid-cols-1 gap-2 @md:flex @md:flex-wrap">
-              {b.options.map((o) => (
-                <Button key={o} variant={o === "allow_once" ? "default" : o === "deny" ? "destructive" : "outline"} disabled={b.state !== "pending"}
-                  onClick={() => void decide(b.request_id, o)} aria-label={`${OPTION_LABEL[o]} : ${title}`} className="min-h-10 pointer-coarse:min-h-11">
-                  {b.state === "sending" && b.chosen === o && <Spinner />}{OPTION_LABEL[o]}
-                </Button>
-              ))}
-            </div>
-            <ul className="m-0 flex list-none flex-col gap-0.5 p-0 text-meta text-muted-foreground">
-              {b.options.includes("allow_once") && <li><strong className="font-medium text-foreground">Une fois</strong> : seulement pour cette demande.</li>}
-              {b.options.includes("allow_always") && <li><strong className="font-medium text-foreground">Toujours</strong> : le serveur retient ce choix pour {b.tool ? <>l’outil <code className="font-mono">{b.tool}</code></> : "cet outil"} et ne redemandera plus.</li>}
-              {b.options.includes("deny") && <li><strong className="font-medium text-foreground">Refuser</strong> : l’action n’est pas faite ; le coordinateur en est informé.</li>}
-            </ul>
-            {b.state === "sending" && <p className="m-0 text-meta text-muted-foreground">Envoi de votre choix…</p>}
-            {b.error && <p role="alert" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{b.error}</p>}
-          </>
-        ) : <p className="m-0 text-meta text-destructive">Aucune option reconnue dans cette demande : impossible d’y répondre d’ici. Rien n’est autorisé.</p>
-      ) : (
-        <div ref={status} tabIndex={-1} role="status" className="flex flex-col gap-1 rounded-md bg-muted/60 px-3 py-2 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]">
-          {b.state === "submitted" && (turnLive
-            ? <span className="flex items-start gap-1.5"><Spinner className="mt-0.5 size-3.5 shrink-0" /><span>Choix envoyé : « {OPTION_LABEL[b.chosen!]} ». En attente de la confirmation du serveur.</span></span>
-            : <span className="flex items-start gap-1.5 text-warn"><QuestionIcon aria-hidden className="mt-0.5 size-4 shrink-0" /><span>Choix « {OPTION_LABEL[b.chosen!]} » reçu par le serveur, mais le tour s’est terminé sans confirmer la décision.</span></span>)}
-          {b.state === "resolved" && (
-            <span className="flex items-start gap-1.5 font-medium">
-              {b.decision === "deny" ? <WarningCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-muted-foreground" /> : <CheckCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-ok" />}
-              Décision enregistrée : {DECISION_LABEL[b.decision ?? ""] ?? `« ${b.decision} »`}.
-            </span>
-          )}
-          {b.state === "unknown" && <span className="flex items-start gap-1.5 text-warn"><QuestionIcon aria-hidden className="mt-0.5 size-4 shrink-0" /><span>Choix « {OPTION_LABEL[b.chosen!]} » : résultat inconnu. {b.error} Il n’est pas renvoyé automatiquement ; la carte se mettra à jour si le serveur le confirme.</span></span>}
-          {b.state === "closed" && <span>{b.error ?? "Aucune décision enregistrée : cette demande n’est plus active. Rien n’a été autorisé depuis cette page."}</span>}
-        </div>
-      )}
-    </article>
-  )
-}
-
-const STATUS_LABEL: Record<ProposalBlock["status"], { label: string; tone: "accent" | "ok" | "muted" | "warn" }> = {
-  pending: { label: "Changement à approuver", tone: "accent" }, approved: { label: "Approuvée", tone: "ok" },
-  refused: { label: "Refusée", tone: "muted" }, superseded: { label: "Remplacée", tone: "muted" }, unknown: { label: "Statut inconnu", tone: "warn" },
-}
-
-/**
- * A workflow proposal: the exact rule, its errors and its status as the server keeps it. Approve shows only on a
- * pending proposal with a readable workflow and no error; refuse on any pending one. A decision is sent once; a lost
- * answer is never resent, and the status is read again from the server.
- */
-function ProposalCard({ b }: { b: ProposalBlock }) {
-  const { proposalOps, decideProposal } = useCoordinator()
-  const op = proposalOps[b.proposal_id]
-  const sendingNow = op?.state === "sending"
-  const live = b.status === "pending" && op?.state !== "unknown"
-  const canApprove = approvable(b)
-  const title = b.workflow?.name ? String(b.workflow.name) : "Proposition sans workflow lisible"
-  const s = STATUS_LABEL[b.status]
-  const titleId = `prop-${b.proposal_id}`
-  const status = useRef<HTMLParagraphElement>(null)
-  const prev = useRef(b.status)
-  useEffect(() => {
-    // After this tab's decision the buttons go away: focus moves to the line that says what was recorded.
-    if (prev.current === "pending" && b.status !== "pending") status.current?.focus()
-    prev.current = b.status
-  }, [b.status])
-  return (
-    <article aria-labelledby={titleId} className={cn("flex flex-col gap-3 rounded-xl border bg-card p-4", live && "border-foreground/15 shadow-xs", live && !canApprove && "border-destructive/40")}>
-      <div className="flex flex-wrap items-center gap-2">
-        <FlowArrowIcon aria-hidden className="size-5 text-accent-text" />
-        <Pill tone={s.tone}>{s.label}</Pill>
-        {op?.state === "unknown" && <Pill tone="warn">Résultat inconnu</Pill>}
+      <h3 className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}{view.path && <span className="mt-0.5 block font-mono text-meta font-normal text-muted-foreground">{view.path}</span>}</h3>
+      {perm.reason && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{perm.reason}</p>}
+      <div className="max-h-56 overflow-auto rounded-md border bg-background/80 px-3 py-2 font-mono text-meta">
+        {view.lines.map((l, i) => <div key={i} className={cn("whitespace-pre-wrap [overflow-wrap:anywhere]", l.kind === "add" && "text-ok", l.kind === "del" && "text-destructive")}>{l.text || " "}</div>)}
       </div>
-      <h3 id={titleId} className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}</h3>
-      {b.explanation && <p className="m-0 text-muted-foreground [overflow-wrap:anywhere]">{b.explanation}</p>}
-      {b.errors.length > 0 && (
-        <div className="flex flex-col gap-1 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2">
-          <p className="m-0 flex items-center gap-1.5 font-medium text-destructive"><WarningIcon aria-hidden className="size-4" />{plural(b.errors.length, "erreur")} : approbation impossible</p>
-          <ul className="m-0 flex flex-col gap-0.5 pl-5 text-meta [overflow-wrap:anywhere]">{b.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>
-        </div>
-      )}
-      {b.workflow ? (
-        <>
-          <RuleSentence workflow={b.workflow} />
-          <More label={`Détails : règle exacte · ${plural(Array.isArray(b.workflow.steps) ? b.workflow.steps.length : 0, "étape")}`}>
-            <div className="rounded-lg border bg-background p-3 text-body text-foreground">
-              <WorkflowSteps workflow={b.workflow} />
-              <p className="mt-2 text-meta text-muted-foreground">Proposition n° <span className="font-mono">{b.proposal_id}</span> pour le serveur.</p>
-            </div>
-          </More>
-        </>
-      ) : <p className="m-0 text-muted-foreground">Le serveur n’a pas transmis de workflow lisible : cette proposition ne peut pas être approuvée d’ici.</p>}
+      {view.extra && <p className="m-0 text-meta text-muted-foreground">{view.extra}</p>}
+      {perm.scope.value && <p className="m-0 text-meta text-muted-foreground"><span>{perm.scope.kind === "origin" ? "Site" : "Dossier"} : </span><code className="font-mono [overflow-wrap:anywhere]">{perm.scope.value}</code></p>}
+      {waiting && perm.review && <ReviewLine review={perm.review} />}
       {live ? (
         <>
           <div className="grid grid-cols-1 gap-2 @md:flex @md:flex-wrap">
-            <Button onClick={() => void decideProposal(b.proposal_id, true)} disabled={!canApprove || sendingNow} aria-label={`Approuver : ${title}`} className="min-h-10 pointer-coarse:min-h-11">
-              {sendingNow && op.approve ? <Spinner /> : <CheckCircleIcon aria-hidden />}{sendingNow && op.approve ? "Envoi…" : "Approuver"}
-            </Button>
-            <Button variant="outline" onClick={() => void decideProposal(b.proposal_id, false)} disabled={sendingNow} aria-label={`Refuser : ${title}`} className="min-h-10 pointer-coarse:min-h-11">
-              {sendingNow && !op.approve ? <Spinner /> : <XCircleIcon aria-hidden />}{sendingNow && !op.approve ? "Envoi…" : "Refuser"}
-            </Button>
+            <Button disabled={!!sending} onClick={() => void answer("allow_once")} aria-label={`Autoriser une fois : ${title}`} className="min-h-10 pointer-coarse:min-h-11">{sending === "allow_once" && <Spinner />}Autoriser une fois</Button>
+            {perm.alwaysLabel !== undefined && <Button variant="outline" disabled={!!sending} onClick={() => void answer("allow_always")} aria-label={`Toujours autoriser : ${title}`} className="min-h-10 pointer-coarse:min-h-11">{sending === "allow_always" && <Spinner />}Toujours autoriser</Button>}
+            <Button variant="destructive" disabled={!!sending || bytes > REJECT_MAX} onClick={() => void answer("reject")} aria-label={`Refuser : ${title}`} className="min-h-10 pointer-coarse:min-h-11">{sending === "reject" && <Spinner />}Refuser</Button>
           </div>
-          {op?.state === "failed" && <p role="alert" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{op.note}</p>}
-          <p className="m-0 text-meta text-muted-foreground">{canApprove ? "Approuver active cette règle et l’enregistre, à la place de celle du même type. Ses outils sont simulés : rien n’est envoyé ni payé." : "Seul le refus est possible : la proposition n’est pas complète ou contient des erreurs."}</p>
+          {perm.alwaysLabel !== undefined && <p className="m-0 text-meta text-muted-foreground"><strong className="font-medium text-foreground">Toujours</strong> : {perm.alwaysLabel} — le serveur enregistre cette règle et ne redemandera plus.</p>}
+          <label className="flex flex-col gap-1 text-meta text-muted-foreground">
+            <span>Message avec le refus (facultatif)</span>
+            <input value={message} disabled={!!sending} onChange={(e) => setMessage(e.target.value)} aria-invalid={bytes > REJECT_MAX || undefined}
+              className="min-h-9 rounded-md border bg-background px-2.5 text-body text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30" />
+            {bytes > REJECT_MAX && <span className="text-destructive">Le message de refus doit faire au plus 2048 octets (UTF-8).</span>}
+          </label>
+          {unknown && (
+            <div role="alert" className="flex flex-col items-start gap-2 rounded-md bg-warn/10 px-3 py-2 text-meta text-warn">
+              <span>Choix « {LABEL[unknown]} » : résultat inconnu. {error} Il n’est pas renvoyé automatiquement ; la carte se mettra à jour si le serveur l’a reçu.</span>
+              <Button variant="outline" size="sm" onClick={() => void answer(unknown)} disabled={!!sending}>Renvoyer « {LABEL[unknown]} »</Button>
+            </div>
+          )}
+          {error && !unknown && <p role="alert" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{error}</p>}
         </>
+      ) : waiting ? (
+        <div role="status" className="rounded-md bg-muted/60 px-3 py-2 text-meta [overflow-wrap:anywhere]">
+          {closed ? <span>{error}</span> : <span className="flex items-start gap-1.5"><Spinner className="mt-0.5 size-3.5 shrink-0" />Choix envoyé : « {LABEL[sent!]} ». En attente de la confirmation du serveur.</span>}
+        </div>
       ) : (
-        <p ref={status} tabIndex={-1} role="status" className="m-0 flex items-start gap-1.5 rounded-md bg-muted/60 px-3 py-2 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]">
-          {op?.state === "unknown" ? <><QuestionIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" /><span>{op.note}</span></>
-            : b.status === "approved" ? <><CheckCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-ok" /><span>Approuvée : la règle est active. Voir les <a className="text-accent-text underline underline-offset-4" href="#workflows">workflows</a>.</span></>
-              : b.status === "refused" ? <><XCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span>Refusée : rien n’a changé dans les règles actives.</span></>
-                : b.status === "superseded" ? <span>Remplacée par une proposition plus récente : elle ne peut plus être approuvée.</span>
-                  : <span>Statut « inconnu » pour cette page : aucune action possible d’ici.</span>}
-        </p>
+        <div ref={status} tabIndex={-1} role="status" className="rounded-md bg-muted/60 px-3 py-2 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"><Outcome perm={perm} /></div>
       )}
     </article>
   )
 }
 
-const MODE_LABEL = { read: "Lecture", write: "Écriture" } as const
+function ReviewLine({ review }: { review: NonNullable<Permission["review"]> }) {
+  const text = review.state === "reviewing" ? "La métacognition examine la demande…" : review.state === "wait" ? "La métacognition vous laisse décider." : review.state === "held" ? "Gardée pour vous : l’examen s’est arrêté." : review.state === "unavailable" ? "Pas d’examen automatique : à vous de décider." : ""
+  if (!text) return null
+  return <p className="m-0 text-meta text-muted-foreground">{text}{review.conclusion ? ` ${review.conclusion}` : ""}</p>
+}
 
-/** What the permission is about: a file and its access mode for file.access, else the text or JSON the server sent. */
-function PermissionDetailView({ b }: { b: PermissionBlock }) {
-  const d = b.detail
-  switch (d.kind) {
-    case "none": return null
-    case "file": return (
-      <div className={cn("flex flex-col gap-1.5 rounded-md border bg-background/80 px-3 py-2", d.mode === "write" && "border-destructive/40")}>
-        <span className="flex flex-wrap items-center gap-2 text-meta">
-          {d.mode === "write" ? <PencilSimpleIcon aria-hidden className="size-4 text-destructive" /> : <FileTextIcon aria-hidden className="size-4 text-muted-foreground" />}
-          <Pill tone={d.mode === "write" ? "bad" : "muted"}>{MODE_LABEL[d.mode]}</Pill>
-          <span className="text-muted-foreground">{d.mode === "write" ? "le fichier peut être créé ou modifié" : "le contenu du fichier est lu, rien n’est modifié"}</span>
-        </span>
-        <code className="block font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{d.path}</code>
-      </div>
-    )
-    case "text": return <p className="m-0 rounded-md border bg-background/80 px-3 py-2 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{d.text}</p>
-    case "json": return <pre className="m-0 max-h-56 overflow-auto rounded-md border bg-background/80 px-3 py-2 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{pretty(d.value)}</pre>
+/** How the request ended, in the words of webui's Outcome. */
+function Outcome({ perm }: { perm: Permission }) {
+  const ok = (t: string) => <span className="flex items-start gap-1.5 font-medium"><CheckCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-ok" />{t}</span>
+  const no = (t: string) => <span className="flex items-start gap-1.5 font-medium"><XCircleIcon aria-hidden weight="fill" className="mt-0.5 size-4 shrink-0 text-destructive" />{t}</span>
+  if (perm.approvedBy === "metacognition" && perm.resolution?.startsWith("allow")) return ok("Autorisé une fois par la métacognition.")
+  switch (perm.resolution) {
+    case "allow_once": return ok("Autorisé une fois.")
+    case "allow_folder": return ok(`Autorisé pour ce ${perm.scope.kind === "origin" ? "site" : "dossier"}.`)
+    case "allow_always": return perm.alwaysSaved === false ? no(`Règle « toujours » non enregistrée : ${perm.message ?? "erreur inconnue"} ; exécuté une fois.`) : ok("Toujours autorisé.")
+    case "allow_skill_machine": return ok("Script de ce skill autorisé sur cette machine.")
+    case "allow_config_session": return ok("Configuration WithNav autorisée pour cette session.")
+    case "reject": case "deny": return no(`Refusé.${perm.message && perm.message !== "the user denied this tool call" ? ` ${perm.message}` : " Le coordinateur cherche une autre voie."}`)
+    case "cancelled": return <span>Annulée : le tour s’est arrêté avant une réponse. Rien n’a été autorisé.</span>
+    case "expired": return <span>Expirée : la session a redémarré. Rien n’a été autorisé.</span>
+    default: return <span>Fin : « {perm.resolution} ».</span>
   }
+}
+
+/**
+ * A workflow proposal read from a tool result. Read-only for now: which tool carries it and how a decision reaches the
+ * prototype's /api/approve and /api/refuse are not settled, so nothing here approves or refuses.
+ */
+function ProposalCard({ p }: { p: ToolProposal }) {
+  const title = p.workflow?.name ? String(p.workflow.name) : "Proposition sans workflow lisible"
+  return (
+    <article aria-label={`Proposition de workflow : ${title}`} className="flex flex-col gap-3 rounded-xl border bg-card p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <FlowArrowIcon aria-hidden className="size-5 text-accent-text" />
+        <Pill tone="accent">Proposition de workflow</Pill>
+        <Pill tone="muted">Lecture seule</Pill>
+      </div>
+      <h3 className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}</h3>
+      {p.explanation && <p className="m-0 text-muted-foreground [overflow-wrap:anywhere]">{p.explanation}</p>}
+      {p.errors.length > 0 && (
+        <div className="flex flex-col gap-1 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2">
+          <p className="m-0 flex items-center gap-1.5 font-medium text-destructive"><WarningIcon aria-hidden className="size-4" />{plural(p.errors.length, "erreur")}</p>
+          <ul className="m-0 flex flex-col gap-0.5 pl-5 text-meta [overflow-wrap:anywhere]">{p.errors.map((e, i) => <li key={i}>{e}</li>)}</ul>
+        </div>
+      )}
+      {p.workflow ? (
+        <>
+          <RuleSentence workflow={p.workflow} />
+          <More label={`Détails : règle exacte · ${plural(Array.isArray(p.workflow.steps) ? p.workflow.steps.length : 0, "étape")}`}>
+            <div className="rounded-lg border bg-background p-3 text-body text-foreground">
+              <WorkflowSteps workflow={p.workflow} />
+              <p className="mt-2 text-meta text-muted-foreground">Proposition n° <span className="font-mono">{p.proposalId}</span> pour le serveur.</p>
+            </div>
+          </More>
+        </>
+      ) : <p className="m-0 text-muted-foreground">Aucun workflow lisible dans ce résultat.</p>}
+      <p className="m-0 rounded-md bg-muted/60 px-3 py-2 text-meta text-muted-foreground">L’approbation depuis la conversation n’est pas encore reliée : rien ne s’active d’ici. Voir les <a className="text-accent-text underline underline-offset-4" href="#workflows">workflows</a>.</p>
+    </article>
+  )
 }

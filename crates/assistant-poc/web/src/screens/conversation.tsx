@@ -9,11 +9,16 @@ import type { ConversationLine } from "../api"
 import { useStore, type Card, type Msg } from "../store"
 import { BusyElsewhere, Divider, Loading, More, Pill, RuleSentence, Spinner, Unverified, WorkflowSteps, plural, stamp } from "../ui"
 import { CoordinatorChat } from "./coordinator"
+import { useConnection } from "../withnav/connection"
 
-/** The Coordinator chat on a server that lists "coordinator" in its capabilities; the proposal chat otherwise. */
+/**
+ * The Coordinator chat when the server lists "coordinator" and a WithNav session connection is set; the proposal chat
+ * otherwise. No connection is set in the shipped page yet (see withnav/connection.ts), so it shows the proposal chat.
+ */
 export function Conversation() {
   const { app } = useStore()
-  return hasCoordinator(app?.capabilities) ? <CoordinatorChat /> : <ProposalChat />
+  const connection = useConnection()
+  return hasCoordinator(app?.capabilities) && connection ? <CoordinatorChat connection={connection} /> : <ProposalChat />
 }
 
 /** Only the capabilities list decides: no OPTIONS check, so an older server never gets a request it doesn't know. */

@@ -1,0 +1,373 @@
+// @vitest-environment jsdom
+/// <reference types="node" />
+import { readFileSync } from "node:fs"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { App } from "../app"
+import { Markdown, safeHref } from "../lib/markdown"
+import { setConnection } from "./connection"
+import { BACKOFF } from "./sse"
+import {
+  ASK, FINAL, MockStream, OPENING, PROPOSAL_OUTPUT, STEP, TURN, WRITE_ARGS, afterPermission, agentState, envelope, frame, ownerMessage, permissionRequested,
+  permissionResolved, scenario, sessionStart, textDelta, toolPost, toolPre, turnEnd, turnStart,
+} from "./mock"
+import type { Envelope } from "./types"
+
+// ── Fake prototype + WithNav servers ────────────────────────────────────────────────────────────────────────────
+
+type Call = { method: string; path: string; body: string | null; headers: Headers }
+type Reply = { status: number; body?: unknown } | "network"
+let calls: Call[] = []
+let stream: MockStream
+let streamStatus = 200
+const S = "/v1/sessions/S"
+const STATE = { workflows: [], outbox: [], tasks: [], trace: [], mails: [], model_configured: true, capabilities: ["conversation", "coordinator"] }
+
+function serve(extra?: (c: Call) => Reply | undefined, state: object = STATE) {
+  calls = []
+  stream = new MockStream()
+  streamStatus = 200
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://127.0.0.1")
+    const c: Call = { method: init?.method ?? "GET", path: url.pathname, body: typeof init?.body === "string" ? init.body : null, headers: new Headers(init?.headers) }
+    calls.push(c)
+    const e = extra?.(c)
+    if (e === "network") throw new TypeError("Failed to fetch")
+    if (e) return new Response(e.body === undefined ? null : JSON.stringify(e.body), { status: e.status })
+    if (c.path === `${S}/events`) return stream.respond(init, streamStatus)
+    const r = c.path === "/api/state" ? { status: 200, body: state }
+      : c.path === "/api/conversation" ? { status: 200, body: { messages: [] } }
+        : c.path === `${S}/messages` ? { status: 200, body: { command_id: "C", accepted: true, actor_state: "running" } }
+          : c.path === `${S}/stop` ? { status: 200, body: { accepted: true, actor_state: "idle" } }
+            : c.path.startsWith(`${S}/permissions/`) ? { status: 200, body: { accepted: true } }
+              : { status: 404, body: undefined }
+    return new Response(r.body === undefined ? "" : JSON.stringify(r.body), { status: r.status })
+  }))
+}
+const posts = (rest?: string) => calls.filter((c) => c.method === "POST" && (rest === undefined || c.path === `${S}${rest}` || c.path === rest))
+// The recorded server streams at the repository root (the tests run from crates/assistant-poc/web).
+const fixture = (name: string) => readFileSync(`${process.cwd()}/../../../tests/fixtures/events/${name}`, "utf8")
+
+beforeEach(() => {
+  location.hash = ""
+  Element.prototype.scrollIntoView = () => {}
+  // jsdom never runs animation frames; the stream hook batches envelopes per frame, so a frame is a timer here.
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => setTimeout(() => cb(performance.now()), 0) as unknown as number)
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => clearTimeout(id))
+  BACKOFF.startMs = 5
+  BACKOFF.maxMs = 20
+  // The connection is injected, never guessed: here with a test credential to prove it is what the requests carry.
+  setConnection({ base: "", sessionId: "S", headers: () => ({ authorization: "Bearer test-token" }) })
+})
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); setConnection(null) })
+
+const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)) })
+async function openChat(initial: Envelope[] = [envelope(0, "session.start", sessionStart())]) {
+  location.hash = "conversation"
+  render(<App />)
+  await screen.findByRole("heading", { name: "Coordinateur" })
+  await waitFor(() => expect(stream.open).toBe(true))
+  await push(...initial)
+}
+const push = async (...es: Envelope[]) => { await act(async () => { stream.send(...es) }); await settle() }
+const composer = () => screen.getByLabelText("Message au coordinateur") as HTMLTextAreaElement
+const log = () => screen.getByRole("region", { name: "Conversation avec le coordinateur" })
+const body = (c: Call) => JSON.parse(c.body ?? "null")
+
+// ── Gate ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe("Coordinator chat: when it shows", () => {
+  it("keeps the proposal chat without a connection, even when the server lists coordinator", async () => {
+    setConnection(null)
+    serve()
+    location.hash = "conversation"
+    render(<App />)
+    await screen.findByRole("heading", { name: "Conversation" })
+    await settle()
+    expect(calls.some((c) => c.path.startsWith("/v1/"))).toBe(false)
+  })
+
+  it("keeps the proposal chat when the server doesn't list coordinator, connection or not", async () => {
+    serve(undefined, { ...STATE, capabilities: ["conversation"] })
+    location.hash = "conversation"
+    render(<App />)
+    await screen.findByRole("heading", { name: "Conversation" })
+    await settle()
+    expect(calls.some((c) => c.path.startsWith("/v1/"))).toBe(false)
+  })
+})
+
+// ── Wire ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe("Coordinator chat: WithNav event stream", () => {
+  it("follows the session's events with the connection's headers and renders a recorded server stream", async () => {
+    serve()
+    location.hash = "conversation"
+    render(<App />)
+    await waitFor(() => expect(stream.open).toBe(true))
+    expect(stream.requests[0]).toEqual({ lastEventId: null, accept: "text/event-stream", authorization: "Bearer test-token" })
+    await act(async () => stream.push(fixture("permission-denied.sse")))
+    await settle()
+    expect(log().textContent).toContain("Edit README.md")
+    expect(log().textContent).toContain("Refusé.")
+    expect(log().textContent).toContain("Partial: README.md now starts with # scratch workspace")
+    expect(screen.queryByRole("button", { name: /^Autoriser une fois/ })).toBeNull()
+  })
+
+  it("parses a recorded stream sent in 5-byte pieces with CRLF line ends", async () => {
+    serve()
+    await openChat([])
+    const bytes = new TextEncoder().encode(fixture("write-file.sse").replace(/\n/g, "\r\n"))
+    await act(async () => { for (let i = 0; i < bytes.length; i += 5) stream.pushBytes(bytes.slice(i, i + 5)) })
+    await settle()
+    expect(within(log()).getAllByText("write").length).toBeGreaterThan(0)
+    expect(screen.getByText("Réponse terminée", { selector: "[role=status]" })).toBeTruthy()
+  })
+
+  it("reconnects from the last seq after a drop and drops the replayed overlap", async () => {
+    serve()
+    const start = scenario().slice(0, 6)
+    await openChat(start)
+    const last = start[start.length - 1].seq
+    await act(async () => stream.fail())
+    await waitFor(() => expect(stream.requests).toHaveLength(2))
+    expect(stream.requests[1].lastEventId).toBe(String(last))
+    await settle()
+    expect(screen.getByText("En direct")).toBeTruthy()
+    await push(...start.slice(-2), envelope(last + 1, "llm.delta", textDelta(" suite")))
+    expect(log().textContent).toContain(`${OPENING.slice(0, 16)} suite`)
+    expect(log().textContent?.split(OPENING.slice(0, 8)).length).toBe(2)
+  })
+
+  it("on a resync frame drops the view and rebuilds it from the full replay, without duplicates", async () => {
+    serve()
+    const all = scenario()
+    await openChat(all)
+    await act(async () => { stream.push("event: resync\ndata: {}\n\n"); stream.end() })
+    await waitFor(() => expect(stream.requests).toHaveLength(2))
+    expect(stream.requests[1].lastEventId).toBeNull()
+    await push(...all)
+    expect(within(log()).getAllByText(ASK)).toHaveLength(1)
+    expect(screen.getAllByRole("button", { name: /^Autoriser une fois/ })).toHaveLength(1)
+  })
+
+  it("says when the server refuses the stream and offers to reconnect", async () => {
+    serve()
+    streamStatus = 401
+    location.hash = "conversation"
+    render(<App />)
+    await screen.findByText("Flux refusé")
+    expect(screen.getByRole("alert").textContent).toContain("Accès refusé par le serveur WithNav (HTTP 401).")
+    streamStatus = 200
+    fireEvent.click(screen.getByRole("button", { name: "Reconnecter" }))
+    await waitFor(() => expect(stream.requests).toHaveLength(2))
+  })
+
+  it("closes a waiting permission as cancelled when the session ends (recorded stream)", async () => {
+    serve()
+    await openChat([])
+    await act(async () => stream.push(fixture("session-end-permission.sse")))
+    await settle()
+    expect(log().textContent).toContain("Annulée : le tour s’est arrêté avant une réponse. Rien n’a été autorisé.")
+    expect(screen.getByText("Flux fermé")).toBeTruthy()
+  })
+})
+
+// ── Conversation ────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe("Coordinator chat: conversation", () => {
+  it("shows three examples on an empty session; a click fills the composer and sends nothing", async () => {
+    serve()
+    await openChat()
+    const examples = within(log()).getAllByRole("button")
+    expect(examples).toHaveLength(3)
+    fireEvent.click(examples[2])
+    expect(composer().value).toContain("workflow".slice(0, 0) + "Quand un mail est une facture")
+    expect(posts()).toHaveLength(0)
+  })
+
+  it("sends on Enter only, with the WithNav message body, and shows the message once the stream does", async () => {
+    serve()
+    await openChat()
+    fireEvent.change(composer(), { target: { value: "Bonjour" } })
+    fireEvent.keyDown(composer(), { key: "Enter", shiftKey: true })
+    expect(posts()).toHaveLength(0)
+    fireEvent.keyDown(composer(), { key: "Enter" })
+    await settle()
+    const sent = posts("/messages")
+    expect(sent.map(body)).toEqual([{ target_actor_id: "agent:main", mode: "next-turn", content: [{ type: "text", text: "Bonjour" }] }])
+    expect(sent[0].headers.get("authorization")).toBe("Bearer test-token")
+    expect(composer().value).toBe("")
+    expect(log().textContent).toContain("Envoi…")
+    await push(envelope(1, "message.received", ownerMessage("Bonjour")))
+    expect(within(log()).getAllByText("Bonjour")).toHaveLength(1)
+    expect(log().textContent).not.toContain("Envoi…")
+  })
+
+  it("streams text, tools and a permission into one turn, without announcing every token", async () => {
+    serve()
+    await openChat(scenario())
+    expect(log().textContent).toContain(OPENING)
+    expect(log().getAttribute("aria-live")).toBeNull()
+    expect(within(log()).getByText("Échec")).toBeTruthy()
+    expect(log().textContent).toContain("Pièce jointe illisible : PDF protégé par mot de passe")
+    expect(document.body.textContent).toContain("Autorisation demandée : write")
+    expect(log().textContent).toContain(WRITE_ARGS.path)
+    expect(screen.getByRole("button", { name: /^Toujours autoriser/ })).toBeTruthy()
+    expect(log().textContent).toContain("Toujours pour ce dossier")
+  })
+
+  it("keeps the message when the server refuses it, and never resends a lost one", async () => {
+    let reply: Reply = { status: 503, body: { error: "service indisponible" } }
+    serve((c) => (c.path === `${S}/messages` ? reply : undefined))
+    await openChat()
+    fireEvent.change(composer(), { target: { value: "Encore" } })
+    fireEvent.keyDown(composer(), { key: "Enter" })
+    await settle()
+    expect(composer().value).toBe("Encore")
+    expect(screen.getByRole("alert").textContent).toContain("Message non envoyé : service indisponible (HTTP 503)")
+    reply = "network"
+    fireEvent.keyDown(composer(), { key: "Enter" })
+    await settle()
+    expect(log().textContent).toContain("Statut inconnu : ce message a pu être reçu ou non.")
+    expect(posts("/messages")).toHaveLength(2)
+    await push(envelope(1, "message.received", ownerMessage("Encore")))
+    expect(log().textContent).not.toContain("Statut inconnu")
+  })
+
+  it("stops a running turn on click, and shows it stopped only when the turn ends", async () => {
+    serve()
+    await openChat([envelope(0, "session.start", sessionStart()), envelope(1, "message.received", ownerMessage(ASK)), envelope(2, "turn.start", turnStart()), envelope(3, "agent.state", agentState("idle", "running")), envelope(4, "llm.delta", textDelta("Je cherche"))])
+    fireEvent.click(screen.getByRole("button", { name: "Arrêter le tour en cours" }))
+    await settle()
+    expect(posts("/stop")).toHaveLength(1)
+    expect(log().textContent).not.toContain("Arrêté.")
+    await push(envelope(5, "turn.end", turnEnd("interrupted")), envelope(6, "agent.state", agentState("running", "idle")))
+    expect(log().textContent).toContain("Arrêté.")
+    expect(screen.queryByRole("button", { name: "Arrêter le tour en cours" })).toBeNull()
+  })
+})
+
+// ── Permissions ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe("Coordinator chat: permissions", () => {
+  it("answers once on an explicit click, bound to its call and turn, and says decided only on permission.resolved", async () => {
+    serve()
+    const all = scenario()
+    await openChat(all)
+    expect(posts()).toHaveLength(0)
+    const once = screen.getByRole("button", { name: /^Autoriser une fois/ })
+    fireEvent.click(once)
+    fireEvent.click(once)
+    await settle()
+    expect(posts("/permissions/perm-1").map(body)).toEqual([{ decision: "allow_once", call_digest: "sha256:mock", turn_id: TURN }])
+    expect(log().textContent).toContain("En attente de la confirmation du serveur")
+    expect(log().textContent).not.toContain("Autorisé une fois.")
+    await push(...afterPermission(all.length))
+    expect(log().textContent).toContain("Autorisé une fois.")
+    expect(log().textContent).toContain("Voici ce que j’ai trouvé")
+  })
+
+  it("sends a refusal with its message, and blocks a message over 2048 bytes", async () => {
+    serve()
+    await openChat(scenario())
+    const input = screen.getByLabelText("Message avec le refus (facultatif)")
+    fireEvent.change(input, { target: { value: "é".repeat(1025) } })
+    expect(screen.getByRole("button", { name: /^Refuser/ }).hasAttribute("disabled")).toBe(true)
+    fireEvent.change(input, { target: { value: "Pas ce dossier" } })
+    fireEvent.click(screen.getByRole("button", { name: /^Refuser/ }))
+    await settle()
+    expect(posts("/permissions/perm-1").map(body)).toEqual([{ decision: "reject", message: "Pas ce dossier", call_digest: "sha256:mock", turn_id: TURN }])
+  })
+
+  it("closes a stale request on 409, and offers only an explicit resend after a lost answer", async () => {
+    let reply: Reply = { status: 409, body: { error: "stale", reason: "permission_stale" } }
+    serve((c) => (c.path.startsWith(`${S}/permissions/`) ? reply : undefined))
+    const all = scenario()
+    await openChat(all)
+    fireEvent.click(screen.getByRole("button", { name: /^Toujours autoriser/ }))
+    await settle()
+    expect(log().textContent).toContain("Cette demande n’attend plus de réponse")
+    expect(screen.queryByRole("button", { name: /^Autoriser une fois/ })).toBeNull()
+
+    cleanup()
+    reply = "network"
+    serve((c) => (c.path.startsWith(`${S}/permissions/`) ? reply : undefined))
+    await openChat(all)
+    fireEvent.click(screen.getByRole("button", { name: /^Autoriser une fois/ }))
+    await settle()
+    expect(log().textContent).toContain("Choix « Autoriser une fois » : résultat inconnu.")
+    await settle()
+    expect(posts("/permissions/perm-1")).toHaveLength(1)
+    reply = { status: 200, body: { accepted: true } }
+    fireEvent.click(screen.getByRole("button", { name: "Renvoyer « Autoriser une fois »" }))
+    await settle()
+    expect(posts("/permissions/perm-1")).toHaveLength(2)
+    await push(envelope(all.length, "permission.resolved", permissionResolved("perm-1", "allow_once", { approved_by: "captain" })))
+    expect(log().textContent).toContain("Autorisé une fois.")
+  })
+
+  it("words every resolution the server sends", async () => {
+    serve()
+    const req = (id: string) => envelope(0, "permission.requested", permissionRequested(id, "bash", { command: "ls" }))
+    const cases: [string, object, string][] = [
+      ["allow_folder", {}, "Autorisé pour ce dossier."],
+      ["allow_always", { always_saved: false, always_error: "disque plein" }, "Règle « toujours » non enregistrée : disque plein ; exécuté une fois."],
+      ["expired", {}, "Expirée : la session a redémarré. Rien n’a été autorisé."],
+      ["allow_once", { approved_by: "metacognition" }, "Autorisé une fois par la métacognition."],
+    ]
+    await openChat([envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart())])
+    let seq = 2
+    for (const [resolution, extra, text] of cases) {
+      const id = `p-${resolution}-${seq}`
+      await push({ ...req(id), seq: seq++ }, envelope(seq++, "permission.resolved", permissionResolved(id, resolution, extra)))
+      expect(log().textContent).toContain(text)
+    }
+  })
+})
+
+// ── Proposal ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe("Coordinator chat: workflow proposal", () => {
+  it("shows a proposal tool result as a read-only card, and never approves from the chat", async () => {
+    serve()
+    const all = scenario()
+    await openChat([...all, ...afterPermission(all.length)])
+    expect(screen.getByRole("article", { name: "Proposition de workflow : Tâche pour chaque facture" })).toBeTruthy()
+    expect(log().textContent).toContain("Quand un mail lu est classé facture")
+    expect(log().textContent).toContain("L’approbation depuis la conversation n’est pas encore reliée")
+    expect(screen.queryByRole("button", { name: /Approuver/ })).toBeNull()
+    expect(posts("/api/approve")).toHaveLength(0)
+    expect(posts("/api/refuse")).toHaveLength(0)
+  })
+
+  it("matches the result's shape only: a failed result or other JSON is a plain tool row", async () => {
+    serve()
+    await openChat([
+      envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
+      envelope(2, "tool.pre_call", toolPre("a", "x", {})), envelope(3, "tool.post_call", toolPost("a", "x", "error", PROPOSAL_OUTPUT)),
+      envelope(4, "tool.pre_call", toolPre("b", "y", {})), envelope(5, "tool.post_call", toolPost("b", "y", "ok", JSON.stringify({ workflow: {} }))),
+    ])
+    expect(screen.queryByRole("article", { name: /Proposition de workflow/ })).toBeNull()
+  })
+})
+
+// ── Markdown ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe("safe markdown", () => {
+  it("renders the subset as elements and never as HTML", () => {
+    const { container } = render(<Markdown text={"# Titre\n\n**gras** et *italique* et `code`\n\n- un\n- deux\n\n```\n<b>brut</b>\n```\n\n<script>alert(1)</script> <img src=x onerror=alert(1)>"} />)
+    expect(container.querySelector("strong")?.textContent).toBe("gras")
+    expect(container.querySelector("pre code")?.textContent).toBe("<b>brut</b>")
+    expect(container.querySelector("script, img, b")).toBeNull()
+    expect(container.textContent).toContain("<script>alert(1)</script>")
+  })
+  it("opens only http, https and mailto links, in a new tab without referrer", () => {
+    const { container } = render(<Markdown text={"[ok](https://acme.example/f) [js](javascript:alert(1)) [rel](/api/state)"} />)
+    expect([...container.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["https://acme.example/f"])
+    expect(container.querySelector("a")?.getAttribute("rel")).toBe("noopener noreferrer nofollow")
+    expect(safeHref("JAVASCRIPT:alert(1)")).toBeNull()
+  })
+})
+
+void FINAL; void STEP; void frame

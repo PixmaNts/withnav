@@ -1783,6 +1783,223 @@ mod tests {
         );
     }
 
+    /// One value of every [`ServerError`] variant. The `match` has no wildcard, so a new variant
+    /// fails to compile here until its wire bytes are pinned below.
+    fn every_server_error() -> Vec<ServerError> {
+        use crate::mcp::McpUiError as M;
+        let all = vec![
+            ServerError::SessionArchived {
+                session: "s1".into(),
+                reason: "moved".into(),
+            },
+            ServerError::ChildNotParked,
+            ServerError::ChildReadOnly,
+            ServerError::ShuttingDown,
+            ServerError::BudgetTopupLimit,
+            ServerError::SubagentCapacity { capacity: 3 },
+            ServerError::SubagentSettings("bad".into()),
+            ServerError::SessionTreeTooDeep {
+                session: "s1".into(),
+                max: 8,
+            },
+            ServerError::Bind(std::io::Error::other("taken")),
+            ServerError::SessionNotFound("s1".into()),
+            ServerError::InboxFull,
+            ServerError::SessionStopping,
+            ServerError::ResumeRequired,
+            ServerError::PermissionStale,
+            ServerError::SecretStale,
+            ServerError::SecretNotSaved,
+            ServerError::AttachmentStore,
+            ServerError::NonTextContent,
+            ServerError::NonLoopbackBind("0.0.0.0:1".parse().expect("address")),
+            ServerError::Config(crate::error::ConfigError::Invalid("x".into())),
+            ServerError::Model(crate::error::ProviderError::MissingApiKey),
+            ServerError::MalformedBody("x".into()),
+            ServerError::Mcp(M::InvalidRequest("bad")),
+            ServerError::Mcp(M::InvalidParams {
+                method: "tools/call",
+                detail: "d".into(),
+            }),
+            ServerError::Mcp(M::UnknownServer),
+            ServerError::Mcp(M::UnknownTool),
+            ServerError::Mcp(M::Unavailable),
+            ServerError::Mcp(M::Rejected {
+                method: "tools/call",
+                detail: "d".into(),
+            }),
+            ServerError::Mcp(M::InvalidResponse {
+                method: "tools/call",
+            }),
+            ServerError::Mcp(M::ResponseTooLarge { limit_mib: 4 }),
+            ServerError::Mcp(M::Timeout {
+                method: "tools/call",
+            }),
+            ServerError::NoContextWindow {
+                alias: "a".into(),
+                provider: "p".into(),
+                model: "m".into(),
+                models_path: "/m.json".into(),
+            },
+            ServerError::ModelIdentityChanged {
+                session: "s1".into(),
+                alias: "a".into(),
+                saved: "p/x".into(),
+                current: "p/y".into(),
+                models_path: "/m.json".into(),
+            },
+            ServerError::SavedResolutionInvalid {
+                session: "s1".into(),
+                reason: "r".into(),
+            },
+            ServerError::UnknownAgent {
+                agent: "x".into(),
+                available: "build".into(),
+            },
+            ServerError::SavedAgentUnavailable {
+                session: "s1".into(),
+                agent: "x".into(),
+                reason: "r".into(),
+            },
+            ServerError::UnknownVariant {
+                alias: "a".into(),
+                variant: "v".into(),
+                offered: "none".into(),
+            },
+            ServerError::DefaultVariantUnavailable {
+                alias: "a".into(),
+                variant: "v".into(),
+                models_path: "/m.json".into(),
+            },
+            ServerError::VariantUnavailable {
+                session: "s1".into(),
+                alias: "a".into(),
+                variant: "v".into(),
+                models_path: "/m.json".into(),
+            },
+            ServerError::VariantOfferUnknown {
+                alias: "a".into(),
+                variant: "v".into(),
+            },
+            ServerError::ImpossibleBudget {
+                alias: "a".into(),
+                reason: "r".into(),
+            },
+            ServerError::History("h".into()),
+        ];
+        for error in &all {
+            match error {
+                ServerError::SessionArchived { .. }
+                | ServerError::ChildNotParked
+                | ServerError::ChildReadOnly
+                | ServerError::ShuttingDown
+                | ServerError::BudgetTopupLimit
+                | ServerError::SubagentCapacity { .. }
+                | ServerError::SubagentSettings(_)
+                | ServerError::SessionTreeTooDeep { .. }
+                | ServerError::Bind(_)
+                | ServerError::SessionNotFound(_)
+                | ServerError::InboxFull
+                | ServerError::SessionStopping
+                | ServerError::ResumeRequired
+                | ServerError::PermissionStale
+                | ServerError::SecretStale
+                | ServerError::SecretNotSaved
+                | ServerError::AttachmentStore
+                | ServerError::NonTextContent
+                | ServerError::NonLoopbackBind(_)
+                | ServerError::Config(_)
+                | ServerError::Model(_)
+                | ServerError::MalformedBody(_)
+                | ServerError::Mcp(_)
+                | ServerError::NoContextWindow { .. }
+                | ServerError::ModelIdentityChanged { .. }
+                | ServerError::SavedResolutionInvalid { .. }
+                | ServerError::UnknownAgent { .. }
+                | ServerError::SavedAgentUnavailable { .. }
+                | ServerError::UnknownVariant { .. }
+                | ServerError::DefaultVariantUnavailable { .. }
+                | ServerError::VariantUnavailable { .. }
+                | ServerError::VariantOfferUnknown { .. }
+                | ServerError::ImpossibleBudget { .. }
+                | ServerError::History(_) => {}
+            }
+        }
+        all
+    }
+
+    // Given one value of every server error
+    // When each goes through the single error funnel
+    // Then its status, content type and body bytes are exactly the ones clients were built on
+    #[tokio::test]
+    async fn every_server_error_keeps_its_status_and_body_bytes() {
+        let mut seen = Vec::new();
+        for error in every_server_error() {
+            let response = error_response(error);
+            let status = response.status().as_u16();
+            let content_type = response.headers()["content-type"]
+                .to_str()
+                .expect("ascii")
+                .to_owned();
+            let body = response
+                .into_body()
+                .collect()
+                .await
+                .expect("body")
+                .to_bytes();
+            assert_eq!(content_type, "application/json");
+            seen.push(format!(
+                "{status} {}",
+                String::from_utf8(body.to_vec()).expect("utf-8")
+            ));
+        }
+        let expected: &[&str] = &[
+            "403 {\"error\":\"session s1 is a read-only archive: moved\",\"reason\":\"session_archived\",\"resume_disabled_reason\":\"moved\"}",
+            "409 {\"error\":\"child is not parked on its step budget\"}",
+            "403 {\"error\":\"child sessions are read-only to clients\",\"reason\":\"child_read_only\"}",
+            "503 {\"error\":\"the WithNav server is shutting down; start a new conversation after it restarts\",\"reason\":\"shutting_down\"}",
+            "409 {\"error\":\"top-up limit reached; the Captain can continue it\",\"reason\":\"budget_topup_limit\"}",
+            "429 {\"error\":\"subagent capacity reached: 3 children are running; wait for one to finish\",\"reason\":\"subagent_capacity\"}",
+            "500 {\"error\":\"subagent settings unavailable: bad\"}",
+            "500 {\"error\":\"session s1 has more than 8 ancestors: its conversation tree is corrupt, so its secrets owner is unknown\"}",
+            "500 {\"error\":\"server bind error: taken\"}",
+            "404 {\"error\":\"session not found: s1\"}",
+            "503 {\"accepted\":false,\"reason\":\"inbox_full\"}",
+            "409 {\"error\":\"session is stopping; command rejected\"}",
+            "409 {\"error\":\"conversation is stopped; resume it first\",\"reason\":\"resume_required\"}",
+            "409 {\"error\":\"no such permission request is waiting: it was answered, cancelled or never existed\",\"reason\":\"permission_stale\"}",
+            "409 {\"error\":\"no such secret request is waiting: it was answered, cancelled or never existed\",\"reason\":\"secret_stale\"}",
+            "500 {\"error\":\"the secret could not be saved; see the server log\",\"reason\":\"secret_not_saved\"}",
+            "500 {\"error\":\"the attachment store failed; see the server log\",\"reason\":\"attachments_failed\"}",
+            "400 {\"error\":\"message content must be text\"}",
+            "500 {\"error\":\"non-loopback bind refused: 0.0.0.0:1 (pass --allow-non-loopback to override)\"}",
+            "500 {\"error\":\"invalid models.json: x\"}",
+            "500 {\"error\":\"model resolution error: no API key found for provider\"}",
+            "400 {\"error\":\"malformed request body: x\"}",
+            "400 {\"error\":\"bad\",\"reason\":\"mcp_invalid_request\"}",
+            "400 {\"error\":\"MCP server refused the tools/call arguments: d\",\"reason\":\"mcp_invalid_params\"}",
+            "404 {\"error\":\"unknown MCP server\",\"reason\":\"mcp_unknown_server\"}",
+            "404 {\"error\":\"unknown MCP tool\",\"reason\":\"mcp_unknown_tool\"}",
+            "503 {\"error\":\"MCP server is unavailable\",\"reason\":\"mcp_unavailable\"}",
+            "502 {\"error\":\"MCP server rejected tools/call: d\",\"reason\":\"mcp_rejected\"}",
+            "502 {\"error\":\"invalid MCP tools/call response\",\"reason\":\"mcp_invalid_response\"}",
+            "502 {\"error\":\"MCP tool response is larger than 4 MiB\",\"reason\":\"mcp_response_too_large\"}",
+            "504 {\"error\":\"MCP tools/call timed out\",\"reason\":\"mcp_timeout\"}",
+            "422 {\"error\":\"Chat alias 'a' (provider 'p', model 'm') has no known context window: the provider's model list did not report one. Set \\\"context_window\\\" for it in /m.json, or make the provider reachable and try again.\",\"reason\":\"no_context_window\"}",
+            "409 {\"error\":\"Session s1 was started on p/x and alias 'a' now maps to p/y. A conversation never moves to another model on its own: point 'a' back at the saved model in /m.json, or start a new session.\",\"reason\":\"model_identity_changed\"}",
+            "500 {\"error\":\"Session s1 has an unreadable saved model resolution (r); it cannot be resumed until the sessions.model_resolution column of that row is fixed or cleared.\"}",
+            "400 {\"error\":\"unknown agent 'x': the primary agents are build\"}",
+            "409 {\"error\":\"Session s1 runs as agent 'x', which is not available (r); add the agent back or fix its file to resume it. The conversation is kept as it is.\",\"reason\":\"saved_agent_unavailable\"}",
+            "422 {\"error\":\"model alias 'a' has no variant 'v'; none\",\"reason\":\"unknown_variant\"}",
+            "500 {\"error\":\"alias 'a' has default_variant 'v', which it does not offer now (a generated variant comes from the provider's reported effort tiers). Fix `default_variant` for 'a' in /m.json, or name a variant when creating the session.\"}",
+            "409 {\"error\":\"Session s1 runs with variant 'v', but alias 'a' no longer offers it. A conversation never changes variant on its own: add the variant back to 'a' in /m.json (or make the provider report that effort tier again), or start a new session.\",\"reason\":\"variant_unavailable\"}",
+            "503 {\"error\":\"cannot confirm that alias 'a' offers variant 'v': its list of variants comes from the provider's model list, which is not available and has no earlier copy. Try again when the provider is reachable.\",\"reason\":\"variant_offer_unknown\"}",
+            "422 {\"error\":\"Chat alias 'a' cannot be used: r\",\"reason\":\"impossible_context_budget\"}",
+            "500 {\"error\":\"history store error: h\"}",
+        ];
+        assert_eq!(seen, expected);
+    }
+
     #[tokio::test]
     async fn malformed_create_body_is_a_structured_400() {
         let (_dir, state) = test_state();

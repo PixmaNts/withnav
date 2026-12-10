@@ -6,12 +6,14 @@
 
 mod admission;
 pub mod cards;
+pub mod dispatcher;
 pub mod effects;
 mod guard;
 pub mod history;
 pub mod kanban;
 pub mod ports;
 pub mod run;
+pub mod settings;
 pub mod steps;
 mod store;
 pub mod workers;

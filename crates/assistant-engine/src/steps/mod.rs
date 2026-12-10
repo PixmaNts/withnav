@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod branch;
+pub mod call;
 pub mod looping;
 
 /// Condition evaluation is provided by the host; errors are never coerced to false.

@@ -25,6 +25,23 @@ pub(super) fn insert_incident(
 }
 
 mod records;
+mod waiting;
+
+fn index_waiting(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    value: &serde_json::Value,
+) -> rusqlite::Result<()> {
+    let object = value.as_object().ok_or(rusqlite::Error::InvalidQuery)?;
+    for (key, value) in object {
+        let value = value.as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+        tx.execute(
+            "INSERT INTO waiting_task_key(task_id,key,value) VALUES (?1,?2,?3)",
+            params![task_id, key, value],
+        )?;
+    }
+    Ok(())
+}
 
 fn state_name(state: TaskState) -> &'static str {
     match state {
@@ -60,11 +77,60 @@ impl Store {
     ) -> Result<UpdateResult, StoreError> {
         self.write(move |tx| apply_state_update(tx, update)).await
     }
+
+    pub(crate) async fn enter_waiting(
+        &self,
+        update: StateUpdate,
+        waiting_for: serde_json::Value,
+    ) -> Result<UpdateResult, StoreError> {
+        self.write(move |tx| {
+            if update.target != TaskState::Waiting {
+                return Ok(UpdateResult::Refused);
+            }
+            let id = update.task_id.clone();
+            let result = apply_state_update_inner(tx, update, Some(&waiting_for))?;
+            if matches!(result, UpdateResult::Applied { .. }) {
+                index_waiting(tx, &id, &waiting_for)?;
+            }
+            Ok(result)
+        })
+        .await
+    }
+
+    pub(crate) async fn close_with_receipt(
+        &self,
+        update: StateUpdate,
+        receipt: String,
+    ) -> Result<UpdateResult, StoreError> {
+        self.write(move |tx| {
+            if update.target != TaskState::Done {
+                return Ok(UpdateResult::Refused);
+            }
+            let id = update.task_id.clone();
+            let result = apply_state_update(tx, update)?;
+            if matches!(result, UpdateResult::Applied { .. }) {
+                tx.execute(
+                    "INSERT INTO task_receipt(task_id,evidence) VALUES (?1,?2)",
+                    params![id, receipt],
+                )?;
+            }
+            Ok(result)
+        })
+        .await
+    }
 }
 
 /// This partial operation rejects running session/recovery writes even when a
 /// caller has checked a fence. Future fenced operations must replace that check.
 fn apply_state_update(tx: &Transaction<'_>, update: StateUpdate) -> rusqlite::Result<UpdateResult> {
+    apply_state_update_inner(tx, update, None)
+}
+
+fn apply_state_update_inner(
+    tx: &Transaction<'_>,
+    update: StateUpdate,
+    waiting: Option<&serde_json::Value>,
+) -> rusqlite::Result<UpdateResult> {
     let row: Option<(String, i64)> = tx
         .query_row(
             "SELECT state, revision FROM task WHERE id=?1",
@@ -91,6 +157,7 @@ fn apply_state_update(tx: &Transaction<'_>, update: StateUpdate) -> rusqlite::Re
     };
     if update.target == TaskState::Running
         || update.target == TaskState::Blocked
+        || (update.target == TaskState::Waiting && waiting.is_none())
         || (from == TaskState::Running
             && matches!(update.actor, Actor::AssignedPersona | Actor::Recovery))
         || !may_transition(update.actor, from, update.target)
@@ -105,6 +172,22 @@ fn apply_state_update(tx: &Transaction<'_>, update: StateUpdate) -> rusqlite::Re
                  WHERE id=?2 AND revision=?3",
                 params![state_name(update.target), update.task_id, i64::try_from(current).expect("stored revision"), next_stored],
             )?;
+    if changed == 1 && from == TaskState::Waiting && update.target != TaskState::Waiting {
+        tx.execute(
+            "DELETE FROM waiting_task_key WHERE task_id=?1",
+            [&update.task_id],
+        )?;
+    }
+    if changed == 1 && update.target == TaskState::Waiting {
+        tx.execute(
+            "DELETE FROM waiting_task_key WHERE task_id=?1",
+            [&update.task_id],
+        )?;
+        tx.execute(
+            "UPDATE task SET waiting_for=?1 WHERE id=?2",
+            params![waiting.map(serde_json::Value::to_string), update.task_id],
+        )?;
+    }
     Ok(if changed == 1 {
         UpdateResult::Applied { revision: next }
     } else {

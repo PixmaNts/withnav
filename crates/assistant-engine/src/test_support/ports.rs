@@ -3,6 +3,101 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
+/// A process-restart fixture backed by a caller-owned directory, not a real service.
+/// Calls for one receiver must be serialized externally; it is not a concurrency fake.
+pub struct RestartReceiver {
+    directory: std::path::PathBuf,
+    class: EffectClass,
+    mode: ActuatorMode,
+}
+
+impl RestartReceiver {
+    pub fn new(directory: std::path::PathBuf, class: EffectClass, mode: ActuatorMode) -> Self {
+        Self {
+            directory,
+            class,
+            mode,
+        }
+    }
+
+    pub fn counts(&self) -> std::io::Result<(usize, usize)> {
+        let read = |name| match std::fs::read_to_string(self.directory.join(name)) {
+            Ok(value) => Ok(value.lines().count()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(error),
+        };
+        Ok((read("calls")?, read("deliveries")?))
+    }
+
+    pub fn delivered(&self, key: &str) -> std::io::Result<bool> {
+        match std::fs::read_to_string(self.directory.join("deliveries")) {
+            Ok(value) => Ok(value.lines().any(|entry| entry == key)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn append(&self, name: &str, key: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.directory.join(name))?;
+        writeln!(file, "{key}")?;
+        file.sync_all()
+    }
+}
+
+impl Actuator for RestartReceiver {
+    type Request = String;
+    type Response = ();
+    type Error = std::io::Error;
+
+    fn effect_class(&self, _: &String) -> EffectClass {
+        self.class
+    }
+
+    fn perform(&self, permit: Permit, _: String) -> ActuatorFuture<'_, (), std::io::Error> {
+        Box::pin(async move {
+            let key = permit.effect_key();
+            if key.is_empty() || key.contains(['\n', '\r']) {
+                return EffectOutcome::Failed(std::io::Error::other("invalid fixture key"));
+            }
+            let result = (|| {
+                self.append("calls", key)?;
+                if matches!(
+                    self.mode,
+                    ActuatorMode::Success | ActuatorMode::AcceptedThenTimeout
+                ) && self.class != EffectClass::Read
+                {
+                    let delivered = match std::fs::read_to_string(self.directory.join("deliveries"))
+                    {
+                        Ok(contents) => contents,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                        Err(error) => return Err(error),
+                    };
+                    if self.class != EffectClass::Idempotent
+                        || !delivered.lines().any(|existing| existing == key)
+                    {
+                        self.append("deliveries", key)?;
+                    }
+                }
+                Ok::<_, std::io::Error>(())
+            })();
+            if let Err(error) = result {
+                return EffectOutcome::Failed(error);
+            }
+            match self.mode {
+                ActuatorMode::Success => EffectOutcome::Succeeded(()),
+                ActuatorMode::Failure => {
+                    EffectOutcome::Failed(std::io::Error::other("fixture failure"))
+                }
+                ActuatorMode::Timeout | ActuatorMode::AcceptedThenTimeout => EffectOutcome::InDoubt,
+            }
+        })
+    }
+}
+
 use serde_json::Value;
 
 use crate::Permit;

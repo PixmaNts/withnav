@@ -4,3 +4,5 @@ pub mod clock;
 pub mod crash_points;
 pub mod definition_loader;
 pub mod ports;
+#[cfg(all(test, unix))]
+mod receiver_transaction;

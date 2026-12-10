@@ -86,6 +86,15 @@ impl Store {
         if task.kind == TaskKind::Incident && incident_id.is_none() {
             return Ok(CreateResult::Invalid);
         }
+        if task.state == TaskState::Waiting
+            && task
+                .waiting_for
+                .as_ref()
+                .and_then(serde_json::Value::as_object)
+                .is_none()
+        {
+            return Ok(CreateResult::Invalid);
+        }
         let (assignee_kind, assignee_id) = match &task.assignee {
             Assignee::Owner => ("owner", None),
             Assignee::Unassigned => ("unassigned", None),
@@ -110,6 +119,7 @@ impl Store {
             }
             tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,required_rights,due_at,expires_at,data,source_label,result,evidence,waiting_for,block_reason,wake_reason,interrupted_task_id,interrupted_generation) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
                 params![task.id, task.title, task.description, kind_name(task.kind), task.category, state_name(task.state), assignee_kind, assignee_id, creator_kind, creator_id, task.parent, string_list(&task.required_rights), task.due_at_ms, task.expires_at_ms, task.data.as_ref().map(json), task.source_label, task.result.as_ref().map(json), string_list(&task.evidence), task.waiting_for.as_ref().map(json), task.block_reason, task.wake_reason, incident_id, incident_generation])?;
+            if task.state == TaskState::Waiting { index_waiting(tx, &task.id, task.waiting_for.as_ref().ok_or(rusqlite::Error::InvalidQuery)?)?; }
             Ok(CreateResult::Created)
         }).await
     }

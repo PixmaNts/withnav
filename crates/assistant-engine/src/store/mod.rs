@@ -23,12 +23,15 @@ pub(crate) mod claim;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod crash_fixture;
 mod disk;
+pub(crate) mod dispatcher;
 pub(crate) mod effects;
 pub(crate) mod kanban;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod m1_fixture;
 mod migrations;
 pub(crate) mod runs;
+#[cfg(test)]
+mod settings;
 
 const QUEUE_CAPACITY: usize = 64;
 const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;

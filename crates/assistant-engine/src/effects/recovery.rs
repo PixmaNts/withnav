@@ -117,6 +117,105 @@ mod tests {
     use crate::ports::actuator::{Actuator, EffectOutcome};
     use crate::test_support::ports::{ActuatorMode, RecordingActuator};
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "only invoked as a subprocess by the restart test"]
+    fn restart_receiver_child() {
+        use crate::test_support::ports::RestartReceiver;
+        const CHILD: &str = "ASSISTANT_FAKE_RECEIVER_DIR";
+        const CLASS: &str = "ASSISTANT_FAKE_RECEIVER_CLASS";
+        let class = match std::env::var(CLASS).unwrap().as_str() {
+            "read" => EffectClass::Read,
+            "idempotent" => EffectClass::Idempotent,
+            "verifiable" => EffectClass::Verifiable,
+            _ => panic!("unknown class"),
+        };
+        {
+            let fake = RestartReceiver::new(
+                std::env::var_os(CHILD).unwrap().into(),
+                class,
+                ActuatorMode::AcceptedThenTimeout,
+            );
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let result = runtime.block_on(
+                fake.perform(Permit::issue(Dispatching::fake("effect")), "request".into()),
+            );
+            assert!(matches!(result, EffectOutcome::InDoubt));
+            crate::test_support::crash_points::park("FAKE_ACCEPTED").unwrap();
+            unreachable!();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_receiver_counts_survive_process_restart() {
+        use crate::test_support::{crash_points::kill_at_marker, ports::RestartReceiver};
+        use std::process::Command;
+        const CHILD: &str = "ASSISTANT_FAKE_RECEIVER_DIR";
+        const CLASS: &str = "ASSISTANT_FAKE_RECEIVER_CLASS";
+        let parse = |name: &str| match name {
+            "read" => EffectClass::Read,
+            "idempotent" => EffectClass::Idempotent,
+            "verifiable" => EffectClass::Verifiable,
+            _ => panic!("unknown class"),
+        };
+        for name in ["read", "idempotent", "verifiable"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "effects::recovery::tests::restart_receiver_child",
+                    "--nocapture",
+                    "--ignored",
+                ])
+                .env(CHILD, dir.path())
+                .env(CLASS, name);
+            kill_at_marker(&mut child, "FAKE_ACCEPTED");
+            let class = parse(name);
+            let receiver = RestartReceiver::new(dir.path().into(), class, ActuatorMode::Success);
+            assert_eq!(
+                receiver.counts().unwrap(),
+                (1, usize::from(class != EffectClass::Read))
+            );
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            match on_doubt(class) {
+                RecoveryDecision::RetryWithGuard => assert!(matches!(
+                    runtime.block_on(
+                        receiver
+                            .perform(Permit::issue(Dispatching::fake("effect")), "request".into())
+                    ),
+                    EffectOutcome::Succeeded(())
+                )),
+                RecoveryDecision::Verify => {
+                    let result = if receiver.delivered("effect").unwrap() {
+                        Verification::ConfirmedSent
+                    } else {
+                        Verification::ConfirmedNotSent
+                    };
+                    assert_eq!(
+                        on_verification(class, result),
+                        Some(RecoveryDecision::RecordSent)
+                    );
+                }
+                other => panic!("unexpected decision: {other:?}"),
+            }
+            let expected_calls = if class == EffectClass::Verifiable {
+                1
+            } else {
+                2
+            };
+            assert_eq!(
+                receiver.counts().unwrap(),
+                (expected_calls, usize::from(class != EffectClass::Read))
+            );
+        }
+    }
+
     #[tokio::test]
     async fn fake_doubt_recovery_follows_class_decisions() {
         for class in [

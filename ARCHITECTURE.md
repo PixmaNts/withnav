@@ -64,7 +64,7 @@ server (`cargo test -p withnav-tui` does not compile `withnav`); the model acces
 | `withnav-tui` | the ratatui client: input and editor, reducer, views, themes, the settings screen, the runtime loop and the effects | `withnav-client`, `withnav-client-state`, `withnav-client-api`, `ratatui`, `crossterm`; never `withnav` |
 | `withnav-provider` | the model access layer: the `models.json` catalogue and its model-list cache (`config.rs`, `catalog.rs`), canonical identities (`model_name.rs`), keys (`auth.rs`, with `auth/windows.rs` for the credential-file DACL), the config and data directories and their `WITHNAV_CONFIG_DIR` / `WITHNAV_DATA_DIR` overrides (`dirs.rs`), one `ModelClient` per endpoint (`client.rs`, `openai.rs`), the chat SSE adapter over `sse-stream` (`sse.rs`: delivers an unterminated last event, fails an event past `MAX_FRAME_BYTES`, 4 MiB) and the chat-completion accumulator (`lib.rs`), the FIM and System One wire clients (`fim.rs`, `systemone.rs`), the provider errors (`error.rs`). The `test-support` feature exposes `test_support` (scripted SSE bodies) to other crates' tests. | `withnav-client-api`, `instinct-flow`, `reqwest`, `sse-stream`, `tokio`, `serde_json`; no `withnav`, no axum, no rusqlite, no ratatui |
 | `withnav-harness` | the session harness, every module of the Modules table below except `app/`, `navigator/` and `server/`: the agent loop and its tools, the bus, the session service and its SQLite history, MCP, flows, permissions, memory, secrets, settings, the provider assignments. A host composes its sessions through `agent::host::HostComposition` and passes its own directories in `session::SessionConfig`. The `test-support` feature exposes the test points and the test-only service accessors to the hosts' tests. Its build script computes the same `WITHNAV_VERSION` as the root's. | `withnav-provider`, `withnav-client-api`, `withnav-client-state`, `instinct-flow`, `rmcp`, `rusqlite`, `reqwest`, `tokio`; no `withnav`, no axum, no tower-lsp |
-| `assistant` | a separate host (`dirs.rs`, `profile.rs`, `host.rs`) and a daily mail digest (`routine.rs`) with a fixture mailbox, a SQLite work store and local file delivery. `health` and `ask` exercise the host; `tick`, `serve` and `status` exercise the digest. | `withnav-harness`; never `withnav` |
+| `assistant` | the personal assistant host: `serve` runs the engine host (`web/`: `/api/v1` routes in Public, Read and Owner classes over `assistant-engine`, CLI-minted browser pairing in `pairing.rs`, the shared assistant UI embedded from `crates/assistant-poc/web`), `pair` mints a pairing link, `seed-demo` fills a marked demo home; `health` and `ask` exercise the harness host (`dirs.rs`, `profile.rs`, `host.rs`). | `withnav-harness`; never `withnav` |
 | `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`), which connects to the owner and calls `withnav_tui::run`; `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `assistant` |
 
 Dependencies point one way: `withnav` → `withnav-tui` → `withnav-client`, `withnav-client-state` →
@@ -802,12 +802,9 @@ the later 0.6 scope, not this contract.
   (`assistant_poc_store::Times`). New prototype capabilities go in their own
   `assistant-poc-*` crate.
 
-- Personal mail handling belongs in `crates/assistant`: `mailbox.rs` reads the fixture source,
-  `host.rs` sends mail as an external observation, and `facts.rs` validates the model's answer.
-  `store.rs` keeps cursor, source health, processing and delivery state in `work.db`, apart from
-  session history. `routine.rs` owns the schedule and local delivery. See the
-  [assistant README](crates/assistant/README.md) for the demo and limits; this slice has no real
-  mailbox or Telegram connection.
+- The personal assistant's engine state lives in `assistant-engine` (sole writer of `engine.db`);
+  `crates/assistant` composes the web host, pairing and the harness host. See the
+  [assistant README](crates/assistant/README.md).
 
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,

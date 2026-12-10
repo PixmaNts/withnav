@@ -19,6 +19,21 @@ pub(crate) struct Checkpoint {
     pub(crate) result: String,
     pub(crate) next_node: String,
     pub(crate) remaining_ms: i64,
+    /// Active time the node took, for the run history.
+    pub(crate) duration_ms: Option<i64>,
+    /// Workflow outputs the node wrote, committed with its result or not at all.
+    pub(crate) outputs: Vec<NodeOutput>,
+}
+
+/// One declared workflow output a node wrote. The run supplies its workflow, admission sequence
+/// and the pinned definition version that declares the output's schema.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct NodeOutput {
+    pub(crate) name: String,
+    /// The value as JSON text, already checked against the declared schema.
+    pub(crate) value: String,
+    /// When the triggering event occurred, in Unix milliseconds.
+    pub(crate) triggering_time: i64,
 }
 
 /// A refusal must be handled before the worker advances the run.
@@ -126,14 +141,22 @@ impl Store {
                 return Ok(Ok(outcome));
             }
             tx.execute(
-                "INSERT INTO node_result (run_id,node_id,iteration,result) VALUES (?1,?2,?3,?4)",
+                "INSERT INTO node_result (run_id,node_id,iteration,result,duration_ms) VALUES (?1,?2,?3,?4,?5)",
                 params![
                     request.token.run_id(),
                     request.node_id,
                     request.iteration,
-                    request.result
+                    request.result,
+                    request.duration_ms
                 ],
             )?;
+            for output in &request.outputs {
+                tx.execute(
+                    "INSERT INTO output (run_id,workflow_id,name,triggering_time,admission_sequence,schema_version,value)
+                     SELECT id,workflow_id,?2,?3,admission_sequence,definition_version,?4 FROM run WHERE id=?1",
+                    params![request.token.run_id(), output.name, output.triggering_time, output.value],
+                )?;
+            }
             Ok(Ok(CheckpointOutcome::Committed))
         })
         .await

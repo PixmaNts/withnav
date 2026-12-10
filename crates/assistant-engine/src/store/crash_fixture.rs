@@ -228,6 +228,7 @@ pub(crate) fn child(path: &Path, stage: &str, boundary: usize) {
                     result: format!("{owner}-{node}"),
                     next_node: nodes[i + 1].into(),
                     next_iteration: (i + 1) as u64,
+                    outputs: vec![],
                 },
                 started,
                 clock.clone(),

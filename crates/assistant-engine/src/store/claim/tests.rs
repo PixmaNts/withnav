@@ -142,6 +142,8 @@ async fn claim_generation_fences_superseded_worker() {
         result: "{}".into(),
         next_node: "second".into(),
         remaining_ms: 90,
+        duration_ms: None,
+        outputs: vec![],
     };
     assert_eq!(
         store
@@ -283,6 +285,8 @@ async fn generation_limit_is_shared_by_claim_and_checkpoint() {
         result: "{}".into(),
         next_node: "next".into(),
         remaining_ms: 90,
+        duration_ms: None,
+        outputs: vec![],
     };
     assert_eq!(
         store.checkpoint(checkpoint, clock.clone()).await.unwrap(),

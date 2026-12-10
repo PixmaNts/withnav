@@ -37,6 +37,8 @@ fn request(owner: &str, generation: u64, node: &str, next: &str, remaining_ms: i
         result: format!("result-{node}"),
         next_node: next.into(),
         remaining_ms,
+        duration_ms: None,
+        outputs: vec![],
     }
 }
 
@@ -432,6 +434,7 @@ async fn restart_resumes_each_checkpoint_in_process() {
                     result: format!("result-{i}"),
                     next_node: nodes[i + 1].into(),
                     next_iteration: (i + 1) as u64,
+                    outputs: vec![],
                 },
                 started,
                 clock.clone(),
@@ -513,6 +516,7 @@ async fn restart_resumes_each_checkpoint_in_process() {
                     result: format!("result-{i}"),
                     next_node: nodes[i + 1].into(),
                     next_iteration: (i + 1) as u64,
+                    outputs: vec![],
                 },
                 started,
                 clock.clone(),
@@ -566,6 +570,7 @@ async fn worker_refusals_invalidate_uncertain_position_and_never_write_foreign_r
         result: "{}".into(),
         next_node: "second".into(),
         next_iteration: 0,
+        outputs: vec![],
     };
     assert_eq!(
         worker::checkpoint(
@@ -621,5 +626,79 @@ async fn worker_refusals_invalidate_uncertain_position_and_never_write_foreign_r
             reloaded.position().unwrap().remaining_ms
         ),
         ("first", 50)
+    );
+}
+
+#[tokio::test]
+async fn declared_outputs_commit_with_their_node_result_and_never_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let writer = seeded_database(&path);
+    writer
+        .execute_batch(include_str!("../migrations/output_per_run.sql"))
+        .unwrap();
+    let store = Store::start_writer(path.clone(), writer, 4).unwrap();
+    let observer = open_reader(&path).unwrap();
+    let clock = Arc::new(ControlledClock {
+        now: AtomicI64::new(10),
+        calls: AtomicUsize::new(0),
+    });
+    let output = |value: &str| NodeOutput {
+        name: "matched".into(),
+        value: value.into(),
+        triggering_time: 7,
+    };
+    let mut first = request("worker", 1, "first", "second", 40);
+    first.duration_ms = Some(3);
+    first.outputs = vec![output("true")];
+    assert_eq!(
+        store.checkpoint(first, clock.clone()).await.unwrap(),
+        CheckpointOutcome::Committed
+    );
+    let outputs = || {
+        observer
+            .prepare("SELECT run_id,workflow_id,name,triggering_time,admission_sequence,schema_version,value FROM output")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    let written = vec![(
+        "run".to_owned(),
+        "wf".to_owned(),
+        "matched".to_owned(),
+        7,
+        1,
+        1,
+        "true".to_owned(),
+    )];
+    assert_eq!(outputs(), written);
+    let duration: Option<i64> = observer
+        .query_row(
+            "SELECT duration_ms FROM node_result WHERE run_id='run' AND node_id='first'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(duration, Some(3));
+    // A second write of the same output is refused, and its node result and position with it.
+    let mut second = request("worker", 1, "second", "third", 30);
+    second.outputs = vec![output("false")];
+    assert!(store.checkpoint(second, clock.clone()).await.is_err());
+    assert_eq!(outputs(), written);
+    assert_eq!(
+        snapshot(&observer),
+        ("second".into(), 0, 40, vec!["first".into()])
     );
 }

@@ -7,7 +7,10 @@ use std::{sync::Arc, time::Instant};
 use crate::{
     ports::clock::Clock,
     run::{ClaimToken, Run, RunError, RunPosition},
-    store::{Store, checkpoint::Checkpoint},
+    store::{
+        Store,
+        checkpoint::{Checkpoint, NodeOutput},
+    },
 };
 
 /// The worker supplies the validated next position and its elapsed active time.
@@ -16,6 +19,8 @@ pub(crate) struct CompletedNode {
     pub(crate) result: String,
     pub(crate) next_node: String,
     pub(crate) next_iteration: u64,
+    /// Declared workflow outputs this node wrote.
+    pub(crate) outputs: Vec<NodeOutput>,
 }
 
 /// Reconstruct the in-memory run only from a currently fenced stored position.
@@ -65,6 +70,8 @@ pub(crate) async fn checkpoint(
         result: completed.result,
         next_node: position.next_node.clone(),
         remaining_ms: position.remaining_ms,
+        duration_ms: i64::try_from(elapsed_ms).ok(),
+        outputs: completed.outputs,
     };
     store
         .checkpoint(request, clock)

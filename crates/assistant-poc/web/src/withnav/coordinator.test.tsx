@@ -328,7 +328,7 @@ describe("Coordinator chat: production entry", () => {
       await settle()
       expect(screen.getByRole("alert").textContent).toContain("Nouvelle conversation non créée : workspace not allowed (HTTP 403)")
       expect(log().textContent).toContain("Ancienne réponse")
-      expect(button().hasAttribute("disabled")).toBe(false)
+      expect(button().getAttribute("aria-disabled")).toBeNull()
     })
 
     it("on a lost answer never creates again, keeps the old conversation, and offers to open the most recent", async () => {
@@ -357,14 +357,30 @@ describe("Coordinator chat: production entry", () => {
       expect(newStream.requests).toHaveLength(0)
     })
 
-    it("is disabled, with the reason shown, while a turn runs or a permission waits", async () => {
+    it("does nothing while a turn runs or a permission waits, with its reason on focus or hover", async () => {
       serve(withNew)
       await openPage()
       await waitFor(() => expect(stream.open).toBe(true))
       await push(...scenario())
-      expect(button().hasAttribute("disabled")).toBe(true)
-      expect(document.getElementById("coordinator-new-hint")?.textContent).toContain("aucune autorisation n’attend")
-      fireEvent.click(button())
+      const b = button()
+      // Focusable but inactive, with its reason as the description, shown only on focus or hover: no permanent line.
+      expect(b.hasAttribute("disabled")).toBe(false)
+      expect(b.getAttribute("aria-disabled")).toBe("true")
+      const tip = document.getElementById(b.getAttribute("aria-describedby")!)!
+      expect(tip.getAttribute("role")).toBe("tooltip")
+      expect(tip.textContent).toContain("aucune autorisation n’attend")
+      expect(tip.hidden).toBe(true)
+      fireEvent.focus(b)
+      expect(tip.hidden).toBe(false)
+      fireEvent.keyDown(b, { key: "Escape" })
+      expect(tip.hidden).toBe(true)
+      fireEvent.mouseEnter(b.parentElement!)
+      expect(tip.hidden).toBe(false)
+      fireEvent.mouseLeave(b.parentElement!)
+      expect(tip.hidden).toBe(true)
+      fireEvent.click(b)
+      fireEvent.keyDown(b, { key: "Enter" })
+      fireEvent.keyDown(b, { key: " " })
       await settle()
       expect(creations()).toHaveLength(0)
     })

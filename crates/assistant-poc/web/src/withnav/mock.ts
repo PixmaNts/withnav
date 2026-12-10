@@ -25,7 +25,7 @@ export function envelope(seq: number, kind: string, payload: object): Envelope {
 export const frame = (e: Envelope) => `id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`
 
 // Payloads, field for field as the server writes them.
-export const sessionStart = () => ({ root_actor_id: "agent:main", workspace: "/home/owner/assistant" })
+export const sessionStart = () => ({ root_actor_id: "agent:main", workspace: "/home/owner/.assistant" })
 export const ownerMessage = (content: string) => ({ command_id: TASK, content, mode: "next-turn", source: "user:http", target: "agent:main" })
 export const turnStart = (turn_id = TURN) => ({ actor_id: "agent:main", task_id: TASK, turn_id })
 export const textDelta = (text: string, turn_id = TURN, step_id = STEP) => ({ delta: { delta_type: "text", text }, step_id, turn_id })
@@ -36,7 +36,7 @@ export const toolPost = (tool_call_id: string, name: string, status: "ok" | "err
   ({ metadata, name, output, status, tool_call_id })
 export const permissionRequested = (request_id: string, tool: string, args: object, extra: object = {}) => ({
   agent: "build", arguments: JSON.stringify(args), reason: "Cette action modifie un fichier de votre dossier : votre accord est demandé.",
-  request_id, scope: { kind: "folder", value: "/home/owner/assistant" }, tool, tool_call_id: `call-${request_id}`, ...extra,
+  request_id, scope: { kind: "folder", value: "/home/owner/.assistant" }, tool, tool_call_id: `call-${request_id}`, ...extra,
 })
 export const permissionResolved = (request_id: string, resolution: string, extra: object = {}) => ({ request_id, resolution, tool_call_id: `call-${request_id}`, ...extra })
 export const turnEnd = (outcome: "done" | "error" | "interrupted" | "yielded", turn_id = TURN, error?: { message: string }) =>
@@ -51,7 +51,7 @@ export const WORKFLOW = {
   steps: [{ id: "task", when: null, tool: "create_task", args: { title: { n0: "fields.vendor" }, amount: { n0: "fields.amount" }, vendor: { n0: "fields.vendor" } } }],
 }
 export const PROPOSAL_OUTPUT = JSON.stringify({ explanation: "Chaque mail classé facture créera une tâche avec le fournisseur et le montant.", workflow: WORKFLOW, errors: [], proposal_id: 12, status: "pending" })
-export const WRITE_ARGS = { path: "/home/owner/assistant/factures-2026-12.csv", content: "fournisseur;montant\nAcme;125,00\nBureau Plus;48,90" }
+export const WRITE_ARGS = { path: "/home/owner/.assistant/factures-2026-12.csv", content: "fournisseur;montant\nAcme;125,00\nBureau Plus;48,90" }
 
 const chunks = (text: string, size: number) => Array.from({ length: Math.ceil(text.length / size) }, (_, i) => text.slice(i * size, i * size + size))
 

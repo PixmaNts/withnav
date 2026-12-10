@@ -138,15 +138,9 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
           <h1 className="m-0 font-heading text-lead font-semibold tracking-tight">Coordinateur</h1>
           <p className="m-0 truncate text-meta text-muted-foreground @max-lg:hidden">Répond, cherche et agit pour vous. Toute action sensible attend votre accord ici.</p>
         </div>
-        {onNew && (
-          <Button variant="outline" size="sm" onClick={() => void startNew()} disabled={creating || blocked} aria-describedby={blocked ? "coordinator-new-hint" : undefined}
-            aria-label="Nouvelle conversation" className="shrink-0 gap-1.5 pointer-coarse:min-h-11">
-            {creating ? <Spinner /> : <PlusIcon aria-hidden />}<span className="@max-lg:sr-only">{creating ? "Création…" : "Nouvelle conversation"}</span>
-          </Button>
-        )}
+        {onNew && <NewButton creating={creating} blocked={blocked} onStart={() => void startNew()} />}
         <LinkBadge status={status} onRetry={refused && onRepair ? onRepair : reconnect} retryLabel={refused && onRepair ? "Appairer de nouveau" : "Reconnecter"} />
       </header>
-      {onNew && blocked && !creating && <p id="coordinator-new-hint" className="m-0 mb-2 text-right text-meta text-muted-foreground">Nouvelle conversation : disponible quand le tour en cours est fini et qu’aucune autorisation n’attend.</p>}
       {newIssue && (
         <div role="alert" className={cn("m-0 mb-2 flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-meta [overflow-wrap:anywhere]", newIssue.kind === "unknown" ? "border-warn/50 bg-warn/8" : "border-destructive/50 bg-destructive/6")}>
           {newIssue.kind === "unknown" ? <QuestionIcon aria-hidden className="size-4 shrink-0 text-warn" /> : <WarningIcon aria-hidden className="size-4 shrink-0 text-destructive" />}
@@ -198,6 +192,35 @@ export function CoordinatorChat({ connection, onRepair, stopped, onNew, onReopen
         </p>
       </form>
     </div>
+  )
+}
+
+const NEW_BLOCKED = "Disponible quand le tour en cours est fini et qu’aucune autorisation n’attend."
+
+/**
+ * "Nouvelle conversation". While blocked it stays focusable (aria-disabled, not disabled), so its reason can be read: a
+ * short tooltip shows on hover, keyboard focus or a tap, closes on Escape or when pointer and focus leave, and is the
+ * button's description for screen readers. A blocked click, Enter or Space does nothing.
+ */
+function NewButton({ creating, blocked, onStart }: { creating: boolean; blocked: boolean; onStart: () => void }) {
+  const [tip, setTip] = useState(false)
+  const inactive = creating || blocked
+  return (
+    <span className="relative shrink-0" onMouseEnter={() => setTip(true)} onMouseLeave={() => setTip(false)}>
+      <Button variant="outline" size="sm" aria-disabled={inactive || undefined} aria-describedby={blocked ? "coordinator-new-tip" : undefined}
+        aria-label="Nouvelle conversation" onFocus={() => setTip(true)} onBlur={() => setTip(false)}
+        onKeyDown={(e) => { if (e.key === "Escape") setTip(false) }}
+        onClick={(e) => { if (inactive) { e.preventDefault(); setTip(true); return } onStart() }}
+        className="gap-1.5 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 pointer-coarse:min-h-11">
+        {creating ? <Spinner /> : <PlusIcon aria-hidden />}<span className="@max-lg:sr-only">{creating ? "Création…" : "Nouvelle conversation"}</span>
+      </Button>
+      {blocked && (
+        <span id="coordinator-new-tip" role="tooltip" hidden={!tip}
+          className="absolute top-full right-0 z-20 mt-1.5 w-60 rounded-md border bg-popover px-2.5 py-1.5 text-meta text-popover-foreground shadow-md">
+          {NEW_BLOCKED}
+        </span>
+      )}
+    </span>
   )
 }
 

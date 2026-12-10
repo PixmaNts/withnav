@@ -1,5 +1,9 @@
 use super::*;
 use crate::demo;
+use assistant_api::web::{
+    Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration, RunItem, RunOutput, RunQuery,
+    WorkflowItem, WorkflowQuery,
+};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 2026-12-09 10:00 in Paris (UTC+1), outside quiet hours.
@@ -22,6 +26,14 @@ fn seeded() -> (tempfile::TempDir, Engine) {
     let report = runtime().block_on(demo::seed(&path, morning())).unwrap();
     assert_eq!(report.tasks_created, 3);
     assert_eq!(report.cards_created, 1);
+    assert_eq!(
+        (
+            report.workflows_created,
+            report.events_admitted,
+            report.runs_finished
+        ),
+        (2, 1, 2)
+    );
     (dir, Engine::open(&path).unwrap())
 }
 
@@ -256,4 +268,208 @@ fn an_open_engine_holds_its_file_against_seeding_and_a_second_open() {
     clone.close();
     let report = runtime().block_on(demo::seed(&path, morning())).unwrap();
     assert_eq!((report.tasks_created, report.cards_created), (3, 1));
+}
+
+const MATIN: &str = "demo-releve-matin";
+const WEEKEND: &str = "demo-releve-weekend";
+
+fn workflow_ids(page: &Page<WorkflowItem>) -> Vec<&str> {
+    page.items.iter().map(|w| w.id.as_str()).collect()
+}
+
+fn run_ids(page: &Page<RunItem>) -> Vec<&str> {
+    page.items.iter().map(|r| r.id.as_str()).collect()
+}
+
+fn runs(f: impl FnOnce(&mut RunQuery)) -> RunQuery {
+    let mut query = RunQuery::default();
+    f(&mut query);
+    query
+}
+
+#[test]
+fn workflows_read_with_a_sentence_and_a_graph_from_their_pinned_definition() {
+    let (_dir, engine) = seeded();
+    let page = engine.workflows(&WorkflowQuery::default()).unwrap();
+    assert_eq!(workflow_ids(&page), [WEEKEND, MATIN]);
+    assert_eq!(page.next_cursor, None);
+    assert_eq!(page.watermark, 0);
+    let matin = &page.items[1];
+    assert_eq!(
+        matin,
+        &WorkflowItem {
+            id: MATIN.into(),
+            state: "enabled".into(),
+            mode: "parallel".into(),
+            active_version: Some(1),
+            subscriptions: vec![KindRef {
+                kind: "demo.reading".into(),
+                version: 1
+            }],
+            sentence: Some(
+                "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12."
+                    .into()
+            ),
+            failure_streak: 0,
+        }
+    );
+    assert_eq!(
+        page.items[0].sentence.as_deref(),
+        Some("Quand un événement demo.reading@1 arrive : écrit weekend = dates.weekday(now) >= 5.")
+    );
+    let detail = engine.workflow(MATIN).unwrap().unwrap();
+    assert_eq!(&detail.item, matin);
+    assert_eq!(detail.definition_hash.as_ref().unwrap().len(), 64);
+    assert_eq!(
+        detail.graph,
+        Some(Graph {
+            nodes: vec![
+                GraphNode {
+                    id: "event".into(),
+                    kind: "trigger".into(),
+                    label: "demo.reading@1".into()
+                },
+                GraphNode {
+                    id: "morning_check".into(),
+                    kind: "output".into(),
+                    label: "morning = dates.hour(now) < 12".into()
+                },
+            ],
+            edges: vec![GraphEdge {
+                from: "event".into(),
+                to: "morning_check".into(),
+                label: None
+            }],
+        })
+    );
+    assert_eq!(
+        detail.outputs,
+        [OutputDeclaration {
+            name: "morning".into(),
+            kind: "boolean".into()
+        }]
+    );
+    assert_eq!(engine.workflow("missing").unwrap(), None);
+}
+
+#[test]
+fn runs_list_by_workflow_and_state_and_each_shows_its_path_and_outputs() {
+    let (_dir, engine) = seeded();
+    let all = engine.runs(&RunQuery::default()).unwrap();
+    let matin_run = format!("event:1:{MATIN}");
+    let weekend_run = format!("event:1:{WEEKEND}");
+    assert_eq!(run_ids(&all), [weekend_run.as_str(), matin_run.as_str()]);
+    assert_eq!(all.watermark, 0);
+    let only = engine
+        .runs(&runs(|q| q.workflow = Some(MATIN.into())))
+        .unwrap();
+    assert_eq!(run_ids(&only), [matin_run.as_str()]);
+    let succeeded = engine
+        .runs(&runs(|q| q.state = Some("succeeded".into())))
+        .unwrap();
+    assert_eq!(succeeded.items.len(), 2);
+    let failed = engine
+        .runs(&runs(|q| q.state = Some("failed".into())))
+        .unwrap();
+    assert!(failed.items.is_empty());
+    let item = RunItem {
+        id: matin_run.clone(),
+        workflow_id: MATIN.into(),
+        definition_version: Some(1),
+        state: "succeeded".into(),
+        event_kind: Some("demo.reading@1".into()),
+        occurred_at: Some("2026-12-07T08:30:00Z".into()),
+        finished_at: Some("2026-12-09T09:00:00Z".into()),
+        failure_cause: None,
+    };
+    assert_eq!(all.items[1], item);
+    let detail = engine.run(&matin_run).unwrap().unwrap();
+    assert_eq!(detail.item, item);
+    let path: Vec<_> = detail
+        .path
+        .iter()
+        .map(|s| (s.node_id.as_str(), s.iteration, s.duration_ms.is_some()))
+        .collect();
+    assert_eq!(path, [("morning_check", 0, true)]);
+    assert!(!detail.truncated);
+    assert_eq!(
+        detail.outputs,
+        [RunOutput {
+            name: "morning".into(),
+            value: serde_json::json!(true),
+            triggering_time: "2026-12-07T08:30:00Z".into(),
+            provenance: assistant_api::web::Provenance::External,
+        }]
+    );
+    assert!(detail.effects.is_empty());
+    let weekend = engine.run(&weekend_run).unwrap().unwrap();
+    assert_eq!(weekend.outputs[0].name, "weekend");
+    assert_eq!(weekend.outputs[0].value, serde_json::json!(false));
+    assert_eq!(engine.run("missing").unwrap(), None);
+}
+
+#[test]
+fn workflow_and_run_pages_follow_the_creation_order_and_refuse_bad_parameters() {
+    let (_dir, engine) = seeded();
+    let first = engine
+        .workflows(&WorkflowQuery {
+            limit: Some(1),
+            cursor: None,
+        })
+        .unwrap();
+    assert_eq!(workflow_ids(&first), [WEEKEND]);
+    let rest = engine
+        .workflows(&WorkflowQuery {
+            limit: Some(1),
+            cursor: first.next_cursor.clone(),
+        })
+        .unwrap();
+    assert_eq!(workflow_ids(&rest), [MATIN]);
+    assert_eq!(rest.next_cursor, None);
+    let first = engine.runs(&runs(|q| q.limit = Some(1))).unwrap();
+    let rest = engine
+        .runs(&runs(|q| {
+            q.limit = Some(1);
+            q.cursor = first.next_cursor.clone();
+        }))
+        .unwrap();
+    assert_eq!(run_ids(&rest), [format!("event:1:{MATIN}").as_str()]);
+    let paths = |error: EngineError| match error {
+        EngineError::Invalid(errors) => errors.into_iter().map(|e| e.path).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    let bad = engine
+        .runs(&RunQuery {
+            workflow: Some(String::new()),
+            state: Some("open".into()),
+            cursor: Some("x".into()),
+            limit: Some(0),
+        })
+        .unwrap_err();
+    assert_eq!(paths(bad), ["workflow", "state", "cursor", "limit"]);
+    let bad = engine
+        .workflows(&WorkflowQuery {
+            cursor: Some("-1".into()),
+            limit: Some(201),
+        })
+        .unwrap_err();
+    assert_eq!(paths(bad), ["cursor", "limit"]);
+}
+
+#[test]
+fn reopening_shows_the_same_workflows_runs_and_outputs() {
+    let (dir, engine) = seeded();
+    let workflows = engine.workflows(&WorkflowQuery::default()).unwrap();
+    let detail = engine.workflow(MATIN).unwrap();
+    let all = engine.runs(&RunQuery::default()).unwrap();
+    let run = engine.run(&format!("event:1:{MATIN}")).unwrap();
+    engine.close();
+    let reopened = Engine::open(dir.path().join("engine.db")).unwrap();
+    assert_eq!(
+        reopened.workflows(&WorkflowQuery::default()).unwrap(),
+        workflows
+    );
+    assert_eq!(reopened.workflow(MATIN).unwrap(), detail);
+    assert_eq!(reopened.runs(&RunQuery::default()).unwrap(), all);
+    assert_eq!(reopened.run(&format!("event:1:{MATIN}")).unwrap(), run);
 }

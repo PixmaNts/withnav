@@ -1,5 +1,5 @@
-//! Bodies of the owner's web API under `/api/v1/`: list pages, tasks, cards, the session and
-//! RFC 9457 problem details. Times are RFC 3339 strings in UTC; ids are opaque strings.
+//! Bodies of the owner's web API under `/api/v1/`: list pages, tasks, cards, workflows, runs,
+//! the session and RFC 9457 problem details. Times are RFC 3339 strings in UTC; ids are opaque strings.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -143,6 +143,165 @@ pub struct TaskQuery {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CardQuery {
+    pub state: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// An event kind and version a workflow subscribes to.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct KindRef {
+    pub kind: String,
+    pub version: u64,
+}
+
+/// A workflow as its list shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowItem {
+    pub id: String,
+    /// `enabled`, `disabled` or `invalid`.
+    pub state: String,
+    /// `parallel` or `queued`.
+    pub mode: String,
+    /// The version new runs are pinned to; absent while none is active.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_version: Option<u64>,
+    pub subscriptions: Vec<KindRef>,
+    /// What the active version does, in one sentence the server computes from its definition.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sentence: Option<String>,
+    /// Consecutive failed or timed-out runs; the third invalidates the workflow.
+    pub failure_streak: u64,
+}
+
+/// A declared workflow output and its type.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OutputDeclaration {
+    pub name: String,
+    /// `boolean`, `integer`, `number` or `string`.
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+/// One node of a workflow graph: the `trigger`, or a step named by its executor (`output`, ...).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct GraphNode {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+}
+
+/// An edge between two graph nodes; `label` names the branch it follows, if any.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// A workflow version drawn as a graph, computed by the server from its nested blocks.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Graph {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+}
+
+/// One workflow with its active version's graph and declared outputs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowDetail {
+    #[serde(flatten)]
+    pub item: WorkflowItem,
+    /// SHA-256 of the active version's canonical definition.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub definition_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph: Option<Graph>,
+    pub outputs: Vec<OutputDeclaration>,
+}
+
+/// A run as its list shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunItem {
+    pub id: String,
+    pub workflow_id: String,
+    /// The workflow version this run is pinned to; absent while it is held.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub definition_version: Option<u64>,
+    /// `held`, `queued`, `running`, `waiting`, `succeeded`, `failed`, `timed_out`, `stopped` or
+    /// `cancelled`.
+    pub state: String,
+    /// The kind and version of the event that started the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_kind: Option<String>,
+    /// When that event occurred.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurred_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    /// `failure`, `timeout`, `revoked` or `outside_service_unavailable` for a failed run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_cause: Option<String>,
+}
+
+/// One finished node of a run's path. Its input and result are not shown.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PathStep {
+    pub node_id: String,
+    pub iteration: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+/// A declared output a run wrote, with its schema-typed value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunOutput {
+    pub name: String,
+    pub value: Value,
+    /// When the event that triggered the run occurred.
+    pub triggering_time: String,
+    /// Who the value comes from: `external` when the run was started by outside data.
+    pub provenance: Provenance,
+}
+
+/// One effect a run started, with its outcome. An empty list means nothing left the assistant.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RunEffect {
+    pub node_id: String,
+    pub iteration: u64,
+    pub attempt: u64,
+    /// `read`, `idempotent`, `verifiable` or `non_idempotent`.
+    pub class: String,
+    /// `intent`, `dispatching`, `sent`, `failed`, `refused` or `unknown`.
+    pub state: String,
+}
+
+/// One run with its path, outputs and effects.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunDetail {
+    #[serde(flatten)]
+    pub item: RunItem,
+    /// Finished nodes in the order they committed.
+    pub path: Vec<PathStep>,
+    /// Some nodes were left out of `path` by its size bound.
+    pub truncated: bool,
+    pub outputs: Vec<RunOutput>,
+    pub effects: Vec<RunEffect>,
+}
+
+/// `GET /api/v1/workflows` query.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowQuery {
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// `GET /api/v1/runs` query. Filters are equality on fields of the list item.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunQuery {
+    pub workflow: Option<String>,
     pub state: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<u32>,

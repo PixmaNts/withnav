@@ -1,17 +1,26 @@
-//! The engine as a host sees it: open `engine.db`, then read tasks and cards as the web API's
-//! bodies. Nothing here writes, starts an effect or hands out a permit.
+//! The engine as a host sees it: open `engine.db`, then read tasks, cards, workflows and runs as
+//! the web API's bodies. Nothing here writes, starts an effect or hands out a permit.
 
 use std::path::Path;
 
 use assistant_api::web::{
-    CardItem, CardQuery, DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, Page, TaskDetail, TaskItem,
-    TaskQuery,
+    CardItem, CardQuery, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT, Page, PathStep, RunDetail,
+    RunItem, RunQuery, TaskDetail, TaskItem, TaskQuery, WorkflowDetail, WorkflowItem,
+    WorkflowQuery,
 };
+use assistant_core::execution::RunState;
 
+use crate::history::projection;
 use crate::store::{
     Store,
     views::{CardFilter, TaskFilter},
+    workflow_views::{RunFilter, WorkflowFilter, WorkflowRow},
 };
+
+mod workflows;
+
+/// The most nodes a run detail lists; a longer path is marked truncated.
+const PATH_LIMIT: usize = 200;
 
 const TASK_STATES: &[&str] = &[
     "todo",
@@ -23,6 +32,17 @@ const TASK_STATES: &[&str] = &[
     "cancelled",
 ];
 const CARD_STATES: &[&str] = &["pending", "approved", "refused", "expired", "withdrawn"];
+const RUN_STATES: &[(&str, RunState)] = &[
+    ("held", RunState::Held),
+    ("queued", RunState::Queued),
+    ("running", RunState::Running),
+    ("waiting", RunState::Waiting),
+    ("succeeded", RunState::Succeeded),
+    ("failed", RunState::Failed),
+    ("timed_out", RunState::TimedOut),
+    ("stopped", RunState::Stopped),
+    ("cancelled", RunState::Cancelled),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -141,6 +161,118 @@ impl Engine {
 
     pub fn card(&self, id: &str) -> Result<Option<CardItem>, EngineError> {
         Ok(self.store.card_detail(id.to_owned())?)
+    }
+
+    /// Workflows, newest first, each with the sentence of its active version.
+    pub fn workflows(&self, query: &WorkflowQuery) -> Result<Page<WorkflowItem>, EngineError> {
+        let mut errors = Vec::new();
+        let after = cursor(query.cursor.as_deref(), &mut errors);
+        let limit = limit(query.limit, &mut errors);
+        if !errors.is_empty() {
+            return Err(EngineError::Invalid(errors));
+        }
+        let page = self.store.workflow_page(WorkflowFilter { after, limit })?;
+        Ok(Page {
+            items: page
+                .items
+                .into_iter()
+                .map(|row| workflow(row).item)
+                .collect(),
+            next_cursor: page.next_cursor,
+            watermark: page.watermark,
+        })
+    }
+
+    /// One workflow with the graph and declared outputs of its active version.
+    pub fn workflow(&self, id: &str) -> Result<Option<WorkflowDetail>, EngineError> {
+        Ok(self.store.workflow_detail(id.to_owned())?.map(workflow))
+    }
+
+    /// Runs, newest first, filtered by equality on workflow and state.
+    pub fn runs(&self, query: &RunQuery) -> Result<Page<RunItem>, EngineError> {
+        let mut errors = Vec::new();
+        if query.workflow.as_deref() == Some("") {
+            errors.push(diagnostic("workflow", "empty workflow id"));
+        }
+        if let Some(state) = &query.state
+            && !RUN_STATES.iter().any(|(name, _)| name == state)
+        {
+            errors.push(diagnostic("state", "unknown run state"));
+        }
+        let after = cursor(query.cursor.as_deref(), &mut errors);
+        let limit = limit(query.limit, &mut errors);
+        if !errors.is_empty() {
+            return Err(EngineError::Invalid(errors));
+        }
+        Ok(self.store.run_page(RunFilter {
+            workflow: query.workflow.clone(),
+            state: query.state.clone(),
+            after,
+            limit,
+        })?)
+    }
+
+    /// One run: its path in commit order (structure only), its outputs and its effects.
+    pub fn run(&self, id: &str) -> Result<Option<RunDetail>, EngineError> {
+        let Some(record) = self.store.run_detail(id.to_owned())? else {
+            return Ok(None);
+        };
+        let state = RUN_STATES
+            .iter()
+            .find(|(name, _)| *name == record.item.state)
+            .map(|(_, state)| *state)
+            .ok_or_else(|| EngineError::Store("a run has an unknown state".into()))?;
+        let history = projection::project(state, record.nodes, PATH_LIMIT);
+        Ok(Some(RunDetail {
+            item: record.item,
+            path: history
+                .nodes
+                .into_iter()
+                .map(|node| PathStep {
+                    node_id: node.node_id,
+                    iteration: node.iteration,
+                    duration_ms: node.duration_ms,
+                })
+                .collect(),
+            truncated: history.truncated,
+            outputs: record.outputs,
+            effects: record.effects,
+        }))
+    }
+}
+
+/// A workflow row as the API shows it; a definition that does not parse shows no sentence or graph.
+fn workflow(row: WorkflowRow) -> WorkflowDetail {
+    let subscriptions: Vec<KindRef> = row
+        .subscriptions
+        .into_iter()
+        .map(|(kind, version)| KindRef { kind, version })
+        .collect();
+    let parsed = row.definition.as_ref().and_then(|(hash, text)| {
+        serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .map(|definition| (hash.clone(), definition))
+    });
+    WorkflowDetail {
+        item: WorkflowItem {
+            id: row.id,
+            state: row.state,
+            mode: row.mode,
+            active_version: row.active_version,
+            sentence: parsed
+                .as_ref()
+                .map(|(_, definition)| workflows::sentence(definition, &subscriptions)),
+            subscriptions: subscriptions.clone(),
+            failure_streak: row.failure_streak,
+        },
+        definition_hash: parsed.as_ref().map(|(hash, _)| hash.clone()),
+        graph: parsed
+            .as_ref()
+            .map(|(_, definition)| workflows::graph(definition, &subscriptions)),
+        outputs: parsed
+            .as_ref()
+            .map(|(_, definition)| workflows::outputs(definition))
+            .unwrap_or_default(),
     }
 }
 

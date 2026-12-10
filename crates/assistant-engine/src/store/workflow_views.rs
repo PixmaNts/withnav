@@ -1,0 +1,251 @@
+//! Read-only projections of workflows and runs as the web API shows them. Each page is one short
+//! read transaction with its change-log watermark, like the task and card pages ([`super::views`]).
+//!
+//! A run shows its path (node id, iteration, duration), its declared outputs and its effects with
+//! their outcome; never a node's input or result, nor the event's payload.
+#![allow(clippy::disallowed_macros)]
+
+use super::views::{instant, invalid, page};
+use super::{Store, StoreError};
+use crate::history::projection::NodeHistory;
+use assistant_api::web::{Page, Provenance, RunEffect, RunItem, RunOutput};
+use rusqlite::{OptionalExtension, Row, params, types::Type};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+/// Validated workflow list filters. `after` is the creation sequence of the last item read.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WorkflowFilter {
+    pub(crate) after: Option<i64>,
+    pub(crate) limit: u32,
+}
+
+/// Validated run list filters.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RunFilter {
+    pub(crate) workflow: Option<String>,
+    pub(crate) state: Option<String>,
+    pub(crate) after: Option<i64>,
+    pub(crate) limit: u32,
+}
+
+/// A workflow row with its subscriptions and its active version's stored definition.
+#[derive(Clone, Debug)]
+pub(crate) struct WorkflowRow {
+    pub(crate) id: String,
+    pub(crate) state: String,
+    pub(crate) mode: String,
+    pub(crate) active_version: Option<u64>,
+    pub(crate) failure_streak: u64,
+    pub(crate) subscriptions: Vec<(String, u64)>,
+    /// `(content hash, canonical definition text)` of the active version.
+    pub(crate) definition: Option<(String, String)>,
+}
+
+/// A run with what its detail shows.
+#[derive(Clone, Debug)]
+pub(crate) struct RunRecord {
+    pub(crate) item: RunItem,
+    pub(crate) nodes: Vec<NodeHistory>,
+    pub(crate) outputs: Vec<RunOutput>,
+    pub(crate) effects: Vec<RunEffect>,
+}
+
+// Creation sequences are row ids, as for tasks and cards: workflows and runs are never deleted
+// and the store never runs a plain VACUUM, so the order of a page never changes.
+const WORKFLOW_COLUMNS: &str =
+    "w.rowid,w.id,w.state,w.mode,w.active_version,w.failure_streak,v.content_hash,v.definition";
+const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
+    ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
+const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust";
+const RUN_FROM: &str = "run r LEFT JOIN event e ON e.admission_id=r.event_admission_id";
+
+fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
+    u64::try_from(row.get::<_, i64>(column)?).map_err(|_| invalid(column, "negative value"))
+}
+
+fn optional_unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<u64>> {
+    row.get::<_, Option<i64>>(column)?
+        .map(|value| u64::try_from(value).map_err(|_| invalid(column, "negative value")))
+        .transpose()
+}
+
+fn workflow_row(row: &Row<'_>) -> rusqlite::Result<WorkflowRow> {
+    let hash: Option<String> = row.get(6)?;
+    let text: Option<String> = row.get(7)?;
+    Ok(WorkflowRow {
+        id: row.get(1)?,
+        state: row.get(2)?,
+        mode: row.get(3)?,
+        active_version: optional_unsigned(row, 4)?,
+        failure_streak: unsigned(row, 5)?,
+        subscriptions: vec![],
+        definition: hash.zip(text),
+    })
+}
+
+/// The sender's event time as RFC 3339 in UTC; absent when it is not an RFC 3339 instant.
+fn utc(text: Option<String>) -> Option<String> {
+    let parsed = OffsetDateTime::parse(&text?, &Rfc3339).ok()?;
+    parsed.to_offset(time::UtcOffset::UTC).format(&Rfc3339).ok()
+}
+
+fn run_item(row: &Row<'_>) -> rusqlite::Result<RunItem> {
+    let kind: Option<String> = row.get(5)?;
+    let version: Option<i64> = row.get(6)?;
+    Ok(RunItem {
+        id: row.get(1)?,
+        workflow_id: row.get(2)?,
+        definition_version: optional_unsigned(row, 3)?,
+        state: row.get(4)?,
+        event_kind: kind
+            .zip(version)
+            .map(|(kind, version)| format!("{kind}@{version}")),
+        occurred_at: utc(row.get(7)?),
+        finished_at: instant(row, 8)?,
+        failure_cause: row.get(9)?,
+    })
+}
+
+impl Store {
+    pub(crate) fn workflow_page(
+        &self,
+        filter: WorkflowFilter,
+    ) -> Result<Page<WorkflowRow>, StoreError> {
+        self.read(move |tx| {
+            let mut rows = tx
+                .prepare(&format!(
+                    "SELECT {WORKFLOW_COLUMNS} FROM {WORKFLOW_FROM}
+                     WHERE (?1 IS NULL OR w.rowid<?1) ORDER BY w.rowid DESC LIMIT ?2"
+                ))?
+                .query_map(params![filter.after, i64::from(filter.limit) + 1], |row| {
+                    Ok((row.get::<_, i64>(0)?, workflow_row(row)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (_, workflow) in &mut rows {
+                workflow.subscriptions = subscriptions(tx, &workflow.id)?;
+            }
+            page(tx, rows, filter.limit)
+        })
+    }
+
+    pub(crate) fn workflow_detail(&self, id: String) -> Result<Option<WorkflowRow>, StoreError> {
+        self.read(move |tx| {
+            let Some(mut workflow) = tx
+                .query_row(
+                    &format!("SELECT {WORKFLOW_COLUMNS} FROM {WORKFLOW_FROM} WHERE w.id=?1"),
+                    [&id],
+                    workflow_row,
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            workflow.subscriptions = subscriptions(tx, &id)?;
+            Ok(Some(workflow))
+        })
+    }
+
+    pub(crate) fn run_page(&self, filter: RunFilter) -> Result<Page<RunItem>, StoreError> {
+        self.read(move |tx| {
+            let rows = tx
+                .prepare(&format!(
+                    "SELECT {RUN_COLUMNS} FROM {RUN_FROM}
+                     WHERE (?1 IS NULL OR r.workflow_id=?1) AND (?2 IS NULL OR r.state=?2)
+                       AND (?3 IS NULL OR r.rowid<?3)
+                     ORDER BY r.rowid DESC LIMIT ?4"
+                ))?
+                .query_map(
+                    params![
+                        filter.workflow,
+                        filter.state,
+                        filter.after,
+                        i64::from(filter.limit) + 1
+                    ],
+                    |row| Ok((row.get::<_, i64>(0)?, run_item(row)?)),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            page(tx, rows, filter.limit)
+        })
+    }
+
+    /// One run with its finished nodes in commit order, its outputs and its effects.
+    pub(crate) fn run_detail(&self, id: String) -> Result<Option<RunRecord>, StoreError> {
+        self.read(move |tx| {
+            let Some((item, external)) = tx
+                .query_row(
+                    &format!("SELECT {RUN_COLUMNS} FROM {RUN_FROM} WHERE r.id=?1"),
+                    [&id],
+                    |row| Ok((run_item(row)?, row.get::<_, Option<String>>(10)?)),
+                )
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            // Workflows compute outputs from their event; an outside event makes them outside data.
+            let provenance = if external.as_deref() == Some("external") {
+                Provenance::External
+            } else {
+                Provenance::Workflow
+            };
+            let nodes = tx
+                .prepare("SELECT node_id,iteration,duration_ms FROM node_result WHERE run_id=?1 ORDER BY rowid")?
+                .query_map([&id], |row| {
+                    Ok(NodeHistory {
+                        node_id: row.get(0)?,
+                        iteration: unsigned(row, 1)?,
+                        duration_ms: optional_unsigned(row, 2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let outputs = tx
+                .prepare("SELECT name,value,triggering_time FROM output WHERE run_id=?1 ORDER BY id")?
+                .query_map([&id], |row| {
+                    let value: Option<String> = row.get(1)?;
+                    let value = match value {
+                        Some(text) => serde_json::from_str(&text).map_err(|e| {
+                            rusqlite::Error::FromSqlConversionFailure(1, Type::Text, Box::new(e))
+                        })?,
+                        None => serde_json::Value::Null,
+                    };
+                    Ok(RunOutput {
+                        name: row.get(0)?,
+                        value,
+                        triggering_time: instant(row, 2)?
+                            .ok_or_else(|| invalid(2, "missing triggering time"))?,
+                        provenance,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let effects = tx
+                .prepare("SELECT node_id,iteration,attempt,effect_class,state FROM effect WHERE run_id=?1 ORDER BY rowid")?
+                .query_map([&id], |row| {
+                    Ok(RunEffect {
+                        node_id: row.get(0)?,
+                        iteration: unsigned(row, 1)?,
+                        attempt: unsigned(row, 2)?,
+                        class: row.get(3)?,
+                        state: row.get(4)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(Some(RunRecord {
+                item,
+                nodes,
+                outputs,
+                effects,
+            }))
+        })
+    }
+}
+
+fn subscriptions(
+    tx: &rusqlite::Transaction<'_>,
+    workflow: &str,
+) -> rusqlite::Result<Vec<(String, u64)>> {
+    tx.prepare(
+        "SELECT kind,kind_version FROM subscription WHERE workflow_id=?1 ORDER BY kind,kind_version",
+    )?
+    .query_map([workflow], |row| Ok((row.get(0)?, unsigned(row, 1)?)))?
+    .collect()
+}

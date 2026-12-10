@@ -111,7 +111,11 @@ impl Store {
     }
 }
 
-fn page<T>(tx: &Transaction<'_>, mut rows: Vec<(i64, T)>, limit: u32) -> rusqlite::Result<Page<T>> {
+pub(super) fn page<T>(
+    tx: &Transaction<'_>,
+    mut rows: Vec<(i64, T)>,
+    limit: u32,
+) -> rusqlite::Result<Page<T>> {
     let watermark: i64 = tx.query_row(
         "SELECT COALESCE(MAX(sequence),0) FROM change_log",
         [],
@@ -130,12 +134,12 @@ fn page<T>(tx: &Transaction<'_>, mut rows: Vec<(i64, T)>, limit: u32) -> rusqlit
     })
 }
 
-fn invalid(column: usize, message: &str) -> rusqlite::Error {
+pub(super) fn invalid(column: usize, message: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, Type::Text, message.into())
 }
 
 /// Milliseconds since the epoch as RFC 3339 in UTC.
-fn instant(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<String>> {
+pub(super) fn instant(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<String>> {
     row.get::<_, Option<i64>>(column)?
         .map(|ms| {
             time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)

@@ -1,0 +1,187 @@
+//! A workflow definition as the owner reads it: one sentence and a graph, both computed from its
+//! nested blocks (technical specification 3, section 2: a sequence of steps whose branches contain
+//! their own blocks).
+
+use assistant_api::web::{Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration};
+use serde_json::Value;
+
+/// The graph's trigger node. `event` is a reserved step id, so no step can take it.
+const TRIGGER: &str = "event";
+
+/// What a step does: the key naming its executor (`output`, `decide`, `ask`, ...).
+fn executor(step: &Value) -> &str {
+    step.as_object()
+        .and_then(|fields| fields.keys().find(|key| key.as_str() != "id"))
+        .map_or("unknown", String::as_str)
+}
+
+fn id(step: &Value) -> String {
+    step["id"].as_str().unwrap_or_default().to_owned()
+}
+
+/// A step in a few words: an output step names each value it writes and its expression.
+fn label(step: &Value) -> String {
+    match step.get("output").and_then(Value::as_object) {
+        Some(writes) => writes
+            .iter()
+            .map(|(name, expression)| format!("{name} = {}", expression.as_str().unwrap_or("?")))
+            .collect::<Vec<_>>()
+            .join(", "),
+        None => format!("{} {}", executor(step), id(step)),
+    }
+}
+
+/// The blocks a step branches into, with the name of each branch.
+fn named(value: &Value) -> Vec<(String, &Value)> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, block)| (name.clone(), block))
+        .collect()
+}
+
+fn arms(step: &Value) -> Vec<(String, &Value)> {
+    match executor(step) {
+        "decide" => named(&step["decide"]["answers"]),
+        "ask" => {
+            let mut arms = named(&step["ask"]["on_answer"]);
+            arms.push(("on_refused".into(), &step["ask"]["on_refused"]));
+            arms
+        }
+        "find_tasks" => ["none", "one", "several"]
+            .into_iter()
+            .map(|name| (name.to_owned(), &step["find_tasks"][name]))
+            .collect(),
+        _ => vec![],
+    }
+}
+
+/// Draw `block` after `ends` (the nodes, with their branch label, that lead into it); return the
+/// ends that lead out of it.
+fn block(
+    steps: &Value,
+    mut ends: Vec<(String, Option<String>)>,
+    graph: &mut Graph,
+) -> Vec<(String, Option<String>)> {
+    for step in steps.as_array().into_iter().flatten() {
+        let node = id(step);
+        graph.nodes.push(GraphNode {
+            id: node.clone(),
+            kind: executor(step).to_owned(),
+            label: label(step),
+        });
+        for (from, label) in ends.drain(..) {
+            graph.edges.push(GraphEdge {
+                from,
+                to: node.clone(),
+                label,
+            });
+        }
+        let arms = arms(step);
+        if arms.is_empty() {
+            ends.push((node.clone(), None));
+        }
+        for (name, body) in arms {
+            ends.extend(block(body, vec![(node.clone(), Some(name))], graph));
+        }
+    }
+    ends
+}
+
+fn kinds(subscriptions: &[KindRef]) -> String {
+    subscriptions
+        .iter()
+        .map(|s| format!("{}@{}", s.kind, s.version))
+        .collect::<Vec<_>>()
+        .join(" ou ")
+}
+
+/// The definition as a graph: the trigger, then every step, each edge labelled with its branch.
+pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
+    let mut graph = Graph {
+        nodes: vec![GraphNode {
+            id: TRIGGER.into(),
+            kind: "trigger".into(),
+            label: kinds(subscriptions),
+        }],
+        edges: vec![],
+    };
+    block(
+        &definition["steps"],
+        vec![(TRIGGER.into(), None)],
+        &mut graph,
+    );
+    graph
+}
+
+/// The definition in one sentence: what starts it, then each top-level step in order.
+pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String {
+    let trigger = if subscriptions.is_empty() {
+        "Quand un autre workflow l’appelle".to_owned()
+    } else {
+        format!("Quand un événement {} arrive", kinds(subscriptions))
+    };
+    let steps: Vec<String> = definition["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|step| match executor(step) {
+            "output" => format!("écrit {}", label(step)),
+            other => format!("étape {other} « {} »", id(step)),
+        })
+        .collect();
+    format!("{trigger} : {}.", steps.join(", puis "))
+}
+
+/// The outputs the definition declares, by name.
+pub(super) fn outputs(definition: &Value) -> Vec<OutputDeclaration> {
+    definition["outputs"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, schema)| OutputDeclaration {
+            name: name.clone(),
+            kind: schema["type"].as_str().unwrap_or("unknown").to_owned(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn nested_branches_draw_one_edge_per_arm_and_join_the_next_step() {
+        let definition = json!({"steps": [
+            {"id": "kind", "decide": {"model": "m", "question": "q", "answers": {
+                "yes": [{"id": "out1", "output": {"matched": "True"}}],
+                "unsure": []
+            }}},
+            {"id": "after", "output": {"done": "True"}}
+        ]});
+        let edges: Vec<_> = graph(&definition, &[])
+            .edges
+            .into_iter()
+            .map(|e| (e.from, e.to, e.label))
+            .collect();
+        let edge = |from: &str, to: &str, label: Option<&str>| {
+            (from.to_owned(), to.to_owned(), label.map(str::to_owned))
+        };
+        assert_eq!(
+            edges,
+            [
+                edge("event", "kind", None),
+                edge("kind", "out1", Some("yes")),
+                // Arms are drawn in name order; each arm's end leads to the next step.
+                edge("kind", "after", Some("unsure")),
+                edge("out1", "after", None),
+            ]
+        );
+        assert_eq!(
+            sentence(&definition, &[]),
+            "Quand un autre workflow l’appelle : étape decide « kind », puis écrit done = True."
+        );
+    }
+}

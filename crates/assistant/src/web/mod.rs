@@ -12,12 +12,14 @@
 //! Pairing codes are minted only by the local `assistant pair` command; no route mints one.
 
 mod browser;
+mod conversations;
 mod handlers;
 mod limit;
 mod page;
 mod problem;
 mod serve;
 
+pub use conversations::Conversations;
 pub use serve::serve;
 
 use std::net::{IpAddr, SocketAddr};
@@ -30,7 +32,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::{MethodRouter, get, post};
+use axum::routing::{MethodRouter, delete, get, post};
 use axum::{Router, middleware::from_fn_with_state};
 
 use crate::auth;
@@ -75,6 +77,22 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/workflows/{id}", Class::Read),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
+    route("GET", "/api/v1/models", Class::Read),
+    route("GET", "/api/v1/conversations", Class::Read),
+    route("POST", "/api/v1/conversations", Class::Owner),
+    route("GET", "/api/v1/conversations/{id}", Class::Read),
+    route("DELETE", "/api/v1/conversations/{id}", Class::Owner),
+    route("POST", "/api/v1/conversations/{id}/messages", Class::Owner),
+    route("POST", "/api/v1/conversations/{id}/stop", Class::Owner),
+    route("POST", "/api/v1/conversations/{id}/model", Class::Owner),
+    route(
+        "POST",
+        "/api/v1/conversations/{id}/permissions/{request_id}",
+        Class::Owner,
+    ),
+    route("GET", "/api/v1/conversations/{id}/events", Class::Read),
+    route("GET", "/api/v1/conversations/{id}/skills", Class::Read),
+    route("GET", "/api/v1/conversations/{id}/context", Class::Read),
 ];
 
 /// Requests a client address may make to public routes per [`PUBLIC_WINDOW`].
@@ -121,6 +139,9 @@ pub struct HostState {
     origins: Arc<[String]>,
     secure_cookies: bool,
     public_limit: Arc<limit::RateLimit>,
+    /// The owner's conversations with the Coordinator; `None` answers their routes
+    /// `503 conversations_unavailable`.
+    conversations: Option<Conversations>,
 }
 
 impl HostState {
@@ -144,7 +165,14 @@ impl HostState {
             origins: config.allowed_origins().into(),
             secure_cookies: config.secure_cookies(),
             public_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
+            conversations: None,
         })
+    }
+
+    /// Serve the owner's conversations from `conversations`.
+    pub fn with_conversations(mut self, conversations: Conversations) -> Self {
+        self.conversations = Some(conversations);
+        self
     }
 
     /// Replace the public request budget (tests).
@@ -177,25 +205,54 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
+        ("GET", "/api/v1/models") => get(conversations::models),
+        ("GET", "/api/v1/conversations") => get(conversations::list),
+        ("POST", "/api/v1/conversations") => post(conversations::create),
+        ("GET", "/api/v1/conversations/{id}") => get(conversations::get),
+        ("DELETE", "/api/v1/conversations/{id}") => delete(conversations::delete),
+        ("POST", "/api/v1/conversations/{id}/messages") => post(conversations::send),
+        ("POST", "/api/v1/conversations/{id}/stop") => post(conversations::stop),
+        ("POST", "/api/v1/conversations/{id}/model") => post(conversations::select_model),
+        ("POST", "/api/v1/conversations/{id}/permissions/{request_id}") => {
+            post(conversations::answer_permission)
+        }
+        ("GET", "/api/v1/conversations/{id}/events") => get(conversations::events),
+        ("GET", "/api/v1/conversations/{id}/skills") => get(conversations::skills),
+        ("GET", "/api/v1/conversations/{id}/context") => get(conversations::context),
         (method, path) => panic!("route {method} {path} has no handler"),
     }
 }
 
 /// The host's router, built from [`ROUTES`].
 pub fn router(state: HostState) -> Router {
-    let mut router = Router::new();
+    // One method router per path, so a path declared for two methods (a conversation's GET and
+    // DELETE) carries both, each behind its own class.
+    let mut paths: Vec<(&'static str, MethodRouter<HostState>, Vec<Method>)> = Vec::new();
     for route in ROUTES {
         let handler = handler(route);
         let guarded = match route.class {
-            Class::Public => handler.layer(from_fn_with_state(state.clone(), public)),
-            Class::Read => handler.layer(from_fn_with_state(state.clone(), read)),
-            Class::Owner => handler.layer(from_fn_with_state(state.clone(), owner)),
+            Class::Public => handler.route_layer(from_fn_with_state(state.clone(), public)),
+            Class::Read => handler.route_layer(from_fn_with_state(state.clone(), read)),
+            Class::Owner => handler.route_layer(from_fn_with_state(state.clone(), owner)),
         };
+        let declared = Method::from_bytes(route.method.as_bytes()).expect("a valid method");
+        match paths.iter_mut().find(|(path, ..)| *path == route.path) {
+            Some((_, methods, declared_methods)) => {
+                *methods = std::mem::take(methods).merge(guarded);
+                declared_methods.push(declared);
+            }
+            None => paths.push((route.path, guarded, vec![declared])),
+        }
+    }
+    let mut router = Router::new();
+    for (path, methods, declared) in paths {
         // Outermost, so it runs before the class's checks: axum answers HEAD with the GET
         // handler, which would make HEAD a mounted method the route table never declared.
-        let declared = Method::from_bytes(route.method.as_bytes()).expect("a valid method");
-        let guarded = guarded.layer(from_fn_with_state(declared, declared_method));
-        router = router.route(route.path, guarded);
+        let declared: Arc<[Method]> = declared.into();
+        router = router.route(
+            path,
+            methods.layer(from_fn_with_state(declared, declared_method)),
+        );
     }
     router
         .fallback(|| async { problem::not_found() })
@@ -206,8 +263,12 @@ pub fn router(state: HostState) -> Router {
 }
 
 /// Any method other than the route's declared one is an unclassified route: `404 not_found`.
-async fn declared_method(State(declared): State<Method>, request: Request, next: Next) -> Response {
-    if request.method() == declared {
+async fn declared_method(
+    State(declared): State<Arc<[Method]>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if declared.contains(request.method()) {
         next.run(request).await
     } else {
         problem::not_found()

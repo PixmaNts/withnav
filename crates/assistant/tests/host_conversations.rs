@@ -1,0 +1,587 @@
+//! The owner's Coordinator conversations through the web host's router: `nav`'s session
+//! behaviour (create, send, stream, reconnect, list, stop, resume, delete, model, skills),
+//! limited to the Coordinator's workspace, behind the paired-owner classes. The model is a
+//! scripted local provider; every directory is temporary.
+
+use std::time::{Duration, SystemTime};
+
+use assistant::AssistantDirs;
+use assistant::pairing::PairingStore;
+use assistant::persona_host::PersonaHost;
+use assistant::personas::Persona;
+use assistant::profile;
+use assistant::web::{Conversations, HostConfig, HostState, router};
+use assistant_engine::{Engine, demo};
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const ORIGIN: &str = "http://127.0.0.1:8711";
+const PROBLEM: &str = "application/problem+json";
+
+struct Host {
+    _root: tempfile::TempDir,
+    dirs: AssistantDirs,
+    personas: PersonaHost,
+    app: Router,
+    cookie: String,
+    provider: MockServer,
+}
+
+fn now_ms() -> i64 {
+    i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
+}
+
+fn configure_provider(dirs: &AssistantDirs, server: &MockServer) {
+    dirs.create().unwrap();
+    std::fs::write(
+        dirs.models_path(),
+        json!({
+            "providers": {"mock": {
+                "base_url": format!("{}/v1", server.uri()),
+                "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET",
+                "headers": {},
+                "connect_timeout_ms": 2000,
+                "request_timeout_ms": 20000
+            }},
+            "models": {"mock/mock-model": {
+                "provider": "mock",
+                "model": "mock-model",
+                "reasoning_history": "preserve",
+                "context_window": 128000,
+                "supports_tools": true
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dirs.config_dir.join("config.json"),
+        json!({"default_agent": profile::AGENT, "agents": {profile::AGENT: {"model": "mock/mock-model"}}})
+            .to_string(),
+    )
+    .unwrap();
+    withnav_harness::provider::auth::set_key(&dirs.config_dir, "mock", "test-key").unwrap();
+}
+
+/// A reply streamed in two text deltas.
+fn reply(first: &str, second: &str) -> ResponseTemplate {
+    let mut body = String::new();
+    for (text, finish) in [(first, Value::Null), (second, json!("stop"))] {
+        let chunk =
+            json!({"choices": [{"index": 0, "finish_reason": finish, "delta": {"content": text}}]});
+        body.push_str(&format!("data: {chunk}\n\n"));
+    }
+    body.push_str("data: [DONE]\n\n");
+    ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")
+}
+
+impl Host {
+    async fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        let provider = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(reply("Bonjour ", "propriétaire."))
+            .mount(&provider)
+            .await;
+        configure_provider(&dirs, &provider);
+        let engine_db = dirs.data_dir.join("engine.db");
+        std::fs::write(demo::marker(&engine_db), "demo\n").unwrap();
+        demo::seed(&engine_db, SystemTime::now()).await.unwrap();
+        let engine = Engine::open(&engine_db).unwrap();
+        let personas = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator]).unwrap();
+        let conversations = Conversations::new(
+            personas.service(Persona::Coordinator).unwrap().clone(),
+            personas.workspace(Persona::Coordinator).to_path_buf(),
+        );
+        let config = HostConfig {
+            listen: "127.0.0.1:8711".parse().unwrap(),
+            public_origin: None,
+        };
+        let state = HostState::new(engine, dirs.browser_db(), TOKEN.into(), &config)
+            .unwrap()
+            .with_conversations(conversations);
+        let mut host = Self {
+            _root: root,
+            dirs,
+            personas,
+            app: router(state),
+            cookie: String::new(),
+            provider,
+        };
+        let code = PairingStore::open(&host.dirs.browser_db())
+            .unwrap()
+            .mint_code(now_ms())
+            .unwrap();
+        let response = host
+            .send(
+                "POST",
+                "/api/v1/pair/exchange",
+                &json!({ "code": code }).to_string(),
+                &[("origin", ORIGIN)],
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        host.cookie = cookie.split_once("; ").unwrap().0.to_owned();
+        host
+    }
+
+    fn service(&self) -> &withnav_harness::session::Service {
+        self.personas.service(Persona::Coordinator).unwrap()
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: &str,
+        headers: &[(&str, &str)],
+    ) -> Response {
+        let mut request = Request::builder().method(method).uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        self.app
+            .clone()
+            .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+            .await
+            .unwrap()
+    }
+
+    /// A paired browser's read.
+    async fn read(&self, path: &str) -> Response {
+        self.send("GET", path, "", &[("cookie", &self.cookie)])
+            .await
+    }
+
+    /// A paired browser's mutation, with its CSRF header and Origin.
+    async fn owner(&self, method: &str, path: &str, body: Value) -> Response {
+        self.send(
+            method,
+            path,
+            &body.to_string(),
+            &[
+                ("cookie", &self.cookie),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+                ("content-type", "application/json"),
+            ],
+        )
+        .await
+    }
+
+    async fn create(&self, body: Value) -> String {
+        let response = self.owner("POST", "/api/v1/conversations", body).await;
+        let status = response.status();
+        let body = json_body(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["root_actor_id"], "agent:main");
+        body["session_id"].as_str().unwrap().to_owned()
+    }
+
+    async fn say(&self, id: &str, text: &str) -> Response {
+        self.owner(
+            "POST",
+            &format!("/api/v1/conversations/{id}/messages"),
+            json!({"content": [{"type": "text", "text": text}]}),
+        )
+        .await
+    }
+
+    /// The conversation's frames from `cursor` until `until` matches one, or the stream ends.
+    async fn frames(
+        &self,
+        id: &str,
+        cursor: Option<u64>,
+        until: impl Fn(&Frame) -> bool,
+    ) -> Vec<Frame> {
+        let cursor = cursor.map(|c| c.to_string());
+        let mut headers = vec![("cookie", self.cookie.as_str())];
+        if let Some(cursor) = &cursor {
+            headers.push(("last-event-id", cursor.as_str()));
+        }
+        let response = self
+            .send(
+                "GET",
+                &format!("/api/v1/conversations/{id}/events"),
+                "",
+                &headers,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/event-stream"
+        );
+        let mut body = response.into_body();
+        let mut text = String::new();
+        let mut frames = Vec::new();
+        loop {
+            let Ok(next) = tokio::time::timeout(Duration::from_secs(20), body.frame()).await else {
+                panic!("no frame within 20 s after {frames:?}");
+            };
+            let Some(next) = next else {
+                return frames;
+            };
+            text.push_str(std::str::from_utf8(&next.unwrap().into_data().unwrap()).unwrap());
+            while let Some(end) = text.find("\n\n") {
+                let raw: String = text.drain(..end + 2).collect();
+                let frame = Frame::parse(&raw);
+                let done = until(&frame);
+                frames.push(frame);
+                if done {
+                    return frames;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Frame {
+    id: Option<u64>,
+    event: Option<String>,
+    data: Option<Value>,
+}
+
+impl Frame {
+    fn parse(raw: &str) -> Self {
+        let mut frame = Frame {
+            id: None,
+            event: None,
+            data: None,
+        };
+        for line in raw.lines() {
+            if let Some(id) = line.strip_prefix("id: ") {
+                frame.id = id.parse().ok();
+            } else if let Some(event) = line.strip_prefix("event: ") {
+                frame.event = Some(event.to_owned());
+            } else if let Some(data) = line.strip_prefix("data: ") {
+                frame.data = serde_json::from_str(data).ok();
+            }
+        }
+        frame
+    }
+
+    fn kind(&self) -> Option<&str> {
+        self.data.as_ref()?.get("kind")?.as_str()
+    }
+}
+
+async fn json_body(response: Response) -> Value {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    if bytes.is_empty() {
+        return Value::Null;
+    }
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn assert_problem(response: Response, status: StatusCode, code: &str) {
+    assert_eq!(response.status(), status, "{code}");
+    assert_eq!(response.headers()[header::CONTENT_TYPE], PROBLEM);
+    let body = json_body(response).await;
+    assert_eq!(body["code"], code, "{body}");
+}
+
+async fn provider_turns(server: &MockServer) -> usize {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST")
+        .count()
+}
+
+// Given a paired browser and the Coordinator's service
+// When the owner creates a conversation, sends a message, reads the stream, drops it and
+//   reconnects after the turn ended
+// Then the conversation runs as the Coordinator in its workspace, the reply streams with nav's
+//   framing, the reconnect from the last applied seq repeats nothing, and one provider turn ran
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_runs_and_reconnects_like_nav() {
+    let host = Host::new().await;
+    let listed = json_body(host.read("/api/v1/conversations").await).await;
+    assert_eq!(listed, json!({"sessions": []}));
+
+    let models = json_body(host.read("/api/v1/models").await).await;
+    assert_eq!(models["models"][0]["name"], "mock/mock-model");
+
+    let id = host.create(json!({})).await;
+    let summary = json_body(host.read(&format!("/api/v1/conversations/{id}")).await).await;
+    assert_eq!(summary["agent"], "coordinator");
+    assert_eq!(
+        summary["workspace"],
+        json!(host.personas.workspace(Persona::Coordinator))
+    );
+    let skills = json_body(
+        host.read(&format!("/api/v1/conversations/{id}/skills"))
+            .await,
+    )
+    .await;
+    assert_eq!(
+        skills["skills"][0]["name"], "workflow-authoring",
+        "{skills}"
+    );
+    let context = host
+        .read(&format!("/api/v1/conversations/{id}/context"))
+        .await;
+    assert_eq!(context.status(), StatusCode::OK);
+
+    let accepted = host.say(&id, "Bonjour").await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = json_body(accepted).await;
+    assert_eq!(accepted["accepted"], true);
+
+    let first = host
+        .frames(&id, None, |f| f.kind() == Some("turn.end"))
+        .await;
+    let durable: Vec<u64> = first.iter().filter_map(|f| f.id).collect();
+    assert_eq!(durable[0], 0);
+    assert!(durable.windows(2).all(|w| w[0] < w[1]), "{durable:?}");
+    let received = first
+        .iter()
+        .find(|f| f.kind() == Some("message.received"))
+        .expect("the owner's message");
+    assert_eq!(
+        received.data.as_ref().unwrap()["payload"]["source"],
+        "user:http"
+    );
+    let last = *durable.last().unwrap();
+
+    // Stopping ends the stream; a reconnect from the last applied seq sees only what followed.
+    let stopped = host
+        .owner(
+            "POST",
+            &format!("/api/v1/conversations/{id}/stop"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        json_body(stopped).await,
+        json!({"accepted": true, "actor_state": "stopped"})
+    );
+    let after = host.frames(&id, Some(last), |_| false).await;
+    assert!(
+        after.iter().all(|f| f.id.is_some_and(|seq| seq > last)),
+        "{after:?}"
+    );
+    assert!(
+        after
+            .iter()
+            .all(|f| f.kind() != Some("message.received") && f.kind() != Some("llm.delta")),
+        "{after:?}"
+    );
+    let resync = host.frames(&id, Some(9_999_999), |_| false).await;
+    assert_eq!(resync.len(), 1);
+    assert_eq!(resync[0].event.as_deref(), Some("resync"));
+    assert_eq!(provider_turns(&host.provider).await, 1);
+
+    // Stopped: a message needs the resume first, which keeps the id.
+    assert_problem(
+        host.say(&id, "encore").await,
+        StatusCode::CONFLICT,
+        "resume_required",
+    )
+    .await;
+    assert_eq!(host.create(json!({"resume": id})).await, id);
+    let listed = json_body(host.read("/api/v1/conversations").await).await;
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["sessions"][0]["id"], json!(id));
+
+    // A second conversation lists first (newest activity), and deleting it leaves the first.
+    let second = host.create(json!({"model": "mock/mock-model"})).await;
+    let listed = json_body(host.read("/api/v1/conversations").await).await;
+    let ids: Vec<&str> = listed["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [second.as_str(), id.as_str()]);
+    let deleted = host
+        .owner(
+            "DELETE",
+            &format!("/api/v1/conversations/{second}"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    assert_problem(
+        host.read(&format!("/api/v1/conversations/{second}")).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+    host.personas.close().await;
+}
+
+// Given a conversation of the Coordinator's service in another workspace
+// When the web host is asked for it, to send to it, to stream it or to resume it
+// Then every answer is 404 not_found, and nothing reaches the provider
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_outside_the_coordinator_workspace_does_not_exist_here() {
+    let host = Host::new().await;
+    let elsewhere = host.dirs.data_dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let foreign = host
+        .service()
+        .create_session_as(&elsewhere, None, false, Some("coordinator"))
+        .await
+        .unwrap()
+        .to_string();
+    for response in [
+        host.read(&format!("/api/v1/conversations/{foreign}")).await,
+        host.read(&format!("/api/v1/conversations/{foreign}/events"))
+            .await,
+        host.read(&format!("/api/v1/conversations/{foreign}/skills"))
+            .await,
+        host.say(&foreign, "hello").await,
+        host.owner("POST", "/api/v1/conversations", json!({"resume": foreign}))
+            .await,
+        host.owner(
+            "POST",
+            &format!("/api/v1/conversations/{foreign}/model"),
+            json!({"model": "mock/mock-model"}),
+        )
+        .await,
+        host.owner(
+            "DELETE",
+            &format!("/api/v1/conversations/{foreign}"),
+            json!({}),
+        )
+        .await,
+        host.read("/api/v1/conversations/not-an-id").await,
+    ] {
+        assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
+    }
+    let listed = json_body(host.read("/api/v1/conversations").await).await;
+    assert_eq!(listed, json!({"sessions": []}));
+    assert_eq!(provider_turns(&host.provider).await, 0);
+    host.personas.close().await;
+}
+
+// Given a paired browser and the read-only bearer
+// When conversations are mutated without the owner's cookie, CSRF header or Origin, or with a
+//   body outside the typed shapes
+// Then each is refused before anything is created or sent, and reads stay open to the bearer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mutations_need_the_owner_and_a_typed_body() {
+    let host = Host::new().await;
+    let bearer = format!("Bearer {TOKEN}");
+    let refused = host
+        .send(
+            "POST",
+            "/api/v1/conversations",
+            "{}",
+            &[
+                ("authorization", bearer.as_str()),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await;
+    assert_problem(refused, StatusCode::FORBIDDEN, "owner_only").await;
+    let no_csrf = host
+        .send(
+            "POST",
+            "/api/v1/conversations",
+            "{}",
+            &[("cookie", &host.cookie), ("origin", ORIGIN)],
+        )
+        .await;
+    assert_problem(no_csrf, StatusCode::FORBIDDEN, "csrf").await;
+    let no_origin = host
+        .send(
+            "POST",
+            "/api/v1/conversations",
+            "{}",
+            &[("cookie", &host.cookie), ("x-assistant-request", "1")],
+        )
+        .await;
+    assert_problem(no_origin, StatusCode::FORBIDDEN, "origin").await;
+    let read = host
+        .send(
+            "GET",
+            "/api/v1/conversations",
+            "",
+            &[("authorization", bearer.as_str())],
+        )
+        .await;
+    assert_eq!(read.status(), StatusCode::OK);
+    assert_eq!(json_body(read).await, json!({"sessions": []}));
+
+    for body in [
+        json!({"workspace": "/tmp"}),
+        json!({"agent": "build"}),
+        json!({"editor": true}),
+        json!({"resume": "01J00000000000000000000000", "model": "mock/mock-model"}),
+    ] {
+        let response = host
+            .owner("POST", "/api/v1/conversations", body.clone())
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
+    let id = host.create(json!({})).await;
+    let bearer_send = host
+        .send(
+            "POST",
+            &format!("/api/v1/conversations/{id}/messages"),
+            &json!({"content": [{"type": "text", "text": "hi"}]}).to_string(),
+            &[
+                ("authorization", bearer.as_str()),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await;
+    assert_problem(bearer_send, StatusCode::FORBIDDEN, "owner_only").await;
+    let messages = format!("/api/v1/conversations/{id}/messages");
+    for body in [
+        json!({"target_actor_id": "agent:other", "content": [{"type": "text", "text": "hi"}]}),
+        json!({"content": [{"type": "image", "attachment_id": "x"}]}),
+        json!({"content": [{"type": "tool_result", "tool_call_id": "x", "content": "y"}]}),
+        json!({"content": [{"type": "skill", "name": "workflow-authoring"}]}),
+        json!({"content": [{"type": "text", "text": "a"}, {"type": "skill", "name": "a"}, {"type": "skill", "name": "b"}]}),
+        json!({"content": [{"type": "text", "text": "hi"}], "mode": "later"}),
+        json!({"content": [{"type": "text", "text": "hi"}], "source_actor_id": "agent:main"}),
+    ] {
+        let response = host.owner("POST", &messages, body.clone()).await;
+        assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
+    }
+    let unknown_skill = host
+        .owner(
+            "POST",
+            &messages,
+            json!({"content": [{"type": "text", "text": "hi"}, {"type": "skill", "name": "rogue"}]}),
+        )
+        .await;
+    assert_eq!(unknown_skill.status(), StatusCode::BAD_REQUEST);
+    let model = format!("/api/v1/conversations/{id}/model");
+    for body in [
+        json!({}),
+        json!({"model": "a b"}),
+        json!({"model": "mock/mock-model", "variant": null}),
+        json!({"command": "bypass"}),
+    ] {
+        let response = host.owner("POST", &model, body.clone()).await;
+        assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
+    }
+    let switched = json_body(
+        host.owner("POST", &model, json!({"model": "mock/mock-model"}))
+            .await,
+    )
+    .await;
+    assert_eq!(switched["ok"], true, "{switched}");
+    assert_eq!(provider_turns(&host.provider).await, 0);
+    host.personas.close().await;
+}

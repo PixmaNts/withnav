@@ -19,6 +19,8 @@ path = "src/main.rs"
 
 [dependencies]
 withnav-harness = { path = "../withnav-harness" }
+withnav-session-http = { path = "../withnav-session-http" }
+withnav-client-api = { path = "../withnav-client-api" }
 instinct-flow = { path = "../instinct-flow" }
 assistant-api = { path = "../assistant-api" }
 assistant-engine = { path = "../assistant-engine" }

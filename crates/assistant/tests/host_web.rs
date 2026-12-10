@@ -142,6 +142,22 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/workflows/{id}", Class::Read),
         ("GET", "/api/v1/runs", Class::Read),
         ("GET", "/api/v1/runs/{id}", Class::Read),
+        ("GET", "/api/v1/models", Class::Read),
+        ("GET", "/api/v1/conversations", Class::Read),
+        ("POST", "/api/v1/conversations", Class::Owner),
+        ("GET", "/api/v1/conversations/{id}", Class::Read),
+        ("DELETE", "/api/v1/conversations/{id}", Class::Owner),
+        ("POST", "/api/v1/conversations/{id}/messages", Class::Owner),
+        ("POST", "/api/v1/conversations/{id}/stop", Class::Owner),
+        ("POST", "/api/v1/conversations/{id}/model", Class::Owner),
+        (
+            "POST",
+            "/api/v1/conversations/{id}/permissions/{request_id}",
+            Class::Owner,
+        ),
+        ("GET", "/api/v1/conversations/{id}/events", Class::Read),
+        ("GET", "/api/v1/conversations/{id}/skills", Class::Read),
+        ("GET", "/api/v1/conversations/{id}/context", Class::Read),
     ]
     .map(|(method, path, class)| Route {
         method,
@@ -175,6 +191,25 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/v1/pair/exchange"),
         ("GET", "/today"),
         ("POST", "/"),
+        // nav's session routes the conversations do not mirror: no generic command, no
+        // bypass, no raw MCP, no attachment, no prototype connect route.
+        ("GET", "/api/v1/commands"),
+        (
+            "POST",
+            "/api/v1/conversations/01J00000000000000000000000/commands",
+        ),
+        (
+            "POST",
+            "/api/v1/conversations/01J00000000000000000000000/bypass",
+        ),
+        (
+            "POST",
+            "/api/v1/conversations/01J00000000000000000000000/attachments",
+        ),
+        ("POST", "/api/v1/mcp/any/call"),
+        ("GET", "/api/coordinator/connect"),
+        ("GET", "/v1/sessions"),
+        ("PUT", "/api/v1/conversations/01J00000000000000000000000"),
     ] {
         let response = host.send(method, path, "", &[("cookie", &cookie)]).await;
         assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;

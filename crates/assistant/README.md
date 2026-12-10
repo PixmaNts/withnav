@@ -72,7 +72,9 @@ Open the printed link within five minutes. It works once and signs the browser i
 giving it `ASSISTANT_TOKEN`; the page removes the code from the address bar. Today, Tasks and
 Workflows read the engine: Workflows shows each workflow's sentence and graph from its active
 version, and opens its own run history (path, outputs, effects). Mails and Conversation say they
-are not wired to the engine yet.
+are not wired to the engine yet. The server already serves the owner's Coordinator
+conversations (list, new, resume, send, stream, model and skill choice; see `API.md`) from the
+Coordinator's own session service; the Conversation tab does not use them yet.
 
 For a phone, bind `serve --listen <tailscale-ip>:8711` and run
 `assistant pair --url http://<tailscale-ip>:8711`. Behind a trusted HTTPS proxy pass

@@ -197,7 +197,9 @@ dependencies = [
  "tracing-subscriber",
  "ulid",
  "wiremock",
+ "withnav-client-api",
  "withnav-harness",
+ "withnav-session-http",
 ]
 
 [[package]]

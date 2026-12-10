@@ -32,7 +32,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `DELETE /api/v1/conversations/{id}` | Owner | `204`; stops and deletes it with its child sessions |
 | `POST /api/v1/conversations/{id}/messages` | Owner | `{"content": [text blocks, at most one {"type": "skill", "name"}], "mode"?, "answer"?}`; `{command_id, accepted, actor_state}` once recorded, never waiting for the reply |
 | `POST /api/v1/conversations/{id}/stop` | Owner | `{"accepted": true, "actor_state": "stopped"}`; resume it to continue |
-| `POST /api/v1/conversations/{id}/model` | Owner | `{"model": "<alias>"}` or `{"variant": "<name>" \| null}`; the session operation's `{operation_id, ok, data?, error?}` |
+| `POST /api/v1/conversations/{id}/model` | Owner | `{"model": "<alias>"}` or `{"variant": "<name>" \| null}`; the session operation's `{operation_id, ok: true, data?}`, or `409 selection_refused` with the harness's reason when it refused the choice |
 | `POST /api/v1/conversations/{id}/permissions/{request_id}` | Owner | the answer to a `permission.requested`, `nav`'s body; `{"accepted": true}` |
 | `GET /api/v1/conversations/{id}/events` | Read | `text/event-stream` of the conversation's events, `nav`'s framing |
 | `GET /api/v1/conversations/{id}/skills` | Read | `{skills: [{name, description}]}` a message may name |

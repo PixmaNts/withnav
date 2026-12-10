@@ -225,7 +225,13 @@ impl Host {
         let mut body = response.into_body();
         let mut text = String::new();
         let mut frames = Vec::new();
+        // Keep-alive comments arrive every 15 s on an open stream: bound the whole read too.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the stream did not reach the expected frame within 30 s: {frames:?}"
+            );
             let Ok(next) = tokio::time::timeout(Duration::from_secs(20), body.frame()).await else {
                 panic!("no frame within 20 s after {frames:?}");
             };
@@ -665,5 +671,51 @@ async fn nested_unknown_fields_and_stray_bodies_are_refused_before_acting() {
         .owner("DELETE", &format!("/api/v1/conversations/{id}"), json!({}))
         .await;
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    host.personas.close().await;
+}
+
+// Given a live conversation
+// When the owner picks a model the catalogue does not have, or a variant the model does not offer,
+//   and then a model it has
+// Then each refusal is a 409 selection_refused problem carrying the harness's reason, the shared
+//   operation still published its command.result, and the accepted choice answers the outcome
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_model_choice_is_a_conflict_problem() {
+    let host = Host::new().await;
+    let id = host.create(json!({})).await;
+    let model = format!("/api/v1/conversations/{id}/model");
+    for body in [
+        json!({"model": "mock/absent-model"}),
+        json!({"variant": "high"}),
+    ] {
+        let response = host.owner("POST", &model, body.clone()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{body}");
+        assert_eq!(response.headers()[header::CONTENT_TYPE], PROBLEM);
+        let problem = json_body(response).await;
+        assert_eq!(problem["code"], "selection_refused", "{problem}");
+        let reason = problem["errors"][0]["message"].as_str().unwrap();
+        assert!(!reason.is_empty(), "{problem}");
+    }
+    let seen = std::cell::Cell::new(0);
+    let results: Vec<_> = host
+        .frames(&id, None, |f| {
+            if f.kind() == Some("command.result") {
+                seen.set(seen.get() + 1);
+            }
+            seen.get() == 2
+        })
+        .await
+        .into_iter()
+        .filter(|f| f.kind() == Some("command.result"))
+        .map(|f| f.data.unwrap()["payload"].clone())
+        .collect();
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert!(results.iter().all(|r| r["ok"] == false), "{results:?}");
+    let accepted = host
+        .owner("POST", &model, json!({"model": "mock/mock-model"}))
+        .await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let accepted = json_body(accepted).await;
+    assert_eq!(accepted["ok"], true, "{accepted}");
     host.personas.close().await;
 }

@@ -493,14 +493,35 @@ pub(super) async fn select_model(
             ));
         }
     };
-    json(
-        async {
-            let argument = selection_word(argument)?;
-            let id = chat.reachable(raw_id).await?;
-            chat.service.run_command(id, name, argument).await
-        }
-        .await,
-    )
+    let outcome = async {
+        let argument = selection_word(argument)?;
+        let id = chat.reachable(raw_id).await?;
+        chat.service.run_command(id, name, argument).await
+    }
+    .await;
+    match outcome {
+        Ok(outcome) if outcome.ok => Json(outcome).into_response(),
+        // The shared operation refused the choice and published its `command.result`; the
+        // owner's request did not change the conversation, which is a conflict with its state.
+        Ok(outcome) => problem::problem(
+            StatusCode::CONFLICT,
+            "selection_refused",
+            vec![assistant_api::web::Diagnostic {
+                code: "selection_refused".to_owned(),
+                path: if name == "model" {
+                    "/model"
+                } else {
+                    "/variant"
+                }
+                .to_owned(),
+                step_id: None,
+                message: outcome
+                    .error
+                    .unwrap_or_else(|| "the selection was refused".to_owned()),
+            }],
+        ),
+        Err(error) => session_problem(error),
+    }
 }
 
 /// `POST /api/v1/conversations/{id}/permissions/{request_id}`: the owner's answer to a

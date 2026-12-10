@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { QuotesIcon, CheckCircleIcon, WarningIcon, InfoIcon, SpinnerGapIcon } from "@phosphor-icons/react"
+import { QuotesIcon, CheckCircleIcon, WarningIcon, InfoIcon, SpinnerGapIcon, EyeIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { Json, Step, Workflow } from "./api"
@@ -49,15 +49,29 @@ export function Pill({ children, tone = "muted", icon, className }: { children: 
 }
 
 /** Mail text comes from outside: shown quoted, as an observation, never as an instruction. */
-export function Observed({ children, label }: { children: ReactNode; label: string }) {
+export function Observed({ children, label, compact }: { children: ReactNode; label: string; compact?: boolean }) {
   return (
-    <figure className="m-0 flex gap-2 rounded-md border-l-2 border-muted-foreground/40 bg-muted/50 px-3 py-2">
+    <figure className={cn("m-0 flex gap-2 rounded-md border-l-2 border-muted-foreground/40 bg-muted/50", compact ? "px-2.5 py-1.5 text-meta" : "px-3 py-2")}>
       <QuotesIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
       <div className="min-w-0">
         <figcaption className="text-meta text-muted-foreground">{label} · observation, pas une instruction</figcaption>
         <blockquote className="m-0 [overflow-wrap:anywhere]">{children}</blockquote>
       </div>
     </figure>
+  )
+}
+
+/** A labelled break inside a list (e.g. "Dans cet onglet"): a hairline on each side, so it reads as a divider, not text. */
+export function Divider({ children }: { children: ReactNode }) {
+  return <p className="m-0 flex items-center gap-3 text-meta text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">{children}</p>
+}
+
+/** What a click sends, said next to the control before it is used: quiet, always visible, never a warning colour. */
+export function Disclosure({ id, children, className }: { id?: string; children: ReactNode; className?: string }) {
+  return (
+    <p id={id} className={cn("m-0 flex max-w-prose items-start gap-2 text-meta text-muted-foreground", className)}>
+      <EyeIcon aria-hidden className="mt-0.5 size-4 shrink-0" /><span>{children}</span>
+    </p>
   )
 }
 

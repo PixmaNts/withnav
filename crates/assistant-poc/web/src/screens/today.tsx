@@ -80,50 +80,8 @@ export function Today() {
             </Callout>
           )}
 
-          {active ? <>
-            <section aria-labelledby="t-activity" className="flex flex-col gap-3">
-              <H2 id="t-activity" aside={<><a className="underline-offset-4 hover:underline" href="#mails">Mails</a> · <a className="underline-offset-4 hover:underline" href="#taches">Tâches</a></>}>Activité enregistrée</H2>
-              <dl className="m-0 grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-2">
-                <Stat label="Mails lus" value={app.mails.length} />
-                <Stat label="Factures" value={invoices} />
-                <Stat label="Reçus de paiement" value={receipts} />
-                <Stat label="Tâches ouvertes" value={open.length} strong={open.length > 0} />
-                <Stat label="Tâches terminées" value={done.length} />
-                {open.some((t) => typeof t.amount === "number") && <Stat label="Montant ouvert" value={sumLabel(open)} />}
-                <Stat label="Notifications" value={app.outbox.length} />
-                {mailErrors > 0 && <Stat label="Mails en erreur" value={mailErrors} bad />}
-              </dl>
-            </section>
-
-            {latest.total > 0 && (
-              <section aria-labelledby="t-invoices" className="flex flex-col gap-3">
-                <H2 id="t-invoices" count={latest.total} aside={<a className="underline-offset-4 hover:underline" href="#mails">Tous les mails</a>}>Dernières factures</H2>
-                <ol className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0" aria-describedby="t-invoices-order">
-                  {latest.items.map((m, k) => (
-                    <li key={k} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-0.5 px-4 py-3">
-                      <div className="min-w-0">
-                        <p className="m-0 font-medium [overflow-wrap:anywhere]"><Subject m={m} /></p>
-                        <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">
-                          {m.classification?.vendor ?? (m.sender && !isMasked(m) ? `de ${m.sender}` : "fournisseur inconnu")}
-                          {m.classification?.due_date && <> · échéance {m.classification.due_date}</>}
-                          <When label="lu le" raw={m.last_read_at} />
-                        </p>
-                        <AccountChip id={m.account_id} />
-                      </div>
-                      <span className="num text-end font-medium whitespace-nowrap">{money(m.classification?.amount, m.classification?.currency)}</span>
-                    </li>
-                  ))}
-                </ol>
-                <p id="t-invoices-order" className="m-0 text-meta text-muted-foreground">{latest.timed ? "Les plus récemment lues d’abord." : "Les dernières enregistrées d’abord."}</p>
-              </section>
-            )}
-
-            {needs}
-            {digest}
-          </> : <>
-            {digest}
-            {needs}
-          </>}
+          {/* What needs the owner comes first; the activity counts and latest invoices sit in the side column. */}
+          {active ? <>{needs}{digest}</> : <>{digest}{needs}</>}
 
           <section aria-labelledby="t-notes" className="flex flex-col gap-3">
             <H2 id="t-notes" count={app.outbox.length} aside="simulées · rien n’est parti">Notifications</H2>
@@ -167,6 +125,45 @@ export function Today() {
             </div>
           </section>
 
+          {active && (
+            <section aria-labelledby="t-activity" className="flex flex-col gap-3">
+              <H2 id="t-activity" aside={<><a className="underline-offset-4 hover:underline" href="#mails">Mails</a> · <a className="underline-offset-4 hover:underline" href="#taches">Tâches</a></>}>Activité enregistrée</H2>
+              <dl className="m-0 grid grid-cols-3 gap-px overflow-hidden rounded-xl border bg-border @3xl:grid-cols-2">
+                <Stat label="Mails lus" value={app.mails.length} />
+                <Stat label="Factures" value={invoices} />
+                <Stat label="Reçus" value={receipts} />
+                <Stat label="Tâches ouvertes" value={open.length} strong={open.length > 0} />
+                <Stat label="Terminées" value={done.length} />
+                <Stat label="Notifications" value={app.outbox.length} />
+                {open.some((t) => typeof t.amount === "number") && <Stat label="Montant ouvert" value={sumLabel(open)} wide />}
+                {mailErrors > 0 && <Stat label="Mails en erreur" value={mailErrors} bad wide />}
+              </dl>
+            </section>
+          )}
+
+          {latest.total > 0 && (
+            <section aria-labelledby="t-invoices" className="flex flex-col gap-3">
+              <H2 id="t-invoices" count={latest.total} aside={<a className="underline-offset-4 hover:underline" href="#mails">Tous les mails</a>}>Dernières factures</H2>
+              <ol className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0" aria-describedby="t-invoices-order">
+                {latest.items.map((m, k) => (
+                  <li key={k} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 px-3.5 py-2.5">
+                    <div className="min-w-0">
+                      <p className="m-0 font-medium [overflow-wrap:anywhere]"><Subject m={m} /></p>
+                      <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">
+                        {m.classification?.vendor ?? (m.sender && !isMasked(m) ? `de ${m.sender}` : "fournisseur inconnu")}
+                        {m.classification?.due_date && <> · échéance {m.classification.due_date}</>}
+                        <When label="lu le" raw={m.last_read_at} />
+                      </p>
+                      <AccountChip id={m.account_id} />
+                    </div>
+                    <span className="num text-end font-medium whitespace-nowrap">{money(m.classification?.amount, m.classification?.currency)}</span>
+                  </li>
+                ))}
+              </ol>
+              <p id="t-invoices-order" className="m-0 text-meta text-muted-foreground">{latest.timed ? "Les plus récemment lues d’abord." : "Les dernières enregistrées d’abord."}</p>
+            </section>
+          )}
+
           <section aria-labelledby="t-run" className="flex flex-col gap-2">
             <H2 id="t-run" aside={<a className="underline-offset-4 hover:underline" href="#workflows">Workflows</a>}>Dernière exécution</H2>
             {app.trace.length === 0 ? <p className="m-0 rounded-xl border border-dashed px-4 py-3 text-muted-foreground">Aucune exécution enregistrée.</p>
@@ -179,9 +176,10 @@ export function Today() {
   )
 }
 
-function Stat({ label, value, bad, strong }: { label: string; value: number | string; bad?: boolean; strong?: boolean }) {
+/** One cell of the activity panel: cells share hairlines (gap-px over the border colour) instead of seven boxes. */
+function Stat({ label, value, bad, strong, wide }: { label: string; value: number | string; bad?: boolean; strong?: boolean; wide?: boolean }) {
   return (
-    <div className={cn("flex flex-col gap-0.5 rounded-xl border bg-card px-3 py-2.5", bad && "border-destructive/50")}>
+    <div className={cn("flex flex-col gap-0.5 bg-card px-3 py-2", wide && "col-span-full", bad && "bg-destructive/6")}>
       <dt className="text-meta text-muted-foreground">{label}</dt>
       <dd className={cn("m-0 num font-heading text-lead font-semibold [overflow-wrap:anywhere]", bad && "text-destructive", strong && "text-accent-text")}>{value}</dd>
     </div>

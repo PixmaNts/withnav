@@ -2,7 +2,7 @@ import { CheckCircleIcon, ClockCounterClockwiseIcon, SparkleIcon, WarningIcon } 
 import { Button } from "@/components/ui/button"
 import { factsOf, historyOf, windowOf, type History, type Json } from "../api"
 import { useStore } from "../store"
-import { Callout, More, StatusLine, pretty, stamp } from "../ui"
+import { Callout, Disclosure, More, StatusLine, pretty, stamp } from "../ui"
 
 const isObject = (v: unknown): v is Record<string, Json> => v !== null && typeof v === "object" && !Array.isArray(v)
 
@@ -82,35 +82,40 @@ export function DigestCard({ modelConfigured }: { modelConfigured: boolean }) {
   const r = digest.result
   const sent = r ? (r.ok ? r.value.sent_to_model : r.sent_to_model) : undefined
   const win = r ? windowFrom(r.ok ? r.value.window : null, sent) : null
-  return (
-    <section aria-labelledby="t-digest" aria-busy={digest.busy} className="flex flex-col gap-3 rounded-xl border border-foreground/15 bg-card p-4 shadow-xs">
-      <div className="flex flex-wrap items-center gap-2">
-        <ClockCounterClockwiseIcon aria-hidden className="size-5 text-accent-text" />
-        <h2 id="t-digest" className="m-0 font-heading text-lead font-semibold tracking-tight">Résumé des dernières 24 h</h2>
-      </div>
-      <p id="t-digest-privacy" className="m-0 max-w-prose text-muted-foreground">
-        Au clic, envoie au modèle les expéditeurs, objets et classements des 24 h — jamais le corps des mails.
-      </p>
-      <More>
-        <p>Au clic seulement, le serveur envoie au modèle configuré ce que son journal enregistré contient pour les 24 dernières heures :
-          expéditeurs, objets et classements des mails lus, tâches et notifications, et les tâches encore ouvertes. Jamais le corps des mails.</p>
-        <p>Rien n’est enregistré et l’état ne change pas. La requête exacte reste consultable sous le résumé.</p>
-      </More>
+  const shown = !!r && !digest.busy
+  // Before a summary, the button is the point of the card; once one is shown, the summary is, and asking again is secondary.
+  const action = (
+    <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-3">
-        <Button onClick={() => void runDigest()} disabled={digest.busy || !modelConfigured} aria-describedby="t-digest-privacy">
+        <Button variant={shown ? "outline" : "default"} onClick={() => void runDigest()} disabled={digest.busy || !modelConfigured} aria-describedby="t-digest-privacy">
           <SparkleIcon aria-hidden />{digest.busy ? "Résumé en cours…" : r ? "Demander un nouveau résumé" : "Envoyer et résumer"}
         </Button>
         {!modelConfigured && <span className="text-meta text-destructive">Aucun modèle configuré : le résumé est indisponible.</span>}
       </div>
+      <Disclosure id="t-digest-privacy">Au clic, envoie au modèle les expéditeurs, objets et classements des 24 h — jamais le corps des mails.</Disclosure>
+      <More className="-mt-1 pl-6">
+        <p>Au clic seulement, le serveur envoie au modèle configuré ce que son journal enregistré contient pour les 24 dernières heures :
+          expéditeurs, objets et classements des mails lus, tâches et notifications, et les tâches encore ouvertes. Jamais le corps des mails.</p>
+        <p>Rien n’est enregistré et l’état ne change pas. La requête exacte reste consultable sous le résumé.</p>
+      </More>
+    </div>
+  )
+  return (
+    <section aria-labelledby="t-digest" aria-busy={digest.busy} className="flex flex-col gap-3 rounded-xl border border-foreground/15 bg-card p-4 shadow-xs">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <ClockCounterClockwiseIcon aria-hidden weight="duotone" className="size-5 shrink-0 translate-y-1 self-start text-accent-text" />
+        <h2 id="t-digest" className="m-0 font-heading text-lead font-semibold tracking-tight">Résumé des dernières 24 h</h2>
+        {shown && win && <span className="text-meta text-muted-foreground">· <Period win={win} /> (horloge du serveur)</span>}
+      </div>
+      {!shown && action}
       <StatusLine note={digest.busy ? { tone: "info", text: "Le modèle rédige le résumé à partir du journal enregistré…" } : null} className="text-meta" />
 
       {r && !digest.busy && (
         <div className="flex flex-col gap-3">
-          {win && <p className="m-0 text-meta text-muted-foreground">Période couverte : <Period win={win} /> (horloge du serveur).</p>}
           {r.ok ? (
-            <figure className="m-0 flex flex-col gap-1 rounded-md border-l-2 border-accent-text/50 bg-tint/40 px-3 py-2">
+            <figure className="m-0 flex flex-col gap-1.5 rounded-lg bg-tint/50 px-4 py-3">
               <figcaption className="text-meta text-muted-foreground">Rédigé par le modèle · peut contenir des erreurs</figcaption>
-              <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{r.value.summary}</p>
+              <p className="m-0 text-[1.0625rem] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{r.value.summary}</p>
             </figure>
           ) : (
             <p role="alert" className="m-0 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 [overflow-wrap:anywhere]">
@@ -120,6 +125,7 @@ export function DigestCard({ modelConfigured }: { modelConfigured: boolean }) {
           )}
           {(r.ok || sent !== undefined) && <HistoryNote history={historyOf(sent)} />}
           {sent !== undefined ? <Sent sent={sent} /> : r.ok && <p className="m-0 text-meta text-muted-foreground">Le serveur n’a pas renvoyé la requête envoyée au modèle.</p>}
+          {action}
         </div>
       )}
     </section>

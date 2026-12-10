@@ -5,7 +5,8 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import type { Task } from "../api"
 import { Page } from "../app"
 import { useStore } from "../store"
-import { Facts, H1, H2, Observed, Pill, StatusLine, Unverified, mailHref, mailIdOf, money, stamp } from "../ui"
+import { cn } from "cn"
+import { H1, Observed, Pill, StatusLine, Unverified, mailHref, mailIdOf, money, stamp } from "../ui"
 
 export function Tasks() {
   const { app } = useStore()
@@ -28,21 +29,25 @@ export function Tasks() {
           </EmptyHeader>
         </Empty>
       ) : (
-        <div className="grid gap-6 @3xl:grid-cols-2">
-          <Column id="k-open" title="Ouvertes" tasks={open} empty="Aucune tâche ouverte." />
-          <Column id="k-done" title="Terminées" tasks={done} empty="Aucune tâche terminée." />
+        <div className="grid items-start gap-4 @3xl:grid-cols-2">
+          <Column id="k-open" title="Ouvertes" hint="À traiter : un reçu correspondant ou votre clic les clôture." tasks={open} empty="Aucune tâche ouverte." />
+          <Column id="k-done" title="Terminées" hint="Clôturées par une règle ou par vous ; vous pouvez les rouvrir." tasks={done} empty="Aucune tâche terminée." />
         </div>
       )}
     </Page>
   )
 }
 
-function Column({ id, title, tasks, empty }: { id: string; title: string; tasks: Task[]; empty: string }) {
+/** A board column: a tinted lane holding its cards, so the two states read as places, not as two lists of boxes. */
+function Column({ id, title, hint, tasks, empty }: { id: string; title: string; hint: string; tasks: Task[]; empty: string }) {
   return (
-    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-3">
-      <H2 id={id} count={tasks.length}>{title}</H2>
-      {tasks.length === 0 ? <p className="m-0 rounded-xl border border-dashed p-4 text-muted-foreground">{empty}</p>
-        : <ul className="m-0 flex list-none flex-col gap-3 p-0">{tasks.map((t) => <li key={t.id}><TaskCard task={t} /></li>)}</ul>}
+    <section aria-labelledby={id} className="flex min-w-0 flex-col gap-2 rounded-xl bg-muted/50 p-2">
+      <header className="flex flex-col gap-0.5 px-1.5 pt-1">
+        <h2 id={id} className="m-0 flex items-baseline gap-2 font-heading font-semibold">{title}<span className="num text-meta font-normal text-muted-foreground">{tasks.length}</span></h2>
+        <p className="m-0 text-meta text-muted-foreground">{hint}</p>
+      </header>
+      {tasks.length === 0 ? <p className="m-0 rounded-lg border border-dashed px-3 py-4 text-center text-meta text-muted-foreground">{empty}</p>
+        : <ul className="m-0 flex list-none flex-col gap-2 p-0">{tasks.map((t) => <li key={t.id}><TaskCard task={t} /></li>)}</ul>}
     </section>
   )
 }
@@ -83,12 +88,13 @@ function TaskActions({ task }: { task: Task }) {
   )
 }
 
-/** One task with what a person needs to act on it: amount, vendor and the mail it came from. */
+/**
+ * One task with what a person needs to act on it, densest first: title and amount on one line, vendor and dates under
+ * it, the mail it came from quoted as an observation, then the action and the link to that mail on one row.
+ */
 export function TaskCard({ task }: { task: Task }) {
   const done = task.status === "done"
-  const rows: [string, ReactNode][] = []
-  if (typeof task.amount === "number") rows.push(["Montant", money(task.amount, task.currency)])
-  if (task.vendor) rows.push(["Fournisseur", String(task.vendor)])
+  const amount = typeof task.amount === "number" ? money(task.amount, task.currency) : null
   const created = stamp(task.created_at)
   const closed = stamp(task.closed_at)
   const dates: [string, ReactNode][] = []
@@ -96,23 +102,34 @@ export function TaskCard({ task }: { task: Task }) {
   if (closed) dates.push(["Clôturée le", <time dateTime={closed.iso}>{closed.label}</time>])
   const fromMail = task.subject !== undefined || task.sender !== undefined
   return (
-    <article aria-labelledby={`task-${task.id}`} className="flex flex-col gap-3 rounded-xl border bg-card p-4">
-      <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
-        <Pill tone={done ? "ok" : "accent"}>{done ? "Terminée" : task.status === "open" ? "Ouverte" : String(task.status)}</Pill>
-        <span className="font-mono">{task.id}</span>
-        <span>· simulée</span>
+    <article aria-labelledby={`task-${task.id}`} className="flex flex-col gap-2.5 rounded-xl border bg-card p-3.5 shadow-xs">
+      <div className="flex items-start gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <h3 id={`task-${task.id}`} className={cn("m-0 font-semibold [overflow-wrap:anywhere]", done && "text-muted-foreground")}>{String(task.title ?? "(sans titre)")}</h3>
+          <p className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-meta text-muted-foreground">
+            <Pill tone={done ? "ok" : "accent"}>{done ? "Terminée" : task.status === "open" ? "Ouverte" : String(task.status)}</Pill>
+            {task.vendor && <span className="font-medium text-foreground [overflow-wrap:anywhere]"><span className="sr-only">Fournisseur : </span>{String(task.vendor)}</span>}
+            <span className="whitespace-nowrap"><span className="font-mono">{task.id}</span> · simulée</span>
+          </p>
+        </div>
+        {amount && <span className={cn("num shrink-0 font-heading text-lead font-semibold whitespace-nowrap", done && "text-muted-foreground line-through decoration-1")}><span className="sr-only">Montant : </span>{amount}</span>}
       </div>
-      <h3 id={`task-${task.id}`} className={done ? "m-0 text-lead font-semibold text-muted-foreground [overflow-wrap:anywhere]" : "m-0 text-lead font-semibold [overflow-wrap:anywhere]"}>{String(task.title ?? "(sans titre)")}</h3>
-      {rows.length + dates.length > 0 && <Facts rows={[...rows, ...dates]} />}
+      {dates.length > 0 && (
+        <dl className="m-0 flex flex-wrap gap-x-4 gap-y-0.5 text-meta">
+          {dates.map(([k, v]) => <div key={k} className="flex gap-1"><dt className="text-muted-foreground">{k}</dt><dd className="m-0">{v}</dd></div>)}
+        </dl>
+      )}
       {fromMail
-        ? <Observed label="Mail source">
-            <span className="block font-medium">{task.subject ? String(task.subject) : "(sans objet)"}</span>
-            <span className="block text-meta text-muted-foreground">de {task.sender ? String(task.sender) : "(expéditeur inconnu)"}</span>
+        ? <Observed label="Mail source" compact>
+            <span className="font-medium text-foreground">{task.subject ? String(task.subject) : "(sans objet)"}</span>
+            <span className="text-muted-foreground"> · de {task.sender ? String(task.sender) : "(expéditeur inconnu)"}</span>
           </Observed>
         : task.source_mail_id == null && <p className="m-0 text-meta text-muted-foreground">Pas de mail source : créée par un événement qui n’était pas un mail.</p>}
-      <Source task={task} />
       {fromMail && task.source_mail_id === undefined && <p className="m-0 text-meta text-muted-foreground">Lien vers le mail indisponible : ce serveur ne transmet pas son identifiant.</p>}
-      <TaskActions task={task} />
+      <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+        <TaskActions task={task} />
+        <Source task={task} />
+      </div>
     </article>
   )
 }

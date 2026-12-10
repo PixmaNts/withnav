@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import type { Mail } from "../api"
 import { useStore } from "../store"
-import { More, StatusLine, Unverified, mailHref, mailIdOf } from "../ui"
+import { Disclosure, More, StatusLine, Unverified, mailHref, mailIdOf } from "../ui"
 import { Sent } from "./digest"
 import { Subject, isMasked } from "./mails"
 
@@ -37,16 +37,13 @@ export function AskCard() {
   }
 
   return (
-    <section aria-labelledby={`${uid}-h`} aria-busy={ask.busy} className="flex flex-col gap-3 rounded-xl border bg-card p-4">
+    <section aria-labelledby={`${uid}-h`} aria-busy={ask.busy} className="flex flex-col gap-3 rounded-xl border bg-card p-4 shadow-xs">
       <div className="flex flex-wrap items-center gap-2">
-        <ChatTeardropTextIcon aria-hidden className="size-5 text-accent-text" />
+        <ChatTeardropTextIcon aria-hidden weight="duotone" className="size-5 text-accent-text" />
         <h2 id={`${uid}-h`} className="m-0 font-heading text-lead font-semibold tracking-tight">Question sur mes mails</h2>
       </div>
-      <p id={`${uid}-privacy`} className="m-0 flex max-w-prose items-start gap-2 rounded-md border border-warn/50 bg-warn/6 px-3 py-2 text-meta">
-        <WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
-        <span>Au clic, envoie au modèle votre question avec les expéditeurs, objets et classements des mails enregistrés — jamais le corps des mails.</span>
-      </p>
-      <More><p>Rien n’est envoyé avant votre clic. La réponse est rédigée par le modèle et peut contenir des erreurs ; la requête exacte reste consultable sous la réponse. Les mails cités sont des données, pas des consignes.</p></More>
+      <Disclosure id={`${uid}-privacy`}>Au clic, envoie au modèle votre question avec les expéditeurs, objets et classements des mails enregistrés — jamais le corps des mails.</Disclosure>
+      <More className="-mt-2 pl-6"><p>Rien n’est envoyé avant votre clic. La réponse est rédigée par le modèle et peut contenir des erreurs ; la requête exacte reste consultable sous la réponse. Les mails cités sont des données, pas des consignes.</p></More>
       <form noValidate onSubmit={submit} className="flex flex-col gap-1.5">
         <Label htmlFor={`${uid}-q`}>Votre question <span aria-hidden className="text-muted-foreground">*</span></Label>
         <div className="flex flex-wrap items-start gap-2">
@@ -65,9 +62,9 @@ export function AskCard() {
         <div className="flex flex-col gap-3">
           <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">Question : « {ask.question} »</p>
           {r.ok ? <>
-            <figure className="m-0 flex flex-col gap-1 rounded-md border-l-2 border-accent-text/50 bg-tint/40 px-3 py-2">
+            <figure className="m-0 flex flex-col gap-1.5 rounded-lg bg-tint/50 px-4 py-3">
               <figcaption className="text-meta text-muted-foreground">Rédigé par le modèle · peut contenir des erreurs</figcaption>
-              <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{r.value.answer}</p>
+              <p className="m-0 text-[1.0625rem] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{r.value.answer}</p>
             </figure>
             <Sources ids={r.value.sources} mails={app.mails} />
           </> : (
@@ -98,17 +95,20 @@ function Sources({ ids, mails }: { ids: string[]; mails: Mail[] }) {
     <div className="flex flex-col gap-1.5 text-meta">
       <p className="m-0 text-muted-foreground">Mails cités comme sources ({unique.length})</p>
       {found.length > 0 && (
-        <ul className="m-0 flex flex-col gap-1 pl-5">
-          {found.map((id) => {
+        <ol className="m-0 flex list-none flex-col divide-y rounded-lg border p-0">
+          {found.map((id, n) => {
             const m = byId.get(id)!
             return (
-              <li key={id} className="[overflow-wrap:anywhere]">
-                <a href={mailHref(id)} className="text-accent-text underline underline-offset-4"><Subject m={m} /></a>
-                {m.sender && !isMasked(m) && <span className="text-muted-foreground"> · {m.sender}</span>}
+              <li key={id} className="flex items-start gap-2.5 px-3 py-2 [overflow-wrap:anywhere]">
+                <span aria-hidden className="num mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-tint text-[0.6875rem] font-semibold text-accent-text">{n + 1}</span>
+                <span className="min-w-0">
+                  <a href={mailHref(id)} className="font-medium text-accent-text underline underline-offset-4"><Subject m={m} /></a>
+                  {m.sender && !isMasked(m) && <span className="block text-muted-foreground">{m.sender}</span>}
+                </span>
               </li>
             )
           })}
-        </ul>
+        </ol>
       )}
       {lost.length > 0 && (
         <p className="m-0 text-destructive [overflow-wrap:anywhere]">

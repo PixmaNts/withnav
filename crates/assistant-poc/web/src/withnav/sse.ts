@@ -64,7 +64,7 @@ export type StreamSignal =
   | { type: "connected" }
   | { type: "reconnecting"; attempt: number }
   | { type: "resync" }
-  | { type: "ended"; reason: "session_end" | "closed" | "fatal"; message?: string };
+  | { type: "ended"; reason: "session_end" | "closed" | "fatal"; message?: string; status?: number };
 
 /** Reconnection delays, as in webui; tests shorten them. */
 export const BACKOFF = { startMs: 250, maxMs: 5000 };
@@ -99,14 +99,14 @@ export async function followSession(
       if (last !== null) headers.set("last-event-id", String(last));
       const response = await fetch(sessionPath(connection, "/events"), { headers, signal: abort });
       if (response.status === 401 || response.status === 403) {
-        onSignal({ type: "ended", reason: "fatal", message: `Accès refusé par le serveur WithNav (HTTP ${response.status}).` });
+        onSignal({ type: "ended", reason: "fatal", status: response.status, message: `Accès refusé par le serveur WithNav (HTTP ${response.status}).` });
         return;
       }
       if (!response.ok || !response.body) {
         const fatal = response.status >= 400 && response.status < 500 && response.status !== 408;
         if (fatal) {
           const text = await response.text().catch(() => "");
-          onSignal({ type: "ended", reason: "fatal", message: errorText(text) || `HTTP ${response.status}` });
+          onSignal({ type: "ended", reason: "fatal", status: response.status, message: errorText(text) || `HTTP ${response.status}` });
           return;
         }
         throw new Error(`HTTP ${response.status}`);

@@ -9,20 +9,54 @@ import type { ConversationLine } from "../api"
 import { useStore, type Card, type Msg } from "../store"
 import { BusyElsewhere, Divider, Loading, More, Pill, RuleSentence, Spinner, Unverified, WorkflowSteps, plural, stamp } from "../ui"
 import { CoordinatorChat } from "./coordinator"
-import { useConnection } from "../withnav/connection"
+import { useConnection, type Connection } from "../withnav/connection"
+import { forgetCredential, getSessionSelector, pair } from "../withnav/bootstrap"
+
+type Coordinator = { state: "off" } | { state: "checking" } | { state: "absent" } | { state: "error"; message: string } | { state: "ready"; connection: Connection }
 
 /**
- * The Coordinator chat when the server lists "coordinator" and a WithNav session connection is set; the proposal chat
- * otherwise. No connection is set in the shipped page yet (see withnav/connection.ts), so it shows the proposal chat.
+ * The Coordinator chat when it can reach its WithNav session; the proposal chat otherwise. A connection set directly
+ * (tests, the dev mock) is used as is. Else, once a session selector exists, the page asks the prototype where the
+ * coordinator listens and pairs with it (withnav/bootstrap.ts); a 404 keeps the proposal chat. No selector is set in
+ * the shipped page yet, so it makes no discovery request and shows the proposal chat.
  */
 export function Conversation() {
-  const { app } = useStore()
-  const connection = useConnection()
-  return hasCoordinator(app?.capabilities) && connection ? <CoordinatorChat connection={connection} /> : <ProposalChat />
+  const injected = useConnection()
+  const [co, setCo] = useState<Coordinator>({ state: "off" })
+  const [attempt, setAttempt] = useState(0)
+  const selector = getSessionSelector()
+  useEffect(() => {
+    if (injected || !selector) { setCo({ state: "off" }); return }
+    let live = true
+    setCo({ state: "checking" })
+    void (async () => {
+      const r = await pair()
+      if (!live) return
+      if (r.kind === "absent") return setCo({ state: "absent" })
+      if (r.kind === "error") return setCo({ state: "error", message: r.message })
+      const s = await selector(r.endpoint)
+      if (!live) return
+      setCo(s.ok ? { state: "ready", connection: s.connection } : { state: "error", message: `Session du coordinateur indisponible : ${s.message}` })
+    })()
+    return () => { live = false }
+  }, [injected, selector, attempt])
+  // A refused credential is dropped and a new code asked for, on the owner's click only.
+  const repair = () => { forgetCredential(); setAttempt((n) => n + 1) }
+  if (injected) return <CoordinatorChat connection={injected} />
+  if (co.state === "ready") return <CoordinatorChat connection={co.connection} onRepair={repair} />
+  if (co.state === "checking") return <div className="mx-auto w-full max-w-3xl p-4"><Loading rows={2} label="Recherche du coordinateur" /></div>
+  return (
+    <>
+      {co.state === "error" && (
+        <div role="alert" className="mx-auto mt-3 flex w-[calc(100%-2rem)] max-w-3xl flex-wrap items-center gap-2 rounded-md border border-warn/50 bg-warn/8 px-3 py-2 text-meta [overflow-wrap:anywhere]">
+          <WarningIcon aria-hidden className="size-4 shrink-0 text-warn" /><span className="min-w-0 flex-1">Coordinateur indisponible : {co.message}</span>
+          <Button variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}><ArrowClockwiseIcon aria-hidden />Réessayer</Button>
+        </div>
+      )}
+      <ProposalChat />
+    </>
+  )
 }
-
-/** Only the capabilities list decides: no OPTIONS check, so an older server never gets a request it doesn't know. */
-export const hasCoordinator = (caps: string[] | null | undefined) => !!caps?.includes("coordinator")
 
 function ProposalChat() {
   const { app, messages, cards, current, proposing, deciding, serverMayHold, propose, transcript, loadTranscript, recheck, serverBusy } = useStore()

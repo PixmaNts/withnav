@@ -36,8 +36,9 @@ const countOwner = (view: SessionView, text: string) => view.items.filter((i) =>
  * webui, rendered in the prototype's Moss look. Streamed text is never announced token by token: the conversation
  * region is not a live region, one polite status line says when a turn runs, asks for something, and ends.
  */
-export function CoordinatorChat({ connection }: { connection: Connection }) {
-  const { view, status, error, reconnect } = useSessionStream(connection)
+export function CoordinatorChat({ connection, onRepair }: { connection: Connection; onRepair?: () => void }) {
+  const { view, status, error, errorStatus, reconnect } = useSessionStream(connection)
+  const refused = errorStatus === 401 || errorStatus === 403
   const { app } = useStore()
   const [text, setText] = useState("")
   const [formError, setFormError] = useState("")
@@ -116,7 +117,7 @@ export function CoordinatorChat({ connection }: { connection: Connection }) {
           <h1 className="m-0 font-heading text-lead font-semibold tracking-tight">Coordinateur</h1>
           <p className="m-0 truncate text-meta text-muted-foreground @max-lg:hidden">Répond, cherche et agit pour vous. Toute action sensible attend votre accord ici.</p>
         </div>
-        <LinkBadge status={status} onRetry={reconnect} />
+        <LinkBadge status={status} onRetry={refused && onRepair ? onRepair : reconnect} retryLabel={refused && onRepair ? "Appairer de nouveau" : "Reconnecter"} />
       </header>
       {noModel && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta"><WarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />Aucun modèle configuré pour le prototype.</p>}
       {error && <p role="alert" className="m-0 mb-2 flex items-start gap-2 rounded-md border border-destructive/50 bg-destructive/6 px-3 py-2 text-meta [overflow-wrap:anywhere]"><WifiSlashIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />{error}</p>}
@@ -162,12 +163,12 @@ export function CoordinatorChat({ connection }: { connection: Connection }) {
   )
 }
 
-function LinkBadge({ status, onRetry }: { status: StreamStatus; onRetry: () => void }) {
+function LinkBadge({ status, onRetry, retryLabel }: { status: StreamStatus; onRetry: () => void; retryLabel: string }) {
   if (status === "live") return <Pill tone="ok" className="gap-1.5"><span aria-hidden className="size-1.5 rounded-full bg-ok" />En direct</Pill>
   if (status === "ended" || status === "error") return (
     <span className="flex items-center gap-1.5">
       <Pill tone={status === "error" ? "bad" : "muted"} icon={<WifiSlashIcon aria-hidden className="size-3.5" />}>{status === "error" ? "Flux refusé" : "Flux fermé"}</Pill>
-      <Button variant="outline" size="sm" onClick={onRetry}><ArrowClockwiseIcon aria-hidden />Reconnecter</Button>
+      <Button variant="outline" size="sm" onClick={onRetry}><ArrowClockwiseIcon aria-hidden />{retryLabel}</Button>
     </span>
   )
   return <Pill tone={status === "reconnecting" ? "warn" : "muted"} icon={<Spinner className="size-3" />}>{status === "reconnecting" ? "Reconnexion…" : "Connexion…"}</Pill>

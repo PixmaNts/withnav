@@ -13,6 +13,8 @@ export interface SessionStream {
   view: SessionView;
   status: StreamStatus;
   error: string | null;
+  /** The HTTP status of a refused stream (401/403: the credential was not accepted). */
+  errorStatus: number | null;
   /** Opens the stream again from the last applied seq. */
   reconnect: () => void;
 }
@@ -26,6 +28,7 @@ export function useSessionStream(connection: Connection | null): SessionStream {
   const [view, setView] = useState<SessionView>(emptyView);
   const [status, setStatus] = useState<StreamStatus>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [generation, setGeneration] = useState(0);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -63,6 +66,7 @@ export function useSessionStream(connection: Connection | null): SessionStream {
         case "connected":
           setStatus("live");
           setError(null);
+          setErrorStatus(null);
           break;
         case "reconnecting":
           setStatus("reconnecting");
@@ -78,6 +82,7 @@ export function useSessionStream(connection: Connection | null): SessionStream {
           flush();
           setStatus(signal.reason === "fatal" ? "error" : "ended");
           if (signal.message) setError(signal.message);
+          setErrorStatus(signal.status ?? null);
           break;
       }
     };
@@ -91,5 +96,5 @@ export function useSessionStream(connection: Connection | null): SessionStream {
   }, [connection, generation, flush]);
 
   const reconnect = useCallback(() => setGeneration((g) => g + 1), []);
-  return { view, status, error, reconnect };
+  return { view, status, error, errorStatus, reconnect };
 }

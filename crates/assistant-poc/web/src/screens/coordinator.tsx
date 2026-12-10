@@ -17,7 +17,7 @@ import type { NewResult } from "../withnav/bootstrap"
 import { approvable, decideProposal, proposalOf, type ProposalStatus, type ToolProposal } from "../withnav/proposal"
 import type { Workflow } from "../api"
 import { openPermissions, type Item, type Permission, type SessionView, type ToolCall, type Turn } from "../withnav/reducer"
-import { alwaysFr, describeTool, reasonFr, type Lookup } from "../withnav/toolLabel"
+import { alwaysFr, argList, describeTool, isFileTool, isKnownTool, parseToolName, permissionSentence, reasonFr, type Lookup } from "../withnav/toolLabel"
 import { useSessionStream, type StreamStatus } from "../withnav/useSessionStream"
 
 /**
@@ -438,22 +438,23 @@ function ToolRow({ call }: { call: ToolCall }) {
 }
 
 /** What the held call would do, as webui's PermissionCard preview: the command, or the path and the lines it writes. */
-function preview(perm: Permission): { title: string; path?: string; lines: { kind: "add" | "del" | "ctx"; text: string }[]; extra?: string } {
+function preview(perm: Permission): { title: string; path?: string; lines: { kind: "add" | "del" | "ctx"; text: string }[]; extra?: string; args: unknown; parsed: boolean } {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let args: any
   try { args = JSON.parse(perm.arguments) } catch {
-    return { title: describeTool(perm.tool, undefined).label, lines: [{ kind: "ctx", text: perm.arguments }], extra: "Arguments raccourcis par le serveur : l’appel complet n’est pas affiché." }
+    return { title: describeTool(perm.tool, undefined).label, lines: [], args: undefined, parsed: false, extra: "Arguments raccourcis par le serveur : l’appel complet n’est pas affiché ici (voir Détails techniques)." }
   }
   const s = (key: string) => (typeof args?.[key] === "string" ? (args[key] as string) : "")
   const cap = (text: string) => text.split("\n").slice(0, 40)
-  switch (perm.tool) {
-    case "bash": return { title: "Exécuter une commande", lines: [{ kind: "ctx", text: `$ ${s("command")}` }] }
-    case "write": return { title: "Écrire un fichier", path: s("path"), lines: cap(s("content")).map((text) => ({ kind: "add", text: `+ ${text}` })) }
+  // The command and the written lines are what the owner judges, so they show for WithNav's shell and file tools only.
+  switch (isFileTool(perm.tool) ? perm.tool : "") {
+    case "bash": return { title: "Exécuter une commande", lines: [{ kind: "ctx", text: `$ ${s("command")}` }], args, parsed: true }
+    case "write": return { title: "Écrire un fichier", path: s("path"), lines: cap(s("content")).map((text) => ({ kind: "add", text: `+ ${text}` })), args, parsed: true }
     case "edit": return {
-      title: "Modifier un fichier", path: s("path"),
+      title: "Modifier un fichier", path: s("path"), args, parsed: true,
       lines: [...cap(s("old_string")).map((text) => ({ kind: "del" as const, text: `- ${text}` })), ...cap(s("new_string")).map((text) => ({ kind: "add" as const, text: `+ ${text}` }))],
     }
-    default: return { title: describeTool(perm.tool, args).label, lines: [{ kind: "ctx", text: JSON.stringify(args, null, 2) }] }
+    default: return { title: describeTool(perm.tool, args).label, lines: [], args, parsed: true }
   }
 }
 const PERM_ICON = { write: FilePlusIcon, edit: PencilSimpleIcon, bash: TerminalIcon } as const
@@ -472,6 +473,11 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
   const [closed, setClosed] = useState(false)
   const [message, setMessage] = useState("")
   const summary = useRef<HTMLElement>(null)
+  const { app } = useStore()
+  const lookup: Lookup = {
+    task: (id) => { const t = app?.tasks.find((x) => String(x.id) === id); return t ? String(t.title) : null },
+    workflow: (id) => { const w = app?.workflows.find((x) => String(x.id) === id); return w ? String(w.name) : null },
+  }
   const view = preview(perm)
   const Icon = PERM_ICON[perm.tool as keyof typeof PERM_ICON] ?? ShieldWarningIcon
   const waiting = !perm.resolution
@@ -501,21 +507,33 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
   }
   const LABEL: Record<PermissionDecision, string> = { allow_once: "Autoriser une fois", allow_always: "Toujours autoriser", reject: "Refuser" }
   const title = view.title
+  const sentence = permissionSentence(perm.tool, view.args, lookup)
   const reason = perm.reason ? reasonFr(perm.reason) ?? perm.reason : ""
-  // A call with no arguments sends "{}": nothing to show, so no box.
-  const noArgs = view.lines.length === 1 && view.lines[0].text.trim() === "{}"
+  // A known tool says what it does in its sentence; an unknown one lists its arguments briefly, never as raw JSON.
+  const list = isKnownTool(perm.tool) ? [] : argList(view.args)
+  // The folder (or a site) is where WithNav's own file, shell and web tools act; an MCP call's scope is not its own.
+  const local = parseToolName(perm.tool).server === null
+  const showScope = !!perm.scope.value && local && (perm.scope.kind === "origin" ? perm.tool === "fetch" : isFileTool(perm.tool))
   const body = (
     <>
       {reason && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{reason}</p>}
-      {!noArgs && (
+      {view.lines.length > 0 && (
         <div className="max-h-56 overflow-auto rounded-md border bg-background/80 px-3 py-2 font-mono text-meta">
           {view.lines.map((l, i) => <div key={i} className={cn("whitespace-pre-wrap [overflow-wrap:anywhere]", l.kind === "add" && "text-ok", l.kind === "del" && "text-destructive")}>{l.text || " "}</div>)}
         </div>
       )}
+      {list.length > 0 && (
+        <dl className="m-0 grid grid-cols-[minmax(5rem,auto)_minmax(0,1fr)] gap-x-3 gap-y-0.5 rounded-md border bg-background/80 px-3 py-2 text-meta">
+          {list.map((x, i) => <div key={i} className="contents"><dt className="text-muted-foreground [overflow-wrap:anywhere]">{x.key}</dt><dd className="m-0 [overflow-wrap:anywhere]">{x.value}</dd></div>)}
+        </dl>
+      )}
       {view.extra && <p className="m-0 text-meta text-muted-foreground">{view.extra}</p>}
-      {perm.scope.value && <p className="m-0 text-meta text-muted-foreground"><span>{perm.scope.kind === "origin" ? "Site" : "Dossier"} : </span><code className="font-mono [overflow-wrap:anywhere]">{perm.scope.value}</code></p>}
+      {showScope && <p className="m-0 text-meta text-muted-foreground"><span>{perm.scope.kind === "origin" ? "Site" : "Dossier"} : </span><code className="font-mono [overflow-wrap:anywhere]">{perm.scope.value}</code></p>}
       <More label="Détails techniques">
         <p>Outil : <code className="font-mono [overflow-wrap:anywhere]">{perm.tool}</code></p>
+        {perm.arguments && perm.arguments.trim() !== "{}" && (
+          <div><p>Arguments transmis :</p><pre className="m-0 max-h-56 overflow-auto rounded-md bg-code p-2.5 font-mono whitespace-pre-wrap text-code-foreground [overflow-wrap:anywhere]">{view.parsed ? pretty(view.args) : perm.arguments.slice(0, 4000)}</pre></div>
+        )}
         {perm.reason && reason !== perm.reason && <p>Raison donnée par le serveur : <span className="[overflow-wrap:anywhere]">{perm.reason}</span></p>}
         {perm.alwaysLabel !== undefined && <p>Règle « toujours » proposée : <code className="font-mono [overflow-wrap:anywhere]">{perm.alwaysLabel}</code></p>}
       </More>
@@ -547,7 +565,7 @@ function PermissionCard({ perm, connection }: { perm: Permission; connection: Co
         <Icon aria-hidden className={cn("size-5", waiting ? "text-warn" : "text-muted-foreground")} />
         <Pill tone={waiting ? "warn" : "muted"}>{waiting ? "Autorisation demandée" : "Autorisation"}</Pill>
       </div>
-      <h3 className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{title}{view.path && <span className="mt-0.5 block font-mono text-meta font-normal text-muted-foreground">{view.path}</span>}</h3>
+      <h3 className="m-0 text-lead font-semibold leading-snug [overflow-wrap:anywhere]">{sentence}</h3>
       {body}
       {waiting && perm.review && <ReviewLine review={perm.review} />}
       {live ? (

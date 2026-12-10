@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { alwaysFr, describeTool, isProposalTool, parseToolName, reasonFr } from "./toolLabel"
+import { alwaysFr, argList, describeTool, isFileTool, isProposalTool, parseToolName, permissionSentence, reasonFr } from "./toolLabel"
 
 const NAMES = /\b(state|mail_read|mail_ask|workflow_list|workflow_propose|task_done|task_reopen|workflow_enable|workflow_disable|workflow_replay|transform|listAccounts|listFolders|searchMessages|getMessage|read|write|edit|grep|glob|fetch|bash|ask|skill)\b|mcp__/
 
@@ -101,5 +101,61 @@ describe("permission wording", () => {
     ["anything else", "Toujours autoriser selon la règle proposée par le serveur, sans redemander"],
   ])("%s", (label, text) => {
     expect(alwaysFr(label)).toBe(text)
+  })
+})
+
+describe("permission sentences", () => {
+  it.each([
+    ["mcp__thunderbird__listFolders", {}, "Lister les dossiers de ta messagerie (lecture seule)"],
+    ["mcp__thunderbird__listAccounts", {}, "Lister tes comptes de messagerie (lecture seule)"],
+    ["mcp__thunderbird__searchMessages", { query: "facture Acme" }, "Chercher dans tes mails : « facture Acme »"],
+    ["mcp__thunderbird__getMessage", { messageId: "<id@x>" }, "Lire un mail"],
+    ["listFolders", undefined, "Lister les dossiers de ta messagerie (lecture seule)"],
+    ["mcp__mail2__searchMessages", { startDate: "2026-12-03T00:00:00Z", endDate: "2026-12-10T00:00:00Z" }, "Chercher dans tes mails du 3 déc. au 10 déc."],
+    ["mcp__poc__mail_read", { days: 7, limit: 30 }, "Lire et classer tes mails des 7 derniers jours (30 au plus)"],
+    ["mcp__poc__state", {}, "Lire l’état du prototype (lecture seule)"],
+    ["mcp__poc__workflow_replay", {}, "Rejouer tous les workflows actifs sur les mails enregistrés"],
+    ["mcp__poc__task_done", { task_id: "t-1" }, "Clôturer une tâche"],
+    ["write", { path: "/home/owner/.assistant/a.csv", content: "x" }, "Écrire le fichier ~/.assistant/a.csv"],
+    ["bash", { command: "rm -rf /" }, "Exécuter une commande"],
+    ["fetch", { url: "https://acme.example/x?token=sk-1" }, "Lire une page du site acme.example"],
+    ["mcp__files__read", { path: "/etc/passwd" }, "Utiliser un outil de service connecté"],
+    ["frobnicate", { a: 1 }, "Utiliser un outil du coordinateur"],
+    ["toString", {}, "Utiliser un outil du coordinateur"],
+  ])("%s", (name, args, sentence) => {
+    expect(permissionSentence(name, args)).toBe(sentence)
+  })
+
+  it("says read-only only of calls that change nothing", () => {
+    const changes = ["mail_read", "mail_ask", "workflow_propose", "task_done", "task_reopen", "workflow_enable", "workflow_disable", "workflow_replay", "transform", "write", "edit", "bash", "fetch", "getMessage", "searchMessages"]
+    for (const name of changes) expect(permissionSentence(name, {})).not.toContain("lecture seule")
+    expect(permissionSentence("mcp__thunderbird__listFolders", { folderPath: "imap://a@b/INBOX" })).toBe("Lister les sous-dossiers d’un dossier de ta messagerie (lecture seule)")
+  })
+
+  it("never puts an id, a token or a URL query in the sentence, and survives malformed arguments", () => {
+    for (const args of [undefined, null, "x", 3, [], { query: 42, path: {}, task_id: ["t"], url: "javascript:alert(1)" }]) {
+      for (const name of ["searchMessages", "read", "fetch", "task_done", "mail_read", "frob"]) {
+        const t = permissionSentence(name, args)
+        expect(t.length).toBeGreaterThan(0)
+        expect(t).not.toMatch(/javascript:|\[object|undefined|null/)
+      }
+    }
+    expect(permissionSentence("task_done", { task_id: "t-1" }, { task: () => "Payer Acme", workflow: () => null })).toBe("Clôturer la tâche « Payer Acme »")
+  })
+
+  it("lists an unknown tool's arguments briefly, masking credentials, never as JSON", () => {
+    expect(argList({ q: "facture", api_key: "sk-1", Authorization: "Bearer x", nested: { a: { b: 1 } }, list: [1, 2, 3], on: true, none: null, empty: "" }))
+      .toEqual([
+        { key: "q", value: "facture" }, { key: "api_key", value: "•••• (masqué)" }, { key: "Authorization", value: "•••• (masqué)" },
+        { key: "nested", value: "1 champ" }, { key: "list", value: "3 éléments" }, { key: "on", value: "true" },
+      ])
+    expect(argList({ long: "x".repeat(200) })[0].value.length).toBeLessThanOrEqual(60)
+    expect(argList([1, 2])).toEqual([])
+    expect(argList("{}")).toEqual([])
+  })
+
+  it("treats only WithNav's own file and shell tools as acting in a folder", () => {
+    for (const n of ["read", "write", "edit", "grep", "glob", "bash"]) expect(isFileTool(n)).toBe(true)
+    for (const n of ["mcp__files__read", "mcp__thunderbird__listFolders", "fetch", "mail_read"]) expect(isFileTool(n)).toBe(false)
   })
 })

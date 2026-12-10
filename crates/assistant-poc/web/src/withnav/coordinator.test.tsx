@@ -576,6 +576,32 @@ describe("Coordinator chat: conversation", () => {
 // ── Permissions ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 describe("Coordinator chat: permissions", () => {
+  it("states one French sentence per card, names the folder only for WithNav's file and shell tools, and masks credentials", async () => {
+    serve()
+    const folder = { scope: { kind: "folder", value: "/home/owner/.assistant" } }
+    await openChat([
+      envelope(0, "session.start", sessionStart()), envelope(1, "turn.start", turnStart()),
+      envelope(2, "permission.requested", permissionRequested("a", "mcp__thunderbird__listFolders", {}, folder)),
+      envelope(3, "permission.requested", permissionRequested("b", "mcp__thunderbird__searchMessages", { query: "facture", folderPath: "imap://owner@mail.example/INBOX" }, folder)),
+      envelope(4, "permission.requested", permissionRequested("c", "bash", { command: "ls ~/.assistant" }, folder)),
+      envelope(5, "permission.requested", permissionRequested("d", "mcp__crm__lookup", { customer: "Acme", api_token: "sk-live-123" }, folder)),
+    ])
+    const cards = screen.getAllByRole("article", { name: /^Autorisation/ })
+    const heads = cards.map((c) => c.querySelector("h3")!.textContent)
+    expect(heads).toEqual(["Lister les dossiers de ta messagerie (lecture seule)", "Chercher dans tes mails : « facture »", "Exécuter une commande", "Utiliser un outil de service connecté"])
+    const visible = (c: Element) => [...c.children].filter((x) => !x.matches("details")).map((x) => x.textContent).join(" ")
+    expect(visible(cards[0])).not.toContain("Dossier :")
+    expect(visible(cards[1])).not.toContain("Dossier :")
+    expect(visible(cards[1])).not.toContain("imap:")
+    expect(visible(cards[2])).toContain("Dossier : /home/owner/.assistant")
+    expect(visible(cards[2])).toContain("$ ls ~/.assistant")
+    expect(visible(cards[3])).not.toContain("Dossier :")
+    expect(visible(cards[3])).toContain("customerAcme")
+    expect(visible(cards[3])).toContain("api_token•••• (masqué)")
+    expect(visible(cards[3])).not.toContain("sk-live-123")
+    for (const c of cards) expect(visible(c)).not.toMatch(/[{}]|mcp__/)
+  })
+
   it("says the server's known English reason and the Always rule in French, keeps both raw under Détails techniques, and hides an empty {}", async () => {
     serve()
     await openChat([
@@ -604,7 +630,12 @@ describe("Coordinator chat: permissions", () => {
     const card = screen.getByRole("article", { name: "Autorisation : Action" })
     expect(card.textContent).toContain("Sensitive <script>alert(1)</script> access")
     expect(card.querySelector("script, b")).toBeNull()
-    expect(card.textContent).toContain("\"b\": \"<b>x</b>\"")
+    // Primary view: a sentence and a short key: value list; the raw JSON only under Détails techniques.
+    const visible = [...card.children].filter((c) => !c.matches("details")).map((c) => c.textContent).join(" ")
+    expect(card.querySelector("h3")!.textContent).toBe("Utiliser un outil de service connecté")
+    expect(visible).toContain("nested1 champ")
+    expect(visible).not.toMatch(/[{}]|"b"/)
+    expect(card.querySelector("details")!.textContent).toContain("\"b\": \"<b>x</b>\"")
     expect(card.textContent).not.toContain("Raison donnée par le serveur")
   })
 

@@ -3068,8 +3068,16 @@ impl Service {
         // its calls are settled as interrupted and never run again.
         let expired = match &resumed {
             Some(_) => {
-                actor.restore_pending_ask();
+                let refused = actor.restore_pending_ask();
                 actor.settle_unanswered_calls();
+                // A question the host refused at this resume is settled for good: stored now,
+                // so a later resume never finds it waiting again.
+                if refused {
+                    self.history
+                        .save_transcript(session_id, actor.transcript.clone())
+                        .await
+                        .map_err(ServerError::History)?;
+                }
                 self.unresolved_permissions(session_id).await?
             }
             None => Vec::new(),

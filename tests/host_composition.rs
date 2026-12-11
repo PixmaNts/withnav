@@ -1908,3 +1908,64 @@ async fn a_grant_revoked_while_the_question_is_stored_raises_no_card() {
     assert!(!target.exists());
     svc.close_all().await;
 }
+
+// Given a personal conversation stopped while its question or secret request waited
+// When the tool is revoked and the conversation resumed, stopped again without a message,
+//      then granted again and resumed once more
+// Then the refusal settled at the first resume is stored: the history holds it under the call's
+//      own id, and the last resume restores no question
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_settled_at_resume_is_stored() {
+    for (tool, args) in [
+        ("ask", json!({"question": "which one?"})),
+        (
+            "request_secret",
+            json!({"name": "API_KEY", "label": "Deploy key", "reason": "the deploy"}),
+        ),
+    ] {
+        let env = TestEnv::new();
+        let provider = spawn_capturing_provider(vec![calls(&[("q1", tool, args)])]).await;
+        let cfg = controlled_config(&env, &provider.url, &[]);
+        let allowing = || -> Option<Arc<HostComposition>> {
+            Some(gated(&[tool], Some(Arc::new(Gate::default()))))
+        };
+        let first = service(cfg.clone(), allowing());
+        let id = first.create_session(&env.ws, None, false).await.unwrap();
+        first.send(captain_command(id, "go".into())).await.unwrap();
+        turns_ended(&first, id, 1).await;
+        let asking = first.session_summary(id).await.unwrap().actor_state;
+        first.close_all().await;
+        drop(first);
+
+        let revoked = service(
+            cfg.clone(),
+            Some(gated(&[tool], Some(Gate::refusing(&[tool])))),
+        );
+        revoked
+            .create_or_resume_session(&env.ws, None, false, Some(id))
+            .await
+            .unwrap();
+        revoked.close_all().await;
+        let results = tool_results(&revoked, id).await;
+        assert_eq!(results.len(), 1, "{tool}: {results:?}");
+        assert_eq!(results[0].0, "q1");
+        assert!(
+            results[0].1.contains(&format!("{tool} is not granted")),
+            "{results:?}"
+        );
+        drop(revoked);
+
+        let again = service(cfg, allowing());
+        again
+            .create_or_resume_session(&env.ws, None, false, Some(id))
+            .await
+            .unwrap();
+        assert_ne!(
+            again.session_summary(id).await.unwrap().actor_state,
+            asking,
+            "{tool}"
+        );
+        assert_eq!(tool_results(&again, id).await, results);
+        again.close_all().await;
+    }
+}

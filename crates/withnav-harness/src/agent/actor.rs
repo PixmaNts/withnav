@@ -607,17 +607,20 @@ impl AgentActor {
     /// transcript is used (not the stored `agent.yield` event) because that
     /// event does not carry the tool call id, and a dangling `ask` needs its
     /// result whatever the events say.
-    pub fn restore_pending_ask(&mut self) {
+    ///
+    /// Returns whether a waiting question was settled with the host's refusal instead: the
+    /// transcript then changed, and the caller stores it.
+    pub fn restore_pending_ask(&mut self) -> bool {
         self.pending = None;
         let Some(last) = self
             .transcript
             .iter()
             .rposition(|m| matches!(m, ChatMessage::Assistant { .. }))
         else {
-            return;
+            return false;
         };
         let ChatMessage::Assistant { tool_calls, .. } = &self.transcript[last] else {
-            return;
+            return false;
         };
         let answered = |id: &str| {
             self.transcript[last + 1..]
@@ -635,7 +638,7 @@ impl AgentActor {
             })
             .cloned()
         else {
-            return;
+            return false;
         };
         // A host that gates every action is asked again: a question it refuses now is settled
         // with that refusal under its own id and never waits for an answer.
@@ -661,12 +664,13 @@ impl AgentActor {
                     &call.id,
                     &crate::tools::ToolResult::error("tool_error", message),
                 );
-                return;
+                return true;
             }
         }
         self.pending = Some(PendingInteraction::Ask {
             tool_call_id: waiting.id,
         });
+        false
     }
 
     /// Appends user text. It answers a pending `ask`; it never answers a

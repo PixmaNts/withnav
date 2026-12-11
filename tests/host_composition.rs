@@ -15,7 +15,9 @@ use ulid::Ulid;
 use withnav::agent::definitions::{
     AgentAccess, AgentDefinition, AgentId, AgentMode, AgentSource, Agents,
 };
-use withnav::agent::host::{HostComposition, ToolCeiling};
+use withnav::agent::host::{
+    GatePoint, GateQuery, GateVerdict, HostComposition, ToolCeiling, ToolGate,
+};
 use withnav::agent::prompt::SYSTEM_CONTRACT;
 use withnav::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav::bus::event::EventEnvelope;
@@ -54,6 +56,10 @@ fn persona(id: &str, mode: AgentMode) -> AgentDefinition {
 }
 
 fn personal(ceiling: &[&str]) -> Arc<HostComposition> {
+    gated(ceiling, None)
+}
+
+fn gated(ceiling: &[&str], gate: Option<Arc<dyn ToolGate>>) -> Arc<HostComposition> {
     Arc::new(HostComposition {
         contract: Arc::from(PERSONAL_CONTRACT),
         tools: ToolCeiling::only(ceiling.iter().copied()),
@@ -64,6 +70,7 @@ fn personal(ceiling: &[&str]) -> Arc<HostComposition> {
         local_instructions: false,
         flows: personal_flows(),
         summary_prompt: Arc::from(PERSONAL_SUMMARY),
+        gate,
     })
 }
 
@@ -555,4 +562,239 @@ async fn an_external_event_never_becomes_captain_evidence_even_after_replay() {
         .expect("the mail is replayed");
     assert_eq!(mail.payload["source"], "mail:inbound");
     second.close_all().await;
+}
+
+/// A host gate that records every question it is asked, refuses the tools in `refused` and,
+/// once `revoke_after` passed a dispatch check, refuses that tool from then on.
+#[derive(Debug, Default)]
+struct Gate {
+    checks: std::sync::Mutex<Vec<(GatePoint, String, Option<String>)>>,
+    refused: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    unavailable: std::sync::atomic::AtomicBool,
+    revoke_after: std::sync::Mutex<Option<String>>,
+}
+
+impl ToolGate for Gate {
+    fn check(&self, query: &GateQuery<'_>) -> GateVerdict {
+        self.checks.lock().unwrap().push((
+            query.point,
+            query.tool.to_owned(),
+            query.call_id.map(str::to_owned),
+        ));
+        if self.unavailable.load(std::sync::atomic::Ordering::SeqCst) {
+            return GateVerdict::Refuse("the grants cannot be read".into());
+        }
+        if self.refused.lock().unwrap().contains(query.tool) {
+            return GateVerdict::Refuse(format!("{} is not granted", query.tool));
+        }
+        let mut revoke = self.revoke_after.lock().unwrap();
+        if query.point == GatePoint::Dispatch && revoke.as_deref() == Some(query.tool) {
+            self.refused.lock().unwrap().insert(query.tool.to_owned());
+            *revoke = None;
+        }
+        GateVerdict::Run
+    }
+}
+
+impl Gate {
+    fn refusing(tools: &[&str]) -> Arc<Self> {
+        let gate = Self::default();
+        gate.refused
+            .lock()
+            .unwrap()
+            .extend(tools.iter().map(|t| (*t).to_owned()));
+        Arc::new(gate)
+    }
+
+    fn at(&self, point: GatePoint) -> Vec<(String, Option<String>)> {
+        self.checks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _, _)| *p == point)
+            .map(|(_, tool, id)| (tool.clone(), id.clone()))
+            .collect()
+    }
+}
+
+/// The personal config with permission control on: every call allowed by a rule, except the
+/// tools named in `deny`.
+fn controlled_config(env: &TestEnv, provider: &str, deny: &[&str]) -> ServerConfig {
+    use withnav::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let cfg = host_config(env, provider, true);
+    let mut settings = withnav::settings::load(&cfg.config_dir).unwrap();
+    settings.set_dotted("yolo", json!(false));
+    withnav::settings::save(&cfg.config_dir, &settings).unwrap();
+    let store = withnav::permission::store::PermissionStore::open(env.root.join("data")).unwrap();
+    store
+        .add(
+            "*",
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    for tool in deny {
+        store
+            .add(
+                tool,
+                "*",
+                Effect::Deny,
+                RuleScope::Global,
+                RuleOrigin::Manual,
+            )
+            .unwrap();
+    }
+    cfg
+}
+
+async fn pre_call_ids(service: &Service, id: Ulid) -> Vec<String> {
+    events(service, id, "tool.pre_call")
+        .await
+        .iter()
+        .map(|e| e.payload["tool_call_id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn post_call_texts(service: &Service, id: Ulid) -> Vec<(String, String)> {
+    events(service, id, "tool.post_call")
+        .await
+        .iter()
+        .map(|e| {
+            (
+                e.payload["tool_call_id"].as_str().unwrap().to_owned(),
+                e.payload.to_string(),
+            )
+        })
+        .collect()
+}
+
+// Given a personal host whose gate allows everything, and rules that allow every call but bash
+// When the model reads, writes and runs bash in one message
+// Then the gate is asked once at dispatch for each call that started, and never for the
+//      denied one
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_allowing_gate_is_asked_once_per_dispatched_call() {
+    let env = TestEnv::new();
+    std::fs::write(env.ws.join("r.txt"), "r").unwrap();
+    let provider = spawn_capturing_provider(vec![
+        calls(&[
+            ("r1", "read", json!({"path": env.ws.join("r.txt")})),
+            (
+                "w1",
+                "write",
+                json!({"path": env.ws.join("w.txt"), "content": "w"}),
+            ),
+            ("b1", "bash", json!({"command": "true"})),
+        ]),
+        text("done"),
+    ])
+    .await;
+    let gate = Arc::new(Gate::default());
+    let service = service(
+        controlled_config(&env, &provider.url, &["bash"]),
+        Some(gated(&["read", "write", "bash"], Some(gate.clone()))),
+    );
+    let id = service.create_session(&env.ws, None, false).await.unwrap();
+    service
+        .send(captain_command(id, "go".into()))
+        .await
+        .unwrap();
+    turns_ended(&service, id, 1).await;
+    assert!(env.ws.join("w.txt").exists());
+    let started: Vec<String> = pre_call_ids(&service, id)
+        .await
+        .into_iter()
+        .filter(|id| id != "b1")
+        .collect();
+    assert_eq!(started, vec!["r1".to_string(), "w1".to_string()]);
+    let dispatched: Vec<String> = gate
+        .at(GatePoint::Dispatch)
+        .into_iter()
+        .map(|(_, id)| id.unwrap())
+        .collect();
+    assert_eq!(dispatched, started);
+    service.close_all().await;
+}
+
+// Given a personal host whose gate refuses write, or whose grants cannot be read at all
+// When the model writes a file
+// Then the call settles as one tool error the model reads, and nothing is written
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusing_or_unavailable_gate_settles_the_call_as_one_error() {
+    for unavailable in [false, true] {
+        let env = TestEnv::new();
+        let target = env.ws.join("w.txt");
+        let provider = spawn_capturing_provider(vec![
+            calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+            text("done"),
+        ])
+        .await;
+        let gate = Gate::refusing(if unavailable { &[] } else { &["write"] });
+        gate.unavailable
+            .store(unavailable, std::sync::atomic::Ordering::SeqCst);
+        let service = service(
+            controlled_config(&env, &provider.url, &[]),
+            Some(gated(&["write"], Some(gate.clone()))),
+        );
+        let id = service.create_session(&env.ws, None, false).await.unwrap();
+        service
+            .send(captain_command(id, "go".into()))
+            .await
+            .unwrap();
+        turns_ended(&service, id, 1).await;
+        assert!(!target.exists());
+        let posts = post_call_texts(&service, id).await;
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_eq!(posts[0].0, "w1");
+        let reason = if unavailable {
+            "the grants cannot be read"
+        } else {
+            "write is not granted"
+        };
+        assert!(posts[0].1.contains(reason), "{posts:?}");
+        assert!(provider.bodies()[1].contains(reason));
+        assert!(
+            events(&service, id, "permission.requested")
+                .await
+                .is_empty()
+        );
+        service.close_all().await;
+    }
+}
+
+// Given a personal host whose gate revokes read once a first read was dispatched
+// When the model reads twice in one message
+// Then the first read runs and the second is refused before it runs
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revocation_between_two_calls_of_one_turn_stops_the_second() {
+    let env = TestEnv::new();
+    std::fs::write(env.ws.join("r.txt"), "READ-CONTENT").unwrap();
+    let provider = spawn_capturing_provider(vec![
+        calls(&[
+            ("r1", "read", json!({"path": env.ws.join("r.txt")})),
+            ("r2", "read", json!({"path": env.ws.join("r.txt")})),
+        ]),
+        text("done"),
+    ])
+    .await;
+    let gate = Arc::new(Gate::default());
+    *gate.revoke_after.lock().unwrap() = Some("read".into());
+    let service = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(gated(&["read"], Some(gate.clone()))),
+    );
+    let id = service.create_session(&env.ws, None, false).await.unwrap();
+    service
+        .send(captain_command(id, "go".into()))
+        .await
+        .unwrap();
+    turns_ended(&service, id, 1).await;
+    let posts = post_call_texts(&service, id).await;
+    assert_eq!(posts.len(), 2, "{posts:?}");
+    assert!(posts[0].1.contains("READ-CONTENT"), "{posts:?}");
+    assert!(posts[1].1.contains("read is not granted"), "{posts:?}");
+    assert!(!posts[1].1.contains("READ-CONTENT"), "{posts:?}");
+    service.close_all().await;
 }

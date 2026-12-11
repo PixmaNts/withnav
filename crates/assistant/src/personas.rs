@@ -235,6 +235,7 @@ impl Persona {
             local_instructions: false,
             flows: profile::flows(),
             summary_prompt: Arc::clone(&profile::composition().summary_prompt),
+            gate: None,
         })
     }
 }

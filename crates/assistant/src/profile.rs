@@ -55,6 +55,7 @@ pub fn composition() -> Arc<HostComposition> {
         local_instructions: false,
         flows: flows(),
         summary_prompt: Arc::from(SUMMARY_PROMPT),
+        gate: None,
     })
 }
 

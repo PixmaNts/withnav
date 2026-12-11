@@ -1,6 +1,7 @@
 use crate::agent::actor::{AgentActor, AgentState, PendingInteraction};
 use crate::agent::authorize::{self, Authorized};
 use crate::agent::context::Breakdown;
+use crate::agent::host::GatePoint;
 use crate::agent::permissions::{PermissionDecision, PermissionError, PermissionRequest, Scope};
 use crate::agent::prompt::{assistant_history_message, build_request_with_contract};
 use crate::agent::response::{HumanRequest, StepOutcome};
@@ -1503,24 +1504,33 @@ async fn execute_call(
         note.as_ref().and_then(|note| note.get("permission_gate")),
         observe,
     );
-    let args = call.args.clone();
-    let mut cx = actor.tool_context.clone();
-    if actor.yolo {
-        // No root confinement either: yolo is the Captain's word for the whole machine.
-        cx.writable_roots = vec![PathBuf::from("/")];
-    }
-    // An allowed search may look where it was allowed, outside the project too.
-    if let Some(root) = destination.filter(|_| matches!(call.name.as_str(), "grep" | "glob")) {
-        cx.readable_roots.push(root.to_path_buf());
-    }
-    cx.binding = destination.map(|destination| crate::tools::DispatchBinding {
-        destination: destination.to_path_buf(),
-        yolo: actor.yolo,
-    });
-    let dispatched = actor
-        .registry
-        .dispatch(&call.name, args, actor.cancel.child_token(), &cx)
-        .await;
+    // The host's last word, after every decision and under yolo too: a refusal replaces the
+    // run, and the call settles below with one `PostCall` like any other result.
+    let dispatched = match actor.gate_refusal(GatePoint::Dispatch, call, destination) {
+        Some(message) => Ok(ToolResult::error("tool_error", message)),
+        None => {
+            let args = call.args.clone();
+            let mut cx = actor.tool_context.clone();
+            if actor.yolo {
+                // No root confinement either: yolo is the Captain's word for the whole machine.
+                cx.writable_roots = vec![PathBuf::from("/")];
+            }
+            // An allowed search may look where it was allowed, outside the project too.
+            if let Some(root) =
+                destination.filter(|_| matches!(call.name.as_str(), "grep" | "glob"))
+            {
+                cx.readable_roots.push(root.to_path_buf());
+            }
+            cx.binding = destination.map(|destination| crate::tools::DispatchBinding {
+                destination: destination.to_path_buf(),
+                yolo: actor.yolo,
+            });
+            actor
+                .registry
+                .dispatch(&call.name, args, actor.cancel.child_token(), &cx)
+                .await
+        }
+    };
     let mut result = match dispatched {
         Ok(result) => result,
         Err(e) => ToolResult::error("tool_error", e.to_string()),

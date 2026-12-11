@@ -211,6 +211,26 @@ impl AgentActor {
         self.tool_allowed_for_role(name, self.role.as_deref())
     }
 
+    /// The host gate's refusal of `call` at `point`, for this session and its current agent;
+    /// `None` when it may go on, and always `None` without a gate.
+    pub(crate) fn gate_refusal(
+        &self,
+        point: super::host::GatePoint,
+        call: &crate::provider::ToolCall,
+        target: Option<&std::path::Path>,
+    ) -> Option<String> {
+        self.host.gate.as_ref()?;
+        self.host.refusal(&super::host::GateQuery {
+            session: &self.permission_session,
+            agent: self.role.as_ref().map(|role| role.id.as_str()),
+            point,
+            call_id: Some(&call.id),
+            tool: &call.name,
+            args: &call.args,
+            target,
+        })
+    }
+
     /// Destination-role projection for switch preparation, without mutation.
     pub fn tool_allowed_for_role(&self, name: &str, role: Option<&AgentDefinition>) -> bool {
         self.registry.get(name).is_some()

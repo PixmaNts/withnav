@@ -11,8 +11,15 @@
 //! ([`crate::agent::actor::AgentActor::tool_allowed_for_role`]), so a tool that reaches the
 //! registry later (an MCP refresh, a hook, the skills snapshot) is still neither offered to the
 //! model nor run.
+//!
+//! A host may also pass a [`ToolGate`]: a policy consulted immediately before each action an
+//! outside observer could notice (a dispatch, a skill read, a yield to a human, a question, a
+//! saved rule), whatever decided the call, yolo included. It only narrows: a refusal becomes the
+//! call's tool error and nothing runs. WithNav passes none, and its sessions behave exactly as
+//! they do without the seam.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use super::compaction::SUMMARY_PROMPT;
@@ -62,6 +69,53 @@ impl ToolCeiling {
     }
 }
 
+/// Where a [`ToolGate`] is consulted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatePoint {
+    /// Before the permission decision runs: no question is asked, no decision recorded, no
+    /// skill validated or loaded for a call refused here.
+    Admission,
+    /// Immediately before the registry runs the call, on every path into it.
+    Dispatch,
+    /// Before a skill's content is read, for the model's `skill` call and the Captain's
+    /// selection alike.
+    SkillLookup,
+    /// Before the turn yields to a human for an `ask` or a `request_secret`.
+    Yield,
+    /// Before the rules of an "Always" answer are saved.
+    SaveRule,
+}
+
+/// What a [`ToolGate`] is asked about. The session and agent come from the harness, never from
+/// the model's arguments.
+#[derive(Debug, Clone, Copy)]
+pub struct GateQuery<'a> {
+    pub session: &'a str,
+    pub agent: Option<&'a str>,
+    pub point: GatePoint,
+    /// The provider's call id; `None` for a Captain's skill selection, which has no call yet.
+    pub call_id: Option<&'a str>,
+    pub tool: &'a str,
+    pub args: &'a serde_json::Value,
+    /// The canonical target the permission decision resolved for a file tool or a search, at
+    /// [`GatePoint::Dispatch`]; `None` elsewhere.
+    pub target: Option<&'a Path>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GateVerdict {
+    Run,
+    /// Refused; the reason is what the model reads.
+    Refuse(String),
+}
+
+/// A host's policy on the actions of its sessions. Children share their root's composition, so
+/// one gate instance answers for a whole conversation tree. An implementation fails closed: an
+/// error, an unknown session or an unavailable source is a [`GateVerdict::Refuse`].
+pub trait ToolGate: Send + Sync + std::fmt::Debug {
+    fn check(&self, query: &GateQuery<'_>) -> GateVerdict;
+}
+
 /// A host's session composition. Cheap to share behind an `Arc`.
 #[derive(Debug, Clone)]
 pub struct HostComposition {
@@ -77,6 +131,8 @@ pub struct HostComposition {
     pub flows: Arc<FlowProfile>,
     /// What the model writing a compaction summary is told it is doing.
     pub summary_prompt: Arc<str>,
+    /// The host's policy on every action; `None` is WithNav's: no check at all.
+    pub gate: Option<Arc<dyn ToolGate>>,
 }
 
 static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
@@ -87,6 +143,7 @@ static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
         local_instructions: true,
         flows: FlowProfile::withnav(),
         summary_prompt: Arc::from(SUMMARY_PROMPT),
+        gate: None,
     })
 });
 
@@ -98,6 +155,18 @@ impl HostComposition {
 
     pub fn permits(&self, tool: &str) -> bool {
         self.tools.permits(tool)
+    }
+
+    /// The gate's refusal of `query`, worded for the model; `None` when it may run or when the
+    /// host has no gate.
+    pub fn refusal(&self, query: &GateQuery<'_>) -> Option<String> {
+        match self.gate.as_ref()?.check(query) {
+            GateVerdict::Run => None,
+            GateVerdict::Refuse(reason) => Some(format!(
+                "tool '{}' is refused by this session's host policy: {reason}",
+                query.tool
+            )),
+        }
     }
 }
 
@@ -114,6 +183,7 @@ mod tests {
         assert!(host.local_instructions);
         assert!(Arc::ptr_eq(&host.flows, &FlowProfile::withnav()));
         assert_eq!(&*host.summary_prompt, SUMMARY_PROMPT);
+        assert!(host.gate.is_none());
         for tool in ["read", "write", "edit", "bash", "mcp__x__y", "anything"] {
             assert!(host.permits(tool));
         }

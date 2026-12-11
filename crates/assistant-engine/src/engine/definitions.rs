@@ -73,7 +73,13 @@ impl Engine {
         };
         let proposed = self
             .store
-            .propose_workflow(bytes, ids, self.clock.clone(), self.rules.clone())
+            .propose_workflow(
+                bytes,
+                ids,
+                self.clock.clone(),
+                self.rules.clone(),
+                self.personas(),
+            )
             .await?;
         match proposed {
             Proposed::Invalid(errors) => Ok(Proposal::Invalid(errors)),
@@ -112,7 +118,7 @@ impl Engine {
         };
         let AnswerResult { answered, card } = self
             .store
-            .answer_activating(answering, self.clock.clone())
+            .answer_activating(answering, self.clock.clone(), self.personas())
             .await?;
         // The card as the answer's own transaction left it: no later read on this thread.
         let card = || {

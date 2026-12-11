@@ -6,8 +6,8 @@
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
 use assistant_api::web::{
@@ -97,6 +97,8 @@ pub struct Engine {
     /// Card deadlines: one hour, later when created in quiet hours. Paris and 22:00-08:00 until
     /// the owner's settings carry them.
     rules: CardRules,
+    /// The personas the host runs, which a workflow may link to ([`Engine::set_personas`]).
+    personas: Arc<RwLock<Vec<String>>>,
 }
 
 impl Engine {
@@ -118,7 +120,26 @@ impl Engine {
                 quiet: DEFAULT,
                 zone: Arc::new(PARIS),
             },
+            personas: Arc::new(RwLock::new(Vec::new())),
         })
+    }
+
+    /// Name the personas the host runs: a proposed workflow must link to one of them, checked
+    /// again when its card is approved. Every clone of this handle sees the new roster.
+    pub fn set_personas<I, S>(&self, ids: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let roster = ids.into_iter().map(Into::into).collect();
+        *self.personas.write().unwrap_or_else(|e| e.into_inner()) = roster;
+    }
+
+    pub(crate) fn personas(&self) -> Vec<String> {
+        self.personas
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Wait until this handle's writer closed engine.db and released it (when no clone of the

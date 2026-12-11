@@ -3,8 +3,11 @@
 //! activates exactly that version in the transaction that records the approval.
 //!
 //! Only new workflows are supported: a change to an existing workflow, a change that asks for
-//! rights (non-empty `inputs`) and any step other than `output` are refused with a diagnostic,
-//! and nothing is stored.
+//! rights (non-empty `inputs`), a persona the host does not know, and any step other than
+//! `output` and `task` are refused with a diagnostic, and nothing is stored. A workflow reads the
+//! event only from an approved synthetic kind's payload schema, and a `task` step is accepted
+//! only in a workflow subscribed to exactly one such kind: empty `inputs` never means "read any
+//! event".
 #![allow(clippy::disallowed_macros)]
 
 use std::sync::Arc;
@@ -23,7 +26,7 @@ use crate::cards::{
 use crate::ports::clock::Clock;
 
 /// The step executors a proposed workflow may use: those the engine runs today.
-const SUPPORTED_STEPS: &[&str] = &["output"];
+const SUPPORTED_STEPS: &[&str] = &["output", "task"];
 const TARGET: &str = "workflow";
 
 /// The ids a new proposal takes if it records anything.
@@ -80,8 +83,13 @@ fn diagnostic(code: &str, path: &str, message: &str) -> Diagnostic {
     }
 }
 
-/// Approved event kinds as `kind@version`, and every workflow as `(id, queued)`.
-type Catalogue = (Vec<String>, Vec<(String, bool)>);
+/// What a proposal is checked against: approved event kinds as `kind@version`, the payload
+/// schema of each approved synthetic kind, and every workflow as `(id, queued)`.
+struct Catalogue {
+    kinds: Vec<String>,
+    event_schemas: Vec<(String, Value)>,
+    workflows: Vec<(String, bool)>,
+}
 
 fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
     let kinds = tx
@@ -91,20 +99,42 @@ fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
         )?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
+    // Only a synthetic kind's events are readable by a workflow today: its payload is built by
+    // the server from a closed schema (`demo::invoices`).
+    let event_schemas = tx
+        .prepare(
+            "SELECT target_id || '@' || version, json_extract(definition,'$.payload') FROM definition_version
+             WHERE target_kind='event_kind' AND json_extract(definition,'$.synthetic') IS 1
+               AND json_type(definition,'$.payload')='object'
+             ORDER BY target_id, version",
+        )?
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter_map(|(kind, schema)| Some((kind, serde_json::from_str(&schema).ok()?)))
+        .collect();
     let workflows = tx
         .prepare("SELECT id, mode='queued' FROM workflow ORDER BY id")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<Vec<(String, bool)>>>()?;
-    Ok((kinds, workflows))
+    Ok(Catalogue {
+        kinds,
+        event_schemas,
+        workflows,
+    })
 }
 
-/// The validator's diagnostics for `bytes` against the current catalogue. The scope is empty:
-/// no approved kind carries a payload schema yet, so an expression that reads the event is
-/// refused as unknown rather than typed from a caller's claim.
+/// The validator's diagnostics for `bytes` against the current catalogue. `event` is typed only
+/// from an approved synthetic kind's payload schema, never from a caller's claim.
 fn validate(bytes: &[u8], catalogue: &Catalogue) -> Vec<Diagnostic> {
-    let (kinds, workflows) = catalogue;
-    let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
-    let workflows: Vec<references::Workflow<'_>> = workflows
+    let kinds: Vec<&str> = catalogue.kinds.iter().map(String::as_str).collect();
+    let event_schemas: Vec<(&str, &Value)> = catalogue
+        .event_schemas
+        .iter()
+        .map(|(kind, schema)| (kind.as_str(), schema))
+        .collect();
+    let workflows: Vec<references::Workflow<'_>> = catalogue
+        .workflows
         .iter()
         .map(|(id, queued)| references::Workflow {
             id,
@@ -119,7 +149,7 @@ fn validate(bytes: &[u8], catalogue: &Catalogue) -> Vec<Diagnostic> {
         declared_tools: &[],
         authorized_tools: &[],
         known_inputs: &[],
-        event_schemas: &[],
+        event_schemas: &event_schemas,
         other_workflows: &workflows,
         supported_kinds: SUPPORTED_STEPS,
     };
@@ -134,6 +164,44 @@ fn validate(bytes: &[u8], catalogue: &Catalogue) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// The checks the validator cannot make: the linked persona is one the host runs, and a
+/// workflow that creates tasks is subscribed to exactly one approved synthetic kind.
+fn engine_checks(value: &Value, catalogue: &Catalogue, personas: &[String]) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    let persona = value["persona"].as_str().unwrap_or_default();
+    if !personas.iter().any(|known| known == persona) {
+        errors.push(diagnostic(
+            "unknown_persona",
+            "/persona",
+            &format!(
+                "no persona {persona:?}; expected one of {}",
+                personas.join(", ")
+            ),
+        ));
+    }
+    let creates_tasks = value["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|step| step.get("task").is_some());
+    let subscribed: Vec<&str> = value["subscribe"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["event"].as_str())
+        .collect();
+    let synthetic =
+        matches!(subscribed[..], [kind] if catalogue.event_schemas.iter().any(|(k, _)| k == kind));
+    if creates_tasks && !synthetic {
+        errors.push(diagnostic(
+            "unsupported_task_source",
+            "/subscribe",
+            "a workflow with a task step subscribes to exactly one approved synthetic kind (demo.invoice@1)",
+        ));
+    }
+    errors
+}
+
 fn workflow_exists(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
     Ok(tx
         .query_row("SELECT 1 FROM workflow WHERE id=?1", [id], |_| Ok(()))
@@ -146,6 +214,7 @@ fn workflow_exists(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
 fn checked(
     tx: &Transaction<'_>,
     bytes: &[u8],
+    personas: &[String],
 ) -> rusqlite::Result<Result<(Value, assistant_core::canonical::Canonical), Vec<Diagnostic>>> {
     let (value, canonical) = match definitions::parse(bytes) {
         Ok(parsed) => parsed,
@@ -180,7 +249,11 @@ fn checked(
             "a proposal that asks for inputs is not supported yet; keep inputs empty",
         )]));
     }
-    let errors = validate(bytes, &catalogue(tx)?);
+    let catalogue = catalogue(tx)?;
+    let mut errors = validate(bytes, &catalogue);
+    if errors.is_empty() {
+        errors = engine_checks(&value, &catalogue, personas);
+    }
     if !errors.is_empty() {
         return Ok(Err(errors));
     }
@@ -211,8 +284,9 @@ impl Store {
         ids: ProposalIds,
         clock: Arc<dyn Clock>,
         rules: CardRules,
+        personas: Vec<String>,
     ) -> Result<Proposed, StoreError> {
-        self.write(move |tx| propose(tx, &bytes, &ids, clock.as_ref(), &rules))
+        self.write(move |tx| propose(tx, &bytes, &ids, clock.as_ref(), &rules, &personas))
             .await
     }
 
@@ -222,10 +296,11 @@ impl Store {
         &self,
         answering: Answering,
         clock: Arc<dyn Clock>,
+        personas: Vec<String>,
     ) -> Result<AnswerResult, StoreError> {
         self.write(move |tx| {
             let answered = match cards::now_ms(clock.as_ref()) {
-                Some(now_ms) => answer(tx, &answering, now_ms)?,
+                Some(now_ms) => answer(tx, &answering, now_ms, &personas)?,
                 None => Answered::Card(AnswerOutcome::InvalidClock),
             };
             let card = card_record(tx, &answering.card_id)?;
@@ -241,8 +316,9 @@ fn propose(
     ids: &ProposalIds,
     clock: &dyn Clock,
     rules: &CardRules,
+    personas: &[String],
 ) -> rusqlite::Result<Proposed> {
-    let (value, canonical) = match checked(tx, bytes)? {
+    let (value, canonical) = match checked(tx, bytes, personas)? {
         Ok(parsed) => parsed,
         Err(errors) => return Ok(Proposed::Invalid(errors)),
     };
@@ -385,14 +461,18 @@ fn withdraw(tx: &Transaction<'_>, card_id: &str, reason: &str) -> rusqlite::Resu
 }
 
 /// Whether the stored version is still exactly the one the card shows and still valid.
-fn still_valid(tx: &Transaction<'_>, change: &ChangeRow) -> rusqlite::Result<Option<Value>> {
+fn still_valid(
+    tx: &Transaction<'_>,
+    change: &ChangeRow,
+    personas: &[String],
+) -> rusqlite::Result<Option<Value>> {
     if change.target_kind != TARGET
         || change.base_version.is_some()
         || change.stored_hash != change.proposed_hash
     {
         return Ok(None);
     }
-    let Ok((value, canonical)) = checked(tx, change.definition.as_bytes())? else {
+    let Ok((value, canonical)) = checked(tx, change.definition.as_bytes(), personas)? else {
         return Ok(None);
     };
     let request = new_workflow_request(&change.target_id, &change.proposed_hash);
@@ -405,7 +485,12 @@ fn still_valid(tx: &Transaction<'_>, change: &ChangeRow) -> rusqlite::Result<Opt
     Ok(intact.then_some(value))
 }
 
-fn answer(tx: &Transaction<'_>, answering: &Answering, now_ms: i64) -> rusqlite::Result<Answered> {
+fn answer(
+    tx: &Transaction<'_>,
+    answering: &Answering,
+    now_ms: i64,
+    personas: &[String],
+) -> rusqlite::Result<Answered> {
     if let Some(outcome) = check(tx, answering, now_ms)? {
         return Ok(Answered::Card(outcome));
     }
@@ -423,7 +508,7 @@ fn answer(tx: &Transaction<'_>, answering: &Answering, now_ms: i64) -> rusqlite:
         withdraw(tx, &answering.card_id, "stale_base")?;
         return Ok(Answered::StaleBase);
     }
-    let Some(definition) = still_valid(tx, &change)? else {
+    let Some(definition) = still_valid(tx, &change, personas)? else {
         withdraw(tx, &answering.card_id, "invalidated")?;
         return Ok(Answered::Invalidated);
     };
@@ -435,12 +520,21 @@ fn answer(tx: &Transaction<'_>, answering: &Answering, now_ms: i64) -> rusqlite:
     Ok(Answered::Card(outcome))
 }
 
-/// Install the new workflow, enabled at the proposed version, and its subscriptions.
+/// Install the new workflow, enabled at the proposed version and linked to its persona, and its
+/// subscriptions. The persona's row is what admission reads to hold the runs of a paused persona;
+/// a persona the engine has not recorded yet starts enabled.
 fn activate(tx: &Transaction<'_>, change: &ChangeRow, definition: &Value) -> rusqlite::Result<()> {
     let mode = definition["mode"].as_str().unwrap_or("parallel");
+    let persona = definition["persona"]
+        .as_str()
+        .ok_or_else(|| abort("a validated workflow names its persona"))?;
     tx.execute(
-        "INSERT INTO workflow(id,mode,state,active_version) VALUES (?1,?2,'enabled',?3)",
-        params![change.target_id, mode, change.proposed_version],
+        "INSERT INTO persona(id,state) VALUES (?1,'enabled') ON CONFLICT(id) DO NOTHING",
+        [persona],
+    )?;
+    tx.execute(
+        "INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES (?1,?2,?3,'enabled',?4)",
+        params![change.target_id, persona, mode, change.proposed_version],
     )?;
     for subscription in definition["subscribe"].as_array().into_iter().flatten() {
         let event = subscription["event"].as_str().unwrap_or_default();

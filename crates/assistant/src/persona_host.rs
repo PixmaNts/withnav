@@ -254,14 +254,8 @@ impl PersonaHost {
         let agent = Some(persona.id());
         // A conversation is continued only in the folder it worked in: one stored under another
         // root (the persona's root was moved since) is refused before anything is resumed.
-        if let Some(id) = session
-            && let Ok(summary) = service.session_summary(id).await
-            && (summary.parent_session_id.is_some()
-                || std::path::Path::new(&summary.workspace) != workspace)
-        {
-            return Err(HostError::NotStarted(Box::new(
-                ServerError::SessionNotFound(id.to_string()).into(),
-            )));
+        if let Some(id) = session {
+            check_continuation(id, service.session_summary(id).await, workspace)?;
         }
         let id = match session {
             Some(id) => match service
@@ -343,6 +337,28 @@ impl PersonaHost {
         for (_, service) in self.services.values() {
             service.close_all().await;
         }
+    }
+}
+
+/// Whether conversation `id`, whose stored summary is `summary`, may be continued in
+/// `workspace`: a root conversation stored there may, one that is not stored starts anew (the
+/// caller creates it), and one stored elsewhere (the persona's root was moved), a child, or one
+/// whose summary cannot be read is refused before anything is resumed.
+fn check_continuation(
+    id: SessionId,
+    summary: Result<withnav_harness::session::SessionMetadata, ServerError>,
+    workspace: &std::path::Path,
+) -> Result<(), HostError> {
+    let refused = |error: ServerError| Err(HostError::NotStarted(Box::new(error.into())));
+    match summary {
+        Ok(summary)
+            if summary.parent_session_id.is_some()
+                || std::path::Path::new(&summary.workspace) != workspace =>
+        {
+            refused(ServerError::SessionNotFound(id.to_string()))
+        }
+        Ok(_) | Err(ServerError::SessionNotFound(_)) => Ok(()),
+        Err(error) => refused(error),
     }
 }
 
@@ -885,6 +901,27 @@ mod tests {
         let all = validations(&dirs);
         assert_eq!(all.len(), 1);
         assert!(all[0].revoked_at.is_some());
+    }
+
+    // Given a conversation id whose stored summary is missing, or cannot be read
+    // When the host decides whether it may be continued
+    // Then a missing one starts a new conversation, and a read error is returned, never a
+    //   resume that skipped the folder check
+    #[test]
+    fn only_a_missing_summary_falls_back_to_a_new_conversation() {
+        let id = ulid::Ulid::generate();
+        let workspace = std::path::Path::new("/r");
+        assert!(matches!(
+            check_continuation(
+                id,
+                Err(ServerError::SessionNotFound(id.to_string())),
+                workspace
+            ),
+            Ok(())
+        ));
+        assert!(
+            check_continuation(id, Err(ServerError::History("locked".into())), workspace).is_err()
+        );
     }
 
     #[test]

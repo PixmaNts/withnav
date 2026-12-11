@@ -450,10 +450,28 @@ async fn run_steps_inner(
         observe(AgentEvent::ContextEstimated(actor.context_breakdown()));
 
         let sibling_ids: Vec<String> = message.tool_calls.iter().map(|tc| tc.id.clone()).collect();
+        // A human call the host refuses to yield for settles once, with that refusal: it is
+        // neither run, decided nor overwritten as interrupted. WithNav has no gate: none here.
+        let yield_refused: Vec<(ToolCall, String)> = if actor.host.gate.is_some() {
+            message
+                .tool_calls
+                .iter()
+                .filter(|call| {
+                    crate::agent::response::is_human_call(call) && actor.tool_allowed(&call.name)
+                })
+                .filter_map(|call| {
+                    actor
+                        .gate_refusal(GatePoint::Yield, call, None)
+                        .map(|reason| (call.clone(), reason))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let refused = |id: &str| yield_refused.iter().any(|(call, _)| call.id == id);
 
         match crate::agent::response::classify_with(message, |call| {
-            actor.tool_allowed(&call.name)
-                && actor.gate_refusal(GatePoint::Yield, call, None).is_none()
+            actor.tool_allowed(&call.name) && !refused(&call.id)
         }) {
             StepOutcome::Done { response } => {
                 actor.state = AgentState::Idle;
@@ -461,7 +479,11 @@ async fn run_steps_inner(
             }
             StepOutcome::Yield { request } => {
                 for id in &sibling_ids {
-                    if id != &request.tool_call_id {
+                    if let Some((call, reason)) =
+                        yield_refused.iter().find(|(call, _)| &call.id == id)
+                    {
+                        reject_call(actor, call, reason.clone(), observe);
+                    } else if id != &request.tool_call_id {
                         append_interrupted(actor, id);
                     }
                 }
@@ -471,7 +493,11 @@ async fn run_steps_inner(
                 actor.state = AgentState::Yielded;
                 return Ok(RunOutcome::Yielded(request));
             }
-            StepOutcome::Continue { tool_calls } => {
+            StepOutcome::Continue { mut tool_calls } => {
+                for (call, reason) in &yield_refused {
+                    reject_call(actor, call, reason.clone(), observe);
+                }
+                tool_calls.retain(|call| !refused(&call.id));
                 match run_calls(actor, tool_calls, budget - step - 1, observe).await {
                     Calls::Finished => {}
                     Calls::Interrupted => return Ok(RunOutcome::Interrupted),

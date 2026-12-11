@@ -564,14 +564,18 @@ async fn an_external_event_never_becomes_captain_evidence_even_after_replay() {
     second.close_all().await;
 }
 
-/// A host gate that records every question it is asked, refuses the tools in `refused` and,
-/// once `revoke_after` passed a dispatch check, refuses that tool from then on.
+/// A host gate that records every question it is asked and refuses the tools in `refused`
+/// (only at `only_at` when set). Once `revoke_after` passed a dispatch check, or `revoke_after_
+/// admissions` passed that many admission checks, the tool is refused from then on.
 #[derive(Debug, Default)]
 struct Gate {
     checks: std::sync::Mutex<Vec<(GatePoint, String, Option<String>)>>,
     refused: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    only_at: std::sync::Mutex<Option<GatePoint>>,
     unavailable: std::sync::atomic::AtomicBool,
     revoke_after: std::sync::Mutex<Option<String>>,
+    revoke_after_admissions: std::sync::Mutex<Option<(String, usize)>>,
+    reason: std::sync::Mutex<Option<String>>,
 }
 
 impl ToolGate for Gate {
@@ -584,8 +588,28 @@ impl ToolGate for Gate {
         if self.unavailable.load(std::sync::atomic::Ordering::SeqCst) {
             return GateVerdict::Refuse("the grants cannot be read".into());
         }
-        if self.refused.lock().unwrap().contains(query.tool) {
-            return GateVerdict::Refuse(format!("{} is not granted", query.tool));
+        let applies = self
+            .only_at
+            .lock()
+            .unwrap()
+            .is_none_or(|p| p == query.point);
+        if applies && self.refused.lock().unwrap().contains(query.tool) {
+            let reason = self.reason.lock().unwrap().clone();
+            return GateVerdict::Refuse(
+                reason.unwrap_or_else(|| format!("{} is not granted", query.tool)),
+            );
+        }
+        if query.point == GatePoint::Admission {
+            let mut countdown = self.revoke_after_admissions.lock().unwrap();
+            if let Some((tool, left)) = countdown.as_mut()
+                && tool == query.tool
+            {
+                *left -= 1;
+                if *left == 0 {
+                    self.refused.lock().unwrap().insert(tool.clone());
+                    *countdown = None;
+                }
+            }
         }
         let mut revoke = self.revoke_after.lock().unwrap();
         if query.point == GatePoint::Dispatch && revoke.as_deref() == Some(query.tool) {
@@ -1217,4 +1241,88 @@ async fn a_child_is_narrowed_by_its_roots_gate() {
             .any(|(_, tool, id)| tool == "read" && id.as_deref() == Some("r1"))
     );
     svc.close_all().await;
+}
+
+/// The stored transcript's tool results, by call id.
+async fn tool_results(service: &Service, id: Ulid) -> Vec<(String, String)> {
+    let stored = service.history().load(id).await.unwrap().unwrap();
+    stored
+        .transcript
+        .iter()
+        .filter_map(|m| match m {
+            ChatMessage::Tool {
+                tool_call_id,
+                content,
+                ..
+            } => Some((tool_call_id.clone(), content.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+// Given a personal host whose gate refuses ask only when the turn would yield for it
+// When the model asks a question beside a read, and beside a secret request that may yield
+// Then the question settles once with the yield refusal: it never runs, is never decided, and
+//      is not overwritten as interrupted when its sibling yields
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yield_refusal_settles_the_question_once() {
+    for sibling in ["read", "request_secret"] {
+        let env = TestEnv::new();
+        std::fs::write(env.ws.join("r.txt"), "READ-CONTENT").unwrap();
+        let other = if sibling == "read" {
+            ("r1", "read", json!({"path": env.ws.join("r.txt")}))
+        } else {
+            (
+                "s1",
+                "request_secret",
+                json!({"name": "API_KEY", "label": "Deploy key", "reason": "the deploy"}),
+            )
+        };
+        let provider = spawn_capturing_provider(vec![
+            calls(&[("q1", "ask", json!({"question": "which one?"})), other]),
+            text("done"),
+        ])
+        .await;
+        let gate = Gate::refusing(&["ask"]);
+        *gate.only_at.lock().unwrap() = Some(GatePoint::Yield);
+        let svc = service(
+            controlled_config(&env, &provider.url, &[]),
+            Some(gated(
+                &["ask", "read", "request_secret"],
+                Some(gate.clone()),
+            )),
+        );
+        let id = svc.create_session(&env.ws, None, false).await.unwrap();
+        svc.send(captain_command(id, "go".into())).await.unwrap();
+        turns_ended(&svc, id, 1).await;
+        assert!(events(&svc, id, "permission.requested").await.is_empty());
+        let asked: Vec<_> = post_call_texts(&svc, id)
+            .await
+            .into_iter()
+            .filter(|(call, _)| call == "q1")
+            .collect();
+        assert_eq!(asked.len(), 1, "{sibling}: {asked:?}");
+        assert!(asked[0].1.contains("ask is not granted"), "{asked:?}");
+        assert!(gate.at(GatePoint::Dispatch).iter().all(|(t, _)| t != "ask"));
+        let results = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let results = tool_results(&svc, id).await;
+                if results.iter().any(|(call, _)| call == "q1") {
+                    return results;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let q1: Vec<_> = results.iter().filter(|(call, _)| call == "q1").collect();
+        assert_eq!(q1.len(), 1, "{results:?}");
+        assert!(q1[0].1.contains("ask is not granted"), "{results:?}");
+        if sibling == "request_secret" {
+            assert_eq!(events(&svc, id, "agent.yield").await.len(), 1);
+        } else {
+            assert!(events(&svc, id, "agent.yield").await.is_empty());
+        }
+        svc.close_all().await;
+    }
 }

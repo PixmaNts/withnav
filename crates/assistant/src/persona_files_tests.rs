@@ -796,17 +796,28 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
         .await
         .expect("the child's turn ended");
         assert!(!path.exists(), "{}", path.display());
-        let posts: Vec<String> = ended
-            .iter()
-            .filter(|e| e.kind == "tool.post_call")
-            .map(|e| e.payload.to_string())
-            .collect();
-        assert_eq!(
-            posts.iter().any(|post| post.contains(HOST_POLICY)),
-            refused,
-            "{}: {posts:?}",
-            path.display()
-        );
+        let of = |kind: &str| -> Vec<Value> {
+            ended
+                .iter()
+                .filter(|e| e.kind == kind)
+                .map(|e| e.payload.clone())
+                .collect()
+        };
+        let (asked, posts) = (of("permission.requested"), of("tool.post_call"));
+        if refused {
+            // The floor: one result, the host's refusal, and no question.
+            assert!(asked.is_empty(), "{asked:?}");
+            assert_eq!(posts.len(), 1, "{posts:?}");
+            assert!(posts[0].to_string().contains(HOST_POLICY), "{posts:?}");
+        } else {
+            // Not a free write: the child's write of this exact file waits on a question.
+            assert_eq!(asked.len(), 1, "{}: {asked:?} {posts:?}", path.display());
+            assert_eq!(asked[0]["tool"], "write", "{asked:?}");
+            let arguments: Value =
+                serde_json::from_str(asked[0]["arguments"].as_str().unwrap()).unwrap();
+            assert_eq!(arguments["path"], json!(path), "{asked:?}");
+            assert!(posts.is_empty(), "{posts:?}");
+        }
     }
     service.close_all().await;
 }

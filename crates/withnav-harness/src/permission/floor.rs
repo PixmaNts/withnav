@@ -914,26 +914,58 @@ impl Location {
     }
 }
 
+/// The scratch, project and temporary roots of `cx`, resolved, for [`Location`]s.
+struct Places {
+    scratch: Vec<PathBuf>,
+    project: Vec<PathBuf>,
+    temp: Vec<PathBuf>,
+}
+
+impl Places {
+    fn of(cx: &FloorContext, scratch: &[PathBuf]) -> Self {
+        let roots = |paths: &[PathBuf]| -> Vec<PathBuf> {
+            paths
+                .iter()
+                .filter_map(|root| resolve_path(&root.to_string_lossy(), cx))
+                .collect()
+        };
+        Self {
+            scratch: roots(scratch),
+            project: roots(&cx.project_roots().cloned().collect::<Vec<_>>()),
+            temp: roots(&cx.temp_roots),
+        }
+    }
+
+    fn of_path(&self, path: &Path) -> Location {
+        let under = |roots: &[PathBuf]| roots.iter().any(|root| path.starts_with(root));
+        if under(&self.scratch) {
+            Location::Scratch
+        } else if under(&self.project) {
+            Location::Project
+        } else if under(&self.temp) {
+            Location::Temp
+        } else {
+            Location::Outside
+        }
+    }
+}
+
+/// Where an already resolved `target` lies, without resolving it again: for a call a host
+/// bound to that target before its decision.
+pub fn location_of(target: &Path, cx: &FloorContext, scratch: &[PathBuf]) -> Location {
+    Places::of(cx, scratch).of_path(target)
+}
+
 pub fn location(
     call: &ToolCall,
     commands: &[ShellCommand],
     cx: &FloorContext,
     scratch: &[PathBuf],
 ) -> Option<Location> {
-    let roots = |paths: &[PathBuf]| -> Vec<PathBuf> {
-        paths
-            .iter()
-            .filter_map(|root| resolve_path(&root.to_string_lossy(), cx))
-            .collect()
-    };
-    let (scratch, temp) = (roots(scratch), roots(&cx.temp_roots));
-    let project = roots(&cx.project_roots().cloned().collect::<Vec<_>>());
+    let places = Places::of(cx, scratch);
     let place = |word: &str| match resolve_path(word, cx) {
         None => Location::Unknown,
-        Some(path) if scratch.iter().any(|root| path.starts_with(root)) => Location::Scratch,
-        Some(path) if project.iter().any(|root| path.starts_with(root)) => Location::Project,
-        Some(path) if temp.iter().any(|root| path.starts_with(root)) => Location::Temp,
-        Some(_) => Location::Outside,
+        Some(path) => places.of_path(&path),
     };
     match call.name.as_str() {
         "read" | "grep" | "glob" | "write" | "edit" => Some(

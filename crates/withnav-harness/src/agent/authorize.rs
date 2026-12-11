@@ -415,7 +415,12 @@ pub(super) async fn authorize_bound(
     let mut cx = floor_context(actor);
     let agent = agent_name(actor);
     let scratch = actor.scratch_roots.clone();
-    let mut place = location(&decided, &commands, &cx, &scratch);
+    // A bound call's place is its bound target's, never its path resolved again.
+    let place_of = |cx: &FloorContext| match target {
+        Some(target) => Some(crate::permission::floor::location_of(target, cx, &scratch)),
+        None => location(call, &commands, cx, &scratch),
+    };
+    let mut place = place_of(&cx);
     // A call that would leave the project may be in another worktree of the repository. The list
     // is read on this call, never kept: a worktree created a moment ago is already known, and a
     // call inside the project never runs git.
@@ -423,7 +428,7 @@ pub(super) async fn authorize_bound(
         let worktrees = crate::workspace::worktrees::list(&cx.workspace).await;
         if !worktrees.is_empty() {
             cx.worktree_roots = worktrees;
-            place = location(&decided, &commands, &cx, &scratch);
+            place = place_of(&cx);
         }
     }
     let (turn_start, turn_start_lost) = actor.request_boundary();
@@ -444,7 +449,14 @@ pub(super) async fn authorize_bound(
                 })
                 .collect()
         }),
-        inside_project: inside_project(&decided, &cx, place),
+        inside_project: match target {
+            Some(_) => place.and_then(|place| match place {
+                Location::Project | Location::Scratch => Some(true),
+                Location::Temp | Location::Outside => Some(false),
+                Location::Unknown => None,
+            }),
+            None => inside_project(call, &cx, place),
+        },
         location: place.map(Location::as_str),
         skill: actor
             .active_validated_skill()
@@ -567,7 +579,11 @@ pub(super) async fn authorize_bound(
             {
                 return Authorized::Refused(message);
             }
-            let mut request = PermissionRequest::new(call, scope(&decided, &cx), &agent);
+            let scope = match target {
+                Some(target) => bound_scope(&call.name, target),
+                None => scope(call, &cx),
+            };
+            let mut request = PermissionRequest::new(call, scope, &agent);
             // The scores behind the question, so that the card explains itself.
             request.reason = match flow_trace(&decision)
                 .map(|trace| decisions::trace_summary(&trace))
@@ -608,7 +624,7 @@ pub(super) async fn authorize_bound(
             request.always = always;
             if reviewable(actor, call, &decision, request.requires_captain)
                 && !flows.evidence().current_request_cut
-                && let Some(input) = review_input(actor, call, &flows)
+                && let Some(input) = review_input(actor, &decided, &flows)
             {
                 request.review = Some(Box::new(crate::agent::permissions::ReviewTicket {
                     captain_words: captain_words(&input),
@@ -788,6 +804,18 @@ fn bound_review_input(mut input: Value, budget: usize) -> Option<String> {
         input["call"]["arguments"] = json!(crate::tools::bound_output(&args, 4096).0);
     }
     fits(&input).then(|| input.to_string())
+}
+
+/// The folder a bound call's card names: the bound search root, or the bound file's folder.
+fn bound_scope(tool: &str, target: &std::path::Path) -> Scope {
+    match tool {
+        "read" | "write" | "edit" => Scope::Folder(
+            target
+                .parent()
+                .map_or_else(|| target.to_path_buf(), std::path::Path::to_path_buf),
+        ),
+        _ => Scope::Folder(target.to_path_buf()),
+    }
 }
 
 /// `call` with its `path` replaced by the target a host's gate bound it to.

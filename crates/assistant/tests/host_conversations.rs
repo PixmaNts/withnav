@@ -1836,9 +1836,15 @@ fn next_week() -> String {
 
 /// The owner's request the scripted model turns into a `task_create` call, due [`next_week`].
 fn create_edf() -> String {
+    create_edf_due(&next_week())
+}
+
+/// [`create_edf`] due on `day`, for a test that checks the due date against the same day: two
+/// reads of [`next_week`] differ when midnight passes between them.
+fn create_edf_due(day: &str) -> String {
     format!(
         "call task_create {}",
-        json!({"title": "Payer EDF", "category": "factures", "due_at": next_week()})
+        json!({"title": "Payer EDF", "category": "factures", "due_at": day})
     )
 }
 
@@ -1930,7 +1936,8 @@ async fn the_coordinator_reads_the_engine_and_creates_a_task() {
     assert!(cards.to_string().contains(r#"\"items\":[]"#), "{cards}");
     assert_eq!(task_rows(&host).len(), 3, "reads write nothing");
 
-    let created = single_result(&host.turn("coordinator", &id, &create_edf()).await);
+    let week = next_week();
+    let created = single_result(&host.turn("coordinator", &id, &create_edf_due(&week)).await);
     assert_eq!(created["status"], "ok", "{created}");
     let rows = task_rows(&host);
     assert_eq!(rows.len(), 4, "{rows:?}");
@@ -1952,7 +1959,6 @@ async fn the_coordinator_reads_the_engine_and_creates_a_task() {
     );
     // 23:59 in Paris: 22:59 UTC in winter, 21:59 in summer.
     let due = item["due_at"].as_str().unwrap();
-    let week = next_week();
     assert!(
         due == format!("{week}T22:59:00Z") || due == format!("{week}T21:59:00Z"),
         "{due}"

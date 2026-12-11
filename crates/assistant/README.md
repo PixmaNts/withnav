@@ -70,7 +70,8 @@ assistant --home ~/demo-assistant pair --url http://127.0.0.1:8711
 
 Open the printed link within five minutes. It works once and signs the browser in without
 giving it `ASSISTANT_TOKEN`; the page removes the code from the address bar. Today, Tasks and
-Workflows read the engine: Workflows shows each workflow's sentence and graph from its active
+Workflows read the engine, and Tasks says who created each task and can mark an open one done
+(Terminer): Workflows shows each workflow's sentence and graph from its active
 version, and opens its own run history (path, outputs, effects). Mails and Conversation say they
 are not wired to the engine yet. The Conversation tab talks to one persona at a time, the
 Coordinator by default: the persona picker beside New conversation switches to another
@@ -87,8 +88,10 @@ listener on an untrusted network or share its host name with untrusted apps.
 
 ## Persona tools
 
-Each persona's tools are seeded in the binary (`personas.rs`): the Coordinator may use `skill`;
-the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
+Each persona's tools are seeded in the binary (`personas.rs`): the Coordinator may use `skill`,
+read the engine (`tasks_read`, `workflows_read`, `runs_read`, `cards_read`) and create a task
+(`task_create`, in the owner's conversations only, recorded as created by the Coordinator); the
+Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
 Budget, Ops and mail extraction have none. Nothing else can grant a tool.
 
 `config/persona-mcp.json` only says how to reach the servers those grants name, over HTTP:
@@ -121,7 +124,9 @@ binary, rewritten at each start and validated for that exact content (`assistant
 validation in `data/withnav.db`; revoking it keeps it revoked). The start is refused if that
 folder holds anything more, or if `skills.paths` in `config.json` or a surrounding git
 checkout would offer the Coordinator another skill. Budget, Ops and Shopper see no skill.
-Shopper can also use the search tool described above; Budget and Ops have no tools.
+Shopper can also use the search tool described above; Budget and Ops have no tools. Every
+engine tool call passes the permission flow: a read it does not find read-only, or a task
+creation it does not find requested, waits on the owner's permission card in the conversation.
 
 What is per persona and what is not: the harness gives one service one composition (contract,
 tool ceiling, agent roster) and one MCP manager for all its sessions, so each persona is its own

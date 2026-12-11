@@ -578,19 +578,49 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
     let Some(PendingInteraction::Permission { request, call, .. }) = &actor.pending else {
         return None;
     };
-    // A skill validation the host refuses now, to keep or to load, saves nothing: the event
-    // must not say it did, and the answer then validates this turn only.
-    if request.id == request_id && request.tool == "skill" && !request.skill_rule {
+    // On a host that gates every action, a skill validation's Always is settled here, before
+    // its resolution is published, so the event says what the store holds: refused to keep or
+    // to load, nothing is stored and the answer validates this turn only; allowed, the lasting
+    // validation is stored now, whatever the host decides about loading it afterwards.
+    if request.id == request_id
+        && request.tool == "skill"
+        && !request.skill_rule
+        && actor.host.gate.is_some()
+    {
         let call = call.clone();
-        let refusal = actor
+        let snapshot = call.args["snapshot_id"].as_str().and_then(|id| {
+            actor
+                .skills
+                .validation
+                .snapshots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(id)
+                .cloned()
+        });
+        let outcome = match actor
             .gate_refusal(GatePoint::SaveRule, &call, None)
-            .or_else(|| actor.gate_refusal(GatePoint::Admission, &call, None));
-        if let (Some(message), Some(PendingInteraction::Permission { request, .. })) =
-            (&refusal, &mut actor.pending)
+            .or_else(|| actor.gate_refusal(GatePoint::Admission, &call, None))
         {
-            request.always_saved = Some(Err(message.clone()));
+            Some(message) => Err(message),
+            None => match snapshot {
+                None => Err("skill snapshot expired".to_owned()),
+                Some(snapshot) => {
+                    let validation = actor.skills.validation.clone();
+                    tokio::task::spawn_blocking(move || validation.keep(&snapshot))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                }
+            },
+        };
+        let error = outcome.as_ref().err().cloned();
+        if let Some(PendingInteraction::Permission { request, .. }) = &mut actor.pending {
+            request.always_saved = Some(outcome.map(|()| Vec::new()));
         }
-        return refusal;
+        return error;
+    }
+    if request.id == request_id && request.tool == "skill" && !request.skill_rule {
+        return None;
     }
     if request.id != request_id
         || request.always.is_empty()
@@ -902,9 +932,10 @@ async fn resolve_skill(
         match snapshot {
             Some(snapshot) => {
                 let validation = actor.skills.validation.clone();
-                // An Always the host refused to keep validates this turn only.
+                // An Always settled before its resolution was published (stored, or refused)
+                // is not stored again here: the answer validates this turn.
                 let always = decision == PermissionDecision::AllowAlways
-                    && !matches!(request.always_saved, Some(Err(_)))
+                    && request.always_saved.is_none()
                     && actor
                         .gate_refusal(GatePoint::SaveRule, &call, None)
                         .is_none();

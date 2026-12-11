@@ -1986,3 +1986,34 @@ async fn yolo_is_refused_before_the_catalogue_is_read() {
     skip_refused(svc.create_session(&env.ws, None, false).await, "yolo");
     svc.close_all().await;
 }
+
+// Given a personal host with a real skill the Captain selected, whose gate allows skill when
+//      the Captain answers the validation card Always and revokes it right after
+// When the answer is resolved
+// Then the resolution and the store agree: the validation the event reports saved is stored
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_always_reported_saved_is_stored_even_if_revoked_after() {
+    let env = TestEnv::new();
+    with_skill(&env);
+    let provider = spawn_capturing_provider(vec![text("done")]).await;
+    // Admitted at the selection, before its card and when the answer is saved; revoked after.
+    let svc = service(
+        asking_config(&env, &provider.url),
+        Some(gated(&["skill"], Some(revoking("skill", 3)))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    answer_selected_skill(
+        &svc,
+        id,
+        withnav::agent::permissions::PermissionDecision::AllowAlways,
+    )
+    .await;
+    let resolved = events(&svc, id, "permission.resolved").await;
+    assert_eq!(resolved.len(), 1, "{resolved:?}");
+    let store = withnav::permission::store::PermissionStore::open(env.root.join("data")).unwrap();
+    let stored = store.list_validations().unwrap();
+    assert_eq!(resolved[0].payload["always_saved"], true, "{resolved:?}");
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert!(!provider.bodies().join("\n").contains(SKILL_BODY));
+    svc.close_all().await;
+}

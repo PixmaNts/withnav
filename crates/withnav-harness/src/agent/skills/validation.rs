@@ -41,22 +41,29 @@ impl SkillValidation {
         )
         .map_err(|e| e.to_string())
     }
+    /// Stores the lasting validation of `snapshot`'s content, without approving it for this
+    /// turn.
+    pub(crate) fn keep(&self, snapshot: &SkillSnapshot) -> Result<(), String> {
+        let data = self
+            .data_dir
+            .as_ref()
+            .ok_or("skill validation storage unavailable")?;
+        PermissionStore::open(data)
+            .and_then(|store| {
+                store.validate(
+                    ValidationKind::Skill,
+                    &snapshot.name,
+                    &snapshot.location,
+                    &snapshot.hash,
+                )
+            })
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     pub fn approve(&self, snapshot: &SkillSnapshot, always: bool) -> Result<(), String> {
         if always {
-            let data = self
-                .data_dir
-                .as_ref()
-                .ok_or("skill validation storage unavailable")?;
-            PermissionStore::open(data)
-                .and_then(|store| {
-                    store.validate(
-                        ValidationKind::Skill,
-                        &snapshot.name,
-                        &snapshot.location,
-                        &snapshot.hash,
-                    )
-                })
-                .map_err(|e| e.to_string())?;
+            self.keep(snapshot)?;
         }
         self.approved
             .lock()

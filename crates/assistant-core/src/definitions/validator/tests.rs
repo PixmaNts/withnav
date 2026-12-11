@@ -1,6 +1,6 @@
 use super::*;
 
-fn context(scope: &scope::Scope) -> Context<'_> {
+fn context(_: &scope::Scope) -> Context<'static> {
     Context {
         reserved_ids: &["event"],
         approved_kinds: &["mail.received@1"],
@@ -8,7 +8,7 @@ fn context(scope: &scope::Scope) -> Context<'_> {
         declared_tools: &[],
         authorized_tools: &[],
         known_inputs: &[],
-        initial_scope: scope,
+        event_schemas: &[],
         other_workflows: &[],
         supported_kinds: &["output"],
     }
@@ -84,20 +84,6 @@ fn unresolved_execution_and_scope_are_refused() {
         )
         .iter()
         .any(|e| e.code == "unregistered_executor")
-    );
-    let mut event_scope = scope::Scope::new();
-    event_scope.insert("event".into(), scope::Type::String);
-    assert!(
-        validate(
-            &document(
-                r#"[{"id":"a","output":{"x":"True"}}]"#,
-                r#"{"x":{"type":"boolean"}}"#,
-                "[]"
-            ),
-            &context(&event_scope)
-        )
-        .iter()
-        .any(|e| e.code == "unsupported_initial_scope")
     );
     let ask =
         r#"[{"id":"a","ask":{"context":"x","options":["yes"],"on_answer":{},"on_refused":[]}}]"#;
@@ -200,4 +186,47 @@ fn illustrative_specification_workflow_is_not_yet_accepted() {
             .iter()
             .any(|d| d.code == "schema" && d.path == "/steps/0")
     );
+}
+
+fn invoice_schema() -> serde_json::Value {
+    serde_json::json!({"type": "object", "properties": {"reference": {"type": "string", "maxLength": 40}}, "required": ["reference"]})
+}
+
+// Given approved kinds where only invoice.received@1 carries a payload schema
+// When a workflow reads event.payload, subscribed to that kind, to a kind without a schema, to
+//   two kinds, or to none
+// Then only the first validates, typed from the kind's schema; each other is refused with
+//   event_schema_unavailable at the expression, never typed from anything the caller claims
+#[test]
+fn the_event_is_typed_only_from_the_one_subscribed_kinds_payload_schema() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let mut ctx = context(&scope::Scope::new());
+    ctx.approved_kinds = &["invoice.received@1", "mail.received@1", "other.received@1"];
+    ctx.event_schemas = &schemas;
+    let reads = r#"[{"id":"a","output":{"x":"event.payload.reference"}}]"#;
+    let outputs = r#"{"x":{"type":"string"}}"#;
+    let one = document(reads, outputs, r#"[{"event":"invoice.received@1"}]"#);
+    assert_eq!(validate(&one, &ctx), vec![]);
+    let wrong_type = document(reads, r#"{"x":{"type":"integer"}}"#, r#"[{"event":"invoice.received@1"}]"#);
+    assert!(validate(&wrong_type, &ctx).iter().any(|e| e.code == "output_type_mismatch"));
+    let unknown_field = document(
+        r#"[{"id":"a","output":{"x":"event.payload.amount"}}]"#,
+        outputs,
+        r#"[{"event":"invoice.received@1"}]"#,
+    );
+    assert!(validate(&unknown_field, &ctx).iter().any(|e| e.code.starts_with("n0.")));
+    for subscriptions in [
+        r#"[{"event":"mail.received@1"}]"#,
+        r#"[{"event":"invoice.received@1"},{"event":"other.received@1"}]"#,
+        "[]",
+    ] {
+        let errors = validate(&document(reads, outputs, subscriptions), &ctx);
+        assert!(
+            errors.iter().any(|e| e.code == "event_schema_unavailable"
+                && e.path == "/steps/0/output/x"
+                && e.step_id.as_deref() == Some("a")),
+            "{subscriptions}: {errors:?}"
+        );
+    }
 }

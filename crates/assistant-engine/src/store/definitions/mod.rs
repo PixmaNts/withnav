@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use assistant_api::web::Diagnostic;
-use assistant_core::definitions::{self, references, rights, scope::Scope, validator};
+use assistant_core::definitions::{self, references, rights, validator};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
@@ -112,7 +112,6 @@ fn validate(bytes: &[u8], catalogue: &Catalogue) -> Vec<Diagnostic> {
             calls: &[],
         })
         .collect();
-    let scope = Scope::new();
     let context = validator::Context {
         reserved_ids: &["event"],
         approved_kinds: &kinds,
@@ -120,7 +119,7 @@ fn validate(bytes: &[u8], catalogue: &Catalogue) -> Vec<Diagnostic> {
         declared_tools: &[],
         authorized_tools: &[],
         known_inputs: &[],
-        initial_scope: &scope,
+        event_schemas: &[],
         other_workflows: &workflows,
         supported_kinds: SUPPORTED_STEPS,
     };

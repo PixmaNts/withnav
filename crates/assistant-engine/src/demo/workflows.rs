@@ -108,7 +108,6 @@ fn hex(bytes: &[u8]) -> String {
 fn stored(value: &Value) -> Result<StoredDefinition, EngineError> {
     let bytes = serde_json::to_vec(value).map_err(store_error)?;
     let approved = format!("{KIND}@{KIND_VERSION}");
-    let scope = definitions::scope::Scope::new();
     let context = validator::Context {
         reserved_ids: &["event"],
         approved_kinds: &[&approved],
@@ -116,7 +115,7 @@ fn stored(value: &Value) -> Result<StoredDefinition, EngineError> {
         declared_tools: &[],
         authorized_tools: &[],
         known_inputs: &[],
-        initial_scope: &scope,
+        event_schemas: &[],
         other_workflows: &[],
         supported_kinds: &["output"],
     };

@@ -12,7 +12,10 @@ pub struct Context<'a> {
     pub declared_tools: &'a [&'a str],
     pub authorized_tools: &'a [&'a str],
     pub known_inputs: &'a [&'a str],
-    pub initial_scope: &'a scope::Scope,
+    /// The payload schema of each approved event kind that has one, as `kind@version`. `event`
+    /// is visible to expressions only when the workflow subscribes to exactly one kind and that
+    /// kind is here: its type then comes from the approved schema, never from the caller.
+    pub event_schemas: &'a [(&'a str, &'a Value)],
     pub other_workflows: &'a [references::Workflow<'a>],
     pub supported_kinds: &'a [&'a str],
 }
@@ -47,14 +50,6 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
             "/steps",
             None,
             "workflow must contain at least one step",
-        ));
-    }
-    if !context.initial_scope.is_empty() {
-        errors.push(diag(
-            "unsupported_initial_scope",
-            "",
-            None,
-            "input scope must be derived from approved schemas",
         ));
     }
     let id = document["id"].as_str().unwrap_or_default();
@@ -134,17 +129,22 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
         priced_models: context.priced_models,
     };
     errors.extend(declarations::check(&[], &projected, &[], &[], &catalogue));
+    let initial_scope = event_scope(&subscriptions, context);
     let mut ids = HashSet::new();
     let mut writes = BTreeMap::new();
     let output_schemas = document["outputs"].as_object().expect("schema checked");
     let checker = N0Checker {
         limits: syntax::Limits::default(),
     };
+    let walker = Walker {
+        context,
+        checker: &checker,
+        scope: &initial_scope,
+    };
     walk(
         &document["steps"],
         "/steps",
-        context,
-        &checker,
+        &walker,
         &mut ids,
         &mut writes,
         output_schemas,
@@ -171,17 +171,67 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
     errors
 }
 
-#[allow(clippy::too_many_arguments)]
+/// `event` as expressions see it: an object whose `payload` has the subscribed kind's approved
+/// schema, or nothing when that schema is missing or ambiguous.
+fn event_scope(subscriptions: &[(&str, String)], context: &Context<'_>) -> scope::Scope {
+    let mut visible = scope::Scope::new();
+    let [(kind, _)] = subscriptions else {
+        return visible;
+    };
+    let payload = context
+        .event_schemas
+        .iter()
+        .find(|(approved, _)| approved == kind)
+        .and_then(|(_, schema)| schema::from_schema(schema).ok());
+    if let Some(payload) = payload {
+        let event = schema::Type::Object(BTreeMap::from([("payload".to_owned(), payload)]));
+        visible.insert("event".into(), scope::Type::N0(event));
+    }
+    visible
+}
+
+/// An expression checked against `scope`; a read of `event` while it has no approved type says so.
+fn checked(
+    walker: &Walker<'_>,
+    expression: &scope::Expression<'_>,
+) -> Result<Option<schema::Type>, shape::Diagnostic> {
+    walker
+        .checker
+        .check_typed(expression, walker.scope)
+        .map_err(|error| {
+            if !walker.scope.contains_key("event")
+                && error.code == "n0.unknown_name"
+                && error.message.starts_with("unknown name `event`")
+            {
+                diag(
+                    "event_schema_unavailable",
+                    expression.path,
+                    (!expression.step_id.is_empty()).then_some(expression.step_id),
+                    "the event can be read only by a workflow subscribed to exactly one approved kind with a payload schema",
+                )
+            } else {
+                error
+            }
+        })
+}
+
+/// What every step of one document is checked against.
+struct Walker<'a> {
+    context: &'a Context<'a>,
+    checker: &'a N0Checker,
+    scope: &'a scope::Scope,
+}
+
 fn walk(
     block: &Value,
     path: &str,
-    context: &Context<'_>,
-    checker: &N0Checker,
+    walker: &Walker<'_>,
     ids: &mut HashSet<String>,
     writes: &mut BTreeMap<String, bool>,
     output_schemas: &serde_json::Map<String, Value>,
     errors: &mut Vec<shape::Diagnostic>,
 ) {
+    let context = walker.context;
     for (index, step) in block.as_array().into_iter().flatten().enumerate() {
         let location = ptr(path, &index.to_string());
         let id = step["id"].as_str().unwrap_or_default();
@@ -236,7 +286,7 @@ fn walk(
                     kind: scope::ExpressionKind::Value,
                 };
                 match (
-                    checker.check_typed(&expr, context.initial_scope),
+                    checked(walker, &expr),
                     output_schemas.get(name),
                 ) {
                     (Err(d), _) => errors.push(d),
@@ -296,7 +346,7 @@ fn walk(
                     step_id: id,
                     kind: scope::ExpressionKind::Condition,
                 };
-                if let Err(d) = checker.check_typed(&expr, context.initial_scope) {
+                if let Err(d) = checked(walker, &expr) {
                     errors.push(d);
                 }
             }
@@ -352,8 +402,7 @@ fn walk(
                 walk(
                     branch,
                     &ptr(&base, name),
-                    context,
-                    checker,
+                    walker,
                     ids,
                     &mut arm,
                     output_schemas,

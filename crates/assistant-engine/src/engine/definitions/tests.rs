@@ -156,7 +156,7 @@ fn an_invalid_proposal_stores_nothing() {
         (bytes(&decides), "unregistered_executor"),
         (
             bytes(&definition("w", "event.payload.kwh > 1")),
-            "n0.unknown_name",
+            "event_schema_unavailable",
         ),
         (
             bytes(&json!({"lang": 1, "kind": "persona", "id": "p"})),

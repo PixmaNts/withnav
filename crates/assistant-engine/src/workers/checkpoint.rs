@@ -1,6 +1,5 @@
 //! Commit completed node work before advancing the worker's local run position.
 #![forbid(clippy::disallowed_types, clippy::disallowed_macros)]
-#![allow(dead_code)] // The execution driver is not connected yet.
 
 use std::{sync::Arc, time::Instant};
 

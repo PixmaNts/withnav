@@ -1144,3 +1144,77 @@ async fn a_gated_host_refuses_to_start_or_resume_under_yolo() {
     assert!(provider.bodies().is_empty());
     svc.close_all().await;
 }
+
+// Given a personal host whose gate refuses task
+// When the model delegates to the helper
+// Then the call settles as the gate's refusal and no child session exists
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_delegation_creates_no_child() {
+    let env = TestEnv::new();
+    let provider = spawn_capturing_provider(vec![
+        calls(&[(
+            "t1",
+            "task",
+            json!({"agent": "helper", "prompt": "summarize the inbox"}),
+        )]),
+        text("done"),
+    ])
+    .await;
+    let gate = Gate::refusing(&["task"]);
+    let svc = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(gated(&["task", "read"], Some(gate.clone()))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "delegate".into()))
+        .await
+        .unwrap();
+    turns_ended(&svc, id, 1).await;
+    let posts = post_call_texts(&svc, id).await;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].1.contains("task is not granted"), "{posts:?}");
+    assert!(events(&svc, id, "subagent.spawned").await.is_empty());
+    assert_eq!(
+        svc.list(&env.ws.display().to_string()).await.unwrap().len(),
+        1
+    );
+    assert_eq!(provider.bodies().len(), 2);
+    svc.close_all().await;
+}
+
+// Given a personal host whose gate refuses read, with read inside the ceiling
+// When a child is created and its model reads a file
+// Then the child's call is refused by the gate its root's composition carries
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_is_narrowed_by_its_roots_gate() {
+    let env = TestEnv::new();
+    std::fs::write(env.ws.join("r.txt"), "READ-CONTENT").unwrap();
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("r1", "read", json!({"path": env.ws.join("r.txt")}))]),
+        text("done"),
+    ])
+    .await;
+    let gate = Gate::refusing(&["read"]);
+    let svc = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(gated(&["ask", "read"], Some(gate.clone()))),
+    );
+    let parent = svc.create_session(&env.ws, None, false).await.unwrap();
+    let child = svc
+        .create_child_session(parent, "helper", "read r.txt")
+        .await
+        .unwrap();
+    turns_ended(&svc, child, 1).await;
+    let posts = post_call_texts(&svc, child).await;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].1.contains("read is not granted"), "{posts:?}");
+    assert!(!posts[0].1.contains("READ-CONTENT"), "{posts:?}");
+    assert!(
+        gate.checks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, tool, id)| tool == "read" && id.as_deref() == Some("r1"))
+    );
+    svc.close_all().await;
+}

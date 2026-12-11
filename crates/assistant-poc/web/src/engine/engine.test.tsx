@@ -9,18 +9,33 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
 type Reply = { status: number; body?: unknown; problem?: string; sse?: string }
 let calls: Call[] = []
+/** The abort signal of each event stream the page opened, by path. */
+let streams: { path: string; signal: AbortSignal | null | undefined }[] = []
 
 function serve(handler: (c: Call) => Reply | undefined) {
   calls = []
+  streams = []
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://127.0.0.1:8711")
     const headers: Record<string, string> = {}
     new Headers(init?.headers).forEach((v, k) => { headers[k] = v })
     const c: Call = { method: init?.method ?? "GET", path: url.pathname + url.search, headers, body: typeof init?.body === "string" ? init.body : null }
     calls.push(c)
+    if (c.path.endsWith("/events")) streams.push({ path: c.path, signal: init?.signal })
     const r = handler(c) ?? { status: 404 }
     if (r.problem) return new Response(JSON.stringify({ status: r.status, title: "x", code: r.problem }), { status: r.status, headers: { "content-type": "application/problem+json" } })
     if (r.status === 204) return new Response(null, { status: 204 })
+    if (r.sse === "hold") {
+      // The replay, then an open stream that ends only when the page aborts it.
+      const signal = init?.signal
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(EVENTS.join("")))
+          signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")))
+        },
+      })
+      return new Response(body, { status: r.status, headers: { "content-type": "text/event-stream" } })
+    }
     if (r.sse !== undefined) return new Response(r.sse, { status: r.status, headers: { "content-type": "text/event-stream" } })
     return new Response(r.body === undefined ? "" : JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } })
   }))
@@ -112,24 +127,48 @@ const EVENTS = [
   frame(4, "turn.end", { turn_id: "t1", outcome: "done" }),
 ]
 
-/** The engine host serving the conversations; a stream replays the events after its Last-Event-ID. */
-function conversationHost(host = engineHost({ paired: true })) {
+/** The Shopper's one conversation, stopped. */
+const SHOPPER_CONVERSATIONS = [
+  { id: "s1", title: "Lampe", created_at: "2026-12-11T07:00:00Z", updated_at: "2026-12-11T07:01:00Z", message_count: 2, agent: "shopper", model: "mock/mock-model", variant: null, live: false, read_only: false, resume_disabled_reason: null },
+]
+const TOOLS: Record<string, unknown> = {
+  coordinator: { persona: "coordinator", tools: [{ name: "skill", kind: "native" }] },
+  shopper: { persona: "shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" }] },
+}
+
+/**
+ * The engine host serving the Coordinator's and the Shopper's conversations under their persona; a stream replays the
+ * events after its Last-Event-ID. `hold` keeps the Coordinator's c1 stream open after its replay, as a live one.
+ */
+function conversationHost(host = engineHost({ paired: true }), opts: { hold?: boolean } = {}) {
+  const lists: Record<string, unknown[]> = { coordinator: CONVERSATIONS, shopper: SHOPPER_CONVERSATIONS }
   return (c: Call): Reply | undefined => {
-    if (c.path === "/api/v1/models") return { status: 200, body: MODELS }
-    if (c.path === "/api/v1/conversations" && c.method === "GET") return { status: 200, body: { sessions: CONVERSATIONS } }
-    if (c.path === "/api/v1/conversations" && c.method === "POST") return { status: 200, body: { session_id: "c3", actor_state: "idle" } }
-    const events = c.path.match(/^\/api\/v1\/conversations\/(c\d)\/events$/)
+    if (c.path === "/api/v1/personas") return { status: 200, body: { personas: [{ id: "coordinator" }, { id: "shopper" }] } }
+    const scoped = c.path.match(/^\/api\/v1\/personas\/([^/]+)(\/.*)$/)
+    if (!scoped || !lists[scoped[1]]) return host(c)
+    const [, persona, rest] = scoped
+    if (rest === "/tools") return { status: 200, body: TOOLS[persona] }
+    if (rest === "/models") return { status: 200, body: MODELS }
+    if (rest === "/conversations" && c.method === "GET") return { status: 200, body: { sessions: lists[persona] } }
+    if (rest === "/conversations" && c.method === "POST") return { status: 200, body: { session_id: persona === "shopper" ? "s3" : "c3", actor_state: "idle" } }
+    const own = (id: string) => lists[persona].some((r) => (r as { id: string }).id === id) || /^[cs]3$/.test(id)
+    const events = rest.match(/^\/conversations\/(\w+)\/events$/)
     if (events) {
+      if (!own(events[1])) return { status: 404, problem: "not_found" }
       const after = c.headers["last-event-id"] === undefined ? -1 : Number(c.headers["last-event-id"])
+      if (events[1] === "c1" && opts.hold) return { status: 200, sse: "hold" }
       return { status: 200, sse: events[1] === "c1" ? EVENTS.filter((_, seq) => seq > after).join("") : "" }
     }
-    if (/^\/api\/v1\/conversations\/c\d\/skills$/.test(c.path)) return { status: 200, body: { skills: [{ name: "demo", description: "A demonstration skill." }] } }
-    if (/^\/api\/v1\/conversations\/c\d\/context$/.test(c.path)) return { status: 404, problem: "not_found" }
-    if (/^\/api\/v1\/conversations\/c\d\/messages$/.test(c.path)) return { status: 200, body: { command_id: "x", accepted: true, actor_state: "running" } }
-    const one = c.path.match(/^\/api\/v1\/conversations\/(c\d)$/)
-    if (one && c.method === "GET") return { status: 200, body: summaryOf(one[1], one[1] === "c2" ? "stopped" : "idle") }
+    const sub = rest.match(/^\/conversations\/(\w+)\/(skills|context|messages)$/)
+    if (sub && !own(sub[1])) return { status: 404, problem: "not_found" }
+    if (sub?.[2] === "skills") return { status: 200, body: { skills: [{ name: "demo", description: "A demonstration skill." }] } }
+    if (sub?.[2] === "context") return { status: 404, problem: "not_found" }
+    if (sub?.[2] === "messages") return { status: 200, body: { command_id: "x", accepted: true, actor_state: "running" } }
+    const one = rest.match(/^\/conversations\/(\w+)$/)
+    if (one && !own(one[1])) return { status: 404, problem: "not_found" }
+    if (one && c.method === "GET") return { status: 200, body: { ...summaryOf(one[1], one[1] === "c1" ? "idle" : "stopped"), agent: persona } }
     if (one && c.method === "DELETE") return { status: 204 }
-    return host(c)
+    return { status: 404, problem: "not_found" }
   }
 }
 
@@ -218,7 +257,7 @@ describe("engine host", () => {
 
   it("shows the Coordinator's conversation as nav's chat, with the cookie only", async () => {
     serve(conversationHost())
-    await open("conversation/c1")
+    await open("conversation/coordinator/c1")
     expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
     expect((await chat().findByText("coordinateur")).tagName).toBe("STRONG")
     // The list, newest first, with the open one marked.
@@ -239,19 +278,19 @@ describe("engine host", () => {
     expect(chat().queryByText(/Untitled session|Delete session|\/command/)).toBeNull()
     // Every request is the page's own /api/v1, cookie only; the stream is the conversation's.
     expect(calls.every((c) => c.path.startsWith("/api/v1/") && !("authorization" in c.headers))).toBe(true)
-    expect(calls.some((c) => c.path === "/api/v1/conversations/c1/events")).toBe(true)
+    expect(calls.some((c) => c.path === "/api/v1/personas/coordinator/conversations/c1/events")).toBe(true)
     expect(screen.queryByText("Pas encore branché sur le moteur")).toBeNull()
   })
 
   it("sends a message with a selected skill, CSRF and no target", async () => {
     serve(conversationHost())
-    await open("conversation/c1")
+    await open("conversation/coordinator/c1")
     await chat().findByText("Bonjour marker-c1")
     const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
     fireEvent.change(prompt, { target: { value: "/skill demo do it" } })
     await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
     await settle()
-    const sent = calls.filter((c) => c.method === "POST" && c.path === "/api/v1/conversations/c1/messages")
+    const sent = calls.filter((c) => c.method === "POST" && c.path === "/api/v1/personas/coordinator/conversations/c1/messages")
     expect(sent).toHaveLength(1)
     expect(JSON.parse(sent[0].body!)).toEqual({ mode: "next-turn", content: [{ type: "text", text: "do it" }, { type: "skill", name: "demo" }] })
     expect(sent[0].headers["x-assistant-request"]).toBe("1")
@@ -270,28 +309,28 @@ describe("engine host", () => {
     fireEvent.change(prompt, { target: { value: "Premier message" } })
     await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
     await settle()
-    const created = calls.filter((c) => c.method === "POST" && c.path === "/api/v1/conversations")
+    const created = calls.filter((c) => c.method === "POST" && c.path === "/api/v1/personas/coordinator/conversations")
     expect(created.map((c) => JSON.parse(c.body!))).toEqual([{ model: "mock/other-model" }])
-    expect(location.hash).toBe("#conversation/c3")
-    expect(calls.filter((c) => c.path === "/api/v1/conversations/c3/messages")).toHaveLength(1)
+    expect(location.hash).toBe("#conversation/coordinator/c3")
+    expect(calls.filter((c) => c.path === "/api/v1/personas/coordinator/conversations/c3/messages")).toHaveLength(1)
   })
 
   it("lists skills only for a live conversation and never wakes a stopped one by browsing", async () => {
     serve(conversationHost())
-    await open("conversation/c2")
+    await open("conversation/coordinator/c2")
     await settle()
     const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
     fireEvent.change(prompt, { target: { value: "/skills" } })
     await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
     expect(await chat().findByText(/envoyez un message pour la reprendre/)).toBeTruthy()
-    expect(calls.some((c) => c.path.endsWith("/skills") || (c.method === "POST" && c.path === "/api/v1/conversations"))).toBe(false)
+    expect(calls.some((c) => c.path.endsWith("/skills") || (c.method === "POST" && c.path === "/api/v1/personas/coordinator/conversations"))).toBe(false)
   })
 
   it("returns to pairing when the cookie is refused", async () => {
     let paired = true
     const host = conversationHost()
     serve((c) => (paired ? host(c) : { status: 401, problem: "unauthenticated" }))
-    await open("conversation/c1")
+    await open("conversation/coordinator/c1")
     await chat().findByText("Bonjour marker-c1")
     paired = false
     const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
@@ -300,6 +339,63 @@ describe("engine host", () => {
     await settle()
     expect(await screen.findByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy()
     expect(document.querySelector("[data-chat-host]")).toBeNull()
+  })
+
+  it("talks to the Coordinator by default and to the Shopper's own list once the Shopper is picked", async () => {
+    serve(conversationHost())
+    await open("conversation")
+    const picker = await chat().findByRole("group", { name: "Persona" })
+    const pressed = () => within(picker).getAllByRole("button").map((b) => [b.textContent, b.getAttribute("aria-pressed")])
+    await waitFor(() => expect(pressed()).toEqual([["Coordinateur", "true"], ["Shopper", "false"]]))
+    expect(chat().getAllByRole("button", { name: /Bonjour|Hier/ }).length).toBeGreaterThan(0)
+    fireEvent.click(within(picker).getByRole("button", { name: "Shopper" }))
+    await settle()
+    expect(location.hash).toBe("#conversation/shopper")
+    const shopperPicker = await chat().findByRole("group", { name: "Persona" })
+    await waitFor(() => expect(within(shopperPicker).getByRole("button", { name: "Shopper" }).getAttribute("aria-pressed")).toBe("true"))
+    await waitFor(() => expect(chat().getAllByRole("button", { name: /Lampe/ }).length).toBeGreaterThan(0))
+    expect(chat().queryByRole("button", { name: /Bonjour|Hier/ })).toBeNull()
+    expect((chat().getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Votre message à Shopper…  /skill pour une compétence")
+    // A new Shopper conversation is created on the Shopper's route, naming no agent.
+    const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
+    fireEvent.change(prompt, { target: { value: "Une lampe ?" } })
+    await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
+    await settle()
+    const created = calls.filter((c) => c.method === "POST" && c.path.endsWith("/conversations"))
+    expect(created.map((c) => [c.path, JSON.parse(c.body!)])).toEqual([["/api/v1/personas/shopper/conversations", {}]])
+    expect(location.hash).toBe("#conversation/shopper/s3")
+    expect(calls.filter((c) => c.path === "/api/v1/personas/shopper/conversations/s3/messages")).toHaveLength(1)
+    expect(calls.every((c) => !c.path.startsWith("/api/v1/conversations"))).toBe(true)
+  })
+
+  it("leaves an open conversation alone when another persona is picked, its stream closed", async () => {
+    serve(conversationHost(engineHost({ paired: true }), { hold: true }))
+    await open("conversation/coordinator/c1")
+    expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
+    const before = calls.length
+    const live = streams.find((s) => s.path === "/api/v1/personas/coordinator/conversations/c1/events")!
+    expect(live.signal?.aborted).toBe(false)
+    fireEvent.click(within(await chat().findByRole("group", { name: "Persona" })).getByRole("button", { name: "Shopper" }))
+    await settle()
+    expect(location.hash).toBe("#conversation/shopper")
+    expect(live.signal?.aborted).toBe(true)
+    // Nothing was sent to the Coordinator's conversation: picking a persona never switches an existing transcript's agent.
+    expect(calls.slice(before).filter((c) => c.method !== "GET")).toEqual([])
+    expect(calls.slice(before).some((c) => c.path.startsWith("/api/v1/personas/coordinator/conversations/c1"))).toBe(false)
+    expect(chat().queryByText("Bonjour marker-c1")).toBeNull()
+  })
+
+  it("shows a persona's granted tools read-only, without waking a stopped conversation", async () => {
+    serve(conversationHost())
+    await open("conversation/shopper/s1")
+    await settle()
+    fireEvent.click(chat().getByRole("button", { name: "Outils" }))
+    const panel = await chat().findByRole("region", { name: "Outils de Shopper" })
+    expect(await within(panel).findByText("mcp__searxng__searxng_web_search")).toBeTruthy()
+    expect(within(panel).getByText("searxng · searxng_web_search · prêt")).toBeTruthy()
+    expect(within(panel).queryAllByRole("button").map((b) => b.textContent)).toEqual(["Fermer"])
+    expect(calls.filter((c) => c.path.endsWith("/tools")).map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/personas/shopper/tools"])
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
   it("shows each workflow's sentence and graph, each opening its own history", async () => {

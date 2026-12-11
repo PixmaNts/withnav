@@ -9,37 +9,57 @@ import {
 import chatStyles from "@withnav/chat-styles?inline"
 import bridgeStyles from "./conversation.css?inline"
 import { useHashArg } from "../app"
-import { assistantSessionClient } from "./conversation-client"
+import { assistantSessionClient, listPersonas, personaTools, type GrantedTool } from "./conversation-client"
 
 /**
- * The Conversation tab: the owner's conversations with the Coordinator, shown by nav web's own chat (list, new,
- * resume, transcript, composer, model picker, permission and question cards). Only the transport and the available
- * actions differ: the paired cookie instead of nav's bearer, and no agent switch, image, bypass, secret or command.
- * The words naming the agent, its review and the conversations are the assistant's (French); the rest of the chat
- * keeps nav's English for now.
+ * The Conversation tab: the owner's conversations with one persona at a time, shown by nav web's own chat (list, new,
+ * resume, transcript, composer, model picker, permission and question cards). The persona picker beside New
+ * conversation switches the whole tab to another persona's list, as nav's agent buttons sit beside its chat; unlike
+ * nav, a conversation keeps its persona, so picking one never changes an open transcript. Only the transport and the
+ * available actions differ: the paired cookie instead of nav's bearer, and no agent switch, image, bypass, secret or
+ * command. The words naming the persona, its review and the conversations are the assistant's (French); the rest of
+ * the chat keeps nav's English for now.
  */
 export function EngineConversation({ onSignedOut }: { onSignedOut: () => void }) {
   // One refusal signs the page out once, whichever request saw it first.
   const signedOut = useRef(false)
   const notify = useRef(onSignedOut)
   notify.current = onSignedOut
-  const client = useMemo(() => assistantSessionClient(() => {
+  const onUnauthorized = useCallback(() => {
     if (signedOut.current) return
     signedOut.current = true
     notify.current()
-  }), [])
-  // A refusal will not get better by asking again; the cache goes with the tab.
+  }, [])
+  const { persona } = route(useHashArg())
+  const [personas, setPersonas] = useState<string[]>([])
+  useEffect(() => {
+    // Without the list the picker shows the current persona alone; the conversations still work.
+    listPersonas(onUnauthorized).then((list) => setPersonas(list.map((p) => p.id)), () => {})
+  }, [onUnauthorized])
+  return (
+    <ShadowScope>
+      <PersonaChat key={persona} persona={persona} personas={personas.length ? personas : [persona]} onUnauthorized={onUnauthorized} />
+    </ShadowScope>
+  )
+}
+
+/**
+ * One persona's conversations: its own transport and its own query cache, both dropped with their streams when another
+ * persona is picked, so nothing of one persona's lists, transcripts or events reaches another's.
+ */
+function PersonaChat({ persona, personas, onUnauthorized }: { persona: string; personas: string[]; onUnauthorized: () => void }) {
+  const client = useMemo(() => assistantSessionClient(persona, onUnauthorized), [persona, onUnauthorized])
+  // A refusal will not get better by asking again; the cache goes with the persona.
   const [queries] = useState(() => new QueryClient({
     defaultOptions: { queries: { refetchOnWindowFocus: true, retry: (count, error) => !(error instanceof HttpError && error.status >= 400 && error.status < 500) && count < 2 } },
   }))
+  const labels = useMemo(() => labelsFor(persona), [persona])
   return (
     <QueryClientProvider client={queries}>
       <SessionClientContext.Provider value={client}>
-        <ShadowScope>
-          <ChatLabelsContext.Provider value={LABELS}>
-            <ConversationChat client={client} />
-          </ChatLabelsContext.Provider>
-        </ShadowScope>
+        <ChatLabelsContext.Provider value={labels}>
+          <ConversationChat client={client} persona={persona} personas={personas} labels={labels} onUnauthorized={onUnauthorized} />
+        </ChatLabelsContext.Provider>
       </SessionClientContext.Provider>
     </QueryClientProvider>
   )
@@ -65,42 +85,64 @@ function ShadowScope({ children }: { children: ReactNode }) {
   return <div ref={host} data-chat-host="" className="flex min-h-0 flex-1 flex-col">{root && createPortal(children, root)}</div>
 }
 
-const openConversation = (id: string | null, replace = false) => {
-  const hash = id ? `#conversation/${encodeURIComponent(id)}` : "#conversation"
+const DEFAULT_PERSONA = "coordinator"
+
+/** The tab's route: `#conversation/<persona>/<id>`, `#conversation/<persona>` for a new one, `#conversation` for the Coordinator. */
+function route(arg: string): { persona: string; id: string | null } {
+  const cut = arg.indexOf("/")
+  const persona = (cut < 0 ? arg : arg.slice(0, cut)) || DEFAULT_PERSONA
+  const id = cut < 0 ? "" : arg.slice(cut + 1)
+  return { persona, id: id || null }
+}
+
+const openConversation = (persona: string, id: string | null, replace = false) => {
+  const hash = `#conversation/${encodeURIComponent(persona)}${id ? `/${encodeURIComponent(id)}` : ""}`
   if (!replace) { location.hash = hash; return }
   history.replaceState(history.state, "", hash)
   window.dispatchEvent(new HashChangeEvent("hashchange"))
 }
 
-/** The chat's words for the Coordinator and its conversations. */
-const LABELS: ChatLabels = {
-  placeholder: "Votre message au coordinateur…  /skill pour une compétence",
-  queued: "En file : le coordinateur le lira à la fin de ce tour",
-  reviewing: "Relecture automatique en cours…",
-  allowedByReview: "Autorisé une fois par la relecture automatique.",
-  deniedFollowUp: "Le coordinateur proposera une autre voie.",
-  alreadyStarted: "Déjà lancé par la relecture automatique : l’appel a eu lieu une fois.",
-  untitled: "Conversation sans titre",
-  deleteConversation: "Supprimer la conversation",
+/** How the tab names each persona; an unknown one by its id. */
+const NAMES: Record<string, string> = { coordinator: "Coordinateur", budget: "Budget", ops: "Ops", shopper: "Shopper" }
+const nameOf = (persona: string) => NAMES[persona] ?? persona
+
+/** The chat's words for a persona and its conversations. */
+function labelsFor(persona: string): ChatLabels {
+  const coordinator = persona === DEFAULT_PERSONA
+  const to = coordinator ? "au coordinateur" : `à ${nameOf(persona)}`
+  const who = coordinator ? "le coordinateur" : nameOf(persona)
+  const capital = who.charAt(0).toUpperCase() + who.slice(1)
+  return {
+    placeholder: `Votre message ${to}…  /skill pour une compétence`,
+    queued: `En file : ${who} le lira à la fin de ce tour`,
+    reviewing: "Relecture automatique en cours…",
+    allowedByReview: "Autorisé une fois par la relecture automatique.",
+    deniedFollowUp: `${capital} proposera une autre voie.`,
+    alreadyStarted: "Déjà lancé par la relecture automatique : l’appel a eu lieu une fois.",
+    untitled: "Conversation sans titre",
+    deleteConversation: "Supprimer la conversation",
+  }
 }
 
 const TEXT_ONLY = { images: false, agents: false, themes: false, delegate: false, serverCommands: false }
 
-type Overlay = null | "models" | { palette: PalettePage }
+type Overlay = null | "models" | "tools" | { palette: PalettePage }
 
-function ConversationChat({ client }: { client: SessionClient }) {
+type ChatProps = { client: SessionClient; persona: string; personas: string[]; labels: ChatLabels; onUnauthorized: () => void }
+
+function ConversationChat({ client, persona, personas, labels, onUnauthorized }: ChatProps) {
   const qc = useQueryClient()
-  const id = useHashArg() || null
+  const { id } = route(useHashArg())
   const composer = useRef<ComposerHandle>(null)
   const [overlay, setOverlay] = useState<Overlay>(null)
   const [deleting, setDeleting] = useState<SessionListEntry | null>(null)
   const [listOpen, setListOpen] = useState(false)
-  const onCreated = useCallback((created: string) => openConversation(created, true), [])
+  const onCreated = useCallback((created: string) => openConversation(persona, created, true), [persona])
   const chat = useSessionChat(client, id, onCreated)
   const list = useSessionsQuery(client)
   const live = !!chat.summary && !chat.stopped
   const rows = list.data ?? []
-  const title = id ? sessionTitle(rows.find((r) => r.id === id)?.title, LABELS.untitled) : "Nouvelle conversation"
+  const title = id ? sessionTitle(rows.find((r) => r.id === id)?.title, labels.untitled) : "Nouvelle conversation"
   useEffect(() => { setListOpen(false); setOverlay(null) }, [id])
 
   const close = useCallback(() => {
@@ -129,14 +171,14 @@ function ConversationChat({ client }: { client: SessionClient }) {
   const clientCommand = (name: ClientCommand) => {
     if (name === "model") setOverlay("models")
     else if (name === "skills") openSkills()
-    else if (name === "new") openConversation(null)
+    else if (name === "new") openConversation(persona, null)
   }
 
   const remove = async (row: SessionListEntry) => {
     await client.remove(row.id)
     qc.removeQueries({ queryKey: keys.session(row.id), exact: true })
     await qc.invalidateQueries({ queryKey: keys.sessions(client.scope) })
-    if (row.id === id) openConversation(null, true)
+    if (row.id === id) openConversation(persona, null, true)
   }
 
   const offered = chat.variantsOf(chat.selection.model)
@@ -148,9 +190,17 @@ function ConversationChat({ client }: { client: SessionClient }) {
   return (
     <div className={`wn-chat${listOpen ? " list-open" : ""}`}>
       <nav className="sidebar wn-list" aria-label="Conversations">
-        <button type="button" className="new-session" aria-current={!id ? "page" : undefined} onClick={() => openConversation(null)}>+ Nouvelle conversation</button>
+        <div className="wn-personas" role="group" aria-label="Persona">
+          {personas.map((p) => (
+            <button key={p} type="button" className="seg" aria-pressed={p === persona} onClick={() => p !== persona && openConversation(p, null)}
+              title={p === persona ? `Les conversations avec ${nameOf(p)}` : `Afficher les conversations avec ${nameOf(p)}`}>
+              {nameOf(p)}
+            </button>
+          ))}
+        </div>
+        <button type="button" className="new-session" aria-current={!id ? "page" : undefined} onClick={() => openConversation(persona, null)}>+ Nouvelle conversation</button>
         {list.isError && <div className="side-note">Les conversations n’ont pas pu être lues.</div>}
-        <SessionRows rows={rows.filter((r) => !r.parent_session_id)} selected={id} onOpen={(open) => openConversation(open)} onDelete={setDeleting} />
+        <SessionRows rows={rows.filter((r) => !r.parent_session_id)} selected={id} onOpen={(open) => openConversation(persona, open)} onDelete={setDeleting} />
       </nav>
       {/* The page's own <main> holds this tab: one main landmark. */}
       <div className="main">
@@ -159,7 +209,9 @@ function ConversationChat({ client }: { client: SessionClient }) {
           <span className="crumb" title={title}>{title}</span>
           {connection && <span className="conn" role="status">{connection}</span>}
           <button type="button" className="icon-btn" onClick={openSkills} title={live ? "Compétences de cette conversation" : "Les compétences s’affichent quand la conversation est active"}>Compétences</button>
+          <button type="button" className="icon-btn" aria-expanded={overlay === "tools"} onClick={() => setOverlay(overlay === "tools" ? null : "tools")} title={`Les outils accordés à ${nameOf(persona)}`}>Outils</button>
         </header>
+        {overlay === "tools" && <ToolsPanel persona={persona} onUnauthorized={onUnauthorized} onClose={close} />}
         <PermissionHoldContext.Provider value={chat.holdCard}>
           <Transcript
             view={chat.view}
@@ -167,7 +219,7 @@ function ConversationChat({ client }: { client: SessionClient }) {
             onAnswer={chat.answerCard}
             onAnswerQuestion={chat.answerQuestion}
             readOnly={chat.readOnly}
-            empty={<Empty id={id} loading={chat.stream.status === "connecting"} />}
+            empty={<Empty id={id} persona={persona} loading={chat.stream.status === "connecting"} />}
           />
         </PermissionHoldContext.Provider>
         <Composer
@@ -192,21 +244,62 @@ function ConversationChat({ client }: { client: SessionClient }) {
         {overlay === "models" && <ModelPicker chat={chat} onClose={close} onSwitchAgent={() => {}} />}
       </div>
       {overlay && typeof overlay === "object" && <CommandPalette root={overlay.palette} onClose={close} />}
-      {deleting && <DeleteConversation row={deleting} onDelete={remove} onClose={() => setDeleting(null)} />}
+      {deleting && <DeleteConversation row={deleting} untitled={labels.untitled} onDelete={remove} onClose={() => setDeleting(null)} />}
     </div>
   )
 }
 
-function Empty({ id, loading }: { id: string | null; loading: boolean }) {
+function Empty({ id, persona, loading }: { id: string | null; persona: string; loading: boolean }) {
   if (id) return loading ? <div className="muted" style={{ margin: "auto" }}>Lecture de la conversation…</div> : null
+  const who = persona === DEFAULT_PERSONA ? "le coordinateur" : nameOf(persona)
   return (
     <EmptySession title="Nouvelle conversation">
-      <div>Le premier message ouvre une conversation avec le coordinateur. Choisissez un modèle ci-dessous avant d’envoyer, ou gardez celui configuré.</div>
+      <div>Le premier message ouvre une conversation avec {who}. Choisissez un modèle ci-dessous avant d’envoyer, ou gardez celui configuré.</div>
     </EmptySession>
   )
 }
 
-function DeleteConversation({ row, onDelete, onClose }: { row: SessionListEntry; onDelete: (row: SessionListEntry) => Promise<void>; onClose: () => void }) {
+const STATE_FR: Record<string, string> = { ready: "prêt", starting: "démarrage", failed: "en échec", disabled: "désactivé", not_declared: "non déclaré" }
+
+/** One granted tool's line: its server, its name there and the server's state, for an MCP grant. */
+const toolDetail = (t: GrantedTool) =>
+  t.kind === "mcp" ? `${t.server} · ${t.tool} · ${STATE_FR[t.server_state ?? ""] ?? t.server_state ?? ""}` : "outil natif"
+
+/**
+ * The tools `persona` is granted, as its model names them: read from the server's seed and its MCP servers' state,
+ * never from a conversation, so opening it wakes nothing. Nothing here grants or removes a tool.
+ */
+function ToolsPanel({ persona, onUnauthorized, onClose }: { persona: string; onUnauthorized: () => void; onClose: () => void }) {
+  const [tools, setTools] = useState<GrantedTool[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let current = true
+    personaTools(persona, onUnauthorized).then(
+      (body) => { if (current) setTools(body.tools) },
+      (e) => { if (current) setError(e instanceof Error ? e.message : String(e)) },
+    )
+    return () => { current = false }
+  }, [persona, onUnauthorized])
+  return (
+    <section className="wn-tools" aria-label={`Outils de ${nameOf(persona)}`}>
+      <div className="wn-tools-head">
+        <strong>Outils accordés à {nameOf(persona)}</strong>
+        <button type="button" className="icon-btn" onClick={onClose}>Fermer</button>
+      </div>
+      {error && <div className="side-note">Les outils n’ont pas pu être lus : {error}</div>}
+      {!error && !tools && <div className="muted">Lecture…</div>}
+      {tools && tools.length === 0 && <div className="muted">Aucun outil : {nameOf(persona)} répond en texte seulement.</div>}
+      {tools && tools.length > 0 && (
+        <ul>
+          {tools.map((t) => <li key={t.name}><code>{t.name}</code><span className="muted">{toolDetail(t)}</span></li>)}
+        </ul>
+      )}
+      <div className="muted">En lecture seule : rien ici n’accorde ni ne retire un outil.</div>
+    </section>
+  )
+}
+
+function DeleteConversation({ row, untitled, onDelete, onClose }: { row: SessionListEntry; untitled: string; onDelete: (row: SessionListEntry) => Promise<void>; onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const confirm = async () => {
@@ -221,7 +314,7 @@ function DeleteConversation({ row, onDelete, onClose }: { row: SessionListEntry;
     }
   }
   return (
-    <ConfirmDialog title={`Supprimer « ${sessionTitle(row.title, LABELS.untitled)} »`} icon={null} danger error={error} busy={busy} confirmLabel="Supprimer la conversation" onConfirm={() => void confirm()} onDismiss={onClose}>
+    <ConfirmDialog title={`Supprimer « ${sessionTitle(row.title, untitled)} »`} icon={null} danger error={error} busy={busy} confirmLabel="Supprimer la conversation" onConfirm={() => void confirm()} onDismiss={onClose}>
       <div>La conversation et ses événements sont supprimés ; une conversation en cours est d’abord arrêtée. C’est définitif.</div>
     </ConfirmDialog>
   )

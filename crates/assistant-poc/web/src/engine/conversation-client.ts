@@ -1,12 +1,20 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
 
-// The Conversation tab's transport: the owner's Coordinator conversations on the engine host
-// (crates/assistant/src/web/conversations.rs), read and changed with the paired cookie only. The page never holds a
-// bearer token; every mutation carries the CSRF header the Owner routes require. What nav offers beyond text, skills,
-// models and answers (agents, images, bypass, secrets, commands) is absent here.
+// The Conversation tab's transport: the owner's conversations with one persona on the engine host
+// (crates/assistant/src/web/conversations.rs, under /api/v1/personas/{persona}/), read and changed with the paired cookie
+// only. The page never holds a bearer token; every mutation carries the CSRF header the Owner routes require. What nav
+// offers beyond text, skills, models and answers (agent switch, images, bypass, secrets, commands) is absent here: a
+// conversation keeps its persona, and the persona's tools are the server's, shown read-only.
 
-const BASE = "/api/v1/conversations"
-const one = (id: string) => `${BASE}/${encodeURIComponent(id)}`
+const PERSONAS = "/api/v1/personas"
+const personaPath = (persona: string) => `${PERSONAS}/${encodeURIComponent(persona)}`
+
+/** A persona the host serves. */
+export type PersonaEntry = { id: string }
+
+/** One tool a persona is granted, as its model names it; an MCP grant names its server and that server's state. */
+export type GrantedTool = { name: string; kind: "native" | "mcp"; server?: string; tool?: string; server_state?: string }
+export type PersonaTools = { persona: string; tools: GrantedTool[] }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 
@@ -21,41 +29,55 @@ function problemMessage(body: unknown, status: number): string {
   return `HTTP ${status}`
 }
 
-export function assistantSessionClient(onUnauthorized: () => void): SessionClient {
-  async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const headers: Record<string, string> = { accept: "application/json" }
-    if (method !== "GET") headers["x-assistant-request"] = "1"
-    if (body !== undefined) headers["content-type"] = "application/json"
-    let response: Response
-    try {
-      response = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) })
-    } catch (error) {
-      throw new HttpError(0, `The assistant is unreachable (${error instanceof Error ? error.message : String(error)}).`)
-    }
-    if (response.status === 401) {
-      onUnauthorized()
-      throw new HttpError(401, "This browser is no longer paired.", "unauthenticated")
-    }
-    if (response.status === 204) return undefined as T
-    const text = await response.text()
-    let parsed: unknown
-    try { parsed = text ? JSON.parse(text) : undefined } catch { parsed = undefined }
-    if (!response.ok) {
-      const code = isObject(parsed) && typeof parsed.code === "string" ? parsed.code : undefined
-      throw new HttpError(response.status, problemMessage(parsed, response.status), code, parsed)
-    }
-    return parsed as T
+/** One request with the paired cookie; a 401 calls `onUnauthorized`, a refusal throws its problem's words. */
+async function request<T>(onUnauthorized: () => void, method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { accept: "application/json" }
+  if (method !== "GET") headers["x-assistant-request"] = "1"
+  if (body !== undefined) headers["content-type"] = "application/json"
+  let response: Response
+  try {
+    response = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  } catch (error) {
+    throw new HttpError(0, `The assistant is unreachable (${error instanceof Error ? error.message : String(error)}).`)
   }
+  if (response.status === 401) {
+    onUnauthorized()
+    throw new HttpError(401, "This browser is no longer paired.", "unauthenticated")
+  }
+  if (response.status === 204) return undefined as T
+  const text = await response.text()
+  let parsed: unknown
+  try { parsed = text ? JSON.parse(text) : undefined } catch { parsed = undefined }
+  if (!response.ok) {
+    const code = isObject(parsed) && typeof parsed.code === "string" ? parsed.code : undefined
+    throw new HttpError(response.status, problemMessage(parsed, response.status), code, parsed)
+  }
+  return parsed as T
+}
+
+/** The personas the host serves, in roster order. */
+export const listPersonas = (onUnauthorized: () => void) =>
+  request<{ personas?: PersonaEntry[] }>(onUnauthorized, "GET", PERSONAS).then((b) => b.personas ?? [])
+
+/** What `persona` is granted; reads no conversation. */
+export const personaTools = (persona: string, onUnauthorized: () => void) =>
+  request<PersonaTools>(onUnauthorized, "GET", `${personaPath(persona)}/tools`)
+
+/** The transport of `persona`'s conversations: its own routes, and its own query keys through `scope`. */
+export function assistantSessionClient(persona: string, onUnauthorized: () => void): SessionClient {
+  const BASE = `${personaPath(persona)}/conversations`
+  const one = (id: string) => `${BASE}/${encodeURIComponent(id)}`
+  const call = <T,>(method: string, path: string, body?: unknown) => request<T>(onUnauthorized, method, path, body)
 
   return {
-    scope: "assistant",
+    scope: `assistant:${persona}`,
     list: () => call<{ sessions?: import("@withnav/chat").SessionListEntry[] }>("GET", BASE).then((b) => b.sessions ?? []),
     summary: (id) => call("GET", one(id)),
-    // The Coordinator is the server's choice: the request names the model and variant only.
+    // The agent is the persona's, the server's choice: the request names the model and variant only.
     create: ({ model, variant }) => call("POST", BASE, { ...(model ? { model } : {}), ...(variant !== undefined ? { variant } : {}) }),
     resume: (id) => call("POST", BASE, { resume: id }),
     remove: (id) => call("DELETE", one(id)),
-    models: () => call("GET", "/api/v1/models"),
+    models: () => call("GET", `${personaPath(persona)}/models`),
     skills: (id) => call("GET", `${one(id)}/skills`),
     context: (id) => call("GET", `${one(id)}/context`),
     send: (id, content) => call("POST", `${one(id)}/messages`, { mode: "next-turn", content }),
@@ -76,7 +98,7 @@ export function assistantSessionClient(onUnauthorized: () => void): SessionClien
       return fetch(`${one(id)}/events`, { credentials: "same-origin", headers, signal })
     },
     onUnauthorized,
-    // The Coordinator's conversations have no bypass mode.
+    // The personas' conversations have no bypass mode.
     bypass: false,
   }
 }

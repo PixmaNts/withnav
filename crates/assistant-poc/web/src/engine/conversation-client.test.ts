@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { HttpError } from "@withnav/chat"
-import { assistantSessionClient } from "./conversation-client"
+import { assistantSessionClient, listPersonas, personaTools } from "./conversation-client"
 
 /**
  * The Conversation tab's transport: the paired cookie only. Every request is recorded with its method, path, headers
@@ -23,7 +23,7 @@ const empty = () => new Response(null, { status: 204 })
 afterEach(() => vi.unstubAllGlobals())
 
 const signedOut = vi.fn()
-const client = assistantSessionClient(signedOut)
+const client = assistantSessionClient("coordinator", signedOut)
 const last = () => calls[calls.length - 1]!
 
 /** What every request of the tab holds: the cookie, never a bearer; the CSRF header exactly on mutations. */
@@ -38,21 +38,21 @@ describe("the cookie client's routes", () => {
   it("lists the conversations", async () => {
     serve(json({ sessions: [{ id: "c1" }] }))
     expect(await client.list()).toEqual([{ id: "c1" }])
-    expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/conversations", null])
+    expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas/coordinator/conversations", null])
     expectCookieOnly(last(), false)
   })
 
   it("reads the model catalogue", async () => {
     serve(json({ models: [], default_agent: "coordinator" }))
     expect(await client.models()).toEqual({ models: [], default_agent: "coordinator" })
-    expect([last().method, last().path]).toEqual(["GET", "/api/v1/models"])
+    expect([last().method, last().path]).toEqual(["GET", "/api/v1/personas/coordinator/models"])
     expectCookieOnly(last(), false)
   })
 
   it("creates with the model and variant only, never an agent", async () => {
     serve(json({ session_id: "c2", actor_state: "idle" }))
     await client.create({ agent: "coordinator", model: "mock/m", variant: null })
-    expect([last().method, last().path, JSON.parse(last().body!)]).toEqual(["POST", "/api/v1/conversations", { model: "mock/m", variant: null }])
+    expect([last().method, last().path, JSON.parse(last().body!)]).toEqual(["POST", "/api/v1/personas/coordinator/conversations", { model: "mock/m", variant: null }])
     expect(last().headers["content-type"]).toBe("application/json")
     expectCookieOnly(last(), true)
   })
@@ -60,25 +60,25 @@ describe("the cookie client's routes", () => {
   it("resumes by id on the same route", async () => {
     serve(json({ session_id: "c2", actor_state: "idle" }))
     await client.resume("c2")
-    expect([last().method, last().path, JSON.parse(last().body!)]).toEqual(["POST", "/api/v1/conversations", { resume: "c2" }])
+    expect([last().method, last().path, JSON.parse(last().body!)]).toEqual(["POST", "/api/v1/personas/coordinator/conversations", { resume: "c2" }])
     expectCookieOnly(last(), true)
   })
 
   it("reads and deletes one conversation", async () => {
     serve(json({ session_id: "c/1" }))
     await client.summary("c/1")
-    expect([last().method, last().path]).toEqual(["GET", "/api/v1/conversations/c%2F1"])
+    expect([last().method, last().path]).toEqual(["GET", "/api/v1/personas/coordinator/conversations/c%2F1"])
     expectCookieOnly(last(), false)
     serve(empty)
     await client.remove("c1")
-    expect([last().method, last().path, last().body]).toEqual(["DELETE", "/api/v1/conversations/c1", null])
+    expect([last().method, last().path, last().body]).toEqual(["DELETE", "/api/v1/personas/coordinator/conversations/c1", null])
     expectCookieOnly(last(), true)
   })
 
   it("sends text and one skill without a target actor", async () => {
     serve(json({ accepted: true, actor_state: "running" }))
     await client.send("c1", [{ type: "text", text: "hi" }, { type: "skill", name: "demo" }])
-    expect([last().method, last().path]).toEqual(["POST", "/api/v1/conversations/c1/messages"])
+    expect([last().method, last().path]).toEqual(["POST", "/api/v1/personas/coordinator/conversations/c1/messages"])
     expect(JSON.parse(last().body!)).toEqual({ mode: "next-turn", content: [{ type: "text", text: "hi" }, { type: "skill", name: "demo" }] })
     expect(last().body).not.toContain("target_actor_id")
     expectCookieOnly(last(), true)
@@ -87,21 +87,21 @@ describe("the cookie client's routes", () => {
   it("answers a question on the message route", async () => {
     serve(json({ accepted: true }))
     await client.answerQuestion("c1", { question_call_id: "q1", selected: [0] })
-    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/conversations/c1/messages", { mode: "next-turn", content: [], answer: { question_call_id: "q1", selected: [0] } }])
+    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/personas/coordinator/conversations/c1/messages", { mode: "next-turn", content: [], answer: { question_call_id: "q1", selected: [0] } }])
     expectCookieOnly(last(), true)
   })
 
   it("stops without a body", async () => {
     serve(json({ accepted: true, actor_state: "stopped" }))
     await client.stop("c1")
-    expect([last().method, last().path, last().body]).toEqual(["POST", "/api/v1/conversations/c1/stop", null])
+    expect([last().method, last().path, last().body]).toEqual(["POST", "/api/v1/personas/coordinator/conversations/c1/stop", null])
     expectCookieOnly(last(), true)
   })
 
   it("selects a model, a variant, or no variant", async () => {
     serve(json({ operation_id: "o", ok: true }))
     await client.selectModel("c1", "mock/other")
-    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/conversations/c1/model", { model: "mock/other" }])
+    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/personas/coordinator/conversations/c1/model", { model: "mock/other" }])
     await client.selectVariant("c1", "high")
     expect(JSON.parse(last().body!)).toEqual({ variant: "high" })
     await client.selectVariant("c1", null)
@@ -112,26 +112,48 @@ describe("the cookie client's routes", () => {
   it("answers a permission bound to the call and turn shown", async () => {
     serve(json({ accepted: true, held: true }))
     expect(await client.answerPermission("c1", "r1", "hold", undefined, { callDigest: "d", turnId: "t" })).toEqual({ accepted: true, held: true })
-    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/conversations/c1/permissions/r1", { decision: "hold", call_digest: "d", turn_id: "t" }])
+    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/personas/coordinator/conversations/c1/permissions/r1", { decision: "hold", call_digest: "d", turn_id: "t" }])
     expectCookieOnly(last(), true)
   })
 
   it("reads skills and the context estimate", async () => {
     serve(json({ skills: [] }))
     await client.skills("c1")
-    expect([last().method, last().path]).toEqual(["GET", "/api/v1/conversations/c1/skills"])
+    expect([last().method, last().path]).toEqual(["GET", "/api/v1/personas/coordinator/conversations/c1/skills"])
     await client.context("c1")
-    expect(last().path).toBe("/api/v1/conversations/c1/context")
+    expect(last().path).toBe("/api/v1/personas/coordinator/conversations/c1/context")
     expectCookieOnly(last(), false)
   })
 
   it("opens the event stream with the last seq as Last-Event-ID", async () => {
     serve(() => new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }))
     await client.events("c1", 41, new AbortController().signal)
-    expect([last().method, last().path, last().headers["last-event-id"], last().headers.accept]).toEqual(["GET", "/api/v1/conversations/c1/events", "41", "text/event-stream"])
+    expect([last().method, last().path, last().headers["last-event-id"], last().headers.accept]).toEqual(["GET", "/api/v1/personas/coordinator/conversations/c1/events", "41", "text/event-stream"])
     expectCookieOnly(last(), false)
     await client.events("c1", null, new AbortController().signal)
     expect(last().headers["last-event-id"]).toBeUndefined()
+  })
+
+  it("scopes the routes and the query keys by persona, escaping its id", async () => {
+    const shopper = assistantSessionClient("shopper", signedOut)
+    expect([client.scope, shopper.scope]).toEqual(["assistant:coordinator", "assistant:shopper"])
+    serve(json({ sessions: [] }))
+    await shopper.list()
+    expect(last().path).toBe("/api/v1/personas/shopper/conversations")
+    await assistantSessionClient("a/b", signedOut).summary("s1")
+    expect(last().path).toBe("/api/v1/personas/a%2Fb/conversations/s1")
+  })
+
+  it("lists the personas and reads one persona's granted tools, read-only", async () => {
+    serve(json({ personas: [{ id: "coordinator" }, { id: "shopper" }] }))
+    expect(await listPersonas(signedOut)).toEqual([{ id: "coordinator" }, { id: "shopper" }])
+    expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas", null])
+    expectCookieOnly(last(), false)
+    const tools = { persona: "shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" }] }
+    serve(json(tools))
+    expect(await personaTools("shopper", signedOut)).toEqual(tools)
+    expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas/shopper/tools", null])
+    expectCookieOnly(last(), false)
   })
 
   it("offers none of nav's extra routes", () => {

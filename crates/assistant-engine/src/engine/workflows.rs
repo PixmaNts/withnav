@@ -9,7 +9,7 @@ use serde_json::Value;
 const TRIGGER: &str = "event";
 
 /// The step executors the workflow schema defines a shape for; any other step is `unknown`.
-const EXECUTORS: [&str; 4] = ["output", "decide", "ask", "find_tasks"];
+const EXECUTORS: [&str; 5] = ["output", "task", "decide", "ask", "find_tasks"];
 
 /// What a step does: the key naming its executor, never another field of the step.
 fn executor(step: &Value) -> &'static str {
@@ -24,7 +24,15 @@ fn id(step: &Value) -> String {
 }
 
 /// A step in a few words: an output step names each value it writes and its expression.
+/// A task step names its category and the expression of its title.
 fn label(step: &Value) -> String {
+    if let Some(create) = step.pointer("/task/create") {
+        return format!(
+            "tâche « {} » ({})",
+            create["title"].as_str().unwrap_or("?"),
+            create["category"].as_str().unwrap_or("?")
+        );
+    }
     match step.get("output").and_then(Value::as_object) {
         Some(writes) => writes
             .iter()
@@ -133,6 +141,7 @@ pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String 
         .flatten()
         .map(|step| match executor(step) {
             "output" => format!("écrit {}", label(step)),
+            "task" => format!("vous crée une {}", label(step)),
             other => format!("étape {other} « {} »", id(step)),
         })
         .collect();
@@ -179,6 +188,27 @@ mod tests {
             executor(&json!({"id": "s", "note": {}})),
             "unknown",
             "a step without a known executor"
+        );
+    }
+
+    #[test]
+    fn a_task_step_reads_as_the_task_it_creates() {
+        let subscriptions = [KindRef {
+            kind: "demo.invoice".into(),
+            version: 1,
+        }];
+        let definition = json!({"steps": [{"id": "invoice_task", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.subject", "category": "factures", "data": {}
+        }}}]});
+        let drawn = graph(&definition, &subscriptions);
+        assert_eq!(drawn.nodes[1].kind, "task");
+        assert_eq!(
+            drawn.nodes[1].label,
+            "tâche « event.payload.subject » (factures)"
+        );
+        assert_eq!(
+            sentence(&definition, &subscriptions),
+            "Quand un événement demo.invoice@1 arrive : vous crée une tâche « event.payload.subject » (factures)."
         );
     }
 

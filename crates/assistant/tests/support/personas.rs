@@ -19,11 +19,25 @@ pub const LOOKALIKE: &str = "searxng.web.search";
 /// What the server answers a call with, followed by the call's `text` argument.
 pub const RESULT: &str = "FIXTURE_RESULT";
 
-/// A stateless Streamable HTTP MCP server answering every POST with one JSON body.
+/// A stateless Streamable HTTP MCP server answering every POST with one JSON body, offering
+/// search, its sibling and the look-alike.
 pub async fn mcp_server() -> MockServer {
+    mcp_server_changing(&[SEARCH, SIBLING, LOOKALIKE], None).await
+}
+
+/// [`mcp_server`] offering `tools`, and `then` from its first tool call on: that call's answer
+/// is a `text/event-stream` carrying `notifications/tools/list_changed` before the result, as
+/// a stateless server tells its client to list the tools again.
+pub async fn mcp_server_changing(
+    tools: &[&'static str],
+    then: Option<&[&'static str]>,
+) -> MockServer {
+    use std::sync::{Arc, Mutex};
+    let listed = Arc::new(Mutex::new(tools.to_vec()));
+    let next = Arc::new(Mutex::new(then.map(<[&str]>::to_vec)));
     let server = MockServer::start().await;
     Mock::given(wiremock::matchers::any())
-        .respond_with(|request: &wiremock::Request| {
+        .respond_with(move |request: &wiremock::Request| {
             if request.method.as_str() != "POST" {
                 return ResponseTemplate::new(405);
             }
@@ -36,16 +50,22 @@ pub async fn mcp_server() -> MockServer {
                     "type": "object", "properties": {"text": {"type": "string"}}
                 }})
             };
+            let mut changed = false;
             let result = match body["method"].as_str() {
                 Some("initialize") => json!({
                     "protocolVersion": body["params"]["protocolVersion"],
-                    "capabilities": {"tools": {}},
+                    "capabilities": {"tools": {"listChanged": true}},
                     "serverInfo": {"name": "fixture", "version": "1"}
                 }),
                 Some("tools/list") => {
-                    json!({"tools": [tool(SEARCH), tool(SIBLING), tool(LOOKALIKE)]})
+                    let names = listed.lock().unwrap().clone();
+                    json!({"tools": names.iter().map(|n| tool(n)).collect::<Vec<_>>()})
                 }
                 Some("tools/call") => {
+                    if let Some(then) = next.lock().unwrap().take() {
+                        *listed.lock().unwrap() = then;
+                        changed = true;
+                    }
                     let text = body["params"]["arguments"]["text"].as_str().unwrap_or("");
                     json!({"content": [{"type": "text", "text": format!("{RESULT} {text}")}]})
                 }
@@ -56,8 +76,16 @@ pub async fn mcp_server() -> MockServer {
                     }));
                 }
             };
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+            let answer = json!({"jsonrpc": "2.0", "id": id, "result": result});
+            if changed {
+                let notice =
+                    json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+                return ResponseTemplate::new(200).set_body_raw(
+                    format!("event: message\ndata: {notice}\n\nevent: message\ndata: {answer}\n\n"),
+                    "text/event-stream",
+                );
+            }
+            ResponseTemplate::new(200).set_body_json(answer)
         })
         .mount(&server)
         .await;
@@ -105,7 +133,7 @@ pub fn call_tool(name: &str, arguments: &Value) -> ResponseTemplate {
 }
 
 /// A model that, for an owner message `call <tool> <argument>`, calls `<tool>` once with
-/// `{"text": <argument>}` (`{"command": ...}` for bash), then answers `done` once the call's
+/// `{"text": <argument>}` (`{"command": ...}` for bash, `{"name": ...}` for skill), then answers `done` once the call's
 /// result is back. Any other message is answered `done`.
 pub async fn scripted_model() -> MockServer {
     let server = MockServer::start().await;
@@ -137,10 +165,10 @@ pub async fn scripted_model() -> MockServer {
                 .trim()
                 .split_once(' ')
                 .unwrap_or((said[start + 5..].trim(), ""));
-            let arguments = if tool == "bash" {
-                json!({"command": argument})
-            } else {
-                json!({"text": argument})
+            let arguments = match tool {
+                "bash" => json!({"command": argument}),
+                "skill" => json!({"name": argument}),
+                _ => json!({"text": argument}),
             };
             call_tool(tool, &arguments)
         })

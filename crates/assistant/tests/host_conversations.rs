@@ -175,7 +175,16 @@ impl Host {
         } = self;
         // The router holds engine.db open; the restart opens it again.
         drop((app, old));
-        let engine = Engine::open(dirs.data_dir.join("engine.db")).unwrap();
+        // The engine's writer thread lets go of engine.db's lock once it has drained.
+        let mut engine = Engine::open(dirs.data_dir.join("engine.db"));
+        for _ in 0..100 {
+            if !matches!(engine, Err(assistant_engine::EngineError::InUse(_))) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            engine = Engine::open(dirs.data_dir.join("engine.db"));
+        }
+        let engine = engine.unwrap();
         let personas = PersonaHost::start_only(&dirs, None, personas).unwrap();
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
@@ -1242,6 +1251,19 @@ fn payloads<'a>(frames: &'a [Frame], kind: &str) -> Vec<&'a Value> {
 /// A call refused before it ran: one pre-call and one post-call carrying the harness's policy
 /// refusal, no permission asked, and no child session in the persona's database.
 async fn assert_refused(host: &Host, persona: Persona, id: &str, frames: &[Frame], tool: &str) {
+    let policy = format!("tool '{tool}' is disabled by this session's policy");
+    assert_refused_with(host, persona, id, frames, tool, &policy).await;
+}
+
+/// [`assert_refused`] with the refusal's own words.
+async fn assert_refused_with(
+    host: &Host,
+    persona: Persona,
+    id: &str,
+    frames: &[Frame],
+    tool: &str,
+    refusal: &str,
+) {
     assert!(
         payloads(frames, "permission.requested").is_empty(),
         "{frames:?}"
@@ -1251,13 +1273,8 @@ async fn assert_refused(host: &Host, persona: Persona, id: &str, frames: &[Frame
     assert_eq!((pre.len(), post.len()), (1, 1), "{frames:?}");
     assert_eq!(pre[0]["name"], tool, "{frames:?}");
     assert_eq!(post[0]["name"], tool, "{frames:?}");
-    assert!(
-        post[0].to_string().contains(&format!(
-            "tool '{tool}' is disabled by this session's policy"
-        )),
-        "{}",
-        post[0]
-    );
+    assert_eq!(post[0]["status"], "error", "{}", post[0]);
+    assert!(post[0].to_string().contains(refusal), "{}", post[0]);
     let service = host.personas.service(persona).unwrap();
     let id: ulid::Ulid = id.parse().unwrap();
     let rows = withnav_session_http::listing::list_sessions(
@@ -1273,6 +1290,27 @@ async fn assert_refused(host: &Host, persona: Persona, id: &str, frames: &[Frame
         "no child session"
     );
     assert!(service.session_summary(id).await.is_ok());
+    // The permission store holds no decision for the refused call, pending or settled, and
+    // nothing pending in the conversation.
+    use withnav_harness::permission::decisions::{DecisionFilter, Outcome};
+    let decisions = withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .list_decisions(
+            &DecisionFilter {
+                session_id: Some(id.to_string()),
+                ..Default::default()
+            },
+            1000,
+        )
+        .unwrap();
+    let turn = payloads(frames, "turn.start")[0]["turn_id"].clone();
+    assert!(turn.is_string(), "{frames:?}");
+    assert!(
+        decisions
+            .iter()
+            .all(|d| d.turn_id != turn && d.outcome != Outcome::Pending),
+        "{decisions:?}"
+    );
 }
 
 // Given the Coordinator and the Shopper served, the Shopper's search server declared
@@ -1621,4 +1659,99 @@ async fn a_missing_or_program_declaration_runs_nothing() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!program.exists());
     assert!(support::calls(&mcp).await.is_empty());
+}
+
+// Given the Shopper, who is not granted `skill`, and the Coordinator's shipped skill on disk
+// When the Shopper's model calls `skill` for that skill
+// Then the call fails without a card or a decision, and no model request carries any of the
+//   skill's text. Today the harness answers a `skill` call before its tool ceiling (the skill is
+//   unknown in the Shopper's workspace), not with the ceiling's refusal; pinned here so the
+//   per-call gate that will refuse it by policy changes this test knowingly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_without_skill_reads_no_skill_text() {
+    let mcp = support::mcp_server().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let host = persona_host(&mcp, &scratch.path().join("global")).await;
+    let shopper = host.create_for("shopper").await;
+    let frames = host
+        .turn("shopper", &shopper, "call skill workflow-authoring")
+        .await;
+    assert_refused_with(
+        &host,
+        Persona::Shopper,
+        &shopper,
+        &frames,
+        "skill",
+        "skill_unknown: no listed skill with id",
+    )
+    .await;
+    let requests = support::model_requests(&host.provider).await;
+    assert!(support::offered(&requests[0]).iter().all(|t| t != "skill"));
+    for line in [
+        "Workflow authoring",
+        "Help the owner specify a recurring process",
+    ] {
+        assert!(
+            requests.iter().all(|r| !r.to_string().contains(line)),
+            "{line}"
+        );
+    }
+    assert!(support::calls(&mcp).await.is_empty());
+    host.personas.close().await;
+}
+
+// Given the Shopper's search server, whose tool list drops search for a look-alike that the
+//   model would call by the same name, announced with its first call's answer
+// When the Shopper runs search once, the service lists the tools again, and the model calls
+//   search again
+// Then the conversation's tools lose search and gain nothing (the look-alike is never
+//   admitted), the second call is refused before it runs, nothing more reaches the server, and
+//   the next request offers no tool
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exact_name_admission_holds_after_the_tool_list_changes() {
+    use support::{LOOKALIKE, SEARCH, SEARCH_WIRE, SIBLING};
+    let mcp = support::mcp_server_changing(&[SEARCH, SIBLING], Some(&[LOOKALIKE, SIBLING])).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let host = persona_host(&mcp, &scratch.path().join("global")).await;
+    let shopper = host.create_for("shopper").await;
+    let frames = host
+        .turn("shopper", &shopper, &format!("call {SEARCH_WIRE} lamp"))
+        .await;
+    let asked = payloads(&frames, "permission.requested");
+    assert_eq!(asked.len(), 1, "{frames:?}");
+    let request = asked[0]["request_id"].as_str().unwrap();
+    let cursor = frames.last().unwrap().id;
+    let answered = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/shopper/conversations/{shopper}/permissions/{request}"),
+            json!({"decision": "allow_once", "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    let after = host
+        .frames_of("shopper", &shopper, cursor, |f| {
+            f.kind() == Some("command.result")
+                && f.data.as_ref().unwrap()["payload"]["name"] == "mcp_tools"
+        })
+        .await;
+    assert_eq!(support::calls(&mcp).await, [SEARCH]);
+    let change = &after.last().unwrap().data.as_ref().unwrap()["payload"]["data"];
+    assert_eq!(change["removed"], json!([SEARCH_WIRE]), "{change}");
+    assert!(
+        change["added"].as_array().is_none_or(Vec::is_empty),
+        "the look-alike is never admitted: {change}"
+    );
+    let frames = host
+        .turn("shopper", &shopper, &format!("call {SEARCH_WIRE} again"))
+        .await;
+    assert_refused(&host, Persona::Shopper, &shopper, &frames, SEARCH_WIRE).await;
+    assert_eq!(
+        support::calls(&mcp).await,
+        [SEARCH],
+        "nothing more reached the server"
+    );
+    let requests = support::model_requests(&host.provider).await;
+    assert!(support::offered(&requests[requests.len() - 2]).is_empty());
+    host.personas.close().await;
 }

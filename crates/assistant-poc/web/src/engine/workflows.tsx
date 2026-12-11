@@ -16,8 +16,9 @@ const HISTORY_RUNS = 20
 /** Read `load` once, and again on `retry`; a 401 means this browser is no longer paired. */
 function useRead<T>(load: () => Promise<T>, onSignedOut: () => void) {
   const [state, setState] = useState<Load<T>>({ status: "loading" })
-  const read = useCallback(async () => {
-    setState({ status: "loading" })
+  // `quiet` keeps what is shown until the new read arrives, so a form on the page keeps its state.
+  const read = useCallback(async (quiet = false) => {
+    if (!quiet) setState({ status: "loading" })
     try {
       setState({ status: "ready", data: await load() })
     } catch (e) {
@@ -64,7 +65,7 @@ export function EngineWorkflows({ onSignedOut }: { onSignedOut: () => void }) {
             </Empty>
           ) : (
             <ul className="m-0 grid list-none items-start gap-3 p-0 @3xl:grid-cols-2">
-              {load.data.map((w) => <li key={w.id} className="min-w-0"><WorkflowCard workflow={w} open={open === w.id} toggle={() => setOpen(open === w.id ? null : w.id)} onSent={() => void retry()} onSignedOut={onSignedOut} /></li>)}
+              {load.data.map((w) => <li key={w.id} className="min-w-0"><WorkflowCard workflow={w} open={open === w.id} toggle={() => setOpen(open === w.id ? null : w.id)} onSent={() => void retry(true)} onSignedOut={onSignedOut} /></li>)}
             </ul>
           )}
       {open && <History key={open} workflow={open} onSignedOut={onSignedOut} />}

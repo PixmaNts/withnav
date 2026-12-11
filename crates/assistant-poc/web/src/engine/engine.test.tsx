@@ -521,14 +521,20 @@ describe("engine host", () => {
     it("sends the four fields with the CSRF header, says the run finished, and reads the workflows again", async () => {
       serve(invoiceHost(() => ({ status: 201, body: { outcome: "admitted", admission_id: 3, runs_finished: 1 } })))
       await open("workflows")
-      const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/workflows?")).length
+      const reads = () => calls.filter((c) => c.path === "/api/v1/workflows/tache-par-facture").length
+      await screen.findByRole("article", { name: "tache-par-facture" })
+      const before = reads()
       const card = await fill()
       expect(await within(card).findByText("Facture admise : 1 exécution(s) terminée(s). Sa tâche est dans Tâches.")).toBeTruthy()
       const post = calls.find((c) => c.method === "POST")!
       expect(JSON.parse(post.body!)).toEqual({ reference: "F-2026-001", supplier: "EDF", amount_cents: 8250, issued_on: "2026-12-01" })
       expect(post.headers["x-assistant-request"]).toBe("1")
-      await waitFor(() => expect(reads()).toBeGreaterThan(1))
-      expect(within(card).getByText("Activé : il tourne à chaque facture d’exemple envoyée ci-dessous.")).toBeTruthy()
+      await waitFor(() => expect(reads()).toBeGreaterThan(before))
+      await settle()
+      // Reading the workflows again keeps the card, its form and what the form said.
+      const after = screen.getByRole("article", { name: "tache-par-facture" })
+      expect(within(after).getByText("Facture admise : 1 exécution(s) terminée(s). Sa tâche est dans Tâches.")).toBeTruthy()
+      expect(within(after).getByText("Activé : il tourne à chaque facture d’exemple envoyée ci-dessous.")).toBeTruthy()
       expect(screen.getByRole("article", { name: "demo-releve-matin" }).querySelector("form")).toBeNull()
     })
 

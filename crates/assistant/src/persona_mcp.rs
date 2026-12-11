@@ -42,14 +42,19 @@ pub struct ConfigError {
     reason: String,
 }
 
-/// The MCP scope of a service whose persona holds `grants`: every declaration of the file is
-/// checked first, then the granted servers it declares are admitted with their granted tools
-/// alone. The error names a server id or a rule, never a declared value.
+/// The MCP scope of a service whose persona holds `grants` and the servers `whole`: every
+/// declaration of the file is checked first, then the granted servers it declares are admitted,
+/// a server granted by name with those tools alone, a server granted whole with every tool it
+/// offers, later ones included. The error names a server id or a rule, never a declared value.
 ///
 /// # Errors
 /// An unreadable or malformed file, a declaration other than HTTP or holding a credential, or
 /// two grants the model would call by the same name.
-pub fn scope(config_dir: &Path, grants: &[McpGrant]) -> Result<ToolScope, ConfigError> {
+pub fn scope(
+    config_dir: &Path,
+    grants: &[McpGrant],
+    whole: &[String],
+) -> Result<ToolScope, ConfigError> {
     let path = config_dir.join(FILE);
     let invalid = |reason: String| ConfigError {
         path: path.clone(),
@@ -90,7 +95,50 @@ pub fn scope(config_dir: &Path, grants: &[McpGrant]) -> Result<ToolScope, Config
         .iter()
         .map(|(server, tools)| (*server, tools.as_slice()))
         .collect();
-    ToolScope::parse(&Value::Object(servers), &allowed).map_err(invalid)
+    let mut scope = ToolScope::parse(&Value::Object(servers), &allowed).map_err(invalid)?;
+    let mut offered = serde_json::Map::new();
+    for server in whole {
+        if grants.iter().any(|grant| &grant.server == server) {
+            return Err(invalid(format!(
+                "{server} is granted whole and by name; keep one of the two"
+            )));
+        }
+        if let Some(declaration) = declarations.get(server) {
+            offered.insert(server.clone(), declaration.clone());
+        }
+    }
+    scope
+        .add_configured(&Value::Object(offered))
+        .map_err(invalid)?;
+    Ok(scope)
+}
+
+/// The scope of the owner's catalogue: every server the file declares, each admitting every
+/// tool it offers, for listing them to the owner; never given to a session.
+///
+/// # Errors
+/// An unreadable or malformed file, refused as [`scope`] refuses it.
+pub fn catalog_scope(config_dir: &Path) -> Result<(ToolScope, String), ConfigError> {
+    let path = config_dir.join(FILE);
+    let invalid = |reason: String| ConfigError {
+        path: path.clone(),
+        reason,
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(invalid(error.to_string())),
+    };
+    let declarations = if text.is_empty() {
+        serde_json::Map::new()
+    } else {
+        declarations(&text).map_err(invalid)?
+    };
+    let mut scope = ToolScope::default();
+    scope
+        .add_configured(&Value::Object(declarations))
+        .map_err(invalid)?;
+    Ok((scope, text))
 }
 
 /// The server ids `config/persona-mcp.json` declares, in id order; none when it is absent.
@@ -181,12 +229,14 @@ pub fn start_service(
             grants,
             files,
         }) => {
-            let grants_of = roster
+            let (grants_of, whole) = roster
                 .definition(persona)
-                .map_or(&[][..], |definition| definition.mcp.as_slice());
+                .map_or((&[][..], &[][..]), |definition| {
+                    (definition.mcp.as_slice(), definition.mcp_servers.as_slice())
+                });
             (
                 crate::persona_host::service_composition(roster, persona, grants, Some(files)),
-                scope(&config.config_dir, grants_of)?,
+                scope(&config.config_dir, grants_of, whole)?,
             )
         }
         None => (profile::composition(), ToolScope::default()),
@@ -215,7 +265,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
         assert!(
-            scope(dir.path(), &[grant("searxng", "searxng_web_search")]).is_ok(),
+            scope(dir.path(), &[grant("searxng", "searxng_web_search")], &[]).is_ok(),
             "no file: nothing declared"
         );
         for bad in [
@@ -230,20 +280,21 @@ mod tests {
             "secret",
         ] {
             std::fs::write(&path, bad).unwrap();
-            let Err(error) = scope(dir.path(), &[grant("searxng", "searxng_web_search")]) else {
+            let Err(error) = scope(dir.path(), &[grant("searxng", "searxng_web_search")], &[])
+            else {
                 panic!("{bad} was accepted");
             };
             assert!(!error.to_string().contains("secret"), "{error}");
             // A persona granted nothing is refused too: the file is checked whole.
-            assert!(scope(dir.path(), &[]).is_err(), "{bad}");
+            assert!(scope(dir.path(), &[], &[]).is_err(), "{bad}");
         }
         std::fs::write(
             &path,
             r#"{"searxng":{"type":"http","url":"http://127.0.0.1:9/mcp"},"other":{"type":"http","url":"http://127.0.0.1:9/x"}}"#,
         )
         .unwrap();
-        assert!(scope(dir.path(), &[grant("searxng", "searxng_web_search")]).is_ok());
-        assert!(scope(dir.path(), &[]).is_ok());
+        assert!(scope(dir.path(), &[grant("searxng", "searxng_web_search")], &[]).is_ok());
+        assert!(scope(dir.path(), &[], &[]).is_ok());
     }
 
     // Given two grants whose wire names are the same model-facing name
@@ -253,7 +304,7 @@ mod tests {
     fn grants_sharing_a_wire_name_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let grants = [grant("a", "_b"), grant("a_", "b")];
-        let error = scope(dir.path(), &grants).err().unwrap().to_string();
+        let error = scope(dir.path(), &grants, &[]).err().unwrap().to_string();
         assert!(error.contains("mcp__a___b"), "{error}");
     }
 }

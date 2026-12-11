@@ -853,6 +853,10 @@ the later 0.6 scope, not this contract.
   `withnav_harness::session::Service::replace_composition` for the persona's next sessions. A
   running session keeps the composition it was built with. Anything a persona service builds once
   (MCP servers, root, engine hook) is reported as waiting for a restart, never swapped live.
+  An MCP server granted whole (`mcp_servers`) is admitted with `ToolScope::add_configured`, bounded
+  by `ToolCeiling::OnlyWithServers` and checked by the gate through `PersonaGrants::whole_servers`;
+  a server granted by name keeps exact names. What declared servers offer is read for the owner
+  by the editor's own `McpManager` (`McpManager::offered_tools`), never given to a session.
 
 - The personal assistant's engine state lives in `assistant-engine` (sole writer of `engine.db`);
   `crates/assistant` composes the web host, pairing and the harness host. See the

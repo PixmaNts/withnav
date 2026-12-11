@@ -41,6 +41,14 @@ fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
 }
 
+#[path = "support/personas.rs"]
+mod support;
+
+/// A local MCP server named `searxng` in the declarations, listing whatever its list holds.
+async fn fixture(tools: &[&'static str]) -> MockServer {
+    support::mcp_server_changing(tools, None).await
+}
+
 /// Two chat models of one scripted provider; the default agent uses the first.
 fn configure(dirs: &AssistantDirs, base: &str) {
     dirs.create().unwrap();
@@ -75,14 +83,32 @@ fn reply() -> ResponseTemplate {
 
 impl Host {
     async fn new() -> Self {
+        Self::declaring(None).await
+    }
+
+    /// A host whose model answers every request with text, and whose `persona-mcp.json` is
+    /// `declarations`.
+    async fn declaring(declarations: Option<Value>) -> Self {
         let provider = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(reply())
             .mount(&provider)
             .await;
+        Self::with_provider(provider, declarations).await
+    }
+
+    /// A host whose model is `provider` and whose `persona-mcp.json` is `declarations`.
+    async fn with_provider(provider: MockServer, declarations: Option<Value>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
         configure(&dirs, &provider.uri());
+        if let Some(declarations) = declarations {
+            std::fs::write(
+                dirs.config_dir.join("persona-mcp.json"),
+                declarations.to_string(),
+            )
+            .unwrap();
+        }
         let engine = Engine::open(dirs.engine_db()).unwrap();
         let mut host = Self::serving(root, dirs, engine, provider, String::new());
         let code = PairingStore::open(&host.dirs.browser_db())
@@ -191,9 +217,48 @@ impl Host {
     }
 
     async fn definition(&self) -> Value {
-        let response = self.read(BUDGET).await;
+        self.definition_of("budget").await
+    }
+
+    async fn definition_of(&self, persona: &str) -> Value {
+        let response = self
+            .read(&format!("/api/v1/personas/{persona}/definition"))
+            .await;
         assert_eq!(response.status(), StatusCode::OK);
         json_body(response).await
+    }
+
+    /// Saves `edit` as `persona`'s definition and returns the answer.
+    async fn save(&self, persona: &str, edit: &Value) -> Value {
+        let response = self
+            .owner(
+                "PUT",
+                &format!("/api/v1/personas/{persona}/definition"),
+                edit,
+            )
+            .await;
+        let status = response.status();
+        let body = json_body(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    /// The MCP tools `persona`'s new conversation is offered, by wire name, and the tool calls
+    /// the MCP server receives while its model calls `tool`.
+    async fn mcp_turn(
+        &self,
+        persona: &str,
+        tool: &str,
+        mcp: &MockServer,
+    ) -> (Vec<String>, Vec<String>) {
+        let before = support::calls(mcp).await.len();
+        let id = self.create(persona).await;
+        let requests = self.turn_all(persona, &id, &format!("call {tool} q")).await;
+        let offered = support::offered(&requests[0])
+            .into_iter()
+            .filter(|name| name.starts_with("mcp__"))
+            .collect();
+        (offered, support::calls(mcp).await[before..].to_vec())
     }
 
     async fn create(&self, persona: &str) -> String {
@@ -214,6 +279,14 @@ impl Host {
     /// Sends `text` to `persona`'s conversation `id`, waits for the end of the turn, and
     /// returns the request the provider received for it.
     async fn turn(&self, persona: &str, id: &str, text: &str) -> Value {
+        let mut requests = self.turn_all(persona, id, text).await;
+        assert_eq!(requests.len(), 1, "one model request per turn");
+        requests.pop().unwrap()
+    }
+
+    /// Sends `text` to `persona`'s conversation `id`, waits for the end of the turn, and
+    /// returns every request the provider received for it.
+    async fn turn_all(&self, persona: &str, id: &str, text: &str) -> Vec<Value> {
         let service = self
             .personas
             .service(Persona::conversational(persona).unwrap())
@@ -232,13 +305,18 @@ impl Host {
             )
             .await;
         assert_eq!(sent.status(), StatusCode::OK);
-        self.until_turn_end(persona, id, cursor).await;
+        let events = self.until_turn_end(persona, id, cursor).await;
+        self.allow_cards(persona, id, events).await;
         let requests = self.provider.received_requests().await.unwrap();
-        assert_eq!(requests.len(), before + 1, "one model request per turn");
-        serde_json::from_slice(&requests.last().unwrap().body).unwrap()
+        requests[before..]
+            .iter()
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect()
     }
 
-    async fn until_turn_end(&self, persona: &str, id: &str, cursor: u64) {
+    /// The payloads of the events of `persona`'s conversation `id` after `cursor`, up to the
+    /// end of a turn.
+    async fn until_turn_end(&self, persona: &str, id: &str, cursor: u64) -> Vec<Value> {
         let cursor = cursor.to_string();
         let response = self
             .send(
@@ -262,6 +340,46 @@ impl Host {
                 text.push_str(std::str::from_utf8(&data).unwrap());
             }
         }
+        text.lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter_map(|data| serde_json::from_str(data).ok())
+            .collect()
+    }
+
+    /// Answers `allow_once` to every permission card of `persona`'s conversation `id` until its
+    /// turn ends without one; `events` are those of the turn so far.
+    async fn allow_cards(&self, persona: &str, id: &str, mut events: Vec<Value>) {
+        let service = self
+            .personas
+            .service(Persona::conversational(persona).unwrap())
+            .unwrap();
+        for _ in 0..4 {
+            let Some(asked) = events
+                .iter()
+                .rev()
+                .find(|e| e["kind"] == "permission.requested")
+                .map(|e| e["payload"].clone())
+            else {
+                return;
+            };
+            let cursor = service
+                .session_summary(id.parse().unwrap())
+                .await
+                .unwrap()
+                .current_seq;
+            let request = asked["request_id"].as_str().unwrap();
+            let answered = self
+                .owner(
+                    "POST",
+                    &format!("/api/v1/personas/{persona}/conversations/{id}/permissions/{request}"),
+                    &json!({"decision": "allow_once", "call_digest": asked["call_digest"],
+                            "turn_id": asked["turn_id"]}),
+                )
+                .await;
+            assert_eq!(answered.status(), StatusCode::OK);
+            events = self.until_turn_end(persona, id, cursor).await;
+        }
+        panic!("the cards never stopped");
     }
 }
 
@@ -639,7 +757,8 @@ async fn an_invalid_edit_changes_nothing() {
 //   restart, and do apply after it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn root_and_mcp_wait_for_a_restart_and_say_so() {
-    let host = Host::new().await;
+    let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
+    let host = Host::declaring(Some(support::declaration(&mcp))).await;
     let view = host.definition().await;
     let mut edit = edit_of(&view);
     set_group(&mut edit, "files", true, &[]);
@@ -671,8 +790,9 @@ async fn root_and_mcp_wait_for_a_restart_and_say_so() {
     assert_eq!(group["whole"], true);
     assert_eq!(
         saved["mcp"]["servers"],
-        json!([{"id": "searxng", "declared": false, "state": null,
-                "granted": ["searxng_web_search"]}])
+        json!([{"id": "searxng", "declared": true, "state": null,
+                "granted": ["searxng_web_search"], "whole": false,
+                "offered": ["searxng_images", "searxng_web_search"]}])
     );
     assert_eq!(saved["root"]["running"], view["root"]["running"]);
 
@@ -684,5 +804,183 @@ async fn root_and_mcp_wait_for_a_restart_and_say_so() {
     for persona in CONVERSATIONAL {
         assert!(host.personas.service(persona).is_some());
     }
+    host.personas.close().await;
+}
+
+/// The Shopper's MCP grants in an edit of its view.
+fn with_mcp(view: &Value, mcp: Value) -> Value {
+    let mut edit = edit_of(view);
+    edit["mcp"] = mcp;
+    edit
+}
+
+const URL_READ: &str = "web_url_read";
+const NEWS: &str = "searxng_news";
+const LATER: &str = "searxng_later";
+
+fn wire(tool: &str) -> String {
+    format!("mcp__searxng__{tool}")
+}
+
+// Given Shopper granted one tool of a local MCP server offering several
+// When the owner reads its definition, grants a second tool by name, makes an unrelated edit,
+//   the server adds a tool, the owner grants the server whole, the server adds another, and the
+//   owner removes the grant, restarting the host where the editor says it is needed
+// Then the editor lists every offered tool, granted or not; a model is offered and can call only
+//   the granted ones; a list of names never takes in a tool the server adds, a whole server does;
+//   an unrelated edit keeps the mode; a removed grant stops calls at once; and no other persona is
+//   offered any of the server's tools
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_grants_are_exact_or_whole_down_to_dispatch() {
+    let listed = std::sync::Arc::new(std::sync::Mutex::new(vec![
+        support::SEARCH,
+        support::SIBLING,
+        URL_READ,
+    ]));
+    let mcp = support::mcp_server_listing(listed.clone(), None).await;
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, Some(support::declaration(&mcp))).await;
+    let ready = |host: &Host| {
+        let service = host.personas.service(Persona::Shopper).unwrap().clone();
+        async move { service.wait_for_mcp().await }
+    };
+    ready(&host).await;
+
+    // One of several, by name: the others are listed, never offered nor dispatched.
+    let view = host.definition_of("shopper").await;
+    assert_eq!(
+        view["mcp"]["servers"],
+        json!([{"id": "searxng", "declared": true, "state": "ready",
+                "granted": [support::SEARCH], "whole": false,
+                "offered": [support::SIBLING, support::SEARCH, URL_READ]}])
+    );
+    let (offered, calls) = host
+        .mcp_turn("shopper", &wire(support::SIBLING), &mcp)
+        .await;
+    assert_eq!(offered, [wire(support::SEARCH)]);
+    assert!(calls.is_empty(), "{calls:?}");
+    let (_, calls) = host.mcp_turn("shopper", &wire(support::SEARCH), &mcp).await;
+    assert_eq!(calls, [support::SEARCH]);
+
+    // Refusals: a tool the server does not offer, a server nobody declared.
+    for (mcp_edit, path) in [
+        (
+            json!([{"server": "searxng", "tools": [support::SEARCH, "nope"]}]),
+            "/mcp/searxng",
+        ),
+        (
+            json!([{"server": "other", "whole": true, "tools": []}]),
+            "/mcp/other",
+        ),
+        (json!([{"server": "other", "tools": ["x"]}]), "/mcp/other"),
+    ] {
+        let edit = with_mcp(&view, mcp_edit);
+        let response = host
+            .owner("PUT", "/api/v1/personas/shopper/definition", &edit)
+            .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(json_body(response).await["errors"][0]["path"], path);
+    }
+
+    // A second tool by name, applied at the restart.
+    let saved = host
+        .save(
+            "shopper",
+            &with_mcp(
+                &view,
+                json!([{"server": "searxng", "tools": [support::SEARCH, URL_READ]}]),
+            ),
+        )
+        .await;
+    assert_eq!(saved["applied"]["restart"], json!(["mcp"]));
+    let host = host.restart().await;
+    ready(&host).await;
+    let (offered, calls) = host.mcp_turn("shopper", &wire(URL_READ), &mcp).await;
+    assert_eq!(offered, [wire(support::SEARCH), wire(URL_READ)]);
+    assert_eq!(calls, [URL_READ]);
+
+    // The server adds a tool: a list of names does not take it in.
+    listed.lock().unwrap().push(NEWS);
+    let host = host.restart().await;
+    ready(&host).await;
+    let view = host.definition_of("shopper").await;
+    let server = &view["mcp"]["servers"][0];
+    assert_eq!(server["whole"], false);
+    assert!(
+        server["offered"].as_array().unwrap().contains(&json!(NEWS)),
+        "{server}"
+    );
+    let (offered, calls) = host.mcp_turn("shopper", &wire(NEWS), &mcp).await;
+    assert_eq!(offered, [wire(support::SEARCH), wire(URL_READ)]);
+    assert!(calls.is_empty(), "{calls:?}");
+
+    // The whole server: every tool it offers, and an unrelated edit keeps the mode.
+    let saved = host
+        .save(
+            "shopper",
+            &with_mcp(
+                &view,
+                json!([{"server": "searxng", "whole": true, "tools": []}]),
+            ),
+        )
+        .await;
+    assert_eq!(saved["mcp"]["servers"][0]["whole"], true);
+    assert_eq!(saved["mcp"]["servers"][0]["granted"], json!([]));
+    let text = std::fs::read_to_string(definition_file(&host.dirs.personas_dir, Persona::Shopper))
+        .unwrap();
+    assert!(text.contains("mcp_servers:\n  - \"searxng\"\n"), "{text}");
+    assert!(!text.contains("mcp:\n"), "{text}");
+    let mut unrelated = with_mcp(&saved, json!([{"server": "searxng", "tools": []}]));
+    unrelated["description"] = json!("Compares shopping choices, carefully");
+    let saved = host.save("shopper", &unrelated).await;
+    assert_eq!(saved["mcp"]["servers"][0]["whole"], true, "{saved}");
+    assert_eq!(
+        saved["applied"]["new_conversations"],
+        json!(["description"])
+    );
+    let host = host.restart().await;
+    ready(&host).await;
+    let (offered, calls) = host.mcp_turn("shopper", &wire(NEWS), &mcp).await;
+    assert_eq!(
+        offered,
+        [
+            wire(support::SIBLING),
+            wire(NEWS),
+            wire(support::SEARCH),
+            wire(URL_READ)
+        ]
+    );
+    assert_eq!(calls, [NEWS]);
+
+    // A tool the server adds later is the whole server's too.
+    listed.lock().unwrap().push(LATER);
+    let host = host.restart().await;
+    ready(&host).await;
+    let (offered, calls) = host.mcp_turn("shopper", &wire(LATER), &mcp).await;
+    assert!(offered.contains(&wire(LATER)), "{offered:?}");
+    assert_eq!(calls, [LATER]);
+
+    // No other persona is offered any of it.
+    for persona in ["budget", "ops", "coordinator"] {
+        let (offered, calls) = host.mcp_turn(persona, &wire(support::SEARCH), &mcp).await;
+        assert!(offered.is_empty(), "{persona}: {offered:?}");
+        assert!(calls.is_empty(), "{persona}: {calls:?}");
+    }
+
+    // Removed: the next conversation can no longer call it, before the restart too.
+    let view = host.definition_of("shopper").await;
+    let saved = host.save("shopper", &with_mcp(&view, json!([]))).await;
+    assert_eq!(saved["applied"]["restart"], json!(["mcp"]));
+    let (offered, calls) = host.mcp_turn("shopper", &wire(support::SEARCH), &mcp).await;
+    assert!(offered.is_empty(), "{offered:?}");
+    assert!(calls.is_empty(), "{calls:?}");
+    let host = host.restart().await;
+    let (offered, calls) = host.mcp_turn("shopper", &wire(support::SEARCH), &mcp).await;
+    assert!(offered.is_empty(), "{offered:?}");
+    assert!(calls.is_empty(), "{calls:?}");
+    assert_eq!(
+        host.definition_of("shopper").await["mcp"]["servers"][0]["granted"],
+        json!([])
+    );
     host.personas.close().await;
 }

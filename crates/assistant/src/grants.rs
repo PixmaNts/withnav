@@ -27,6 +27,12 @@ use crate::personas::{FILE_TOOLS, Persona};
 pub trait PersonaGrants: Send + Sync + std::fmt::Debug {
     /// The persona's grants now; an error refuses every action of the persona.
     fn granted(&self, persona: Persona) -> Result<BTreeSet<String>, String>;
+
+    /// The MCP servers the persona is granted whole now: every tool of theirs is granted, the
+    /// ones they add later included. None unless a reader says so.
+    fn whole_servers(&self, _persona: Persona) -> Result<BTreeSet<String>, String> {
+        Ok(BTreeSet::new())
+    }
 }
 
 /// Whether the owner takes part in a persona service's sessions. Bound when the host composes
@@ -254,9 +260,17 @@ impl ToolGate for GrantGate {
             return GateVerdict::Refuse("this assistant profile has no tool".into());
         };
         let persona = *persona;
-        match grants.granted(persona) {
-            Ok(granted) if granted.contains(query.tool) => {}
-            Ok(_) => return GateVerdict::Refuse(format!("not granted to {}", persona.id())),
+        // The harness's own ceiling reads the names: a whole server's tools are `mcp__<id>__…`.
+        let permitted = grants.granted(persona).and_then(|names| {
+            Ok(withnav_harness::agent::host::ToolCeiling::OnlyWithServers {
+                names,
+                mcp_servers: grants.whole_servers(persona)?,
+            }
+            .permits(query.tool))
+        });
+        match permitted {
+            Ok(true) => {}
+            Ok(false) => return GateVerdict::Refuse(format!("not granted to {}", persona.id())),
             Err(error) => {
                 // The reader's detail stays in the log: the model reads only that it failed.
                 tracing::warn!(persona = persona.id(), %error, "persona grants unreadable");

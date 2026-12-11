@@ -117,7 +117,9 @@ Point it at your own trusted SearXNG MCP adapter (not the SearXNG `/search` HTTP
 declaration holds only `type` (`"http"`), `url`, `enabled`, `startup_timeout_ms` and
 `call_timeout_ms`: a `command` (no program is ever started), `headers` (no credential in this
 file), a URL with a user, or any other field refuses the start, naming the server and never a
-value. A server nobody is granted is never contacted; a granted server the file does not
+value. A server is reached by a persona's service only when that persona is granted it, and by
+the owner's persona editor, which lists what every declared server offers (it starts when the
+editor is first read, and no model is given its connection); a granted server the file does not
 declare is granted but unavailable. The file is read at startup; remove the entry or set
 `enabled` to `false` and restart to disable it. `config.json`'s `mcp` map is never started.
 The Thunderbird mailbox adapter is configured separately and does not give the model a mail
@@ -143,9 +145,10 @@ model: local/qwen          # optional, as for a nav agent
 tools:
   ask: true                # a nav agent's tools map; only names set to true are granted
 groups: [files]            # optional: native tool groups granted whole
-mcp:
+mcp:                       # MCP tools granted by name
   - server: searxng
     tool: searxng_web_search
+mcp_servers: [other]       # MCP servers granted whole, tools added later included
 root: /absolute/folder     # optional
 ---
 Help compare shopping choices using available information; ...
@@ -195,8 +198,18 @@ without a restart; a stopped conversation resumed later is rebuilt with the new 
 keeps its own saved model; a conversation already running keeps everything it started with, and
 its history. A revoked grant reaches every conversation's next action. The MCP
 grants, the root and the Coordinator's access apply at the next start: the answer's `applied`
-lists the saved fields under `new_conversations` or `restart`. An MCP server is granted tool by
-tool; a whole-server grant is not available yet.
+lists the saved fields under `new_conversations` or `restart`.
+
+An MCP server is granted by name or whole. The view's `mcp.servers[]` holds `granted` (the exact
+names), `whole`, and `offered`: every tool the server offers now, granted or not, or `null` when
+it cannot be reached. A `PUT`'s `mcp` is `[{"server", "whole"?, "tools"}]`; without `whole` a
+server keeps its mode. By name (`mcp:` pairs in the file) a persona gets those tools only, even
+if the list names every tool offered today: a tool the server adds later is not granted. Whole
+(`mcp_servers: [<id>]`) grants every tool the server offers, later ones included. A server the
+definition did not grant before must be declared in `persona-mcp.json`, and a newly named tool
+must be one the server offers; a name already granted is kept even while the server is offline.
+A grant's change applies at the next start; a removed tool is refused to the next conversation
+at once.
 
 The Coordinator can use `skill`, which loads instructions and changes nothing: the
 `workflow-authoring` skill embedded in the binary is written to

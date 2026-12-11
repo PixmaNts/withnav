@@ -103,6 +103,13 @@ impl PersonaGrants for LiveRoster {
     fn granted(&self, persona: Persona) -> Result<std::collections::BTreeSet<String>, String> {
         Ok(self.current().granted(persona))
     }
+
+    fn whole_servers(
+        &self,
+        persona: Persona,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
+        Ok(self.current().whole_servers(persona))
+    }
 }
 
 /// No grants of the caller's: the gates read the definitions in effect ([`LiveRoster`]).
@@ -137,6 +144,8 @@ pub(crate) struct HostCore {
     pub(crate) boundary: Option<PathBuf>,
     /// Held across an edit's check, write and installation, so two edits never interleave.
     pub(crate) edits: tokio::sync::Mutex<()>,
+    /// What the declared MCP servers offer, for the owner's editor; started at its first read.
+    pub(crate) catalog: tokio::sync::Mutex<Option<crate::persona_editor::Catalog>>,
 }
 
 impl PersonaHost {
@@ -277,6 +286,7 @@ impl PersonaHost {
                 withnav,
                 boundary: boundary.map(std::path::Path::to_path_buf),
                 edits: tokio::sync::Mutex::new(()),
+                catalog: tokio::sync::Mutex::new(None),
             }),
         })
     }
@@ -401,6 +411,9 @@ impl PersonaHost {
     pub async fn close(&self) {
         for service in self.core.services.values() {
             service.close_all().await;
+        }
+        if let Some(catalog) = self.core.catalog.lock().await.take() {
+            catalog.close().await;
         }
     }
 }

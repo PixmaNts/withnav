@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+use std::sync::{Arc, Mutex};
+
 use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -32,8 +34,15 @@ pub async fn mcp_server_changing(
     tools: &[&'static str],
     then: Option<&[&'static str]>,
 ) -> MockServer {
-    use std::sync::{Arc, Mutex};
-    let listed = Arc::new(Mutex::new(tools.to_vec()));
+    mcp_server_listing(Arc::new(Mutex::new(tools.to_vec())), then).await
+}
+
+/// [`mcp_server_changing`] listing whatever `listed` holds when it is asked: a test changes
+/// the server's tools between two connections.
+pub async fn mcp_server_listing(
+    listed: Arc<Mutex<Vec<&'static str>>>,
+    then: Option<&[&'static str]>,
+) -> MockServer {
     let next = Arc::new(Mutex::new(then.map(<[&str]>::to_vec)));
     let server = MockServer::start().await;
     Mock::given(wiremock::matchers::any())

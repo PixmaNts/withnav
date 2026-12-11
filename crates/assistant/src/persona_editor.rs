@@ -17,6 +17,13 @@
 //!   the next start of the assistant. The persona service's MCP servers, its working folder and
 //!   its engine hook are built once; the view lists such a field in `pending_restart` until then.
 //!
+//! An MCP server is granted by exact tool names (`mcp`) or whole (`mcp_servers`): whole admits
+//! every tool it offers, including tools it adds later, through the harness's own admission
+//! (`ToolScope::add_configured`, `ToolCeiling::OnlyWithServers`) and the persona's gate; a
+//! list of names stays exact, even when it names every tool offered today. What each declared
+//! server offers is read by the owner's catalogue ([`Catalog`]), a manager of its own that no
+//! session is given, started at the editor's first read.
+//!
 //! An edit names the revision it was made on (the SHA-256 of the file's bytes): a file changed
 //! since, by another edit or by hand, refuses it rather than overwriting the newer content.
 
@@ -166,8 +173,13 @@ pub struct ServerView {
     pub declared: bool,
     /// The server's state in the persona's running service, when it was started there.
     pub state: Option<String>,
-    /// The tools granted by exact original name.
+    /// The tools granted by exact original name; empty when the server is granted whole.
     pub granted: Vec<String>,
+    /// Granted whole: every tool the server offers, including tools it adds later.
+    pub whole: bool,
+    /// The original names of the tools the server offers now, granted or not, as the owner's
+    /// catalogue read them; `null` when the server cannot be reached (granted names are kept).
+    pub offered: Option<Vec<String>>,
 }
 
 /// The fields a saved edit changed, by when they apply.
@@ -211,8 +223,32 @@ pub struct GroupEdit {
 #[serde(deny_unknown_fields)]
 pub struct ServerEdit {
     pub server: String,
+    /// Grant the server whole; absent keeps the server's current mode. `tools` is then ignored.
+    #[serde(default)]
+    pub whole: Option<bool>,
     pub tools: Vec<String>,
 }
+
+/// The owner's catalogue of the declared MCP servers: a manager of its own, admitting every
+/// tool each server offers so their names can be listed. No session is given it, so a model
+/// never reaches a tool through it.
+pub(crate) struct Catalog {
+    manager: Arc<withnav_harness::mcp::McpManager>,
+    /// The declarations it was started from: a changed file starts a new catalogue.
+    declarations: String,
+    started: std::time::Instant,
+}
+
+impl Catalog {
+    pub(crate) async fn close(self) {
+        self.manager.shutdown().await;
+    }
+}
+
+/// How long a first read waits for the catalogue's servers to answer.
+const CATALOG_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a catalogue with a failed server is kept before it is started again.
+const CATALOG_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A field that must be present, `null` included: an edit that forgets it is malformed rather
 /// than a silent removal.
@@ -244,11 +280,46 @@ impl PersonaEditor {
     ///
     /// # Errors
     /// A file that cannot be read or is no longer a valid definition.
-    pub fn view(&self, persona: Persona) -> Result<DefinitionView, EditError> {
+    pub async fn view(&self, persona: Persona) -> Result<DefinitionView, EditError> {
+        let offers = self.offers().await;
         let (text, revision) = self.read(persona)?;
         let file = self.file(persona);
         let definition = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
-        Ok(self.render_view(persona, file, revision, &definition, None))
+        Ok(self.render_view(persona, file, revision, &definition, &offers, None))
+    }
+
+    /// What each declared MCP server offers now, by server id; a server that cannot be reached
+    /// is absent. The first call starts the catalogue and waits for it a moment; a changed
+    /// `persona-mcp.json`, or a failed server after a while, starts it again.
+    async fn offers(&self) -> BTreeMap<String, Vec<String>> {
+        let mut catalog = self.core.catalog.lock().await;
+        let config = &self.core.dirs.config_dir;
+        let current = std::fs::read_to_string(config.join(crate::persona_mcp::FILE)).ok();
+        let stale = catalog.as_ref().is_none_or(|c| {
+            current.as_deref().unwrap_or_default() != c.declarations
+                || (c.started.elapsed() > CATALOG_RETRY
+                    && c.manager.statuses().iter().any(|s| s.state == "failed"))
+        });
+        if stale {
+            if let Some(old) = catalog.take() {
+                old.close().await;
+            }
+            let Ok((scope, declarations)) = crate::persona_mcp::catalog_scope(config) else {
+                // The view reports the file's error; nothing is listed.
+                return BTreeMap::new();
+            };
+            let manager = withnav_harness::mcp::McpManager::start_tool_scope(scope);
+            let _ = tokio::time::timeout(CATALOG_WAIT, manager.wait_until_settled()).await;
+            *catalog = Some(Catalog {
+                manager,
+                declarations,
+                started: std::time::Instant::now(),
+            });
+        }
+        catalog
+            .as_ref()
+            .map(|c| c.manager.offered_tools())
+            .unwrap_or_default()
     }
 
     /// Checks `edit` as `persona`'s definition, writes it in place of the file, and installs
@@ -263,6 +334,7 @@ impl PersonaEditor {
         persona: Persona,
         edit: DefinitionEdit,
     ) -> Result<DefinitionView, EditError> {
+        let offers = self.offers().await;
         let _edits = self.core.edits.lock().await;
         let (text, revision) = self.read(persona)?;
         if edit.revision != revision {
@@ -272,7 +344,7 @@ impl PersonaEditor {
         let before = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
         let header_keys = AgentDefinition::header_keys(&text)
             .map_err(|e| EditError::OnDisk(definition_error(&file, e)))?;
-        let rendered = self.render_edit(persona, &before, &header_keys, &edit)?;
+        let rendered = self.render_edit(persona, &before, &header_keys, &edit, &offers)?;
         let after = parse_definition(persona, &file, &rendered).map_err(field_error)?;
         faithful(&after, &edit)?;
         let mut roster = (*self.core.live.current()).clone();
@@ -305,6 +377,7 @@ impl PersonaEditor {
             file,
             digest(rendered.as_bytes()),
             &after,
+            &offers,
             Some(applied),
         ))
     }
@@ -343,6 +416,7 @@ impl PersonaEditor {
         before: &Definition,
         header_keys: &std::collections::BTreeSet<String>,
         edit: &DefinitionEdit,
+        offers: &BTreeMap<String, Vec<String>>,
     ) -> Result<String, EditError> {
         let description = edit.description.trim();
         if description.contains(['\n', '\r']) {
@@ -374,8 +448,10 @@ impl PersonaEditor {
             }
         };
         let (tools, groups) = edit_tools(persona, &before.agent.tools, &edit.tools)?;
-        let mcp = edit_mcp(&edit.mcp)?;
-        crate::persona_mcp::scope(&self.core.dirs.config_dir, &mcp)
+        let declared = crate::persona_mcp::declared_servers(&self.core.dirs.config_dir)
+            .map_err(|e| EditError::invalid("mcp", e.to_string()))?;
+        let (mcp, mcp_servers) = edit_mcp(before, &edit.mcp, &declared, offers)?;
+        crate::persona_mcp::scope(&self.core.dirs.config_dir, &mcp, &mcp_servers)
             .map_err(|e| EditError::invalid("mcp", e.to_string()))?;
         let mut header = String::new();
         let line = |header: &mut String, key: &str, value: &str| {
@@ -415,6 +491,12 @@ impl PersonaEditor {
                     quoted(&grant.server),
                     quoted(&grant.tool)
                 ));
+            }
+        }
+        if !mcp_servers.is_empty() {
+            header.push_str("mcp_servers:\n");
+            for server in &mcp_servers {
+                header.push_str(&format!("  - {}\n", quoted(server)));
             }
         }
         if let Some(root) = &edit.root {
@@ -461,6 +543,7 @@ impl PersonaEditor {
         file: PathBuf,
         revision: String,
         definition: &Definition,
+        offers: &BTreeMap<String, Vec<String>>,
         applied: Option<Applied>,
     ) -> DefinitionView {
         let live = self.core.live.current();
@@ -493,7 +576,7 @@ impl PersonaEditor {
                 running: self.core.roots[&persona].clone(),
             },
             tools: group_views(persona, definition),
-            mcp: self.mcp_view(persona, definition),
+            mcp: self.mcp_view(persona, definition, offers),
             pending_restart,
             applied,
         }
@@ -534,7 +617,12 @@ impl PersonaEditor {
         }
     }
 
-    fn mcp_view(&self, persona: Persona, definition: &Definition) -> McpView {
+    fn mcp_view(
+        &self,
+        persona: Persona,
+        definition: &Definition,
+        offers: &BTreeMap<String, Vec<String>>,
+    ) -> McpView {
         let (declared, error) =
             match crate::persona_mcp::declared_servers(&self.core.dirs.config_dir) {
                 Ok(declared) => (declared, None),
@@ -550,6 +638,7 @@ impl PersonaEditor {
             .mcp
             .iter()
             .map(|grant| grant.server.as_str())
+            .chain(definition.mcp_servers.iter().map(String::as_str))
             .chain(declared.iter().map(String::as_str));
         for id in ids {
             servers.entry(id.to_owned()).or_insert_with(|| ServerView {
@@ -563,6 +652,8 @@ impl PersonaEditor {
                         .map(|s| s.state.clone())
                 }),
                 granted: Vec::new(),
+                whole: definition.mcp_servers.iter().any(|s| s == id),
+                offered: offers.get(id).cloned(),
             });
         }
         for grant in &definition.mcp {
@@ -682,28 +773,77 @@ fn edit_tools(
     Ok((tools, groups))
 }
 
-/// The exact MCP grants of an edit, checked as a definition's.
-fn edit_mcp(edit: &[ServerEdit]) -> Result<Vec<McpGrant>, EditError> {
+/// The MCP grants of an edit: the exact pairs and the servers granted whole. A server keeps
+/// its mode unless the edit names one. A server the definition did not grant before must be
+/// declared in `persona-mcp.json`, and switching a server to whole too: neither may reach a
+/// server the owner has not set up. A tool newly granted by name must be one the server
+/// offers when its offer is known; a name already granted stays, even while the server is
+/// offline or no longer offers it.
+fn edit_mcp(
+    before: &Definition,
+    edit: &[ServerEdit],
+    declared: &[String],
+    offers: &BTreeMap<String, Vec<String>>,
+) -> Result<(Vec<McpGrant>, Vec<String>), EditError> {
     let mut grants: Vec<McpGrant> = Vec::new();
-    for server in edit {
+    let mut whole: Vec<String> = Vec::new();
+    for (at, server) in edit.iter().enumerate() {
+        let id = &server.server;
+        let field = format!("mcp/{id}");
+        if let Some(why) = crate::personas::invalid_server(id) {
+            return Err(EditError::invalid("mcp", why));
+        }
+        if edit[..at].iter().any(|other| &other.server == id) {
+            return Err(EditError::invalid(&field, format!("{id} is given twice")));
+        }
+        let was_whole = before.mcp_servers.contains(id);
+        let was_granted = was_whole || before.mcp.iter().any(|g| &g.server == id);
+        let is_declared = declared.contains(id);
+        let wants_whole = server.whole.unwrap_or(was_whole);
+        if wants_whole {
+            if !was_whole && !is_declared {
+                return Err(EditError::invalid(
+                    &field,
+                    format!("{id} is not declared in persona-mcp.json; it cannot be granted whole"),
+                ));
+            }
+            whole.push(id.clone());
+            continue;
+        }
+        if !was_granted && !server.tools.is_empty() && !is_declared {
+            return Err(EditError::invalid(
+                &field,
+                format!("{id} is not declared in persona-mcp.json"),
+            ));
+        }
         for tool in &server.tools {
             let grant = McpGrant {
-                server: server.server.clone(),
+                server: id.clone(),
                 tool: tool.clone(),
             };
             if let Some(why) = grant.invalid() {
-                return Err(EditError::invalid("mcp", why));
+                return Err(EditError::invalid(&field, why));
             }
             if grants.iter().any(|g| g.wire() == grant.wire()) {
                 return Err(EditError::invalid(
-                    "mcp",
+                    &field,
                     format!("{} is granted twice", grant.wire()),
+                ));
+            }
+            let kept = before.mcp.contains(&grant);
+            if !kept
+                && let Some(offered) = offers.get(id)
+                && !offered.contains(tool)
+            {
+                return Err(EditError::invalid(
+                    &field,
+                    format!("{id} does not offer {tool:?}"),
                 ));
             }
             grants.push(grant);
         }
     }
-    Ok(grants)
+    Ok((grants, whole))
 }
 
 /// Refuses a written definition that does not read back as the edit asked: the file would say
@@ -732,7 +872,7 @@ fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
         "model" => a.agent.model != b.agent.model,
         "access" => a.agent.access != b.agent.access,
         "tools" => a.tools != b.tools || a.groups != b.groups || a.agent.tools != b.agent.tools,
-        "mcp" => a.mcp != b.mcp,
+        "mcp" => a.mcp != b.mcp || a.mcp_servers != b.mcp_servers,
         "root" => a.root != b.root,
         _ => false,
     }

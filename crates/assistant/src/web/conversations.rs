@@ -251,7 +251,8 @@ pub(super) async fn personas(State(state): State<HostState>) -> Response {
 #[derive(Serialize)]
 struct GrantedTool<'d> {
     name: String,
-    /// `native` or `mcp`.
+    /// `native`, `mcp`, or `mcp_server` for a server granted whole (`name` is then
+    /// `mcp__<server>`, the prefix of every tool of it).
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     server: Option<&'d str>,
@@ -328,10 +329,23 @@ pub(super) async fn tools(
                 .map_or_else(|| "not_declared".to_owned(), |server| server.state.clone()),
         ),
     });
+    let servers = definition.mcp_servers.iter().map(|server| GrantedTool {
+        name: format!("mcp__{server}"),
+        kind: "mcp_server",
+        server: Some(server),
+        tool: None,
+        server_state: Some(
+            status
+                .servers
+                .iter()
+                .find(|s| &s.server_id == server)
+                .map_or_else(|| "not_declared".to_owned(), |s| s.state.clone()),
+        ),
+    });
     Json(serde_json::json!({
         "persona": chat.persona.id(),
         "root": chat.workspace,
-        "tools": native.chain(mcp).collect::<Vec<_>>(),
+        "tools": native.chain(mcp).chain(servers).collect::<Vec<_>>(),
         "conversation": conversation,
     }))
     .into_response()

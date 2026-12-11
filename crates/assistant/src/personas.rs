@@ -270,14 +270,28 @@ impl McpGrant {
     }
 }
 
+/// Why `server` cannot name an MCP server of a grant, if it cannot: the harness's server ids.
+pub(crate) fn invalid_server(server: &str) -> Option<String> {
+    (server.is_empty()
+        || server.len() > 24
+        || server.contains("__")
+        || !server
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c)))
+    .then(|| {
+        format!("server {server:?}: at most 24 lowercase letters, digits, '_' and '-', no '__'")
+    })
+}
+
 /// A conversational persona's definition. Persona = agent: `<personas_dir>/<id>.md` is a WithNav
 /// agent file, read by the harness's own parser ([`AgentDefinition::from_file_text`]): its
 /// header's `description`, `model`, `mode` (primary only), `access` and `tools` map mean what
 /// they mean for a nav agent, `tools` granting the names set to `true`; its body is the
 /// persona's contract. Three header keys are the persona's own: `groups`, the native tool
-/// groups granted whole ([`ToolGroup`]); `mcp`, a list of `{server, tool}` pairs; and `root`,
-/// the absolute folder it works in (`<persona_roots>/<id>` when absent). Nothing else reaches
-/// its sessions.
+/// groups granted whole ([`ToolGroup`]); `mcp`, a list of `{server, tool}` pairs granting
+/// those exact tools; `mcp_servers`, servers granted whole: every tool the server offers,
+/// including tools it adds later; and `root`, the absolute folder it works in
+/// (`<persona_roots>/<id>` when absent). Nothing else reaches its sessions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Definition {
     /// The persona's agent, as its file defines it, with the decision protocol as its prompt.
@@ -289,6 +303,9 @@ pub struct Definition {
     /// The groups granted whole ([`ToolGroup`]), as written; their members are in `tools`.
     pub groups: Vec<String>,
     pub mcp: Vec<McpGrant>,
+    /// The MCP servers granted whole, as written; a server is granted whole or by name, never
+    /// both.
+    pub mcp_servers: Vec<String>,
     pub root: Option<PathBuf>,
 }
 
@@ -415,6 +432,14 @@ impl Roster {
                     .chain(definition.mcp.iter().map(McpGrant::wire))
                     .collect()
             })
+            .unwrap_or_default()
+    }
+
+    /// The MCP servers `persona` is granted whole: any tool of theirs, by its wire name
+    /// `mcp__<server>__<tool>`, is granted.
+    pub fn whole_servers(&self, persona: Persona) -> BTreeSet<String> {
+        self.definition(persona)
+            .map(|definition| definition.mcp_servers.iter().cloned().collect())
             .unwrap_or_default()
     }
 
@@ -558,9 +583,18 @@ impl Roster {
             ),
         };
         let agents = Agents::from_definitions([agent]);
+        let whole = self.whole_servers(persona);
+        let ceiling = if whole.is_empty() {
+            ToolCeiling::Only(self.granted(persona))
+        } else {
+            ToolCeiling::OnlyWithServers {
+                names: self.granted(persona),
+                mcp_servers: whole,
+            }
+        };
         profile::compose(
             &contract,
-            ToolCeiling::Only(self.granted(persona)),
+            ceiling,
             agents,
             GrantGate::persona(persona, grants, files),
         )
@@ -570,6 +604,10 @@ impl Roster {
 impl PersonaGrants for Roster {
     fn granted(&self, persona: Persona) -> Result<BTreeSet<String>, String> {
         Ok(Roster::granted(self, persona))
+    }
+
+    fn whole_servers(&self, persona: Persona) -> Result<BTreeSet<String>, String> {
+        Ok(Roster::whole_servers(self, persona))
     }
 }
 
@@ -637,6 +675,12 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
         .map(serde_json::from_value)
         .transpose()
         .map_err(|e| refused("root", e.to_string()))?;
+    let mcp_servers: Vec<String> = extra
+        .remove("mcp_servers")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| refused("mcp_servers", e.to_string()))?
+        .unwrap_or_default();
     let groups: Vec<String> = extra
         .remove("groups")
         .map(serde_json::from_value)
@@ -647,7 +691,7 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
         return Err(refused(
             key,
             "not a persona header field; the fields are description, model, mode, access, \
-             tools, groups, mcp and root"
+             tools, groups, mcp, mcp_servers and root"
                 .into(),
         ));
     }
@@ -719,6 +763,22 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
             ));
         }
     }
+    for (at, server) in mcp_servers.iter().enumerate() {
+        let why = invalid_server(server)
+            .or_else(|| {
+                mcp_servers[..at]
+                    .contains(server)
+                    .then(|| format!("{server} is named twice"))
+            })
+            .or_else(|| {
+                mcp.iter().any(|grant| &grant.server == server).then(|| {
+                    format!("{server} is granted whole and by name in \"mcp\"; keep one of the two")
+                })
+            });
+        if let Some(why) = why {
+            return Err(refused("mcp_servers", why));
+        }
+    }
     if let Some(root) = &root
         && (!root.is_absolute()
             || root
@@ -736,6 +796,7 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
         tools,
         groups,
         mcp,
+        mcp_servers,
         root,
     })
 }
@@ -919,6 +980,12 @@ mod tests {
             (ops("groups:\n  - files\n  - files"), "named twice"),
             (ops("groups:\n  - files\ntools:\n  write: false"), "groups"),
             (ops("groups: files"), "groups"),
+            (ops("mcp_servers:\n  - Sear"), "mcp_servers"),
+            (ops("mcp_servers:\n  - s\n  - s"), "named twice"),
+            (
+                ops("mcp_servers: [s]\nmcp:\n  - server: s\n    tool: x"),
+                "whole and by name",
+            ),
             (ops("root: relative/ops"), "root"),
             (ops("root: /a/../b"), "root"),
             ("---\ntools: [\n---\nPlan.".to_owned(), "ops.md"),

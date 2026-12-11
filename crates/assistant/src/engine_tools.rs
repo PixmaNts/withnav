@@ -537,14 +537,24 @@ fn quoted(value: &mut Value) {
     *value = json!({ "quoted_outside_text": inner });
 }
 
-/// A task whose text came from outside (an invoice, a mail) carries its title, description and
-/// data quoted, whoever created the task: a sentence written into an invoice reaches the model as
+/// A task whose text came from outside (an invoice, a mail) carries every field that may hold that
+/// text quoted, whoever created the task: title, description, data, result, waiting_for,
+/// block_reason, wake_reason and evidence. A sentence written into an invoice reaches the model as
 /// data to report, never in the place of a task's own words.
 fn quote_task(task: &mut Value) {
     if task.get("provenance").and_then(Value::as_str) != Some("external") {
         return;
     }
-    for field in ["title", "description", "data"] {
+    for field in [
+        "title",
+        "description",
+        "data",
+        "result",
+        "waiting_for",
+        "block_reason",
+        "wake_reason",
+        "evidence",
+    ] {
         if let Some(value) = task.get_mut(field)
             && !value.is_null()
         {

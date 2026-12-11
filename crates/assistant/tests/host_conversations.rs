@@ -2620,6 +2620,62 @@ async fn workflow_propose_reaches_only_the_owners_conversations() {
 }
 
 // Given a permission flow whose judge finds no call requested
+// When the Coordinator's model writes a file inside its root, and the owner answers the card
+//   for the folder (refused), then Always
+// Then the card offers Always; Always stores exactly one rule, for that write of that file in
+//   the Coordinator's root, and the same write next asks nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_write_inside_the_root_may_be_allowed_always() {
+    use withnav_harness::permission::rules::{Effect, RuleScope};
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let root = host
+        .personas
+        .workspace(Persona::Coordinator)
+        .canonicalize()
+        .unwrap();
+    let note = root.join("note.md");
+    let id = host.create_for("coordinator").await;
+    let call = json!({"path": note, "content": "one"});
+    let frames = host
+        .turn("coordinator", &id, &format!("call write {call}"))
+        .await;
+    let asked = payloads(&frames, "permission.requested")[0].clone();
+    assert!(asked["always_label"].is_string(), "{asked}");
+    let folder = host.answer(&id, &asked, "allow_folder").await;
+    assert_eq!(folder.status(), StatusCode::CONFLICT);
+    let allowed = host.answer(&id, &asked, "allow_always").await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    host.frames(&id, frames.last().unwrap().id, |f| {
+        f.kind() == Some("turn.end") && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+    })
+    .await;
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "one");
+    let saved = rules(&host);
+    assert_eq!(saved.len(), 1, "{saved:?}");
+    assert_eq!(saved[0].action, "write");
+    assert_eq!(saved[0].effect, Effect::Allow);
+    assert!(saved[0].resource.contains("note.md"), "{saved:?}");
+    assert!(!saved[0].resource.contains('*'), "{saved:?}");
+    assert!(
+        matches!(&saved[0].scope, RuleScope::Project(project)
+            if project.canonicalize().unwrap() == root),
+        "{saved:?}"
+    );
+    let again = host
+        .turn("coordinator", &id, &format!("call write {call}"))
+        .await;
+    assert!(
+        payloads(&again, "permission.requested").is_empty(),
+        "{again:?}"
+    );
+    host.personas.close().await;
+}
+
+// Given a permission flow whose judge finds no call requested
 // When the Coordinator's model writes a file outside its root and the owner answers the card
 //   Always, for the folder and for the session's configuration, then Once
 // Then each lasting answer is refused with nothing written and no rule stored, and Once writes
@@ -2639,6 +2695,7 @@ async fn a_file_write_outside_the_root_is_allowed_once_never_always() {
         .await;
     let asked = payloads(&frames, "permission.requested")[0].clone();
     assert_eq!(asked["tool"], "write");
+    assert!(asked["always_label"].is_null(), "{asked}");
     for decision in ["allow_always", "allow_folder", "allow_config_session"] {
         let response = host.answer(&id, &asked, decision).await;
         assert_eq!(response.status(), StatusCode::CONFLICT, "{decision}");

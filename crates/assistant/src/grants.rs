@@ -99,9 +99,6 @@ impl Confinement {
     fn refusal(&self, query: &GateQuery<'_>) -> Option<String> {
         let writes = matches!(query.tool, "write" | "edit");
         let search = matches!(query.tool, "grep" | "glob");
-        if writes && query.point == GatePoint::SaveRule {
-            return Some("a write can be allowed once only, never as a lasting rule".into());
-        }
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let spelled = match query.args.get("path").and_then(serde_json::Value::as_str) {
             Some(path) => path.to_owned(),
@@ -187,7 +184,17 @@ impl Confinement {
         {
             return Some("skill and agent instruction folders are never written".into());
         }
-        if confinement::confined(&path_key(target), &self.root_key) {
+        let confined = confinement::confined(&path_key(target), &self.root_key);
+        // A write's lasting rule is saved only for a file in the root: the harness then proposes
+        // the exact tool and file, scoped to the root, and no rule for the folder around it.
+        if writes && query.point == GatePoint::SaveRule && !confined {
+            return Some(
+                "a write outside the persona's root can be allowed once only, never as a lasting \
+                 rule"
+                    .into(),
+            );
+        }
+        if confined {
             return None;
         }
         match self.presence {
@@ -544,17 +551,24 @@ mod tests {
     }
 
     // Given the owner's conversation
-    // When an Always answer would save a rule for a write, or for a read, outside the root
-    // Then the write's rule is refused and the read's is not
+    // When an Always answer would save a rule for a write or a read, outside and inside the root
+    // Then only a write outside the root is refused: inside it, and for any read, the rule may
+    //   be saved
     #[test]
-    fn a_write_is_never_allowed_as_a_rule() {
+    fn a_write_outside_the_root_is_never_allowed_as_a_rule() {
         let p = place();
         let gate = gate(&p, Presence::Owner);
         let outside = json!({"path": p.base.join("out/x.txt")});
-        let save = |tool| file_check(&gate, &p, GatePoint::SaveRule, tool, outside.clone(), None);
-        assert!(refused(&save("write")));
-        assert!(refused(&save("edit")));
-        assert_eq!(save("read"), GateVerdict::Run);
+        let inside = json!({"path": p.root.join("x.txt")});
+        let save = |tool, args: &serde_json::Value| {
+            file_check(&gate, &p, GatePoint::SaveRule, tool, args.clone(), None)
+        };
+        assert!(refused(&save("write", &outside)));
+        assert!(refused(&save("edit", &outside)));
+        assert_eq!(save("read", &outside), GateVerdict::Run);
+        for tool in ["write", "edit", "read"] {
+            assert_eq!(save(tool, &inside), GateVerdict::Run, "{tool}");
+        }
     }
 
     // Given a persona composed with no working folder

@@ -15,6 +15,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
 use super::cards::{check, claim_application, create, record};
+use super::views::{CardRecord, card_record};
 use super::{Store, StoreError};
 use crate::cards::{
     self, APPROVE, Answer, AnswerOutcome, Answering, CardRules, CreateOutcome, NewCard, Subject,
@@ -32,17 +33,25 @@ pub(crate) struct ProposalIds {
 }
 
 /// What a proposal did.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub(crate) enum Proposed {
     /// Refused with these diagnostics; nothing was stored.
     Invalid(Vec<Diagnostic>),
     /// The pending card for the proposed version: a new one, or the card already pending for the
-    /// same definition (`reused`).
+    /// same definition (`reused`), as the proposal's transaction left it.
     Card {
-        card_id: String,
+        record: Box<CardRecord>,
         version: i64,
         reused: bool,
     },
+}
+
+/// What answering a card did, with the card as the answer's transaction left it (none for a
+/// missing card).
+#[derive(Debug)]
+pub(crate) struct AnswerResult {
+    pub(crate) answered: Answered,
+    pub(crate) card: Option<CardRecord>,
 }
 
 /// What answering a card did.
@@ -214,12 +223,14 @@ impl Store {
         &self,
         answering: Answering,
         clock: Arc<dyn Clock>,
-    ) -> Result<Answered, StoreError> {
+    ) -> Result<AnswerResult, StoreError> {
         self.write(move |tx| {
-            let Some(now_ms) = cards::now_ms(clock.as_ref()) else {
-                return Ok(Answered::Card(AnswerOutcome::InvalidClock));
+            let answered = match cards::now_ms(clock.as_ref()) {
+                Some(now_ms) => answer(tx, &answering, now_ms)?,
+                None => Answered::Card(AnswerOutcome::InvalidClock),
             };
-            answer(tx, &answering, now_ms)
+            let card = card_record(tx, &answering.card_id)?;
+            Ok(AnswerResult { answered, card })
         })
         .await
     }
@@ -259,8 +270,9 @@ fn propose(
     if let Some((card_id, pending_hash, version)) = &pending
         && *pending_hash == hash
     {
+        let record = card_record(tx, card_id)?.ok_or_else(|| abort("a pending card vanished"))?;
         return Ok(Proposed::Card {
-            card_id: card_id.clone(),
+            record: Box::new(record),
             version: *version,
             reused: true,
         });
@@ -297,7 +309,10 @@ fn propose(
     let replacing = pending.map(|(card_id, ..)| card_id);
     match create(tx, &card, replacing.as_deref(), created_ms, expires_ms)? {
         CreateOutcome::Created { .. } => Ok(Proposed::Card {
-            card_id: ids.card_id.clone(),
+            record: Box::new(
+                card_record(tx, &ids.card_id)?
+                    .ok_or_else(|| abort("a created card could not be read back"))?,
+            ),
             version,
             reused: false,
         }),

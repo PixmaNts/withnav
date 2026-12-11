@@ -125,15 +125,18 @@ impl Store {
     }
 
     pub(crate) fn card_detail(&self, id: String) -> Result<Option<CardRecord>, StoreError> {
-        self.read(move |tx| {
-            tx.query_row(
-                &format!("SELECT {CARD_COLUMNS} FROM {CARD_FROM} WHERE card.id=?1"),
-                [id],
-                card_item,
-            )
-            .optional()
-        })
+        self.read(move |tx| card_record(tx, &id))
     }
+}
+
+/// Card `id` as `tx` sees it: a writer reads the card it just wrote in the same transaction.
+pub(super) fn card_record(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<CardRecord>> {
+    tx.query_row(
+        &format!("SELECT {CARD_COLUMNS} FROM {CARD_FROM} WHERE card.id=?1"),
+        [id],
+        card_item,
+    )
+    .optional()
 }
 
 pub(super) fn page<T>(

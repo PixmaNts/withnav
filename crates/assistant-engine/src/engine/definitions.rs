@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{Engine, EngineError, fresh_id, workflows};
 use crate::cards::{Answer, AnswerOutcome, Answering, REFUSE, Surface};
-use crate::store::definitions::{Answered, ProposalIds, Proposed};
+use crate::store::definitions::{AnswerResult, Answered, ProposalIds, Proposed};
 use crate::store::views::{CardRecord, StoredChange};
 
 /// The most bytes a proposed definition may take. The supported subset fits in a few kilobytes;
@@ -78,11 +78,11 @@ impl Engine {
         match proposed {
             Proposed::Invalid(errors) => Ok(Proposal::Invalid(errors)),
             Proposed::Card {
-                card_id,
+                record,
                 version,
                 reused,
             } => Ok(Proposal::Proposed {
-                card: Box::new(self.card_after_write(&card_id)?),
+                card: Box::new(render(*record)),
                 version: u64::try_from(version)
                     .map_err(|_| EngineError::Store("a negative version".into()))?,
                 reused,
@@ -110,11 +110,16 @@ impl Engine {
             answer,
             surface,
         };
-        let answered = self
+        let AnswerResult { answered, card } = self
             .store
             .answer_activating(answering, self.clock.clone())
             .await?;
-        let card = || self.card_after_write(card_id).map(Box::new);
+        // The card as the answer's own transaction left it: no later read on this thread.
+        let card = || {
+            card.clone()
+                .map(|record| Box::new(render(record)))
+                .ok_or_else(|| EngineError::Store("an answered card could not be read back".into()))
+        };
         Ok(match answered {
             Answered::Card(outcome) => match outcome {
                 AnswerOutcome::Accepted(_) => CardAnswered::Answered(card()?),
@@ -132,11 +137,6 @@ impl Engine {
             Answered::StaleBase => CardAnswered::StaleBase(card()?),
             Answered::Invalidated => CardAnswered::Invalidated(card()?),
         })
-    }
-
-    fn card_after_write(&self, id: &str) -> Result<CardItem, EngineError> {
-        self.card(id)?
-            .ok_or_else(|| EngineError::Store("a written card could not be read back".into()))
     }
 }
 

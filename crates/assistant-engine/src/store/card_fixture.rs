@@ -222,7 +222,11 @@ pub(crate) fn proposal_child(path: &Path, stage: &str) {
             answer: Answer::Option(cards::APPROVE.into()),
             surface: Surface::Web,
         };
-        let outcome = store.answer_activating(answering, clock).await.unwrap();
+        let outcome = store
+            .answer_activating(answering, clock)
+            .await
+            .unwrap()
+            .answered;
         if stage.ends_with("-after") {
             park("CARD_AFTER_COMMIT").unwrap();
         }

@@ -308,7 +308,11 @@ impl EngineTool {
                 "binding_short": card.binding.get(..8).unwrap_or_default(),
                 "sentence": card.change.as_ref().map(|c| bounded(&c.sentence, MAX_SENTENCE_CHARS)),
                 "already_pending": reused,
-                "next": "the owner reviews and activates it in Aujourd'hui; it is not active yet",
+                "next": if card.state == "pending" {
+                    "the owner reviews and activates it in Aujourd'hui; it is not active yet".to_owned()
+                } else {
+                    format!("the card is {}: read it with cards_read", card.state)
+                },
             })),
             Proposal::Invalid(errors) => {
                 let mut message = errors

@@ -2489,3 +2489,33 @@ async fn workflow_propose_reaches_only_the_owners_conversations() {
     assert_eq!(proposal_rows(&host), (0, vec![], 0));
     host.personas.close().await;
 }
+
+// Given a Coordinator conversation and a Shopper conversation, neither waiting on a card
+// When the owner answers a request id neither is waiting on with a lasting decision
+// Then the Coordinator, granted engine writes, refuses it as once-only, since the tool is
+//   unknown; the Shopper, granted none, passes it on and it is stale
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lasting_answer_to_an_unknown_request_is_once_only_where_writes_are_granted() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let unknown = ulid::Ulid::generate().to_string();
+    for (persona, code) in [
+        ("coordinator", "permission_once_only"),
+        ("shopper", "permission_stale"),
+    ] {
+        let id = host.create_for(persona).await;
+        let path = format!("/api/v1/personas/{persona}/conversations/{id}/permissions/{unknown}");
+        let answer = json!({"decision": "allow_always", "call_digest": "0".repeat(64), "turn_id": ulid::Ulid::generate().to_string()});
+        assert_problem(
+            host.owner("POST", &path, answer).await,
+            StatusCode::CONFLICT,
+            code,
+        )
+        .await;
+    }
+    assert!(rules(&host).is_empty(), "{:?}", rules(&host));
+    host.personas.close().await;
+}

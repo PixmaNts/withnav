@@ -35,6 +35,7 @@ mod migrations;
 pub(crate) mod runs;
 #[cfg(test)]
 mod settings;
+pub(crate) mod timers;
 pub(crate) mod views;
 pub(crate) mod workflow_views;
 

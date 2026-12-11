@@ -67,6 +67,49 @@ pub struct TaskItem {
     pub revision: u64,
 }
 
+/// A passive reminder: it fires once or every `every_minutes`, and each firing leaves a
+/// [`NoticeItem`]; nothing runs and no model is called.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerItem {
+    pub id: String,
+    pub label: String,
+    /// `once` or `every`.
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub every_minutes: Option<u64>,
+    /// When it fires next; absent once it is done or cancelled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_due_at: Option<String>,
+    /// `active`, `done` (a one-shot that fired) or `cancelled`.
+    pub state: String,
+    /// Who set it: `owner`, or `persona` with its id.
+    pub created_by: Party,
+    /// The conversation it was set from, when a persona set it in one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    pub created_at: String,
+}
+
+/// A timer's firing the owner reads in Aujourd'hui or in the conversation it came from. A
+/// further firing of the same timer while this one is unread is counted here (`occurrences`)
+/// instead of a second notice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticeItem {
+    pub id: String,
+    pub timer_id: String,
+    pub label: String,
+    /// The latest occurrence this notice stands for.
+    pub due_at: String,
+    pub fired_at: String,
+    /// How many occurrences it stands for: more than one after missed intervals.
+    pub occurrences: u64,
+    pub created_by: Party,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acknowledged_at: Option<String>,
+}
+
 /// One task with the fields only its detail shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TaskDetail {

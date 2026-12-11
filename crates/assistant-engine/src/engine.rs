@@ -30,11 +30,16 @@ use crate::store::{
 mod definitions;
 mod runs;
 mod tasks;
+mod timers;
 mod workflows;
 
 pub use definitions::{CardAnswered, MAX_DEFINITION_BYTES, Proposal};
 pub use runs::InvoiceSubmitted;
 pub use tasks::{Edit, Finish, NewTask, TaskEdit, local_today};
+pub use timers::{
+    CancelTimer, MAX_ACTIVE as MAX_ACTIVE_TIMERS, MAX_MINUTES as MAX_TIMER_MINUTES, NewTimer,
+    TimerCreator,
+};
 
 /// The most nodes a run detail lists; a longer path is marked truncated.
 const PATH_LIMIT: usize = 200;
@@ -101,6 +106,8 @@ pub struct Engine {
     rules: CardRules,
     /// The personas the host runs, which a workflow may link to ([`Engine::set_personas`]).
     personas: Arc<RwLock<Vec<String>>>,
+    /// Woken when a timer is created or cancelled, so the timer worker waits for the right one.
+    timers: Arc<tokio::sync::Notify>,
 }
 
 impl Engine {
@@ -123,6 +130,7 @@ impl Engine {
                 zone: Arc::new(PARIS),
             },
             personas: Arc::new(RwLock::new(Vec::new())),
+            timers: Arc::new(tokio::sync::Notify::new()),
         })
     }
 

@@ -99,6 +99,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 13,
         sql: include_str!("task_external_text.sql"),
     },
+    Migration {
+        version: 14,
+        sql: include_str!("timer.sql"),
+    },
 ];
 
 pub(super) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), MigrationError> {

@@ -73,11 +73,29 @@ fn invalid(path: &str, message: String) -> Diagnostic {
     }
 }
 
-/// `text` trimmed, if it has 1 to `max` characters and no control character.
-fn text(text: &str, max: usize) -> Option<&str> {
+/// Characters that change how text displays without showing: direction overrides and isolates,
+/// zero-width characters, the byte-order mark, and the line and paragraph separators. Removed, so
+/// a reference never reads differently in a title than it is stored.
+fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// `text` without invisible characters, trimmed, if it has 1 to `max` characters and no control
+/// character.
+fn text(text: &str, max: usize) -> Option<String> {
+    let text: String = text.chars().filter(|c| !invisible(*c)).collect();
     let text = text.trim();
     (!text.is_empty() && text.chars().count() <= max && !text.chars().any(char::is_control))
-        .then_some(text)
+        .then(|| text.to_owned())
 }
 
 /// Amount in cents as the owner reads it: `82,00 €`.
@@ -94,14 +112,14 @@ impl DemoInvoice {
         if reference.is_none() {
             errors.push(invalid(
                 "reference",
-                format!("1 to {MAX_REFERENCE} characters, no control character"),
+                format!("1 to {MAX_REFERENCE} visible characters, no control character"),
             ));
         }
         let supplier = text(&self.supplier, MAX_SUPPLIER);
         if supplier.is_none() {
             errors.push(invalid(
                 "supplier",
-                format!("1 to {MAX_SUPPLIER} characters, no control character"),
+                format!("1 to {MAX_SUPPLIER} visible characters, no control character"),
             ));
         }
         if !(1..=MAX_AMOUNT_CENTS).contains(&self.amount_cents) {
@@ -171,6 +189,26 @@ mod tests {
         assert_eq!(event["payload"]["synthetic"], true);
         let schema = assistant_core::n0::schema::from_schema(&payload_schema()).unwrap();
         assistant_core::n0::value::Value::from_json(&event["payload"], &schema).unwrap();
+    }
+
+    #[test]
+    fn invisible_and_direction_characters_are_removed_and_an_invisible_field_is_refused() {
+        let bytes = invoice(
+            "F\u{202E}-1\u{200B}",
+            "E\u{2066}DF\u{2028}\u{FEFF}",
+            100,
+            "2026-12-01",
+        )
+        .event()
+        .unwrap();
+        let event: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(event["payload"]["reference"], "F-1");
+        assert_eq!(event["payload"]["supplier"], "EDF");
+        assert_eq!(event["id"], "demo-invoice:F-1");
+        let errors = invoice("\u{200B}\u{2029}", "EDF", 100, "2026-12-01")
+            .event()
+            .unwrap_err();
+        assert_eq!(errors[0].path, "reference");
     }
 
     #[test]

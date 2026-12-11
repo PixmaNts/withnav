@@ -172,7 +172,7 @@ pub fn protected_write(path: &Path, cx: &FloorContext) -> bool {
 /// the flows directory.
 fn protected_word(word: &str, cx: &FloorContext) -> Option<bool> {
     let followed = resolve_path(word, cx)?;
-    let requested = resolve_entry(word, cx)?;
+    let requested = resolve(word, cx, false)?;
     Some(protected_resolved(&followed, cx) || protected_resolved(&requested, cx))
 }
 
@@ -298,8 +298,22 @@ pub fn resolve_path(path: &str, cx: &FloorContext) -> Option<PathBuf> {
 /// The directory entry `path` names: every directory resolved like [`resolve_path`], the final
 /// component kept as it is, even when it is a link. A write may replace that entry rather than
 /// what it points at, so a host checking where a call lands checks this entry as well.
+#[cfg(unix)]
 pub fn resolve_entry(path: &str, cx: &FloorContext) -> Option<PathBuf> {
     resolve(path, cx, false)
+}
+
+/// [`resolve_entry`] on Windows: the folder holding the final component resolved like
+/// [`resolve_path`] (reparse points followed), the final component kept as written, so a
+/// link or junction there is not followed. A path ending in `.` or `..` names no entry: `None`.
+#[cfg(windows)]
+pub fn resolve_entry(path: &str, cx: &FloorContext) -> Option<PathBuf> {
+    let requested =
+        crate::tools::win_path::requested_path(Path::new(path), &cx.workspace, cx.home.as_deref())
+            .ok()?;
+    let name = requested.file_name()?.to_owned();
+    let folder = crate::tools::win_path::path_identity(requested.parent()?).ok()?;
+    Some(folder.join(name))
 }
 
 /// [`resolve_path`], optionally leaving a link in the final component alone.
@@ -1984,5 +1998,28 @@ mod tests {
         };
         assert_eq!(resolve_entry("alias/leaf", &cx), Some(real.join("leaf")));
         assert_eq!(resolve_path("alias/leaf", &cx), Some(file));
+    }
+
+    // Given a folder holding a file link (where this account may create one)
+    // When the link's path is resolved as an entry and followed
+    // Then the entry keeps the link's own name, and following reaches the file
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_entry_keeps_its_last_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::tools::win_path::path_identity(dir.path()).unwrap();
+        let file = base.join("file.txt");
+        std::fs::write(&file, "x").unwrap();
+        if std::os::windows::fs::symlink_file(&file, base.join("leaf")).is_err() {
+            // Creating a link needs developer mode or a privilege this runner may lack.
+            return;
+        }
+        let cx = FloorContext {
+            workspace: base.clone(),
+            ..FloorContext::default()
+        };
+        assert_eq!(resolve_entry("leaf", &cx), Some(base.join("leaf")));
+        assert_ne!(resolve_path("leaf", &cx), Some(base.join("leaf")));
+        assert_eq!(resolve_entry("..", &cx), None);
     }
 }

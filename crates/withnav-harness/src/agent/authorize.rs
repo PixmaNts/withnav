@@ -573,6 +573,14 @@ pub(super) async fn authorize(
                 ),
             )
             .await;
+            // Storing the question waited too: a grant revoked meanwhile closes it unasked.
+            if let Some(message) = actor.gate_refusal(super::host::GatePoint::Admission, call, None)
+            {
+                if let Some(id) = request.decision_id {
+                    update(actor, id, Outcome::Cancelled, None, None);
+                }
+                return Authorized::Refused(message);
+            }
             request.always = always;
             if reviewable(actor, call, &decision, request.requires_captain)
                 && !flows.evidence().current_request_cut

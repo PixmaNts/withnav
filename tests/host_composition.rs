@@ -1878,3 +1878,33 @@ async fn a_skill_always_the_gate_refuses_saves_no_validation() {
         svc.close_all().await;
     }
 }
+
+// Given a personal host with permission control on and no rule, whose gate revokes write while
+//      the question's pending decision is being stored
+// When the decision ends on a question for the Captain
+// Then no card is raised and the stored decision is not left pending
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_revoked_while_the_question_is_stored_raises_no_card() {
+    let env = TestEnv::new();
+    let target = env.ws.join("w.txt");
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+        text("done"),
+    ])
+    .await;
+    // Admitted at preflight and just before the pending row is written; revoked from then on.
+    let svc = service(
+        asking_config(&env, &provider.url),
+        Some(gated(&["write"], Some(revoking("write", 2)))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    turns_ended(&svc, id, 1).await;
+    assert!(events(&svc, id, "permission.requested").await.is_empty());
+    assert_eq!(pending_decisions(&env, id), 0);
+    let posts = post_call_texts(&svc, id).await;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].1.contains("write is not granted"), "{posts:?}");
+    assert!(!target.exists());
+    svc.close_all().await;
+}

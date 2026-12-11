@@ -20,7 +20,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. |
 | `config/personas/<persona>.json` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/coordinator/.agents/skills/` | The Coordinator's shipped skill, rewritten at each start. |
-| `personas/<persona>/` (`~/.assistant/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700`. |
+| `personas/<persona>/` (`~/.assistant/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
 | `config/persona-mcp.json` | Optional, owner-managed HTTP connections to the MCP servers personas are granted. |
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |

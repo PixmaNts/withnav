@@ -126,8 +126,14 @@ impl AssistantDirs {
             ),
         ] {
             if let Some(value) = value {
-                if !value.is_absolute() {
-                    return Err(invalid(format!("{field} must be an absolute path")));
+                if !value.is_absolute()
+                    || value
+                        .components()
+                        .any(|c| c == std::path::Component::ParentDir)
+                {
+                    return Err(invalid(format!(
+                        "{field} must be an absolute path without '..'"
+                    )));
                 }
                 *slot = value;
             }
@@ -543,6 +549,7 @@ mod tests {
         for bad in [
             json!({"personas_dir": moved, "roots": moved}),
             json!({"persona_roots": "relative/work"}),
+            json!({"personas_dir": "/elsewhere/../config/personas"}),
             json!(["not an object"]),
         ] {
             std::fs::write(&file, bad.to_string()).unwrap();

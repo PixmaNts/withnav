@@ -135,7 +135,15 @@ impl PersonaHost {
         let mut services = BTreeMap::new();
         for &persona in personas {
             let Some(root) = roots.get(&persona) else {
-                continue;
+                return Err(crate::personas::DefinitionError {
+                    file: crate::personas::definition_file(&dirs.personas_dir, persona),
+                    field: None,
+                    reason: format!(
+                        "{} has no definition: it is not a conversational persona",
+                        persona.id()
+                    ),
+                }
+                .into());
             };
             // Only the Coordinator's sessions receive engine tools; another persona's service
             // has no hook installing any, whatever its grants say.
@@ -664,6 +672,15 @@ mod tests {
         assert!(budget.permits("ask"));
         assert_eq!(host.composition(Persona::Coordinator).tools, before.tools);
         host.close().await;
+    }
+
+    // Given a request to start mail extraction as a conversational persona
+    // When the persona host starts
+    // Then it refuses rather than silently starting nothing for it
+    #[tokio::test]
+    async fn a_persona_without_a_root_cannot_be_started() {
+        let (_root, dirs, engine) = home();
+        assert!(PersonaHost::start_only(&dirs, None, &[Persona::Extraction], &engine).is_err());
     }
 
     // Given an invalid definition, or a root inside a Git checkout

@@ -5,7 +5,7 @@ This throwaway prototype reads one or more Thunderbird folders on demand and pro
 ## Set up Thunderbird
 
 1. Open Thunderbird, configure the mailbox and leave it running. Install the Thunderbird MCP extension if needed: in Thunderbird, Tools → Add-ons → Install from File, select `~/.local/share/thunderbird-mcp/dist/thunderbird-mcp.xpi`, then restart Thunderbird. In its Options allow access to the selected account and the `listAccounts`, `listFolders`, `searchMessages`, and `getMessage` tools. Provider consent and extension permissions remain yours to manage.
-2. Create a private JSON file outside this repository, e.g. `~/.config/withnav-assistant/poc-mail.json`, containing the exact Thunderbird account ID and inbox folder URI:
+2. Create a private JSON file outside this repository, e.g. `~/.config/withnav-assistant-poc/poc-mail.json`, containing the exact Thunderbird account ID and inbox folder URI:
 
    ```json
    {
@@ -36,7 +36,7 @@ This throwaway prototype reads one or more Thunderbird folders on demand and pro
 From the repository root, with the existing server stopped by its operator:
 
 ```bash
-ASSISTANT_POC_MAIL_CONFIG="$HOME/.config/withnav-assistant/poc-mail.json" \
+ASSISTANT_POC_MAIL_CONFIG="$HOME/.config/withnav-assistant-poc/poc-mail.json" \
 ASSISTANT_POC_MODEL_URL='http://YOUR-OMNIROUTE/v1/chat/completions' \
 ASSISTANT_POC_API_KEY='YOUR-API-KEY' \
 ASSISTANT_POC_MODEL='YOUR-LOCAL-MODEL' \

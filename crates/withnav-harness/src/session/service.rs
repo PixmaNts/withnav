@@ -1425,8 +1425,9 @@ impl Service {
                     "this agent cannot use the skill tool".into(),
                 ));
             }
-            // The host refuses the selection before any skill content is read.
-            if let Some(message) = self.host.refusal(&crate::agent::host::GateQuery {
+            // The host refuses the selection before any skill content is read; its reason is
+            // the host's text, so the conversation's secrets are hidden in it.
+            if let Some(mut message) = self.host.refusal(&crate::agent::host::GateQuery {
                 session: &command.session_id.to_string(),
                 agent: Some(agent.id.as_str()),
                 point: crate::agent::host::GatePoint::SkillLookup,
@@ -1435,6 +1436,8 @@ impl Service {
                 args: &serde_json::json!({ "name": name }),
                 target: None,
             }) {
+                self.secret_access(self.secret_owner(command.session_id)?, &handle.workspace)
+                    .redact_in_place(&mut message);
                 return Err(ServerError::MalformedBody(message));
             }
             self.test_points.park(ParkPoint::SkillLoading).await;

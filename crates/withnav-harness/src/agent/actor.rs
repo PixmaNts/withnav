@@ -212,7 +212,9 @@ impl AgentActor {
     }
 
     /// The host gate's refusal of `call` at `point`, for this session and its current agent;
-    /// `None` when it may go on, and always `None` without a gate.
+    /// `None` when it may go on, and always `None` without a gate. The reason is the host's
+    /// text, so the session's secrets are hidden in it before it reaches an event, the
+    /// transcript, a decision row or a log.
     pub(crate) fn gate_refusal(
         &self,
         point: super::host::GatePoint,
@@ -220,7 +222,7 @@ impl AgentActor {
         target: Option<&std::path::Path>,
     ) -> Option<String> {
         self.host.gate.as_ref()?;
-        self.host.refusal(&super::host::GateQuery {
+        let mut message = self.host.refusal(&super::host::GateQuery {
             session: &self.permission_session,
             agent: self.role.as_ref().map(|role| role.id.as_str()),
             point,
@@ -228,7 +230,11 @@ impl AgentActor {
             tool: &call.name,
             args: &call.args,
             target,
-        })
+        })?;
+        if let Some(secrets) = &self.tool_context.secrets {
+            secrets.redact_in_place(&mut message);
+        }
+        Some(message)
     }
 
     /// Destination-role projection for switch preparation, without mutation.

@@ -1650,3 +1650,81 @@ async fn a_child_that_may_not_use_skill_never_looks_one_up() {
     assert!(!provider.bodies().join("\n").contains(SKILL_BODY));
     svc.close_all().await;
 }
+
+const SECRET_VALUE: &str = "sk-live-7f3a9c2e1d0b4a68";
+
+// Given a workspace secret, and a gate that refuses to save a rule with a reason quoting it
+// When the Captain answers a write's card Always
+// Then the refusal the resolution, the replayed events and the decision row carry is redacted
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_reason_never_leaks_a_secret() {
+    let env = TestEnv::new();
+    let target = env.ws.join("w.txt");
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+        text("done"),
+    ])
+    .await;
+    let cfg = asking_config(&env, &provider.url);
+    withnav::secrets::SecretStore::open(&cfg.data_dir)
+        .put(
+            Ulid::nil(),
+            &env.ws,
+            "API_KEY",
+            SECRET_VALUE,
+            withnav::secrets::SecretTtl::Day,
+            withnav::secrets::SecretScope::Workspace,
+        )
+        .unwrap();
+    let gate = Gate::refusing(&["write"]);
+    *gate.only_at.lock().unwrap() = Some(GatePoint::SaveRule);
+    *gate.reason.lock().unwrap() = Some(format!("the rule store said {SECRET_VALUE}"));
+    let svc = service(cfg, Some(gated(&["write"], Some(gate.clone()))));
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let request = first_request(&svc, id).await;
+    turns_ended(&svc, id, 1).await;
+    svc.answer_permission(
+        id,
+        request,
+        withnav::agent::permissions::PermissionDecision::AllowAlways,
+    )
+    .await
+    .unwrap();
+    turns_ended(&svc, id, 2).await;
+    let resolved = events(&svc, id, "permission.resolved").await;
+    assert_eq!(resolved[0].payload["always_saved"], false, "{resolved:?}");
+    assert!(
+        resolved[0].payload["always_error"]
+            .as_str()
+            .unwrap()
+            .contains("[secret API_KEY]"),
+        "{resolved:?}"
+    );
+    let replay = match svc.subscribe(id, None).await.unwrap().replay {
+        withnav::bus::ResumeOutcome::Replay(all) => all,
+        other => panic!("{other:?}"),
+    };
+    for event in &replay {
+        assert!(
+            !event.payload.to_string().contains(SECRET_VALUE),
+            "{event:?}"
+        );
+    }
+    use withnav::permission::decisions::DecisionFilter;
+    let decisions = withnav::permission::store::PermissionStore::open(env.root.join("data"))
+        .unwrap()
+        .list_decisions(
+            &DecisionFilter {
+                session_id: Some(id.to_string()),
+                ..Default::default()
+            },
+            1000,
+        )
+        .unwrap();
+    assert!(!decisions.is_empty());
+    let rows = serde_json::to_string(&decisions).unwrap();
+    assert!(!rows.contains(SECRET_VALUE), "{rows}");
+    assert!(rows.contains("[secret API_KEY]"), "{rows}");
+    svc.close_all().await;
+}

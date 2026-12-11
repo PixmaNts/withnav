@@ -1387,7 +1387,10 @@ async fn a_conversation_exists_under_its_own_persona_only() {
             }
         }
     }
-    assert_eq!(host.listed("coordinator").await, std::slice::from_ref(&coordinator));
+    assert_eq!(
+        host.listed("coordinator").await,
+        std::slice::from_ref(&coordinator)
+    );
     assert_eq!(host.listed("shopper").await, std::slice::from_ref(&shopper));
     for (persona, id) in [
         (Persona::Coordinator, &coordinator),

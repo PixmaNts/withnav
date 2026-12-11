@@ -31,7 +31,7 @@ mod definitions;
 mod tasks;
 mod workflows;
 
-pub use definitions::{CardAnswered, Proposal};
+pub use definitions::{CardAnswered, MAX_DEFINITION_BYTES, Proposal};
 pub use tasks::{Finish, NewTask, local_today};
 
 /// The most nodes a run detail lists; a longer path is marked truncated.

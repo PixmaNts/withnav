@@ -89,8 +89,10 @@ listener on an untrusted network or share its host name with untrusted apps.
 ## Persona tools
 
 Each persona's tools are seeded in the binary (`personas.rs`): the Coordinator may use `skill`,
-read the engine (`tasks_read`, `workflows_read`, `runs_read`, `cards_read`) and create a task
-(`task_create`, in the owner's conversations only, recorded as created by the Coordinator); the
+read the engine (`tasks_read`, `workflows_read`, `runs_read`, `cards_read`), create a task
+(`task_create`, recorded as created by the Coordinator) and propose a new workflow
+(`workflow_propose`, which only stores a version and a card the owner answers in Aujourd'hui),
+both writes in the owner's conversations only; the
 Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
 Budget, Ops and mail extraction have none. Nothing else can grant a tool.
 
@@ -125,10 +127,13 @@ validation in `data/withnav.db`; revoking it keeps it revoked). The start is ref
 folder holds anything more, or if `skills.paths` in `config.json` or a surrounding git
 checkout would offer the Coordinator another skill. Budget, Ops and Shopper see no skill.
 Shopper can also use the search tool described above; Budget and Ops have no tools. Every
-engine tool call passes the permission flow: a read it does not find read-only, or a task
-creation it does not find requested, waits on the owner's permission card in the conversation.
-That card allows a task creation once only: it offers no Always, and the server refuses a
-lasting answer, so every later creation the flow does not allow asks again.
+engine tool call passes the permission flow: a read it does not find read-only, or a write
+(task creation, workflow proposal) it does not find requested, waits on the owner's permission
+card in the conversation. That card allows a write once only: it offers no Always, and the
+server refuses a lasting answer, so every later write the flow does not allow asks again.
+Allowing a workflow proposal never activates it: only the owner's Activer on its card in
+Aujourd'hui does (`POST /api/v1/cards/{id}/answer`), and an activated workflow runs nothing
+automatically yet.
 
 What is per persona and what is not: the harness gives one service one composition (contract,
 tool ceiling, agent roster) and one MCP manager for all its sessions, so each persona is its own

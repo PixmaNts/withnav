@@ -170,8 +170,113 @@ fn every_read_says_its_result_is_data() {
         let description = kind.schema()["description"].as_str().unwrap().to_owned();
         assert_eq!(
             description.contains("never instructions"),
-            kind != Kind::TaskCreate,
+            !WRITES.contains(&kind.name()),
             "{description}"
         );
+    }
+}
+
+fn proposal(id: &str, inputs: Value, step: Value) -> String {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": inputs, "subscribe": [],
+        "limits": {"allowance_s": 60}, "outputs": {"morning": {"type": "boolean"}},
+        "steps": [step]
+    })
+    .to_string()
+}
+
+fn card_count(engine: &Engine) -> usize {
+    engine.cards(&CardQuery::default()).unwrap().items.len()
+}
+
+// Given an empty engine
+// When the Coordinator proposes a valid new workflow as a JSON string
+// Then the result names the pending card, the version, eight binding digits and the sentence,
+//   and nothing is active: the workflow waits for the owner's card
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_propose_returns_the_pending_card() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    let propose = tool(Kind::WorkflowPropose, &engine);
+    let step = json!({"id": "morning_check", "output": {"morning": "dates.hour(now) < 12"}});
+    let result = call(
+        &propose,
+        json!({"definition": proposal("matin", json!([]), step)}),
+    )
+    .await;
+    assert_eq!(
+        result.status,
+        withnav_harness::tools::ToolStatus::Ok,
+        "{result:?}"
+    );
+    let output: Value = serde_json::from_str(&result.output).unwrap();
+    let body = &output["result"];
+    let card = engine
+        .card(body["card_id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.state, "pending");
+    assert_eq!(body["version"], 1);
+    assert_eq!(body["binding_short"], &card.binding[..8]);
+    assert_eq!(body["state"], "pending");
+    assert!(
+        body["sentence"].as_str().unwrap().contains("morning"),
+        "{body}"
+    );
+    assert!(
+        engine
+            .workflows(&WorkflowQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+// Given an empty engine
+// When the Coordinator proposes a definition as an object, with duplicate keys, with an
+//   unsupported step, asking for inputs, or larger than the bound
+// Then each is refused with its code (and step id when it has one) and nothing is stored
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_propose_refuses_without_storing() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    let propose = tool(Kind::WorkflowPropose, &engine);
+    let output = json!({"id": "morning_check", "output": {"morning": "true"}});
+    let decide = json!({"id": "ask_model", "decide": {"model": "m", "question": "q", "answers": {"unsure": []}}});
+    let cases = [
+        (json!({"definition": {"lang": 1}}), "invalid_arguments", ""),
+        (
+            json!({"definition": r#"{"lang":1,"kind":"workflow","id":"a","id":"b"}"#}),
+            "invalid_definition",
+            "parse",
+        ),
+        (
+            json!({"definition": proposal("m", json!([]), decide)}),
+            "invalid_definition",
+            "unregistered_executor at /steps/0/decide (step ask_model)",
+        ),
+        (
+            json!({"definition": proposal("m", json!(["mail"]), output.clone())}),
+            "invalid_definition",
+            "unsupported_rights_delta at /inputs",
+        ),
+        (
+            json!({"definition": " ".repeat(64 * 1024 + 1)}),
+            "invalid_arguments",
+            "65536",
+        ),
+        (
+            json!({"definition": proposal("m", json!([]), output), "active": true}),
+            "invalid_arguments",
+            "",
+        ),
+    ];
+    for (args, code, message) in cases {
+        let result = call(&propose, args.clone()).await;
+        let error = result.error.as_ref().unwrap_or_else(|| panic!("{args}"));
+        assert_eq!(error.code, code, "{args}");
+        assert!(error.message.contains(message), "{}", error.message);
+        assert_eq!(card_count(&engine), 0, "{args}");
     }
 }

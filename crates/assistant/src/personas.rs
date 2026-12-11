@@ -81,7 +81,8 @@ pub struct PersonaPolicy {
 }
 
 /// The Coordinator may load its instruction skills (workflow authoring), read the engine's
-/// tasks, workflows, runs and cards, and create a task ([`crate::engine_tools`]). Loading a skill
+/// tasks, workflows, runs and cards, create a task and propose a new workflow
+/// ([`crate::engine_tools`]). Loading a skill
 /// only returns text; no other persona may load one or reach the engine.
 const COORDINATOR_TOOLS: &[&str] = &[
     "skill",
@@ -90,6 +91,7 @@ const COORDINATOR_TOOLS: &[&str] = &[
     crate::engine_tools::RUNS_READ,
     crate::engine_tools::CARDS_READ,
     crate::engine_tools::TASK_CREATE,
+    crate::engine_tools::WORKFLOW_PROPOSE,
 ];
 const BUDGET_TOOLS: &[&str] = &[];
 const OPS_TOOLS: &[&str] = &[];
@@ -107,7 +109,7 @@ pub const PERSONAS: [PersonaPolicy; 5] = [
         persona: Persona::Coordinator,
         mandate: Mandate::Coordinate,
         agent_id: "coordinator",
-        contract: "Coordinate the owner's requests, identify dependencies and ask before consequential action. Read the engine's tasks, workflows, runs and cards with your read tools instead of guessing them. Create a task with task_create only when the owner asks for one. Never claim an action was performed unless a tool result says it was: say a task was created only when task_create's result shows it.",
+        contract: "Coordinate the owner's requests, identify dependencies and ask before consequential action. Read the engine's tasks, workflows, runs and cards with your read tools instead of guessing them. Create a task with task_create only when the owner asks for one. When the owner asks for a workflow, load the workflow-authoring skill and propose it with workflow_propose: the proposal waits on a card in Aujourd'hui that only the owner can activate, so never say a workflow is active before workflows_read lists it, and never take a yes in the chat as its activation. Never claim an action was performed unless a tool result says it was: say a task was created only when task_create's result shows it.",
         tools: COORDINATOR_TOOLS,
         mcp: &[],
     },
@@ -281,6 +283,7 @@ mod tests {
                     "runs_read",
                     "cards_read",
                     "task_create",
+                    "workflow_propose",
                 ]
             } else {
                 &[]

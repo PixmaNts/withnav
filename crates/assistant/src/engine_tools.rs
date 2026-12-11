@@ -1,10 +1,10 @@
-//! The Coordinator's native engine tools: four reads of `engine.db` and `task_create`, each a
-//! harness [`Tool`] over an [`Engine`] clone, installed through the session hook of the
-//! Coordinator's service ([`EngineHooks`]).
+//! The Coordinator's native engine tools: four reads of `engine.db`, `task_create` and
+//! `workflow_propose`, each a harness [`Tool`] over an [`Engine`] clone, installed through the
+//! session hook of the Coordinator's service ([`EngineHooks`]).
 //!
 //! A tool reaches a session only when the persona's seeded grants name it (the service's tool
 //! ceiling, [`crate::personas`]); the hook decides which of them a session receives. Reads go to
-//! every Coordinator session. `task_create` goes only to a session that is not an editor
+//! every Coordinator session. The writes go only to a session that is not an editor
 //! session and runs in the Coordinator's own workspace ([`EngineHooks::granted`]): the hook
 //! sees no parent, so it cannot tell a root from a child. What keeps every such session a root
 //! the owner started is that no Coordinator session can start a child: `task` is outside the
@@ -16,7 +16,10 @@
 //! (`web/conversations.rs`), and it is never consent to a structural change.
 //!
 //! The engine is the only writer: `task_create` calls [`Engine::create_task`] with the creator
-//! fixed here, never taken from the model's arguments.
+//! fixed here, never taken from the model's arguments. `workflow_propose` only proposes: the
+//! engine stores the version and a card, and nothing is active until the owner answers that card
+//! in Aujourd'hui (`POST /api/v1/cards/{id}/answer`). Allowing the tool call is never approval
+//! of the workflow.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -26,7 +29,7 @@ use std::time::SystemTime;
 use assistant_api::web::{
     CardQuery, DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, RunQuery, TaskQuery, WorkflowQuery,
 };
-use assistant_engine::{Engine, EngineError, NewTask};
+use assistant_engine::{Engine, EngineError, NewTask, Proposal};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -43,11 +46,12 @@ pub const WORKFLOWS_READ: &str = "workflows_read";
 pub const RUNS_READ: &str = "runs_read";
 pub const CARDS_READ: &str = "cards_read";
 pub const TASK_CREATE: &str = "task_create";
+pub const WORKFLOW_PROPOSE: &str = "workflow_propose";
 
 /// The reads, offered to every Coordinator session.
 pub const READS: [&str; 4] = [TASKS_READ, WORKFLOWS_READ, RUNS_READ, CARDS_READ];
 /// The writes, offered to the owner's conversations only.
-pub const WRITES: [&str; 1] = [TASK_CREATE];
+pub const WRITES: [&str; 2] = [TASK_CREATE, WORKFLOW_PROPOSE];
 
 /// The most bytes of a result body the model reads; a list is paged to fit ([`read`]). The
 /// rest of the output (today's date) stays well under a kilobyte.
@@ -63,15 +67,17 @@ enum Kind {
     RunsRead,
     CardsRead,
     TaskCreate,
+    WorkflowPropose,
 }
 
 impl Kind {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::TasksRead,
         Self::WorkflowsRead,
         Self::RunsRead,
         Self::CardsRead,
         Self::TaskCreate,
+        Self::WorkflowPropose,
     ];
 
     fn name(self) -> &'static str {
@@ -81,6 +87,7 @@ impl Kind {
             Self::RunsRead => RUNS_READ,
             Self::CardsRead => CARDS_READ,
             Self::TaskCreate => TASK_CREATE,
+            Self::WorkflowPropose => WORKFLOW_PROPOSE,
         }
     }
 
@@ -138,8 +145,19 @@ impl Kind {
                     "additionalProperties": false
                 }),
             ),
+            Self::WorkflowPropose => (
+                "Propose a NEW workflow to the owner. The engine validates the definition, stores it as a numbered version and puts a card in the owner's Today screen (Aujourd'hui); nothing runs and nothing is active until the owner presses Activer on that card. Use it only when the owner asks for a workflow, after loading the workflow-authoring skill. The result names the pending card (its first eight binding digits, the version and the sentence); tell the owner to review and activate it in Aujourd'hui, and never say the workflow is active before workflows_read lists it. A refusal lists each problem with its code, path and step id: fix them and propose again.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "definition": {"type": "string", "maxLength": assistant_engine::MAX_DEFINITION_BYTES, "description": "the whole workflow definition as JSON text (lang 1), exactly as the workflow-authoring skill describes it"}
+                    },
+                    "required": ["definition"],
+                    "additionalProperties": false
+                }),
+            ),
         };
-        let description = if self == Self::TaskCreate {
+        let description = if matches!(self, Self::TaskCreate | Self::WorkflowPropose) {
             description.to_owned()
         } else {
             format!("{description} {ENGINE_DATA}")
@@ -213,6 +231,7 @@ impl Tool for EngineTool {
                     .await
                 }
                 Kind::TaskCreate => self.create(args, now).await,
+                Kind::WorkflowPropose => self.propose(args).await,
             };
             Ok(match result {
                 Ok(body) => {
@@ -253,6 +272,62 @@ impl EngineTool {
             .map_err(failure)?;
         Ok(json!({"created": true, "task": created}))
     }
+}
+
+impl EngineTool {
+    async fn propose(&self, args: Value) -> Result<Value, Refusal> {
+        let args: ProposeArgs = serde_json::from_value(args)
+            .map_err(|error| Refusal::invalid(format!("workflow_propose: {error}")))?;
+        let limit = assistant_engine::MAX_DEFINITION_BYTES;
+        if args.definition.len() > limit {
+            return Err(Refusal::invalid(format!(
+                "definition: at most {limit} bytes, this one takes {}",
+                args.definition.len()
+            )));
+        }
+        // The text goes to the engine's strict parser as bytes: a JSON value decoded here would
+        // already have folded duplicate keys.
+        match self
+            .engine
+            .propose_workflow(args.definition.into_bytes())
+            .await
+            .map_err(failure)?
+        {
+            Proposal::Proposed {
+                card,
+                version,
+                reused,
+            } => Ok(json!({
+                "card_id": card.id,
+                "state": card.state,
+                "version": version,
+                "binding_short": card.binding.get(..8).unwrap_or_default(),
+                "sentence": card.change.as_ref().map(|c| c.sentence.clone()),
+                "already_pending": reused,
+                "next": "the owner reviews and activates it in Aujourd'hui; it is not active yet",
+            })),
+            Proposal::Invalid(errors) => Err(Refusal {
+                code: "invalid_definition",
+                message: errors
+                    .iter()
+                    .map(|d| match &d.step_id {
+                        Some(step) => {
+                            format!("{} at {} (step {step}): {}", d.code, d.path, d.message)
+                        }
+                        None => format!("{} at {}: {}", d.code, d.path, d.message),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            }),
+        }
+    }
+}
+
+/// `workflow_propose`'s arguments: the definition as JSON text, nothing else.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposeArgs {
+    definition: String,
 }
 
 /// `task_create`'s arguments: exactly these fields. A creator, a state or an id the model

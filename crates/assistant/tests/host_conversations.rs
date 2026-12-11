@@ -1343,7 +1343,8 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
             {"name": "workflows_read", "kind": "native"},
             {"name": "runs_read", "kind": "native"},
             {"name": "cards_read", "kind": "native"},
-            {"name": "task_create", "kind": "native"}
+            {"name": "task_create", "kind": "native"},
+            {"name": "workflow_propose", "kind": "native"}
         ]})
     );
     let bearer = format!("Bearer {TOKEN}");
@@ -1770,13 +1771,14 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 }
 
 /// What the Coordinator's model is offered, in the registry's order: its skill and the engine's
-/// four reads and one write.
-const COORDINATOR_OFFERED: [&str; 6] = [
+/// four reads and two writes.
+const COORDINATOR_OFFERED: [&str; 7] = [
     "cards_read",
     "runs_read",
     "skill",
     "task_create",
     "tasks_read",
+    "workflow_propose",
     "workflows_read",
 ];
 
@@ -1924,7 +1926,8 @@ async fn the_coordinator_reads_the_engine_and_creates_a_task() {
     assert_eq!(runs["status"], "ok", "{runs}");
     assert!(runs.to_string().contains("demo-releve-matin"), "{runs}");
     let cards = single_result(&host.turn("coordinator", &id, "call cards_read {}").await);
-    assert!(cards.to_string().contains("demo-card-edf"), "{cards}");
+    assert_eq!(cards["status"], "ok", "{cards}");
+    assert!(cards.to_string().contains(r#"\"items\":[]"#), "{cards}");
     assert_eq!(task_rows(&host).len(), 3, "reads write nothing");
 
     let created = single_result(&host.turn("coordinator", &id, &create_edf()).await);
@@ -2318,5 +2321,171 @@ async fn tasks_created_before_a_restart_stay_and_creation_still_works() {
         after[4].creator,
         ("persona".into(), Some("coordinator".into()))
     );
+    host.personas.close().await;
+}
+
+/// The owner's request the scripted model turns into a `workflow_propose` call: a new workflow
+/// `id` subscribed to the demonstration reading, its definition passed as JSON text.
+fn propose_workflow(id: &str) -> String {
+    let definition = json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [{"event": "demo.reading@1"}],
+        "limits": {"allowance_s": 60}, "outputs": {"morning": {"type": "boolean"}},
+        "steps": [{"id": "morning_check", "output": {"morning": "dates.hour(now) < 12"}}]
+    });
+    format!(
+        "call workflow_propose {}",
+        json!({"definition": definition.to_string()})
+    )
+}
+
+/// Workflow versions, cards and their states, and workflows in engine.db, read apart from the
+/// engine: `(versions, [(card state, applied)], workflows)`.
+fn proposal_rows(host: &Host) -> (i64, Vec<(String, bool)>, i64) {
+    let db = rusqlite::Connection::open_with_flags(
+        host.dirs.data_dir.join("engine.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let versions = db
+        .query_row(
+            "SELECT COUNT(*) FROM definition_version WHERE target_kind='workflow' AND target_id='factures'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let cards = db
+        .prepare("SELECT state, applied_at IS NOT NULL FROM card ORDER BY rowid")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let workflows = db
+        .query_row(
+            "SELECT COUNT(*) FROM workflow WHERE id='factures'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (versions, cards, workflows)
+}
+
+fn waiting_card() -> Vec<(String, bool)> {
+    vec![("pending".into(), false)]
+}
+
+// Given a permission flow that finds the proposal requested and harmless
+// When the Coordinator's model calls workflow_propose
+// Then the call runs without a permission card and leaves exactly one version and one pending
+//   card: nothing is active until the owner answers that card
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_proposal_the_flow_allows_is_one_pending_card() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let result = single_result(
+        &host
+            .turn("coordinator", &id, &propose_workflow("factures"))
+            .await,
+    );
+    assert_eq!(result["status"], "ok", "{result}");
+    let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
+    assert_eq!(output["result"]["version"], 1, "{output}");
+    assert_eq!(output["result"]["state"], "pending", "{output}");
+    assert_eq!(proposal_rows(&host), (1, waiting_card(), 0));
+    host.personas.close().await;
+}
+
+// Given a permission flow that finds no call requested or read-only
+// When the Coordinator's model calls workflow_propose, the owner answers its card with each
+//   lasting decision, then rejects it, and the model proposes again and the owner allows it once
+// Then the lasting answers are refused with the card still waiting, the rejected call stores
+//   nothing, and the call allowed once stores one version and one pending card, never an active
+//   workflow
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_proposal_waits_for_the_owner_and_is_allowed_once_only() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    for (decision, expected) in [
+        ("reject", (0, vec![], 0)),
+        ("allow_once", (1, waiting_card(), 0)),
+    ] {
+        let frames = host
+            .turn("coordinator", &id, &propose_workflow("factures"))
+            .await;
+        let asked = payloads(&frames, "permission.requested")[0].clone();
+        assert_eq!(asked["tool"], "workflow_propose");
+        if decision == "reject" {
+            for lasting in ["allow_always", "allow_folder", "allow_config_session"] {
+                let response = host.answer(&id, &asked, lasting).await;
+                assert_eq!(response.status(), StatusCode::CONFLICT, "{lasting}");
+                let body = json_body(response).await;
+                assert_eq!(body["code"], "permission_once_only", "{body}");
+                assert_eq!(proposal_rows(&host), (0, vec![], 0), "{lasting}");
+                assert!(rules(&host).is_empty(), "{lasting}");
+            }
+        }
+        let answered = host.answer(&id, &asked, decision).await;
+        assert_eq!(answered.status(), StatusCode::OK);
+        host.frames(&id, frames.last().unwrap().id, |f| {
+            f.kind() == Some("turn.end")
+                && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+        })
+        .await;
+        assert_eq!(proposal_rows(&host), expected, "{decision}");
+    }
+    assert!(rules(&host).is_empty(), "{:?}", rules(&host));
+    host.personas.close().await;
+}
+
+// Given a permission flow that would allow any requested call
+// When the Shopper's model, a Coordinator editor session and a Coordinator session in another
+//   folder each call workflow_propose
+// Then every call is refused before it runs, with no card, and engine.db holds no proposal
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_propose_reaches_only_the_owners_conversations() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let shopper = host.create_for("shopper").await;
+    let frames = host
+        .turn("shopper", &shopper, &propose_workflow("factures"))
+        .await;
+    assert_refused(
+        &host,
+        Persona::Shopper,
+        &shopper,
+        &frames,
+        "workflow_propose",
+    )
+    .await;
+    let service = host.service().clone();
+    let own = host.personas.workspace(Persona::Coordinator).to_path_buf();
+    let elsewhere = host.dirs.workspace.clone();
+    for (workspace, editor) in [(&own, true), (&elsewhere, false)] {
+        let id = service
+            .create_session_as(workspace, None, editor, Some("coordinator"))
+            .await
+            .unwrap();
+        let frames = service_turn(&host, id, &propose_workflow("factures")).await;
+        assert!(
+            payloads(&frames, "permission.requested").is_empty(),
+            "{frames:?}"
+        );
+        let results = payloads(&frames, "tool.post_call");
+        assert_eq!(results.len(), 1, "{frames:?}");
+        assert_eq!(results[0]["status"], "error", "{}", results[0]);
+    }
+    assert_eq!(proposal_rows(&host), (0, vec![], 0));
     host.personas.close().await;
 }

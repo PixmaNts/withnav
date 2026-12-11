@@ -1,0 +1,164 @@
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { HttpError } from "@withnav/chat"
+import { assistantSessionClient } from "./conversation-client"
+
+/**
+ * The Conversation tab's transport: the paired cookie only. Every request is recorded with its method, path, headers
+ * and body, one test per route, to prove what the page sends.
+ */
+type Call = { method: string; path: string; headers: Record<string, string>; body: string | null; credentials?: RequestCredentials }
+let calls: Call[] = []
+
+function serve(reply: () => Response) {
+  calls = []
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const headers: Record<string, string> = {}
+    new Headers(init?.headers).forEach((v, k) => { headers[k] = v })
+    calls.push({ method: init?.method ?? "GET", path: String(input), headers, body: typeof init?.body === "string" ? init.body : null, credentials: init?.credentials })
+    return reply()
+  }))
+}
+const json = (body: unknown, status = 200) => () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+const empty = () => new Response(null, { status: 204 })
+afterEach(() => vi.unstubAllGlobals())
+
+const signedOut = vi.fn()
+const client = assistantSessionClient(signedOut)
+const last = () => calls[calls.length - 1]!
+
+/** What every request of the tab holds: the cookie, never a bearer; the CSRF header exactly on mutations. */
+function expectCookieOnly(c: Call, mutation: boolean) {
+  expect(c.credentials).toBe("same-origin")
+  expect(c.headers.authorization).toBeUndefined()
+  expect(c.headers["x-assistant-request"]).toBe(mutation ? "1" : undefined)
+  expect(c.path.startsWith("/api/v1/")).toBe(true)
+}
+
+describe("the cookie client's routes", () => {
+  it("lists the conversations", async () => {
+    serve(json({ sessions: [{ id: "c1" }] }))
+    expect(await client.list()).toEqual([{ id: "c1" }])
+    expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/conversations", null])
+    expectCookieOnly(last(), false)
+  })
+
+  it("reads the model catalogue", async () => {
+    serve(json({ models: [], default_agent: "coordinator" }))
+    expect(await client.models()).toEqual({ models: [], default_agent: "coordinator" })
+    expect([last().method, last().path]).toEqual(["GET", "/api/v1/models"])
+    expectCookieOnly(last(), false)
+  })
+
+  it("creates with the model and variant only, never an agent", async () => {
+    serve(json({ session_id: "c2", actor_state: "idle" }))
+    await client.create({ agent: "coordinator", model: "mock/m", variant: null })
+    expect([last().method, last().path, JSON.parse(last().body!)]).toEqual(["POST", "/api/v1/conversations", { model: "mock/m", variant: null }])
+    expect(last().headers["content-type"]).toBe("application/json")
+    expectCookieOnly(last(), true)
+  })
+
+  it("resumes by id on the same route", async () => {
+    serve(json({ session_id: "c2", actor_state: "idle" }))
+    await client.resume("c2")
+    expect([last().method, last().path, JSON.parse(last().body!)]).toEqual(["POST", "/api/v1/conversations", { resume: "c2" }])
+    expectCookieOnly(last(), true)
+  })
+
+  it("reads and deletes one conversation", async () => {
+    serve(json({ session_id: "c/1" }))
+    await client.summary("c/1")
+    expect([last().method, last().path]).toEqual(["GET", "/api/v1/conversations/c%2F1"])
+    expectCookieOnly(last(), false)
+    serve(empty)
+    await client.remove("c1")
+    expect([last().method, last().path, last().body]).toEqual(["DELETE", "/api/v1/conversations/c1", null])
+    expectCookieOnly(last(), true)
+  })
+
+  it("sends text and one skill without a target actor", async () => {
+    serve(json({ accepted: true, actor_state: "running" }))
+    await client.send("c1", [{ type: "text", text: "hi" }, { type: "skill", name: "demo" }])
+    expect([last().method, last().path]).toEqual(["POST", "/api/v1/conversations/c1/messages"])
+    expect(JSON.parse(last().body!)).toEqual({ mode: "next-turn", content: [{ type: "text", text: "hi" }, { type: "skill", name: "demo" }] })
+    expect(last().body).not.toContain("target_actor_id")
+    expectCookieOnly(last(), true)
+  })
+
+  it("answers a question on the message route", async () => {
+    serve(json({ accepted: true }))
+    await client.answerQuestion("c1", { question_call_id: "q1", selected: [0] })
+    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/conversations/c1/messages", { mode: "next-turn", content: [], answer: { question_call_id: "q1", selected: [0] } }])
+    expectCookieOnly(last(), true)
+  })
+
+  it("stops without a body", async () => {
+    serve(json({ accepted: true, actor_state: "stopped" }))
+    await client.stop("c1")
+    expect([last().method, last().path, last().body]).toEqual(["POST", "/api/v1/conversations/c1/stop", null])
+    expectCookieOnly(last(), true)
+  })
+
+  it("selects a model, a variant, or no variant", async () => {
+    serve(json({ operation_id: "o", ok: true }))
+    await client.selectModel("c1", "mock/other")
+    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/conversations/c1/model", { model: "mock/other" }])
+    await client.selectVariant("c1", "high")
+    expect(JSON.parse(last().body!)).toEqual({ variant: "high" })
+    await client.selectVariant("c1", null)
+    expect(JSON.parse(last().body!)).toEqual({ variant: null })
+    expectCookieOnly(last(), true)
+  })
+
+  it("answers a permission bound to the call and turn shown", async () => {
+    serve(json({ accepted: true, held: true }))
+    expect(await client.answerPermission("c1", "r1", "hold", undefined, { callDigest: "d", turnId: "t" })).toEqual({ accepted: true, held: true })
+    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/conversations/c1/permissions/r1", { decision: "hold", call_digest: "d", turn_id: "t" }])
+    expectCookieOnly(last(), true)
+  })
+
+  it("reads skills and the context estimate", async () => {
+    serve(json({ skills: [] }))
+    await client.skills("c1")
+    expect([last().method, last().path]).toEqual(["GET", "/api/v1/conversations/c1/skills"])
+    await client.context("c1")
+    expect(last().path).toBe("/api/v1/conversations/c1/context")
+    expectCookieOnly(last(), false)
+  })
+
+  it("opens the event stream with the last seq as Last-Event-ID", async () => {
+    serve(() => new Response("", { status: 200, headers: { "content-type": "text/event-stream" } }))
+    await client.events("c1", 41, new AbortController().signal)
+    expect([last().method, last().path, last().headers["last-event-id"], last().headers.accept]).toEqual(["GET", "/api/v1/conversations/c1/events", "41", "text/event-stream"])
+    expectCookieOnly(last(), false)
+    await client.events("c1", null, new AbortController().signal)
+    expect(last().headers["last-event-id"]).toBeUndefined()
+  })
+
+  it("offers none of nav's extra routes", () => {
+    expect([client.agents, client.upload, client.attachment]).toEqual([undefined, undefined, undefined])
+  })
+})
+
+describe("the cookie client's refusals", () => {
+  it("turns a problem's code into the error reason, with its message", async () => {
+    serve(json({ status: 409, title: "Conflict", code: "resume_required", errors: [{ code: "resume_required", path: "", message: "the conversation is stopped" }] }, 409))
+    const error = await client.send("c1", [{ type: "text", text: "x" }]).catch((e) => e)
+    expect(error).toBeInstanceOf(HttpError)
+    expect([error.status, error.reason, error.message]).toEqual([409, "resume_required", "the conversation is stopped"])
+  })
+
+  it("signs out on 401", async () => {
+    signedOut.mockClear()
+    serve(json({ status: 401, title: "Unauthorized", code: "unauthenticated", errors: [] }, 401))
+    const error = await client.list().catch((e) => e)
+    expect(error).toBeInstanceOf(HttpError)
+    expect(error.status).toBe(401)
+    expect(signedOut).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports an unreachable server as status 0", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network") }))
+    const error = await client.list().catch((e) => e)
+    expect([error instanceof HttpError, error.status]).toEqual([true, 0])
+  })
+})

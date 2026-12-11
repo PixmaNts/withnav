@@ -149,6 +149,15 @@ type PreparedAssignment = (
 );
 
 impl Service {
+    /// The settings a preparation reads: the pinned snapshot's, or `config.json` now.
+    pub(super) fn capture_settings(&self) -> Result<crate::settings::Settings, ServerError> {
+        if let Some(snapshot) = &self.preparation_snapshot {
+            return Ok(snapshot.settings.clone());
+        }
+        crate::settings::load(&self.config.config_dir)
+            .map_err(|e| ServerError::History(e.to_string()))
+    }
+
     pub(super) fn capture_preparation(
         &self,
         workspace: &Path,

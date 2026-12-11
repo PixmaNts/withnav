@@ -2563,6 +2563,15 @@ impl Service {
                 (workspace.to_path_buf(), alias.to_string(), editor)
             }
         };
+        // A host that checks every action never runs a root session under yolo: refused before
+        // the agents, the model catalogue or the model are read, so a session that never runs
+        // fetches and writes nothing. Checked again on the settings the preparation captures.
+        if child_policy.is_none()
+            && self.host.gate.is_some()
+            && matches!(self.capture_settings()?.yolo(), Ok(true))
+        {
+            return Err(ServerError::PermissionSkipRefused { mode: "yolo" });
+        }
         // The agent is chosen before anything is built or written: an unknown
         // agent fails a fresh session, an unavailable saved one fails the
         // resume, and neither leaves a row behind.
@@ -2571,8 +2580,8 @@ impl Service {
             .await;
         let captured = self.capture_preparation(&workspace)?;
         let settings = &captured.settings;
-        // A host that checks every action never runs a root session under yolo: refused before
-        // the model is resolved, so nothing is fetched or written for a session that never runs.
+        // The same refusal on the settings this preparation goes on with, in case `config.json`
+        // turned yolo on since the check above.
         if child_policy.is_none() && self.host.gate.is_some() && matches!(settings.yolo(), Ok(true))
         {
             return Err(ServerError::PermissionSkipRefused { mode: "yolo" });

@@ -1969,3 +1969,20 @@ async fn a_refusal_settled_at_resume_is_stored() {
         again.close_all().await;
     }
 }
+
+// Given a gated host with yolo on and a models.json that cannot be read
+// When a conversation is started
+// Then the start is refused for yolo, before the catalogue is read
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn yolo_is_refused_before_the_catalogue_is_read() {
+    let env = TestEnv::new();
+    let provider = spawn_capturing_provider(vec![]).await;
+    let cfg = controlled_config(&env, &provider.url, &[]);
+    let mut settings = withnav::settings::load(&cfg.config_dir).unwrap();
+    settings.set_dotted("yolo", json!(true));
+    withnav::settings::save(&cfg.config_dir, &settings).unwrap();
+    std::fs::write(cfg.models_path.clone().unwrap(), "{not json").unwrap();
+    let svc = service(cfg, Some(gated(&["read"], Some(Arc::new(Gate::default())))));
+    skip_refused(svc.create_session(&env.ws, None, false).await, "yolo");
+    svc.close_all().await;
+}

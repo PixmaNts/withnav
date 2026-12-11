@@ -40,8 +40,8 @@ enum Commands {
         #[arg(long, conflicts_with = "url")]
         revoke_all: bool,
     },
-    /// Write demonstration tasks, one pending card and two workflows into an explicit --home
-    /// made for the demo, and run one demonstration event through both workflows. Refused for
+    /// Write demonstration tasks, two workflows and the synthetic invoice kind into an explicit
+    /// --home made for the demo, and run one demonstration event through both workflows. Refused for
     /// a home that already holds other data and is not marked as a demo home, and while `serve`
     /// runs on that home.
     SeedDemo,

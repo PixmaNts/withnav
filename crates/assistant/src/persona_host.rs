@@ -663,7 +663,7 @@ mod tests {
         host.close().await;
         std::fs::write(
             crate::personas::definition_file(&dirs.personas_dir, Persona::Budget),
-            json!({"id":"budget","contract":"Count twice.","tools":["ask"],"mcp":[]}).to_string(),
+            "---\ndescription: Counts\ntools:\n  ask: true\n---\nCount twice.\n",
         )
         .unwrap();
         let host = PersonaHost::start(&dirs, None, &engine).unwrap();
@@ -693,11 +693,11 @@ mod tests {
         std::fs::create_dir_all(checkout.join(".git")).unwrap();
         let ops = crate::personas::definition_file(&dirs.personas_dir, Persona::Ops);
         for text in [
-            json!({"id":"ops","contract":"Plan.","tools":["edit"],"mcp":[]}),
-            json!({"id":"ops","contract":"Plan.","tools":[],"mcp":[],"root":checkout.join("ops")}),
+            "---\ntools:\n  edit: true\n---\nPlan.".to_owned(),
+            format!("---\nroot: {}\n---\nPlan.", checkout.join("ops").display()),
         ] {
             std::fs::create_dir_all(&dirs.personas_dir).unwrap();
-            std::fs::write(&ops, text.to_string()).unwrap();
+            std::fs::write(&ops, &text).unwrap();
             let Err(HostError::Definition(error)) = PersonaHost::start(&dirs, None, &engine) else {
                 panic!("{text} was accepted");
             };

@@ -1,11 +1,12 @@
 //! The persona roster: the closed set of personas, and each conversational persona's definition
 //! (contract, native tools, MCP grants, working root), read from the owner's configuration.
 //!
-//! A conversational persona is defined by `<personas_dir>/<id>.json`. The built-in definitions
-//! are embedded in the binary and written there only when the file is absent: an edit by the
-//! owner is never overwritten, and applies at the next start. A definition is strict: an unknown
-//! field, an id other than the file's, a tool no persona may hold or an invalid MCP pair refuses
-//! the start, naming the file and the field.
+//! A conversational persona is an agent: it is defined by `<personas_dir>/<id>.md`, a WithNav
+//! agent file (see [`Definition`]). The built-in definitions are embedded in the binary and
+//! written there only when the file is absent: an edit by the owner is never overwritten, and
+//! applies at the next start. A definition is strict: an unknown header key, an unknown tool
+//! name, a tool no persona may hold or an invalid MCP pair refuses the start, naming the file and
+//! the field.
 //!
 //! Each conversational persona's composition is run by its own session service
 //! ([`crate::persona_host`]), so one persona's contract and tool ceiling never apply to another's
@@ -66,16 +67,16 @@ impl Persona {
 pub const BUILTIN: [(Persona, &str); 4] = [
     (
         Persona::Coordinator,
-        include_str!("../assets/personas/coordinator.json"),
+        include_str!("../assets/personas/coordinator.md"),
     ),
     (
         Persona::Budget,
-        include_str!("../assets/personas/budget.json"),
+        include_str!("../assets/personas/budget.md"),
     ),
-    (Persona::Ops, include_str!("../assets/personas/ops.json")),
+    (Persona::Ops, include_str!("../assets/personas/ops.md")),
     (
         Persona::Shopper,
-        include_str!("../assets/personas/shopper.json"),
+        include_str!("../assets/personas/shopper.md"),
     ),
 ];
 
@@ -149,17 +150,22 @@ impl McpGrant {
     }
 }
 
-/// A conversational persona's definition, as `<personas_dir>/<id>.json` holds it: its contract,
-/// the native tools it may use (`tools`), the MCP tools (`mcp`), and the folder it works in
-/// (`root`, absolute; `<persona_roots>/<id>` when absent). Nothing else reaches its sessions.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A conversational persona's definition. Persona = agent: `<personas_dir>/<id>.md` is a WithNav
+/// agent file, read by the harness's own parser ([`AgentDefinition::from_file_text`]): its
+/// header's `description`, `model`, `mode` (primary only), `access` and `tools` map mean what
+/// they mean for a nav agent, `tools` granting the names set to `true`; its body is the
+/// persona's contract. Two header keys are the persona's own: `mcp`, a list of
+/// `{server, tool}` pairs, and `root`, the absolute folder it works in
+/// (`<persona_roots>/<id>` when absent). Nothing else reaches its sessions.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Definition {
-    pub id: String,
+    /// The persona's agent, as its file defines it, with the decision protocol as its prompt.
+    pub agent: AgentDefinition,
+    /// The file's body: the first system message of the persona's sessions.
     pub contract: String,
+    /// The native tools the file grants, in name order.
     pub tools: Vec<String>,
     pub mcp: Vec<McpGrant>,
-    #[serde(default)]
     pub root: Option<PathBuf>,
 }
 
@@ -184,7 +190,7 @@ impl DefinitionError {
 }
 
 /// The conversational personas' definitions, as read at the start.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Roster {
     definitions: BTreeMap<Persona, Definition>,
 }
@@ -195,7 +201,7 @@ impl Roster {
         let definitions = BUILTIN
             .iter()
             .map(|(persona, text)| {
-                let file = PathBuf::from(format!("{}.json", persona.id()));
+                let file = PathBuf::from(format!("{}.md", persona.id()));
                 let definition = parse(*persona, &file, text)
                     .unwrap_or_else(|e| panic!("a built-in definition is valid: {e}"));
                 (*persona, definition)
@@ -204,9 +210,9 @@ impl Roster {
         Self { definitions }
     }
 
-    /// Reads `<personas_dir>/<id>.json` for every conversational persona, first writing the
-    /// built-in definition of any that is absent (never over an existing file). A `.json` file
-    /// of no conversational persona refuses the start too: it would be mistaken for a working
+    /// Reads `<personas_dir>/<id>.md` for every conversational persona, first writing the
+    /// built-in definition of any that is absent (never over an existing file). A `.md` file of
+    /// no conversational persona refuses the start too: it would be mistaken for a working
     /// definition.
     pub fn load(personas_dir: &Path) -> Result<Self, DefinitionError> {
         let io = |path: &Path, error: std::io::Error| {
@@ -232,7 +238,7 @@ impl Roster {
         for entry in std::fs::read_dir(personas_dir).map_err(|e| io(personas_dir, e))? {
             let path = entry.map_err(|e| io(personas_dir, e))?.path();
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if path.extension().is_some_and(|e| e == "json")
+            if path.extension().is_some_and(|e| e == "md")
                 && Persona::conversational(stem).is_none()
             {
                 return Err(DefinitionError::new(
@@ -370,24 +376,24 @@ impl Roster {
         persona: Persona,
         grants: Arc<dyn PersonaGrants>,
     ) -> Arc<HostComposition> {
-        let (contract, prompt) = match self.definition(persona) {
-            Some(definition) => (definition.contract.clone(), DECISION_PROTOCOL.to_owned()),
+        let (contract, agent) = match self.definition(persona) {
+            Some(definition) => (definition.contract.clone(), definition.agent.clone()),
             None => (
                 EXTRACTION_CONTRACT.to_owned(),
-                EXTRACTION_CONTRACT.to_owned(),
+                AgentDefinition {
+                    id: AgentId::parse(persona.id()).expect("a persona id is a valid agent id"),
+                    description: EXTRACTION_CONTRACT.to_owned(),
+                    mode: AgentMode::Primary,
+                    prompt: EXTRACTION_CONTRACT.to_owned(),
+                    model: None,
+                    tools: Default::default(),
+                    access: AgentAccess::Full,
+                    source: AgentSource::Builtin,
+                    extra: Default::default(),
+                },
             ),
         };
-        let agents = Agents::from_definitions([AgentDefinition {
-            id: AgentId::parse(persona.id()).expect("a persona id is a valid agent id"),
-            description: contract.clone(),
-            mode: AgentMode::Primary,
-            prompt,
-            model: None,
-            tools: Default::default(),
-            access: AgentAccess::Full,
-            source: AgentSource::Builtin,
-            extra: Default::default(),
-        }]);
+        let agents = Agents::from_definitions([agent]);
         profile::compose(
             &contract,
             ToolCeiling::Only(self.granted(persona)),
@@ -403,52 +409,89 @@ impl PersonaGrants for Roster {
     }
 }
 
-/// `<personas_dir>/<id>.json`.
+/// `<personas_dir>/<id>.md`.
 pub fn definition_file(personas_dir: &Path, persona: Persona) -> PathBuf {
-    personas_dir.join(format!("{}.json", persona.id()))
+    personas_dir.join(format!("{}.md", persona.id()))
 }
 
 /// `text` as `persona`'s definition from `file`, refused when anything in it is not allowed.
+/// The harness parses the agent file; the persona's rules are checked on top: a tool name must
+/// be one the harness's sessions can be offered, or an engine tool in the Coordinator's file
+/// (anything else is a typo), and the granted names must not be excluded or file tools.
 fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, DefinitionError> {
     let refused = |field: &str, reason: String| DefinitionError::new(file, Some(field), reason);
-    let definition: Definition =
-        serde_json::from_str(text).map_err(|e| DefinitionError::new(file, None, e.to_string()))?;
-    if definition.id != persona.id() {
+    if text.len() > withnav_harness::agent::definitions::MAX_FILE_BYTES {
+        return Err(DefinitionError::new(file, None, "the file is too large"));
+    }
+    let mut agent = AgentDefinition::from_file_text(persona.id(), text, AgentSource::Builtin)
+        .map_err(|e| DefinitionError::new(file, None, e))?;
+    match agent.mode {
+        AgentMode::Subagent => {
+            return Err(refused("mode", "a persona is a primary agent".into()));
+        }
+        AgentMode::All | AgentMode::Primary => agent.mode = AgentMode::Primary,
+    }
+    let mut extra = std::mem::take(&mut agent.extra);
+    let mcp: Vec<McpGrant> = match extra.remove("mcp") {
+        None => Vec::new(),
+        Some(value) => serde_json::from_value(value).map_err(|e| refused("mcp", e.to_string()))?,
+    };
+    let root: Option<PathBuf> = extra
+        .remove("root")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| refused("root", e.to_string()))?;
+    if let Some(key) = extra.keys().next() {
         return Err(refused(
-            "id",
-            format!(
-                "{:?} differs from the file's persona {:?}",
-                definition.id,
-                persona.id()
-            ),
+            key,
+            "not a persona header field; the fields are description, model, mode, access, \
+             tools, mcp and root"
+                .into(),
         ));
     }
-    if definition.contract.trim().is_empty() {
-        return Err(refused("contract", "the contract is empty".into()));
+    let contract = std::mem::replace(&mut agent.prompt, DECISION_PROTOCOL.to_owned());
+    if contract.trim().is_empty() {
+        return Err(refused(
+            "body",
+            "the body, the persona's contract, is empty".into(),
+        ));
     }
-    let mut names = BTreeSet::new();
-    for name in &definition.tools {
-        let why = if EXCLUDED_TOOLS.contains(&name.as_str()) {
+    let harness = withnav_harness::session::native_tool_names();
+    let engine: Vec<&str> = crate::engine_tools::READS
+        .into_iter()
+        .chain(crate::engine_tools::WRITES)
+        .collect();
+    let mut tools = Vec::new();
+    for (name, granted) in &agent.tools {
+        let why = if name.starts_with("mcp__") {
+            Some(format!(
+                "{name}: an MCP tool is granted in \"mcp\" as a server and tool pair"
+            ))
+        } else if engine.contains(&name.as_str()) {
+            (persona != Persona::Coordinator)
+                .then(|| format!("{name} is an engine tool, granted to the Coordinator only"))
+        } else if !harness.iter().any(|tool| tool == name) {
+            Some(format!("unknown tool {name:?}"))
+        } else if !granted {
+            None
+        } else if EXCLUDED_TOOLS.contains(&name.as_str()) {
             Some(format!("{name} is never granted to a persona"))
         } else if FILE_TOOLS.contains(&name.as_str()) {
             Some(format!(
                 "{name} cannot be granted yet: file tools are not confined to the persona's root"
             ))
-        } else if name.starts_with("mcp__") {
-            Some(format!(
-                "{name}: an MCP tool is granted in \"mcp\" as a server and tool pair"
-            ))
-        } else if name.is_empty() || !names.insert(name.as_str()) {
-            Some(format!("{name:?} is empty or listed twice"))
         } else {
             None
         };
         if let Some(why) = why {
             return Err(refused("tools", why));
         }
+        if *granted {
+            tools.push(name.clone());
+        }
     }
     let mut wires = BTreeSet::new();
-    for grant in &definition.mcp {
+    for grant in &mcp {
         if let Some(why) = grant.invalid() {
             return Err(refused("mcp", why));
         }
@@ -459,7 +502,7 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
             ));
         }
     }
-    if let Some(root) = &definition.root
+    if let Some(root) = &root
         && (!root.is_absolute()
             || root
                 .components()
@@ -470,7 +513,13 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
             format!("{} must be an absolute path without '..'", root.display()),
         ));
     }
-    Ok(definition)
+    Ok(Definition {
+        agent,
+        contract,
+        tools,
+        mcp,
+        root,
+    })
 }
 
 /// How a conversational persona reports an action it may not take. Every persona of this
@@ -517,7 +566,11 @@ mod tests {
             } else {
                 &[]
             };
-            assert_eq!(definition.tools, expected, "{persona:?}");
+            let mut sorted = expected.to_vec();
+            sorted.sort_unstable();
+            assert_eq!(definition.tools, sorted, "{persona:?}");
+            assert_eq!(definition.agent.mode, AgentMode::Primary);
+            assert_eq!(definition.agent.prompt, DECISION_PROTOCOL);
             assert_eq!(definition.root, None, "{persona:?}");
             let search: &[&str] = if persona == Persona::Shopper {
                 &["mcp__searxng__searxng_web_search"]
@@ -584,7 +637,7 @@ mod tests {
             );
         }
         let budget = definition_file(&personas, Persona::Budget);
-        let edited = r#"{"id":"budget","contract":"Count.","tools":["ask"],"mcp":[]}"#;
+        let edited = "---\ndescription: Counts\ntools:\n  ask: true\n  skill: false\n---\nCount.\n";
         std::fs::write(&budget, edited).unwrap();
         let roster = Roster::load(&personas).unwrap();
         assert_eq!(std::fs::read_to_string(&budget).unwrap(), edited);
@@ -598,65 +651,54 @@ mod tests {
         );
     }
 
-    // Given definitions with an unknown field, a foreign id, an excluded or file tool, an MCP
-    //   tool among native ones, an invalid or repeated MCP pair, a relative root, and a
-    //   definition file of no persona
+    /// An Ops agent file with `header` lines added to its header.
+    fn ops(header: &str) -> String {
+        format!("---\ndescription: Plans\n{header}\n---\nPlan.\n")
+    }
+
+    // Given agent files with an unknown header key, a subagent mode, an empty body, a tool name
+    //   the harness does not know, an engine tool outside the Coordinator, an excluded or file
+    //   tool, an MCP tool among native ones, an invalid or repeated MCP pair, a relative root,
+    //   a malformed header, and a definition file of no persona
     // When the roster loads
     // Then each refuses the start, naming the file and the field
     #[test]
     fn an_invalid_definition_refuses_naming_file_and_field() {
-        let ok = |extra: serde_json::Value| {
-            let mut base = serde_json::json!({"id":"ops","contract":"Plan.","tools":[],"mcp":[]});
-            base.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            base.to_string()
-        };
         let cases = [
-            (ok(serde_json::json!({"model": "x"})), "model"),
-            (ok(serde_json::json!({"id": "budget"})), "id"),
-            (ok(serde_json::json!({"contract": " "})), "contract"),
-            (ok(serde_json::json!({"tools": ["bash"]})), "tools"),
+            (ops("scope: x"), "scope"),
+            (ops("mode: subagent"), "mode"),
+            ("---\ndescription: Plans\n---\n \n".to_owned(), "body"),
+            (ops("tools:\n  bsh: true"), "unknown tool"),
+            (ops("tools:\n  Read: false"), "unknown tool"),
+            (ops("tools:\n  tasks_read: true"), "Coordinator only"),
+            (ops("tools:\n  bash: true"), "never granted"),
+            (ops("tools:\n  fetch: true"), "never granted"),
+            (ops("tools:\n  request_secret: true"), "never granted"),
+            (ops("tools:\n  session_attach: true"), "never granted"),
+            (ops("tools:\n  write: true"), "file tools"),
+            (ops("tools:\n  read: true"), "file tools"),
+            (ops("tools:\n  glob: true"), "file tools"),
+            (ops("tools:\n  grep: true"), "file tools"),
+            (ops("tools:\n  edit: true"), "file tools"),
             (
-                ok(serde_json::json!({"tools": ["request_secret"]})),
+                ops("tools:\n  mcp__searxng__searxng_web_search: true"),
                 "tools",
             ),
+            (ops("mcp:\n  - server: Sear\n    tool: x"), "mcp"),
+            (ops("mcp:\n  - server: a__b\n    tool: x"), "mcp"),
+            (ops("mcp:\n  - server: s\n    tool: x y"), "mcp"),
             (
-                ok(serde_json::json!({"tools": ["session_attach"]})),
-                "tools",
-            ),
-            (ok(serde_json::json!({"tools": ["write"]})), "tools"),
-            (ok(serde_json::json!({"tools": ["read"]})), "tools"),
-            (ok(serde_json::json!({"tools": ["glob"]})), "tools"),
-            (
-                ok(serde_json::json!({"tools": ["mcp__searxng__searxng_web_search"]})),
-                "tools",
-            ),
-            (
-                ok(serde_json::json!({"mcp": [{"server": "Sear", "tool": "x"}]})),
+                ops("mcp:\n  - server: a\n    tool: _b\n  - server: a_\n    tool: b"),
                 "mcp",
             ),
             (
-                ok(serde_json::json!({"mcp": [{"server": "a__b", "tool": "x"}]})),
-                "mcp",
-            ),
-            (
-                ok(serde_json::json!({"mcp": [{"server": "s", "tool": "x y"}]})),
-                "mcp",
-            ),
-            (
-                ok(
-                    serde_json::json!({"mcp": [{"server": "a", "tool": "_b"}, {"server": "a_", "tool": "b"}]}),
-                ),
-                "mcp",
-            ),
-            (
-                ok(serde_json::json!({"mcp": [{"server": "s", "tool": "x", "scope": 1}]})),
+                ops("mcp:\n  - server: s\n    tool: x\n    scope: 1"),
                 "scope",
             ),
-            (ok(serde_json::json!({"root": "relative/ops"})), "root"),
-            (ok(serde_json::json!({"root": "/a/../b"})), "root"),
-            ("{".to_owned(), "ops.json"),
+            (ops("root: relative/ops"), "root"),
+            (ops("root: /a/../b"), "root"),
+            ("---\ntools: [\n---\nPlan.".to_owned(), "ops.md"),
+            ("Plan, with no header.".to_owned(), "ops.md"),
         ];
         for (text, field) in cases {
             let dir = tempfile::tempdir().unwrap();
@@ -665,13 +707,45 @@ mod tests {
             let error = Roster::load(dir.path()).unwrap_err();
             assert_eq!(error.file, file, "{text}");
             let shown = error.to_string();
-            assert!(shown.contains("ops.json"), "{shown}");
+            assert!(shown.contains("ops.md"), "{shown}");
             assert!(shown.contains(field), "{text}: {shown}");
         }
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("mail-extraction.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("mail-extraction.md"), "---\n---\nx").unwrap();
         let error = Roster::load(dir.path()).unwrap_err().to_string();
-        assert!(error.contains("mail-extraction.json"), "{error}");
+        assert!(error.contains("mail-extraction.md"), "{error}");
+    }
+
+    // Given agent files using nav's header: a model, read-only access, a tool set to false,
+    //   and the Coordinator's engine tools
+    // When the roster loads
+    // Then they mean what they mean for a nav agent, and only `true` tools are granted
+    #[test]
+    fn a_definition_is_read_as_a_nav_agent_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            definition_file(dir.path(), Persona::Ops),
+            ops("model: local/qwen\naccess: read-only\ntools:\n  ask: true\n  skill: false"),
+        )
+        .unwrap();
+        let roster = Roster::load(dir.path()).unwrap();
+        let ops = roster.definition(Persona::Ops).unwrap();
+        assert_eq!(ops.agent.model.as_deref(), Some("local/qwen"));
+        assert_eq!(ops.agent.access, AgentAccess::ReadOnly);
+        assert_eq!(ops.tools, ["ask"]);
+        assert_eq!(ops.contract, "Plan.");
+        let host = roster.composition(Persona::Ops, Arc::new(roster.clone()));
+        assert_eq!(host.tools, ToolCeiling::only(["ask"]));
+        assert_eq!(
+            host.agents
+                .as_ref()
+                .unwrap()
+                .get("ops")
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("local/qwen")
+        );
     }
 
     // Given a home whose definitions name roots
@@ -694,8 +768,10 @@ mod tests {
         let budget = definition_file(&dirs.personas_dir, Persona::Budget);
         let elsewhere = base.join("notes/budget");
         let with_root = |root: &Path| {
-            serde_json::json!({"id":"budget","contract":"Count.","tools":[],"mcp":[],"root":root})
-                .to_string()
+            format!(
+                "---\ndescription: Counts\nroot: {}\n---\nCount.\n",
+                root.display()
+            )
         };
         std::fs::write(&budget, with_root(&elsewhere)).unwrap();
         let roots = Roster::load(&dirs.personas_dir)

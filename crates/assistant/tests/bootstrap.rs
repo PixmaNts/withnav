@@ -435,7 +435,7 @@ fn health_seeds_the_definitions_once_and_keeps_the_owners_edits() {
     for id in ["coordinator", "budget", "ops", "shopper"] {
         assert_eq!(
             report["personas"][id],
-            json!({"definition": definitions.join(format!("{id}.json")), "root": home.join("personas").join(id)})
+            json!({"definition": definitions.join(format!("{id}.md")), "root": home.join("personas").join(id)})
         );
         #[cfg(unix)]
         {
@@ -450,8 +450,8 @@ fn health_seeds_the_definitions_once_and_keeps_the_owners_edits() {
     let (output, _) = health(&user, Some(&home));
     assert!(output.status.success(), "{output:?}");
     assert_eq!(tree(&definitions), seeded);
-    let ops = definitions.join("ops.json");
-    let edited = r#"{"id":"ops","contract":"Plan the week.","tools":[],"mcp":[]}"#;
+    let ops = definitions.join("ops.md");
+    let edited = "---\ndescription: Plans\n---\nPlan the week.\n";
     std::fs::write(&ops, edited).unwrap();
     let (output, _) = health(&user, Some(&home));
     assert!(output.status.success(), "{output:?}");
@@ -477,8 +477,8 @@ fn assistant_json_and_a_definition_move_the_persona_folders() {
     std::fs::create_dir_all(moved.join("defs")).unwrap();
     let own = user.home.join("budget-notes");
     std::fs::write(
-        moved.join("defs/budget.json"),
-        json!({"id":"budget","contract":"Count.","tools":[],"mcp":[],"root":own}).to_string(),
+        moved.join("defs/budget.md"),
+        format!("---\nroot: {}\n---\nCount.\n", own.display()),
     )
     .unwrap();
     let (output, report) = health(&user, Some(&home));
@@ -489,7 +489,7 @@ fn assistant_json_and_a_definition_move_the_persona_folders() {
         report["personas"]["ops"]["root"],
         json!(moved.join("work/ops"))
     );
-    assert!(moved.join("defs/coordinator.json").is_file());
+    assert!(moved.join("defs/coordinator.md").is_file());
     assert!(!home.join("config/personas").exists());
     assert!(!home.join("personas").exists());
 }
@@ -505,18 +505,21 @@ fn an_invalid_definition_or_root_refuses_the_start_naming_its_file() {
     std::fs::create_dir_all(checkout.join(".git")).unwrap();
     for (file, text) in [
         (
-            "config/personas/ops.json",
-            json!({"id":"ops","contract":"Plan.","tools":["write"],"mcp":[]}),
+            "config/personas/ops.md",
+            "---\ntools:\n  write: true\n---\nPlan.".to_owned(),
         ),
         (
-            "config/personas/ops.json",
-            json!({"id":"ops","contract":"Plan.","tools":[],"mcp":[],"root": "HOME/personas/budget/ops"}),
+            "config/personas/ops.md",
+            "---\nroot: HOME/personas/budget/ops\n---\nPlan.".to_owned(),
         ),
         (
-            "config/personas/ops.json",
-            json!({"id":"ops","contract":"Plan.","tools":[],"mcp":[],"root": checkout.join("ops")}),
+            "config/personas/ops.md",
+            format!("---\nroot: {}\n---\nPlan.", checkout.join("ops").display()),
         ),
-        ("config/assistant.json", json!({"personas": "/elsewhere"})),
+        (
+            "config/assistant.json",
+            json!({"personas": "/elsewhere"}).to_string(),
+        ),
     ] {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join(file);

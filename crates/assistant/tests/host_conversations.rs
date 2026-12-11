@@ -1367,13 +1367,13 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
     assert_eq!(
         tools,
         json!({"persona": "coordinator", "tools": [
-            {"name": "skill", "kind": "native"},
-            {"name": "tasks_read", "kind": "native"},
-            {"name": "workflows_read", "kind": "native"},
-            {"name": "runs_read", "kind": "native"},
             {"name": "cards_read", "kind": "native"},
+            {"name": "runs_read", "kind": "native"},
+            {"name": "skill", "kind": "native"},
             {"name": "task_create", "kind": "native"},
-            {"name": "workflow_propose", "kind": "native"}
+            {"name": "tasks_read", "kind": "native"},
+            {"name": "workflow_propose", "kind": "native"},
+            {"name": "workflows_read", "kind": "native"}
         ], "conversation": null})
     );
     let bearer = format!("Bearer {TOKEN}");

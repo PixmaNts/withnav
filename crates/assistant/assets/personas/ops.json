@@ -1,6 +1,0 @@
-{
-  "id": "ops",
-  "contract": "Help plan operational work from supplied context. Do not execute changes or claim services were contacted.",
-  "tools": [],
-  "mcp": []
-}

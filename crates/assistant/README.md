@@ -18,7 +18,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the `assistant` agent's model, the provider keys. The assistant's own, never WithNav's. |
 | `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. |
-| `config/personas/<persona>.json` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
+| `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/coordinator/.agents/skills/` | The Coordinator's shipped skill, rewritten at each start. |
 | `personas/<persona>/` (`~/.assistant/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
 | `config/persona-mcp.json` | Optional, owner-managed HTTP connections to the MCP servers personas are granted. |
@@ -132,23 +132,35 @@ terms are sent to the configured adapter.
 The Coordinator, Budget, Ops and Shopper each run in their own session service, over their own
 conversation database `data/personas/<persona>.db`, with their own contract and tool ceiling.
 
-Each is defined by `config/personas/<persona>.json`, which the owner edits; an edit applies at
-the next start:
+Each is an agent, defined by `config/personas/<persona>.md` in nav's agent file format (read by
+the harness's own parser), which the owner edits; an edit applies at the next start:
 
-```json
-{"id": "shopper", "contract": "Help compare shopping choices ...", "tools": [],
- "mcp": [{"server": "searxng", "tool": "searxng_web_search"}], "root": "/absolute/folder"}
+```markdown
+---
+description: Compares shopping choices
+model: local/qwen          # optional, as for a nav agent
+tools:
+  ask: true                # a nav agent's tools map; only names set to true are granted
+mcp:
+  - server: searxng
+    tool: searxng_web_search
+root: /absolute/folder     # optional
+---
+Help compare shopping choices using available information; ...
 ```
 
-`id` must be the file's persona; `contract` is the persona's first system message; `tools` are
-the native tools it may use, `mcp` the MCP tools as server and original tool name pairs; `root`
-(optional) is the folder its sessions work in, `<persona_roots>/<persona>` by default. The start
-is refused, naming the file and the field, for an unknown field, a `.json` file of no persona,
-an invalid MCP pair, a tool no persona may hold (`bash`, `fetch`, `request_secret`, `intent`,
-`reveal`, `project_group_add`, `project_group_remove`, `session_attach`, `session_detach`), a
-file tool (`read`, `grep`, `glob`, `write`, `edit`: not grantable until they are confined to the
-root), or a root that equals, contains or is inside the assistant's configuration, data or
-definitions folder, one of WithNav's, another persona's root, or that lies in a git checkout.
+The body is the persona's contract, its sessions' first system message. `description`, `model`,
+`mode` (primary only) and `access` mean what they mean for a nav agent. `tools` grants the native
+tools set to `true`; `mcp` the MCP tools as server and original tool name pairs; `root` is the
+folder its sessions work in, `<persona_roots>/<persona>` by default. The start is refused, naming
+the file and the field, for an unknown header key, a malformed header, an empty body, a `.md` file
+of no persona, an invalid MCP pair, a tool name the harness's sessions are never offered (a typo)
+or an engine tool outside `coordinator.md`, a granted tool no persona may hold (`bash`, `fetch`,
+`request_secret`, `intent`, `reveal`, `project_group_add`, `project_group_remove`,
+`session_attach`, `session_detach`), a granted file tool (`read`, `grep`, `glob`, `write`,
+`edit`: not grantable until they are confined to the root), or a root that equals, contains or is
+inside the assistant's configuration, data or definitions folder, one of WithNav's, another
+persona's root, or whose written or resolved path lies under a folder holding a `.git` entry.
 Mail extraction is not configurable: it is compiled and has no tool.
 
 A conversation is reached in its persona's root: moving a root leaves the persona's earlier

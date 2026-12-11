@@ -279,6 +279,22 @@ describe("engine host", () => {
     await waitFor(() => expect(reads()).toBeGreaterThan(before))
   })
 
+  it("offers Terminer only on a task to do or blocked", async () => {
+    const host = engineHost({ paired: true })
+    const board = [
+      { ...TASKS[0], id: "t-todo", title: "À faire" },
+      { ...TASKS[0], id: "t-blocked", title: "Bloquée là", state: "blocked" },
+      { ...TASKS[0], id: "t-waiting", title: "En attente là", state: "waiting" },
+      { ...TASKS[0], id: "t-running", title: "En cours là", state: "running" },
+    ]
+    serve((c) => (c.path.startsWith("/api/v1/tasks?") ? { status: 200, body: { items: board, watermark: 0 } } : host(c)))
+    await open("taches")
+    expect(await screen.findByRole("button", { name: "Terminer « À faire »" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Terminer « Bloquée là »" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Terminer « En attente là »" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Terminer « En cours là »" })).toBeNull()
+  })
+
   it("says a task that moved since the last read was not finished, and reads the board again", async () => {
     const host = engineHost({ paired: true })
     serve((c) => (c.method === "POST" && c.path.endsWith("/done") ? { status: 412, problem: "task_changed" } : host(c)))

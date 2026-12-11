@@ -184,3 +184,43 @@ describe("the cookie client's refusals", () => {
     expect([error instanceof HttpError, error.status]).toEqual([true, 0])
   })
 })
+
+describe("the event stream", () => {
+  const card = (tool: string) => ({ seq: 4, kind: "permission.requested", payload: { request_id: `r-${tool}`, tool, always_label: `Always (global): ${tool} *` } })
+  const chunked = (text: string, at: number[]) => {
+    const bytes = new TextEncoder().encode(text)
+    const cuts = [0, ...at, bytes.length]
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i + 1 < cuts.length; i++) controller.enqueue(bytes.slice(cuts[i], cuts[i + 1]))
+        controller.close()
+      },
+    })
+  }
+
+  it("removes Always from the card of an engine write and leaves every other frame as it was", async () => {
+    const frames = [
+      `id: 3\ndata: ${JSON.stringify({ seq: 3, kind: "turn.start", payload: { turn_id: "t" } })}\n\n`,
+      `id: 4\ndata: ${JSON.stringify(card("task_create"))}\n\n`,
+      `id: 5\ndata: ${JSON.stringify({ ...card("tasks_read"), seq: 5 })}\n\n`,
+    ].join("")
+    // Cut inside the frames' lines, the write's data line among them.
+    serve(() => new Response(chunked(frames, [40, 90, 133]), { status: 200, headers: { "content-type": "text/event-stream" } }))
+    const response = await client.events("c1", 2, new AbortController().signal)
+    expect(last().path).toBe("/api/v1/personas/coordinator/conversations/c1/events")
+    expect(last().headers["last-event-id"]).toBe("2")
+    const text = await response.text()
+    const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)))
+    expect(data.map((e) => e.kind)).toEqual(["turn.start", "permission.requested", "permission.requested"])
+    expect(data[1].payload).toEqual({ request_id: "r-task_create", tool: "task_create" })
+    expect(data[2].payload.always_label).toBe("Always (global): tasks_read *")
+    expect(text).toBe(frames.replace(`,"always_label":"Always (global): task_create *"`, ""))
+  })
+
+  it("passes a refused stream through untouched", async () => {
+    serve(json({ code: "not_found" }, 404))
+    const response = await client.events("c1", null, new AbortController().signal)
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ code: "not_found" })
+  })
+})

@@ -55,6 +55,47 @@ async function request<T>(onUnauthorized: () => void, method: string, path: stri
   return parsed as T
 }
 
+/**
+ * The engine writes a permission card allows once only (`WRITES` in crates/assistant/src/engine_tools.rs): the server
+ * answers a lasting decision on them `409 permission_once_only`, since an Always rule would let every later write pass
+ * without the owner. Their cards therefore do not offer Always.
+ */
+export const ONCE_ONLY_TOOLS: readonly string[] = ["task_create"]
+
+/** One SSE line, with Always removed from the card of a once-only tool; any other line as it came. */
+function withoutAlways(line: string): string {
+  if (!line.startsWith("data:")) return line
+  try {
+    const event: unknown = JSON.parse(line.slice(5))
+    if (!isObject(event) || event.kind !== "permission.requested" || !isObject(event.payload)) return line
+    const payload = event.payload
+    if (typeof payload.tool !== "string" || !ONCE_ONLY_TOOLS.includes(payload.tool) || !("always_label" in payload)) return line
+    delete payload.always_label
+    return `data: ${JSON.stringify(event)}`
+  } catch { return line }
+}
+
+/** `response`'s event stream, line by line through `withoutAlways`; a refusal passes untouched. */
+export function withoutLastingChoice(response: Response): Response {
+  if (!response.ok || !response.body) return response
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  let rest = ""
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      rest += decoder.decode(chunk, { stream: true })
+      const lines = rest.split("\n")
+      rest = lines.pop() ?? ""
+      if (lines.length > 0) controller.enqueue(encoder.encode(lines.map(withoutAlways).join("\n") + "\n"))
+    },
+    flush(controller) {
+      rest += decoder.decode()
+      if (rest) controller.enqueue(encoder.encode(withoutAlways(rest)))
+    },
+  }))
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers })
+}
+
 /** The personas the host serves, in roster order. */
 export const listPersonas = (onUnauthorized: () => void) =>
   request<{ personas?: PersonaEntry[] }>(onUnauthorized, "GET", PERSONAS).then((b) => b.personas ?? [])
@@ -95,7 +136,7 @@ export function assistantSessionClient(persona: string, onUnauthorized: () => vo
     events: (id, lastSeq, signal) => {
       const headers: Record<string, string> = { accept: "text/event-stream" }
       if (lastSeq !== null) headers["last-event-id"] = String(lastSeq)
-      return fetch(`${one(id)}/events`, { credentials: "same-origin", headers, signal })
+      return fetch(`${one(id)}/events`, { credentials: "same-origin", headers, signal }).then(withoutLastingChoice)
     },
     onUnauthorized,
     // The personas' conversations have no bypass mode.

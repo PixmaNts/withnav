@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { ITEMS, Page, useScreen, type ScreenId } from "../app"
 import { Callout, H1, H2, Loading, Observed, Pill, plural } from "../ui"
-import { EngineError, closed, finishTask, listCards, listTasks, logout, shown, type EngineCard, type EngineTask } from "./api"
+import { EngineError, closed, finishTask, finishable, listCards, listTasks, logout, shown, type EngineCard, type EngineTask } from "./api"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 
@@ -189,7 +189,7 @@ function EngineTaskCard({ task, onFinish }: { task: EngineTask; onFinish?: (task
       <Title task={task} />
       {task.description && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{task.description}</p>}
       <p className="m-0 text-meta text-muted-foreground">Pour {assigneeFr(task)} · créée par {creatorFr(task)}{due && <> · échéance {due}</>}</p>
-      {onFinish && !closed(task) && (
+      {onFinish && finishable(task) && (
         <Button variant="outline" size="sm" className="self-start" aria-label={`Terminer « ${task.title} »`} onClick={() => onFinish(task)}>
           <CheckIcon aria-hidden />Terminer
         </Button>

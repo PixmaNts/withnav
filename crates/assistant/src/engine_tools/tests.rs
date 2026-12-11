@@ -410,6 +410,52 @@ async fn a_large_card_still_shows_its_decision() {
     }
 }
 
+// Given a pending card for a workflow whose id alone (32 KiB, a valid id) exceeds a result
+// When the model reads the cards as a list and the card by its id
+// Then both reads succeed, with the card id, its state and version whole and the target bounded
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_with_a_huge_target_id_is_still_readable() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    let long = format!("w{}", "x".repeat(32 * 1024));
+    let step = json!({"id": "morning_check", "output": {"morning": "dates.hour(now) < 12"}});
+    let proposed = call(
+        &tool(Kind::WorkflowPropose, &engine),
+        json!({"definition": proposal(&long, json!([]), step)}),
+    )
+    .await;
+    assert_eq!(
+        proposed.status,
+        withnav_harness::tools::ToolStatus::Ok,
+        "{:?}",
+        proposed.error
+    );
+    let id = card_of(&engine, &long).id;
+    let read = tool(Kind::CardsRead, &engine);
+    let list = call(&read, json!({})).await;
+    let alone = call(&read, json!({"id": id})).await;
+    for result in [list, alone] {
+        assert_eq!(
+            result.status,
+            withnav_harness::tools::ToolStatus::Ok,
+            "{:?}",
+            result.error
+        );
+        assert!(result.output.len() <= 32 * 1024);
+        let output: Value = serde_json::from_str(&result.output).unwrap();
+        let card = output["result"]["items"]
+            .get(0)
+            .unwrap_or(&output["result"])
+            .clone();
+        assert_eq!(card["id"], id.as_str(), "{card}");
+        assert_eq!(card["state"], "pending");
+        assert_eq!(card["change"]["version"], 1);
+        let shown = card["change"]["target_id"].as_str().unwrap();
+        assert!(shown.chars().count() <= 200 && shown.ends_with('…'), "{shown}");
+        assert!(long.starts_with(shown.trim_end_matches('…')));
+    }
+}
+
 // Given a definition with hundreds of problems
 // When the Coordinator proposes it
 // Then the refusal lists the first problems and says how many more there are, within a bound

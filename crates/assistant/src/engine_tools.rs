@@ -509,6 +509,8 @@ const MAX_SENTENCE_CHARS: usize = 600;
 const MAX_MESSAGE_CHARS: usize = 300;
 /// The most diagnostics a refused proposal lists; the rest are counted.
 const MAX_DIAGNOSTICS: usize = 10;
+/// The most characters of a card's target id a compact card shows.
+const MAX_TARGET_CHARS: usize = 200;
 /// A step card's request larger than this is left out of a compact card.
 const MAX_REQUEST_BYTES: usize = 4 * 1024;
 
@@ -522,11 +524,22 @@ fn bounded(text: &str, max: usize) -> String {
     cut
 }
 
-/// A card without what makes it large: the definition (the owner sees it whole in Aujourd'hui)
-/// and an oversized request. Its decision (state, answer, surface, withdrawal, replacement,
-/// target and version) stays whole.
+/// A card without what makes it large: the definition (the owner sees it whole in Aujourd'hui),
+/// an oversized request and an overlong target id (a valid workflow id may alone exceed a
+/// result). Its decision (id, state, answer, surface, withdrawal, replacement and version) stays
+/// whole.
 fn compact_card(card: &mut Value) {
     if let Some(change) = card.get_mut("change").and_then(Value::as_object_mut) {
+        if let Some(Value::String(target)) = change.get("target_id")
+            && target.chars().count() > MAX_TARGET_CHARS
+        {
+            let target = bounded(target, MAX_TARGET_CHARS);
+            change.insert("target_id".into(), json!(target));
+            change.insert(
+                "target_id_cut".into(),
+                json!("the target id is longer than a result shows; the owner sees it whole in Aujourd'hui"),
+            );
+        }
         if let Some(Value::String(definition)) = change.remove("definition") {
             change.insert(
                 "definition_omitted".into(),

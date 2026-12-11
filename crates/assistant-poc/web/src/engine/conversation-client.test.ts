@@ -227,12 +227,15 @@ describe("the event stream", () => {
     expect(data.payload).toEqual({ request_id: "r-workflow_propose", tool: "workflow_propose" })
   })
 
-  it("removes Always from a native file write's card, not from a read's", async () => {
-    const frames = ["write", "edit", "read"].map((tool, i) => `id: ${4 + i}\ndata: ${JSON.stringify({ ...card(tool), seq: 4 + i })}\n\n`).join("")
+  it("shows a file write's card as the server sent it: Always only where the server offered it", async () => {
+    const offered = { ...card("write"), seq: 4 }
+    const once = { seq: 5, kind: "permission.requested", payload: { request_id: "r-edit", tool: "edit" } }
+    const frames = [offered, once].map((e) => `id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`).join("")
     serve(() => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }))
     const text = await (await client.events("c1", null, new AbortController().signal)).text()
     const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)))
-    expect(data.map((e) => "always_label" in e.payload)).toEqual([false, false, true])
+    expect(data.map((e) => "always_label" in e.payload)).toEqual([true, false])
+    expect(text).toBe(frames)
   })
 
   it("passes a refused stream through untouched", async () => {

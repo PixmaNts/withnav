@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
  * Each request is recorded with its method, path, headers and body, to prove what the page sends.
  */
 type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
-type Reply = { status: number; body?: unknown; problem?: string; sse?: string }
+type Reply = { status: number; body?: unknown; problem?: string; card?: unknown; sse?: string }
 let calls: Call[] = []
 /** The abort signal of each event stream the page opened, by path. */
 let streams: { path: string; signal: AbortSignal | null | undefined }[] = []
@@ -23,7 +23,7 @@ function serve(handler: (c: Call) => Reply | undefined | Promise<Reply | undefin
     calls.push(c)
     if (c.path.endsWith("/events")) streams.push({ path: c.path, signal: init?.signal })
     const r = (await handler(c)) ?? { status: 404 }
-    if (r.problem) return new Response(JSON.stringify({ status: r.status, title: "x", code: r.problem }), { status: r.status, headers: { "content-type": "application/problem+json" } })
+    if (r.problem) return new Response(JSON.stringify({ status: r.status, title: "x", code: r.problem, ...(r.card ? { card: r.card } : {}) }), { status: r.status, headers: { "content-type": "application/problem+json" } })
     if (r.status === 204) return new Response(null, { status: 204 })
     if (r.sse === "hold") {
       // The replay, then an open stream that ends only when the page aborts it.
@@ -610,6 +610,49 @@ describe("engine host", () => {
     await open("aujourdhui")
     fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 2" }))
     expect(await screen.findByText(/le workflow a changé depuis la proposition ; la carte est retirée et rien n’a été activé/)).toBeTruthy()
+  })
+
+  it("says a lost answer's result is unknown, then shows the card's actual state read again by its id", async () => {
+    const host = engineHost({ paired: true })
+    let committed = false
+    serve((c) => {
+      if (c.method === "POST" && c.path === "/api/v1/cards/card-1/answer") { committed = true; throw new TypeError("network down") }
+      if (c.path === "/api/v1/cards/card-1") return { status: 200, body: { ...CARDS[0], state: committed ? "approved" : "pending", answer: "approve", surface: "web", answered_at: "2026-12-09T09:10:00Z" } }
+      return host(c)
+    })
+    await open("aujourdhui")
+    fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 2" }))
+    expect(await screen.findByText(/réponse envoyée sans retour du serveur.*relue : approuvée \(approve, depuis le web\)/)).toBeTruthy()
+    expect(screen.queryByText(/refusé/)).toBeNull()
+    expect(calls.some((c) => c.method === "GET" && c.path === "/api/v1/cards/card-1")).toBe(true)
+  })
+
+  it("shows the card a 409 returns as it is now: who answered first, and how", async () => {
+    const host = engineHost({ paired: true })
+    serve((c) => (c.method === "POST" && c.path.endsWith("/answer")
+      ? { status: 409, problem: "card_not_pending", card: { ...CARDS[0], state: "refused", surface: "telegram", answered_at: "2026-12-09T09:10:00Z" } }
+      : host(c)))
+    await open("aujourdhui")
+    fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 2" }))
+    expect(await screen.findByText(/elle a déjà reçu une réponse ou son échéance est passée.*refusée \(depuis Telegram\)/)).toBeTruthy()
+  })
+
+  it("says the rights are unknown when the card does not say them, and offers no Activer", async () => {
+    const host = engineHost({ paired: true })
+    const unknown = { ...CARDS[0], change: { ...CARDS[0].change, rights_delta: undefined } }
+    serve((c) => (c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [unknown], watermark: 0 } } : host(c)))
+    await open("aujourdhui")
+    expect(await screen.findByText("Droits demandés : inconnus")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
+  })
+
+  it("reads only the pending cards for Today", async () => {
+    serve(engineHost({ paired: true }))
+    await open("aujourdhui")
+    await screen.findByRole("article", { name: "Carte à décider" })
+    const reads = calls.filter((c) => c.path.startsWith("/api/v1/cards?")).map((c) => c.path)
+    expect(reads.length).toBeGreaterThan(0)
+    expect(reads.every((p) => p.includes("state=pending"))).toBe(true)
   })
 
   it("offers no Activer on a card the page cannot settle: a step, a change without its rendering, or rights asked", async () => {

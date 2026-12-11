@@ -24,7 +24,8 @@ export type CardChange = {
   version: number
   base_version?: number
   proposed_hash: string
-  rights_delta: { added: string[]; removed: string[] }
+  /** Absent when the card does not say it in the expected shape: the page then says the rights are unknown. */
+  rights_delta?: { added: string[]; removed: string[] }
   affected_readers: string[]
   sentence: string
   definition: string
@@ -32,6 +33,10 @@ export type CardChange = {
 export type EngineCard = {
   id: string
   state: string
+  answer?: string
+  surface?: string
+  replaced_by?: string
+  withdrawal?: string
   subject: { kind: string; change_id?: string; run_id?: string; node_id?: string; iteration?: number }
   request: unknown
   options: string[]
@@ -55,6 +60,8 @@ export type Backend =
 
 /** A refusal with the problem's stable code, or a request that got no usable answer. */
 export class EngineError extends Error {
+  /** For a refused card answer, the card as the server says it is now. */
+  card?: EngineCard
   constructor(readonly status: number | null, readonly code: string | null) {
     super(code ?? (status === null ? "réseau" : `HTTP ${status}`))
   }
@@ -166,25 +173,31 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.filter((o): o is string =>
 
 function change(v: unknown): CardChange | undefined {
   if (!isObject(v) || typeof v.target_id !== "string" || typeof v.version !== "number" || typeof v.definition !== "string") return undefined
-  const delta = isObject(v.rights_delta) ? v.rights_delta : {}
+  const delta = v.rights_delta
+  const rights = isObject(delta) && Array.isArray(delta.added) && Array.isArray(delta.removed)
+    && delta.added.every((x) => typeof x === "string") && delta.removed.every((x) => typeof x === "string")
+    ? { added: strings(delta.added), removed: strings(delta.removed) } : undefined
   return {
     target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
-    proposed_hash: str(v.proposed_hash) ?? "", rights_delta: { added: strings(delta.added), removed: strings(delta.removed) },
+    proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights,
     affected_readers: strings(v.affected_readers), sentence: str(v.sentence) ?? "", definition: v.definition,
   }
 }
 
-function card(v: unknown): EngineCard | null {
+function cardOf(v: unknown): EngineCard | null {
   if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string" || typeof v.expires_at !== "string") return null
   const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as EngineCard["subject"]) : { kind: "inconnu" }
   return {
     id: v.id, state: v.state, subject, request: v.request, options: strings(v.options),
     urgent: v.urgent === true, binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, change: change(v.change),
+    answer: str(v.answer), surface: str(v.surface), replaced_by: str(v.replaced_by), withdrawal: str(v.withdrawal),
   }
 }
 
 export const listTasks = async () => (await all("/api/v1/tasks")).map(task).filter((t): t is EngineTask => t !== null)
-export const listCards = async () => (await all("/api/v1/cards")).map(card).filter((c): c is EngineCard => c !== null)
+/** The cards waiting on the owner; answered and expired ones are history Today does not show. */
+export const listPendingCards = async () => (await all("/api/v1/cards?state=pending"))
+  .map(cardOf).filter((c): c is EngineCard => c !== null)
 
 /**
  * The owner marks `task` done at the revision the page shows (If-Match), with the CSRF header; the browser adds the
@@ -209,7 +222,7 @@ export type CardChoice = "approve" | "refuse"
  * The owner answers `card` with `choice`, naming the binding the page shows, with the CSRF header; the browser adds the
  * Origin. Refused with the problem's code (card_changed, card_withdrawn, card_not_pending, stale_base, change_invalid).
  */
-export async function answerCard(card: EngineCard, choice: CardChoice): Promise<void> {
+export async function answerCard(card: EngineCard, choice: CardChoice): Promise<EngineCard> {
   let response: Response
   try {
     response = await fetch(`/api/v1/cards/${encodeURIComponent(card.id)}/answer`, {
@@ -219,7 +232,22 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
       body: JSON.stringify({ option: choice, binding: card.binding }),
     })
   } catch { throw new EngineError(null, null) }
-  if (!response.ok) throw new EngineError(response.status, await problemCode(response))
+  const body: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(body) ? body : null
+    const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : null)
+    error.card = (problem && cardOf(problem.card)) ?? undefined
+    throw error
+  }
+  const answered = cardOf(body)
+  if (!answered) throw new EngineError(response.status, "réponse illisible")
+  return answered
+}
+
+/** Card `id` read again, or null for 404. */
+export async function getCard(id: string): Promise<EngineCard | null> {
+  const body = await getOne(`/api/v1/cards/${encodeURIComponent(id)}`)
+  return body && cardOf(body)
 }
 
 /**
@@ -229,7 +257,7 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
   && c.change.base_version === undefined && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && c.change.rights_delta.added.length === 0 && c.change.rights_delta.removed.length === 0
+  && c.change.rights_delta !== undefined && c.change.rights_delta.added.length === 0 && c.change.rights_delta.removed.length === 0
 
 /** Whether the owner can finish `t` from this page: a task to do or blocked (the server refuses any other state). */
 export const finishable = (t: EngineTask) => t.state === "todo" || t.state === "blocked"

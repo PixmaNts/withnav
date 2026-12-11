@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { ITEMS, Page, useScreen, type ScreenId } from "../app"
 import { Callout, H1, H2, Loading, Observed, Pill, plural } from "../ui"
-import { EngineError, activatable, answerCard, closed, finishTask, finishable, listCards, listTasks, logout, shown, type CardChoice, type EngineCard, type EngineTask } from "./api"
+import { EngineError, activatable, answerCard, closed, finishTask, finishable, getCard, listPendingCards, listTasks, logout, shown, type CardChoice, type EngineCard, type EngineTask } from "./api"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 
@@ -26,7 +26,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const refresh = useCallback(async () => {
     setBusy(true)
     try {
-      const [tasks, cards] = await Promise.all([listTasks(), listCards()])
+      const [tasks, cards] = await Promise.all([listTasks(), listPendingCards()])
       setLoad({ status: "ready", data: { tasks, cards, at: new Date() }, error: null })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
@@ -207,6 +207,20 @@ const ANSWER_REFUSED: Record<string, string> = {
   change_invalid: "la version proposée n’est plus valide ; la carte est retirée et rien n’a été activé",
 }
 
+const CARD_STATE_FR: Record<string, string> = { pending: "en attente", approved: "approuvée", refused: "refusée", expired: "expirée", withdrawn: "retirée" }
+const SURFACE_FR: Record<string, string> = { web: "depuis le web", telegram: "depuis Telegram" }
+const WITHDRAWAL_FR: Record<string, string> = {
+  replaced: "remplacée par une proposition plus récente", stale_base: "le workflow a changé depuis la proposition",
+  invalidated: "la version proposée n’est plus valide", run_cancelled: "son exécution a été annulée",
+}
+
+/** A card's actual state in words: who answered and how, or why it was withdrawn. */
+function cardStateFr(c: EngineCard) {
+  const state = CARD_STATE_FR[c.state] ?? c.state
+  const details = [c.answer, c.surface && (SURFACE_FR[c.surface] ?? c.surface), c.withdrawal && (WITHDRAWAL_FR[c.withdrawal] ?? c.withdrawal)].filter(Boolean)
+  return details.length > 0 ? `${state} (${details.join(", ")})` : state
+}
+
 /** The proposed definition, every line an addition: a new workflow has no previous version to compare with. */
 function Additions({ text }: { text: string }) {
   return (
@@ -217,6 +231,7 @@ function Additions({ text }: { text: string }) {
 }
 
 function rightsFr(c: NonNullable<EngineCard["change"]>) {
+  if (!c.rights_delta) return "inconnus"
   const { added, removed } = c.rights_delta
   if (added.length === 0 && removed.length === 0) return "aucun"
   return [added.length > 0 && `ajoute ${added.join(", ")}`, removed.length > 0 && `retire ${removed.join(", ")}`].filter(Boolean).join(" ; ")
@@ -265,12 +280,26 @@ function EngineToday({ data, reread, onSignedOut }: { data: Data; reread: () => 
   const answer = async (card: EngineCard, choice: CardChoice) => {
     const name = card.change ? `« ${card.change.target_id} » version ${card.change.version}` : "la carte"
     try {
-      await answerCard(card, choice)
-      setNotice({ text: choice === "approve" ? `${name} est activé, aucune exécution automatique pour l’instant.` : `${name} est refusé : rien n’a été activé.`, bad: false })
+      const answered = await answerCard(card, choice)
+      setNotice(answered.state === "approved" && card.change
+        ? { text: `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false }
+        : answered.state === "refused" ? { text: `${name} est refusé : rien n’a été activé.`, bad: false }
+          : { text: `${name} : ${cardStateFr(answered)}.`, bad: false })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
-      const why = e instanceof EngineError && e.code ? ANSWER_REFUSED[e.code] : undefined
-      setNotice({ text: `Réponse non prise en compte pour ${name} : ${why ?? describe(e)}.`, bad: true })
+      if (e instanceof EngineError && e.status === null) {
+        // The answer may have been recorded: never call it refused. Read the card again by its id.
+        let now: string
+        try {
+          const read = await getCard(card.id)
+          now = read ? `relue : ${cardStateFr(read)}` : "la carte n’existe plus"
+        } catch { now = "la carte n’a pas pu être relue ; actualisez pour voir son état" }
+        setNotice({ text: `Résultat inconnu pour ${name} : réponse envoyée sans retour du serveur ; ${now}.`, bad: true })
+      } else {
+        const why = e instanceof EngineError && e.code ? ANSWER_REFUSED[e.code] : undefined
+        const now = e instanceof EngineError && e.card ? ` La carte est maintenant ${cardStateFr(e.card)}.` : ""
+        setNotice({ text: `Réponse non prise en compte pour ${name} : ${why ?? describe(e)}.${now}`, bad: true })
+      }
     }
     reread()
   }

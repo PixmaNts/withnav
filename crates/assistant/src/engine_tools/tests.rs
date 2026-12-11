@@ -51,10 +51,10 @@ fn read_only_access_installs_no_engine_write() {
 
 // Given Shopper's hook over its workspace, with full access, read-only, and unattended
 // When sessions start in its workspace and in an editor
-// Then only the task board's tools are ever installed, task_create only in the owner's
-//   conversation of a Shopper with full access; the access is read when each session starts
+// Then only the task board's and the reminders' tools are ever installed, their writes only in
+//   the owner's conversation of a Shopper with full access; the access is read when each session starts
 #[test]
-fn another_persona_gets_the_task_board_alone() {
+fn another_persona_gets_the_shared_engine_tools_alone() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
     let workspace = root.path().join("shopper");
@@ -71,10 +71,20 @@ fn another_persona_gets_the_task_board_alone() {
         read.clone(),
         Presence::Owner,
     );
-    assert_eq!(hooks.granted(&session(&workspace, false)), BOARD);
-    assert_eq!(hooks.granted(&session(&workspace, true)), [TASKS_READ]);
+    let reads = [TASKS_READ, TIMERS_READ];
+    assert_eq!(
+        hooks.granted(&session(&workspace, false)),
+        [
+            TASKS_READ,
+            TIMERS_READ,
+            TASK_CREATE,
+            TIMER_CREATE,
+            TIMER_CANCEL
+        ]
+    );
+    assert_eq!(hooks.granted(&session(&workspace, true)), reads);
     *access.lock().unwrap() = AgentAccess::ReadOnly;
-    assert_eq!(hooks.granted(&session(&workspace, false)), [TASKS_READ]);
+    assert_eq!(hooks.granted(&session(&workspace, false)), reads);
     *access.lock().unwrap() = AgentAccess::Full;
     let unattended = EngineHooks::for_persona(
         engine,
@@ -83,10 +93,7 @@ fn another_persona_gets_the_task_board_alone() {
         read,
         Presence::Unattended,
     );
-    assert_eq!(
-        unattended.granted(&session(&workspace, false)),
-        [TASKS_READ]
-    );
+    assert_eq!(unattended.granted(&session(&workspace, false)), reads);
 }
 
 // Given the built-in personas
@@ -98,11 +105,9 @@ fn only_the_coordinator_is_granted_the_engine_tools() {
     for persona in CONVERSATIONAL.into_iter().chain([Persona::Extraction]) {
         let host = roster.composition(persona, roster.clone(), None);
         for name in READS.into_iter().chain(WRITES) {
-            assert_eq!(
-                host.permits(name),
-                persona == Persona::Coordinator,
-                "{persona:?} {name}"
-            );
+            // No persona holds the reminders by default: the owner grants them in Personas.
+            let builtin = persona == Persona::Coordinator && !REMINDERS.contains(&name);
+            assert_eq!(host.permits(name), builtin, "{persona:?} {name}");
         }
     }
     let ToolCeiling::Only(names) = &roster
@@ -142,6 +147,7 @@ fn tool(kind: Kind, engine: &Engine) -> EngineTool {
         kind,
         engine: engine.clone(),
         creator: Persona::Coordinator.id(),
+        conversation: None,
     }
 }
 

@@ -35,7 +35,15 @@ struct Host {
     app: Router,
     cookie: String,
     provider: MockServer,
+    /// The engine the router serves, timed by `clock`, which the test moves.
+    engine: Engine,
+    clock: Arc<HandClock>,
 }
+
+#[path = "support/clock.rs"]
+mod clock;
+use clock::HandClock;
+use std::sync::Arc;
 
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
@@ -109,8 +117,9 @@ impl Host {
             )
             .unwrap();
         }
-        let engine = Engine::open(dirs.engine_db()).unwrap();
-        let mut host = Self::serving(root, dirs, engine, provider, String::new());
+        let clock = Arc::new(HandClock::new(std::time::SystemTime::now()));
+        let engine = Engine::open_with_clock(dirs.engine_db(), clock.clone()).unwrap();
+        let mut host = Self::serving(root, dirs, engine, clock, provider, String::new());
         let code = PairingStore::open(&host.dirs.browser_db())
             .unwrap()
             .mint_code(now_ms())
@@ -133,6 +142,7 @@ impl Host {
         root: tempfile::TempDir,
         dirs: AssistantDirs,
         engine: Engine,
+        clock: Arc<HandClock>,
         provider: MockServer,
         cookie: String,
     ) -> Self {
@@ -141,7 +151,7 @@ impl Host {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine, dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
             .with_conversations(Conversations::from_host(&personas));
         Self {
@@ -151,6 +161,8 @@ impl Host {
             app: router(state),
             cookie,
             provider,
+            engine,
+            clock,
         }
     }
 
@@ -164,18 +176,21 @@ impl Host {
             app,
             cookie,
             provider,
+            engine,
+            clock,
         } = self;
-        drop((app, personas));
+        drop((app, personas, engine));
         // The engine's writer thread lets go of engine.db's lock once it has drained.
-        let mut engine = Engine::open(dirs.engine_db());
+        let open = || Engine::open_with_clock(dirs.engine_db(), clock.clone());
+        let mut engine = open();
         for _ in 0..100 {
             if !matches!(engine, Err(assistant_engine::EngineError::InUse(_))) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
-            engine = Engine::open(dirs.engine_db());
+            engine = open();
         }
-        Self::serving(_root, dirs, engine.unwrap(), provider, cookie)
+        Self::serving(_root, dirs, engine.unwrap(), clock, provider, cookie)
     }
 
     async fn send(
@@ -519,7 +534,15 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
         .collect();
     assert_eq!(
         ids,
-        ["files", "agentic", "web", "tasks", "workflows", "system"]
+        [
+            "files",
+            "agentic",
+            "web",
+            "tasks",
+            "reminders",
+            "workflows",
+            "system"
+        ]
     );
     let files = group("files");
     assert_eq!(files["whole"], false);
@@ -1138,5 +1161,102 @@ async fn a_persona_granted_the_task_board_creates_and_reads_real_tasks() {
     let requests = host.turn_all("budget", &budget, create).await;
     assert!(board_tools(&support::offered(&requests[0])).is_empty());
     assert_eq!(host.board().await.len(), before + 1);
+    host.personas.close().await;
+}
+
+// Given Shopper granted the reminders in Personas and a scripted model
+// When the owner asks Shopper in a conversation to set a reminder in 4 hours, and the host's
+//   clock reaches it
+// Then the timer names Shopper and that conversation (never from the model's arguments, which
+//   cannot name another); at the deadline one notice appears for that conversation, and the
+//   model is not called again; Budget, not granted, is never offered the tools
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_sets_a_reminder_tied_to_its_conversation() {
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    let worker = tokio::spawn(host.engine.clone().run_timers());
+    let view = host.definition_of("shopper").await;
+    let reminders = view["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == "reminders")
+        .unwrap()
+        .clone();
+    assert_eq!(reminders["whole_allowed"], true);
+    assert!(
+        reminders["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["granted"] == false && t["available"] == true)
+    );
+    let mut edit = edit_of(&view);
+    set_group(&mut edit, "reminders", true, &[]);
+    host.save("shopper", &edit).await;
+
+    let id = host.create("shopper").await;
+    let forged = r#"call timer_create {"label": "x", "in_minutes": 5, "conversation": "other"}"#;
+    let requests = host.turn_all("shopper", &id, forged).await;
+    assert!(tool_result(requests.last().unwrap()).contains("unknown field"));
+    let ask = r#"call timer_create {"label": "Appeler le plombier", "in_minutes": 240}"#;
+    let requests = host.turn_all("shopper", &id, ask).await;
+    let offered = support::offered(&requests[0]);
+    for tool in ["timers_read", "timer_create", "timer_cancel"] {
+        assert!(offered.iter().any(|name| name == tool), "{offered:?}");
+    }
+    let timers = json_body(host.read("/api/v1/timers").await).await["timers"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(timers.len(), 1, "{timers:?}");
+    assert_eq!(
+        timers[0]["created_by"],
+        json!({"kind": "persona", "id": "shopper"})
+    );
+    assert_eq!(timers[0]["conversation"], json!(id));
+    assert_eq!(timers[0]["label"], "Appeler le plombier");
+
+    let calls = host.provider.received_requests().await.unwrap().len();
+    host.clock.advance(Duration::from_secs(4 * 3600));
+    let mut notices = Vec::new();
+    for _ in 0..100 {
+        notices = json_body(host.read("/api/v1/notices").await).await["notices"]
+            .as_array()
+            .unwrap()
+            .clone();
+        if !notices.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["conversation"], json!(id));
+    assert_eq!(
+        notices[0]["created_by"],
+        json!({"kind": "persona", "id": "shopper"})
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        host.provider.received_requests().await.unwrap().len(),
+        calls,
+        "a notice calls no model"
+    );
+
+    let budget = host.create("budget").await;
+    let requests = host.turn_all("budget", &budget, ask).await;
+    assert!(
+        !support::offered(&requests[0])
+            .iter()
+            .any(|name| name.starts_with("timer"))
+    );
+    assert_eq!(
+        json_body(host.read("/api/v1/timers?state=all").await).await["timers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    worker.abort();
     host.personas.close().await;
 }

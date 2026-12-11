@@ -881,6 +881,14 @@ the later 0.6 scope, not this contract.
   `execute`, its static checks in `assistant-core`'s validator, and its admission in
   `store/definitions/`'s supported steps.
 
+- Passive timers live in `assistant-engine`: `store/timers.rs` (one transaction per creation,
+  cancellation, firing and acknowledgement; migration 14 `timer.sql`), `engine/timers.rs`
+  (`Engine::create_timer`, `fire_due_timers`, and `run_timers`, the worker `web/serve.rs` spawns
+  on the engine's clock). Owner routes are `crates/assistant/src/web/timers.rs`; the persona tools
+  are engine tools (`timers_read`, `timer_create`, `timer_cancel`) whose creator and conversation
+  come from the session's hook. A firing writes a notice only: no command, no model call, no event
+  in a conversation.
+
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,
   `resolve_command_images` for admission, `SessionLoader` for requests), never in the transcript or

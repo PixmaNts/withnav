@@ -117,7 +117,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 6] = [
+pub const TOOL_GROUPS: [ToolGroup; 7] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -142,6 +142,13 @@ pub const TOOL_GROUPS: [ToolGroup; 6] = [
     ToolGroup {
         id: "tasks",
         members: &["tasks_read", "task_create"],
+        whole: true,
+        coordinator_only: false,
+    },
+    // Passive reminders: a notice for the owner when due, nothing run.
+    ToolGroup {
+        id: "reminders",
+        members: &["timers_read", "timer_create", "timer_cancel"],
         whole: true,
         coordinator_only: false,
     },
@@ -200,7 +207,7 @@ pub fn refusal(persona: Persona, name: &str) -> Option<String> {
         .chain(crate::engine_tools::WRITES)
         .any(|tool| tool == name);
     if engine {
-        let board = crate::engine_tools::BOARD.contains(&name);
+        let board = crate::engine_tools::shared(name);
         return (persona != Persona::Coordinator && !board)
             .then(|| format!("{name} is an engine tool, granted to the Coordinator only"));
     }
@@ -1086,6 +1093,7 @@ mod tests {
         let mut engine: Vec<&str> = crate::engine_tools::READS
             .into_iter()
             .chain(crate::engine_tools::WRITES)
+            .filter(|tool| !crate::engine_tools::REMINDERS.contains(tool))
             .collect();
         engine.sort_unstable();
         assert_eq!(
@@ -1095,8 +1103,12 @@ mod tests {
         let native = withnav_harness::session::native_tool_names();
         for group in &TOOL_GROUPS {
             for tool in group.tools() {
+                let engine_tool = crate::engine_tools::READS
+                    .into_iter()
+                    .chain(crate::engine_tools::WRITES)
+                    .any(|t| t == tool);
                 assert!(
-                    native.contains(&tool) || engine.contains(&tool.as_str()),
+                    native.contains(&tool) || engine_tool,
                     "{tool} of {} is no tool",
                     group.id
                 );

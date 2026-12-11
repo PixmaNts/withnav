@@ -694,7 +694,10 @@ async fn only_an_owner_coordinator_gets_the_engine_writes() {
             .unwrap()
             .advertised_tools(reply.session_id)
             .unwrap();
-        for write in crate::engine_tools::WRITES {
+        for write in [
+            crate::engine_tools::TASK_CREATE,
+            crate::engine_tools::WORKFLOW_PROPOSE,
+        ] {
             assert_eq!(
                 offered.iter().any(|name| name == write),
                 writes,

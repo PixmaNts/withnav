@@ -19,6 +19,7 @@ mod page;
 mod persona_definition;
 mod problem;
 mod serve;
+mod timers;
 
 pub use conversations::Conversations;
 pub use serve::serve;
@@ -90,6 +91,11 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/cards/{id}", Class::Read),
     route("POST", "/api/v1/cards/{id}/answer", Class::Owner),
     route("POST", "/api/v1/demo/invoices", Class::Owner),
+    route("GET", "/api/v1/timers", Class::Read),
+    route("POST", "/api/v1/timers", Class::Owner),
+    route("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
+    route("GET", "/api/v1/notices", Class::Read),
+    route("POST", "/api/v1/notices/{id}/ack", Class::Owner),
     route("GET", "/api/v1/workflows", Class::Read),
     route("GET", "/api/v1/workflows/{id}", Class::Read),
     route("GET", "/api/v1/runs", Class::Read),
@@ -223,6 +229,11 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/cards/{id}") => get(handlers::card),
         ("POST", "/api/v1/cards/{id}/answer") => post(handlers::answer_card),
         ("POST", "/api/v1/demo/invoices") => post(handlers::submit_demo_invoice),
+        ("GET", "/api/v1/timers") => get(timers::list),
+        ("POST", "/api/v1/timers") => post(timers::create),
+        ("POST", "/api/v1/timers/{id}/cancel") => post(timers::cancel),
+        ("GET", "/api/v1/notices") => get(timers::notices),
+        ("POST", "/api/v1/notices/{id}/ack") => post(timers::acknowledge),
         ("GET", "/api/v1/workflows") => get(handlers::workflows),
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/runs") => get(handlers::runs),

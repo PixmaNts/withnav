@@ -40,6 +40,9 @@ pub async fn serve(
             eprintln!("queued workflow runs could not be drained ({error}); serving anyway");
         }
     }
+    // Timers fire for as long as the host serves, whether or not a browser is open; a timer
+    // due while the host was off fires once now. The task ends with the runtime.
+    let timers = tokio::spawn(engine.clone().run_timers());
     // Each persona with its own conversation database, composition and granted MCP servers;
     // the model `config.json` assigns to its agent unless a conversation picks one. This host
     // serves the owner's own conversations.
@@ -71,6 +74,7 @@ pub async fn serve(
         personas.close().await;
     })
     .await?;
+    timers.abort();
     Ok(())
 }
 

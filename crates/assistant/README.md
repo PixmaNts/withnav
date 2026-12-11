@@ -111,6 +111,16 @@ only in the owner's conversations of a persona with full access. The other engin
 (`workflows_read`, `runs_read`, `cards_read`, `workflow_propose`) reach only the Coordinator's
 sessions whatever another definition grants.
 
+The reminders' tools, `timers_read`, `timer_create` and `timer_cancel` (the `reminders` group in
+Personas), may be granted to any persona; none holds them by default. `timer_create` sets a
+passive timer, once or repeating, recorded as set by the persona in the conversation it was
+called from; the writes reach only the owner's conversations of a persona with full access, and a
+persona reads and cancels only its own timers. `assistant serve` fires timers while it runs,
+whether or not a browser is open: each firing leaves a notice in `engine.db` that the web app
+reads (`GET /api/v1/notices`) and the owner acknowledges. Nothing runs, no message is sent and no
+model is called when a timer fires. A timer due while the host was off fires once when it starts
+again; a notice not yet read counts the further occurrences instead of adding new notices.
+
 `config/persona-mcp.json` only says how to reach the servers those grants name, over HTTP:
 
 ```json

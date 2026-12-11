@@ -58,7 +58,27 @@
     "agentStep": { "$comment": "Agent step: syntax unsettled.", "not": {} },
     "toolStep": { "$comment": "Actuator or extension: syntax unsettled.", "not": {} },
     "callWorkflowStep": { "$comment": "Workflow call: syntax unsettled.", "not": {} },
-    "taskStep": { "$comment": "Task mutation: syntax unsettled.", "not": {} },
+    "taskStep": {
+      "$comment": "Only creation of an owner task is settled: the title is an N0 expression, the category a literal, and data maps each field name to an N0 expression over projected scalar values. Updates remain unsettled.",
+      "type": "object", "additionalProperties": false, "required": ["id", "task"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "task": {
+          "type": "object", "additionalProperties": false, "required": ["create"],
+          "properties": {
+            "create": {
+              "type": "object", "additionalProperties": false, "required": ["assignee", "title", "category", "data"],
+              "properties": {
+                "assignee": { "const": "owner" },
+                "title": { "type": "string", "minLength": 1 },
+                "category": { "type": "string", "minLength": 1 },
+                "data": { "type": "object", "additionalProperties": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    },
     "scheduleStep": { "$comment": "Scheduled event: syntax unsettled.", "not": {} },
     "decideStep": {
       "type": "object", "additionalProperties": false, "required": ["id", "decide"],

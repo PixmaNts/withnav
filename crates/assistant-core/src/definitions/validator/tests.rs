@@ -230,3 +230,99 @@ fn the_event_is_typed_only_from_the_one_subscribed_kinds_payload_schema() {
         );
     }
 }
+
+fn task_step(title: &str, category: &str, data: &str) -> String {
+    format!(
+        r#"[{{"id":"invoice_task","task":{{"create":{{"assignee":"owner","title":{},"category":{},"data":{data}}}}}}}]"#,
+        serde_json::to_string(title).unwrap(),
+        serde_json::to_string(category).unwrap()
+    )
+}
+
+fn task_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
+    let mut ctx = context(&scope::Scope::new());
+    ctx.approved_kinds = &["invoice.received@1"];
+    ctx.event_schemas = schemas;
+    ctx.supported_kinds = &["output", "task"];
+    ctx
+}
+
+// Given an engine that runs `task` steps and an approved kind with a payload schema
+// When a workflow creates an owner task titled from the event, with projected scalar fields
+// Then it validates; a task step is refused where the engine does not run it
+#[test]
+fn a_task_step_creates_an_owner_task_from_projected_event_fields() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = task_context(&schemas);
+    let subscribed = r#"[{"event":"invoice.received@1"}]"#;
+    let good = document(
+        &task_step(
+            "event.payload.reference",
+            "factures",
+            r#"{"reference":"event.payload.reference"}"#,
+        ),
+        "{}",
+        subscribed,
+    );
+    assert_eq!(validate(&good, &ctx), vec![]);
+    let mut output_only = task_context(&schemas);
+    output_only.supported_kinds = &["output"];
+    assert!(
+        validate(&good, &output_only)
+            .iter()
+            .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/task")
+    );
+}
+
+// Given the same engine
+// When a task step titles from a non-text value, has an empty or overlong category, projects the
+//   whole payload or too many fields, names a field badly, assigns someone else, or adds a key
+// Then each is refused at its path, with the step id
+#[test]
+fn a_task_step_outside_its_closed_shape_is_refused_at_its_path() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = task_context(&schemas);
+    let subscribed = r#"[{"event":"invoice.received@1"}]"#;
+    let reference = r#"{"reference":"event.payload.reference"}"#;
+    let many: String = format!(
+        "{{{}}}",
+        (0..9)
+            .map(|n| format!(r#""f{n}":"event.payload.reference""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let cases = [
+        (task_step("42", "factures", reference), "task_title_type", "/steps/0/task/create/title"),
+        (task_step("'x'", "", reference), "schema", "/steps/0"),
+        (task_step("'x'", "   ", reference), "task_category_bounds", "/steps/0/task/create/category"),
+        (task_step("'x'", &"c".repeat(65), reference), "task_category_bounds", "/steps/0/task/create/category"),
+        (task_step("'x'", "factures", r#"{"all":"event.payload"}"#), "task_data_type", "/steps/0/task/create/data/all"),
+        (task_step("'x'", "factures", &many), "task_data_too_large", "/steps/0/task/create/data"),
+        (task_step("'x'", "factures", r#"{"Bad-Name":"event.payload.reference"}"#), "invalid_task_data_name", "/steps/0/task/create/data/Bad-Name"),
+        (
+            task_step("'x'", "factures", reference).replace(r#""assignee":"owner""#, r#""assignee":"shopper""#),
+            "schema",
+            "/steps/0",
+        ),
+        (
+            task_step("'x'", "factures", reference).replace(r#""assignee":"owner""#, r#""assignee":"owner","due":"x""#),
+            "schema",
+            "/steps/0",
+        ),
+    ];
+    for (steps, code, path) in cases {
+        let errors = validate(&document(&steps, "{}", subscribed), &ctx);
+        assert!(
+            errors.iter().any(|e| e.code == code && e.path.starts_with(path)),
+            "{code} {path}: {errors:?}"
+        );
+        if code != "schema" {
+            assert!(
+                errors.iter().any(|e| e.code == code && e.step_id.as_deref() == Some("invoice_task")),
+                "{errors:?}"
+            );
+        }
+    }
+}

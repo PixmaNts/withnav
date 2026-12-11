@@ -20,6 +20,14 @@ pub struct Context<'a> {
     pub supported_kinds: &'a [&'a str],
 }
 
+/// The step executors this validator can check completely; a caller may support fewer.
+const CHECKED_EXECUTORS: [&str; 2] = ["output", "task"];
+
+/// The most fields a task step projects into its task's data.
+pub const MAX_TASK_DATA_FIELDS: usize = 8;
+/// The longest name of a projected field.
+const MAX_TASK_DATA_NAME: usize = 32;
+
 fn diag(code: &'static str, path: &str, step: Option<&str>, message: &str) -> shape::Diagnostic {
     shape::Diagnostic {
         code,
@@ -235,9 +243,9 @@ fn walk(
     for (index, step) in block.as_array().into_iter().flatten().enumerate() {
         let location = ptr(path, &index.to_string());
         let id = step["id"].as_str().unwrap_or_default();
-        for kind in ["output", "decide", "ask", "find_tasks"] {
+        for kind in ["output", "decide", "ask", "find_tasks", "task"] {
             if step.get(kind).is_some()
-                && (kind != "output" || !context.supported_kinds.contains(&kind))
+                && (!CHECKED_EXECUTORS.contains(&kind) || !context.supported_kinds.contains(&kind))
             {
                 errors.push(diag(
                     "unregistered_executor",
@@ -324,6 +332,9 @@ fn walk(
                     ));
                 }
             }
+        }
+        if let Some(create) = step.pointer("/task/create").and_then(Value::as_object) {
+            task_create(walker, create, &ptr(&ptr(&location, "task"), "create"), id, errors);
         }
         for key in ["decide", "ask", "find_tasks"] {
             let Some(node) = step.get(key).and_then(Value::as_object) else {
@@ -424,3 +435,102 @@ fn walk(
 
 #[cfg(test)]
 mod tests;
+
+/// A value a task's data may hold: text, a number, a truth value, or None.
+fn scalar(value: &schema::Type) -> bool {
+    match value {
+        schema::Type::Optional(inner) => scalar(inner),
+        schema::Type::None
+        | schema::Type::Bool
+        | schema::Type::Int
+        | schema::Type::Number
+        | schema::Type::Str
+        | schema::Type::Enum(_) => true,
+        _ => false,
+    }
+}
+
+/// Check a `task.create` step the schema shaped: a text title, a bounded literal category, and a
+/// few named scalar fields projected from what the step can read, never a whole object.
+fn task_create(
+    walker: &Walker<'_>,
+    create: &serde_json::Map<String, Value>,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    let title_path = ptr(path, "title");
+    let title = scope::Expression {
+        text: create["title"].as_str().unwrap_or_default(),
+        path: &title_path,
+        step_id: id,
+        kind: scope::ExpressionKind::Value,
+    };
+    match checked(walker, &title) {
+        Err(error) => errors.push(error),
+        Ok(Some(schema::Type::Str | schema::Type::Enum(_))) => {}
+        Ok(_) => errors.push(diag(
+            "task_title_type",
+            &title_path,
+            Some(id),
+            "a task title is text: the expression must give a str, never None",
+        )),
+    }
+    if !crate::kanban::fits(
+        create["category"].as_str().unwrap_or_default(),
+        crate::kanban::MAX_CATEGORY,
+    ) {
+        errors.push(diag(
+            "task_category_bounds",
+            &ptr(path, "category"),
+            Some(id),
+            &format!(
+                "a category has 1 to {} characters",
+                crate::kanban::MAX_CATEGORY
+            ),
+        ));
+    }
+    let data_path = ptr(path, "data");
+    let data = create["data"].as_object().expect("schema checked");
+    if data.len() > MAX_TASK_DATA_FIELDS {
+        errors.push(diag(
+            "task_data_too_large",
+            &data_path,
+            Some(id),
+            &format!("a task step projects at most {MAX_TASK_DATA_FIELDS} fields"),
+        ));
+    }
+    for (name, expression) in data {
+        let field_path = ptr(&data_path, name);
+        let valid_name = name.len() <= MAX_TASK_DATA_NAME
+            && name
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b.is_ascii_lowercase() || b == b'_' || (i > 0 && b.is_ascii_digit()))
+            && !name.is_empty();
+        if !valid_name {
+            errors.push(diag(
+                "invalid_task_data_name",
+                &field_path,
+                Some(id),
+                "a field name is lowercase letters, digits and _, at most 32 characters",
+            ));
+        }
+        let field = scope::Expression {
+            text: expression.as_str().unwrap_or_default(),
+            path: &field_path,
+            step_id: id,
+            kind: scope::ExpressionKind::Value,
+        };
+        match checked(walker, &field) {
+            Err(error) => errors.push(error),
+            Ok(Some(value)) if scalar(&value) => {}
+            Ok(_) => errors.push(diag(
+                "task_data_type",
+                &field_path,
+                Some(id),
+                "a task field holds one projected value (text, number, truth value), never a whole object or list",
+            )),
+        }
+    }
+}

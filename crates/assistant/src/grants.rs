@@ -102,13 +102,6 @@ impl Confinement {
         if writes && query.point == GatePoint::SaveRule {
             return Some("a write can be allowed once only, never as a lasting rule".into());
         }
-        let Some(target) = query.target else {
-            return Some(
-                "its path does not name one file or folder: it cannot be resolved, it is a \
-                 folder, or a link in it leads nowhere"
-                    .into(),
-            );
-        };
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let spelled = match query.args.get("path").and_then(serde_json::Value::as_str) {
             Some(path) => path.to_owned(),
@@ -124,6 +117,21 @@ impl Confinement {
             workspace: self.root.clone(),
             home,
             ..FloorContext::default()
+        };
+        let Some(target) = query.target else {
+            if !writes
+                && !search
+                && floor::resolve_path(&spelled, &cx).is_some_and(|path| path.is_dir())
+            {
+                return Some(
+                    "it names a folder, which read does not open: list it with glob".into(),
+                );
+            }
+            return Some(
+                "its path does not name one file or folder: it cannot be resolved, it is a \
+                 folder, or a link in it leads nowhere"
+                    .into(),
+            );
         };
         // The harness binds a target only when the path, every link followed, names it; this
         // checks it again, so a host gate never trusts a target it cannot account for.
@@ -599,5 +607,27 @@ mod tests {
             let verdict = file_check(&gate, &p, GatePoint::Admission, tool, args, None);
             assert!(refused(&verdict), "{alias}: {verdict:?}");
         }
+    }
+
+    // Given a folder inside the root
+    // When `read` names it (the harness binds no single file to it)
+    // Then the call is refused, and the reason points to glob for listing it
+    #[test]
+    fn reading_a_folder_points_to_glob() {
+        let p = place();
+        let gate = gate(&p, Presence::Owner);
+        std::fs::create_dir_all(p.root.join("notes")).unwrap();
+        let verdict = file_check(
+            &gate,
+            &p,
+            GatePoint::Admission,
+            "read",
+            json!({"path": "notes"}),
+            Some(None),
+        );
+        let GateVerdict::Refuse(reason) = verdict else {
+            panic!("a folder read ran");
+        };
+        assert!(reason.contains("glob"), "{reason}");
     }
 }

@@ -238,6 +238,16 @@ impl Roster {
         for entry in std::fs::read_dir(personas_dir).map_err(|e| io(personas_dir, e))? {
             let path = entry.map_err(|e| io(personas_dir, e))?.path();
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if path.extension().is_some_and(|e| e == "json") {
+                return Err(DefinitionError::new(
+                    &path,
+                    None,
+                    format!(
+                        "persona definitions are now <id>.md agent files; move this file's \
+                         content to {stem}.md and remove it"
+                    ),
+                ));
+            }
             if path.extension().is_some_and(|e| e == "md")
                 && Persona::conversational(stem).is_none()
             {
@@ -254,7 +264,7 @@ impl Roster {
         let mut definitions = BTreeMap::new();
         for persona in CONVERSATIONAL {
             let file = definition_file(personas_dir, persona);
-            let text = std::fs::read_to_string(&file).map_err(|e| io(&file, e))?;
+            let text = read_bounded(&file)?;
             definitions.insert(persona, parse(persona, &file, &text)?);
         }
         Ok(Self { definitions })
@@ -409,6 +419,21 @@ impl PersonaGrants for Roster {
     }
 }
 
+/// The text of the definition `file`, read no further than the harness's agent file limit.
+fn read_bounded(file: &Path) -> Result<String, DefinitionError> {
+    use std::io::Read;
+    let limit = withnav_harness::agent::definitions::MAX_FILE_BYTES;
+    let refused = |reason: String| DefinitionError::new(file, None, reason);
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|e| refused(e.to_string()))?;
+    if bytes.len() > limit {
+        return Err(refused("the file is too large".into()));
+    }
+    String::from_utf8(bytes).map_err(|e| refused(format!("not UTF-8 text: {e}")))
+}
+
 /// `<personas_dir>/<id>.md`.
 pub fn definition_file(personas_dir: &Path, persona: Persona) -> PathBuf {
     personas_dir.join(format!("{}.md", persona.id()))
@@ -427,6 +452,14 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
         .map_err(|e| DefinitionError::new(file, None, e))?;
     match agent.mode {
         AgentMode::Subagent => {
+            return Err(refused("mode", "a persona is a primary agent".into()));
+        }
+        // An absent mode parses as `all`; a written `all` would make the persona a subagent too.
+        AgentMode::All
+            if AgentDefinition::header_keys(text)
+                .map_err(|e| DefinitionError::new(file, None, e))?
+                .contains("mode") =>
+        {
             return Err(refused("mode", "a persona is a primary agent".into()));
         }
         AgentMode::All | AgentMode::Primary => agent.mode = AgentMode::Primary,
@@ -656,10 +689,11 @@ mod tests {
         format!("---\ndescription: Plans\n{header}\n---\nPlan.\n")
     }
 
-    // Given agent files with an unknown header key, a subagent mode, an empty body, a tool name
+    // Given agent files with an unknown header key, a subagent or written `all` mode, an oversized
+    //   file, an empty body, a tool name
     //   the harness does not know, an engine tool outside the Coordinator, an excluded or file
     //   tool, an MCP tool among native ones, an invalid or repeated MCP pair, a relative root,
-    //   a malformed header, and a definition file of no persona
+    //   a malformed header, a definition file of no persona and a leftover `<id>.json`
     // When the roster loads
     // Then each refuses the start, naming the file and the field
     #[test]
@@ -667,6 +701,8 @@ mod tests {
         let cases = [
             (ops("scope: x"), "scope"),
             (ops("mode: subagent"), "mode"),
+            (ops("mode: all"), "mode"),
+            (ops(&format!("x: '{}'", "y".repeat(70_000))), "too large"),
             ("---\ndescription: Plans\n---\n \n".to_owned(), "body"),
             (ops("tools:\n  bsh: true"), "unknown tool"),
             (ops("tools:\n  Read: false"), "unknown tool"),
@@ -714,6 +750,13 @@ mod tests {
         std::fs::write(dir.path().join("mail-extraction.md"), "---\n---\nx").unwrap();
         let error = Roster::load(dir.path()).unwrap_err().to_string();
         assert!(error.contains("mail-extraction.md"), "{error}");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("budget.json"), "{}").unwrap();
+        let error = Roster::load(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains("budget.json") && error.contains("<id>.md"),
+            "{error}"
+        );
     }
 
     // Given agent files using nav's header: a model, read-only access, a tool set to false,

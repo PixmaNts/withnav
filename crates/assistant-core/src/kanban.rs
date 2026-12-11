@@ -2,6 +2,18 @@
 
 pub mod task;
 
+/// The most characters of a task's title, description and category, whoever writes the task: a
+/// persona through the engine, or a workflow step from an event.
+pub const MAX_TITLE: usize = 200;
+pub const MAX_DESCRIPTION: usize = 4000;
+pub const MAX_CATEGORY: usize = 64;
+
+/// Whether `text`, trimmed, is a title, description or category of 1 to `max` characters.
+pub fn fits(text: &str, max: usize) -> bool {
+    let text = text.trim();
+    !text.is_empty() && text.chars().count() <= max
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Assignee {
     Owner,

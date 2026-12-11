@@ -20,9 +20,8 @@ const OWNER_ZONE: &dyn Zone = &PARIS;
 /// The persona that receives the engine's incidents; only checked for incident tasks.
 const COORDINATOR: &str = "coordinator";
 
-pub(crate) const MAX_TITLE: usize = 200;
-pub(crate) const MAX_DESCRIPTION: usize = 4000;
-const MAX_CATEGORY: usize = 64;
+pub(crate) use assistant_core::kanban::{MAX_CATEGORY, MAX_DESCRIPTION, MAX_TITLE};
+use assistant_core::kanban::fits;
 
 /// A fresh id clashing with a stored one is drawn again this many times before the creation
 /// fails; with 64 random bits a single clash is already unheard of.
@@ -58,7 +57,7 @@ impl Engine {
             errors.push(invalid("creator", "the creating persona is unknown"));
         }
         let title = task.title.trim();
-        if title.is_empty() || title.chars().count() > MAX_TITLE {
+        if !fits(title, MAX_TITLE) {
             errors.push(invalid(
                 "title",
                 &format!("between 1 and {MAX_TITLE} characters"),
@@ -71,7 +70,7 @@ impl Engine {
             ));
         }
         let category = task.category.trim();
-        if category.is_empty() || category.chars().count() > MAX_CATEGORY {
+        if !fits(category, MAX_CATEGORY) {
             errors.push(invalid(
                 "category",
                 &format!("between 1 and {MAX_CATEGORY} characters"),

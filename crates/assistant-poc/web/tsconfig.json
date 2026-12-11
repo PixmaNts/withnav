@@ -12,7 +12,18 @@
     "allowImportingTsExtensions": true,
     "noUnusedLocals": false,
     "noUnusedParameters": false,
-    "paths": { "@/*": ["./src/*"] },
+    "paths": {
+      "@/*": ["./src/*"],
+      "@withnav/chat": ["../../../webui/src/chat.ts"],
+      "react": ["./node_modules/@types/react"],
+      "react/*": ["./node_modules/@types/react/*"],
+      "react-dom": ["./node_modules/@types/react-dom"],
+      "react-dom/*": ["./node_modules/@types/react-dom/*"],
+      "@tanstack/react-query": ["./node_modules/@tanstack/react-query"],
+      "@phosphor-icons/react": ["./node_modules/@phosphor-icons/react"],
+      "react-markdown": ["./node_modules/react-markdown"],
+      "remark-gfm": ["./node_modules/remark-gfm"]
+    },
     "types": ["vite/client"]
   },
   "include": ["src"]

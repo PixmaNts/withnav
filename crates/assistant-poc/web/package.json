@@ -16,6 +16,7 @@
     "@number-flow/react": "^0.6.2",
     "@phosphor-icons/react": "^2.1.10",
     "@shadcn/react": "^0.3.1",
+    "@tanstack/react-query": "^5.108.1",
     "@ui-sdk/core": "0.1.0-beta.24",
     "@ui-sdk/react": "0.1.0-beta.24",
     "@xyflow/react": "^13.0.3",
@@ -23,7 +24,9 @@
     "cn": "^0.5.2",
     "motion": "^15.0.1",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

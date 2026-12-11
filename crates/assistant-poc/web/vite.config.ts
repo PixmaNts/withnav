@@ -4,11 +4,25 @@ import { fileURLToPath } from "node:url"
 import { defineConfig } from "vite"
 import { viteSingleFile } from "vite-plugin-singlefile"
 
+const webui = fileURLToPath(new URL("../../../webui/src", import.meta.url))
+
 // The Rust server embeds dist-single/index.html with include_str!, so every build is one self-contained file:
 // scripts, styles and fonts inlined, nothing fetched besides the /api/ routes.
+//
+// The Conversation tab is nav web's chat, built from webui/src through its one transport-neutral entry
+// (@withnav/chat). Its packages resolve here, once: a second React or React Query copy would split hooks and
+// contexts between the two trees.
 export default defineConfig({
   base: "./",
   plugins: [react(), tailwindcss(), viteSingleFile()],
-  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  resolve: {
+    alias: {
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
+      "@withnav/chat": `${webui}/chat.ts`,
+      "@withnav/chat-styles": `${webui}/styles.css`,
+    },
+    dedupe: ["react", "react-dom", "@tanstack/react-query", "@phosphor-icons/react", "react-markdown", "remark-gfm"],
+  },
+  server: { fs: { allow: [".", webui] } },
   build: { outDir: "dist-single", emptyOutDir: true, assetsInlineLimit: 100_000_000 },
 })

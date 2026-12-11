@@ -202,3 +202,39 @@ fn today_is_the_local_date_in_paris() {
     let late = morning() + Duration::from_secs(14 * 3600 + 30 * 60);
     assert_eq!(local_today(late).unwrap(), "2026-12-10 (Thursday)");
 }
+
+// Given a task the coordinator created for the owner
+// When the owner finishes it with a stale revision, then with the current one, then again,
+//   and finishes a task that does not exist
+// Then only the current revision closes it, once, as done with the next revision; the stale
+//   and repeated attempts and the missing task change nothing
+#[test]
+fn the_owner_finishes_a_task_at_its_revision() {
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    let created = rt
+        .block_on(engine.create_task("coordinator", edf(), morning()))
+        .unwrap();
+    let id = created.item.id.clone();
+    assert_eq!(
+        rt.block_on(engine.finish_task_as_owner(&id, 7)).unwrap(),
+        Finish::Changed
+    );
+    assert_eq!(engine.task(&id).unwrap().unwrap(), created);
+    let Finish::Done(done) = rt.block_on(engine.finish_task_as_owner(&id, 0)).unwrap() else {
+        panic!("the current revision did not finish the task");
+    };
+    assert_eq!((done.item.state.as_str(), done.item.revision), ("done", 1));
+    assert_eq!(engine.task(&id).unwrap().unwrap(), *done);
+    assert_eq!(
+        rt.block_on(engine.finish_task_as_owner(&id, 1)).unwrap(),
+        Finish::Refused
+    );
+    assert_eq!(engine.task(&id).unwrap().unwrap(), *done);
+    assert_eq!(
+        rt.block_on(engine.finish_task_as_owner("task-missing", 0))
+            .unwrap(),
+        Finish::Missing
+    );
+    assert_eq!(count(&engine), 1);
+}

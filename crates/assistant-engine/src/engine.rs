@@ -21,7 +21,7 @@ use crate::store::{
 mod tasks;
 mod workflows;
 
-pub use tasks::{NewTask, local_today};
+pub use tasks::{Finish, NewTask, local_today};
 
 /// The most nodes a run detail lists; a longer path is marked truncated.
 const PATH_LIMIT: usize = 200;

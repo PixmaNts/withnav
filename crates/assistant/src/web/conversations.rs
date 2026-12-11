@@ -94,7 +94,7 @@ impl Chat {
 }
 
 /// A refusal decided before the operation runs; boxed, since a response is large.
-type Refused = Box<Response>;
+pub(super) type Refused = Box<Response>;
 
 fn conversations(state: &HostState) -> Result<&Conversations, Refused> {
     state.conversations.as_ref().ok_or_else(|| {
@@ -448,7 +448,7 @@ struct SkillBlock {
 
 /// A body that must be empty: no bytes, or the empty JSON object `{}`. Anything else (a field,
 /// an array, text) is malformed, refused before the operation acts.
-fn empty_body(raw: Result<Bytes, BytesRejection>) -> Result<(), Refused> {
+pub(super) fn empty_body(raw: Result<Bytes, BytesRejection>) -> Result<(), Refused> {
     let raw = raw.map_err(|_| Box::new(problem::malformed()))?;
     if raw.is_empty() {
         return Ok(());

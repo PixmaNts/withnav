@@ -136,6 +136,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/logout", Class::Owner),
         ("GET", "/api/v1/tasks", Class::Read),
         ("GET", "/api/v1/tasks/{id}", Class::Read),
+        ("POST", "/api/v1/tasks/{id}/done", Class::Owner),
         ("GET", "/api/v1/cards", Class::Read),
         ("GET", "/api/v1/cards/{id}", Class::Read),
         ("GET", "/api/v1/workflows", Class::Read),
@@ -706,4 +707,150 @@ async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer()
         )
         .await;
     }
+}
+
+/// The `state` and `revision` of task `id` in engine.db, read with a connection of its own.
+fn task_row(host: &Host, id: &str) -> Option<(String, i64)> {
+    let db = rusqlite::Connection::open_with_flags(
+        host.dir.path().join("engine.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    db.query_row(
+        "SELECT state, revision FROM task WHERE id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .ok()
+}
+
+// Given a demo task at revision 0 and a paired browser
+// When the owner marks it done without the owner's credentials, CSRF header or Origin,
+//   without If-Match, with a malformed or stale one, with a body, then at its revision, then
+//   again, and marks a missing task done
+// Then only the paired owner's request at the current revision changes the row, once, to done
+//   at revision 1 (its ETag); every other request is refused with its problem and leaves the
+//   row as it was
+#[tokio::test]
+async fn the_owner_marks_a_task_done_at_its_revision() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let path = "/api/v1/tasks/demo-task-edf/done";
+    let bearer = format!("Bearer {TOKEN}");
+    let owner = |extra: &'static [(&'static str, &'static str)]| {
+        let mut headers = vec![
+            ("cookie", cookie.as_str()),
+            ("x-assistant-request", "1"),
+            ("origin", ORIGIN),
+        ];
+        headers.extend_from_slice(extra);
+        headers
+    };
+    let before = task_row(&host, "demo-task-edf");
+    assert_eq!(before, Some(("todo".into(), 0)));
+    type Refusal<'a> = (Vec<(&'a str, &'a str)>, &'a str, StatusCode, &'a str);
+    let refusals: Vec<Refusal> = vec![
+        (
+            vec![("if-match", "\"0\"")],
+            "",
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+        ),
+        (
+            vec![
+                ("authorization", bearer.as_str()),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+                ("if-match", "\"0\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "owner_only",
+        ),
+        (
+            vec![
+                ("cookie", cookie.as_str()),
+                ("origin", ORIGIN),
+                ("if-match", "\"0\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "csrf",
+        ),
+        (
+            vec![
+                ("cookie", cookie.as_str()),
+                ("x-assistant-request", "1"),
+                ("if-match", "\"0\""),
+            ],
+            "",
+            StatusCode::FORBIDDEN,
+            "origin",
+        ),
+        (
+            owner(&[]),
+            "",
+            StatusCode::PRECONDITION_REQUIRED,
+            "precondition_required",
+        ),
+        (
+            owner(&[("if-match", "0x")]),
+            "",
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner(&[("if-match", "*")]),
+            "",
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner(&[("if-match", "\"0\"")]),
+            r#"{"state":"done"}"#,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner(&[("if-match", "\"3\"")]),
+            "",
+            StatusCode::PRECONDITION_FAILED,
+            "task_changed",
+        ),
+    ];
+    for (headers, body, status, code) in refusals {
+        assert_problem(host.send("POST", path, body, &headers).await, status, code).await;
+        assert_eq!(task_row(&host, "demo-task-edf"), before, "{code}");
+    }
+    let done = host
+        .send("POST", path, "", &owner(&[("if-match", "\"0\"")]))
+        .await;
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(done.headers()[header::ETAG], "\"1\"");
+    let body = json_body(done).await;
+    assert_eq!(
+        (body["state"].as_str(), body["revision"].as_u64()),
+        (Some("done"), Some(1))
+    );
+    assert_eq!(task_row(&host, "demo-task-edf"), Some(("done".into(), 1)));
+    assert_problem(
+        host.send("POST", path, "", &owner(&[("if-match", "\"1\"")]))
+            .await,
+        StatusCode::CONFLICT,
+        "transition_refused",
+    )
+    .await;
+    assert_eq!(task_row(&host, "demo-task-edf"), Some(("done".into(), 1)));
+    assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/tasks/missing/done",
+            "",
+            &owner(&[("if-match", "\"0\"")]),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
 }

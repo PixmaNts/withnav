@@ -1,7 +1,7 @@
 //! Route handlers. Engine reads are short blocking snapshots, run off the async threads.
 
 use assistant_api::web::{CardQuery, PairExchange, RunQuery, Session, TaskQuery, WorkflowQuery};
-use assistant_engine::{Engine, EngineError};
+use assistant_engine::{Engine, EngineError, Finish};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -152,6 +152,56 @@ pub(super) async fn task(
         }
         Ok(None) => problem::not_found(),
         Err(failure) => failure.0,
+    }
+}
+
+/// `POST /api/v1/tasks/{id}/done`, Owner class: the owner marks the task done. `If-Match`
+/// carries the revision the owner saw (the detail's `ETag`); the body is empty. `200` with the
+/// task and its new `ETag`; `412 task_changed` when it moved since, `409 transition_refused`
+/// when it cannot become done (already done), `428 precondition_required` without `If-Match`.
+pub(super) async fn finish_task(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    let Some(expected) = headers.get(header::IF_MATCH) else {
+        return problem::problem(
+            StatusCode::PRECONDITION_REQUIRED,
+            "precondition_required",
+            vec![],
+        );
+    };
+    let Some(expected) = expected
+        .to_str()
+        .ok()
+        .and_then(|tag| tag.strip_prefix('"')?.strip_suffix('"'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|digits| digits.parse::<u64>().ok())
+    else {
+        return problem::malformed();
+    };
+    if let Err(refused) = super::conversations::empty_body(body) {
+        return *refused;
+    }
+    match state.engine.finish_task_as_owner(&id, expected).await {
+        Ok(Finish::Done(task)) => {
+            let etag = HeaderValue::from_str(&format!("\"{}\"", task.item.revision))
+                .expect("a revision is digits");
+            ([(header::ETAG, etag)], Json(task)).into_response()
+        }
+        Ok(Finish::Missing) => problem::not_found(),
+        Ok(Finish::Changed) => {
+            problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![])
+        }
+        Ok(Finish::Refused) => problem::problem(StatusCode::CONFLICT, "transition_refused", vec![]),
+        Err(error) => {
+            tracing::error!(%error, "finishing a task failed");
+            problem::internal()
+        }
     }
 }
 

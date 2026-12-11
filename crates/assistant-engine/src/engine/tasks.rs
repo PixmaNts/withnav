@@ -13,7 +13,8 @@ use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, Time};
 
 use super::{Engine, EngineError};
-use crate::kanban::{CreateResult, CreateTask};
+use crate::kanban::{CreateResult, CreateTask, StateUpdate, UpdateResult};
+use assistant_core::kanban::Actor;
 
 /// The owner's zone. Europe/Paris until the owner's settings carry one; a date without a time
 /// is read in it, and "today" is its local date.
@@ -151,6 +152,48 @@ impl Engine {
             }
         }
         Err(EngineError::Store("no free task id".into()))
+    }
+}
+
+/// What the owner's request to finish a task did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Finish {
+    /// The task is done; its new revision is in the detail.
+    Done(Box<TaskDetail>),
+    Missing,
+    /// The task changed since the revision the owner saw: nothing was written.
+    Changed,
+    /// The task cannot become done from its state (already done, for one).
+    Refused,
+}
+
+impl Engine {
+    /// Mark task `id` done for the owner, if it is still at `expected_revision`. The caller
+    /// authenticated the owner; the owner may close a task from any state but `done`.
+    pub async fn finish_task_as_owner(
+        &self,
+        id: &str,
+        expected_revision: u64,
+    ) -> Result<Finish, EngineError> {
+        let applied = self
+            .store
+            .update_task_state(StateUpdate {
+                task_id: id.to_owned(),
+                expected_revision,
+                target: TaskState::Done,
+                actor: Actor::Owner,
+            })
+            .await?;
+        Ok(match applied {
+            UpdateResult::Applied { .. } => {
+                Finish::Done(Box::new(self.task(id)?.ok_or_else(|| {
+                    EngineError::Store("a finished task could not be read back".into())
+                })?))
+            }
+            UpdateResult::Missing => Finish::Missing,
+            UpdateResult::Stale => Finish::Changed,
+            UpdateResult::Refused | UpdateResult::RevisionExhausted => Finish::Refused,
+        })
     }
 }
 

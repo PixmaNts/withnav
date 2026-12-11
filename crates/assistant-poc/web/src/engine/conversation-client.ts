@@ -12,8 +12,12 @@ const personaPath = (persona: string) => `${PERSONAS}/${encodeURIComponent(perso
 /** A persona the host serves. */
 export type PersonaEntry = { id: string }
 
-/** One tool a persona is granted, as its model names it; an MCP grant names its server and that server's state. */
-export type GrantedTool = { name: string; kind: "native" | "mcp"; server?: string; tool?: string; server_state?: string }
+/**
+ * One grant of a persona, as its model names it: a native tool, one MCP tool (`server`, `tool`), or a whole MCP server
+ * (`mcp_server`: `name` is `mcp__<server>`, the prefix of every tool of it, and there is no `tool`). An MCP grant carries
+ * its server's state in the persona's service. A kind this page does not know yet is shown by its name.
+ */
+export type GrantedTool = { name: string; kind: "native" | "mcp" | "mcp_server" | (string & {}); server?: string; tool?: string; server_state?: string }
 /**
  * What one conversation's model is offered now, as the host reads it from the running session: `advertised` is `null`
  * when the conversation is stopped, `[]` when it runs and offers nothing. Informational: each call is still checked.

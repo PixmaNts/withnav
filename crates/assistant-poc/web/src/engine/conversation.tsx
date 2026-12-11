@@ -436,9 +436,17 @@ function usePersonaTools(persona: string, conversation: string | null, revision:
 
 const STATE_FR: Record<string, string> = { ready: "prêt", starting: "démarrage", failed: "en échec", disabled: "désactivé", not_declared: "non déclaré" }
 
-/** One granted tool's line: its server, its name there and the server's state, for an MCP grant. */
-export const toolDetail = (t: GrantedTool) =>
-  t.kind === "mcp" ? `${t.server} · ${t.tool} · ${STATE_FR[t.server_state ?? ""] ?? t.server_state ?? ""}` : "outil natif"
+/**
+ * One grant's line: for an MCP grant its server, the tool there (« Tout le serveur » for a whole server) and the
+ * server's state. A field the host left out is left out of the line, never written as "undefined".
+ */
+export function toolDetail(t: GrantedTool): string {
+  if (t.kind === "native") return "outil natif"
+  if (t.kind !== "mcp" && t.kind !== "mcp_server") return t.kind ? `autre (${t.kind})` : "autre"
+  const state = t.server_state ? STATE_FR[t.server_state] ?? t.server_state : null
+  const what = t.kind === "mcp_server" ? "Tout le serveur" : t.tool
+  return [t.server, what, state].filter((x): x is string => !!x).join(" · ")
+}
 
 /** What the panel says of the open conversation's offer, when it has no list to show. */
 function offerNote(body: PersonaTools): string | null {

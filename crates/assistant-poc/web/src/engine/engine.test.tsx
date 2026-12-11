@@ -144,7 +144,11 @@ const SHOPPER_CONVERSATIONS = [
 ]
 const TOOLS: Record<string, { persona: string; root: string; tools: unknown[] }> = {
   coordinator: { persona: "coordinator", root: "/home/o/.assistant/coordinator", tools: [{ name: "skill", kind: "native" }, { name: "task_create", kind: "native" }] },
-  shopper: { persona: "shopper", root: "/home/o/.assistant/shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" }] },
+  shopper: { persona: "shopper", root: "/home/o/.assistant/shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" },
+    // A server granted whole, as the host serves it: no tool, the name is the prefix of every tool of it.
+    { name: "mcp__docs", kind: "mcp_server", server: "docs", server_state: "failed" },
+    // A whole server with no state reported.
+    { name: "mcp__wiki", kind: "mcp_server", server: "wiki" }] },
 }
 /** What each conversation's model is offered now, as the host serves it: `null` for a stopped one. */
 const OFFERS: Record<string, string[] | null> = { c1: ["skill"], c2: null, s1: null, s3: [] }
@@ -506,6 +510,11 @@ describe("engine host", () => {
     const panel = await screen.findByRole("region", { name: "Outils de Shopper" })
     expect(await within(panel).findByText("mcp__searxng__searxng_web_search")).toBeTruthy()
     expect(within(panel).getByText("searxng · searxng_web_search · prêt")).toBeTruthy()
+    // Whole servers read « Tout le serveur », and a field the host left out is never written "undefined".
+    expect(within(panel).getByText("mcp__docs")).toBeTruthy()
+    expect(within(panel).getByText("docs · Tout le serveur · en échec")).toBeTruthy()
+    expect(within(panel).getByText("wiki · Tout le serveur")).toBeTruthy()
+    expect(panel.textContent).not.toMatch(/undefined|null/)
     expect(within(panel).queryAllByRole("button")).toEqual([])
     expect(within(panel).getByRole("link", { name: "Modifier Shopper dans Personas" }).getAttribute("href")).toBe("#personas/shopper")
     expect(within(panel).getByRole("heading", { name: "Outils accordés à Shopper" })).toBeTruthy()

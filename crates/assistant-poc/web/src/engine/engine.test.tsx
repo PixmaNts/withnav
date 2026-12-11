@@ -139,10 +139,12 @@ const EVENTS = [
 const SHOPPER_CONVERSATIONS = [
   { id: "s1", title: "Lampe", created_at: "2026-12-11T07:00:00Z", updated_at: "2026-12-11T07:01:00Z", message_count: 2, agent: "shopper", model: "mock/mock-model", variant: null, live: false, read_only: false, resume_disabled_reason: null },
 ]
-const TOOLS: Record<string, unknown> = {
-  coordinator: { persona: "coordinator", tools: [{ name: "skill", kind: "native" }] },
+const TOOLS: Record<string, { persona: string; tools: unknown[] }> = {
+  coordinator: { persona: "coordinator", tools: [{ name: "skill", kind: "native" }, { name: "task_create", kind: "native" }] },
   shopper: { persona: "shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" }] },
 }
+/** What each conversation's model is offered now, as the host serves it: `null` for a stopped one. */
+const OFFERS: Record<string, string[] | null> = { c1: ["skill"], c2: null, s1: null, s3: [] }
 
 /**
  * The engine host serving the Coordinator's and the Shopper's conversations under their persona; a stream replays the
@@ -155,7 +157,13 @@ function conversationHost(host = engineHost({ paired: true }), opts: { hold?: bo
     const scoped = c.path.match(/^\/api\/v1\/personas\/([^/]+)(\/.*)$/)
     if (!scoped || !lists[scoped[1]]) return host(c)
     const [, persona, rest] = scoped
-    if (rest === "/tools") return { status: 200, body: TOOLS[persona] }
+    const tools = rest.match(/^\/tools(?:\?conversation=(\w+))?$/)
+    if (tools) {
+      const id = tools[1]
+      if (!id) return { status: 200, body: { ...TOOLS[persona], conversation: null } }
+      if (!(id in OFFERS) || !lists[persona].some((r) => (r as { id: string }).id === id) && !/^[cs]3$/.test(id)) return { status: 404, problem: "not_found" }
+      return { status: 200, body: { ...TOOLS[persona], conversation: { id, live: OFFERS[id] !== null, advertised: OFFERS[id] } } }
+    }
     if (rest === "/models") return { status: 200, body: MODELS }
     if (rest === "/conversations" && c.method === "GET") return { status: 200, body: { sessions: lists[persona] } }
     if (rest === "/conversations" && c.method === "POST") return { status: 200, body: { session_id: persona === "shopper" ? "s3" : "c3", actor_state: "idle" } }
@@ -477,7 +485,10 @@ describe("engine host", () => {
     expect(calls.some((c) => c.path.startsWith("/api/v1/personas/shopper/conversations/c3"))).toBe(false)
   })
 
-  it.each([["a stopped", "conversation/shopper/s1"], ["a new", "conversation/shopper"]])("shows a persona's granted tools read-only in %s conversation, with no live inventory yet and no session call", async (_, hash) => {
+  it.each([
+    ["a stopped", "conversation/shopper/s1", "/api/v1/personas/shopper/tools?conversation=s1", "Conversation arrêtée : son modèle ne se voit offrir aucun outil tant qu’elle ne reprend pas."],
+    ["no", "conversation/shopper", "/api/v1/personas/shopper/tools", "Aucune conversation ouverte : ouvrez-en une pour voir les outils offerts à son modèle."],
+  ])("shows a persona's granted tools read-only with %s conversation, and no live offer, with no session call", async (_, hash, path, note) => {
     serve(conversationHost())
     await open(hash)
     await settle()
@@ -487,12 +498,27 @@ describe("engine host", () => {
     expect(await within(panel).findByText("mcp__searxng__searxng_web_search")).toBeTruthy()
     expect(within(panel).getByText("searxng · searxng_web_search · prêt")).toBeTruthy()
     expect(within(panel).queryAllByRole("button").map((b) => b.textContent)).toEqual(["Fermer"])
-    // The list is the grants, named as such; what a live session advertises is not served yet.
     expect(within(panel).getByRole("heading", { name: "Outils accordés à Shopper" })).toBeTruthy()
-    expect(within(panel).getByText("Inventaire en direct : pas encore disponible")).toBeTruthy()
-    // Opening the panel reads the persona's grants only: no conversation route, nothing resumed.
-    expect(calls.slice(before).map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/personas/shopper/tools"])
+    expect(within(panel).getByRole("heading", { name: "Offerts par cette conversation" })).toBeTruthy()
+    expect(await within(panel).findByText(note)).toBeTruthy()
+    expect(within(panel).queryByText(/pas encore disponible/)).toBeNull()
+    // Opening the panel reads the persona's tools only: no conversation route, nothing resumed.
+    expect(calls.slice(before).map((c) => `${c.method} ${c.path}`)).toEqual([`GET ${path}`])
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+  })
+
+  it("shows what a live conversation offers its model, apart from the grants", async () => {
+    serve(conversationHost())
+    await open("conversation/coordinator/c1")
+    await settle()
+    const before = calls.length
+    fireEvent.click(chat().getByRole("button", { name: "Outils" }))
+    const panel = await chat().findByRole("region", { name: "Outils de Coordinateur" })
+    const offered = await within(panel).findByRole("list", { name: "Offerts par cette conversation" })
+    expect(within(offered).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["skill"])
+    const granted = within(panel).getByRole("list", { name: "Outils accordés à Coordinateur" })
+    expect(within(granted).getAllByRole("listitem").map((li) => li.querySelector("code")?.textContent)).toEqual(["skill", "task_create"])
+    expect(calls.slice(before).map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/personas/coordinator/tools?conversation=c1"])
   })
 
   describe("a workflow subscribed to the sample invoices", () => {

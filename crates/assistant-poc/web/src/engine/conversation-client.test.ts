@@ -154,6 +154,8 @@ describe("the cookie client's routes", () => {
     expect(await personaTools("shopper", signedOut)).toEqual(tools)
     expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas/shopper/tools", null])
     expectCookieOnly(last(), false)
+    await personaTools("shopper", signedOut, "s/1")
+    expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas/shopper/tools?conversation=s%2F1", null])
   })
 
   it("offers none of nav's extra routes", () => {

@@ -9,7 +9,7 @@ import {
 import chatStyles from "@withnav/chat-styles?inline"
 import bridgeStyles from "./conversation.css?inline"
 import { readArg, useHashArg } from "../app"
-import { assistantSessionClient, listPersonas, personaTools, type GrantedTool } from "./conversation-client"
+import { assistantSessionClient, listPersonas, personaTools, type GrantedTool, type PersonaTools } from "./conversation-client"
 
 /**
  * The Conversation tab: the owner's conversations with one persona at a time, shown by nav web's own chat (list, new,
@@ -217,7 +217,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized }:
           <button type="button" className="icon-btn" onClick={openSkills} title={live ? "Compétences de cette conversation" : "Les compétences s’affichent quand la conversation est active"}>Compétences</button>
           <button type="button" className="icon-btn" aria-expanded={overlay === "tools"} onClick={() => setOverlay(overlay === "tools" ? null : "tools")} title={`Les outils accordés à ${nameOf(persona)}`}>Outils</button>
         </header>
-        {overlay === "tools" && <ToolsPanel persona={persona} onUnauthorized={onUnauthorized} onClose={close} />}
+        {overlay === "tools" && <ToolsPanel persona={persona} conversation={id} onUnauthorized={onUnauthorized} onClose={close} />}
         <PermissionHoldContext.Provider value={chat.holdCard}>
           <Transcript
             view={chat.view}
@@ -271,40 +271,62 @@ const STATE_FR: Record<string, string> = { ready: "prêt", starting: "démarrage
 const toolDetail = (t: GrantedTool) =>
   t.kind === "mcp" ? `${t.server} · ${t.tool} · ${STATE_FR[t.server_state ?? ""] ?? t.server_state ?? ""}` : "outil natif"
 
+/** What the panel says of the open conversation's offer, when it has no list to show. */
+function offerNote(body: PersonaTools): string | null {
+  const offer = body.conversation
+  if (!offer) return "Aucune conversation ouverte : ouvrez-en une pour voir les outils offerts à son modèle."
+  if (!offer.live || !offer.advertised) return "Conversation arrêtée : son modèle ne se voit offrir aucun outil tant qu’elle ne reprend pas."
+  if (offer.advertised.length === 0) return "Cette conversation n’offre aucun outil à son modèle."
+  return null
+}
+
 /**
- * The tools `persona` is granted, as its model names them: read from the server's seed and its MCP servers' state,
- * never from a conversation, so opening it wakes nothing. Nothing here grants or removes a tool. The grants are not
- * what a live session's model is offered (a granted server may be down or not offer the tool); that inventory is not
- * served yet, and the panel says so for every conversation.
+ * The tools `persona` is granted, as its model names them, read from the server's seed and its MCP servers' state; and
+ * for the open conversation, what its model is offered now, read from the running session (a granted server may be
+ * down or not list the tool, an agent may narrow it). Opening it wakes nothing: a stopped conversation shows no offer.
+ * Nothing here grants or removes a tool, and neither list authorizes a call.
  */
-function ToolsPanel({ persona, onUnauthorized, onClose }: { persona: string; onUnauthorized: () => void; onClose: () => void }) {
-  const [tools, setTools] = useState<GrantedTool[] | null>(null)
+function ToolsPanel({ persona, conversation, onUnauthorized, onClose }: { persona: string; conversation: string | null; onUnauthorized: () => void; onClose: () => void }) {
+  const [body, setBody] = useState<PersonaTools | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     let current = true
-    personaTools(persona, onUnauthorized).then(
-      (body) => { if (current) setTools(body.tools) },
+    personaTools(persona, onUnauthorized, conversation).then(
+      (read) => { if (current) setBody(read) },
       (e) => { if (current) setError(e instanceof Error ? e.message : String(e)) },
     )
     return () => { current = false }
-  }, [persona, onUnauthorized])
+  }, [persona, conversation, onUnauthorized])
+  const tools = body?.tools ?? null
+  const granted = `Outils accordés à ${nameOf(persona)}`
+  const offered = "Offerts par cette conversation"
+  const note = body && offerNote(body)
   return (
     <section className="wn-tools" aria-label={`Outils de ${nameOf(persona)}`}>
       <div className="wn-tools-head">
-        <h2 className="wn-tools-title">Outils accordés à {nameOf(persona)}</h2>
+        <h2 className="wn-tools-title">{granted}</h2>
         <button type="button" className="icon-btn" onClick={onClose}>Fermer</button>
       </div>
       {error && <div className="side-note">Les outils n’ont pas pu être lus : {error}</div>}
       {!error && !tools && <div className="muted">Lecture…</div>}
       {tools && tools.length === 0 && <div className="muted">Aucun outil : {nameOf(persona)} répond en texte seulement.</div>}
       {tools && tools.length > 0 && (
-        <ul>
+        <ul aria-label={granted}>
           {tools.map((t) => <li key={t.name}><code>{t.name}</code><span className="muted">{toolDetail(t)}</span></li>)}
         </ul>
       )}
-      {/* What a live session's model is actually offered is not served yet; never derived here from the grants. */}
-      <div className="muted">Inventaire en direct : pas encore disponible</div>
-      <div className="muted">En lecture seule : rien ici n’accorde ni ne retire un outil.</div>
+      {body && (
+        <>
+          <h3 className="wn-tools-title">{offered}</h3>
+          {note && <div className="muted">{note}</div>}
+          {!note && (
+            <ul aria-label={offered}>
+              {body.conversation?.advertised?.map((name) => <li key={name}><code>{name}</code></li>)}
+            </ul>
+          )}
+        </>
+      )}
+      <div className="muted">En lecture seule : rien ici n’accorde ni ne retire un outil, et chaque appel reste vérifié quand il s’exécute.</div>
     </section>
   )
 }

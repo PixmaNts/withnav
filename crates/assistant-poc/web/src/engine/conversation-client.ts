@@ -14,7 +14,12 @@ export type PersonaEntry = { id: string }
 
 /** One tool a persona is granted, as its model names it; an MCP grant names its server and that server's state. */
 export type GrantedTool = { name: string; kind: "native" | "mcp"; server?: string; tool?: string; server_state?: string }
-export type PersonaTools = { persona: string; tools: GrantedTool[] }
+/**
+ * What one conversation's model is offered now, as the host reads it from the running session: `advertised` is `null`
+ * when the conversation is stopped, `[]` when it runs and offers nothing. Informational: each call is still checked.
+ */
+export type ConversationOffer = { id: string; live: boolean; advertised: string[] | null }
+export type PersonaTools = { persona: string; tools: GrantedTool[]; conversation: ConversationOffer | null }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 
@@ -100,9 +105,13 @@ export function withoutLastingChoice(response: Response): Response {
 export const listPersonas = (onUnauthorized: () => void) =>
   request<{ personas?: PersonaEntry[] }>(onUnauthorized, "GET", PERSONAS).then((b) => b.personas ?? [])
 
-/** What `persona` is granted; reads no conversation. */
-export const personaTools = (persona: string, onUnauthorized: () => void) =>
-  request<PersonaTools>(onUnauthorized, "GET", `${personaPath(persona)}/tools`)
+/** What `persona` is granted and, for `conversation`, what it offers now; wakes no conversation. */
+export const personaTools = (persona: string, onUnauthorized: () => void, conversation?: string | null) =>
+  request<PersonaTools>(
+    onUnauthorized,
+    "GET",
+    `${personaPath(persona)}/tools${conversation ? `?conversation=${encodeURIComponent(conversation)}` : ""}`,
+  )
 
 /** The transport of `persona`'s conversations: its own routes, and its own query keys through `scope`. */
 export function assistantSessionClient(persona: string, onUnauthorized: () => void): SessionClient {

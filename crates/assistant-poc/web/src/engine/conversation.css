@@ -115,3 +115,8 @@
   gap: 8px;
   align-items: baseline;
 }
+.wn-tools-title {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+}

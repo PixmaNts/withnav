@@ -273,7 +273,9 @@ const toolDetail = (t: GrantedTool) =>
 
 /**
  * The tools `persona` is granted, as its model names them: read from the server's seed and its MCP servers' state,
- * never from a conversation, so opening it wakes nothing. Nothing here grants or removes a tool.
+ * never from a conversation, so opening it wakes nothing. Nothing here grants or removes a tool. The grants are not
+ * what a live session's model is offered (a granted server may be down or not offer the tool); that inventory is not
+ * served yet, and the panel says so for every conversation.
  */
 function ToolsPanel({ persona, onUnauthorized, onClose }: { persona: string; onUnauthorized: () => void; onClose: () => void }) {
   const [tools, setTools] = useState<GrantedTool[] | null>(null)
@@ -289,7 +291,7 @@ function ToolsPanel({ persona, onUnauthorized, onClose }: { persona: string; onU
   return (
     <section className="wn-tools" aria-label={`Outils de ${nameOf(persona)}`}>
       <div className="wn-tools-head">
-        <strong>Outils accordés à {nameOf(persona)}</strong>
+        <h2 className="wn-tools-title">Outils accordés à {nameOf(persona)}</h2>
         <button type="button" className="icon-btn" onClick={onClose}>Fermer</button>
       </div>
       {error && <div className="side-note">Les outils n’ont pas pu être lus : {error}</div>}
@@ -300,6 +302,8 @@ function ToolsPanel({ persona, onUnauthorized, onClose }: { persona: string; onU
           {tools.map((t) => <li key={t.name}><code>{t.name}</code><span className="muted">{toolDetail(t)}</span></li>)}
         </ul>
       )}
+      {/* What a live session's model is actually offered is not served yet; never derived here from the grants. */}
+      <div className="muted">Inventaire en direct : pas encore disponible</div>
       <div className="muted">En lecture seule : rien ici n’accorde ni ne retire un outil.</div>
     </section>
   )

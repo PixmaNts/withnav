@@ -410,16 +410,21 @@ describe("engine host", () => {
     expect(calls.some((c) => c.path.startsWith("/api/v1/personas/shopper/conversations/c3"))).toBe(false)
   })
 
-  it("shows a persona's granted tools read-only, without waking a stopped conversation", async () => {
+  it.each([["a stopped", "conversation/shopper/s1"], ["a new", "conversation/shopper"]])("shows a persona's granted tools read-only in %s conversation, with no live inventory yet and no session call", async (_, hash) => {
     serve(conversationHost())
-    await open("conversation/shopper/s1")
+    await open(hash)
     await settle()
+    const before = calls.length
     fireEvent.click(chat().getByRole("button", { name: "Outils" }))
     const panel = await chat().findByRole("region", { name: "Outils de Shopper" })
     expect(await within(panel).findByText("mcp__searxng__searxng_web_search")).toBeTruthy()
     expect(within(panel).getByText("searxng · searxng_web_search · prêt")).toBeTruthy()
     expect(within(panel).queryAllByRole("button").map((b) => b.textContent)).toEqual(["Fermer"])
-    expect(calls.filter((c) => c.path.endsWith("/tools")).map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/personas/shopper/tools"])
+    // The list is the grants, named as such; what a live session advertises is not served yet.
+    expect(within(panel).getByRole("heading", { name: "Outils accordés à Shopper" })).toBeTruthy()
+    expect(within(panel).getByText("Inventaire en direct : pas encore disponible")).toBeTruthy()
+    // Opening the panel reads the persona's grants only: no conversation route, nothing resumed.
+    expect(calls.slice(before).map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/personas/shopper/tools"])
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 

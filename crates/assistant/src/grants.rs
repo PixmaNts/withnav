@@ -118,7 +118,18 @@ impl Confinement {
             Some(followed) if followed == target => {}
             _ => return Some("a link in its path leads somewhere else".into()),
         }
-        for path in [Path::new(&spelled), requested.as_path(), target] {
+        // The entry the path names, its folders resolved and its last link kept: a write may
+        // replace that entry, which lies elsewhere than both the spelling and the target when a
+        // folder on the way is a link.
+        let Some(entry) = floor::resolve_entry(&spelled, &cx) else {
+            return Some("its path cannot be resolved".into());
+        };
+        for path in [
+            Path::new(&spelled),
+            requested.as_path(),
+            entry.as_path(),
+            target,
+        ] {
             if floor::credential(path) {
                 return Some("it names a credential".into());
             }
@@ -147,8 +158,9 @@ impl Confinement {
             }
         }
         if writes
-            && (confinement::names_discovery_folder(target)
-                || confinement::names_discovery_folder(&requested))
+            && [target, requested.as_path(), entry.as_path()]
+                .into_iter()
+                .any(confinement::names_discovery_folder)
         {
             return Some("skill and agent instruction folders are never written".into());
         }
@@ -537,5 +549,39 @@ mod tests {
             None,
         );
         assert!(refused(&verdict));
+    }
+
+    // Given a link from the root to a folder, holding a link whose own entry is the protected
+    //   folder's, a credential folder's or the root's skill folder's, pointing somewhere harmless
+    // When a file call names that entry through the aliased folder
+    // Then it is refused: the entry a write would replace is checked, not only the spelling and
+    //   the file the links finally lead to
+    #[cfg(unix)]
+    #[test]
+    fn the_requested_entry_behind_an_aliased_folder_is_checked() {
+        let p = place();
+        let gate = gate(&p, Presence::Owner);
+        let harmless = p.base.join("out/plain.txt");
+        std::fs::write(&harmless, "x").unwrap();
+        let keys = p.base.join(".ssh");
+        let skills = p.root.join(".agents/skills");
+        for dir in [&keys, &skills] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let notes = p.root.join("notes.md");
+        std::fs::write(&notes, "n").unwrap();
+        for (dir, alias, leaf_to, tool) in [
+            (&p.config, "cfg", &harmless, "write"),
+            (&p.config, "cfg2", &harmless, "read"),
+            (&keys, "keys", &harmless, "read"),
+            (&skills, "sk", &notes, "write"),
+        ] {
+            let leaf = dir.join(format!("{alias}-link"));
+            std::os::unix::fs::symlink(leaf_to, &leaf).unwrap();
+            std::os::unix::fs::symlink(dir, p.root.join(alias)).unwrap();
+            let args = json!({"path": format!("{alias}/{alias}-link"), "content": "x"});
+            let verdict = file_check(&gate, &p, GatePoint::Admission, tool, args, None);
+            assert!(refused(&verdict), "{alias}: {verdict:?}");
+        }
     }
 }

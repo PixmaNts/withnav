@@ -500,7 +500,9 @@ bound target (`Confinement` in `grants.rs`, pure parts in `assistant-core::confi
   expanded, `..` applied), the directory entry it names (every folder resolved, a link in its
   last component kept, since a write may replace that entry) and the bound target, all as the
   harness's comparison keys (on Windows without the verbatim prefix and case folded). A `read`
-  of a folder is refused with a pointer to `glob`.
+  of a folder is refused with a pointer to `glob`. Keys stay case-insensitive on Windows, the
+  harness's own identity; a folder made case-sensitive on Windows is out of scope. A Windows name
+  Unicode text cannot hold (an unpaired surrogate) has no identity and is refused.
 - **No other discovery root.** The start is refused when `config.json` sets `skills.paths` to
   anything but an empty list, even a folder still empty.
 - **A conversation stays in its root.** Continuing a conversation stored under another folder

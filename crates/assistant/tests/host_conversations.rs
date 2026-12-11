@@ -2626,7 +2626,7 @@ async fn workflow_propose_reaches_only_the_owners_conversations() {
 //   the Coordinator in its root, and the same write next asks nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_write_inside_the_root_may_be_allowed_always() {
-    use withnav_harness::permission::rules::{Effect, RuleScope};
+    use withnav_harness::permission::rules::Effect;
     let host = engine_host(support::Judge {
         requested: 0.0,
         read_only: 0.0,

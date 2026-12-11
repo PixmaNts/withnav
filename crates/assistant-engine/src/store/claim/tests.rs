@@ -410,3 +410,67 @@ async fn busy_writer_and_invalid_lease_are_reported_without_changing_claim() {
     assert_eq!(expiry, 20);
 }
 
+// Given queued runs without a position: one triggered by an event from source `demo`, one by an
+//   event from another source, and one no event started
+// When a caller scoped to the `demo` source claims
+// Then it gets the demo run alone, positioned at its pinned definition's first step, and the
+//   other two stay queued without a position
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_scoped_claim_takes_only_its_runs_and_binds_their_entry() {
+    struct DemoOnly;
+    impl Limits for DemoOnly {
+        fn parallel_limit(&self, _: &str) -> Option<u32> {
+            Some(1)
+        }
+        fn claims_source(&self, source: Option<&str>) -> bool {
+            source == Some("demo")
+        }
+    }
+    let (_dir, store) = fixture();
+    store.write(|tx| {
+        tx.execute_batch(r#"
+            UPDATE run SET state='cancelled' WHERE id IN ('r1','r2','r3');
+            INSERT INTO definition_version VALUES ('workflow','steps',1,'fixture','{"steps":[{"id":"entry"},{"id":"later"}]}');
+            INSERT INTO workflow(id,mode,state,active_version) VALUES ('steps','parallel','enabled',1);
+            INSERT INTO source(id,kind) VALUES ('demo','demo'),('mail','mail');
+            INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash)
+              VALUES (1,'demo','e1','k',1,'external','2026-12-01T00:00:00Z',1,10,'h'),(2,'mail','e2','k',1,'external','2026-12-01T00:00:00Z',1,11,'h');
+            INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
+              VALUES ('from-mail',2,'steps',1,'queued',11,100),('from-demo',1,'steps',1,'queued',10,100),('no-event',NULL,'steps',1,'queued',12,100);
+        "#)?;
+        Ok(())
+    }).await.unwrap();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    let claimed = store
+        .claim_next("w".into(), 10, clock.clone(), Arc::new(DemoOnly))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.token.run_id(), "from-demo");
+    assert_eq!(
+        store.checkpoint_position(claimed.token, clock.clone()).await.unwrap().next_node,
+        "entry"
+    );
+    assert_eq!(
+        store
+            .claim_next("w".into(), 10, clock, Arc::new(DemoOnly))
+            .await
+            .unwrap(),
+        None
+    );
+    let reader = open_reader(&store.path).unwrap();
+    let others: Vec<(String, String, Option<String>)> = reader
+        .prepare("SELECT id,state,next_node FROM run WHERE id IN ('from-mail','no-event') ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        others,
+        [
+            ("from-mail".to_owned(), "queued".to_owned(), None),
+            ("no-event".to_owned(), "queued".to_owned(), None)
+        ]
+    );
+}

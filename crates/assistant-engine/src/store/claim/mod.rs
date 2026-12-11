@@ -59,6 +59,12 @@ pub(crate) trait Limits: Send + Sync {
     fn claims(&self, _workflow_id: &str) -> bool {
         true
     }
+
+    /// Whether this caller claims a run triggered by an event admitted from `source` (none for a
+    /// run no event started); a caller scoped to one source leaves every other run queued.
+    fn claims_source(&self, _source: Option<&str>) -> bool {
+        true
+    }
 }
 
 const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.remaining_allowance_ms, w.mode,
@@ -68,8 +74,9 @@ const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.rema
      AND prior.state IN ('queued','running','waiting')
      AND (prior.admission_sequence < r.admission_sequence OR
           (prior.admission_sequence = r.admission_sequence AND prior.id < r.id))),
-    EXISTS(SELECT 1 FROM run waiting WHERE waiting.workflow_id=r.workflow_id AND waiting.state='waiting')
-    FROM run r JOIN workflow w ON w.id=r.workflow_id
+    EXISTS(SELECT 1 FROM run waiting WHERE waiting.workflow_id=r.workflow_id AND waiting.state='waiting'),
+    e.source_id
+    FROM run r JOIN workflow w ON w.id=r.workflow_id LEFT JOIN event e ON e.admission_id=r.event_admission_id
     WHERE w.state='enabled' AND r.state='queued' AND r.claim_owner IS NULL
     ORDER BY r.admission_sequence, r.id";
 
@@ -182,7 +189,8 @@ impl Store {
                 let active: i64 = row.get(5)?;
                 let prior: bool = row.get(6)?;
                 let waiting: bool = row.get(7)?;
-                if !limits.claims(&workflow) { continue; }
+                let source: Option<String> = row.get(8)?;
+                if !limits.claims(&workflow) || !limits.claims_source(source.as_deref()) { continue; }
                 let eligible = if mode == "queued" { active == 0 && !prior && !waiting } else {
                     let Some(limit) = limits.parallel_limit(&workflow) else { tracing::error!(workflow_id=%workflow, "parallel limit unavailable; skipping run"); continue; };
                     active < i64::from(limit)
@@ -192,7 +200,12 @@ impl Store {
                 let token = match ClaimToken::new(id.clone(), owner.clone(), generation) { Ok(token) => token, Err(error) => return Ok(Err(error)) };
                 drop(rows);
                 drop(statement);
-                let changed = tx.execute("UPDATE run SET state='running', claim_owner=?1, claim_generation=?2, claim_expiry=?3 WHERE id=?4 AND state='queued' AND claim_owner IS NULL", params![owner, token.stored_generation().expect("validated generation"), expiry, id])?;
+                // A run admitted without a position starts at its pinned definition's first step, bound
+                // here under the claim so no worker ever reads a run without one.
+                let changed = tx.execute("UPDATE run SET state='running', claim_owner=?1, claim_generation=?2, claim_expiry=?3,
+                    next_node=COALESCE(next_node,(SELECT json_extract(v.definition,'$.steps[0].id') FROM definition_version v
+                      WHERE v.target_kind='workflow' AND v.target_id=run.workflow_id AND v.version=run.definition_version))
+                    WHERE id=?4 AND state='queued' AND claim_owner IS NULL", params![owner, token.stored_generation().expect("validated generation"), expiry, id])?;
                 if changed != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
                 return Ok(Ok(Some(ClaimedRun { token, expires_at: expiry, remaining_ms: remaining })));
             }

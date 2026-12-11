@@ -1,0 +1,280 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+
+/**
+ * The Personas screen on the engine host: each persona's definition read from GET .../definition and saved whole with
+ * PUT, on the revision it was read at. A fake host keeps one file per persona and answers as the assistant does
+ * (crates/assistant/src/persona_editor.rs): 409 definition_changed for a stale revision, 422 definition_invalid naming
+ * the field, and the saved view with `applied`.
+ */
+type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
+let calls: Call[] = []
+
+const tool = (name: string, granted: boolean, available = true, reason?: string) => ({ name, granted, available, ...(reason ? { reason } : {}) })
+const engineOnly = (name: string) => tool(name, false, false, `${name} is an engine tool, granted to the Coordinator only`)
+function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}) {
+  const coordinator = persona === "coordinator"
+  return {
+    persona,
+    file: `/home/o/.config/withnav-assistant/personas/${persona}.md`,
+    revision: `sha256:${persona}-${rev}`,
+    description: coordinator ? "Your default contact" : "Shopping help",
+    role: coordinator ? "## Votre rôle\nVous répondez au propriétaire." : "Aidez à **comparer** les achats.",
+    role_note: "The persona's contract…",
+    model: { configured: null, assignment: null, default_agent: "mock/mock-model", host_override: null, effective: "mock/mock-model", source: "default_agent", options: `/api/v1/personas/${persona}/models` },
+    access: "full",
+    root: { configured: null, default: `/home/o/.assistant/${persona}`, running: `/home/o/.assistant/${persona}` },
+    tools: [
+      { id: "files", whole: false, whole_allowed: true, tools: ["read", "grep", "glob", "write", "edit"].map((n) => tool(n, true)) },
+      { id: "agentic", whole: false, whole_allowed: true, tools: [tool("ask", false), tool("skill", coordinator), tool("task", false)] },
+      { id: "web", whole: false, whole_allowed: false, tools: [tool("fetch", false, false, "fetch is never granted to a persona")], note: "fetch reaches any address… MCP" },
+      { id: "tasks", whole: coordinator, whole_allowed: coordinator, tools: coordinator ? [tool("tasks_read", true), tool("task_create", true)] : [engineOnly("tasks_read"), engineOnly("task_create")] },
+      { id: "workflows", whole: false, whole_allowed: coordinator, tools: coordinator ? [tool("workflows_read", true), tool("workflow_propose", false)] : [engineOnly("workflows_read")] },
+      { id: "system", whole: false, whole_allowed: false, tools: [tool("todo", false), tool("bash", false, false, "bash is never granted to a persona")] },
+    ],
+    mcp: coordinator ? { servers: [] } : { servers: [
+      { id: "searxng", declared: true, state: "ready", granted: ["searxng_web_search", "web_url_read"] },
+      { id: "thunderbird", declared: false, state: null, granted: ["list_mail"] },
+    ] },
+    pending_restart: [],
+    ...over,
+  }
+}
+
+type Reply = { status: number; body?: unknown }
+/** The host: one definition per persona, a revision bumped on each save, and optional overrides per request. */
+function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona: string, rev: number) => ReturnType<typeof viewOf> } = {}) {
+  const revs: Record<string, number> = { coordinator: 1, shopper: 1 }
+  const saved: Record<string, unknown> = {}
+  calls = []
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://127.0.0.1:8711")
+    const headers: Record<string, string> = {}
+    new Headers(init?.headers).forEach((v, k) => { headers[k] = v })
+    const c: Call = { method: init?.method ?? "GET", path: url.pathname + url.search, headers, body: typeof init?.body === "string" ? init.body : null }
+    calls.push(c)
+    const json = (status: number, body: unknown) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+    const r = opts.override?.(c)
+    if (r) return json(r.status, r.body)
+    if (c.path === "/api/v1/session") return json(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
+    if (c.path.startsWith("/api/v1/tasks?") || c.path.startsWith("/api/v1/cards?")) return json(200, { items: [], watermark: 0 })
+    if (c.path === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }, { id: "shopper" }] })
+    const m = c.path.match(/^\/api\/v1\/personas\/(\w+)\/(definition|models|conversations)$/)
+    if (!m) return json(404, { code: "not_found" })
+    const [, persona, what] = m
+    const make = opts.view ?? viewOf
+    if (what === "models") return json(200, { models: [{ name: "mock/mock-model", gateway: "mock", provider_group: "mock" }, { name: "mock/other-model", gateway: "mock", provider_group: "mock" }] })
+    if (what === "conversations") return json(200, { sessions: persona === "shopper" ? [{ id: "s1", title: "Lampe", live: false, model: "mock/mock-model" }] : [] })
+    if (c.method === "GET") return json(200, saved[persona] ?? make(persona, revs[persona]))
+    const edit = JSON.parse(c.body!)
+    if (edit.revision !== `sha256:${persona}-${revs[persona]}`) return json(409, { status: 409, code: "definition_changed", title: "x", errors: [{ code: "definition_changed", path: "", message: "the definition changed since it was read; read it again" }] })
+    revs[persona]++
+    const before = make(persona, revs[persona])
+    const view = { ...before, description: edit.description, role: edit.role, model: { ...before.model, configured: edit.model }, root: { ...before.root, configured: edit.root },
+      tools: before.tools.map((g) => { const e = edit.tools.find((x: { group: string }) => x.group === g.id); return { ...g, whole: e.whole, tools: g.tools.map((t) => ({ ...t, granted: e.whole ? t.available : e.granted.includes(t.name) })) } }),
+      mcp: { servers: (before.mcp.servers as { id: string }[]).map((s) => ({ ...s, granted: edit.mcp.find((x: { server: string }) => x.server === s.id)?.tools ?? [] })) },
+      pending_restart: ["mcp", "root"].filter((f) => f === "root" ? edit.root !== null : false) }
+    saved[persona] = view
+    return json(200, { ...view, applied: { new_conversations: ["role"], restart: [] } })
+  }))
+  return { revs }
+}
+
+const settle = () => act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)) })
+async function open(hash: string) {
+  location.hash = hash
+  vi.resetModules()
+  const { App } = await import("../app")
+  render(<App />)
+  await settle()
+}
+const goTo = async (hash: string) => { await act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")) }); await settle() }
+const puts = () => calls.filter((c) => c.method === "PUT")
+const lastEdit = () => JSON.parse(puts().at(-1)!.body!)
+const group = (name: string) => screen.getByRole("group", { name })
+const box = (scope: HTMLElement, name: string | RegExp) => within(scope).getByRole("checkbox", { name })
+
+// jsdom has no Web Animations: the tabs and checkboxes wait for their transitions through it.
+beforeEach(() => { location.hash = ""; Element.prototype.getAnimations ??= () => [] })
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+describe("Personas", () => {
+  it("reads each definition and shows it as the file holds it, with nothing written", async () => {
+    host()
+    await open("personas/shopper")
+    const roster = await screen.findByRole("navigation", { name: "Personas" })
+    await waitFor(() => expect(within(roster).getAllByText("mock/mock-model")).toHaveLength(2))
+    expect(within(roster).queryByText(/Coordinateur dans Conversation/)).toBeNull()
+    expect(await screen.findByRole("heading", { level: 1, name: "Shopper" })).toBeTruthy()
+    expect(screen.getByText("/home/o/.config/withnav-assistant/personas/shopper.md")).toBeTruthy()
+    expect((screen.getByLabelText("Description courte") as HTMLInputElement).value).toBe("Shopping help")
+    expect((screen.getByLabelText("Rôle") as HTMLTextAreaElement).value).toBe("Aidez à **comparer** les achats.")
+    // A selection of every file tool is a selection, not the whole group.
+    expect(within(group("Fichiers")).getByText("Sélection · 5 sur 5")).toBeTruthy()
+    expect(box(group("Fichiers"), /Fichiers/).getAttribute("aria-checked")).toBe("mixed")
+    // fetch is shown, never grantable; web search is MCP's.
+    expect(within(group("Web")).getByText(/recherche web est un outil de serveur MCP/)).toBeTruthy()
+    // The engine's groups belong to the Coordinator.
+    expect(within(group("Tâches")).getByText("Réservé au Coordinateur")).toBeTruthy()
+    expect(box(group("Système"), "bash").hasAttribute("disabled") || box(group("Système"), "bash").getAttribute("aria-disabled") === "true").toBe(true)
+    // Exact MCP grants per server, an undeclared server said so, no whole-server grant.
+    expect(within(screen.getByRole("list", { name: "Serveur MCP searxng" })).getAllByRole("checkbox").map((b) => b.getAttribute("aria-checked"))).toEqual(["true", "true"])
+    expect(screen.getByText(/Absent de persona-mcp.json/)).toBeTruthy()
+    expect(screen.getByText(/l’accord du serveur entier.*ne sont pas encore disponibles/)).toBeTruthy()
+    expect(screen.getByText(/Pas encore disponible/)).toBeTruthy()
+    expect(screen.queryByText(/Telegram/)).toBeNull()
+    expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+    const get = calls.find((c) => c.path === "/api/v1/personas/shopper/definition")!
+    expect("authorization" in get.headers).toBe(false)
+  })
+
+  it("edits the role with a preview, keeps the draft across personas, and saves it whole on its revision", async () => {
+    host()
+    await open("personas/shopper")
+    const role = await screen.findByLabelText("Rôle")
+    fireEvent.change(role, { target: { value: "## Achats\n- Comparez **trois** offres" } })
+    const bar = screen.getByRole("region", { name: "Modifications non enregistrées" })
+    expect(within(bar).getByText("· Rôle")).toBeTruthy()
+    fireEvent.click(screen.getByRole("tab", { name: "Aperçu" }))
+    expect((await screen.findByText("trois")).tagName).toBe("STRONG")
+    // Another persona and back: the edit is still there, and the roster marks it.
+    await goTo("personas/coordinator")
+    expect(await screen.findByRole("heading", { level: 1, name: "Coordinateur" })).toBeTruthy()
+    expect(within(screen.getByRole("navigation", { name: "Personas" })).getByText(", modifications non enregistrées")).toBeTruthy()
+    await goTo("personas/shopper")
+    fireEvent.click(await screen.findByRole("tab", { name: "Écrire" }))
+    expect((screen.getByLabelText("Rôle") as HTMLTextAreaElement).value).toBe("## Achats\n- Comparez **trois** offres")
+    fireEvent.click(within(screen.getByRole("region", { name: "Modifications non enregistrées" })).getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(puts()).toHaveLength(1)
+    expect(puts()[0].path).toBe("/api/v1/personas/shopper/definition")
+    expect(puts()[0].headers["x-assistant-request"]).toBe("1")
+    expect(lastEdit()).toEqual({
+      revision: "sha256:shopper-1", description: "Shopping help", role: "## Achats\n- Comparez **trois** offres", model: null, access: "full", root: null,
+      tools: [
+        { group: "files", whole: false, granted: ["read", "grep", "glob", "write", "edit"] },
+        { group: "agentic", whole: false, granted: [] },
+        { group: "web", whole: false, granted: [] },
+        { group: "tasks", whole: false, granted: [] },
+        { group: "workflows", whole: false, granted: [] },
+        { group: "system", whole: false, granted: [] },
+      ],
+      // Exactly the grants read, in their order.
+      mcp: [{ server: "searxng", tools: ["searxng_web_search", "web_url_read"] }, { server: "thunderbird", tools: ["list_mail"] }],
+    })
+    expect(await screen.findByText(/Enregistré à .* dans shopper\.md\. S’applique aux nouvelles conversations : rôle ; celles en cours gardent la version d’avant\./)).toBeTruthy()
+    expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
+    // Read again later, the file holds the saved role.
+    cleanup()
+    await open("personas/shopper")
+    expect(((await screen.findByLabelText("Rôle")) as HTMLTextAreaElement).value).toBe("## Achats\n- Comparez **trois** offres")
+  })
+
+  it("turns a whole group into a selection when one tool is unticked, and never widens a selection by itself", async () => {
+    host()
+    await open("personas/coordinator")
+    const tasks = await screen.findByRole("group", { name: "Tâches" })
+    expect(within(tasks).getByText("Groupe entier")).toBeTruthy()
+    fireEvent.click(box(tasks, "task_create"))
+    expect(within(tasks).getByText("Sélection · 1 sur 2")).toBeTruthy()
+    // A selection of files stays a selection: ticking the group box is the owner's explicit choice to grant it whole.
+    const files = group("Fichiers")
+    fireEvent.click(box(files, "edit"))
+    expect(within(files).getByText("Sélection · 4 sur 5")).toBeTruthy()
+    fireEvent.click(box(files, /Fichiers/))
+    expect(within(files).getByText("Groupe entier")).toBeTruthy()
+    const bar = screen.getByRole("region", { name: "Modifications non enregistrées" })
+    expect(within(bar).getByText("· Droits")).toBeTruthy()
+    fireEvent.click(within(bar).getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    const edit = lastEdit()
+    expect(edit.tools.find((g: { group: string }) => g.group === "tasks")).toEqual({ group: "tasks", whole: false, granted: ["tasks_read"] })
+    expect(edit.tools.find((g: { group: string }) => g.group === "files")).toEqual({ group: "files", whole: true, granted: [] })
+    expect(edit.tools.find((g: { group: string }) => g.group === "workflows")).toEqual({ group: "workflows", whole: false, granted: ["workflows_read"] })
+    expect(edit.mcp).toEqual([])
+  })
+
+  it("withdraws and gives back exact MCP grants, never adding a tool or a whole server", async () => {
+    host()
+    await open("personas/shopper")
+    const searx = await screen.findByRole("group", { name: "searxng" })
+    fireEvent.click(box(searx, "web_url_read"))
+    expect(box(searx, /Serveur searxng/).getAttribute("aria-checked")).toBe("mixed")
+    const thunder = group("thunderbird")
+    fireEvent.click(box(thunder, /Serveur thunderbird/))
+    expect(within(thunder).getByText("Aucun")).toBeTruthy()
+    expect(within(screen.getByRole("region", { name: "Modifications non enregistrées" })).getByText("· Outils MCP")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(lastEdit().mcp).toEqual([{ server: "searxng", tools: ["searxng_web_search"] }])
+    // Given back, a tool returns to its place in the server's list.
+    fireEvent.click(box(screen.getByRole("group", { name: "searxng" }), /Serveur searxng/))
+    fireEvent.click(box(screen.getByRole("group", { name: "searxng" }), /Serveur searxng/))
+    expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
+  })
+
+  it("keeps the draft and writes nothing when the file changed since it was read, then reads it again on request", async () => {
+    const { revs } = host()
+    await open("personas/shopper")
+    fireEvent.change(await screen.findByLabelText("Description courte"), { target: { value: "Aide aux achats" } })
+    revs.shopper = 2
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(screen.getByRole("alert").textContent).toMatch(/Le fichier a changé depuis sa lecture.*vos modifications sont toujours là/)
+    expect((screen.getByLabelText("Description courte") as HTMLInputElement).value).toBe("Aide aux achats")
+    fireEvent.click(screen.getByRole("button", { name: /Relire le fichier/ }))
+    await settle()
+    expect((screen.getByLabelText("Description courte") as HTMLInputElement).value).toBe("Shopping help")
+    expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
+    fireEvent.change(screen.getByLabelText("Description courte"), { target: { value: "Aide aux achats" } })
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(lastEdit().revision).toBe("sha256:shopper-2")
+    expect(screen.getByText(/Enregistré à/)).toBeTruthy()
+  })
+
+  it("names the refused field, marks its section and keeps the draft", async () => {
+    host({ override: (c) => (c.method === "PUT" ? { status: 422, body: { status: 422, code: "definition_invalid", title: "x", errors: [{ code: "definition_invalid", path: "/model", message: "unknown model mock/other-model" }] } } : undefined) })
+    await open("personas/shopper")
+    fireEvent.change(await screen.findByLabelText("Modèle de ce persona"), { target: { value: "mock/other-model" } })
+    expect(within(screen.getByRole("region", { name: "Modifications non enregistrées" })).getByText("· Modèle")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(screen.getByRole("alert").textContent).toMatch(/Modification refusée\/model : unknown model mock\/other-model\. Rien n’a été écrit\./)
+    expect(screen.getByRole("heading", { name: "Modèle" }).closest("section")!.dataset.invalid).toBe("true")
+    expect((screen.getByLabelText("Modèle de ce persona") as HTMLSelectElement).value).toBe("mock/other-model")
+    fireEvent.click(screen.getByRole("button", { name: "Abandonner" }))
+    expect((screen.getByLabelText("Modèle de ce persona") as HTMLSelectElement).value).toBe("")
+    expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
+  })
+
+  it("says when config.json's assignment wins, and when saved fields wait for a restart", async () => {
+    host({ view: (persona, rev) => viewOf(persona, rev, {
+      model: { configured: "mock/other-model", assignment: "mock/mock-model", default_agent: "mock/mock-model", host_override: null, effective: "mock/mock-model", source: "assignment", options: "" },
+      root: { configured: "/home/o/notes", default: `/home/o/.assistant/${persona}`, running: `/home/o/.assistant/${persona}` },
+      pending_restart: ["root"],
+    }) })
+    await open("personas/shopper")
+    expect(await screen.findByText(/Imposé par la configuration globale/)).toBeTruthy()
+    expect(screen.getByText("agents.shopper.model")).toBeTruthy()
+    expect(screen.getByText(/En attente d’un redémarrage/).parentElement!.textContent).toMatch(/dossier de travail/)
+    expect(screen.getByText(/En service jusque-là/).textContent).toBe("En service jusque-là : /home/o/.assistant/shopper.")
+    fireEvent.click(screen.getByRole("button", { name: "Revenir au défaut" }))
+    expect((screen.getByLabelText("Chemin") as HTMLInputElement).value).toBe("")
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(lastEdit().root).toBeNull()
+    expect(lastEdit().model).toBe("mock/other-model")
+  })
+
+  it("says a definition it cannot read is unreadable, and offers to read it again", async () => {
+    host({ override: (c) => (c.path === "/api/v1/personas/shopper/definition" ? { status: 409, body: { status: 409, code: "definition_unreadable", title: "x", errors: [{ code: "definition_unreadable", path: "/file", message: "unknown key colour" }] } } : undefined) })
+    await open("personas/shopper")
+    expect(await screen.findByText("Définition de Shopper illisible")).toBeTruthy()
+    expect(screen.getByText(/unknown key colour.*garde la définition qu’il applique/)).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Relire" })).toBeTruthy()
+    expect(screen.queryByLabelText("Rôle")).toBeNull()
+  })
+})

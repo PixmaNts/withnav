@@ -115,6 +115,57 @@ export const personaTools = (persona: string, onUnauthorized: () => void, conver
     `${personaPath(persona)}/tools${conversation ? `?conversation=${encodeURIComponent(conversation)}` : ""}`,
   )
 
+/** One native tool of a group, as the definition grants it to the persona; `reason` says why it cannot be granted. */
+export type DefinitionTool = { name: string; granted: boolean; available: boolean; reason?: string }
+/** A native tool group: `whole` grants every member, later ones included; `whole_allowed` whether this persona may. */
+export type DefinitionGroup = { id: string; whole: boolean; whole_allowed: boolean; tools: DefinitionTool[]; note?: string }
+/** An MCP server the persona is granted tools of, or that persona-mcp.json declares; `granted` lists exact tool names. */
+export type DefinitionServer = { id: string; declared: boolean; state: string | null; granted: string[] }
+/** The fields a definition holds, as the server names them in `pending_restart` and `applied`. */
+export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root"
+/**
+ * `GET /api/v1/personas/{persona}/definition` (crates/assistant/src/persona_editor.rs): the definition file as it holds
+ * it now, its revision (an edit must name it), the model layers and the grants. `applied` only answers a save.
+ */
+export type DefinitionView = {
+  persona: string
+  file: string
+  revision: string
+  description: string
+  role: string
+  role_note: string
+  model: { configured: string | null; assignment: string | null; default_agent: string | null; host_override: string | null; effective: string | null; source: string; options: string }
+  access: "full" | "read-only"
+  root: { configured: string | null; default: string; running: string }
+  tools: DefinitionGroup[]
+  mcp: { servers: DefinitionServer[]; error?: string }
+  pending_restart: DefinitionField[]
+  applied?: { new_conversations: DefinitionField[]; restart: DefinitionField[] }
+}
+/** `PUT` body: every field, and the revision the edit was made on. */
+export type DefinitionEdit = {
+  revision: string
+  description: string
+  role: string
+  model: string | null
+  access: string
+  root: string | null
+  tools: { group: string; whole: boolean; granted: string[] }[]
+  mcp: { server: string; tools: string[] }[]
+}
+
+/** `persona`'s definition as its file holds it now; the paired owner only. */
+export const getDefinition = (persona: string, onUnauthorized: () => void) =>
+  request<DefinitionView>(onUnauthorized, "GET", `${personaPath(persona)}/definition`)
+
+/** Saves `edit` as `persona`'s whole definition; refused when the file changed since `edit.revision`. */
+export const putDefinition = (persona: string, edit: DefinitionEdit, onUnauthorized: () => void) =>
+  request<DefinitionView>(onUnauthorized, "PUT", `${personaPath(persona)}/definition`, edit)
+
+/** The models a conversation of `persona`, and so its definition, may name. */
+export const personaModels = (persona: string, onUnauthorized: () => void) =>
+  request<{ models?: { name: string; gateway?: string; provider_group?: string }[] }>(onUnauthorized, "GET", `${personaPath(persona)}/models`).then((b) => b.models ?? [])
+
 /** The transport of `persona`'s conversations: its own routes, and its own query keys through `scope`. */
 export function assistantSessionClient(persona: string, onUnauthorized: () => void): SessionClient {
   const BASE = `${personaPath(persona)}/conversations`

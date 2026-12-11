@@ -387,7 +387,7 @@ describe("engine host", () => {
     serve(conversationHost())
     await open("conversation")
     await waitFor(() => expect(chat().getAllByText("Nouvelle conversation").length).toBeGreaterThan(0))
-    fireEvent.click(chat().getByRole("button", { name: /no model|mock\/mock-model/ }))
+    fireEvent.click(chat().getByRole("button", { name: /modèle par défaut|mock\/mock-model/ }))
     fireEvent.click(await chat().findByText("other-model"))
     await settle()
     const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
@@ -507,7 +507,7 @@ describe("engine host", () => {
     expect(await within(panel).findByText("mcp__searxng__searxng_web_search")).toBeTruthy()
     expect(within(panel).getByText("searxng · searxng_web_search · prêt")).toBeTruthy()
     expect(within(panel).queryAllByRole("button")).toEqual([])
-    expect(within(panel).getByRole("link", { name: "Voir Shopper dans Personas" }).getAttribute("href")).toBe("#personas/shopper")
+    expect(within(panel).getByRole("link", { name: "Modifier Shopper dans Personas" }).getAttribute("href")).toBe("#personas/shopper")
     expect(within(panel).getByRole("heading", { name: "Outils accordés à Shopper" })).toBeTruthy()
     expect(within(panel).getByText("Dossier de travail")).toBeTruthy()
     expect(within(panel).getByText("/home/o/.assistant/shopper")).toBeTruthy()
@@ -593,25 +593,6 @@ describe("engine host", () => {
     expect(await within(context).findByText("Aucune tâche ni proposition créée dans cette conversation.")).toBeTruthy()
     expect(within(context).getByText("Rien à répondre dans cette conversation.")).toBeTruthy()
     expect(within(context).queryByText("Payer la facture EDF de décembre (82,00 €)")).toBeNull()
-  })
-
-  it("lists the personas read-only with their tools, folder and conversations, each opening its own thread", async () => {
-    serve(conversationHost())
-    await open("personas/shopper")
-    const roster = await screen.findByRole("navigation", { name: "Personas" })
-    expect(within(roster).getAllByRole("link").map((a) => [a.textContent, a.getAttribute("aria-current")])).toEqual([["CCoordinateur", null], ["SShopper", "page"]])
-    expect(await screen.findByRole("heading", { level: 1, name: "Shopper" })).toBeTruthy()
-    const mcp = await screen.findByRole("list", { name: "Serveur MCP searxng" })
-    expect(within(mcp).getByText("searxng_web_search")).toBeTruthy()
-    expect(screen.getByText("/home/o/.assistant/shopper")).toBeTruthy()
-    expect(screen.getByText("mock/mock-model")).toBeTruthy()
-    const talks = screen.getByRole("list", { name: "Conversations avec Shopper" })
-    expect(within(talks).getByRole("link", { name: "Lampe" }).getAttribute("href")).toBe("#conversation/shopper/s1")
-    // Read-only: only reads were made, and no editor control is offered.
-    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
-    expect(screen.queryByRole("button", { name: /Enregistrer/ })).toBeNull()
-    fireEvent.click(screen.getByRole("button", { name: "Nouvelle conversation" }))
-    expect(location.hash).toBe("#conversation/shopper")
   })
 
   describe("a workflow subscribed to the sample invoices", () => {

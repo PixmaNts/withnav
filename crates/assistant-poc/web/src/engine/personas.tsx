@@ -1,33 +1,109 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react"
-import { ChatsCircleIcon, FolderSimpleIcon, PlugsConnectedIcon, WrenchIcon } from "@phosphor-icons/react"
+import { useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
+import { ArrowCounterClockwiseIcon, ChatsCircleIcon, CheckCircleIcon, ClockCountdownIcon, FileTextIcon, InfoIcon, LockSimpleIcon, PlugsConnectedIcon, WarningIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
-import type { SessionListEntry } from "@withnav/chat"
+import { HttpError, type SessionListEntry } from "@withnav/chat"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOptGroup, NativeSelectOption } from "@/components/ui/native-select"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Textarea } from "@/components/ui/textarea"
+import { Markdown } from "../lib/markdown"
 import { Callout, Loading } from "../ui"
 import { useHashArg } from "../app"
-import { assistantSessionClient, listPersonas, personaTools, type GrantedTool, type PersonaTools } from "./conversation-client"
+import {
+  assistantSessionClient, getDefinition, listPersonas, personaModels, putDefinition,
+  type DefinitionField, type DefinitionGroup, type DefinitionServer, type DefinitionView,
+} from "./conversation-client"
 import { DEFAULT_PERSONA, PersonaAvatar, nameOf, openConversation } from "./persona"
-import { toolDetail } from "./conversation"
+import { changed, draftOf, editOf, fieldsFr, groupState, toggleGroup, toggleMcp, toggleServer, toggleTool, type Draft, type GroupState } from "./persona-draft"
+
+/** One persona's editor state: the definition as last read or saved, the owner's draft on it, and what happened last. */
+type Entry =
+  | { status: "loading" }
+  | { status: "error"; error: string }
+  | { status: "ready"; view: DefinitionView; base: Draft; draft: Draft; notice: Notice | null; saving: boolean }
+
+type Notice =
+  | { kind: "saved"; at: Date; fresh: DefinitionField[]; restart: DefinitionField[] }
+  | { kind: "changed" }
+  | { kind: "invalid"; field: string; message: string }
+  | { kind: "failed"; message: string }
+
+// The drafts outlive the screen: an owner who opens a conversation, or another persona, and comes back finds the edit
+// where it was. They go with the page; a reload asks first (beforeunload) while one is unsaved.
+const entries = new Map<string, Entry>()
+const listeners = new Set<() => void>()
+let version = 0
+const store = {
+  get: (id: string) => entries.get(id),
+  set(id: string, entry: Entry) { entries.set(id, entry); version++; listeners.forEach((l) => l()) },
+  update(id: string, f: (e: Extract<Entry, { status: "ready" }>) => Entry) {
+    const e = entries.get(id)
+    if (e?.status === "ready") store.set(id, f(e))
+  },
+  subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l) } },
+}
+const useStoreVersion = () => useSyncExternalStore(store.subscribe, () => version, () => 0)
+const dirtyOf = (e: Entry | undefined) => (e?.status === "ready" ? changed(e.base, e.draft) : [])
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
+
+/** A refused read, in the owner's words. */
+function readError(e: unknown) {
+  if (e instanceof HttpError && e.reason === "definition_unreadable") return `Le fichier de définition est illisible : ${e.message}. L’assistant garde la définition qu’il applique.`
+  if (e instanceof HttpError && e.status === 403) return "Réservé au navigateur appairé du propriétaire."
+  return message(e)
+}
+
+async function load(id: string, onUnauthorized: () => void) {
+  if (entries.get(id)?.status !== "ready") store.set(id, { status: "loading" })
+  try {
+    const view = await getDefinition(id, onUnauthorized)
+    const kept = entries.get(id)
+    // An unsaved draft stays as it is, on the revision it was made on: reading again never overwrites the owner's work.
+    if (kept?.status === "ready" && changed(kept.base, kept.draft).length > 0) return
+    const base = draftOf(view)
+    store.set(id, { status: "ready", view, base, draft: base, notice: null, saving: false })
+  } catch (e) {
+    if (entries.get(id)?.status !== "ready") store.set(id, { status: "error", error: readError(e) })
+  }
+}
 
 type Roster = { status: "loading" } | { status: "ready"; ids: string[] } | { status: "error"; error: string }
-type Detail = { tools: PersonaTools | null; conversations: SessionListEntry[] | null; error: string | null }
 
 /**
- * Personas, read-only: the personas the host serves, and for the one picked its tools, its working folder and its
- * conversations, all read from the routes the Conversation tab already uses. Nothing here edits a persona: the editor
- * of the design reference (role, model, rights, folder, memory) waits for a server route that saves a definition.
+ * Personas: each persona's definition file, edited as the design reference draws it. The list on the left; on the right
+ * the identity and role (Markdown, with a preview), the model, the rights by group, the MCP grants and the working
+ * folder. Edits wait for Save, which names the revision they were made on. Nothing here creates or deletes a persona.
  */
 export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void }) {
   const arg = useHashArg()
   const [roster, setRoster] = useState<Roster>({ status: "loading" })
+  useStoreVersion()
   useEffect(() => {
     let live = true
     listPersonas(onUnauthorized).then(
-      (list) => { if (live) setRoster({ status: "ready", ids: list.map((p) => p.id) }) },
-      (e) => { if (live) setRoster({ status: "error", error: e instanceof Error ? e.message : String(e) }) },
+      (list) => {
+        if (!live) return
+        const ids = list.map((p) => p.id)
+        setRoster({ status: "ready", ids })
+        for (const id of ids) void load(id, onUnauthorized)
+      },
+      (e) => { if (live) setRoster({ status: "error", error: message(e) }) },
     )
     return () => { live = false }
   }, [onUnauthorized])
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if ([...entries.values()].some((x) => dirtyOf(x).length > 0)) e.preventDefault()
+    }
+    window.addEventListener("beforeunload", warn)
+    return () => window.removeEventListener("beforeunload", warn)
+  }, [])
   if (roster.status === "loading") return <div className="p-6"><Loading rows={3} label="Lecture des personas" /></div>
   if (roster.status === "error") return (
     <div className="p-6"><Callout tone="bad" title="Personas illisibles"><p className="m-0 [overflow-wrap:anywhere]">{roster.error}</p></Callout></div>
@@ -37,23 +113,14 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
   return (
     <div className="@container flex min-h-full flex-1">
       <div className="flex min-w-0 flex-1 @max-[40rem]:flex-col">
-        <nav aria-label="Personas" className="flex w-62 shrink-0 flex-col gap-0.5 border-r bg-sidebar/60 p-2.5 @max-[40rem]:w-full @max-[40rem]:flex-row @max-[40rem]:gap-2 @max-[40rem]:overflow-x-auto @max-[40rem]:border-r-0 @max-[40rem]:border-b">
+        <nav aria-label="Personas" className="flex w-64 shrink-0 flex-col gap-1 border-r bg-sidebar/60 p-2.5 @max-[40rem]:w-full @max-[40rem]:flex-row @max-[40rem]:gap-2 @max-[40rem]:overflow-x-auto @max-[40rem]:border-r-0 @max-[40rem]:border-b">
           <h2 className="m-0 flex items-center px-2 pt-1 pb-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase @max-[40rem]:hidden">
             Personas<span className="num ml-auto font-normal tracking-normal normal-case">{ids.length}</span>
           </h2>
-          {ids.map((id) => (
-            <a key={id} href={`#personas/${encodeURIComponent(id)}`} aria-current={id === picked ? "page" : undefined}
-              // On a phone the roster is one row: the persona shown stays in view.
-              ref={id === picked ? (el) => el?.scrollIntoView?.({ block: "nearest", inline: "nearest" }) : undefined}
-              className={cn("flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-foreground no-underline hover:bg-foreground/5 @max-[40rem]:min-w-40 @max-[40rem]:border-border @max-[40rem]:bg-card",
-                id === picked && "border-border bg-card shadow-xs hover:bg-card")}>
-              <PersonaAvatar persona={id} size="sm" />
-              <span className="font-medium">{nameOf(id)}</span>
-            </a>
-          ))}
-          <p className="m-0 px-2 pt-3 text-meta text-muted-foreground @max-[40rem]:hidden">Pour ajouter un persona, demandez-le au Coordinateur dans Conversation. Cette version ne crée ni ne supprime de persona.</p>
+          {ids.map((id) => <RosterItem key={id} id={id} current={id === picked} />)}
+          <p className="m-0 px-2 pt-3 text-meta text-muted-foreground @max-[40rem]:hidden">Chaque persona est un fichier de définition. Cette version ne crée ni ne supprime de persona.</p>
         </nav>
-        {picked ? <PersonaDetail key={picked} persona={picked} onUnauthorized={onUnauthorized} /> : (
+        {picked ? <Editor key={picked} persona={picked} onUnauthorized={onUnauthorized} /> : (
           <div className="p-6 text-muted-foreground">Aucun persona servi par l’assistant.</div>
         )}
       </div>
@@ -61,58 +128,188 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
   )
 }
 
-function PersonaDetail({ persona, onUnauthorized }: { persona: string; onUnauthorized: () => void }) {
-  const [detail, setDetail] = useState<Detail>({ tools: null, conversations: null, error: null })
+function grantedCount(view: DefinitionView, d: Draft) {
+  const native = view.tools.reduce((n, g) => {
+    const gd = d.groups[g.id]
+    return n + (gd ? (gd.whole ? g.tools.filter((t) => t.available).length : gd.granted.length) : 0)
+  }, 0)
+  const mcp = Object.values(d.mcp).reduce((n, l) => n + l.length, 0)
+  return { native, mcp }
+}
+
+function RosterItem({ id, current }: { id: string; current: boolean }) {
+  const e = store.get(id)
+  const dirty = dirtyOf(e).length > 0
+  const view = e?.status === "ready" ? e.view : null
+  const forced = !!view && (view.model.assignment !== null || view.model.host_override !== null)
+  const counts = e?.status === "ready" ? grantedCount(e.view, e.draft) : null
+  return (
+    <a href={`#personas/${encodeURIComponent(id)}`} aria-current={current ? "page" : undefined}
+      // On a phone the roster is one row: the persona shown stays in view.
+      ref={current ? (el) => el?.scrollIntoView?.({ block: "nearest", inline: "nearest" }) : undefined}
+      className={cn("flex min-h-11 shrink-0 items-start gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-foreground no-underline hover:bg-foreground/5 @max-[40rem]:w-52 @max-[40rem]:border-border @max-[40rem]:bg-card",
+        current && "border-border bg-card shadow-xs hover:bg-card")}>
+      <PersonaAvatar persona={id} size="sm" />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="flex items-center gap-1.5">
+          <span className="font-semibold">{nameOf(id)}</span>
+          {dirty && <><span aria-hidden title="Modifications non enregistrées" className="size-1.5 rounded-full bg-warn" /><span className="sr-only">, modifications non enregistrées</span></>}
+        </span>
+        {view && (
+          <span className="flex min-w-0 items-center gap-1 font-mono text-[11px] text-muted-foreground">
+            {forced && <LockSimpleIcon aria-label="imposé par la configuration" className="size-3 shrink-0 text-warn" />}
+            <span className="truncate">{view.model.effective ?? "aucun modèle"}</span>
+          </span>
+        )}
+        {counts && <span className="text-meta text-muted-foreground">{counts.native === 0 && counts.mcp === 0 ? "Aucun outil" : `${counts.native} outil${counts.native > 1 ? "s" : ""}${counts.mcp ? ` · ${counts.mcp} MCP` : ""}`}</span>}
+        {e?.status === "error" && <span className="text-meta text-destructive">Illisible</span>}
+      </span>
+    </a>
+  )
+}
+
+const ROLE_HINT = "Le contrat du persona : le premier message système de ses nouvelles conversations. Les règles propres de l’assistant (vous demander avant une action importante) s’ajoutent à part et ne se modifient pas ici."
+
+/** Which section a refused field belongs to: `/tools/files` to the rights, `/role` to the identity… */
+const sectionOf = (field: string) => field.split("/").filter(Boolean)[0] ?? ""
+
+function Editor({ persona, onUnauthorized }: { persona: string; onUnauthorized: () => void }) {
+  useStoreVersion()
+  const e = store.get(persona)
+  const [models, setModels] = useState<{ name: string; gateway?: string; provider_group?: string }[] | null>(null)
+  const [conversations, setConversations] = useState<SessionListEntry[] | null>(null)
   useEffect(() => {
     let live = true
-    const client = assistantSessionClient(persona, onUnauthorized)
-    Promise.all([personaTools(persona, onUnauthorized), client.list()]).then(
-      ([tools, conversations]) => { if (live) setDetail({ tools, conversations: conversations.filter((c) => !c.parent_session_id), error: null }) },
-      (e) => { if (live) setDetail((d) => ({ ...d, error: e instanceof Error ? e.message : String(e) })) },
-    )
+    personaModels(persona, onUnauthorized).then((m) => { if (live) setModels(m) }, () => { if (live) setModels([]) })
+    assistantSessionClient(persona, onUnauthorized).list().then((c) => { if (live) setConversations(c.filter((r) => !r.parent_session_id)) }, () => {})
     return () => { live = false }
   }, [persona, onUnauthorized])
-  const { tools, conversations, error } = detail
-  // The model a conversation last used is the one fact the routes give: the persona's configured default is not served.
-  const lastModel = conversations?.find((c) => c.model)?.model ?? null
-  const groups = useMemo(() => groupTools(tools?.tools ?? []), [tools])
+  const edit = useCallback((f: (d: Draft) => Draft) => store.update(persona, (x) => ({ ...x, draft: f(x.draft), notice: x.notice?.kind === "saved" ? null : x.notice })), [persona])
+
+  if (!e || e.status === "loading") return <div className="min-w-0 flex-1 p-6"><Loading rows={4} label={`Lecture de ${nameOf(persona)}`} /></div>
+  if (e.status === "error") return (
+    <div className="min-w-0 flex-1 p-6">
+      <Alert variant="destructive"><WarningIcon aria-hidden /><AlertTitle>Définition de {nameOf(persona)} illisible</AlertTitle><AlertDescription className="[overflow-wrap:anywhere]">{e.error}</AlertDescription></Alert>
+      <Button variant="outline" className="mt-3" onClick={() => void load(persona, onUnauthorized)}>Relire</Button>
+    </div>
+  )
+  const { view, base, draft, notice, saving } = e
+  const dirty = changed(base, draft)
+  const invalid = notice?.kind === "invalid" ? sectionOf(notice.field) : null
+
+  const save = async () => {
+    store.update(persona, (x) => ({ ...x, saving: true }))
+    try {
+      const saved = await putDefinition(persona, editOf(view, draft), onUnauthorized)
+      const next = draftOf(saved)
+      store.set(persona, { status: "ready", view: saved, base: next, draft: next, saving: false,
+        notice: { kind: "saved", at: new Date(), fresh: saved.applied?.new_conversations ?? [], restart: saved.applied?.restart ?? [] } })
+    } catch (err) {
+      const n: Notice = err instanceof HttpError && err.reason === "definition_changed" ? { kind: "changed" }
+        : err instanceof HttpError && err.reason === "definition_invalid" ? { kind: "invalid", field: diagnosticPath(err.body), message: err.message }
+          : err instanceof HttpError && err.reason === "definition_unreadable" ? { kind: "failed", message: `le fichier sur le disque n’est plus une définition valide (${err.message})` }
+            : { kind: "failed", message: message(err) }
+      store.update(persona, (x) => ({ ...x, saving: false, notice: n }))
+    }
+  }
+  const discard = () => store.update(persona, (x) => ({ ...x, draft: x.base, notice: null }))
+  const reread = async () => {
+    // The owner chose to drop the edit made on a revision the file has left.
+    store.update(persona, (x) => ({ ...x, draft: x.base }))
+    await load(persona, onUnauthorized)
+  }
+
   return (
     <article aria-labelledby="pz-name" className="min-w-0 flex-1 px-7 pb-12 @max-[40rem]:px-4">
-      <header className="flex flex-wrap items-end gap-x-4 gap-y-2.5 pt-6 pb-4">
-        <PersonaAvatar persona={persona} className="size-10" />
-        <div className="min-w-0 flex-[1_1_10rem]">
-          <h1 id="pz-name" className="m-0 font-heading text-title font-semibold tracking-tight">{nameOf(persona)}</h1>
-          <p className="m-0 font-mono text-meta text-muted-foreground">{persona}</p>
+      {dirty.length > 0 && (
+        <div role="region" aria-label="Modifications non enregistrées"
+          className="sticky top-0 z-10 -mx-3.5 flex flex-wrap items-center gap-x-3.5 gap-y-2 rounded-b-xl bg-foreground px-3.5 py-2.5 text-background @max-[40rem]:-mx-4">
+          <span className="flex min-w-0 flex-[1_1_14rem] items-center gap-2.5">
+            <InfoIcon aria-hidden className="size-4 shrink-0" />
+            <span><strong className="font-semibold">Modifications non enregistrées</strong><span className="opacity-75"> · {capital(fieldsFr(dirty))}</span></span>
+          </span>
+          <span className="ml-auto flex flex-wrap gap-2 @max-[40rem]:w-full">
+            <Button variant="outline" disabled={saving} onClick={discard} className="border-background/45 bg-transparent text-background hover:bg-background/10 hover:text-background @max-[40rem]:min-h-11 @max-[40rem]:flex-1">Abandonner</Button>
+            <Button disabled={saving} onClick={() => void save()} className="bg-background text-foreground hover:bg-background/90 @max-[40rem]:min-h-11 @max-[40rem]:flex-1">{saving ? "Enregistrement…" : "Enregistrer"}</Button>
+          </span>
         </div>
-        <Button onClick={() => openConversation(persona, null)}><ChatsCircleIcon aria-hidden />Nouvelle conversation</Button>
-      </header>
-      {error && <Callout tone="bad" title="Lecture incomplète"><p className="m-0 [overflow-wrap:anywhere]">{error}</p></Callout>}
-      <Section title="Modèle">
-        <p className="m-0">{lastModel ? <>Dernière conversation : <code className="font-mono">{lastModel}</code>.</> : conversations ? "Aucune conversation encore : le modèle se choisit à la première." : "Lecture…"}</p>
-        <p className="m-0 text-meta text-muted-foreground">Chaque conversation garde le modèle choisi à son ouverture ; il se change depuis la conversation.</p>
-      </Section>
-      <Section title="Outils accordés" icon={<WrenchIcon aria-hidden />}>
-        {!tools && !error && <p className="m-0 text-muted-foreground">Lecture…</p>}
-        {tools && tools.tools.length === 0 && <p className="m-0 text-muted-foreground">Aucun outil : {nameOf(persona)} répond en texte seulement.</p>}
-        {groups.map(([group, list]) => (
-          <div key={group} className="rounded-xl border bg-card">
-            <h3 className="m-0 flex items-center gap-2 border-b px-3 py-2 text-body font-medium">
-              {group === "native" ? "Outils de l’assistant" : <><PlugsConnectedIcon aria-hidden className="size-4" />MCP · {group}</>}
-              <span className="num ml-auto text-meta font-normal text-muted-foreground">{list.length}</span>
-            </h3>
-            <ul aria-label={group === "native" ? "Outils de l’assistant" : `Serveur MCP ${group}`} className="m-0 grid list-none gap-x-3 gap-y-1 p-3 @min-[40rem]:grid-cols-2">
-              {list.map((t) => <li key={t.name} className="flex min-w-0 flex-col"><code className="truncate font-mono text-meta" title={t.name}>{t.kind === "mcp" ? t.tool : t.name}</code>{t.kind === "mcp" && <span className="text-meta text-muted-foreground">{toolDetail(t)}</span>}</li>)}
-            </ul>
+      )}
+
+      <header className="flex flex-wrap items-end gap-x-4 gap-y-2.5 pt-6 pb-4">
+        <div className="flex min-w-0 flex-[1_1_14rem] flex-col gap-1.5">
+          <div className="flex items-center gap-2.5">
+            <PersonaAvatar persona={persona} />
+            <h1 id="pz-name" className="m-0 font-heading text-title font-semibold tracking-tight">{nameOf(persona)}</h1>
           </div>
-        ))}
-        <p className="m-0 text-meta text-muted-foreground">Un outil sensible peut encore demander votre accord, par une carte dans la conversation.</p>
+          <p className="m-0 flex min-w-0 items-center gap-1.5 text-muted-foreground"><FileTextIcon aria-hidden className="size-3.5 shrink-0" /><span className="font-mono text-meta [overflow-wrap:anywhere]">{view.file}</span></p>
+        </div>
+        <Button variant="outline" onClick={() => openConversation(persona, null)}><ChatsCircleIcon aria-hidden />Ouvrir sa conversation</Button>
+      </header>
+
+      <div className="flex flex-col gap-2.5 pb-2">
+        <NoticeView notice={notice} file={view.file} onReread={() => void reread()} />
+        {view.pending_restart.length > 0 && (
+          <Alert><ClockCountdownIcon aria-hidden /><AlertTitle>En attente d’un redémarrage de l’assistant</AlertTitle>
+            <AlertDescription>Le fichier contient déjà : {fieldsFr(view.pending_restart)}. L’assistant en service applique encore la version d’avant jusqu’à son prochain démarrage.</AlertDescription></Alert>
+        )}
+      </div>
+
+      <Section id="pz-h-id" title="Identité et rôle" invalid={invalid === "description" || invalid === "role"}>
+        <div className="grid gap-3.5 @min-[40rem]:grid-cols-2">
+          <Field>
+            <FieldLabel>Identifiant</FieldLabel>
+            <p className="m-0 flex min-h-9 items-center gap-2 rounded-md border border-dashed bg-muted px-2.5 font-mono text-muted-foreground"><LockSimpleIcon aria-hidden className="size-3.5" />{persona}</p>
+            <FieldDescription>Fixe : c’est le nom du fichier.</FieldDescription>
+          </Field>
+          <Field className="@min-[40rem]:col-span-2">
+            <FieldLabel htmlFor="pz-desc">Description courte</FieldLabel>
+            <Input id="pz-desc" value={draft.description} aria-invalid={invalid === "description" || undefined} onChange={(ev) => { const v = ev.currentTarget.value; edit((d) => ({ ...d, description: v })) }} />
+            <FieldDescription>Une ligne : ce que fait {nameOf(persona)}{persona === DEFAULT_PERSONA ? "." : ", lue par le Coordinateur pour savoir à qui confier une tâche."}</FieldDescription>
+          </Field>
+        </div>
+        <RoleField value={draft.role} invalid={invalid === "role"} onChange={(role) => edit((d) => ({ ...d, role }))} />
       </Section>
-      <Section title="Dossier de travail" icon={<FolderSimpleIcon aria-hidden />}>
-        <p className="m-0"><code className="font-mono [overflow-wrap:anywhere]">{tools?.root ?? "…"}</code></p>
-        <p className="m-0 text-meta text-muted-foreground">Le seul dossier où {nameOf(persona)} lit et écrit ses fichiers.</p>
+
+      <Section id="pz-h-model" title="Modèle" invalid={invalid === "model"}>
+        <ModelField view={view} value={draft.model} models={models} invalid={invalid === "model"} onChange={(model) => edit((d) => ({ ...d, model }))} />
       </Section>
-      <Section title="Conversations" icon={<ChatsCircleIcon aria-hidden />}>
-        {conversations && conversations.length === 0 && <p className="m-0 text-muted-foreground">Aucune conversation avec {nameOf(persona)}.</p>}
+
+      <Section id="pz-h-rights" title="Droits (outils)" invalid={invalid === "tools" || invalid === "access" || invalid === "mcp"}
+        aside={<RightsCount view={view} draft={draft} />}>
+        <p className="m-0 text-meta text-muted-foreground">Une case cochée veut dire que <strong className="font-medium text-foreground">le persona peut utiliser l’outil</strong>. Un outil qui agit peut encore vous demander votre accord, par une carte dans la conversation.</p>
+        <div className="flex flex-wrap gap-x-4.5 gap-y-2 text-meta text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5"><StatePill state="all" />comprend les outils ajoutés plus tard</span>
+          <span className="inline-flex items-center gap-1.5"><StatePill state="some" />seulement les outils cochés</span>
+        </div>
+        <Field className="max-w-sm">
+          <FieldLabel htmlFor="pz-access">Accès</FieldLabel>
+          <NativeSelect id="pz-access" className="w-full" value={draft.access} aria-invalid={invalid === "access" || undefined} onChange={(ev) => { const v = ev.currentTarget.value; edit((d) => ({ ...d, access: v })) }}>
+            <NativeSelectOption value="full">Complet</NativeSelectOption>
+            <NativeSelectOption value="read-only">Lecture seule</NativeSelectOption>
+          </NativeSelect>
+          <FieldDescription>En lecture seule, le persona n’a que des actions sans écriture, quels que soient les outils cochés.</FieldDescription>
+        </Field>
+        <div className="flex flex-col gap-2.5">
+          {view.tools.map((g) => (
+            <GroupCard key={g.id} persona={persona} group={g} value={draft.groups[g.id] ?? { whole: false, granted: [] }}
+              invalid={notice?.kind === "invalid" && notice.field === `/tools/${g.id}`}
+              onChange={(gd) => edit((d) => ({ ...d, groups: { ...d.groups, [g.id]: gd } }))} />
+          ))}
+          <McpCard view={view} draft={draft} invalid={invalid === "mcp"} onChange={(mcp) => edit((d) => ({ ...d, mcp }))} />
+        </div>
+      </Section>
+
+      <Section id="pz-h-dir" title="Dossier de travail" invalid={invalid === "root"}>
+        <RootField view={view} value={draft.root} invalid={invalid === "root"} onChange={(root) => edit((d) => ({ ...d, root }))} />
+      </Section>
+
+      <Section id="pz-h-mem" title="Mémoire">
+        <p className="m-0 text-muted-foreground">Pas encore disponible : cette version ne garde rien d’une conversation à l’autre en dehors des conversations elles-mêmes, et n’a donc aucune mémoire à afficher.</p>
+      </Section>
+
+      <Section id="pz-h-conv" title="Conversations">
+        {!conversations && <p className="m-0 text-muted-foreground">Lecture…</p>}
+        {conversations?.length === 0 && <p className="m-0 text-muted-foreground">Aucune conversation avec {nameOf(persona)}.</p>}
         {conversations && conversations.length > 0 && (
           <ul aria-label={`Conversations avec ${nameOf(persona)}`} className="m-0 flex list-none flex-col gap-1 p-0">
             {conversations.slice(0, 5).map((c) => (
@@ -121,28 +318,285 @@ function PersonaDetail({ persona, onUnauthorized }: { persona: string; onUnautho
             ))}
           </ul>
         )}
-        {conversations && conversations.length > 5 && <p className="m-0 text-meta text-muted-foreground">Et {conversations.length - 5} autres, dans Conversation.</p>}
+        <p className="m-0 text-meta text-muted-foreground">Enregistrer ne touche à aucune conversation : leur historique reste, et celles en cours gardent la version avec laquelle elles ont commencé.</p>
       </Section>
-      <p className="m-0 border-t pt-4 text-meta text-muted-foreground">Lecture seule pour l’instant : le rôle, le modèle, les droits, le dossier et la mémoire se modifieront ici quand l’assistant saura enregistrer une définition de persona.</p>
     </article>
   )
 }
 
-function Section({ title, icon, children }: { title: string; icon?: ReactNode; children: ReactNode }) {
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+/** The first diagnostic's path of a refusal (`/tools/files`, `/model`…), or "" when it names none. */
+function diagnosticPath(body: unknown): string {
+  const errors = (body as { errors?: { path?: unknown }[] } | null)?.errors
+  const path = Array.isArray(errors) ? errors[0]?.path : undefined
+  return typeof path === "string" ? path : ""
+}
+
+const time = (d: Date) => d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })
+const basename = (p: string) => p.split("/").pop() ?? p
+
+function NoticeView({ notice, file, onReread }: { notice: Notice | null; file: string; onReread: () => void }) {
+  if (!notice) return null
+  if (notice.kind === "saved") {
+    const parts = [
+      notice.fresh.length > 0 && `S’applique aux nouvelles conversations : ${fieldsFr(notice.fresh)} ; celles en cours gardent la version d’avant.`,
+      notice.restart.length > 0 && `Au prochain démarrage de l’assistant : ${fieldsFr(notice.restart)}.`,
+    ].filter(Boolean)
+    return (
+      <p role="status" className="m-0 flex items-start gap-2 rounded-lg bg-tint px-3 py-2 text-meta text-accent-text">
+        <CheckCircleIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
+        <span>Enregistré à {time(notice.at)} dans {basename(file)}. {parts.length ? parts.join(" ") : "Aucun champ n’a changé."}</span>
+      </p>
+    )
+  }
   return (
-    <section className="flex flex-col gap-3 border-t py-5">
-      <h2 className="m-0 flex items-center gap-2 text-lead font-semibold [&_svg]:size-4 [&_svg]:text-muted-foreground">{icon}{title}</h2>
+    <Alert variant="destructive">
+      <WarningIcon aria-hidden />
+      <AlertTitle>{notice.kind === "changed" ? "Le fichier a changé depuis sa lecture" : notice.kind === "invalid" ? "Modification refusée" : "Enregistrement impossible"}</AlertTitle>
+      <AlertDescription className="[overflow-wrap:anywhere]">
+        {notice.kind === "changed" && <>
+          <p className="m-0">Un autre enregistrement ou une modification à la main l’a changé. Rien n’a été écrit, et vos modifications sont toujours là.</p>
+          <Button variant="outline" size="sm" className="mt-2" onClick={onReread}><ArrowCounterClockwiseIcon aria-hidden />Relire le fichier (abandonne vos modifications)</Button>
+        </>}
+        {notice.kind === "invalid" && <p className="m-0">{notice.field ? <><code className="font-mono">{notice.field}</code> : </> : null}{notice.message}. Rien n’a été écrit.</p>}
+        {notice.kind === "failed" && <p className="m-0">{notice.message}. Rien n’a été écrit ; vos modifications sont toujours là.</p>}
+      </AlertDescription>
+    </Alert>
+  )
+}
+
+function Section({ id, title, aside, invalid, children }: { id: string; title: string; aside?: ReactNode; invalid?: boolean; children: ReactNode }) {
+  return (
+    <section aria-labelledby={id} data-invalid={invalid || undefined} className="flex flex-col gap-3 border-t py-5.5">
+      <div className="flex flex-wrap items-baseline gap-2.5">
+        <h2 id={id} className={cn("m-0 text-lead font-semibold", invalid && "text-destructive")}>{title}</h2>
+        {aside && <span className="ml-auto text-meta text-muted-foreground">{aside}</span>}
+      </div>
       {children}
     </section>
   )
 }
 
-/** The grants by origin: the assistant's own tools first, then one group per MCP server. */
-function groupTools(tools: GrantedTool[]): [string, GrantedTool[]][] {
-  const out = new Map<string, GrantedTool[]>()
-  for (const t of tools) {
-    const key = t.kind === "mcp" ? t.server ?? "?" : "native"
-    out.set(key, [...(out.get(key) ?? []), t])
-  }
-  return [...out.entries()].sort(([a], [b]) => (a === "native" ? -1 : b === "native" ? 1 : a.localeCompare(b)))
+function RoleField({ value, invalid, onChange }: { value: string; invalid: boolean; onChange: (role: string) => void }) {
+  const [mode, setMode] = useState<"write" | "preview">("write")
+  const lines = value.split("\n").length
+  const hint = useId()
+  return (
+    <Field>
+      <FieldLabel htmlFor="pz-role">Rôle</FieldLabel>
+      <Tabs value={mode} onValueChange={(v) => setMode(v === "preview" ? "preview" : "write")} className="overflow-hidden rounded-lg border bg-card">
+        <div className="flex flex-wrap items-center gap-2 border-b bg-muted/60 px-2 py-1.5">
+          <TabsList aria-label="Mode de l’éditeur">
+            <TabsTrigger value="write">Écrire</TabsTrigger>
+            <TabsTrigger value="preview">Aperçu</TabsTrigger>
+          </TabsList>
+          <span className="text-meta text-muted-foreground">Markdown · titres, listes, **gras**</span>
+          <span className="num ml-auto text-meta text-muted-foreground">{lines} ligne{lines > 1 ? "s" : ""} · {value.length} caractères</span>
+        </div>
+        <TabsContent value="write">
+          <Textarea id="pz-role" value={value} spellCheck aria-describedby={hint} aria-invalid={invalid || undefined}
+            onChange={(ev) => onChange(ev.currentTarget.value)}
+            className="min-h-72 rounded-none border-0 px-3.5 py-3 leading-relaxed shadow-none focus-visible:ring-0" />
+        </TabsContent>
+        <TabsContent value="preview">
+          <Markdown text={value} className="min-h-72 px-3.5 py-3 leading-relaxed [&_h1,&_h2,&_h3]:mt-3 [&_h1,&_h2,&_h3]:mb-1 [&_h1,&_h2,&_h3]:font-semibold [&_ol]:pl-5 [&_p]:my-0 [&_p]:mb-2 [&_ul]:list-disc [&_ul]:pl-5" />
+        </TabsContent>
+      </Tabs>
+      <FieldDescription id={hint}>{ROLE_HINT} Écrivez-le à la deuxième personne (« Vous tenez le budget… »).</FieldDescription>
+    </Field>
+  )
+}
+
+const SOURCE_FR: Record<string, string> = {
+  host: "le modèle donné au démarrage de l’assistant", assignment: "l’affectation de config.json", definition: "ce fichier",
+  default_agent: "le modèle de l’agent par défaut de config.json", unassigned: "aucun réglage",
+}
+
+function ModelField({ view, value, models, invalid, onChange }: { view: DefinitionView; value: string | null; models: { name: string; gateway?: string; provider_group?: string }[] | null; invalid: boolean; onChange: (m: string | null) => void }) {
+  const m = view.model
+  const groups = useMemo(() => {
+    const out = new Map<string, string[]>()
+    for (const x of models ?? []) {
+      const key = [x.gateway, x.provider_group].filter(Boolean).join(" · ") || "Modèles"
+      out.set(key, [...(out.get(key) ?? []), x.name])
+    }
+    return [...out.entries()]
+  }, [models])
+  const known = (models ?? []).some((x) => x.name === value)
+  return (
+    <>
+      <Field className="max-w-md">
+        <FieldLabel htmlFor="pz-model">Modèle de ce persona</FieldLabel>
+        <NativeSelect id="pz-model" className="w-full" value={value ?? ""} aria-invalid={invalid || undefined} disabled={!models}
+          onChange={(ev) => { const v = ev.currentTarget.value; onChange(v === "" ? null : v) }}>
+          <NativeSelectOption value="">Aucun : le modèle par défaut{m.default_agent ? ` (${m.default_agent})` : ""}</NativeSelectOption>
+          {value && !known && <NativeSelectOption value={value}>{value} (absent du catalogue)</NativeSelectOption>}
+          {groups.map(([g, names]) => (
+            <NativeSelectOptGroup key={g} label={g}>{names.map((n) => <NativeSelectOption key={n} value={n}>{n}</NativeSelectOption>)}</NativeSelectOptGroup>
+          ))}
+        </NativeSelect>
+        <FieldDescription>Le modèle d’une nouvelle conversation. Chacune peut en choisir un autre à son ouverture.</FieldDescription>
+      </Field>
+      {m.host_override && (
+        <Alert className="border-warn/45 bg-warn/8"><LockSimpleIcon aria-hidden className="text-warn" />
+          <AlertTitle>Imposé au démarrage : <span className="font-mono">{m.host_override}</span></AlertTitle>
+          <AlertDescription>L’assistant a été lancé avec ce modèle pour tous les personas. Votre choix est enregistré et s’appliquera quand il sera lancé sans.</AlertDescription></Alert>
+      )}
+      {!m.host_override && m.assignment && (
+        <Alert className="border-warn/45 bg-warn/8"><LockSimpleIcon aria-hidden className="text-warn" />
+          <AlertTitle>Imposé par la configuration globale : <span className="font-mono">{m.assignment}</span></AlertTitle>
+          <AlertDescription><span className="font-mono">agents.{view.persona}.model</span> dans config.json l’emporte sur ce choix, et ne se modifie pas ici. Votre choix est enregistré et prendra effet quand cette ligne sera retirée.</AlertDescription></Alert>
+      )}
+      <p className="m-0 text-meta text-muted-foreground">Aujourd’hui, une nouvelle conversation démarre avec {m.effective ? <code className="font-mono">{m.effective}</code> : "aucun modèle"}, choisi par {SOURCE_FR[m.source] ?? m.source}.</p>
+    </>
+  )
+}
+
+function StatePill({ state, label }: { state: GroupState; label?: string }) {
+  return (
+    <Badge variant={state === "all" ? "default" : "outline"} className={cn(state === "some" && "border-dashed border-warn text-warn", state === "none" && "text-muted-foreground")}>
+      {label ?? (state === "all" ? "Groupe entier" : state === "some" ? "Sélection" : "Aucun")}
+    </Badge>
+  )
+}
+
+function RightsCount({ view, draft }: { view: DefinitionView; draft: Draft }) {
+  const { native, mcp } = grantedCount(view, draft)
+  return <>{native} outil{native > 1 ? "s" : ""} de l’assistant · {mcp} outil{mcp > 1 ? "s" : ""} MCP</>
+}
+
+const GROUP_FR: Record<string, [string, string]> = {
+  files: ["Fichiers", "Lire et écrire dans le dossier de travail"],
+  agentic: ["Agentique", "Questions, compétences, sous-agents"],
+  web: ["Web", "Accès direct au réseau"],
+  tasks: ["Tâches", "Le tableau des tâches du moteur"],
+  workflows: ["Workflows", "Lire les workflows et exécutions, proposer un changement"],
+  system: ["Système", "Les autres outils de l’assistant"],
+}
+
+/** Why a tool cannot be granted, in French when the server's reason is one this page knows. */
+function reasonFr(reason: string | undefined) {
+  if (!reason) return "indisponible"
+  if (/granted to the Coordinator only/.test(reason)) return "outil du moteur, réservé au Coordinateur"
+  if (/never granted to a persona/.test(reason)) return "jamais accordé à un persona"
+  if (/^unknown tool/.test(reason)) return "outil inconnu de cette version"
+  return reason
+}
+
+function GroupCard({ persona, group, value, invalid, onChange }: { persona: string; group: DefinitionGroup; value: { whole: boolean; granted: string[] }; invalid: boolean; onChange: (v: { whole: boolean; granted: string[] }) => void }) {
+  const [name, desc] = GROUP_FR[group.id] ?? [group.id, ""]
+  const grantable = group.tools.filter((t) => t.available)
+  const state = groupState(group, value)
+  const total = grantable.length
+  const count = value.whole ? total : value.granted.filter((n) => grantable.some((t) => t.name === n)).length
+  const pill = !group.whole_allowed && total > 0
+    ? (count === 0 ? "Aucun" : `Par outil · ${count} sur ${total}`)
+    : state === "some" ? `Sélection · ${count} sur ${total}` : undefined
+  const headId = useId()
+  return (
+    <div role="group" aria-labelledby={headId} data-state={state} className={cn("rounded-xl border bg-card", invalid && "border-destructive")}>
+      <div className={cn("flex flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2.5", state === "all" && group.whole_allowed && "rounded-t-xl bg-tint")}>
+        <Checkbox aria-label={`${name} : ${group.whole_allowed ? (value.whole ? "retirer le groupe entier" : "accorder le groupe entier") : "cocher ou décocher ses outils"}`}
+          checked={state === "all" ? true : state === "some" ? "indeterminate" : false}
+          disabled={total === 0} onCheckedChange={() => onChange(toggleGroup(group, value))} />
+        <span id={headId} className="font-semibold">{name}</span>
+        <span className="text-meta text-muted-foreground">{desc}</span>
+        {total > 0 ? <span className="ml-auto"><StatePill state={!group.whole_allowed && state === "all" ? "some" : state} label={pill} /></span>
+          : <span className="ml-auto text-meta text-muted-foreground">{persona !== DEFAULT_PERSONA && (group.id === "tasks" || group.id === "workflows") ? "Réservé au Coordinateur" : "Rien à accorder"}</span>}
+      </div>
+      {group.id === "web" ? (
+        <p className="m-0 border-t px-3 py-2.5 text-meta text-muted-foreground">
+          <code className="font-mono">fetch</code> atteint n’importe quelle adresse sans votre relecture : aucun persona ne le reçoit. La recherche web est un outil de serveur MCP, accordé serveur par serveur plus bas.
+        </p>
+      ) : (
+        <ul aria-label={name} className="m-0 grid list-none gap-x-2 gap-y-0.5 border-t p-0 px-3 py-2 @min-[40rem]:grid-cols-3">
+          {group.tools.map((t) => {
+            const on = t.available && (value.whole || value.granted.includes(t.name))
+            const id = `${headId}-${t.name}`
+            return (
+              <li key={t.name} className="flex min-h-8 min-w-0 items-center gap-2 @max-[40rem]:min-h-11" title={t.available ? undefined : reasonFr(t.reason)}>
+                <Checkbox id={id} checked={on} disabled={!t.available} onCheckedChange={() => onChange(toggleTool(group, value, t.name))} />
+                <label htmlFor={id} className={cn("min-w-0 truncate font-mono text-meta", !t.available && "text-muted-foreground line-through decoration-muted-foreground/50", value.whole && "text-muted-foreground")}>{t.name}</label>
+                {!t.available && <span className="sr-only">, {reasonFr(t.reason)}</span>}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {state === "some" && group.whole_allowed && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Sélection : un outil ajouté plus tard à {name} ne sera pas accordé tant que vous ne le cochez pas.</p>}
+      {value.whole && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Groupe entier : un outil ajouté plus tard à {name} sera accordé aussi. Décocher un outil passe le groupe en sélection.</p>}
+      {group.tools.some((t) => !t.available) && group.id !== "web" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Les outils barrés ne s’accordent pas : {[...new Set(group.tools.filter((t) => !t.available).map((t) => reasonFr(t.reason)))].join(" ; ")}.</p>}
+    </div>
+  )
+}
+
+function McpCard({ view, draft, invalid, onChange }: { view: DefinitionView; draft: Draft; invalid: boolean; onChange: (mcp: Record<string, string[]>) => void }) {
+  const servers = view.mcp.servers
+  return (
+    <div role="group" aria-label="MCP" className={cn("rounded-xl border bg-card", invalid && "border-destructive")}>
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-3 py-2.5">
+        <PlugsConnectedIcon aria-hidden className="size-4 text-muted-foreground" />
+        <span className="font-semibold">MCP</span>
+        <span className="text-meta text-muted-foreground">Outils des serveurs MCP, dont la recherche web</span>
+      </div>
+      <div className="flex flex-col gap-2.5 border-t px-3 py-2.5">
+        {view.mcp.error && <p className="m-0 text-meta text-destructive">Les déclarations de persona-mcp.json n’ont pas pu être lues : {view.mcp.error}</p>}
+        {servers.length === 0 && <p className="m-0 text-meta text-muted-foreground">Aucun serveur MCP déclaré ni accordé.</p>}
+        {servers.map((s) => <ServerCard key={s.id} server={s} now={draft.mcp[s.id] ?? []} onChange={(tools) => onChange({ ...draft.mcp, [s.id]: tools })} />)}
+        <p className="m-0 text-meta text-muted-foreground">Un serveur s’accorde outil par outil : l’accord du serveur entier, et la liste des outils qu’un serveur propose, ne sont pas encore disponibles. Ici, on retire un outil accordé ou on le rend ; en ajouter un passe par le fichier. Ces changements s’appliquent au prochain démarrage de l’assistant.</p>
+      </div>
+    </div>
+  )
+}
+
+const MCP_STATE_FR: Record<string, string> = { ready: "prêt", starting: "démarrage", failed: "en échec", disabled: "désactivé", not_declared: "non déclaré" }
+
+function ServerCard({ server, now, onChange }: { server: DefinitionServer; now: string[]; onChange: (tools: string[]) => void }) {
+  const read = server.granted
+  const state: GroupState = now.length === 0 ? "none" : "some"
+  const headId = useId()
+  return (
+    <div role="group" aria-labelledby={headId} className="rounded-lg border">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-2.5 py-2">
+        <Checkbox aria-label={`Serveur ${server.id} : ${now.length > 0 ? "retirer ses outils" : "rendre ses outils"}`} checked={state === "some" ? (now.length === read.length ? true : "indeterminate") : false}
+          disabled={read.length === 0} onCheckedChange={() => onChange(toggleServer(read, now))} />
+        <span id={headId} className="font-mono font-medium">{server.id}</span>
+        <span className="text-meta text-muted-foreground">{server.declared ? (server.state ? MCP_STATE_FR[server.state] ?? server.state : "déclaré") : "non déclaré"}</span>
+        <span className="ml-auto"><StatePill state={state} label={now.length === 0 ? "Aucun" : `Sélection · ${now.length} outil${now.length > 1 ? "s" : ""}`} /></span>
+      </div>
+      {!server.declared && <p className="m-0 flex items-start gap-1.5 px-2.5 pb-2 text-meta text-warn"><WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />Absent de persona-mcp.json : ses outils restent inutilisables tant que le serveur n’y est pas déclaré.</p>}
+      {read.length === 0 ? <p className="m-0 border-t px-2.5 py-2 text-meta text-muted-foreground">Aucun outil accordé sur ce serveur.</p> : (
+        <ul aria-label={`Serveur MCP ${server.id}`} className="m-0 grid list-none gap-x-2 gap-y-0.5 border-t p-0 px-2.5 py-2 @min-[40rem]:grid-cols-2">
+          {read.map((t) => {
+            const id = `${headId}-${t}`
+            return (
+              <li key={t} className="flex min-h-8 min-w-0 items-center gap-2 @max-[40rem]:min-h-11">
+                <Checkbox id={id} checked={now.includes(t)} onCheckedChange={() => onChange(toggleMcp(read, now, t))} />
+                <label htmlFor={id} className="min-w-0 truncate font-mono text-meta">{t}</label>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function RootField({ view, value, invalid, onChange }: { view: DefinitionView; value: string | null; invalid: boolean; onChange: (root: string | null) => void }) {
+  const configured = view.root.configured ?? view.root.default
+  return (
+    <Field>
+      <FieldLabel htmlFor="pz-root">Chemin</FieldLabel>
+      <div className="flex flex-wrap gap-2">
+        <Input id="pz-root" className="min-w-0 flex-[1_1_16rem] font-mono" value={value ?? ""} placeholder={view.root.default} aria-invalid={invalid || undefined}
+          onChange={(ev) => { const v = ev.currentTarget.value; onChange(v.trim() === "" ? null : v) }} />
+        <Button variant="ghost" disabled={value === null} onClick={() => onChange(null)}>Revenir au défaut</Button>
+      </div>
+      <FieldDescription>
+        Le seul dossier où le persona lit et écrit ses fichiers. Par défaut <code className="font-mono">{view.root.default}</code>. Le changer ne déplace aucun fichier, et ses conversations d’avant, rattachées à l’ancien dossier, ne sont plus listées. Il s’applique au prochain démarrage de l’assistant.
+      </FieldDescription>
+      {view.root.running !== configured && <p className="m-0 text-meta text-muted-foreground">En service jusque-là : <code className="font-mono">{view.root.running}</code>.</p>}
+    </Field>
+  )
 }

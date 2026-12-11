@@ -209,7 +209,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
 
   const offered = chat.variantsOf(chat.selection.model)
   const variantLabel = chat.selection.variant ?? (offered.length ? "off" : "")
-  const modelLabel = chat.selection.model ? `${chat.selection.model}${variantLabel ? ` · ${variantLabel}` : ""}` : "no model"
+  const modelLabel = chat.selection.model ? `${chat.selection.model}${variantLabel ? ` · ${variantLabel}` : ""}` : "modèle par défaut"
   const connection = chat.stream.status === "reconnecting" ? "Reconnexion…" : chat.stream.status === "error" ? chat.stream.error ?? "Déconnecté" : null
   const composerDisabled = chat.readOnly ? chat.summary?.resume_disabled_reason ?? "Cette conversation est en lecture seule." : undefined
   const waiting = pendingPermissions(chat.view)
@@ -483,7 +483,7 @@ function PersonaSection({ persona, model, tools }: { persona: string; model: str
       )}
       <p className="m-0 text-muted-foreground">En lecture seule : chaque appel reste vérifié quand il s’exécute.</p>
       <a href={`#personas/${encodeURIComponent(persona)}`} className="inline-flex items-center gap-1 self-start text-info no-underline hover:underline">
-        Voir {nameOf(persona)} dans Personas<ArrowRightIcon aria-hidden className="size-3.5" />
+        Modifier {nameOf(persona)} dans Personas<ArrowRightIcon aria-hidden className="size-3.5" />
       </a>
     </section>
   )

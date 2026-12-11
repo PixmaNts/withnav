@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { ITEMS, Page, useScreen, type ScreenId } from "../app"
 import { Callout, H1, H2, Loading, Observed, Pill, plural } from "../ui"
-import { EngineError, INVOICE_KIND, activatable, answerCard, closed, finishTask, finishable, getCard, listPendingCards, listTasks, logout, shown, type CardChoice, type EngineCard, type EngineTask } from "./api"
+import { EngineError, activatable, answerCard, closed, finishTask, finishable, getCard, listPendingCards, listTasks, logout, shown, subscribesToInvoices, type CardChoice, type EngineCard, type EngineTask } from "./api"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 
@@ -282,7 +282,7 @@ function EngineToday({ data, reread, onSignedOut }: { data: Data; reread: () => 
     try {
       const answered = await answerCard(card, choice)
       setNotice(answered.state === "approved" && card.change
-        ? { text: card.change.definition.includes(`"${INVOICE_KIND.kind}@${INVOICE_KIND.version}"`)
+        ? { text: subscribesToInvoices(card.change.definition)
           ? `${name} est activé : il tournera à chaque facture d’exemple envoyée depuis Workflows.`
           : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false }
         : answered.state === "refused" ? { text: `${name} est refusé : rien n’a été activé.`, bad: false }

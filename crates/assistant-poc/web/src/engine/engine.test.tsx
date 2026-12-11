@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
  * Each request is recorded with its method, path, headers and body, to prove what the page sends.
  */
 type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
-type Reply = { status: number; body?: unknown; raw?: string; problem?: string; card?: unknown; sse?: string }
+type Reply = { status: number; body?: unknown; raw?: string; problem?: string; card?: unknown; errors?: unknown[]; sse?: string }
 let calls: Call[] = []
 /** The abort signal of each event stream the page opened, by path. */
 let streams: { path: string; signal: AbortSignal | null | undefined }[] = []
@@ -23,7 +23,7 @@ function serve(handler: (c: Call) => Reply | undefined | Promise<Reply | undefin
     calls.push(c)
     if (c.path.endsWith("/events")) streams.push({ path: c.path, signal: init?.signal })
     const r = (await handler(c)) ?? { status: 404 }
-    if (r.problem) return new Response(JSON.stringify({ status: r.status, title: "x", code: r.problem, ...(r.card ? { card: r.card } : {}) }), { status: r.status, headers: { "content-type": "application/problem+json" } })
+    if (r.problem) return new Response(JSON.stringify({ status: r.status, title: "x", code: r.problem, ...(r.card ? { card: r.card } : {}), ...(r.errors ? { errors: r.errors } : {}) }), { status: r.status, headers: { "content-type": "application/problem+json" } })
     if (r.status === 204) return new Response(null, { status: 204 })
     if (r.sse === "hold") {
       // The replay, then an open stream that ends only when the page aborts it.
@@ -538,6 +538,21 @@ describe("engine host", () => {
       expect(screen.getByRole("article", { name: "demo-releve-matin" }).querySelector("form")).toBeNull()
     })
 
+    it("names each field the server refused", async () => {
+      serve(invoiceHost(() => ({ status: 422, problem: "invalid", errors: [{ code: "invalid_invoice", path: "amount_cents", message: "between 1 and 100000000 cents" }] })))
+      await open("workflows")
+      const card = await fill()
+      expect(await within(card).findByText(/un champ est hors limites \(Montant : between 1 and 100000000 cents\)/)).toBeTruthy()
+    })
+
+    it("says a lost answer is unknown and that sending it again does not count it twice", async () => {
+      serve(invoiceHost(() => ({ status: 504, raw: "" })))
+      await open("workflows")
+      const card = await fill()
+      expect(await within(card).findByText(/résultat inconnu ; renvoyer la même facture ne la compte pas deux fois/)).toBeTruthy()
+      expect(calls.filter((c) => c.method === "POST").length).toBe(1)
+    })
+
     it("says a resubmission adds nothing and a changed one is refused", async () => {
       let first = true
       serve(invoiceHost(() => {
@@ -662,6 +677,23 @@ describe("engine host", () => {
       await waitFor(() => expect(reads()).toBeGreaterThan(before))
     })
   }
+
+  it("says an activated workflow runs on sample invoices only when it subscribes to them", async () => {
+    const host = engineHost({ paired: true })
+    const definition = (subscribe: unknown, title: string) => JSON.stringify({ id: "matin", kind: "workflow", subscribe, steps: [{ id: "t", task: { create: { title, category: "demo.invoice@1" } } }] }, null, 2)
+    for (const [subscribe, title, expected] of [
+      [[{ event: "demo.invoice@1" }], "event.payload.subject", /il tournera à chaque facture d’exemple/],
+      [[{ event: "demo.reading@1" }], "'x'", /aucune exécution automatique/],
+    ] as const) {
+      const card = { ...CARDS[0], change: { ...CARDS[0].change, definition: definition(subscribe, title) } }
+      serve((c) => (c.method === "POST" && c.path.endsWith("/answer") ? { status: 200, body: { ...card, state: "approved" } }
+        : c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [card], watermark: 0 } } : host(c)))
+      await open("aujourdhui")
+      fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 2" }))
+      expect(await screen.findByText(expected)).toBeTruthy()
+      cleanup()
+    }
+  })
 
   it("says why an answer was refused and reads the cards again", async () => {
     const host = engineHost({ paired: true })

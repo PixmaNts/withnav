@@ -263,6 +263,14 @@ export type InvoiceProblem = { path: string; message: string }
 /** The event kind sample invoices are admitted as; a workflow subscribed to it runs on each one. */
 export const INVOICE_KIND = { kind: "demo.invoice", version: 1 }
 
+/** Whether the definition text a card shows subscribes to the sample invoices, read from its `subscribe` list. */
+export function subscribesToInvoices(definition: string): boolean {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return false }
+  const subscribe = isObject(parsed) && Array.isArray(parsed.subscribe) ? parsed.subscribe : []
+  return subscribe.some((s) => isObject(s) && s.event === `${INVOICE_KIND.kind}@${INVOICE_KIND.version}`)
+}
+
 /**
  * Send `invoice` to a demo home (with the CSRF header; the browser adds the Origin). Refused with the problem's code:
  * event_conflict (its reference was sent with other fields), invalid (`fields` says which), not_found (not a demo

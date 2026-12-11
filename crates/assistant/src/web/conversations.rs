@@ -26,12 +26,13 @@ use withnav_harness::bus::event::ROOT_ACTOR_ID;
 use withnav_harness::error::ServerError;
 use withnav_harness::session::{AnswerOutcome, Service};
 use withnav_session_http::create::{SessionStart, create_session};
-use withnav_session_http::permission::{AnswerPermissionRequest, captain_answer};
+use withnav_session_http::permission::{AnswerPermissionRequest, DecisionKind, captain_answer};
 use withnav_session_http::request::{
     PostMessageRequest, build_command, parse_mode, parse_session_id, present_or_null,
 };
 
 use super::{Caller, HostState, problem};
+use crate::engine_tools::WRITES;
 use crate::persona_host::{OwnerText, PersonaHost};
 use crate::personas::{CONVERSATIONAL, Persona};
 
@@ -636,7 +637,10 @@ pub(super) async fn select_model(
 }
 
 /// `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}`: the owner's
-/// answer to a `permission.requested`, as `nav`'s.
+/// answer to a `permission.requested`, as `nav`'s, except that a write of the engine
+/// ([`WRITES`]) is allowed once only: a lasting answer would store an allow rule, and an allow
+/// rule skips the permission flow for every later call, so one card would become standing
+/// consent. It is `409 permission_once_only`, and the card still waits.
 pub(super) async fn answer_permission(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -650,13 +654,47 @@ pub(super) async fn answer_permission(
         Ok(id) => id,
         Err(error) => return session_problem(error),
     };
-    if let Err(error) = chat.service.routable_handle(id).await {
-        return session_problem(error);
-    }
+    let handle = match chat.service.routable_handle(id).await {
+        Ok(handle) => handle,
+        Err(error) => return session_problem(error),
+    };
     let Ok(request_id) = request_id.parse::<Ulid>() else {
         return session_problem(ServerError::PermissionStale);
     };
     let request: AnswerPermissionRequest = try_response!(body(raw));
+    if lasting(request.decision) {
+        let waiting = handle
+            .status
+            .waiting_request()
+            .filter(|waiting| waiting.request_id == request_id);
+        let write = match &waiting {
+            Some(waiting) => WRITES.contains(&waiting.tool.as_str()),
+            // Not this conversation's own waiting request (claimed, or a child's): the tool is
+            // unknown, so a persona granted a write gets no lasting answer.
+            None => chat
+                .persona
+                .policy()
+                .tools
+                .iter()
+                .any(|tool| WRITES.contains(tool)),
+        };
+        if write {
+            let tool = waiting.map_or_else(|| "a write tool".to_owned(), |w| w.tool);
+            return problem::problem(
+                StatusCode::CONFLICT,
+                "permission_once_only",
+                vec![assistant_api::web::Diagnostic {
+                    code: "permission_once_only".to_owned(),
+                    path: "/decision".to_owned(),
+                    step_id: None,
+                    message: format!(
+                        "{tool} can be allowed once only: a lasting rule would let the persona \
+                         write without asking. Answer allow_once or reject."
+                    ),
+                }],
+            );
+        }
+    }
     let answer = match captain_answer(request.decision, request.message) {
         Ok(answer) => answer,
         Err(error) => return session_problem(error),
@@ -679,6 +717,15 @@ pub(super) async fn answer_permission(
         }
         Err(error) => session_problem(error),
     }
+}
+
+/// Whether `decision` would leave a rule behind: Always, for the folder, for the session's
+/// configuration. (A machine-wide skill approval is refused by `captain_answer` already.)
+fn lasting(decision: DecisionKind) -> bool {
+    matches!(
+        decision,
+        DecisionKind::AllowAlways | DecisionKind::AllowFolder | DecisionKind::AllowConfigSession
+    )
 }
 
 /// `GET /api/v1/personas/{persona}/conversations/{id}/events`: the conversation's events as

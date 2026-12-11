@@ -5,6 +5,8 @@
 @import "shadcn/tailwind.css";
 @import "./style-nova.css" layer(components);
 @import "./themes.css";
+/* The built page is not a source: scanning it would feed each build's classes into the next one. */
+@source not "../../dist-single";
 
 @custom-variant dark (&:is([data-theme$="dark"] *));
 

@@ -213,6 +213,13 @@ pub struct AgentDefinition {
 }
 
 impl AgentDefinition {
+    /// The text of an agent file named `<id>.md`, parsed as the loader parses one: a YAML header
+    /// (`description`, `mode`, `model`, `tools`, `access`, any other key kept in `extra`) and
+    /// the body as the prompt. For a host that keeps agent files in a folder of its own.
+    pub fn from_file_text(id: &str, text: &str, source: AgentSource) -> Result<Self, String> {
+        parse(AgentId::parse(id)?, text, source)
+    }
+
     /// Cartographe's write exception is confined to Mermaid chart files.
     /// Checked before the permission decision and again at dispatch: an approval must not broaden it.
     pub fn validate_write_scope(

@@ -541,3 +541,22 @@ fn opencode_files_named_like_a_former_agent_id_do_not_replace_the_crew() {
     );
     assert_eq!(load(&f).get("mousse").unwrap().description, "mine");
 }
+
+// Given an agent file's text read by a host from a folder of its own
+// When it is parsed as the loader parses a file
+// Then the same definition comes back, its unknown header keys kept, and a bad header refused
+#[test]
+fn a_host_parses_an_agent_file_as_the_loader_does() {
+    let f = fixture();
+    let text = "---\ndescription: Counts\nmodel: mock/m\ntools:\n  bash: false\n  ask: true\nroot: /x\n---\nCount carefully.";
+    write(&user_dir(&f), "counter.md", text);
+    let loaded = load(&f).get("counter").unwrap().as_ref().clone();
+    let parsed = AgentDefinition::from_file_text("counter", text, loaded.source.clone()).unwrap();
+    assert_eq!(parsed, loaded);
+    assert_eq!(parsed.extra["root"], serde_json::json!("/x"));
+    assert!(
+        AgentDefinition::from_file_text("counter", "---\ntools: [\n---\n", AgentSource::Builtin)
+            .is_err()
+    );
+    assert!(AgentDefinition::from_file_text("Bad Id", text, AgentSource::Builtin).is_err());
+}

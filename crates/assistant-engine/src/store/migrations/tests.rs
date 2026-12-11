@@ -367,3 +367,62 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     assert_eq!(again, latest);
     assert!(!sidecar(&path, &format!(".pre-migration-{latest}-to-{latest}.db")).exists());
 }
+
+// Given a database at version 10 holding the old demonstration change (no proposed version)
+//   with its pending card, and a run with a pending and a withdrawn step card
+// When it is upgraded to the latest version
+// Then the change and its card are gone, the step cards are kept, the withdrawn one says its run
+//   was cancelled, and no foreign key is broken
+#[test]
+fn the_old_demonstration_change_is_dropped_on_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    let ten = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 10)
+        .expect("migration 10 is registered");
+    apply(&mut db, &path, &MIGRATIONS[..=ten]).unwrap();
+    let binding = "0".repeat(64);
+    db.execute_batch(&format!(
+        r#"
+        INSERT INTO definition_version VALUES ('workflow', 'wf', 1, 'fixture', '{{}}');
+        INSERT INTO workflow (id, mode, state, active_version) VALUES ('wf', 'parallel', 'enabled', 1);
+        INSERT INTO run (id, workflow_id, definition_version, state, admission_sequence, remaining_allowance_ms)
+          VALUES ('run', 'wf', 1, 'waiting', 1, 180000);
+        INSERT INTO definition_change (id, target_kind, target_id, base_version, proposed_hash, proposed_definition)
+          VALUES ('demo-change-edf', 'workflow', 'demo-factures-edf', NULL, 'hash', '{{"demo":true}}');
+        INSERT INTO card (id, request_id, change_id, binding, request, options, urgent, state, created_at, expires_at)
+          VALUES ('demo-card-edf', 'demo-request-edf', 'demo-change-edf', '{binding}', '{{}}', '["Activer"]', 0, 'pending', 1, 2);
+        INSERT INTO card (id, request_id, run_id, node_id, iteration, binding, request, options, urgent, state, created_at, expires_at)
+          VALUES ('step', 'step-request', 'run', 'confirm', 0, '{binding}', '{{}}', '["pay"]', 0, 'pending', 1, 2),
+                 ('gone', 'gone-request', 'run', 'confirm', 1, '{binding}', '{{}}', '["pay"]', 0, 'withdrawn', 1, 2);
+        "#
+    ))
+    .unwrap();
+    apply(&mut db, &path, MIGRATIONS).unwrap();
+    assert_eq!(version(&db), MIGRATIONS.last().unwrap().version);
+    let count = |sql: &str| -> i64 { db.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count("SELECT COUNT(*) FROM definition_change"), 0);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM card WHERE change_id IS NOT NULL"),
+        0
+    );
+    assert_eq!(count("SELECT COUNT(*) FROM card"), 2);
+    let reason: String = db
+        .query_row(
+            "SELECT reason FROM card_withdrawal WHERE card_id='gone'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reason, "run_cancelled");
+    let violations: Vec<String> = db
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(violations.is_empty(), "{violations:?}");
+}

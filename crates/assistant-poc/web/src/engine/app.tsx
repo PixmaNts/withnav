@@ -1,13 +1,32 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
-import { ArrowClockwiseIcon, CheckIcon, CloudSlashIcon, LinkSimpleIcon, PlugsIcon, SignOutIcon, KanbanIcon } from "@phosphor-icons/react"
+import { ArrowClockwiseIcon, ChatsCircleIcon, CheckIcon, CloudSlashIcon, FlowArrowIcon, KanbanIcon, LinkSimpleIcon, SignOutIcon, SunHorizonIcon, UsersThreeIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { ITEMS, Page, useScreen, type ScreenId } from "../app"
+import { Page, useHashHead } from "../app"
 import { Callout, H1, H2, Loading, Observed, Pill, plural } from "../ui"
 import { EngineError, activatable, answerCard, closed, finishTask, finishable, getCard, listPendingCards, listTasks, logout, shown, subscribesToInvoices, type CardChoice, type EngineCard, type EngineTask } from "./api"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
+import { EnginePersonas } from "./personas"
+
+/**
+ * The engine host's screens, in the design reference's order. Mail reading is not served by the engine, so it has no
+ * tab here; the prototype server keeps its own list.
+ */
+type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas"
+type Item = { id: EngineScreen; label: string; tab: string; icon: typeof SunHorizonIcon }
+export const ENGINE_ITEMS: Item[] = [
+  { id: "aujourdhui", label: "Aujourd’hui", tab: "Aujourd’hui", icon: SunHorizonIcon },
+  { id: "taches", label: "Travail", tab: "Travail", icon: KanbanIcon },
+  { id: "workflows", label: "Workflows", tab: "Workflows", icon: FlowArrowIcon },
+  { id: "conversation", label: "Conversation", tab: "Chat", icon: ChatsCircleIcon },
+  { id: "personas", label: "Personas", tab: "Personas", icon: UsersThreeIcon },
+]
+const useEngineScreen = (): EngineScreen => {
+  const head = useHashHead()
+  return ENGINE_ITEMS.find((i) => i.id === head)?.id ?? "aujourdhui"
+}
 
 /** How often the page reads the engine again while it is open: the change stream is not served yet. */
 export const POLL_MS = 30_000
@@ -19,7 +38,7 @@ const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.messag
 
 /** The page on the engine host, for a paired browser: Today, Tasks and Workflows from engine data, the rest not wired yet. */
 export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
-  const screen = useScreen()
+  const screen = useEngineScreen()
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const [busy, setBusy] = useState(false)
   const main = useRef<HTMLElement>(null)
@@ -40,7 +59,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     const timer = setInterval(() => void refresh(), POLL_MS)
     return () => clearInterval(timer)
   }, [refresh, screen])
-  const label = ITEMS.find((i) => i.id === screen)!.label
+  const label = ENGINE_ITEMS.find((i) => i.id === screen)!.label
   useEffect(() => { document.title = `${label} — Assistant WithNav` }, [label])
   const signOut = async () => {
     try { await logout() } catch { /* the cookie may already be gone; the probe decides */ }
@@ -70,9 +89,6 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
           </Button>
           <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
         </header>
-        <aside aria-label="Mode" className="shrink-0 border-b bg-tint/60 px-4 py-1.5 text-meta max-[760px]:px-3">
-          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Tâches, cartes et workflows viennent de engine.db. Depuis cette page, vous pouvez terminer une tâche et répondre à une carte de nouveau workflow (Activer ou Refuser) ; les workflows ne se modifient pas ici, mais dans un foyer de démonstration une facture d’exemple (synthétique) envoyée depuis Workflows fait tourner ceux qui l’attendent. Les conversations avec les personas sont actives : choisissez le persona à côté de Nouvelle conversation ; il répond, et ses demandes d’autorisation se règlent ici.</p>
-        </aside>
         <main id="contenu" ref={main} tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 flex-1 flex-col overflow-auto outline-none">
           <Screen screen={screen} load={load} retry={() => void refresh()} onSignedOut={onSignedOut} />
         </main>
@@ -88,10 +104,10 @@ function Brand() {
   return <span className="flex items-center gap-2"><span className="size-2.5 rounded-full bg-nav" aria-hidden /><span className="font-heading font-semibold">Assistant</span></span>
 }
 
-function NavList({ screen, open, tabs }: { screen: ScreenId; open: number; tabs?: boolean }) {
+function NavList({ screen, open, tabs }: { screen: EngineScreen; open: number; tabs?: boolean }) {
   return (
     <ul className={cn("m-0 list-none p-0", tabs ? "flex" : "flex flex-col gap-0.5")}>
-      {ITEMS.map((it) => {
+      {ENGINE_ITEMS.map((it) => {
         const on = screen === it.id
         const badge = it.id === "taches" ? open : 0
         return (
@@ -111,9 +127,9 @@ function NavList({ screen, open, tabs }: { screen: ScreenId; open: number; tabs?
   )
 }
 
-function Screen({ screen, load, retry, onSignedOut }: { screen: ScreenId; load: Load; retry: () => void; onSignedOut: () => void }) {
-  if (screen === "conversation") return <EngineConversation onSignedOut={onSignedOut} />
-  if (screen === "mails") return <NotWired screen={screen} />
+function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; load: Load; retry: () => void; onSignedOut: () => void }) {
+  if (screen === "conversation") return <EngineConversation onSignedOut={onSignedOut} work={load.status === "ready" ? load.data : null} reread={retry} />
+  if (screen === "personas") return <EnginePersonas onUnauthorized={onSignedOut} />
   if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} />
   if (load.status === "loading") return <Page><Loading rows={4} label="Lecture du moteur" /></Page>
   if (load.status === "error") return (
@@ -128,22 +144,6 @@ function Screen({ screen, load, retry, onSignedOut }: { screen: ScreenId; load: 
     </Page>
   )
   return screen === "taches" ? <EngineTasks data={load.data} reread={retry} onSignedOut={onSignedOut} /> : <EngineToday data={load.data} reread={retry} onSignedOut={onSignedOut} />
-}
-
-const NOT_WIRED: Record<"mails", string> = {
-  mails: "La lecture des mails",
-}
-
-/** An honest empty state: this screen has no engine data yet, so it shows none. */
-function NotWired({ screen }: { screen: "mails" }) {
-  return (
-    <Page>
-      <H1>{ITEMS.find((i) => i.id === screen)!.label}</H1>
-      <Callout title="Pas encore branché sur le moteur">
-        <p className="m-0">{NOT_WIRED[screen]} n’est pas encore servie par le moteur. Cet écran reste vide plutôt que d’afficher des données d’exemple.</p>
-      </Callout>
-    </Page>
-  )
 }
 
 const STATE_FR: Record<string, string> = {
@@ -344,7 +344,7 @@ function EngineTasks({ data, reread, onSignedOut }: { data: Data; reread: () => 
   }
   return (
     <Page wide>
-      <H1 sub="Le tableau des tâches du moteur, de la plus récente à la plus ancienne. Terminer une tâche la ferme pour tout le monde.">Tâches</H1>
+      <H1 sub="Ce qui compte encore après la fin d’une conversation, de la plus récente à la plus ancienne. Terminer une tâche la ferme pour tout le monde.">Travail</H1>
       {notice && <p role="status" className={cn("m-0 [overflow-wrap:anywhere]", notice.bad ? "text-destructive" : "text-muted-foreground")}>{notice.text}</p>}
       {data.tasks.length === 0 ? (
         <Empty className="border">

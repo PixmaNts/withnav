@@ -41,6 +41,8 @@ export const readArg = () => part(1)
 export const useHashArg = () => useSyncExternalStore(subscribeHash, readArg, () => "")
 const subscribeHash = (cb: () => void) => { window.addEventListener("hashchange", cb); return () => window.removeEventListener("hashchange", cb) }
 export const useScreen = () => useSyncExternalStore(subscribeHash, readHash, () => "aujourdhui" as ScreenId)
+/** The screen part of the hash, unchecked: the engine host's page has screens of its own and checks them itself. */
+export const useHashHead = () => useSyncExternalStore(subscribeHash, () => part(0), () => "")
 export const go = (id: ScreenId) => { location.hash = id }
 
 /** The pairing code of this page load's link, exchanged once even if the first render runs twice. */

@@ -46,11 +46,11 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   and the wire contract.
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. It needs a home `serve` already created.
-- `seed-demo` writes three demonstration tasks and one pending card (labelled `démo`) into the
+- `seed-demo` writes three demonstration tasks (labelled `démo`) into the
   engine of an explicit `--home`, installs two demonstration workflows (`demo-releve-matin`,
   `demo-releve-weekend`) subscribed to the `demo.reading@1` event kind, admits one demonstration
   reading and runs it through both, each run to its declared output. It prints what it added as
-  JSON (`tasks_created`, `cards_created`, `workflows_created`, `events_admitted`,
+  JSON (`tasks_created`, `workflows_created`, `events_admitted`,
   `runs_finished`). An empty home becomes a demo home (`data/demo-home`); a home
   holding anything else without that marker is refused, and the engine checks the marker again
   before writing. Running it again adds nothing. It is refused while `serve` runs on that home:

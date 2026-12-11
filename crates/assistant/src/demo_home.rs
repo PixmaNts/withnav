@@ -13,13 +13,12 @@ use crate::AssistantDirs;
 pub struct DemoSeeded {
     pub engine_db: PathBuf,
     pub tasks_created: usize,
-    pub cards_created: usize,
     pub workflows_created: usize,
     pub events_admitted: usize,
     pub runs_finished: usize,
 }
 
-/// Seed `dirs` with the engine's demonstration tasks, card and workflows, and run the
+/// Seed `dirs` with the engine's demonstration tasks and workflows, and run the
 /// demonstration event through both workflows.
 ///
 /// A home whose data folder is missing or empty becomes a demo home (a `demo-home` marker file);
@@ -50,7 +49,6 @@ pub async fn seed(dirs: AssistantDirs) -> anyhow::Result<DemoSeeded> {
     Ok(DemoSeeded {
         engine_db: dirs.engine_db(),
         tasks_created: report.tasks_created,
-        cards_created: report.cards_created,
         workflows_created: report.workflows_created,
         events_admitted: report.events_admitted,
         runs_finished: report.runs_finished,

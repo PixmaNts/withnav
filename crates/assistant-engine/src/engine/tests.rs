@@ -25,7 +25,6 @@ fn seeded() -> (tempfile::TempDir, Engine) {
     std::fs::write(demo::marker(&path), "demo\n").unwrap();
     let report = runtime().block_on(demo::seed(&path, morning())).unwrap();
     assert_eq!(report.tasks_created, 3);
-    assert_eq!(report.cards_created, 1);
     assert_eq!(
         (
             report.workflows_created,
@@ -69,7 +68,7 @@ fn a_fresh_engine_lists_nothing_at_watermark_zero() {
 }
 
 #[test]
-fn demo_seed_lists_its_tasks_newest_first_and_one_pending_card_once() {
+fn demo_seed_lists_its_tasks_newest_first_once_and_no_card() {
     let (dir, engine) = seeded();
     engine.close();
     let path = dir.path().join("engine.db");
@@ -98,24 +97,14 @@ fn demo_seed_lists_its_tasks_newest_first_and_one_pending_card_once() {
             id: Some("shopper".into())
         }
     );
-    let cards = engine.cards(&CardQuery::default()).unwrap();
-    assert_eq!(cards.items.len(), 1);
-    let card = &cards.items[0];
-    assert_eq!(card.id, "demo-card-edf");
-    assert_eq!(card.state, "pending");
-    assert_eq!(
-        card.subject,
-        assistant_api::web::CardSubject::Change {
-            change_id: "demo-change-edf".into()
-        }
+    // A demo home holds no card: a card only comes from a proposal.
+    assert!(
+        engine
+            .cards(&CardQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
     );
-    assert_eq!(card.request["demo"], true);
-    assert_eq!(card.options, ["Activer"]);
-    assert_eq!(card.binding.len(), 64);
-    assert_eq!(card.created_at, "2026-12-09T09:00:00Z");
-    assert_eq!(card.expires_at, "2026-12-09T10:00:00Z");
-    assert_eq!(card.answered_at, None);
-    assert_eq!(engine.card("demo-card-edf").unwrap().as_ref(), Some(card));
     let detail = engine.task("demo-task-edf").unwrap().unwrap();
     assert_eq!(&detail.item, edf);
     assert_eq!(detail.data, Some(serde_json::json!({"demo": true})));
@@ -158,7 +147,7 @@ fn filters_are_equality_on_list_fields() {
         state: Some("pending".into()),
         ..CardQuery::default()
     };
-    assert_eq!(engine.cards(&pending).unwrap().items.len(), 1);
+    assert!(engine.cards(&pending).unwrap().items.is_empty());
     let expired = CardQuery {
         state: Some("expired".into()),
         ..CardQuery::default()
@@ -267,7 +256,7 @@ fn an_open_engine_holds_its_file_against_seeding_and_a_second_open() {
     assert!(matches!(Engine::open(&path), Err(EngineError::InUse(_))));
     clone.close();
     let report = runtime().block_on(demo::seed(&path, morning())).unwrap();
-    assert_eq!((report.tasks_created, report.cards_created), (3, 1));
+    assert_eq!(report.tasks_created, 3);
 }
 
 const MATIN: &str = "demo-releve-matin";

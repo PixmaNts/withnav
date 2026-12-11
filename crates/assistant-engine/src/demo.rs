@@ -1,5 +1,5 @@
-//! Demonstration data for a home the owner marked as a demo: a few tasks and one pending card,
-//! written through the store's own task and card operations so every rule they enforce applies,
+//! Demonstration data for a home the owner marked as a demo: a few tasks, written through the
+//! store's own task operation so every rule it enforces applies,
 //! and two workflows with the one event that runs both ([`workflows`]). Every record says it is
 //! a demonstration (`source_label`, data, or a `demo` id), and seeding twice adds nothing.
 //!
@@ -8,14 +8,11 @@
 //! it is refused while a server holds that engine.db.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use assistant_core::kanban::{Assignee, Creator, TaskKind, TaskState, task::Task};
-use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
 use serde_json::json;
 
-use crate::cards::{self, CreateOutcome, NewCard, Subject};
 #[cfg(doc)]
 use crate::engine::Engine;
 use crate::engine::EngineError;
@@ -42,7 +39,6 @@ const COORDINATOR: &str = "coordinator";
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DemoReport {
     pub tasks_created: usize,
-    pub cards_created: usize,
     pub workflows_created: usize,
     pub events_admitted: usize,
     /// Runs this seeding finished, including one a stopped seeding left unfinished.
@@ -100,7 +96,7 @@ fn millis(at: SystemTime) -> Result<i64, EngineError> {
         .ok_or_else(|| EngineError::Store("the clock is out of range".into()))
 }
 
-/// Add the demonstration tasks and card that are not there yet, as of `now`, into `engine_db`.
+/// Add the demonstration tasks and workflows that are not there yet, as of `now`, into `engine_db`.
 ///
 /// Refused, with nothing opened or written, when [`marker`] is missing; refused with
 /// [`EngineError::InUse`] while another process holds `engine_db`.
@@ -182,51 +178,6 @@ async fn seed_store(
                     demo.id
                 )));
             }
-        }
-    }
-    let definition = json!({
-        "demo": true,
-        "id": "demo-factures-edf",
-        "name": "Factures EDF",
-        "description": "Créer une tâche pour chaque facture EDF reçue par mail."
-    });
-    store
-        .propose_new_workflow(
-            "demo-change-edf".into(),
-            "demo-factures-edf".into(),
-            definition,
-        )
-        .await?;
-    let card = NewCard {
-        id: "demo-card-edf".into(),
-        request_id: "demo-request-edf".into(),
-        subject: Subject::Change {
-            change_id: "demo-change-edf".into(),
-        },
-        request: json!({
-            "demo": true,
-            "shown": "Activer le workflow « Factures EDF » : une tâche pour chaque facture EDF reçue par mail ?"
-        }),
-        options: vec!["Activer".into()],
-        urgent: false,
-    };
-    let rules = cards::CardRules {
-        quiet: DEFAULT,
-        zone: Arc::new(PARIS),
-    };
-    let (created_ms, expires_ms) =
-        cards::deadline_ms(now, false, &rules.quiet, rules.zone.as_ref())
-            .map_err(|reason| EngineError::Store(reason.into()))?;
-    match store
-        .create_card(card, None, created_ms, expires_ms)
-        .await?
-    {
-        CreateOutcome::Created { .. } => report.cards_created += 1,
-        CreateOutcome::DuplicateRequest { .. } => {}
-        other => {
-            return Err(EngineError::Store(format!(
-                "demonstration card refused: {other:?}"
-            )));
         }
     }
     let runs = workflows::seed(store, workflows::definitions(), now, before_finish).await?;

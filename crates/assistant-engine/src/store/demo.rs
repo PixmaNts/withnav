@@ -1,11 +1,10 @@
-//! Store operations only a demo home uses: the proposed change the demonstration card asks
-//! about, and the demonstration workflows with their event.
+//! Store operations only a demo home uses: the demonstration workflows with their event.
 //!
 //! None of this is the production path. A real workflow is installed and enabled only through an
 //! approved card (product specification 6.3), and a real run gets its entry node from the
-//! definition when it is claimed; neither exists yet. The demo installs two workflows enabled at
-//! their first version and binds each admitted run to its entry step here, so that one event can
-//! run through the real admission, claim, checkpoint and finish operations.
+//! definition when it is claimed, which does not exist yet. The demo installs two workflows
+//! enabled at their first version and binds each admitted run to its entry step here, so that
+//! one event can run through the real admission, claim, checkpoint and finish operations.
 #![allow(clippy::disallowed_macros)]
 
 use super::{
@@ -68,32 +67,7 @@ impl Policy for DemoPolicy {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 impl Store {
-    /// Record a proposed new workflow (no base version) unless `id` exists; true if recorded.
-    pub(crate) async fn propose_new_workflow(
-        &self,
-        id: String,
-        workflow_id: String,
-        definition: serde_json::Value,
-    ) -> Result<bool, StoreError> {
-        let text = definition.to_string();
-        let hash = hex(&assistant_core::canonical::encode(&definition)
-            .map_err(|_| StoreError::Input("the definition has no canonical JSON"))?
-            .sha256);
-        self.write(move |tx| {
-            Ok(tx.execute(
-                "INSERT INTO definition_change(id,target_kind,target_id,base_version,proposed_hash,proposed_definition)
-                 VALUES (?1,'workflow',?2,NULL,?3,?4) ON CONFLICT(id) DO NOTHING",
-                params![id, workflow_id, hash, text],
-            )? == 1)
-        })
-        .await
-    }
-
     /// Install the demonstration source, event kind and workflows that are not there yet, in one
     /// transaction; returns how many workflows it created. Each workflow is enabled at version 1
     /// and subscribed, without a condition, to its kind.

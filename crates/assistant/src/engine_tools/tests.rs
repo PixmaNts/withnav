@@ -280,3 +280,76 @@ async fn workflow_propose_refuses_without_storing() {
         assert_eq!(card_count(&engine), 0, "{args}");
     }
 }
+
+/// A valid definition with `outputs` boolean outputs of long names: its card renders over the
+/// result bound.
+fn wide_proposal(id: &str, outputs: usize) -> String {
+    let names: Vec<String> = (0..outputs)
+        .map(|n| format!("output_{n:04}_{}", "x".repeat(48)))
+        .collect();
+    let declared: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|n| (n.clone(), json!({"type": "boolean"})))
+        .collect();
+    let written: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|n| (n.clone(), json!("dates.hour(now) < 12")))
+        .collect();
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [],
+        "limits": {"allowance_s": 60}, "outputs": declared,
+        "steps": [{"id": "write_all", "output": written}]
+    })
+    .to_string()
+}
+
+// Given three cards, the middle one too large for a result
+// When the model reads the cards page by page
+// Then the large one is refused with its id and the cursor past it, and that cursor reaches the
+//   oldest card
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_too_large_names_the_cursor_past_it() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    let propose = tool(Kind::WorkflowPropose, &engine);
+    for (id, outputs) in [("oldest", 1), ("wide", 300), ("newest", 1)] {
+        let result = call(&propose, json!({"definition": wide_proposal(id, outputs)})).await;
+        assert_eq!(
+            result.status,
+            withnav_harness::tools::ToolStatus::Ok,
+            "{id}: {result:?}"
+        );
+    }
+    let read = tool(Kind::CardsRead, &engine);
+    let first = call(&read, json!({})).await;
+    let output: Value = serde_json::from_str(&first.output).unwrap();
+    let cursor = output["result"]["next_cursor"].as_str().unwrap().to_owned();
+    let refused = call(&read, json!({"cursor": cursor})).await;
+    let error = refused.error.unwrap();
+    assert_eq!(error.code, "record_too_large");
+    let wide = engine
+        .cards(&CardQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|c| c.change.as_ref().is_some_and(|c| c.target_id == "wide"))
+        .unwrap();
+    assert!(error.message.contains(&wide.id), "{}", error.message);
+    let past = error
+        .message
+        .split("cursor=")
+        .nth(1)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .unwrap_or_else(|| panic!("no cursor: {}", error.message))
+        .to_owned();
+    let last = call(&read, json!({"cursor": past})).await;
+    let output: Value = serde_json::from_str(&last.output).unwrap();
+    let items = output["result"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["change"]["target_id"], "oldest");
+    // Read alone by its id, it is refused too, and says to page past it.
+    let alone = call(&read, json!({"id": wide.id})).await.error.unwrap();
+    assert_eq!(alone.code, "record_too_large");
+    assert!(alone.message.contains("cursor"), "{}", alone.message);
+}

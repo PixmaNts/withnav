@@ -400,7 +400,7 @@ where
             return Err(Refusal {
                 code: "record_too_large",
                 message: format!(
-                    "this record takes {size} bytes, more than the {MAX_BODY_BYTES} a result may hold"
+                    "this record takes {size} bytes, more than the {MAX_BODY_BYTES} a result may hold, so it cannot be read here; in a list, page past it with the cursor its refusal names"
                 ),
             });
         }
@@ -446,10 +446,18 @@ where
             return Ok(body);
         }
         if limit == 1 {
+            // The page holds that one record: its cursor leads past it, to the older ones.
+            let id = body["items"][0]["id"].as_str().unwrap_or("?");
+            let past = match body.get("next_cursor").and_then(Value::as_str) {
+                Some(cursor) => format!(
+                    "call again with cursor={cursor} and the same filters to read the older records"
+                ),
+                None => "no older record remains".to_owned(),
+            };
             return Err(Refusal {
                 code: "record_too_large",
                 message: format!(
-                    "the next record takes {size} bytes, more than the {MAX_BODY_BYTES} a result may hold: read it with its id"
+                    "the next record, {id}, takes {size} bytes, more than the {MAX_BODY_BYTES} a result may hold, so it cannot be read here: {past}"
                 ),
             });
         }

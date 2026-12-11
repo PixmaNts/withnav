@@ -1,6 +1,7 @@
 // The chat entry is built into another product's page (the assistant's, paired by cookie): no
 // module it reaches may read nav's browser credential or send a bearer header.
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -22,8 +23,16 @@ function reached(entry: string): Map<string, string> {
     if (seen.has(file)) continue;
     const text = readFileSync(file, "utf8");
     seen.set(file, text);
-    for (const match of text.matchAll(/^(?:import|export)\s+(?!type\s)[^;]*?from\s+"([^"]+)"/gms)) {
-      const next = resolve(file, match[1]!);
+    const specs = [
+      // import … from "x", export … from "x" (type-only ones are erased)
+      ...[...text.matchAll(/^(?:import|export)\s+(?!type\s)[^;]*?from\s+"([^"]+)"/gms)].map((m) => m[1]!),
+      // import "x": a module run for its side effects
+      ...[...text.matchAll(/^import\s+"([^"]+)"/gm)].map((m) => m[1]!),
+      // import("x"): loaded later, bundled all the same
+      ...[...text.matchAll(/\bimport\(\s*"([^"]+)"\s*\)/g)].map((m) => m[1]!),
+    ];
+    for (const spec of specs) {
+      const next = resolve(file, spec);
       if (next) todo.push(next);
     }
   }
@@ -40,11 +49,27 @@ describe("the chat entry", () => {
     for (const forbidden of ["api/http.ts", "api/client.ts", "api/queries.ts", "lib/storage.ts", "session/navClient.ts", "session/useChat.ts"]) expect(names).not.toContain(forbidden);
   });
 
-  it("reads no browser storage and names no bearer", () => {
+  it("reads no browser storage or cookie, names no bearer or authorization, and makes no request itself", () => {
     for (const [file, text] of modules) {
-      for (const word of ["sessionStorage", "localStorage", "withnav.token", "Bearer", "authHeaders"]) {
-        expect(text.includes(word), `${relative(SRC, file)} mentions ${word}`).toBe(false);
+      const name = relative(SRC, file);
+      for (const word of ["sessionStorage", "localStorage", "withnav.token", "Bearer", "authHeaders", "document.cookie"]) {
+        expect(text.includes(word), `${name} mentions ${word}`).toBe(false);
       }
+      expect(/authorization/i.test(text), `${name} mentions authorization`).toBe(false);
+      // Every request goes through the SessionClient the product provides.
+      expect(/(?<![\w.])fetch\(/.test(text), `${name} calls fetch`).toBe(false);
+    }
+  });
+
+  it("follows side-effect and dynamic imports", () => {
+    const dir = mkdtempSync(join(tmpdir(), "chat-walk-"));
+    try {
+      writeFileSync(join(dir, "entry.ts"), 'import "./side";\nexport const later = () => import("./lazy");\n');
+      writeFileSync(join(dir, "side.ts"), "export {};\n");
+      writeFileSync(join(dir, "lazy.ts"), "export {};\n");
+      expect([...reached(join(dir, "entry.ts")).keys()].map((f) => relative(dir, f)).sort()).toEqual(["entry.ts", "lazy.ts", "side.ts"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

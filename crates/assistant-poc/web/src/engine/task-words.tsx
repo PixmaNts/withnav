@@ -1,0 +1,115 @@
+import { cn } from "cn"
+import { Badge } from "@/components/ui/badge"
+import type { EngineTask, Party } from "./api"
+import { PersonaAvatar, nameOf } from "./persona"
+
+/**
+ * The words and small pieces every task screen shares (Travail, its detail, Aujourd'hui, the conversation's context):
+ * the seven states, who a party is, dates in the owner's zone, and the next move a task is waiting on.
+ */
+
+/** The engine's seven task states, in the board's order. */
+export const STATES = ["todo", "running", "waiting", "blocked", "failure", "done", "cancelled"] as const
+export type TaskState = (typeof STATES)[number]
+
+export const STATE_FR: Record<string, string> = {
+  todo: "À faire", running: "En cours", waiting: "En attente", blocked: "Bloquée", failure: "Échouée", done: "Terminée", cancelled: "Annulée",
+}
+/** What each state means for the owner, in one line. */
+export const STATE_HINT: Record<string, string> = {
+  todo: "Attend la personne à qui elle est confiée.",
+  running: "Une conversation d’un persona la tient.",
+  waiting: "Attendue : un reçu, une date, une réponse.",
+  blocked: "La raison dit ce qui manque et qui doit agir.",
+  failure: "N’a pas abouti : vous pouvez la remettre à faire ou la fermer.",
+  done: "Terminée.",
+  cancelled: "Annulée.",
+}
+export const stateFr = (s: string) => STATE_FR[s] ?? s
+
+export const KIND_FR: Record<string, string> = { task: "Tâche", suggestion: "Suggestion", incident: "Incident" }
+
+/** Done and cancelled: nothing more to do. A failure stays open: it still needs a decision. */
+export const isClosed = (t: EngineTask) => t.state === "done" || t.state === "cancelled"
+
+const TONE: Record<string, string> = {
+  todo: "border-transparent bg-tint text-accent-text",
+  running: "border-transparent bg-info/12 text-info",
+  waiting: "border-transparent bg-muted text-muted-foreground",
+  blocked: "border-transparent bg-warn/14 text-warn",
+  failure: "border-transparent bg-destructive/12 text-destructive",
+  done: "border-transparent bg-ok/12 text-ok",
+  cancelled: "border-transparent bg-muted text-muted-foreground line-through",
+}
+
+export function StateBadge({ state, className }: { state: string; className?: string }) {
+  return <Badge variant="outline" data-state={state} className={cn(TONE[state] ?? "", className)}>{stateFr(state)}</Badge>
+}
+
+/** A party as the owner reads it: « Vous », a persona's name, a workflow, or nobody. */
+export function partyFr(p: Party): string {
+  if (p.kind === "owner") return "Vous"
+  if (p.kind === "persona") return p.id ? nameOf(p.id) : "un persona"
+  if (p.kind === "workflow") return p.id ? `Workflow ${p.id}` : "un workflow"
+  if (p.kind === "unassigned") return "Personne"
+  return p.id ?? p.kind
+}
+
+/** The same, inside a sentence: « pour vous », « créée par Budget ». */
+export const partyInline = (p: Party) => (p.kind === "owner" ? "vous" : p.kind === "unassigned" ? "personne" : partyFr(p))
+
+/** The face beside a party: a persona's avatar, else a neutral dot. */
+export function PartyMark({ party }: { party: Party }) {
+  if (party.kind === "persona" && party.id) return <PersonaAvatar persona={party.id} size="sm" className="size-5 text-[10px]" />
+  return <span aria-hidden className={cn("inline-block size-2.5 shrink-0 rounded-full", party.kind === "owner" ? "bg-primary" : "bg-muted-foreground/50")} />
+}
+
+/** The assignee value the API takes: `owner` or `persona:<id>`. */
+export const assigneeValue = (p: Party) => (p.kind === "persona" && p.id ? `persona:${p.id}` : p.kind === "owner" ? "owner" : "")
+
+/** The task is the owner's to act on now: an ordinary task to do, assigned to the owner. */
+export const ownerTodo = (t: EngineTask) => t.kind === "task" && t.state === "todo" && t.assignee.kind === "owner"
+
+/**
+ * Who the task waits on, in the order the owner reads the board: the owner first, then what is stuck, then the team,
+ * then what is merely expected, then what is over.
+ */
+export function nextMove(t: EngineTask): { rank: number; who: string } {
+  if (t.state === "done" || t.state === "cancelled") return { rank: 6, who: "—" }
+  if (t.state === "failure") return { rank: 1, who: "Vous : la remettre à faire ou la fermer" }
+  if (t.state === "blocked") return { rank: 1, who: t.assignee.kind === "owner" ? "Vous" : "Quelqu’un doit agir" }
+  if (t.assignee.kind === "owner") return { rank: 0, who: "Vous" }
+  if (t.state === "waiting") return { rank: 4, who: "Un événement attendu" }
+  if (t.state === "running") return { rank: 2, who: partyFr(t.assignee) }
+  return { rank: 3, who: partyFr(t.assignee) }
+}
+
+const ZONE = "Europe/Paris"
+
+/** An instant as a date in the owner's zone (the server's dates are due by the end of that day, Paris). */
+export function dateFr(iso: string | undefined): string | null {
+  if (!iso) return null
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("fr-FR", { timeZone: ZONE, weekday: "short", day: "numeric", month: "short" })
+}
+export function dateTimeFr(iso: string | undefined): string | null {
+  if (!iso) return null
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { timeZone: ZONE, dateStyle: "medium", timeStyle: "short" })
+}
+
+/** `YYYY-MM-DD` of an instant in the owner's zone, as a date field holds it; "" without one. */
+export function dayOf(iso: string | undefined): string {
+  if (!iso) return ""
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ""
+  return new Intl.DateTimeFormat("en-CA", { timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(d)
+}
+/** Today in the owner's zone, the earliest due date the server takes. */
+export const todayDay = () => dayOf(new Date().toISOString())
+
+/** Whether a due date is today or past, in the owner's zone. */
+export const dueSoon = (iso: string | undefined) => !!iso && dayOf(iso) <= todayDay()
+
+/** The exact detail of a task: `#taches/<id>`. */
+export const taskHref = (id: string) => `#taches/${encodeURIComponent(id)}`

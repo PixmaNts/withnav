@@ -1,0 +1,278 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+
+/**
+ * Travail and Aujourd'hui on the engine host. A fake host keeps the board and answers as the assistant does
+ * (crates/assistant/API.md): POST /api/v1/tasks 201, GET /api/v1/tasks/{id} with its revision, PATCH with If-Match
+ * (412 task_changed, 409 transition_refused, 422 invalid), POST .../done. Every request is recorded.
+ */
+type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
+type Reply = { status: number; body?: unknown }
+let calls: Call[] = []
+
+type Task = Record<string, unknown> & { id: string; title: string; state: string; kind: string; revision: number; assignee: { kind: string; id?: string } }
+const t = (id: string, over: Partial<Task>): Task => ({
+  id, title: id, description: "", kind: "task", category: "maison", state: "todo", assignee: { kind: "owner" }, creator: { kind: "owner" },
+  provenance: "owner", revision: 0, ...over,
+})
+function board(): Task[] {
+  return [
+    t("t-team", { title: "Comparer les assurances", assignee: { kind: "persona", id: "budget" }, creator: { kind: "persona", id: "coordinator" }, provenance: "persona" }),
+    t("t-mine", { title: "Payer la cantine", category: "factures", due_at: "2099-12-18T22:59:00Z", revision: 3, description: "Avant vendredi." }),
+    t("t-blocked", { title: "Renouveler le passeport", state: "blocked", assignee: { kind: "persona", id: "ops" }, revision: 1 }),
+    t("t-failed", { title: "Synchroniser les photos", state: "failure", assignee: { kind: "persona", id: "ops" } }),
+    t("t-waiting", { title: "Reçu de la crèche", state: "waiting", assignee: { kind: "persona", id: "budget" }, creator: { kind: "workflow", id: "creche" }, provenance: "workflow" }),
+    t("t-running", { title: "Chercher une lampe", state: "running", assignee: { kind: "persona", id: "shopper" } }),
+    t("t-done", { title: "Classer les relevés", state: "done", revision: 2 }),
+    t("t-cancelled", { title: "Ancienne idée", state: "cancelled" }),
+    t("t-sugg", { title: "Vélo à 229 €", kind: "suggestion", assignee: { kind: "persona", id: "shopper" }, expires_at: "2099-12-03T18:00:00Z" }),
+    t("t-ext", { title: "Facture EDF", provenance: "external", source_label: "boîte familiale", state: "todo", assignee: { kind: "persona", id: "budget" } }),
+  ]
+}
+const detailOf = (x: Task) => ({ ...x, required_rights: [], evidence: x.id === "t-blocked" ? ["mail:abc"] : [], ...(x.id === "t-blocked" ? { block_reason: "Il faut une photo d’identité récente." } : {}) })
+
+/** The host, with the board it serves and an override per request. */
+function host(override?: (c: Call, tasks: Task[]) => Reply | undefined) {
+  const tasks = board()
+  calls = []
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://127.0.0.1:8711")
+    const headers: Record<string, string> = {}
+    new Headers(init?.headers).forEach((v, k) => { headers[k] = v })
+    const c: Call = { method: init?.method ?? "GET", path: url.pathname + url.search, headers, body: typeof init?.body === "string" ? init.body : null }
+    calls.push(c)
+    const json = (r: Reply) => new Response(r.body === undefined ? null : JSON.stringify(r.body), {
+      status: r.status, headers: { "content-type": r.status >= 400 ? "application/problem+json" : "application/json" },
+    })
+    const o = override?.(c, tasks)
+    if (o) return json(o)
+    if (c.path === "/api/v1/session") return json({ status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } })
+    if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks, watermark: 0 } })
+    if (c.path.startsWith("/api/v1/cards?")) return json({ status: 200, body: { items: [], watermark: 0 } })
+    if (c.path === "/api/v1/personas") return json({ status: 200, body: { personas: ["coordinator", "budget", "ops", "shopper"].map((id) => ({ id })) } })
+    if (c.path === "/api/v1/tasks" && c.method === "POST") {
+      const b = JSON.parse(c.body!)
+      const created = t("t-new", { ...b, assignee: b.assignee === "owner" ? { kind: "owner" } : { kind: "persona", id: b.assignee.slice(8) } })
+      tasks.unshift(created)
+      return json({ status: 201, body: detailOf(created) })
+    }
+    const one = c.path.match(/^\/api\/v1\/tasks\/([^/]+)(\/done)?$/)
+    const found = one && tasks.find((x) => x.id === decodeURIComponent(one[1]))
+    if (one && !found) return json({ status: 404, body: { code: "not_found" } })
+    if (found && c.method === "GET") return json({ status: 200, body: detailOf(found) })
+    if (found && (c.method === "PATCH" || c.method === "POST")) {
+      if (c.headers["if-match"] !== `"${found.revision}"`) return json({ status: 412, body: { code: "task_changed", errors: [] } })
+      const b = c.method === "POST" ? { state: "done" } : JSON.parse(c.body!)
+      if (b.assignee) b.assignee = b.assignee === "owner" ? { kind: "owner" } : { kind: "persona", id: b.assignee.slice(8) }
+      if (b.due_at === null) { delete b.due_at; delete found.due_at }
+      Object.assign(found, b, { revision: found.revision + 1 })
+      return json({ status: 200, body: detailOf(found) })
+    }
+    return json({ status: 404, body: { code: "not_found" } })
+  }))
+  return tasks
+}
+
+const settle = () => act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)) })
+async function open(hash: string) {
+  location.hash = hash
+  vi.resetModules()
+  const { App } = await import("../app")
+  render(<App />)
+  await settle()
+}
+const go = async (hash: string) => { await act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")) }); await settle() }
+// The dialog is a top-layer popover jsdom does not show: found by its role attribute, its controls with hidden ones.
+async function dialog() {
+  await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy())
+  return document.querySelector<HTMLElement>('[role="dialog"]')!
+}
+const writes = () => calls.filter((c) => c.method !== "GET")
+const rowTitles = () => within(screen.getByRole("list", { name: "Tâches" })).getAllByRole("link").map((a) => a.getAttribute("data-task-id"))
+
+// jsdom has no Web Animations: the dialog and tabs wait for their transitions through it.
+beforeEach(() => { location.hash = ""; Element.prototype.getAnimations ??= () => [] })
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+describe("Travail", () => {
+  it("lists open work with the owner's first, and filters by tab, state and assignee", async () => {
+    host()
+    await open("taches")
+    expect(await screen.findByRole("heading", { level: 1, name: "Travail" })).toBeTruthy()
+    expect(screen.getByRole("tab", { name: "Ouvertes · 8" })).toBeTruthy()
+    expect(screen.getByRole("tab", { name: "Terminées · 2" })).toBeTruthy()
+    // The owner's task first, then what is stuck, then the team, then what is expected.
+    expect(rowTitles()).toEqual(["t-mine", "t-blocked", "t-failed", "t-running", "t-team", "t-sugg", "t-ext", "t-waiting"])
+    expect(within(screen.getByRole("list", { name: "Tâches" })).getAllByRole("link")[0].getAttribute("href")).toBe("#taches/t-mine")
+    fireEvent.click(screen.getByRole("tab", { name: "Terminées · 2" }))
+    expect(rowTitles()).toEqual(["t-done", "t-cancelled"])
+    fireEvent.change(screen.getByLabelText("État"), { target: { value: "blocked" } })
+    expect(rowTitles()).toEqual(["t-blocked"])
+    expect(screen.getByText(/Bloquée\. La raison dit ce qui manque/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText("État"), { target: { value: "all" } })
+    await waitFor(() => expect(screen.getByLabelText("Pour").querySelectorAll("option").length).toBe(7))
+    fireEvent.change(screen.getByLabelText("Pour"), { target: { value: "persona:budget" } })
+    expect(rowTitles()).toEqual(["t-team", "t-ext", "t-waiting"])
+    expect(writes()).toEqual([])
+  })
+
+  it("creates a task for a persona with only the fields filled in, then opens its detail", async () => {
+    host()
+    await open("taches")
+    fireEvent.click(await screen.findByRole("button", { name: "Ajouter une tâche" }))
+    const box = await dialog()
+    fireEvent.change(within(box).getByLabelText("Titre"), { target: { value: "Relancer le plombier" } })
+    await waitFor(() => expect(within(box).getByLabelText("Pour").querySelectorAll("option").length).toBe(5))
+    fireEvent.change(within(box).getByLabelText("Pour"), { target: { value: "persona:ops" } })
+    fireEvent.change(within(box).getByLabelText("Catégorie"), { target: { value: "maison" } })
+    expect(within(box).getByText(/ne démarre aucun travail par elle-même/)).toBeTruthy()
+    fireEvent.click(within(box).getByRole("button", { name: "Ajouter", hidden: true }))
+    await settle()
+    const post = writes()[0]
+    expect(post.path).toBe("/api/v1/tasks")
+    expect(post.headers["x-assistant-request"]).toBe("1")
+    expect(JSON.parse(post.body!)).toEqual({ title: "Relancer le plombier", category: "maison", assignee: "persona:ops" })
+    expect(location.hash).toBe("#taches/t-new")
+    expect(await screen.findByRole("heading", { level: 1, name: "Relancer le plombier" })).toBeTruthy()
+  })
+
+  it("shows each refused field of a creation and keeps what was typed", async () => {
+    host((c) => (c.method === "POST" && c.path === "/api/v1/tasks" ? { status: 422, body: { code: "invalid", errors: [{ code: "invalid_task", path: "due_at", message: "in the past: give a date from today on" }] } } : undefined))
+    await open("taches")
+    fireEvent.click(await screen.findByRole("button", { name: "Ajouter une tâche" }))
+    const box = await dialog()
+    fireEvent.change(within(box).getByLabelText("Titre"), { target: { value: "Payer" } })
+    fireEvent.change(within(box).getByLabelText("Catégorie"), { target: { value: "factures" } })
+    fireEvent.change(within(box).getByLabelText(/Échéance/), { target: { value: "2099-01-01" } })
+    fireEvent.click(within(box).getByRole("button", { name: "Ajouter", hidden: true }))
+    await settle()
+    expect(JSON.parse(writes()[0].body!)).toEqual({ title: "Payer", category: "factures", assignee: "owner", due_at: "2099-01-01" })
+    expect(within(box).getByText("in the past: give a date from today on")).toBeTruthy()
+    expect((within(box).getByLabelText("Titre") as HTMLInputElement).value).toBe("Payer")
+    expect(location.hash).toBe("#taches")
+  })
+
+  it("edits and reassigns a task sending only the changed fields, at its revision", async () => {
+    host()
+    await open("taches/t-mine")
+    expect(await screen.findByRole("heading", { level: 1, name: "Payer la cantine" })).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Modifier" }))
+    const form = screen.getByRole("form", { name: "Modifier la tâche" })
+    expect((within(form).getByLabelText("Échéance") as HTMLInputElement).value).toBe("2099-12-18")
+    fireEvent.change(within(form).getByLabelText("Titre"), { target: { value: "Payer la cantine de décembre" } })
+    await waitFor(() => expect(within(form).getByLabelText("Pour").querySelectorAll("option").length).toBe(5))
+    fireEvent.change(within(form).getByLabelText("Pour"), { target: { value: "persona:budget" } })
+    expect(within(form).getByText(/cela ne démarre aucun travail par soi-même/)).toBeTruthy()
+    fireEvent.click(within(form).getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    const patch = writes()[0]
+    expect([patch.method, patch.path, patch.headers["if-match"], patch.headers["x-assistant-request"]]).toEqual(["PATCH", "/api/v1/tasks/t-mine", '"3"', "1"])
+    // The due date, category and description were left alone: not sent.
+    expect(JSON.parse(patch.body!)).toEqual({ title: "Payer la cantine de décembre", assignee: "persona:budget" })
+    expect(screen.getByRole("status").textContent).toBe("Enregistré : titre, destinataire.")
+    expect(screen.getByText("Pour Budget")).toBeTruthy()
+    // Removing the due date sends null, and only that.
+    fireEvent.click(screen.getByRole("button", { name: "Modifier" }))
+    fireEvent.click(screen.getByRole("button", { name: "Sans échéance" }))
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(JSON.parse(writes()[1].body!)).toEqual({ due_at: null })
+    expect(writes()[1].headers["if-match"]).toBe('"4"')
+  })
+
+  it("keeps the draft when the task moved since it was read, and saves it on the new revision without undoing the other change", async () => {
+    const tasks = host()
+    await open("taches/t-mine")
+    fireEvent.click(await screen.findByRole("button", { name: "Modifier" }))
+    fireEvent.change(screen.getByLabelText("Titre"), { target: { value: "Payer la cantine (janvier)" } })
+    // Someone else changes the category meanwhile.
+    Object.assign(tasks.find((x) => x.id === "t-mine")!, { category: "école", revision: 4 })
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(screen.getByRole("alert").textContent).toMatch(/La tâche a changé depuis sa lecture : rien n’a été écrit\. Vos modifications sont gardées/)
+    expect((screen.getByLabelText("Titre") as HTMLInputElement).value).toBe("Payer la cantine (janvier)")
+    fireEvent.click(screen.getByRole("button", { name: "Relire la tâche" }))
+    await settle()
+    expect((screen.getByLabelText("Titre") as HTMLInputElement).value).toBe("Payer la cantine (janvier)")
+    expect((screen.getByLabelText("Catégorie") as HTMLInputElement).value).toBe("école")
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    const last = writes().at(-1)!
+    expect(last.headers["if-match"]).toBe('"4"')
+    expect(JSON.parse(last.body!)).toEqual({ title: "Payer la cantine (janvier)" })
+  })
+
+  it("finishes, reopens and cancels with the state alone, and says why a move was refused", async () => {
+    host((c) => (c.method === "PATCH" && c.path === "/api/v1/tasks/t-blocked" && c.body?.includes("cancelled") ? { status: 409, body: { code: "transition_refused", errors: [{ code: "transition_refused", path: "", message: "a task cannot go from blocked to cancelled" }] } } : undefined))
+    await open("taches/t-done")
+    fireEvent.click(await screen.findByRole("button", { name: "Rouvrir" }))
+    await settle()
+    expect(JSON.parse(writes()[0].body!)).toEqual({ state: "todo" })
+    expect(screen.getByRole("status").textContent).toBe("« Classer les relevés » : à faire.")
+    fireEvent.click(screen.getByRole("button", { name: "Terminer" }))
+    await settle()
+    expect(JSON.parse(writes()[1].body!)).toEqual({ state: "done" })
+    await go("taches/t-blocked")
+    expect(await screen.findByText("Il faut une photo d’identité récente.")).toBeTruthy()
+    expect(screen.getByText("mail:abc")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Annuler la tâche" }))
+    await settle()
+    expect(screen.getByRole("alert").textContent).toBe("Refusé : a task cannot go from blocked to cancelled.")
+  })
+
+  it("offers no change on a running task or a suggestion, and says why", async () => {
+    host()
+    await open("taches/t-running")
+    expect(await screen.findByText(/appartient à sa conversation ou à l’événement qu’elle attend/)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /Terminer|Modifier|Annuler la tâche|Rouvrir/ })).toBeNull()
+    await go("taches/t-sugg")
+    expect(await screen.findByText(/Suggestion ne se modifie pas d’ici/)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /Terminer|Modifier/ })).toBeNull()
+  })
+
+  it("shows outside text as an observation and goes back where the owner came from", async () => {
+    host()
+    await open("taches/t-ext")
+    expect(await screen.findByText("Provenance")).toBeTruthy()
+    expect(screen.getByText("une source externe : montrée comme une observation")).toBeTruthy()
+    // Opened directly: back to the board.
+    const back = () => document.querySelector('[data-action="task-back"]')!
+    expect([back().textContent, back().getAttribute("href")]).toEqual(["Travail", "#taches"])
+    await go("aujourdhui")
+    expect(await screen.findByRole("link", { name: "Payer la cantine" })).toBeTruthy()
+    await go("taches/t-mine")
+    expect([back().textContent, back().getAttribute("href")]).toEqual(["Retour à Aujourd’hui", "#aujourdhui"])
+  })
+})
+
+describe("Aujourd’hui", () => {
+  it("counts only what needs the owner, and shows what is stuck, waiting, with the team and done apart", async () => {
+    host()
+    await open("aujourdhui")
+    expect(await screen.findByRole("heading", { level: 1, name: "1 chose vous attend." })).toBeTruthy()
+    const nav = screen.getByRole("navigation", { name: "Écrans" })
+    expect(within(nav).getByRole("link", { name: /Aujourd’hui/ }).textContent).toBe("Aujourd’hui1, 1 pour vous")
+    expect(within(nav).getByRole("link", { name: /Travail/ }).textContent).toBe("Travail")
+    const section = (name: string) => screen.getByRole("heading", { name }).closest("section")!
+    expect(within(section("Pour vous")).getByRole("link", { name: "Payer la cantine" }).getAttribute("href")).toBe("#taches/t-mine")
+    expect([...section("À débloquer").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-blocked", "t-failed"])
+    expect([...section("En attente").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-waiting"])
+    expect([...section("L’équipe s’en occupe").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-team", "t-running", "t-ext"])
+    expect([...section("Terminées récemment").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-done"])
+    expect([...section("À voir").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-sugg"])
+    fireEvent.click(screen.getByRole("button", { name: "Tout le travail terminé" }))
+    await settle()
+    expect(location.hash).toBe("#taches")
+    expect(screen.getByRole("tab", { name: "Terminées · 2" }).getAttribute("aria-selected")).toBe("true")
+  })
+
+  it("finishes the owner's task in place at its revision", async () => {
+    host()
+    await open("aujourdhui")
+    fireEvent.click(await screen.findByRole("button", { name: "Terminer « Payer la cantine »" }))
+    await settle()
+    expect(writes().map((c) => [c.method, c.path, c.headers["if-match"]])).toEqual([["POST", "/api/v1/tasks/t-mine/done", '"3"']])
+    expect(await screen.findByRole("heading", { level: 1, name: "Rien ne vous attend." })).toBeTruthy()
+  })
+})

@@ -13,9 +13,21 @@ export type EngineTask = {
   assignee: Party
   creator: Party
   due_at?: string
+  expires_at?: string
+  parent_id?: string
   source_label?: string
   provenance: Provenance | string
   revision: number
+}
+/** One task with what only its detail shows (`GET /api/v1/tasks/{id}`). */
+export type EngineTaskDetail = EngineTask & {
+  required_rights: string[]
+  evidence: string[]
+  data?: unknown
+  result?: unknown
+  waiting_for?: unknown
+  block_reason?: string
+  wake_reason?: string
 }
 /** The structural change a change card binds, rendered by the server from the stored version an approval activates. */
 export type CardChange = {
@@ -171,7 +183,7 @@ function task(v: unknown): EngineTask | null {
   if (!isObject(v) || typeof v.id !== "string" || typeof v.title !== "string" || typeof v.state !== "string") return null
   return {
     id: v.id, title: v.title, description: str(v.description) ?? "", kind: str(v.kind) ?? "task", category: str(v.category) ?? "",
-    state: v.state, assignee: party(v.assignee), creator: party(v.creator), due_at: str(v.due_at), source_label: str(v.source_label),
+    state: v.state, assignee: party(v.assignee), creator: party(v.creator), due_at: str(v.due_at), expires_at: str(v.expires_at), parent_id: str(v.parent_id), source_label: str(v.source_label),
     provenance: str(v.provenance) ?? "external", revision: typeof v.revision === "number" ? v.revision : 0,
   }
 }
@@ -434,3 +446,68 @@ export async function getRun(id: string): Promise<RunDetail | null> {
   const body = await getOne(`/api/v1/runs/${encodeURIComponent(id)}`)
   return body && runDetail(body)
 }
+
+function taskDetail(v: unknown): EngineTaskDetail | null {
+  const t = task(v)
+  if (!t || !isObject(v)) return null
+  return {
+    ...t, required_rights: strings(v.required_rights), evidence: strings(v.evidence), data: v.data, result: v.result,
+    waiting_for: v.waiting_for, block_reason: str(v.block_reason), wake_reason: str(v.wake_reason),
+  }
+}
+
+/** Task `id` with its detail, or null for 404. Its `revision` is the one an edit names (the ETag says the same). */
+export async function getTask(id: string): Promise<EngineTaskDetail | null> {
+  const body = await getOne(`/api/v1/tasks/${encodeURIComponent(id)}`)
+  if (!body) return null
+  const detail = taskDetail(body)
+  if (!detail) throw new EngineError(200, "réponse illisible")
+  return detail
+}
+
+/** A new ordinary task, created by the owner: `assignee` is `owner` or `persona:<id>`; `due_at` a date YYYY-MM-DD. */
+export type NewTask = { title: string; category: string; description?: string; due_at?: string; assignee?: string }
+/** The fields an edit changes, and only those: `due_at: null` removes the due date. */
+export type TaskPatch = { title?: string; description?: string; category?: string; due_at?: string | null; assignee?: string; state?: "todo" | "done" | "cancelled" }
+
+/** A write's answer: the task, or the refusal with its code and each refused field (422 `invalid`). */
+async function taskWrite(path: string, method: string, body: unknown, revision?: number): Promise<EngineTaskDetail> {
+  const headers: Record<string, string> = { "content-type": "application/json", "x-assistant-request": "1" }
+  if (revision !== undefined) headers["if-match"] = `"${revision}"`
+  let response: Response
+  try {
+    response = await fetch(path, { method, credentials: "same-origin", headers, body: JSON.stringify(body) })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const parsed: unknown = await response.json().catch(() => null)
+  if (response.ok) {
+    const detail = taskDetail(parsed)
+    if (detail) return detail
+    const unreadable = new EngineError(response.status, "réponse illisible")
+    unreadable.unknown = true
+    throw unreadable
+  }
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(parsed) ? parsed : null
+  const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : null)
+  error.fields = problem && Array.isArray(problem.errors)
+    ? problem.errors.filter(isObject).map((e) => ({ path: str(e.path) ?? "", message: str(e.message) ?? "" }))
+    : []
+  error.unknown = problem === null && [502, 503, 504].includes(response.status)
+  throw error
+}
+
+/** Creates `task` for the owner or a persona; 201 with the task. Refused 422 `invalid` with one entry per field. */
+export const createTask = (task: NewTask) => taskWrite("/api/v1/tasks", "POST", task)
+
+/**
+ * Changes exactly the fields of `patch` on `task`, at the revision the page shows. 412 `task_changed` when it moved
+ * since, 409 `transition_refused` for a running or waiting task, a suggestion or an incident, 422 `invalid`.
+ */
+export const editTask = (task: { id: string; revision: number }, patch: TaskPatch) =>
+  taskWrite(`/api/v1/tasks/${encodeURIComponent(task.id)}`, "PATCH", patch, task.revision)
+
+/** Whether the owner may edit `t` here: an ordinary task that is neither running nor waiting. */
+export const editable = (t: EngineTask) => t.kind === "task" && t.state !== "running" && t.state !== "waiting"

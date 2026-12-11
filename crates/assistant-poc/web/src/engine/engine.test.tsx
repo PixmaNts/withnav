@@ -230,9 +230,11 @@ describe("engine host", () => {
     await open("pair=abc123")
     expect(await screen.findByText(SENTENCE, { selector: "article p" })).toBeTruthy()
     expect(location.hash).toBe("")
-    expect(screen.getByRole("heading", { name: "3 choses vous attendent." })).toBeTruthy()
+    // The pending card and the owner's own task to do: the Shopper's task is the team's, not the owner's.
+    expect(screen.getByRole("heading", { name: "2 choses vous attendent." })).toBeTruthy()
     expect(screen.getByText("Payer la facture EDF de décembre (82,00 €)")).toBeTruthy()
-    expect(screen.queryByText("Classer les relevés")).toBeNull()
+    // A finished task is not the owner's to act on: it is listed as done, apart.
+    expect(screen.getByRole("heading", { name: "Pour vous" }).closest("section")!.textContent).not.toContain("Classer les relevés")
     const exchanges = calls.filter((c) => c.path === "/api/v1/pair/exchange")
     expect(exchanges).toHaveLength(1)
     expect(JSON.parse(exchanges[0].body!)).toEqual({ code: "abc123" })
@@ -261,79 +263,11 @@ describe("engine host", () => {
     expect(screen.getByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy()
   })
 
-  it("lists every task on the board and marks demonstration data", async () => {
-    serve(engineHost({ paired: true }))
-    await open("taches")
-    expect(await screen.findByRole("heading", { name: /Ouvertes/ })).toBeTruthy()
-    expect(screen.getByText("Classer les relevés")).toBeTruthy()
-    expect(screen.getAllByText("démo")).toHaveLength(2)
-    expect(screen.getByText("Terminée")).toBeTruthy()
-  })
-
-  it("says who created each task and reads the board again when Tasks opens", async () => {
-    serve(engineHost({ paired: true }))
-    await open("taches")
-    expect(await screen.findByText(/créée par shopper/)).toBeTruthy()
-    expect(screen.getByText(/créée par un workflow \(budget\)/)).toBeTruthy()
-    const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/tasks?")).length
-    const before = reads()
-    await act(async () => { location.hash = "aujourdhui"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
-    await act(async () => { location.hash = "taches"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
-    await settle()
-    expect(reads()).toBeGreaterThanOrEqual(before + 2)
-  })
-
-  it("marks an open task done at its revision with the CSRF header, then reads the board again", async () => {
-    const host = engineHost({ paired: true })
-    serve((c) => (c.method === "POST" && c.path === "/api/v1/tasks/demo-task-edf/done" ? { status: 200, body: { ...TASKS[1], state: "done", revision: 1 } } : host(c)))
-    await open("taches")
-    const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/tasks?")).length
-    // A closed task offers no button.
-    expect(screen.queryByRole("button", { name: "Terminer « Classer les relevés »" })).toBeNull()
-    const before = reads()
-    fireEvent.click(await screen.findByRole("button", { name: "Terminer « Payer la facture EDF de décembre (82,00 €) »" }))
-    expect(await screen.findByText("« Payer la facture EDF de décembre (82,00 €) » est terminée.")).toBeTruthy()
-    const posts = calls.filter((c) => c.method === "POST")
-    expect(posts.map((c) => c.path)).toEqual(["/api/v1/tasks/demo-task-edf/done"])
-    expect(posts[0].headers["x-assistant-request"]).toBe("1")
-    expect(posts[0].headers["if-match"]).toBe('"0"')
-    expect(posts[0].body).toBeNull()
-    expect("authorization" in posts[0].headers).toBe(false)
-    await waitFor(() => expect(reads()).toBeGreaterThan(before))
-  })
-
-  it("offers Terminer only on a task to do or blocked", async () => {
-    const host = engineHost({ paired: true })
-    const board = [
-      { ...TASKS[0], id: "t-todo", title: "À faire" },
-      { ...TASKS[0], id: "t-blocked", title: "Bloquée là", state: "blocked" },
-      { ...TASKS[0], id: "t-waiting", title: "En attente là", state: "waiting" },
-      { ...TASKS[0], id: "t-running", title: "En cours là", state: "running" },
-    ]
-    serve((c) => (c.path.startsWith("/api/v1/tasks?") ? { status: 200, body: { items: board, watermark: 0 } } : host(c)))
-    await open("taches")
-    expect(await screen.findByRole("button", { name: "Terminer « À faire »" })).toBeTruthy()
-    expect(screen.getByRole("button", { name: "Terminer « Bloquée là »" })).toBeTruthy()
-    expect(screen.queryByRole("button", { name: "Terminer « En attente là »" })).toBeNull()
-    expect(screen.queryByRole("button", { name: "Terminer « En cours là »" })).toBeNull()
-  })
-
-  it("says a task that moved since the last read was not finished, and reads the board again", async () => {
-    const host = engineHost({ paired: true })
-    serve((c) => (c.method === "POST" && c.path.endsWith("/done") ? { status: 412, problem: "task_changed" } : host(c)))
-    await open("taches")
-    const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/tasks?")).length
-    const before = reads()
-    fireEvent.click(await screen.findByRole("button", { name: "Terminer « Suivre le colis de la commande Fnac »" }))
-    expect(await screen.findByText(/a changé depuis la dernière lecture/)).toBeTruthy()
-    await waitFor(() => expect(reads()).toBeGreaterThan(before))
-  })
-
   it("offers the engine's five screens in French, no Mails tab, and no permanent technical banner", async () => {
     serve(engineHost({ paired: true }))
     await open("mails")
     // The prototype's Mails route is not the engine's: the page opens Today instead of an empty screen.
-    expect(await screen.findByRole("heading", { name: "3 choses vous attendent." })).toBeTruthy()
+    expect(await screen.findByRole("heading", { name: "2 choses vous attendent." })).toBeTruthy()
     const sidebar = screen.getByRole("navigation", { name: "Écrans" })
     expect(within(sidebar).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas"])
     expect(screen.queryByText(/Mails/)).toBeNull()
@@ -587,7 +521,7 @@ describe("engine host", () => {
     const work = await within(context).findByRole("list", { name: "Travail créé dans cette conversation" })
     // Its title and state are the engine's, not the tool call's words.
     expect(within(work).getAllByRole("link").map((a) => a.textContent)).toEqual(["Payer la facture EDF de décembre (82,00 €)Tâche · à faire"])
-    expect(within(work).getByRole("link").getAttribute("href")).toBe("#taches")
+    expect(within(work).getByRole("link").getAttribute("href")).toBe("#taches/demo-task-edf")
     expect(within(context).queryByText("Suivre le colis de la commande Fnac")).toBeNull()
     // The permission it still waits on is counted and named.
     expect(within(context).getByRole("heading", { name: /En attente de vous/ }).textContent).toBe("En attente de vous1")

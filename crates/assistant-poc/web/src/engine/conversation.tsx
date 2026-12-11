@@ -18,6 +18,7 @@ import { assistantSessionClient, listPersonas, personaTools, type GrantedTool, t
 import type { EngineCard, EngineTask } from "./api"
 import { createdIn, linkedWork, type Linked } from "./linked-work"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf, openConversation } from "./persona"
+import { taskHref } from "./task-words"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
 export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[] } | null
@@ -400,7 +401,7 @@ function Context({ persona, model, waiting, linked, tools }: { persona: string; 
           <ul aria-label="Travail créé dans cette conversation" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {linked.map((l) => (
               <li key={`${l.kind}:${l.id}`}>
-                <a href={l.kind === "task" ? "#taches" : "#aujourdhui"} className="flex flex-col rounded-lg border bg-card p-2.5 text-foreground no-underline hover:border-foreground/30">
+                <a href={l.kind === "task" ? taskHref(l.id) : "#aujourdhui"} className="flex flex-col rounded-lg border bg-card p-2.5 text-foreground no-underline hover:border-foreground/30">
                   <span className="font-medium [overflow-wrap:anywhere]">{l.title}</span>
                   <span className="text-muted-foreground">{linkedState(l)}</span>
                 </a>

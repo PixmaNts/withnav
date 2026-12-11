@@ -366,3 +366,49 @@ async fn a_resubmitted_invoice_drives_the_run_left_queued() {
     );
     assert_eq!(invoice_tasks(&home.engine).len(), 1);
 }
+
+// Given a demonstration run of another workflow whose expired claim left an effect to verify (no
+//   step the driver runs makes one; written here by hand)
+// When the engine drains, and an invoice arrives
+// Then the drain leaves that run to its own recovery and still drives the invoice's run
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_with_an_effect_to_verify_does_not_stop_the_drain() {
+    let home = demo_home(invoice_workflow("event.payload.subject")).await;
+    let event = ParsedEvent::parse(&invoice("F-V", "EDF", 100).event().unwrap()).unwrap();
+    home.engine
+        .store
+        .admit_demo_event(event, Arc::new(home.clock.clone()))
+        .await
+        .unwrap();
+    home.engine
+        .store
+        .execute_batch_for_test(
+            "UPDATE run SET state='cancelled' WHERE workflow_id='tache-par-facture';
+             INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,
+                             claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms)
+               SELECT 'stuck', admission_id, 'demo-releve-weekend', 1, 'running', admission_sequence,
+                      'gone', 1, 1, 'weekend_check', 60000
+               FROM event WHERE event_id='demo-invoice:F-V';
+             INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state)
+               VALUES ('fx','stuck','weekend_check',0,0,'verifiable','dispatching');"
+                .into(),
+        )
+        .await;
+    assert_eq!(home.engine.drain_runs().await.unwrap(), 0);
+    let submitted = home
+        .engine
+        .submit_demo_invoice(&invoice("F-W", "EDF", 100))
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            submitted,
+            InvoiceSubmitted::Admitted {
+                runs_finished: 1,
+                ..
+            }
+        ),
+        "{submitted:?}"
+    );
+    assert_eq!(invoice_tasks(&home.engine).len(), 1);
+}

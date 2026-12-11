@@ -29,9 +29,15 @@ pub async fn serve(
     let engine = Engine::open(dirs.engine_db())?;
     // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
     // run now. Only demonstration runs are driven, so a home without them does nothing here.
-    let finished = engine.drain_runs().await?;
-    if finished > 0 {
-        eprintln!("finished {finished} queued workflow runs");
+    // A run that cannot be driven is left queued for the next drain: it never keeps the owner
+    // from the web app.
+    match engine.drain_runs().await {
+        Ok(0) => {}
+        Ok(finished) => eprintln!("finished {finished} queued workflow runs"),
+        Err(error) => {
+            tracing::error!(%error, "draining queued runs at start failed; serving anyway");
+            eprintln!("queued workflow runs could not be drained ({error}); serving anyway");
+        }
     }
     // Each persona with its own conversation database, composition and granted MCP servers;
     // the model `config.json` assigns to its agent unless a conversation picks one.

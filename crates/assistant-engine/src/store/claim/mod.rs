@@ -48,6 +48,11 @@ impl RecoveryHold {
     pub(super) fn token(&self) -> &ClaimToken {
         &self.0
     }
+
+    /// The run under verification.
+    pub(crate) fn run_id(&self) -> &str {
+        self.0.run_id()
+    }
 }
 
 /// Limits come from validated configuration, never from the definition's provisional hash.

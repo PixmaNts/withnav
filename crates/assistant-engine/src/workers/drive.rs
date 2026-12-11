@@ -98,8 +98,13 @@ pub(crate) async fn drain(
             )
             .await
             .map_err(run_error)?;
-        if let ReclaimOutcome::Verify { .. } = outcome {
-            return Err(store_error("a driven run has an effect to verify"));
+        // No step this driver runs starts an effect, so this is a run another path wrote. Its
+        // verification belongs to effect recovery; it must not stop every other run.
+        if let ReclaimOutcome::Verify { hold, .. } = outcome {
+            tracing::warn!(
+                run_id = hold.run_id(),
+                "a driven run has an effect to verify; left to effect recovery"
+            );
         }
     }
     let mut finished = 0;

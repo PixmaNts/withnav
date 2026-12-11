@@ -226,3 +226,68 @@ fn seed_demo_refuses_while_serve_holds_the_home_and_writes_nothing() {
     assert_eq!(engine_rows(&home).0.len(), 3);
     assert!(engine_rows(&home).1.is_empty(), "a demo home holds no card");
 }
+
+// Given a demo home holding a queued demonstration run that cannot be claimed (a trigger refuses
+//   the queued -> running step)
+// When the owner starts `serve`
+// Then the server reports the drain failure, still listens, and answers /api/v1/health
+#[test]
+fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("demo");
+    assert!(seed_demo(&home).status.success());
+    {
+        let db = rusqlite::Connection::open(home.join("data/engine.db")).unwrap();
+        db.execute_batch(
+            "INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,
+                               received,admission_sequence,content_hash,payload)
+               SELECT 900, source_id, 'stalled', kind, kind_version, trust, occurred, received,
+                      900, 'stalled', payload
+               FROM event WHERE source_id='demo' ORDER BY admission_id LIMIT 1;
+             INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,
+                             admission_sequence,remaining_allowance_ms)
+               SELECT 'stalled', 900, workflow_id, definition_version, 'queued', 900, 60000
+               FROM run ORDER BY id LIMIT 1;
+             CREATE TRIGGER refuse_claim BEFORE UPDATE OF state ON run
+               WHEN OLD.state='queued' AND NEW.state='running'
+               BEGIN SELECT RAISE(ABORT, 'claim refused'); END;",
+        )
+        .unwrap();
+    }
+    let mut child = assistant(&home)
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .env("ASSISTANT_TOKEN", TOKEN)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut before = Vec::new();
+    let address = loop {
+        let line = lines.next().expect("serve printed its address").unwrap();
+        if let Some(address) = line.strip_prefix("assistant listening on http://") {
+            break address.to_owned();
+        }
+        before.push(line);
+    };
+    let health = {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(&address).unwrap();
+        write!(
+            stream,
+            "GET /api/v1/health HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    };
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        before
+            .iter()
+            .any(|line| line.contains("queued workflow runs could not be drained")),
+        "{before:?}"
+    );
+    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+}

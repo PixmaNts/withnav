@@ -1231,6 +1231,25 @@ fn invoice_workflow() -> Value {
     })
 }
 
+/// Propose « une tâche pour chaque facture » and approve its card as the paired owner.
+async fn activate_invoice_workflow(host: &Host, owner: &[(&str, &str)]) {
+    let card = match host
+        .engine
+        .propose_workflow(serde_json::to_vec(&invoice_workflow()).unwrap())
+        .await
+        .unwrap()
+    {
+        assistant_engine::Proposal::Proposed { card, .. } => card,
+        other => panic!("refused: {other:?}"),
+    };
+    let approve = json!({"option": "approve", "binding": card.binding}).to_string();
+    let path = format!("/api/v1/cards/{}/answer", card.id);
+    assert_eq!(
+        host.send("POST", &path, &approve, owner).await.status(),
+        StatusCode::OK
+    );
+}
+
 // Given a demo home whose owner activated « une tâche pour chaque facture » from its card
 // When the owner sends two sample invoices, the first again, then its reference with another
 //   amount, a malformed one and one out of bounds, and a bearer and a request without the CSRF
@@ -1247,21 +1266,7 @@ async fn the_owner_sends_sample_invoices_that_become_tasks() {
         ("x-assistant-request", "1"),
         ("origin", ORIGIN),
     ];
-    let card = match host
-        .engine
-        .propose_workflow(serde_json::to_vec(&invoice_workflow()).unwrap())
-        .await
-        .unwrap()
-    {
-        assistant_engine::Proposal::Proposed { card, .. } => card,
-        other => panic!("refused: {other:?}"),
-    };
-    let approve = json!({"option": "approve", "binding": card.binding}).to_string();
-    let path = format!("/api/v1/cards/{}/answer", card.id);
-    assert_eq!(
-        host.send("POST", &path, &approve, &owner).await.status(),
-        StatusCode::OK
-    );
+    activate_invoice_workflow(&host, &owner).await;
     let send = |reference: &str, amount: i64| {
         json!({"reference": reference, "supplier": "EDF", "amount_cents": amount, "issued_on": "2026-12-01"})
             .to_string()
@@ -1356,6 +1361,60 @@ async fn the_owner_sends_sample_invoices_that_become_tasks() {
     )
     .await;
     assert_eq!(tasks(), two);
+}
+
+// Given a demo home with « une tâche pour chaque facture » active, whose runs cannot be claimed
+//   (a trigger, written from another connection, refuses the queued -> running step)
+// When the owner sends a sample invoice, the trigger is dropped, and the owner sends it again
+// Then the first answer is 201 admitted with no finished run and no task; the second is 200
+//   duplicate, drives the run left queued, and gives exactly one task
+#[tokio::test]
+async fn an_invoice_whose_drain_fails_is_admitted_and_driven_by_its_duplicate() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    activate_invoice_workflow(&host, &owner).await;
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_claim BEFORE UPDATE OF state ON run
+           WHEN OLD.state='queued' AND NEW.state='running'
+           BEGIN SELECT RAISE(ABORT, 'claim refused'); END;",
+    )
+    .unwrap();
+    let body = json!({"reference": "F-1", "supplier": "EDF", "amount_cents": 8200, "issued_on": "2026-12-01"})
+        .to_string();
+    let invoices = "/api/v1/demo/invoices";
+    let first = host.send("POST", invoices, &body, &owner).await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    let first = json_body(first).await;
+    assert_eq!(
+        (first["outcome"].as_str(), first["runs_finished"].as_u64()),
+        (Some("admitted"), Some(0))
+    );
+    let tasks = || {
+        host.engine
+            .tasks(&assistant_api::web::TaskQuery::default())
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|t| t.id.starts_with("run:"))
+            .count()
+    };
+    assert_eq!(tasks(), 0);
+    db.execute_batch("DROP TRIGGER refuse_claim").unwrap();
+    let again = host.send("POST", invoices, &body, &owner).await;
+    assert_eq!(again.status(), StatusCode::OK);
+    let again = json_body(again).await;
+    assert_eq!(
+        (again["outcome"].as_str(), again["runs_finished"].as_u64()),
+        (Some("duplicate"), Some(1))
+    );
+    assert_eq!(again["admission_id"], first["admission_id"]);
+    assert_eq!(tasks(), 1);
 }
 
 // Given a home that is not a demo home

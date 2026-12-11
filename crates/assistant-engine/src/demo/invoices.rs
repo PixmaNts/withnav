@@ -4,7 +4,9 @@
 //! The server owns everything but the four fields the owner types: the kind, the source (the
 //! demonstration source), the event id (`demo-invoice:<reference>`), the time (the issue day at
 //! midnight UTC), the `synthetic` mark, the subject line built from the fields, and the label
-//! every task made from such an event carries. The supplier and reference stay outside text: a
+//! every task made from such an event carries. The subject exists because N0 cannot join text: it
+//! is a device of this demonstration kind only, never a field a real event kind promises. The
+//! supplier and reference stay outside text: a
 //! task titled from them shows them quoted, never as instructions.
 
 use assistant_api::web::Diagnostic;

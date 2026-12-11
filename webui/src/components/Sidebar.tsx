@@ -1,18 +1,17 @@
-import { Crew } from "./Crew";
-import { CaretDown, CaretRight, Folder, FolderPlus, Plus, ArrowsInLineVertical, ArrowsOutLineVertical, Trash } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, Folder, FolderPlus, Plus, ArrowsInLineVertical, ArrowsOutLineVertical } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../api/client";
 import { workspacesChanged, useSessions, useWorkspaces } from "../api/queries";
-import type { SessionListEntry, WorkspaceEntry } from "../api/types";
-import { sessionTitle } from "../lib/compose";
-import { dayLabel, plural, shortPath } from "../lib/format";
+import type { WorkspaceEntry } from "../api/types";
+import { shortPath } from "../lib/format";
 import type { Route } from "../router";
 import type { useWorkspaceExpansion } from "../lib/workspaceExpansion";
 import { MemoryNav } from "../memory/MemoryNav";
 import { WorkspaceMenu, type RemoveRequest } from "./WorkspaceActions";
 import { rootSessions, subagentsOf, type DeleteSessionRequest } from "./SessionActions";
 import { WaitingDot } from "./WaitingBadge";
+import { SessionRows } from "./SessionRows";
 
 interface Props {
   route: Route;
@@ -151,67 +150,18 @@ export function WorkspaceRow({ ws, route, navigate, expanded, setOpen, onRemove,
             <Plus size={12} aria-hidden /> New session
           </button>
           {sessions.isError && <div className="side-note">Sessions could not be loaded.</div>}
-          {roots.map((s) => (
-            <SessionRow key={s.id} s={s} kids={children(s.id)} ws={ws.path} route={route} navigate={navigate} onDelete={onDelete} />
-          ))}
+          <SessionRows
+            rows={roots}
+            childrenOf={children}
+            selected={route.subagent ? null : route.session}
+            selectedChild={route.subagent ? { parent: route.session, child: route.subagent } : null}
+            onOpen={(id) => navigate({ workspace: ws.path, session: id, subagent: null })}
+            onOpenChild={(parent, child) => navigate({ workspace: ws.path, session: parent, subagent: child })}
+            onDelete={onDelete && ((s) => onDelete({ workspace: ws.path, id: s.id, title: s.title }))}
+            marker={(s) => <WaitingDot sessionId={s.id} />}
+          />
         </>
       )}
     </div>
-  );
-}
-
-function SessionRow({ s, kids, ws, route, navigate, onDelete }: { s: SessionListEntry; kids: SessionListEntry[]; ws: string; route: Route; navigate: Props["navigate"]; onDelete?: Props["onDelete"] }) {
-  const selected = route.session === s.id && !route.subagent;
-  const title = sessionTitle(s.title);
-  const remove = onDelete && (() => onDelete({ workspace: ws, id: s.id, title: s.title }));
-  return (
-    <>
-      <div className="sess-item" data-selected={selected || undefined}>
-        <button
-          type="button"
-          className="sess"
-          aria-current={selected ? "page" : undefined}
-          aria-keyshortcuts={remove ? "Delete" : undefined}
-          onClick={() => navigate({ workspace: ws, session: s.id, subagent: null })}
-          onKeyDown={(e) => {
-            if (remove && e.key === "Delete" && !e.altKey && !e.ctrlKey && !e.metaKey) {
-              e.preventDefault();
-              remove();
-            }
-          }}
-          title={title}
-        >
-          <span className="title">{title}</span>
-          <WaitingDot sessionId={s.id} />
-          {s.yolo && <span className="bypass-badge">⚠ YOLO</span>}
-          {!s.yolo && s.permissions_unavailable && <span className="bypass-badge" title={s.permissions_unavailable}>⚠ Permission rules unavailable</span>}
-          {s.bypass && <span className="bypass-badge">⚠ bypass</span>}
-          <span className="meta">
-            {[dayLabel(s.updated_at), plural(s.message_count, "msg")].filter(Boolean).join(" · ")}
-          </span>
-        </button>
-        {remove && (
-          <button type="button" className="icon-btn sess-del" aria-label={`Delete session ${title}`} title="Delete session (Del)" onClick={remove}>
-            <Trash size={14} aria-hidden />
-          </button>
-        )}
-      </div>
-      {kids.map((k) => (
-        <button
-          key={k.id}
-          type="button"
-          className="sess child"
-          aria-current={route.session === s.id && route.subagent === k.id ? "page" : undefined}
-          onClick={() => navigate({ workspace: ws, session: s.id, subagent: k.id })}
-          title={k.title ?? undefined}
-        >
-          <span className="agent">└ <Crew id={k.agent} /></span>
-          {k.yolo && <span className="bypass-badge">⚠ YOLO</span>}
-          {!k.yolo && k.permissions_unavailable && <span className="bypass-badge" title={k.permissions_unavailable}>⚠ Permission rules unavailable</span>}
-          {k.bypass && <span className="bypass-badge">⚠ bypass</span>}
-          <span className="meta">{k.child_status ?? (k.live ? "running" : "")}</span>
-        </button>
-      ))}
-    </>
   );
 }

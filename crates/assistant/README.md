@@ -17,7 +17,7 @@ Linux).
 | Path | Holds |
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the `assistant` agent's model, the provider keys. The assistant's own, never WithNav's. |
-| `config/persona-mcp.json` | Optional, owner-managed Shopper search connection. |
+| `config/persona-mcp.json` | Optional, owner-managed HTTP connections to the MCP servers personas are granted. |
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
 | `data/browser.db` | Paired browser sessions and pending pairing codes, hashed. |
@@ -72,10 +72,11 @@ Open the printed link within five minutes. It works once and signs the browser i
 giving it `ASSISTANT_TOKEN`; the page removes the code from the address bar. Today, Tasks and
 Workflows read the engine: Workflows shows each workflow's sentence and graph from its active
 version, and opens its own run history (path, outputs, effects). Mails and Conversation say they
-are not wired to the engine yet. The server already serves the owner's Coordinator
-conversations (list, new, resume, send, stream, model and skill choice; see `API.md`) from the
-Coordinator's own session service; the Conversation tab does not use them yet. Only the Coordinator's root
-conversations exist there: one in another workspace, and the child conversations of delegated
+are not wired to the engine yet. The Conversation tab talks to one persona at a time, the
+Coordinator by default: the persona picker beside New conversation switches to another
+persona's own list (list, new, resume, send, stream, model and skill choice; see `API.md`), and
+Tools shows what that persona is granted. Only a persona's own root conversations exist under
+it: another persona's, one in another workspace, and the child conversations of delegated
 tasks, answer `404` and are not listed. nav web shows children under their parent; the
 assistant hides them on purpose until it has a read-only view for them.
 
@@ -84,26 +85,31 @@ For a phone, bind `serve --listen <tailscale-ip>:8711` and run
 `--public-origin https://<name>`: the session cookie is then `Secure`. Do not expose the HTTP
 listener on an untrusted network or share its host name with untrusted apps.
 
-## Shopper search
+## Persona tools
 
-Opt in by creating `config/persona-mcp.json` in the assistant's config directory. Point it at
-your own trusted SearXNG MCP adapter (not the SearXNG `/search` HTTP API):
+Each persona's tools are seeded in the binary (`personas.rs`): the Coordinator may use `skill`;
+the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
+Budget, Ops and mail extraction have none. Nothing else can grant a tool.
+
+`config/persona-mcp.json` only says how to reach the servers those grants name, over HTTP:
 
 ```json
-{"shopper":{"searxng":{"type":"http","url":"http://127.0.0.1:8080/mcp"}}}
+{"searxng":{"type":"http","url":"http://127.0.0.1:8080/mcp"}}
 ```
 
-The same declaration accepts the harness's stdio `command` array instead of the HTTP transport.
-The file is read at startup; remove it or set `enabled` to `false` and restart to disable the
-connection. Invalid declarations are rejected. The assistant's persona and mail-analysis
-session services never load the legacy `config.json` `mcp` map. The Thunderbird mailbox
-adapter is configured separately and does not give the model a mail tool.
+Point it at your own trusted SearXNG MCP adapter (not the SearXNG `/search` HTTP API). A
+declaration holds only `type` (`"http"`), `url`, `enabled`, `startup_timeout_ms` and
+`call_timeout_ms`: a `command` (no program is ever started), `headers` (no credential in this
+file), a URL with a user, or any other field refuses the start, naming the server and never a
+value. A server nobody is granted is never contacted; a granted server the file does not
+declare is granted but unavailable. The file is read at startup; remove the entry or set
+`enabled` to `false` and restart to disable it. `config.json`'s `mcp` map is never started.
+The Thunderbird mailbox adapter is configured separately and does not give the model a mail
+tool.
 
-Only Shopper can call `searxng_web_search`, exactly as named by the adapter. No other tool,
-resource, MCP App or prompt is opened by this connection. The harness still checks ordinary
-call permissions; registering this server is not blanket approval to use it. Search terms
-are sent to the configured adapter. Use only a trusted endpoint or executable; a stdio MCP
-program runs with the assistant user's privileges, not in an OS sandbox.
+No resource, MCP App or prompt is opened by a connection. The harness still checks ordinary
+call permissions: in a conversation the owner answers a permission card, as in nav. Search
+terms are sent to the configured adapter.
 
 ## Personas
 
@@ -115,21 +121,20 @@ binary, rewritten at each start and validated for that exact content (`assistant
 validation in `data/withnav.db`; revoking it keeps it revoked). The start is refused if that
 folder holds anything more, or if `skills.paths` in `config.json` or a surrounding git
 checkout would offer the Coordinator another skill. Budget, Ops and Shopper see no skill.
-Shopper can also use the optional search tool described above; Budget and Ops have no tools.
+Shopper can also use the search tool described above; Budget and Ops have no tools.
 
 What is per persona and what is not: the harness gives one service one composition (contract,
 tool ceiling, agent roster) and one MCP manager for all its sessions, so each persona is its own
-service; there is no per-session composition. A persona service starts only the MCP servers
-`config/persona-mcp.json` declares for it (today the Shopper's `searxng`, offering only
-`searxng_web_search`), never `config.json`'s `mcp`. The rest is shared: `config.json` (model
+service; there is no per-session composition. A persona service starts only the declared MCP servers its grants
+name (today the Shopper's `searxng`, offering only `searxng_web_search`), never
+`config.json`'s `mcp`. The rest is shared: `config.json` (model
 assignments, `default_agent`, which each roster names as an alias of the persona's own agent),
 `data/withnav.db` (permission rules and skill validations), secrets and memory under `data/`. Each keeps one conversation, continued across restarts. A persona uses the model
 `config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
 `assistant` agent's.
 
-No surface sends the owner's words to a persona yet: the work.db message queue, its web Ask and
-its Telegram topics were removed with the proof-of-concept loop. The engine host will serve the
-conversation.
+The owner's words reach a persona through the web host's conversations only: the work.db
+message queue, its web Ask and its Telegram topics were removed with the proof-of-concept loop.
 
 ## Mail connectors
 

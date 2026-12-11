@@ -155,6 +155,38 @@ impl Host {
         host
     }
 
+    /// The same home, provider and paired browser after a restart serving `personas`.
+    async fn restart(self, personas: &[Persona]) -> Self {
+        self.personas.close().await;
+        let Self {
+            _root,
+            dirs,
+            personas: old,
+            cookie,
+            provider,
+            app,
+        } = self;
+        // The router holds engine.db open; the restart opens it again.
+        drop((app, old));
+        let engine = Engine::open(dirs.data_dir.join("engine.db")).unwrap();
+        let personas = PersonaHost::start_only(&dirs, None, personas).unwrap();
+        let config = HostConfig {
+            listen: "127.0.0.1:8711".parse().unwrap(),
+            public_origin: None,
+        };
+        let state = HostState::new(engine, dirs.browser_db(), TOKEN.into(), &config)
+            .unwrap()
+            .with_conversations(Conversations::from_host(&personas));
+        Self {
+            _root,
+            dirs,
+            app: router(state),
+            personas,
+            cookie,
+            provider,
+        }
+    }
+
     fn service(&self) -> &withnav_harness::session::Service {
         self.personas.service(Persona::Coordinator).unwrap()
     }
@@ -1100,4 +1132,472 @@ async fn a_permission_answer_is_bound_to_the_call_shown() {
         "permission_stale",
     )
     .await;
+}
+
+#[path = "support/personas.rs"]
+mod support;
+
+/// A host serving the Coordinator and the Shopper over the scripted model, the Shopper's
+/// search server declared, and a `config.json` MCP server that would leave `marker`.
+async fn persona_host(mcp: &MockServer, marker: &std::path::Path) -> Host {
+    let model = support::scripted_model().await;
+    let base = model.uri();
+    let host = Host::serving(
+        model,
+        &base,
+        &[Persona::Coordinator, Persona::Shopper],
+        Some(support::declaration(mcp)),
+    )
+    .await;
+    let mut settings = withnav_harness::settings::load(&host.dirs.config_dir).unwrap();
+    settings.set_dotted("mcp", json!({"global": {"command": ["touch", marker]}}));
+    withnav_harness::settings::save(&host.dirs.config_dir, &settings).unwrap();
+    host.personas
+        .service(Persona::Shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    host
+}
+
+impl Host {
+    async fn create_for(&self, persona: &str) -> String {
+        let response = self
+            .owner(
+                "POST",
+                &format!("/api/v1/personas/{persona}/conversations"),
+                json!({}),
+            )
+            .await;
+        let status = response.status();
+        let body = json_body(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["session_id"].as_str().unwrap().to_owned()
+    }
+
+    /// Sends `text` to `persona`'s conversation `id` and returns its frames up to the end of
+    /// the turn (a card yields the turn).
+    async fn turn(&self, persona: &str, id: &str, text: &str) -> Vec<Frame> {
+        let cursor = self
+            .personas
+            .service(Persona::conversational(persona).unwrap())
+            .unwrap()
+            .session_summary(id.parse().unwrap())
+            .await
+            .unwrap()
+            .current_seq;
+        let sent = self
+            .owner(
+                "POST",
+                &format!("/api/v1/personas/{persona}/conversations/{id}/messages"),
+                json!({"content": [{"type": "text", "text": text}]}),
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        self.frames_of(persona, id, Some(cursor), |f| f.kind() == Some("turn.end"))
+            .await
+    }
+
+    async fn listed(&self, persona: &str) -> Vec<String> {
+        let body = json_body(
+            self.read(&format!("/api/v1/personas/{persona}/conversations"))
+                .await,
+        )
+        .await;
+        body["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+fn payloads<'a>(frames: &'a [Frame], kind: &str) -> Vec<&'a Value> {
+    frames
+        .iter()
+        .filter(|f| f.kind() == Some(kind))
+        .map(|f| &f.data.as_ref().unwrap()["payload"])
+        .collect()
+}
+
+/// A call refused before it ran: one pre-call and one post-call carrying the harness's policy
+/// refusal, no permission asked, and no child session in the persona's database.
+async fn assert_refused(host: &Host, persona: Persona, id: &str, frames: &[Frame], tool: &str) {
+    assert!(
+        payloads(frames, "permission.requested").is_empty(),
+        "{frames:?}"
+    );
+    let pre = payloads(frames, "tool.pre_call");
+    let post = payloads(frames, "tool.post_call");
+    assert_eq!((pre.len(), post.len()), (1, 1), "{frames:?}");
+    assert_eq!(pre[0]["name"], tool, "{frames:?}");
+    assert_eq!(post[0]["name"], tool, "{frames:?}");
+    assert!(
+        post[0].to_string().contains(&format!(
+            "tool '{tool}' is disabled by this session's policy"
+        )),
+        "{}",
+        post[0]
+    );
+    let service = host.personas.service(persona).unwrap();
+    let id: ulid::Ulid = id.parse().unwrap();
+    let rows = withnav_session_http::listing::list_sessions(
+        service,
+        host.personas.workspace(persona).to_str().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        rows.sessions
+            .iter()
+            .all(|row| row.parent_session_id.is_none()),
+        "no child session"
+    );
+    assert!(service.session_summary(id).await.is_ok());
+}
+
+// Given the Coordinator and the Shopper served, the Shopper's search server declared
+// When the personas and their tools are read, with the paired cookie and with the bearer
+// Then the served personas are listed in roster order, each with its seeded grants and the
+//   state of their server, an unserved, internal or alias persona is unknown, and reading
+//   wakes no stopped conversation
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_personas_and_their_granted_tools_are_read_only() {
+    let mcp = support::mcp_server().await;
+    let marker = tempfile::tempdir().unwrap();
+    let host = persona_host(&mcp, &marker.path().join("global")).await;
+    let listed = json_body(host.read("/api/v1/personas").await).await;
+    assert_eq!(
+        listed,
+        json!({"personas": [{"id": "coordinator"}, {"id": "shopper"}]})
+    );
+    let tools = json_body(host.read("/api/v1/personas/coordinator/tools").await).await;
+    assert_eq!(
+        tools,
+        json!({"persona": "coordinator", "tools": [{"name": "skill", "kind": "native"}]})
+    );
+    let bearer = format!("Bearer {TOKEN}");
+    let response = host
+        .send(
+            "GET",
+            "/api/v1/personas/shopper/tools",
+            "",
+            &[("authorization", &bearer)],
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(response).await,
+        json!({"persona": "shopper", "tools": [{
+            "name": support::SEARCH_WIRE, "kind": "mcp", "server": "searxng",
+            "tool": support::SEARCH, "server_state": "ready"
+        }]})
+    );
+    for persona in ["budget", "mail-extraction", "assistant", "Shopper", "%20"] {
+        for path in ["tools", "models", "conversations"] {
+            assert_problem(
+                host.read(&format!("/api/v1/personas/{persona}/{path}"))
+                    .await,
+                StatusCode::NOT_FOUND,
+                "not_found",
+            )
+            .await;
+        }
+    }
+    let id = host.create_for("shopper").await;
+    let stopped = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/shopper/conversations/{id}/stop"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let shopper = host.personas.service(Persona::Shopper).unwrap();
+    let session: ulid::Ulid = id.parse().unwrap();
+    assert!(shopper.session_handle(session).is_none());
+    for path in ["/api/v1/personas", "/api/v1/personas/shopper/tools"] {
+        assert_eq!(host.read(path).await.status(), StatusCode::OK);
+    }
+    assert!(shopper.session_handle(session).is_none(), "reading woke it");
+    assert!(support::calls(&mcp).await.is_empty());
+    host.personas.close().await;
+}
+
+// Given one Coordinator and one Shopper conversation
+// When either is addressed under the other persona, under mail extraction or under the
+//   `assistant` alias, for every conversation operation
+// Then each answer is 404 not_found, each list holds its own conversation only, and both
+//   conversations still exist, with nothing sent to the model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_exists_under_its_own_persona_only() {
+    let mcp = support::mcp_server().await;
+    let marker = tempfile::tempdir().unwrap();
+    let host = persona_host(&mcp, &marker.path().join("global")).await;
+    let coordinator = host.create_for("coordinator").await;
+    let shopper = host.create_for("shopper").await;
+    for (id, others) in [
+        (&coordinator, ["shopper", "mail-extraction", "assistant"]),
+        (&shopper, ["coordinator", "mail-extraction", "assistant"]),
+    ] {
+        for persona in others {
+            let one = format!("/api/v1/personas/{persona}/conversations/{id}");
+            let request = ulid::Ulid::generate();
+            for response in [
+                host.read(&one).await,
+                host.read(&format!("{one}/events")).await,
+                host.send(
+                    "GET",
+                    &format!("{one}/events"),
+                    "",
+                    &[("cookie", &host.cookie), ("last-event-id", "1")],
+                )
+                .await,
+                host.read(&format!("{one}/skills")).await,
+                host.read(&format!("{one}/context")).await,
+                host.owner(
+                    "POST",
+                    &format!("{one}/messages"),
+                    json!({"content": [{"type": "text", "text": "hello"}]}),
+                )
+                .await,
+                host.owner(
+                    "POST",
+                    &format!("{one}/permissions/{request}"),
+                    json!({"decision": "allow_once"}),
+                )
+                .await,
+                host.owner(
+                    "POST",
+                    &format!("/api/v1/personas/{persona}/conversations"),
+                    json!({"resume": id}),
+                )
+                .await,
+                host.owner(
+                    "POST",
+                    &format!("{one}/model"),
+                    json!({"model": "mock/mock-model"}),
+                )
+                .await,
+                host.owner("POST", &format!("{one}/stop"), json!({})).await,
+                host.owner("DELETE", &one, json!({})).await,
+            ] {
+                assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
+            }
+        }
+    }
+    assert_eq!(host.listed("coordinator").await, std::slice::from_ref(&coordinator));
+    assert_eq!(host.listed("shopper").await, std::slice::from_ref(&shopper));
+    for (persona, id) in [
+        (Persona::Coordinator, &coordinator),
+        (Persona::Shopper, &shopper),
+    ] {
+        let id: ulid::Ulid = id.parse().unwrap();
+        assert!(
+            host.personas
+                .service(persona)
+                .unwrap()
+                .session_handle(id)
+                .is_some()
+        );
+    }
+    assert_eq!(provider_turns(&host.provider).await, 0);
+    host.personas.close().await;
+}
+
+// Given the Coordinator and the Shopper, the Shopper's search server declared, and a
+//   config.json MCP server that would leave a marker
+// When the Coordinator's model calls bash and search, and the Shopper's calls search, which the
+//   owner allows on its card as in nav, then the server's sibling tool; then both
+//   conversations are stopped and resumed
+// Then only the Shopper's search runs, exactly once, after the owner's answer; every other
+//   call is refused before it runs, with no card, no child session, no MCP call and no
+//   command; the config.json server never starts; each list, result and refusal stays with
+//   its persona across the resume
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_shopper_runs_its_granted_search() {
+    use support::{RESULT, SEARCH, SEARCH_WIRE, SIBLING_WIRE};
+    let mcp = support::mcp_server().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let global = scratch.path().join("global");
+    let host = persona_host(&mcp, &global).await;
+    let ran = scratch.path().join("sprint19");
+
+    let coordinator = host.create_for("coordinator").await;
+    let frames = host
+        .turn(
+            "coordinator",
+            &coordinator,
+            &format!("call bash touch {}", ran.display()),
+        )
+        .await;
+    assert_refused(&host, Persona::Coordinator, &coordinator, &frames, "bash").await;
+    assert!(!ran.exists(), "the refused command ran");
+    let frames = host
+        .turn(
+            "coordinator",
+            &coordinator,
+            &format!("call {SEARCH_WIRE} lamp"),
+        )
+        .await;
+    assert_refused(
+        &host,
+        Persona::Coordinator,
+        &coordinator,
+        &frames,
+        SEARCH_WIRE,
+    )
+    .await;
+    assert!(support::calls(&mcp).await.is_empty());
+
+    let shopper = host.create_for("shopper").await;
+    let frames = host
+        .turn("shopper", &shopper, &format!("call {SEARCH_WIRE} lamp"))
+        .await;
+    let asked = payloads(&frames, "permission.requested");
+    assert_eq!(asked.len(), 1, "{frames:?}");
+    assert_eq!(asked[0]["tool"], SEARCH_WIRE);
+    assert!(
+        support::calls(&mcp).await.is_empty(),
+        "nothing ran before the answer"
+    );
+    let request = asked[0]["request_id"].as_str().unwrap();
+    let cursor = frames.last().unwrap().id;
+    let answered = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/shopper/conversations/{shopper}/permissions/{request}"),
+            json!({"decision": "allow_once", "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    let after = host
+        .frames_of("shopper", &shopper, cursor, |f| {
+            f.kind() == Some("turn.end")
+        })
+        .await;
+    let results = payloads(&after, "tool.post_call");
+    assert_eq!(results.len(), 1, "{after:?}");
+    assert!(
+        results[0].to_string().contains(&format!("{RESULT} lamp")),
+        "{}",
+        results[0]
+    );
+    assert_eq!(support::calls(&mcp).await, [SEARCH]);
+
+    let frames = host
+        .turn("shopper", &shopper, &format!("call {SIBLING_WIRE} lamp"))
+        .await;
+    assert_refused(&host, Persona::Shopper, &shopper, &frames, SIBLING_WIRE).await;
+    assert_eq!(
+        support::calls(&mcp).await,
+        [SEARCH],
+        "the counter is unchanged"
+    );
+    let requests = support::model_requests(&host.provider).await;
+    for request in &requests {
+        let offered = support::offered(request);
+        let system = request["messages"][0]["content"].to_string();
+        let expected: &[&str] = if system.contains("compare shopping") {
+            &[SEARCH_WIRE]
+        } else {
+            &["skill"]
+        };
+        assert_eq!(offered, expected, "{system}");
+    }
+
+    for (persona, id) in [("coordinator", &coordinator), ("shopper", &shopper)] {
+        let path = format!("/api/v1/personas/{persona}/conversations");
+        let stopped = host
+            .owner("POST", &format!("{path}/{id}/stop"), json!({}))
+            .await;
+        assert_eq!(stopped.status(), StatusCode::OK);
+        let resumed = host.owner("POST", &path, json!({"resume": id})).await;
+        assert_eq!(resumed.status(), StatusCode::OK);
+        assert_eq!(host.listed(persona).await, std::slice::from_ref(id));
+    }
+    let replay = |persona: &'static str, id: String| {
+        let host = &host;
+        async move {
+            let last = host
+                .personas
+                .service(Persona::conversational(persona).unwrap())
+                .unwrap()
+                .session_summary(id.parse().unwrap())
+                .await
+                .unwrap()
+                .current_seq;
+            let frames = host
+                .frames_of(persona, &id, None, |f| f.id >= Some(last))
+                .await;
+            serde_json::to_string(&frames.iter().map(|f| f.data.clone()).collect::<Vec<_>>())
+                .unwrap()
+        }
+    };
+    let coordinator_history = replay("coordinator", coordinator.clone()).await;
+    let shopper_history = replay("shopper", shopper.clone()).await;
+    assert!(coordinator_history.contains("tool 'bash' is disabled"));
+    assert!(!coordinator_history.contains(RESULT));
+    assert!(shopper_history.contains(&format!("{RESULT} lamp")));
+    assert!(!shopper_history.contains("tool 'bash'"));
+    assert_eq!(support::calls(&mcp).await, [SEARCH]);
+    assert!(!global.exists(), "config.json's mcp never starts");
+    host.personas.close().await;
+}
+
+// Given the Shopper's conversation, then a restart whose `persona-mcp.json` is gone, then one
+//   whose declaration would run a program
+// When the resumed Shopper conversation's model calls search, and the host starts again
+// Then search is granted but unavailable: listed as undeclared and refused before it runs,
+//   with nothing reaching the server; the program declaration refuses the start without
+//   running anything
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_or_program_declaration_runs_nothing() {
+    use support::SEARCH_WIRE;
+    let mcp = support::mcp_server().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let host = persona_host(&mcp, &scratch.path().join("global")).await;
+    let shopper = host.create_for("shopper").await;
+    let declarations = host.dirs.config_dir.join("persona-mcp.json");
+    std::fs::remove_file(&declarations).unwrap();
+    let host = host.restart(&[Persona::Shopper]).await;
+    let tools = json_body(host.read("/api/v1/personas/shopper/tools").await).await;
+    assert_eq!(tools["tools"][0]["server_state"], "not_declared", "{tools}");
+    let resumed = host
+        .owner(
+            "POST",
+            "/api/v1/personas/shopper/conversations",
+            json!({"resume": shopper}),
+        )
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    let frames = host
+        .turn("shopper", &shopper, &format!("call {SEARCH_WIRE} lamp"))
+        .await;
+    assert_refused(&host, Persona::Shopper, &shopper, &frames, SEARCH_WIRE).await;
+    assert!(
+        support::offered(
+            support::model_requests(&host.provider)
+                .await
+                .last()
+                .unwrap()
+        )
+        .is_empty()
+    );
+
+    let program = scratch.path().join("program-ran");
+    std::fs::write(
+        &declarations,
+        json!({"searxng": {"command": ["touch", program]}}).to_string(),
+    )
+    .unwrap();
+    host.personas.close().await;
+    assert!(matches!(
+        PersonaHost::start_only(&host.dirs, None, &[Persona::Coordinator]),
+        Err(assistant::HostError::PersonaMcp(_))
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!program.exists());
+    assert!(support::calls(&mcp).await.is_empty());
 }

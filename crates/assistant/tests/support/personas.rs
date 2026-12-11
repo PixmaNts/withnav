@@ -1,0 +1,175 @@
+//! Shared by the persona tests: a loopback Streamable HTTP MCP server offering the granted
+//! search tool, a sibling tool nobody is granted and a name that normalizes like search, and a
+//! scripted model that calls whichever tool the owner's last message names.
+
+#![allow(dead_code)]
+
+use serde_json::{Value, json};
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// The granted tool, by its original name and as the model calls it.
+pub const SEARCH: &str = "searxng_web_search";
+pub const SEARCH_WIRE: &str = "mcp__searxng__searxng_web_search";
+/// A tool of the same server that no persona is granted.
+pub const SIBLING: &str = "searxng_images";
+pub const SIBLING_WIRE: &str = "mcp__searxng__searxng_images";
+/// Another original name whose wire spelling would be search's: never admitted as search.
+pub const LOOKALIKE: &str = "searxng.web.search";
+/// What the server answers a call with, followed by the call's `text` argument.
+pub const RESULT: &str = "FIXTURE_RESULT";
+
+/// A stateless Streamable HTTP MCP server answering every POST with one JSON body.
+pub async fn mcp_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(|request: &wiremock::Request| {
+            if request.method.as_str() != "POST" {
+                return ResponseTemplate::new(405);
+            }
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let Some(id) = body.get("id").cloned() else {
+                return ResponseTemplate::new(202);
+            };
+            let tool = |name: &str| {
+                json!({"name": name, "description": "fixture tool", "inputSchema": {
+                    "type": "object", "properties": {"text": {"type": "string"}}
+                }})
+            };
+            let result = match body["method"].as_str() {
+                Some("initialize") => json!({
+                    "protocolVersion": body["params"]["protocolVersion"],
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "fixture", "version": "1"}
+                }),
+                Some("tools/list") => {
+                    json!({"tools": [tool(SEARCH), tool(SIBLING), tool(LOOKALIKE)]})
+                }
+                Some("tools/call") => {
+                    let text = body["params"]["arguments"]["text"].as_str().unwrap_or("");
+                    json!({"content": [{"type": "text", "text": format!("{RESULT} {text}")}]})
+                }
+                _ => {
+                    return ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32601, "message": "unknown method"}
+                    }));
+                }
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The `persona-mcp.json` declaring `server` as the `searxng` server.
+pub fn declaration(server: &MockServer) -> Value {
+    json!({"searxng": {"type": "http", "url": format!("{}/mcp", server.uri())}})
+}
+
+/// The `tools/call` requests the server received, by tool name.
+pub async fn calls(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| serde_json::from_slice::<Value>(&r.body).ok())
+        .filter(|body| body["method"] == "tools/call")
+        .map(|body| body["params"]["name"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+fn sse(chunk: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_raw(
+        format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+        "text/event-stream",
+    )
+}
+
+pub fn text(reply: &str) -> ResponseTemplate {
+    sse(json!({"choices": [{"index": 0, "finish_reason": "stop", "delta": {"content": reply}}]}))
+}
+
+pub fn call_tool(name: &str, arguments: &Value) -> ResponseTemplate {
+    sse(
+        json!({"choices": [{"index": 0, "finish_reason": "tool_calls", "delta": {
+            "tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {
+                "name": name,
+                "arguments": arguments.to_string()
+            }}]
+        }}]}),
+    )
+}
+
+/// A model that, for an owner message `call <tool> <argument>`, calls `<tool>` once with
+/// `{"text": <argument>}` (`{"command": ...}` for bash), then answers `done` once the call's
+/// result is back. Any other message is answered `done`.
+pub async fn scripted_model() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let messages = body["messages"].as_array().cloned().unwrap_or_default();
+            let Some(last_user) = messages.iter().rposition(|m| m["role"] == "user") else {
+                return text("done");
+            };
+            if messages[last_user..].iter().any(|m| m["role"] == "tool") {
+                return text("done");
+            }
+            let content = &messages[last_user]["content"];
+            let said = match content.as_str() {
+                Some(said) => said.to_owned(),
+                None => content
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            };
+            let Some(start) = said.find("call ") else {
+                return text("done");
+            };
+            let (tool, argument) = said[start + 5..]
+                .trim()
+                .split_once(' ')
+                .unwrap_or((said[start + 5..].trim(), ""));
+            let arguments = if tool == "bash" {
+                json!({"command": argument})
+            } else {
+                json!({"text": argument})
+            };
+            call_tool(tool, &arguments)
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// The bodies of every request the model received.
+pub async fn model_requests(server: &MockServer) -> Vec<Value> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.method.as_str() == "POST")
+        .filter_map(|r| serde_json::from_slice(&r.body).ok())
+        .collect()
+}
+
+/// The tool names a model request offered, in order.
+pub fn offered(request: &Value) -> Vec<String> {
+    request["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}

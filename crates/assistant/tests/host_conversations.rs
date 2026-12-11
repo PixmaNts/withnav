@@ -2696,3 +2696,53 @@ async fn a_grant_revoked_while_its_card_waits_runs_nothing() {
     assert_eq!(task_rows(&host).len(), 3);
     host.personas.close().await;
 }
+
+// Given the Coordinator served with a stored, stopped conversation
+// When the owner turns yolo on in config.json, then starts a conversation and resumes the
+//   stored one
+// Then both answer 409 permission_skip_refused: no conversation is added, the stored one gains no
+//   event (no bypass reset), and no model is called
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_never_starts_or_resumes_under_yolo() {
+    let model = support::scripted_model().await;
+    let base = model.uri();
+    let host = Host::serving(model, &base, &[Persona::Coordinator], None, None, false).await;
+    let id = host.create_for("coordinator").await;
+    let path = "/api/v1/personas/coordinator/conversations";
+    let stopped = host
+        .owner("POST", &format!("{path}/{id}/stop"), json!({}))
+        .await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let service = host.personas.service(Persona::Coordinator).unwrap();
+    let stored = |svc: &withnav_harness::session::Service| {
+        let svc = svc.clone();
+        let id: ulid::Ulid = id.parse().unwrap();
+        async move {
+            match svc.subscribe(id, None).await.unwrap().replay {
+                withnav_harness::bus::ResumeOutcome::Replay(all) => all.len(),
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    let before = stored(service).await;
+
+    let mut settings = withnav_harness::settings::load(&host.dirs.config_dir).unwrap();
+    settings.set_dotted("yolo", json!(true));
+    withnav_harness::settings::save(&host.dirs.config_dir, &settings).unwrap();
+    assert_problem(
+        host.owner("POST", path, json!({})).await,
+        StatusCode::CONFLICT,
+        "permission_skip_refused",
+    )
+    .await;
+    assert_problem(
+        host.owner("POST", path, json!({"resume": id})).await,
+        StatusCode::CONFLICT,
+        "permission_skip_refused",
+    )
+    .await;
+    assert_eq!(host.listed("coordinator").await, vec![id.clone()]);
+    assert_eq!(stored(service).await, before);
+    assert_eq!(provider_turns(&host.provider).await, 0);
+    host.personas.close().await;
+}

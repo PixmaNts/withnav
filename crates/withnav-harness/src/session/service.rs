@@ -2077,6 +2077,11 @@ impl Service {
         if handle.parent_session_id.is_some() {
             return Err(ServerError::ChildReadOnly);
         }
+        // A host that checks every action never lets bypass answer for it; turning it off
+        // stays allowed.
+        if enabled && self.host.gate.is_some() {
+            return Err(ServerError::PermissionSkipRefused { mode: "bypass" });
+        }
         let _gate = handle.status.bypass_gate.lock().await;
         let reply = self.set_bypass_of(id, &handle, enabled, origin).await?;
         let children: Vec<(SessionId, SessionHandle)> = self
@@ -2755,6 +2760,11 @@ impl Service {
             yolo: match &child_policy {
                 Some((_, _, _, _, yolo, _)) => *yolo,
                 None => match settings.yolo() {
+                    // Refused before anything of the session is built or recorded: a host
+                    // that checks every action never runs a root session without its check.
+                    Ok(true) if self.host.gate.is_some() => {
+                        return Err(ServerError::PermissionSkipRefused { mode: "yolo" });
+                    }
                     Ok(yolo) => yolo,
                     Err(error) => {
                         tracing::warn!("yolo ignored: {error}");

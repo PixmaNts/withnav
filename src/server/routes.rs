@@ -1128,6 +1128,7 @@ pub(crate) fn error_response(err: ServerError) -> Response {
         | ServerError::ChildNotParked
         | ServerError::BudgetTopupLimit
         | ServerError::ResumeRequired
+        | ServerError::PermissionSkipRefused { .. }
         | ServerError::PermissionStale
         | ServerError::SecretStale => StatusCode::CONFLICT,
         ServerError::SecretNotSaved | ServerError::AttachmentStore => {
@@ -1167,6 +1168,7 @@ pub(crate) fn error_response(err: ServerError) -> Response {
     }
     let reason = match &err {
         ServerError::ResumeRequired => Some("resume_required"),
+        ServerError::PermissionSkipRefused { .. } => Some("permission_skip_refused"),
         ServerError::ChildReadOnly => Some("child_read_only"),
         ServerError::ShuttingDown => Some("shutting_down"),
         ServerError::BudgetTopupLimit => Some("budget_topup_limit"),
@@ -1434,6 +1436,7 @@ mod tests {
             ServerError::InboxFull,
             ServerError::SessionStopping,
             ServerError::ResumeRequired,
+            ServerError::PermissionSkipRefused { mode: "yolo" },
             ServerError::PermissionStale,
             ServerError::SecretStale,
             ServerError::SecretNotSaved,
@@ -1529,6 +1532,7 @@ mod tests {
                 | ServerError::InboxFull
                 | ServerError::SessionStopping
                 | ServerError::ResumeRequired
+                | ServerError::PermissionSkipRefused { .. }
                 | ServerError::PermissionStale
                 | ServerError::SecretStale
                 | ServerError::SecretNotSaved
@@ -1594,6 +1598,7 @@ mod tests {
             "503 {\"accepted\":false,\"reason\":\"inbox_full\"}",
             "409 {\"error\":\"session is stopping; command rejected\"}",
             "409 {\"error\":\"conversation is stopped; resume it first\",\"reason\":\"resume_required\"}",
+            "409 {\"error\":\"yolo is refused: this host checks every action of its sessions\",\"reason\":\"permission_skip_refused\"}",
             "409 {\"error\":\"no such permission request is waiting: it was answered, cancelled or never existed\",\"reason\":\"permission_stale\"}",
             "409 {\"error\":\"no such secret request is waiting: it was answered, cancelled or never existed\",\"reason\":\"secret_stale\"}",
             "500 {\"error\":\"the secret could not be saved; see the server log\",\"reason\":\"secret_not_saved\"}",

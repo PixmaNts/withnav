@@ -128,6 +128,9 @@ fn session_problem(error: ServerError) -> Response {
         ServerError::ShuttingDown => (StatusCode::SERVICE_UNAVAILABLE, "shutting_down"),
         ServerError::SessionStopping => (StatusCode::CONFLICT, "session_stopping"),
         ServerError::ResumeRequired => (StatusCode::CONFLICT, "resume_required"),
+        ServerError::PermissionSkipRefused { .. } => {
+            (StatusCode::CONFLICT, "permission_skip_refused")
+        }
         ServerError::PermissionStale => (StatusCode::CONFLICT, "permission_stale"),
         ServerError::SessionArchived { .. } => (StatusCode::FORBIDDEN, "session_archived"),
         ServerError::BudgetTopupLimit => (StatusCode::CONFLICT, "budget_topup_limit"),

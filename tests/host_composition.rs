@@ -1058,3 +1058,89 @@ async fn a_skill_revoked_during_its_validation_is_neither_validated_nor_loaded()
     );
     service.close_all().await;
 }
+
+fn skip_refused(result: Result<impl std::fmt::Debug, withnav::error::ServerError>, mode: &str) {
+    match result {
+        Err(withnav::error::ServerError::PermissionSkipRefused { mode: refused }) => {
+            assert_eq!(refused, mode);
+        }
+        other => panic!("expected {mode} to be refused, got {other:?}"),
+    }
+}
+
+// Given a host with a tool gate
+// When bypass is turned on in a live conversation, and turned off
+// Then turning it on is refused by name and changes nothing, turning it off is accepted, and
+//      on a stopped conversation the setter asks for a resume first, as in WithNav
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gated_host_refuses_bypass_at_the_setter() {
+    use withnav::bus::runtime::bypass::BypassOrigin;
+    let env = TestEnv::new();
+    let provider = spawn_capturing_provider(vec![]).await;
+    let svc = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(gated(&["read"], Some(Arc::new(Gate::default())))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    skip_refused(svc.set_bypass(id, true, BypassOrigin::Http).await, "bypass");
+    skip_refused(svc.set_bypass(id, true, BypassOrigin::Cli).await, "bypass");
+    assert!(!svc.session_summary(id).await.unwrap().bypass);
+    assert!(events(&svc, id, "session.bypass").await.is_empty());
+    svc.set_bypass(id, false, BypassOrigin::Http).await.unwrap();
+    svc.close_session(id).await.unwrap();
+    assert!(matches!(
+        svc.set_bypass(id, true, BypassOrigin::Http).await,
+        Err(withnav::error::ServerError::ResumeRequired)
+    ));
+    let (resumed, was_resumed) = svc
+        .create_or_resume_session(&env.ws, None, false, Some(id))
+        .await
+        .unwrap();
+    assert!(was_resumed && resumed == id);
+    svc.close_all().await;
+}
+
+// Given a host with a tool gate and yolo on in its settings
+// When a conversation is started, and when a stored one is resumed
+// Then both are refused by name before any session starts: no row, no turn, no bypass reset
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gated_host_refuses_to_start_or_resume_under_yolo() {
+    let env = TestEnv::new();
+    let provider = spawn_capturing_provider(vec![]).await;
+    let cfg = controlled_config(&env, &provider.url, &[]);
+    let gate: Arc<dyn ToolGate> = Arc::new(Gate::default());
+    let first = service(cfg.clone(), Some(gated(&["read"], Some(gate.clone()))));
+    let id = first.create_session(&env.ws, None, false).await.unwrap();
+    first.close_all().await;
+    drop(first);
+    let before = {
+        let svc = service(cfg.clone(), Some(gated(&["read"], Some(gate.clone()))));
+        let all = svc.subscribe(id, None).await.unwrap();
+        let count = match all.replay {
+            withnav::bus::ResumeOutcome::Replay(all) => all.len(),
+            other => panic!("{other:?}"),
+        };
+        svc.close_all().await;
+        count
+    };
+
+    let mut settings = withnav::settings::load(&cfg.config_dir).unwrap();
+    settings.set_dotted("yolo", json!(true));
+    withnav::settings::save(&cfg.config_dir, &settings).unwrap();
+    let svc = service(cfg, Some(gated(&["read"], Some(gate))));
+    skip_refused(svc.create_session(&env.ws, None, false).await, "yolo");
+    skip_refused(
+        svc.create_or_resume_session(&env.ws, None, false, Some(id))
+            .await,
+        "yolo",
+    );
+    let listed = svc.list(&env.ws.display().to_string()).await.unwrap();
+    assert_eq!(listed.len(), 1, "no session was added");
+    let after = match svc.subscribe(id, None).await.unwrap().replay {
+        withnav::bus::ResumeOutcome::Replay(all) => all,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(after.len(), before, "{after:?}");
+    assert!(provider.bodies().is_empty());
+    svc.close_all().await;
+}

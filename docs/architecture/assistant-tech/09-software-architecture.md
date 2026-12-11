@@ -387,8 +387,13 @@ Rules of the seam:
   composition through one constructor that takes the gate as a required argument; the harness
   field stays optional only for WithNav **(default)**.
 - **Persona sessions never enter yolo or bypass.** The host exposes no route or command that sets
-  them, never calls the service's bypass setter, and refuses to start if a resumed session reports
-  either; the gate is consulted under yolo anyway, so even a mistake there cannot skip it.
+  them. In the harness, a composition with a gate makes the service's bypass setter refuse to turn
+  bypass on, and the start or resume of a root session refuse yolo, both with
+  `PermissionSkipRefused` (`409 permission_skip_refused`) before anything of the session is built
+  or recorded. No separate check reads a resumed session's stored bypass: every resume already
+  records bypass off before its runtime starts, and the setter answers a stopped session with
+  `ResumeRequired` (as built 2026-12-11). The gate is consulted under yolo anyway, so even a
+  mistake there cannot skip it.
 
 **What the gate receives**: the session kind, session id, root session id and lock or claim
 generation (section 4.1); the point; the tool name; the arguments; and for file tools the

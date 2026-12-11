@@ -88,6 +88,10 @@ pub enum ServerError {
     SessionStopping,
     #[error("conversation is stopped; resume it first")]
     ResumeRequired,
+    /// A host with a tool gate checks every action of its sessions: it never lets yolo or
+    /// bypass skip that check.
+    #[error("{mode} is refused: this host checks every action of its sessions")]
+    PermissionSkipRefused { mode: &'static str },
     #[error("no such permission request is waiting: it was answered, cancelled or never existed")]
     PermissionStale,
     #[error("no such secret request is waiting: it was answered, cancelled or never existed")]

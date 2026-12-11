@@ -208,14 +208,26 @@ fn the_event_is_typed_only_from_the_one_subscribed_kinds_payload_schema() {
     let outputs = r#"{"x":{"type":"string"}}"#;
     let one = document(reads, outputs, r#"[{"event":"invoice.received@1"}]"#);
     assert_eq!(validate(&one, &ctx), vec![]);
-    let wrong_type = document(reads, r#"{"x":{"type":"integer"}}"#, r#"[{"event":"invoice.received@1"}]"#);
-    assert!(validate(&wrong_type, &ctx).iter().any(|e| e.code == "output_type_mismatch"));
+    let wrong_type = document(
+        reads,
+        r#"{"x":{"type":"integer"}}"#,
+        r#"[{"event":"invoice.received@1"}]"#,
+    );
+    assert!(
+        validate(&wrong_type, &ctx)
+            .iter()
+            .any(|e| e.code == "output_type_mismatch")
+    );
     let unknown_field = document(
         r#"[{"id":"a","output":{"x":"event.payload.amount"}}]"#,
         outputs,
         r#"[{"event":"invoice.received@1"}]"#,
     );
-    assert!(validate(&unknown_field, &ctx).iter().any(|e| e.code.starts_with("n0.")));
+    assert!(
+        validate(&unknown_field, &ctx)
+            .iter()
+            .any(|e| e.code.starts_with("n0."))
+    );
     for subscriptions in [
         r#"[{"event":"mail.received@1"}]"#,
         r#"[{"event":"invoice.received@1"},{"event":"other.received@1"}]"#,
@@ -294,20 +306,50 @@ fn a_task_step_outside_its_closed_shape_is_refused_at_its_path() {
             .join(",")
     );
     let cases = [
-        (task_step("42", "factures", reference), "task_title_type", "/steps/0/task/create/title"),
-        (task_step("'x'", "", reference), "schema", "/steps/0"),
-        (task_step("'x'", "   ", reference), "task_category_bounds", "/steps/0/task/create/category"),
-        (task_step("'x'", &"c".repeat(65), reference), "task_category_bounds", "/steps/0/task/create/category"),
-        (task_step("'x'", "factures", r#"{"all":"event.payload"}"#), "task_data_type", "/steps/0/task/create/data/all"),
-        (task_step("'x'", "factures", &many), "task_data_too_large", "/steps/0/task/create/data"),
-        (task_step("'x'", "factures", r#"{"Bad-Name":"event.payload.reference"}"#), "invalid_task_data_name", "/steps/0/task/create/data/Bad-Name"),
         (
-            task_step("'x'", "factures", reference).replace(r#""assignee":"owner""#, r#""assignee":"shopper""#),
+            task_step("42", "factures", reference),
+            "task_title_type",
+            "/steps/0/task/create/title",
+        ),
+        (task_step("'x'", "", reference), "schema", "/steps/0"),
+        (
+            task_step("'x'", "   ", reference),
+            "task_category_bounds",
+            "/steps/0/task/create/category",
+        ),
+        (
+            task_step("'x'", &"c".repeat(65), reference),
+            "task_category_bounds",
+            "/steps/0/task/create/category",
+        ),
+        (
+            task_step("'x'", "factures", r#"{"all":"event.payload"}"#),
+            "task_data_type",
+            "/steps/0/task/create/data/all",
+        ),
+        (
+            task_step("'x'", "factures", &many),
+            "task_data_too_large",
+            "/steps/0/task/create/data",
+        ),
+        (
+            task_step(
+                "'x'",
+                "factures",
+                r#"{"Bad-Name":"event.payload.reference"}"#,
+            ),
+            "invalid_task_data_name",
+            "/steps/0/task/create/data/Bad-Name",
+        ),
+        (
+            task_step("'x'", "factures", reference)
+                .replace(r#""assignee":"owner""#, r#""assignee":"shopper""#),
             "schema",
             "/steps/0",
         ),
         (
-            task_step("'x'", "factures", reference).replace(r#""assignee":"owner""#, r#""assignee":"owner","due":"x""#),
+            task_step("'x'", "factures", reference)
+                .replace(r#""assignee":"owner""#, r#""assignee":"owner","due":"x""#),
             "schema",
             "/steps/0",
         ),
@@ -315,12 +357,16 @@ fn a_task_step_outside_its_closed_shape_is_refused_at_its_path() {
     for (steps, code, path) in cases {
         let errors = validate(&document(&steps, "{}", subscribed), &ctx);
         assert!(
-            errors.iter().any(|e| e.code == code && e.path.starts_with(path)),
+            errors
+                .iter()
+                .any(|e| e.code == code && e.path.starts_with(path)),
             "{code} {path}: {errors:?}"
         );
         if code != "schema" {
             assert!(
-                errors.iter().any(|e| e.code == code && e.step_id.as_deref() == Some("invoice_task")),
+                errors
+                    .iter()
+                    .any(|e| e.code == code && e.step_id.as_deref() == Some("invoice_task")),
                 "{errors:?}"
             );
         }

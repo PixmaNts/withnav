@@ -824,7 +824,9 @@ fn clock_at(now: i64) -> Arc<ControlledClock> {
 }
 
 fn task_count(store: &Store) -> Option<String> {
-    store.text_for_test("SELECT count(*) || ':' || (SELECT count(*) FROM task_external_text) FROM task")
+    store.text_for_test(
+        "SELECT count(*) || ':' || (SELECT count(*) FROM task_external_text) FROM task",
+    )
 }
 
 // Given a claimed run at a task step
@@ -842,10 +844,16 @@ async fn a_task_commits_with_its_checkpoint() {
     );
     assert_eq!(task_count(&store).as_deref(), Some("1:1"));
     assert_eq!(
-        store.text_for_test("SELECT next_node FROM run WHERE id='run'").as_deref(),
+        store
+            .text_for_test("SELECT next_node FROM run WHERE id='run'")
+            .as_deref(),
         Some("$end")
     );
-    let item = store.task_detail("run:run:first:0".into()).unwrap().unwrap().item;
+    let item = store
+        .task_detail("run:run:first:0".into())
+        .unwrap()
+        .unwrap()
+        .item;
     assert_eq!(item.provenance, assistant_api::web::Provenance::External);
     assert_eq!(item.creator.kind, "workflow");
 }

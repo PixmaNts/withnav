@@ -152,20 +152,61 @@ pub(in crate::store) fn insert_task(
         incident_generation,
         external_text,
     } = checked;
-    if tx.query_row("SELECT 1 FROM task WHERE id=?1", [&task.id], |_| Ok(())).optional()?.is_some() { return Ok(CreateResult::DuplicateId); }
-    if let Some(parent) = &task.parent && tx.query_row("SELECT 1 FROM task WHERE id=?1", [parent], |_| Ok(())).optional()?.is_none() { return Ok(CreateResult::Invalid); }
-    if let (Some(id), Some(generation)) = (incident_id, *incident_generation)
+    if tx
+        .query_row("SELECT 1 FROM task WHERE id=?1", [&task.id], |_| Ok(()))
+        .optional()?
+        .is_some()
     {
-        let source: Option<(i64, String)> = tx.query_row("SELECT last_lock_generation, kind FROM task WHERE id=?1", [id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
-        if source.is_none_or(|(last, kind)| generation > last || kind == "incident") { return Ok(CreateResult::Invalid); }
-        if tx.query_row("SELECT 1 FROM task WHERE interrupted_task_id=?1 AND interrupted_generation=?2", params![id, generation], |_| Ok(())).optional()?.is_some() { return Ok(CreateResult::DuplicateIncident); }
+        return Ok(CreateResult::DuplicateId);
+    }
+    if let Some(parent) = &task.parent
+        && tx
+            .query_row("SELECT 1 FROM task WHERE id=?1", [parent], |_| Ok(()))
+            .optional()?
+            .is_none()
+    {
+        return Ok(CreateResult::Invalid);
+    }
+    if let (Some(id), Some(generation)) = (incident_id, *incident_generation) {
+        let source: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT last_lock_generation, kind FROM task WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if source.is_none_or(|(last, kind)| generation > last || kind == "incident") {
+            return Ok(CreateResult::Invalid);
+        }
+        if tx
+            .query_row(
+                "SELECT 1 FROM task WHERE interrupted_task_id=?1 AND interrupted_generation=?2",
+                params![id, generation],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            return Ok(CreateResult::DuplicateIncident);
+        }
     }
     tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,required_rights,due_at,expires_at,data,source_label,result,evidence,waiting_for,block_reason,wake_reason,interrupted_task_id,interrupted_generation) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
         params![task.id, task.title, task.description, kind_name(task.kind), task.category, state_name(task.state), assignee_kind, assignee_id, creator_kind, creator_id, task.parent, string_list(&task.required_rights), task.due_at_ms, task.expires_at_ms, task.data.as_ref().map(json), task.source_label, task.result.as_ref().map(json), string_list(&task.evidence), task.waiting_for.as_ref().map(json), task.block_reason, task.wake_reason, incident_id, incident_generation])?;
     if *external_text {
-        tx.execute("INSERT INTO task_external_text(task_id) VALUES (?1)", [&task.id])?;
+        tx.execute(
+            "INSERT INTO task_external_text(task_id) VALUES (?1)",
+            [&task.id],
+        )?;
     }
-    if task.state == TaskState::Waiting { index_waiting(tx, &task.id, task.waiting_for.as_ref().ok_or(rusqlite::Error::InvalidQuery)?)?; }
+    if task.state == TaskState::Waiting {
+        index_waiting(
+            tx,
+            &task.id,
+            task.waiting_for
+                .as_ref()
+                .ok_or(rusqlite::Error::InvalidQuery)?,
+        )?;
+    }
     Ok(CreateResult::Created)
 }
 

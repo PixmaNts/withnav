@@ -26,6 +26,7 @@ pub(crate) mod definitions;
 pub(crate) mod demo;
 mod disk;
 pub(crate) mod dispatcher;
+pub(crate) mod drive;
 pub(crate) mod effects;
 pub(crate) mod kanban;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
@@ -103,6 +104,11 @@ pub(crate) struct Store {
 impl Store {
     pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::open_with_capacity(path, QUEUE_CAPACITY)
+    }
+
+    /// The engine.db this store writes.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 
     fn open_with_capacity(path: impl AsRef<Path>, capacity: usize) -> Result<Self> {

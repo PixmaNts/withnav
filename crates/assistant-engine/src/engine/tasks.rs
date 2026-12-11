@@ -20,8 +20,8 @@ const OWNER_ZONE: &dyn Zone = &PARIS;
 /// The persona that receives the engine's incidents; only checked for incident tasks.
 const COORDINATOR: &str = "coordinator";
 
-pub(crate) use assistant_core::kanban::{MAX_CATEGORY, MAX_DESCRIPTION, MAX_TITLE};
 use assistant_core::kanban::fits;
+pub(crate) use assistant_core::kanban::{MAX_CATEGORY, MAX_DESCRIPTION, MAX_TITLE};
 
 /// A fresh id clashing with a stored one is drawn again this many times before the creation
 /// fails; with 64 random bits a single clash is already unheard of.

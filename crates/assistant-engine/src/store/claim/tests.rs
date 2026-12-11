@@ -448,7 +448,11 @@ async fn a_source_scoped_claim_takes_only_its_runs_and_binds_their_entry() {
         .unwrap();
     assert_eq!(claimed.token.run_id(), "from-demo");
     assert_eq!(
-        store.checkpoint_position(claimed.token, clock.clone()).await.unwrap().next_node,
+        store
+            .checkpoint_position(claimed.token, clock.clone())
+            .await
+            .unwrap()
+            .next_node,
         "entry"
     );
     assert_eq!(
@@ -460,7 +464,9 @@ async fn a_source_scoped_claim_takes_only_its_runs_and_binds_their_entry() {
     );
     let reader = open_reader(&store.path).unwrap();
     let others: Vec<(String, String, Option<String>)> = reader
-        .prepare("SELECT id,state,next_node FROM run WHERE id IN ('from-mail','no-event') ORDER BY id")
+        .prepare(
+            "SELECT id,state,next_node FROM run WHERE id IN ('from-mail','no-event') ORDER BY id",
+        )
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap()

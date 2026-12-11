@@ -164,6 +164,7 @@ pub fn demo_child(path: &Path, stage: &str) {
         if park_on.is_some_and(|workflow| run_id.ends_with(workflow)) {
             park("DEMO_BEFORE_FINISH").unwrap();
         }
+        true
     };
     let report = tokio::runtime::Builder::new_current_thread()
         .enable_all()

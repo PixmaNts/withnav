@@ -21,7 +21,8 @@ mod store;
 pub mod workers;
 
 pub use engine::{
-    CardAnswered, Engine, EngineError, Finish, MAX_DEFINITION_BYTES, NewTask, Proposal, local_today,
+    CardAnswered, Engine, EngineError, Finish, InvoiceSubmitted, MAX_DEFINITION_BYTES, NewTask,
+    Proposal, local_today,
 };
 pub use guard::Permit;
 

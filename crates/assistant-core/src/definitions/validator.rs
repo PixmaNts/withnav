@@ -293,10 +293,7 @@ fn walk(
                     step_id: id,
                     kind: scope::ExpressionKind::Value,
                 };
-                match (
-                    checked(walker, &expr),
-                    output_schemas.get(name),
-                ) {
+                match (checked(walker, &expr), output_schemas.get(name)) {
                     (Err(d), _) => errors.push(d),
                     (_, None) => errors.push(diag(
                         "unknown_output",
@@ -334,7 +331,13 @@ fn walk(
             }
         }
         if let Some(create) = step.pointer("/task/create").and_then(Value::as_object) {
-            task_create(walker, create, &ptr(&ptr(&location, "task"), "create"), id, errors);
+            task_create(
+                walker,
+                create,
+                &ptr(&ptr(&location, "task"), "create"),
+                id,
+                errors,
+            );
         }
         for key in ["decide", "ask", "find_tasks"] {
             let Some(node) = step.get(key).and_then(Value::as_object) else {

@@ -1,10 +1,11 @@
-//! Store operations only a demo home uses: the demonstration workflows with their event.
+//! Store operations only a demo home uses: the demonstration source, event kinds, personas and
+//! workflows, and the admission of demonstration events.
 //!
 //! None of this is the production path. A real workflow is installed and enabled only through an
-//! approved card (product specification 6.3), and a real run gets its entry node from the
-//! definition when it is claimed, which does not exist yet. The demo installs two workflows
-//! enabled at their first version and binds each admitted run to its entry step here, so that
-//! one event can run through the real admission, claim, checkpoint and finish operations.
+//! approved card (product specification 6.3). The demo installs its two reading workflows enabled
+//! at their first version, so that one event runs through the real admission, claim, checkpoint
+//! and finish operations, and installs the synthetic invoice kind an approved workflow may
+//! subscribe to.
 #![allow(clippy::disallowed_macros)]
 
 use super::{
@@ -13,11 +14,12 @@ use super::{
 };
 use crate::{admission::ParsedEvent, ports::clock::Clock};
 use assistant_api::input::Admission;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 use std::sync::{Arc, Mutex};
 
-/// The source and credential the demonstration event is admitted from.
-const DEMO_SOURCE: &str = "demo";
+/// The source and credential demonstration events are admitted from. Only runs of its events
+/// are driven by the engine (`workers::drive`).
+pub(crate) const DEMO_SOURCE: &str = "demo";
 
 /// A definition as stored: canonical JSON text and its SHA-256 in lowercase hex.
 pub(crate) struct StoredDefinition {
@@ -26,17 +28,36 @@ pub(crate) struct StoredDefinition {
     pub(crate) text: String,
 }
 
-/// A demonstration workflow: its first version and the event kind it subscribes to.
+impl StoredDefinition {
+    /// `value` in its canonical form, stored under `id`.
+    pub(crate) fn of(id: &str, value: &serde_json::Value) -> Result<Self, String> {
+        let canonical = assistant_core::canonical::encode(value).map_err(|e| e.to_string())?;
+        Ok(Self {
+            id: id.into(),
+            hash: canonical
+                .sha256
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+            text: String::from_utf8(canonical.bytes).map_err(|e| e.to_string())?,
+        })
+    }
+}
+
+/// A demonstration workflow: its first version, its persona and the event kind it subscribes to.
 pub(crate) struct DemoWorkflow {
     pub(crate) definition: StoredDefinition,
+    pub(crate) persona: String,
     pub(crate) kind: String,
     pub(crate) kind_version: i64,
 }
 
-/// What a step of a claimed demonstration run reads: its pinned definition and its event time.
-pub(crate) struct StepContext {
-    pub(crate) definition: String,
-    pub(crate) occurred: String,
+/// Everything a demo home holds besides its tasks: the event kinds (each at its version), the
+/// personas workflows link to, and the demonstration workflows.
+pub(crate) struct DemoCatalogue {
+    pub(crate) kinds: Vec<(StoredDefinition, i64)>,
+    pub(crate) personas: Vec<String>,
+    pub(crate) workflows: Vec<DemoWorkflow>,
 }
 
 /// Admits only the demonstration source; its allowance is the pinned definition's.
@@ -68,27 +89,30 @@ impl Policy for DemoPolicy {
 }
 
 impl Store {
-    /// Install the demonstration source, event kind and workflows that are not there yet, in one
-    /// transaction; returns how many workflows it created. Each workflow is enabled at version 1
-    /// and subscribed, without a condition, to its kind.
-    pub(crate) async fn install_demo_workflows(
-        &self,
-        kind: StoredDefinition,
-        kind_version: i64,
-        workflows: Vec<DemoWorkflow>,
-    ) -> Result<usize, StoreError> {
+    /// Install the demonstration source, event kinds, personas and workflows that are not there
+    /// yet, in one transaction; returns how many workflows it created. Each workflow is enabled
+    /// at version 1, linked to its persona, and subscribed, without a condition, to its kind.
+    pub(crate) async fn install_demo(&self, catalogue: DemoCatalogue) -> Result<usize, StoreError> {
         self.write(move |tx| {
             tx.execute(
                 "INSERT INTO source(id,kind) VALUES (?1,'demo') ON CONFLICT(id) DO NOTHING",
                 [DEMO_SOURCE],
             )?;
-            tx.execute(
-                "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
-                 VALUES ('event_kind',?1,?2,?3,?4) ON CONFLICT DO NOTHING",
-                params![kind.id, kind_version, kind.hash, kind.text],
-            )?;
+            for (kind, version) in &catalogue.kinds {
+                tx.execute(
+                    "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
+                     VALUES ('event_kind',?1,?2,?3,?4) ON CONFLICT DO NOTHING",
+                    params![kind.id, version, kind.hash, kind.text],
+                )?;
+            }
+            for persona in &catalogue.personas {
+                tx.execute(
+                    "INSERT INTO persona(id,state) VALUES (?1,'enabled') ON CONFLICT(id) DO NOTHING",
+                    [persona],
+                )?;
+            }
             let mut created = 0;
-            for workflow in &workflows {
+            for workflow in &catalogue.workflows {
                 let definition = &workflow.definition;
                 tx.execute(
                     "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
@@ -96,9 +120,9 @@ impl Store {
                     params![definition.id, definition.hash, definition.text],
                 )?;
                 created += tx.execute(
-                    "INSERT INTO workflow(id,mode,state,active_version) VALUES (?1,'parallel','enabled',1)
+                    "INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES (?1,?2,'parallel','enabled',1)
                      ON CONFLICT(id) DO NOTHING",
-                    [&definition.id],
+                    params![definition.id, workflow.persona],
                 )?;
                 tx.execute(
                     "INSERT INTO subscription(workflow_id,kind,kind_version) VALUES (?1,?2,?3)
@@ -143,54 +167,6 @@ impl Store {
         })?;
         let outcome = outcome.lock().expect("not poisoned").take();
         outcome.ok_or(StoreError::Input("admission returned no outcome"))
-    }
-
-    /// Point each queued, unbound run of `workflow` at its entry step; returns how many it bound.
-    pub(crate) async fn bind_demo_entries(
-        &self,
-        entries: Vec<(String, String)>,
-    ) -> Result<usize, StoreError> {
-        self.write(move |tx| {
-            let mut bound = 0;
-            for (workflow, entry) in &entries {
-                bound += tx.execute(
-                    "UPDATE run SET next_node=?2 WHERE workflow_id=?1 AND state='queued' AND next_node IS NULL",
-                    params![workflow, entry],
-                )?;
-            }
-            Ok(bound)
-        })
-        .await
-    }
-
-    /// The workflow `run_id` belongs to, if the run exists.
-    pub(crate) fn run_workflow(&self, run_id: String) -> Result<Option<String>, StoreError> {
-        self.read(move |tx| {
-            tx.query_row("SELECT workflow_id FROM run WHERE id=?1", [run_id], |r| {
-                r.get(0)
-            })
-            .optional()
-        })
-    }
-
-    /// The pinned definition and event time of `run_id`, if it has both.
-    pub(crate) fn step_context(&self, run_id: String) -> Result<Option<StepContext>, StoreError> {
-        self.read(move |tx| {
-            tx.query_row(
-                "SELECT v.definition, e.occurred FROM run r
-                 JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=r.workflow_id AND v.version=r.definition_version
-                 JOIN event e ON e.admission_id=r.event_admission_id
-                 WHERE r.id=?1",
-                [run_id],
-                |r| {
-                    Ok(StepContext {
-                        definition: r.get(0)?,
-                        occurred: r.get(1)?,
-                    })
-                },
-            )
-            .optional()
-        })
     }
 }
 

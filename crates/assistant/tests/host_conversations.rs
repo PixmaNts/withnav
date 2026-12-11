@@ -2406,6 +2406,76 @@ async fn a_workflow_proposal_the_flow_allows_is_one_pending_card() {
     host.personas.close().await;
 }
 
+// Given the demo engine and a permission flow that finds the proposal requested and harmless
+// When the owner asks « une tâche pour chaque facture », the Coordinator's model proposes the
+//   invoice workflow, the owner activates its card in Aujourd'hui and sends two sample invoices
+// Then the proposal validates into one pending card, the activation lists the workflow, and each
+//   invoice gives one owner task labelled synthetic
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinators_invoice_workflow_activates_and_turns_invoices_into_tasks() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let definition = json!({
+        "lang": 1, "kind": "workflow", "id": "tache-par-facture", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "demo.invoice@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [{"id": "invoice_task", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.subject", "category": "factures",
+            "data": {"reference": "event.payload.reference"}
+        }}}]
+    });
+    let id = host.create_for("coordinator").await;
+    let call = format!(
+        "call workflow_propose {}",
+        json!({"definition": definition.to_string()})
+    );
+    let result = single_result(&host.turn("coordinator", &id, &call).await);
+    assert_eq!(result["status"], "ok", "{result}");
+    let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
+    let card_id = output["result"]["card_id"].as_str().unwrap().to_owned();
+    let card = json_body(
+        host.owner("GET", &format!("/api/v1/cards/{card_id}"), json!({}))
+            .await,
+    )
+    .await;
+    assert!(
+        card["change"]["sentence"]
+            .as_str()
+            .unwrap()
+            .contains("vous crée une tâche"),
+        "{card}"
+    );
+    let answered = host
+        .owner(
+            "POST",
+            &format!("/api/v1/cards/{card_id}/answer"),
+            json!({"option": "approve", "binding": card["binding"]}),
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    for reference in ["F-1", "F-2"] {
+        let sent = host
+            .owner(
+                "POST",
+                "/api/v1/demo/invoices",
+                json!({"reference": reference, "supplier": "EDF", "amount_cents": 8200, "issued_on": "2026-12-01"}),
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::CREATED);
+    }
+    let tasks: Vec<_> = task_rows(&host)
+        .into_iter()
+        .filter(|t| {
+            t.creator == ("workflow".into(), Some("budget".into())) && t.id.starts_with("run:")
+        })
+        .collect();
+    assert_eq!(tasks.len(), 2, "{tasks:?}");
+    host.personas.close().await;
+}
+
 // Given a permission flow that finds no call requested or read-only
 // When the Coordinator's model calls workflow_propose, the owner answers its card with each
 //   lasting decision, then rejects it, and the model proposes again and the owner allows it once

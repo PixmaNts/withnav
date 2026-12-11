@@ -126,6 +126,8 @@ export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionCha
   const variantDesc = (() => {
     if (!shownModel) return "";
     const none = variants.length ? "" : "No variants for this model. ";
+    // Without agents (the assistant's chat) there is no agent assignment to explain.
+    if (!chat.agents) return none.trim();
     if (!editing) return `${none}Switch the session to ${tab} to change its model here.`;
     if (!assigned) return `${none}${tab} has no model of its own in config.json.`;
     if (overridden) return `${none}Session override for ${tab}; config.json keeps ${assigned.model}${assigned.variant ? ` · ${assigned.variant}` : ""}.`;

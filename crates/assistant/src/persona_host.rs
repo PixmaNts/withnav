@@ -6,8 +6,9 @@
 //! from reaching another's sessions: when the Coordinator's conversation runs, nothing of Budget's
 //! composition is loaded into it, and the reverse. The harness has no per-session composition.
 //!
-//! Per persona: the composition and the MCP servers (`persona_mcp`, from
-//! `config/persona-mcp.json`; `config.json`'s `mcp` is never started). Shared: the model
+//! Per persona: the composition (its seeded grants are its tool ceiling) and the MCP servers
+//! those grants name (`persona_mcp`, reached as `config/persona-mcp.json` declares them;
+//! `config.json`'s `mcp` is never started). Shared: the model
 //! client cache, `config.json`, the permission rules and skill validations of
 //! `data/withnav.db`, secrets and memory.
 //!
@@ -214,9 +215,9 @@ impl PersonaHost {
     }
 
     /// Whether a turn of `persona` can call a tool whose effect a rerun could repeat: any tool
-    /// of its ceiling other than [`EFFECT_FREE_TOOLS`], or any MCP server its service runs (the
-    /// tools an MCP scope adds to the ceiling are not visible from here, so a running server
-    /// counts). A persona without one can be asked again after a crash; one with one cannot.
+    /// of its ceiling other than [`EFFECT_FREE_TOOLS`] (its MCP grants included, whether their
+    /// server is declared or not), or any MCP server its service runs. A persona without one
+    /// can be asked again after a crash; one with one cannot.
     pub fn may_have_effects(&self, persona: Persona) -> bool {
         let ceiling = match &service_composition(persona).tools {
             withnav_harness::agent::host::ToolCeiling::Unbounded => return true,

@@ -1,14 +1,15 @@
 //! Authorization requests ("cards"): what the owner is asked, until when, and the single answer.
 //!
-//! A card is bound to exactly what it shows: its binding is the SHA-256 of the RFC 8785 canonical
-//! JSON of the subject, the request shown and the options. An answer names the binding it saw, so
-//! an answer to a version the owner did not see is refused. The deadline is fixed at creation by
+//! A card is bound to exactly what it shows. A step card's binding is the SHA-256 of the RFC 8785
+//! canonical JSON of the subject, the request shown and the options. A change card's request is
+//! the change itself ([`change_request`]: target, base and proposed digests, rights delta), and
+//! its binding is the SHA-256 of that object alone, so the binding names the exact version an
+//! approval activates. An answer names the binding it saw, so an answer to a version the owner
+//! did not see is refused. The deadline is fixed at creation by
 //! the time rules (one hour, or one hour after quiet hours end for a non-urgent card created
 //! during them); no answer by then counts as a refusal. Answering is one compare-and-swap from
 //! `pending`, so of two answers, from Telegram and the web or before and after a restart, exactly
 //! one is recorded; applying an approval is a second compare-and-swap, so it happens once.
-
-#![allow(dead_code)] // Card creation and answering are wired by run waits and the surfaces.
 
 use assistant_core::canonical;
 use assistant_core::time::quiet::{QuietHours, card_deadline};
@@ -19,6 +20,13 @@ use time::OffsetDateTime;
 
 /// At most four option buttons fit a card (product specification 6.3).
 pub const MAX_OPTIONS: usize = 4;
+
+/// The wire value of a refusal. It is never one of a card's options, so an answer naming it is
+/// always the refusal and never an approval with that choice.
+pub const REFUSE: &str = "refuse";
+
+/// The option a change card offers: activate exactly the version shown.
+pub const APPROVE: &str = "approve";
 
 /// What a card asks about.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -132,24 +140,53 @@ pub(crate) fn validate(card: &NewCard) -> Result<(), &'static str> {
     {
         return Err("options must be distinct and not empty");
     }
+    if options.iter().any(|option| option == REFUSE) {
+        return Err("the refusal is not an option");
+    }
     Ok(())
 }
 
-/// The binding digest: SHA-256 of the canonical JSON of the subject, the request and the
-/// options, as 64 lowercase hex digits.
+/// What a change card asks the owner to approve, as hashed into its binding: the target, the
+/// digest of the active version it replaces (`null` for a new target), the digest of the proposed
+/// version and the rights delta (`{"added":[],"removed":[]}` when nothing changes).
+pub(crate) fn change_request(
+    target_kind: &str,
+    target_id: &str,
+    base_hash: Option<&str>,
+    proposed_hash: &str,
+    rights_delta: &Value,
+) -> Value {
+    json!({
+        "target": {"kind": target_kind, "id": target_id},
+        "base_hash": base_hash,
+        "proposed_hash": proposed_hash,
+        "rights_delta": rights_delta,
+    })
+}
+
+/// The binding digest, as 64 lowercase hex digits: for a change card, SHA-256 of the canonical
+/// JSON of its request (the change, [`change_request`]); for a step card, of the subject, the
+/// request and the options.
 pub(crate) fn binding(card: &NewCard) -> Result<String, &'static str> {
-    let subject = match &card.subject {
-        Subject::Change { change_id } => json!({"change": change_id}),
+    let bound = match &card.subject {
+        Subject::Change { .. } => card.request.clone(),
         Subject::Step {
             run_id,
             node_id,
             iteration,
-        } => json!({"run": run_id, "step": node_id, "iteration": iteration}),
+        } => {
+            let subject = json!({"run": run_id, "step": node_id, "iteration": iteration});
+            json!({"subject": subject, "request": card.request, "options": card.options})
+        }
     };
-    let bound = json!({"subject": subject, "request": card.request, "options": card.options});
+    digest(&bound)
+}
+
+/// SHA-256 of the RFC 8785 canonical JSON of `bound`, as 64 lowercase hex digits.
+pub(crate) fn digest(bound: &Value) -> Result<String, &'static str> {
     // RFC 8785 writes numbers as binary64, so integers beyond 2^53 would collide
     // (9007199254740993 and 9007199254740992 give one binding). The strict parser refuses them.
-    let bytes = serde_json::to_vec(&bound).map_err(|_| "the request is not JSON")?;
+    let bytes = serde_json::to_vec(bound).map_err(|_| "the request is not JSON")?;
     let bound = canonical::parse(&bytes)
         .map_err(|_| "the request holds a number that cannot be bound exactly")?;
     let canonical =
@@ -226,7 +263,9 @@ pub struct CardRules {
     pub zone: std::sync::Arc<dyn Zone>,
 }
 
-/// Time a new card from the clock and record it; the store validates and binds it.
+/// Time a new card from the clock and record it; the store validates and binds it. Tests and
+/// fixtures only: production cards are created inside the transaction that records what they ask.
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) async fn create(
     store: &crate::store::Store,
     clock: &dyn crate::ports::clock::Clock,
@@ -239,39 +278,25 @@ pub(crate) async fn create(
     }
 }
 
-/// Replace a pending card by a new one, for a change edited before its answer: the old card is
-/// withdrawn and points to the new one in the same transaction, so no moment exists where the
-/// old one still takes an answer after the new one was recorded.
-pub(crate) async fn replace(
-    store: &crate::store::Store,
-    clock: &dyn crate::ports::clock::Clock,
-    rules: &CardRules,
-    old: String,
-    card: NewCard,
-) -> Result<CreateOutcome, crate::store::StoreError> {
-    match deadline_ms(clock.now(), card.urgent, &rules.quiet, rules.zone.as_ref()) {
-        Ok((created, expires)) => store.create_card(card, Some(old), created, expires).await,
-        Err(reason) => Ok(CreateOutcome::Invalid(reason)),
-    }
-}
-
-/// Record an answer at the clock's current time. The time is read when the answer is submitted;
-/// it reaches the writer after at most the queue delay, so a card can take an answer submitted
-/// just before its deadline and written just after it.
+/// Record an answer at the clock's time when the writer processes it, not when it was submitted:
+/// an answer queued before the deadline and processed at or after it is late. Tests and fixtures
+/// only: production answers go through `Store::answer_activating`.
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) async fn answer(
     store: &crate::store::Store,
-    clock: &dyn crate::ports::clock::Clock,
+    clock: std::sync::Arc<dyn crate::ports::clock::Clock>,
     answering: Answering,
 ) -> Result<AnswerOutcome, crate::store::StoreError> {
-    let now = clock
+    store.answer_card(answering, clock).await
+}
+
+/// The clock's time in Unix milliseconds, or `None` before 1970 or past the range.
+pub(crate) fn now_ms(clock: &dyn crate::ports::clock::Clock) -> Option<i64> {
+    clock
         .now()
         .duration_since(UNIX_EPOCH)
         .ok()
-        .and_then(|d| i64::try_from(d.as_millis()).ok());
-    match now {
-        Some(now) => store.answer_card(answering, now).await,
-        None => Ok(AnswerOutcome::InvalidClock),
-    }
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
 }
 
 #[cfg(test)]
@@ -291,6 +316,47 @@ mod tests {
             options: vec!["pay".into(), "later".into()],
             urgent: false,
         }
+    }
+
+    // The exact bytes a change card's binding hashes, pinned: a change here changes every
+    // binding an owner was ever shown, so an approval would no longer match its card.
+    #[test]
+    fn change_binding_golden_vector() {
+        let request = change_request(
+            "workflow",
+            "matin",
+            None,
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            &json!({"added": [], "removed": []}),
+        );
+        let canonical = canonical::encode(&request).unwrap();
+        assert_eq!(
+            String::from_utf8(canonical.bytes).unwrap(),
+            r#"{"base_hash":null,"proposed_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","rights_delta":{"added":[],"removed":[]},"target":{"id":"matin","kind":"workflow"}}"#
+        );
+        let card = NewCard {
+            id: "c".into(),
+            request_id: "r".into(),
+            subject: Subject::Change {
+                change_id: "change".into(),
+            },
+            request: request.clone(),
+            options: vec![APPROVE.into()],
+            urgent: false,
+        };
+        // The change object alone is hashed, not wrapped with the subject and options.
+        assert_eq!(binding(&card).unwrap(), digest(&request).unwrap());
+        assert_eq!(
+            binding(&card).unwrap(),
+            "416ded6f4cee0f224bce3ee62694ff7ccf4386fd592811e978298876d51c399a"
+        );
+    }
+
+    #[test]
+    fn the_refusal_is_never_an_option() {
+        let mut card = step_card();
+        card.options = vec!["pay".into(), REFUSE.into()];
+        assert_eq!(validate(&card), Err("the refusal is not an option"));
     }
 
     #[test]

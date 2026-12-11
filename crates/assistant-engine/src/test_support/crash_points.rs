@@ -131,6 +131,21 @@ pub fn card_snapshot(path: &Path) -> (String, Option<String>, Option<String>, bo
     crate::store::card_fixture::snapshot(path)
 }
 
+/// Create a migrated engine.db with one pending workflow proposal, card `card`.
+pub fn proposal_seed(path: &Path) {
+    crate::store::card_fixture::seed_proposal(path);
+}
+
+/// Approve the proposal in a separate process.
+pub fn proposal_child(path: &Path, stage: &str) {
+    crate::store::card_fixture::proposal_child(path, stage);
+}
+
+/// The proposal card's state and application, and the workflow and subscription counts.
+pub fn proposal_snapshot(path: &Path) -> (String, bool, i64, i64) {
+    crate::store::card_fixture::proposal_snapshot(path)
+}
+
 /// Seed a demo home in a separate process. `demo-park` and `demo-park-first` park just before
 /// the second or the first claimed demonstration run is finished; `demo-resume-early` seeds
 /// again 30 seconds later, while a parked run's one-minute claim still holds, and

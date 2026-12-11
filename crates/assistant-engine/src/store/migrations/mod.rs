@@ -87,6 +87,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 10,
         sql: include_str!("output_per_run.sql"),
     },
+    Migration {
+        version: 11,
+        sql: include_str!("definition_change_version.sql"),
+    },
 ];
 
 pub(super) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), MigrationError> {

@@ -1,0 +1,441 @@
+//! Proposed workflow definitions and their activation. A valid proposal becomes one immutable
+//! numbered version and one pending card in a single writer transaction; an approval of that card
+//! activates exactly that version in the transaction that records the approval.
+//!
+//! Only new workflows are supported: a change to an existing workflow, a change that asks for
+//! rights (non-empty `inputs`) and any step other than `output` are refused with a diagnostic,
+//! and nothing is stored.
+#![allow(clippy::disallowed_macros)]
+
+use std::sync::Arc;
+
+use assistant_api::web::Diagnostic;
+use assistant_core::definitions::{self, references, rights, scope::Scope, validator};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::Value;
+
+use super::cards::{check, claim_application, create, record};
+use super::{Store, StoreError};
+use crate::cards::{
+    self, APPROVE, Answer, AnswerOutcome, Answering, CardRules, CreateOutcome, NewCard, Subject,
+};
+use crate::ports::clock::Clock;
+
+/// The step executors a proposed workflow may use: those the engine runs today.
+const SUPPORTED_STEPS: &[&str] = &["output"];
+const TARGET: &str = "workflow";
+
+/// The ids a new proposal takes if it records anything.
+pub(crate) struct ProposalIds {
+    pub(crate) change_id: String,
+    pub(crate) card_id: String,
+}
+
+/// What a proposal did.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Proposed {
+    /// Refused with these diagnostics; nothing was stored.
+    Invalid(Vec<Diagnostic>),
+    /// The pending card for the proposed version: a new one, or the card already pending for the
+    /// same definition (`reused`).
+    Card {
+        card_id: String,
+        version: i64,
+        reused: bool,
+    },
+}
+
+/// What answering a card did.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Answered {
+    /// The card's own outcome. An accepted approval of a change card has activated its version.
+    Card(AnswerOutcome),
+    /// The target gained an active version after the proposal: the card is now withdrawn and
+    /// nothing was applied.
+    StaleBase,
+    /// The stored version no longer passes validation or no longer matches the card: the card is
+    /// now withdrawn and nothing was applied.
+    Invalidated,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn diagnostic(code: &str, path: &str, message: &str) -> Diagnostic {
+    Diagnostic {
+        code: code.into(),
+        path: path.into(),
+        step_id: None,
+        message: message.into(),
+    }
+}
+
+/// Approved event kinds as `kind@version`, and every workflow as `(id, queued)`.
+type Catalogue = (Vec<String>, Vec<(String, bool)>);
+
+fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
+    let kinds = tx
+        .prepare(
+            "SELECT target_id || '@' || version FROM definition_version
+             WHERE target_kind='event_kind' ORDER BY target_id, version",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    let workflows = tx
+        .prepare("SELECT id, mode='queued' FROM workflow ORDER BY id")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, bool)>>>()?;
+    Ok((kinds, workflows))
+}
+
+/// The validator's diagnostics for `bytes` against the current catalogue. The scope is empty:
+/// no approved kind carries a payload schema yet, so an expression that reads the event is
+/// refused as unknown rather than typed from a caller's claim.
+fn validate(bytes: &[u8], catalogue: &Catalogue) -> Vec<Diagnostic> {
+    let (kinds, workflows) = catalogue;
+    let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+    let workflows: Vec<references::Workflow<'_>> = workflows
+        .iter()
+        .map(|(id, queued)| references::Workflow {
+            id,
+            queued: *queued,
+            calls: &[],
+        })
+        .collect();
+    let scope = Scope::new();
+    let context = validator::Context {
+        reserved_ids: &["event"],
+        approved_kinds: &kinds,
+        priced_models: &[],
+        declared_tools: &[],
+        authorized_tools: &[],
+        known_inputs: &[],
+        initial_scope: &scope,
+        other_workflows: &workflows,
+        supported_kinds: SUPPORTED_STEPS,
+    };
+    validator::validate(bytes, &context)
+        .into_iter()
+        .map(|d| Diagnostic {
+            code: d.code.into(),
+            path: d.path,
+            step_id: d.step_id,
+            message: d.message,
+        })
+        .collect()
+}
+
+fn workflow_exists(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
+    Ok(tx
+        .query_row("SELECT 1 FROM workflow WHERE id=?1", [id], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+/// The checks every proposal and every activation repeat: a parsed new workflow, no rights
+/// asked, valid against the current catalogue. Returns the parsed value and canonical form.
+fn checked(
+    tx: &Transaction<'_>,
+    bytes: &[u8],
+) -> rusqlite::Result<Result<(Value, assistant_core::canonical::Canonical), Vec<Diagnostic>>> {
+    let (value, canonical) = match definitions::parse(bytes) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            return Ok(Err(vec![diagnostic(
+                "parse",
+                "",
+                "not a lang 1 definition: one JSON object with lang, kind and id, no duplicate keys, integer numbers only",
+            )]));
+        }
+    };
+    if value["kind"] != TARGET {
+        return Ok(Err(vec![diagnostic(
+            "unsupported_kind",
+            "/kind",
+            "only workflow definitions can be proposed",
+        )]));
+    }
+    let id = value["id"].as_str().unwrap_or_default();
+    // Before the validator: an existing id would otherwise read as a conflicting snapshot.
+    if workflow_exists(tx, id)? {
+        return Ok(Err(vec![diagnostic(
+            "modification_unsupported",
+            "/id",
+            "a workflow with this id exists; changing an existing workflow is not supported yet",
+        )]));
+    }
+    if !rights::delta(None, &value).is_empty() {
+        return Ok(Err(vec![diagnostic(
+            "unsupported_rights_delta",
+            "/inputs",
+            "a proposal that asks for inputs is not supported yet; keep inputs empty",
+        )]));
+    }
+    let errors = validate(bytes, &catalogue(tx)?);
+    if !errors.is_empty() {
+        return Ok(Err(errors));
+    }
+    Ok(Ok((value, canonical)))
+}
+
+/// A card's request for a new workflow at `proposed_hash`: no base, no rights.
+fn new_workflow_request(id: &str, proposed_hash: &str) -> Value {
+    cards::change_request(
+        TARGET,
+        id,
+        None,
+        proposed_hash,
+        &rights::RightsDelta::default().to_value(),
+    )
+}
+
+/// Never reached in a committed state: aborts the transaction so nothing of it is kept.
+fn abort(reason: &'static str) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(reason.into())
+}
+
+impl Store {
+    /// Propose `bytes` as a new workflow, at the clock's time when the writer processes it.
+    pub(crate) async fn propose_workflow(
+        &self,
+        bytes: Vec<u8>,
+        ids: ProposalIds,
+        clock: Arc<dyn Clock>,
+        rules: CardRules,
+    ) -> Result<Proposed, StoreError> {
+        self.write(move |tx| propose(tx, &bytes, &ids, clock.as_ref(), &rules))
+            .await
+    }
+
+    /// Answer a card at the clock's time when the writer processes it; an accepted approval of a
+    /// change card activates its version in the same transaction.
+    pub(crate) async fn answer_activating(
+        &self,
+        answering: Answering,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Answered, StoreError> {
+        self.write(move |tx| {
+            let Some(now_ms) = cards::now_ms(clock.as_ref()) else {
+                return Ok(Answered::Card(AnswerOutcome::InvalidClock));
+            };
+            answer(tx, &answering, now_ms)
+        })
+        .await
+    }
+}
+
+fn propose(
+    tx: &Transaction<'_>,
+    bytes: &[u8],
+    ids: &ProposalIds,
+    clock: &dyn Clock,
+    rules: &CardRules,
+) -> rusqlite::Result<Proposed> {
+    let (value, canonical) = match checked(tx, bytes)? {
+        Ok(parsed) => parsed,
+        Err(errors) => return Ok(Proposed::Invalid(errors)),
+    };
+    let id = value["id"].as_str().unwrap_or_default().to_owned();
+    let hash = hex(&canonical.sha256);
+    let (created_ms, expires_ms) =
+        cards::deadline_ms(clock.now(), false, &rules.quiet, rules.zone.as_ref()).map_err(abort)?;
+    // A pending card past its deadline is expired first, so it is neither reused nor replaced:
+    // an expired card counts as a refusal.
+    tx.execute(
+        "UPDATE card SET state='expired' WHERE state='pending' AND expires_at<=?1
+           AND change_id IN (SELECT id FROM definition_change WHERE target_kind=?2 AND target_id=?3)",
+        params![created_ms, TARGET, id],
+    )?;
+    let pending: Option<(String, String, i64)> = tx
+        .query_row(
+            "SELECT c.id, d.proposed_hash, d.proposed_version FROM card c
+             JOIN definition_change d ON d.id=c.change_id
+             WHERE c.state='pending' AND d.target_kind=?1 AND d.target_id=?2",
+            params![TARGET, id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    if let Some((card_id, pending_hash, version)) = &pending
+        && *pending_hash == hash
+    {
+        return Ok(Proposed::Card {
+            card_id: card_id.clone(),
+            version: *version,
+            reused: true,
+        });
+    }
+    // Every proposal takes the next number, refused and expired ones included: versions are
+    // never deleted or reused.
+    let version: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(version),0)+1 FROM definition_version WHERE target_kind=?1 AND target_id=?2",
+        params![TARGET, id],
+        |row| row.get(0),
+    )?;
+    let text = String::from_utf8(canonical.bytes).map_err(|_| abort("canonical JSON is UTF-8"))?;
+    tx.execute(
+        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
+         VALUES (?1,?2,?3,?4,?5)",
+        params![TARGET, id, version, hash, text],
+    )?;
+    tx.execute(
+        "INSERT INTO definition_change(id,target_kind,target_id,base_version,proposed_version,proposed_hash)
+         VALUES (?1,?2,?3,NULL,?4,?5)",
+        params![ids.change_id, TARGET, id, version, hash],
+    )?;
+    let card = NewCard {
+        id: ids.card_id.clone(),
+        // One request per numbered version: a new proposal never collides with an old card.
+        request_id: format!("{TARGET}:{id}:{version}"),
+        subject: Subject::Change {
+            change_id: ids.change_id.clone(),
+        },
+        request: new_workflow_request(&id, &hash),
+        options: vec![APPROVE.into()],
+        urgent: false,
+    };
+    let replacing = pending.map(|(card_id, ..)| card_id);
+    match create(tx, &card, replacing.as_deref(), created_ms, expires_ms)? {
+        CreateOutcome::Created { .. } => Ok(Proposed::Card {
+            card_id: ids.card_id.clone(),
+            version,
+            reused: false,
+        }),
+        // The version is already written: returning an error rolls it back with everything else.
+        _ => Err(abort("the proposal's card could not be created")),
+    }
+}
+
+/// The change a card asks about, with the version it proposes.
+struct ChangeRow {
+    target_kind: String,
+    target_id: String,
+    base_version: Option<i64>,
+    proposed_version: i64,
+    proposed_hash: String,
+    stored_hash: String,
+    definition: String,
+    request: String,
+    binding: String,
+}
+
+fn change_row(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<Option<ChangeRow>> {
+    tx.query_row(
+        "SELECT d.target_kind, d.target_id, d.base_version, d.proposed_version, d.proposed_hash,
+                v.content_hash, v.definition, c.request, c.binding
+         FROM card c
+         JOIN definition_change d ON d.id=c.change_id
+         JOIN definition_version v ON v.target_kind=d.target_kind AND v.target_id=d.target_id
+              AND v.version=d.proposed_version
+         WHERE c.id=?1",
+        [card_id],
+        |row| {
+            Ok(ChangeRow {
+                target_kind: row.get(0)?,
+                target_id: row.get(1)?,
+                base_version: row.get(2)?,
+                proposed_version: row.get(3)?,
+                proposed_hash: row.get(4)?,
+                stored_hash: row.get(5)?,
+                definition: row.get(6)?,
+                request: row.get(7)?,
+                binding: row.get(8)?,
+            })
+        },
+    )
+    .optional()
+}
+
+fn is_change_card(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<bool> {
+    Ok(tx
+        .query_row(
+            "SELECT change_id IS NOT NULL FROM card WHERE id=?1",
+            [card_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+fn withdraw(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<()> {
+    let changed = tx.execute(
+        "UPDATE card SET state='withdrawn' WHERE id=?1 AND state='pending'",
+        [card_id],
+    )?;
+    if changed != 1 {
+        return Err(rusqlite::Error::StatementChangedRows(changed));
+    }
+    Ok(())
+}
+
+/// Whether the stored version is still exactly the one the card shows and still valid.
+fn still_valid(tx: &Transaction<'_>, change: &ChangeRow) -> rusqlite::Result<Option<Value>> {
+    if change.target_kind != TARGET
+        || change.base_version.is_some()
+        || change.stored_hash != change.proposed_hash
+    {
+        return Ok(None);
+    }
+    let Ok((value, canonical)) = checked(tx, change.definition.as_bytes())? else {
+        return Ok(None);
+    };
+    let request = new_workflow_request(&change.target_id, &change.proposed_hash);
+    let stored_request: Option<Value> = serde_json::from_str(&change.request).ok();
+    let intact = hex(&canonical.sha256) == change.proposed_hash
+        && canonical.bytes == change.definition.as_bytes()
+        && value["id"] == change.target_id.as_str()
+        && stored_request.as_ref() == Some(&request)
+        && cards::digest(&request).ok().as_deref() == Some(change.binding.as_str());
+    Ok(intact.then_some(value))
+}
+
+fn answer(tx: &Transaction<'_>, answering: &Answering, now_ms: i64) -> rusqlite::Result<Answered> {
+    if let Some(outcome) = check(tx, answering, now_ms)? {
+        return Ok(Answered::Card(outcome));
+    }
+    let approving = matches!(&answering.answer, Answer::Option(option) if option == APPROVE);
+    if !approving || !is_change_card(tx, &answering.card_id)? {
+        return Ok(Answered::Card(record(tx, answering, now_ms)?));
+    }
+    let Some(change) = change_row(tx, &answering.card_id)? else {
+        withdraw(tx, &answering.card_id)?;
+        return Ok(Answered::Invalidated);
+    };
+    // A moved base comes first: the validator would otherwise report the new workflow as a
+    // conflict, which says less about what happened.
+    if change.target_kind == TARGET && workflow_exists(tx, &change.target_id)? {
+        withdraw(tx, &answering.card_id)?;
+        return Ok(Answered::StaleBase);
+    }
+    let Some(definition) = still_valid(tx, &change)? else {
+        withdraw(tx, &answering.card_id)?;
+        return Ok(Answered::Invalidated);
+    };
+    let outcome = record(tx, answering, now_ms)?;
+    if !claim_application(tx, &answering.card_id, now_ms)? {
+        return Err(abort("an approved change card was already applied"));
+    }
+    activate(tx, &change, &definition)?;
+    Ok(Answered::Card(outcome))
+}
+
+/// Install the new workflow, enabled at the proposed version, and its subscriptions.
+fn activate(tx: &Transaction<'_>, change: &ChangeRow, definition: &Value) -> rusqlite::Result<()> {
+    let mode = definition["mode"].as_str().unwrap_or("parallel");
+    tx.execute(
+        "INSERT INTO workflow(id,mode,state,active_version) VALUES (?1,?2,'enabled',?3)",
+        params![change.target_id, mode, change.proposed_version],
+    )?;
+    for subscription in definition["subscribe"].as_array().into_iter().flatten() {
+        let event = subscription["event"].as_str().unwrap_or_default();
+        let (kind, version) = event
+            .rsplit_once('@')
+            .and_then(|(kind, version)| Some((kind, version.parse::<i64>().ok()?)))
+            .ok_or_else(|| abort("a validated subscription names kind@version"))?;
+        tx.execute(
+            "INSERT INTO subscription(workflow_id,kind,kind_version) VALUES (?1,?2,?3)",
+            params![change.target_id, kind, version],
+        )?;
+    }
+    Ok(())
+}

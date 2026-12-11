@@ -20,7 +20,7 @@ pub mod steps;
 mod store;
 pub mod workers;
 
-pub use engine::{Engine, EngineError, Finish, NewTask, local_today};
+pub use engine::{CardAnswered, Engine, EngineError, Finish, NewTask, Proposal, local_today};
 pub use guard::Permit;
 
 // Cargo's dev-derived profiles are not necessarily tests or non-production.

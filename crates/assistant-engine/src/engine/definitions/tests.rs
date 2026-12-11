@@ -1,0 +1,480 @@
+use super::*;
+use crate::Engine;
+use crate::cards::{self, Surface};
+use crate::test_support::clock::ControlledClock;
+use assistant_api::web::{CardQuery, WorkflowQuery};
+use serde_json::json;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// 2026-12-09 10:00 in Paris (UTC+1), outside quiet hours: a card expires one hour later.
+fn morning() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_796_806_800)
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+struct Home {
+    _dir: tempfile::TempDir,
+    engine: Engine,
+    clock: ControlledClock,
+    rt: tokio::runtime::Runtime,
+}
+
+/// An engine with one approved event kind, `demo.reading@1`.
+fn home() -> Home {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine =
+        Engine::open_with_clock(dir.path().join("engine.db"), Arc::new(clock.clone())).unwrap();
+    let rt = runtime();
+    rt.block_on(engine.store.execute_batch_for_test(
+        "INSERT INTO definition_version VALUES ('event_kind','demo.reading',1,'kind','{}');".into(),
+    ));
+    Home {
+        _dir: dir,
+        engine,
+        clock,
+        rt,
+    }
+}
+
+fn definition(id: &str, expression: &str) -> serde_json::Value {
+    json!({
+        "lang": 1,
+        "kind": "workflow",
+        "id": id,
+        "persona": "budget",
+        "mode": "parallel",
+        "sensitivity": "private",
+        "inputs": [],
+        "subscribe": [{"event": "demo.reading@1"}],
+        "limits": {"allowance_s": 60},
+        "outputs": {"morning": {"type": "boolean"}},
+        "steps": [{"id": "morning_check", "output": {"morning": expression}}]
+    })
+}
+
+fn bytes(value: &serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap()
+}
+
+impl Home {
+    fn propose(&self, bytes: Vec<u8>) -> Proposal {
+        self.rt
+            .block_on(self.engine.propose_workflow(bytes))
+            .unwrap()
+    }
+
+    fn proposed(&self, bytes: Vec<u8>) -> (CardItem, u64, bool) {
+        match self.propose(bytes) {
+            Proposal::Proposed {
+                card,
+                version,
+                reused,
+            } => (*card, version, reused),
+            Proposal::Invalid(errors) => panic!("refused: {errors:?}"),
+        }
+    }
+
+    fn answer(&self, card: &CardItem, option: &str) -> CardAnswered {
+        self.rt
+            .block_on(
+                self.engine
+                    .answer_card(&card.id, &card.binding, option, Surface::Web),
+            )
+            .unwrap()
+    }
+
+    fn count(&self, sql: &'static str) -> i64 {
+        self.engine
+            .store
+            .text_for_test(sql)
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    /// Versions, changes, cards, workflows, subscriptions.
+    fn rows(&self) -> [i64; 5] {
+        [
+            self.count("SELECT CAST(COUNT(*) AS TEXT) FROM definition_version WHERE target_kind='workflow'"),
+            self.count("SELECT CAST(COUNT(*) AS TEXT) FROM definition_change"),
+            self.count("SELECT CAST(COUNT(*) AS TEXT) FROM card"),
+            self.count("SELECT CAST(COUNT(*) AS TEXT) FROM workflow"),
+            self.count("SELECT CAST(COUNT(*) AS TEXT) FROM subscription"),
+        ]
+    }
+
+    fn card(&self, id: &str) -> CardItem {
+        self.engine.card(id).unwrap().unwrap()
+    }
+
+    fn applied(&self, id: &str) -> bool {
+        let sql = format!("SELECT CAST(applied_at IS NOT NULL AS TEXT) FROM card WHERE id='{id}'");
+        let sql: &'static str = Box::leak(sql.into_boxed_str());
+        self.count(sql) == 1
+    }
+}
+
+fn codes(proposal: Proposal) -> Vec<(String, String)> {
+    match proposal {
+        Proposal::Invalid(errors) => errors.into_iter().map(|d| (d.code, d.path)).collect(),
+        other => panic!("accepted: {other:?}"),
+    }
+}
+
+// Given definitions that do not parse, ask for rights, use an unsupported step, read the event
+//   or reuse an existing workflow id
+// When each is proposed
+// Then each is refused with its diagnostic and nothing is stored
+#[test]
+fn an_invalid_proposal_stores_nothing() {
+    let home = home();
+    let mut asks_rights = definition("w", "dates.hour(now) < 12");
+    asks_rights["inputs"] = json!(["mail"]);
+    let mut decides = definition("w", "dates.hour(now) < 12");
+    decides["steps"] =
+        json!([{"id": "d", "decide": {"model": "m", "question": "q", "answers": {"unsure": []}}}]);
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (
+            b"{\"lang\":1,\"kind\":\"workflow\",\"id\":\"a\",\"id\":\"b\"}".to_vec(),
+            "parse",
+        ),
+        (b"not json".to_vec(), "parse"),
+        (bytes(&asks_rights), "unsupported_rights_delta"),
+        (bytes(&decides), "unregistered_executor"),
+        (
+            bytes(&definition("w", "event.payload.kwh > 1")),
+            "n0.unknown_name",
+        ),
+        (
+            bytes(&json!({"lang": 1, "kind": "persona", "id": "p"})),
+            "unsupported_kind",
+        ),
+    ];
+    for (input, code) in cases {
+        let found = codes(home.propose(input));
+        assert!(found.iter().any(|(c, _)| c == code), "{code}: {found:?}");
+    }
+    assert_eq!(home.rows(), [0, 0, 0, 0, 0]);
+    // An existing workflow: the dedicated diagnostic, not a conflicting snapshot.
+    home.rt.block_on(home.engine.store.execute_batch_for_test(
+        "INSERT INTO definition_version VALUES ('workflow','taken',1,'h','{}');
+         INSERT INTO workflow(id,mode,state,active_version) VALUES ('taken','parallel','enabled',1);"
+            .into(),
+    ));
+    assert_eq!(
+        codes(home.propose(bytes(&definition("taken", "true")))),
+        [("modification_unsupported".to_owned(), "/id".to_owned())]
+    );
+    assert_eq!(home.rows(), [1, 0, 0, 1, 0]);
+}
+
+// Given an empty home
+// When a valid workflow is proposed, then the same definition written differently
+// Then version 1 has one pending card bound to the canonical change, and the second proposal
+//   returns that same card
+#[test]
+fn a_valid_proposal_is_one_version_and_one_bound_card() {
+    let home = home();
+    let value = definition("matin", "dates.hour(now) < 12");
+    let (card, version, reused) = home.proposed(bytes(&value));
+    assert_eq!((version, reused), (1, false));
+    assert_eq!(card.state, "pending");
+    assert_eq!(card.options, ["approve"]);
+    let change = card.change.clone().expect("a rendered change");
+    assert_eq!(
+        (
+            change.target_kind.as_str(),
+            change.target_id.as_str(),
+            change.version
+        ),
+        ("workflow", "matin", 1)
+    );
+    assert_eq!(change.base_version, None);
+    assert_eq!(change.rights_delta, json!({"added": [], "removed": []}));
+    assert!(change.affected_readers.is_empty());
+    assert!(
+        change.sentence.contains("demo.reading@1"),
+        "{}",
+        change.sentence
+    );
+    assert!(change.definition.contains("\"morning_check\""));
+    let request = cards::change_request(
+        "workflow",
+        "matin",
+        None,
+        &change.proposed_hash,
+        &json!({"added": [], "removed": []}),
+    );
+    assert_eq!(card.request, request);
+    assert_eq!(card.binding, cards::digest(&request).unwrap());
+    assert_eq!(home.rows(), [1, 1, 1, 0, 0]);
+
+    // Keys reordered and the default mode left out: the same canonical definition.
+    let mut equivalent = value.as_object().unwrap().clone();
+    equivalent.remove("mode");
+    let text = serde_json::to_string(&equivalent).unwrap();
+    let (again, version, reused) = home.proposed(text.into_bytes());
+    assert_eq!(
+        (again.id.as_str(), version, reused),
+        (card.id.as_str(), 1, true)
+    );
+    assert_eq!(home.rows(), [1, 1, 1, 0, 0]);
+}
+
+// Given a pending card for version 1
+// When a changed definition is proposed and the owner approves it
+// Then version 2 replaces card 1, and approving activates version 2 with its subscription,
+//   applied once
+#[test]
+fn a_changed_proposal_replaces_the_card_and_approval_activates_that_version() {
+    let home = home();
+    let (first, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    let (second, version, _) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 11")));
+    assert_eq!(version, 2);
+    let first = home.card(&first.id);
+    assert_eq!(first.state, "withdrawn");
+    assert_eq!(first.replaced_by.as_deref(), Some(second.id.as_str()));
+    assert!(matches!(
+        home.answer(&first, "approve"),
+        CardAnswered::Withdrawn(_)
+    ));
+
+    let CardAnswered::Answered(card) = home.answer(&second, "approve") else {
+        panic!("not answered");
+    };
+    assert_eq!(
+        (
+            card.state.as_str(),
+            card.answer.as_deref(),
+            card.surface.as_deref()
+        ),
+        ("approved", Some("approve"), Some("web"))
+    );
+    assert!(home.applied(&second.id));
+    assert_eq!(home.rows(), [2, 2, 2, 1, 1]);
+    let workflows = home.engine.workflows(&WorkflowQuery::default()).unwrap();
+    let item = &workflows.items[0];
+    assert_eq!(
+        (item.id.as_str(), item.state.as_str(), item.active_version),
+        ("matin", "enabled", Some(2))
+    );
+    assert_eq!(item.subscriptions[0].kind, "demo.reading");
+    // A second click is told the card was answered; nothing is applied twice.
+    assert!(matches!(
+        home.answer(&second, "approve"),
+        CardAnswered::NotPending(_)
+    ));
+    assert_eq!(home.rows(), [2, 2, 2, 1, 1]);
+}
+
+// Given a refused proposal
+// When the same workflow is proposed again
+// Then it takes the next number and the refused version is kept
+#[test]
+fn a_refused_version_is_kept_and_the_next_proposal_takes_the_next_number() {
+    let home = home();
+    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    let CardAnswered::Answered(refused) = home.answer(&card, "refuse") else {
+        panic!("not answered");
+    };
+    assert_eq!((refused.state.as_str(), refused.answer), ("refused", None));
+    assert!(!home.applied(&card.id));
+    let (again, version, reused) =
+        home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    assert_eq!((version, reused), (2, false));
+    assert_ne!(again.id, card.id);
+    assert_eq!(home.rows(), [2, 2, 2, 0, 0]);
+}
+
+// Given a pending proposal
+// When a workflow with the same id appears before the approval
+// Then the approval applies nothing, the card is withdrawn and that is committed
+#[test]
+fn a_moved_base_withdraws_the_card() {
+    let home = home();
+    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.rt.block_on(home.engine.store.execute_batch_for_test(
+        "INSERT INTO workflow(id,mode,state,active_version) VALUES ('matin','queued','disabled',1);"
+            .into(),
+    ));
+    let CardAnswered::StaleBase(after) = home.answer(&card, "approve") else {
+        panic!("not stale");
+    };
+    assert_eq!(after.state, "withdrawn");
+    assert_eq!(home.card(&card.id).state, "withdrawn");
+    assert!(!home.applied(&card.id));
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM workflow WHERE state='enabled'"),
+        0
+    );
+}
+
+// Given a pending proposal whose stored version was altered
+// When the owner approves it
+// Then the card shows no change, the approval is refused as invalidated (not a moved base), and
+//   the card is withdrawn
+#[test]
+fn an_altered_version_is_invalidated() {
+    let home = home();
+    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.rt.block_on(
+        home.engine.store.execute_batch_for_test(
+            "UPDATE definition_version SET definition=replace(definition,'< 12','< 13')
+         WHERE target_kind='workflow';"
+                .into(),
+        ),
+    );
+    assert_eq!(home.card(&card.id).change, None);
+    let CardAnswered::Invalidated(after) = home.answer(&card, "approve") else {
+        panic!("not invalidated");
+    };
+    assert_eq!(after.state, "withdrawn");
+    assert_eq!(home.rows()[3], 0);
+}
+
+// Given a pending proposal
+// When the answer is processed exactly at the deadline (queued before it)
+// Then the card is expired, which is committed, and nothing is applied
+#[test]
+fn an_answer_processed_at_the_deadline_expires_the_card() {
+    let home = home();
+    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.clock.advance(HOUR);
+    let CardAnswered::NotPending(after) = home.answer(&card, "approve") else {
+        panic!("not expired");
+    };
+    assert_eq!(after.state, "expired");
+    assert_eq!(home.card(&card.id).state, "expired");
+    assert_eq!(home.rows()[3], 0);
+}
+
+// Given a pending card past its deadline
+// When the same definition is proposed again
+// Then the old card is expired, not reused nor withdrawn, and a new version gets a new card
+#[test]
+fn an_expired_card_is_never_reused() {
+    let home = home();
+    let value = definition("matin", "dates.hour(now) < 12");
+    let (card, ..) = home.proposed(bytes(&value));
+    home.clock.advance(HOUR + Duration::from_secs(1));
+    let (again, version, reused) = home.proposed(bytes(&value));
+    assert_eq!((version, reused), (2, false));
+    assert_ne!(again.id, card.id);
+    let old = home.card(&card.id);
+    assert_eq!((old.state.as_str(), old.replaced_by), ("expired", None));
+}
+
+// Given a pending proposal
+// When an approval and a refusal race
+// Then exactly one wins; the workflow exists only if the approval won, applied once
+#[test]
+fn of_two_racing_answers_one_wins_and_applies_once() {
+    for first in ["approve", "refuse"] {
+        let home = home();
+        let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+        let second = if first == "approve" {
+            "refuse"
+        } else {
+            "approve"
+        };
+        let (a, b) = home.rt.block_on(async {
+            tokio::join!(
+                home.engine
+                    .answer_card(&card.id, &card.binding, first, Surface::Web),
+                home.engine
+                    .answer_card(&card.id, &card.binding, second, Surface::Telegram),
+            )
+        });
+        assert!(matches!(a.unwrap(), CardAnswered::Answered(_)));
+        assert!(matches!(b.unwrap(), CardAnswered::NotPending(_)));
+        let workflows = i64::from(first == "approve");
+        assert_eq!(home.rows()[3], workflows);
+        assert_eq!(home.applied(&card.id), first == "approve");
+    }
+}
+
+// Given a pending proposal whose activation fails inside the transaction
+// When the owner approves, then retries once the failure is gone
+// Then the first approval leaves the card pending with nothing applied, and the retry applies
+//   it once
+#[test]
+fn a_failed_activation_rolls_back_and_a_replay_applies_once() {
+    let home = home();
+    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.rt.block_on(
+        home.engine.store.execute_batch_for_test(
+            "CREATE TRIGGER refuse_workflow BEFORE INSERT ON workflow
+         BEGIN SELECT RAISE(ABORT, 'refused for the test'); END;"
+                .into(),
+        ),
+    );
+    let failed =
+        home.rt.block_on(
+            home.engine
+                .answer_card(&card.id, &card.binding, "approve", Surface::Web),
+        );
+    assert!(failed.is_err());
+    let pending = home.card(&card.id);
+    assert_eq!((pending.state.as_str(), pending.answer), ("pending", None));
+    assert!(!home.applied(&card.id));
+    home.rt.block_on(
+        home.engine
+            .store
+            .execute_batch_for_test("DROP TRIGGER refuse_workflow;".into()),
+    );
+    assert!(matches!(
+        home.answer(&card, "approve"),
+        CardAnswered::Answered(_)
+    ));
+    assert!(matches!(
+        home.answer(&card, "approve"),
+        CardAnswered::NotPending(_)
+    ));
+    assert_eq!(home.rows(), [1, 1, 1, 1, 1]);
+}
+
+// Given a pending card
+// When the owner answers with a binding of another version or an option it does not offer
+// Then nothing is recorded
+#[test]
+fn a_wrong_binding_or_option_records_nothing() {
+    let home = home();
+    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    let mut other = card.clone();
+    other.binding = "0".repeat(64);
+    assert!(matches!(
+        home.answer(&other, "approve"),
+        CardAnswered::Changed(_)
+    ));
+    assert!(matches!(
+        home.answer(&card, "Activer"),
+        CardAnswered::UnknownOption
+    ));
+    let missing = CardItem {
+        id: "missing".into(),
+        ..card.clone()
+    };
+    assert!(matches!(
+        home.answer(&missing, "approve"),
+        CardAnswered::Missing
+    ));
+    assert_eq!(home.card(&card.id).state, "pending");
+    assert_eq!(
+        home.engine
+            .cards(&CardQuery::default())
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+}

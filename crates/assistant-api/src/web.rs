@@ -125,6 +125,43 @@ pub struct CardItem {
     pub surface: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<String>,
+    /// For a change card, the change rendered from the stored version an approval activates;
+    /// absent for a step card, and for a change whose stored bytes no longer match its digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<CardChange>,
+}
+
+/// The structural change a card asks the owner to approve.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardChange {
+    /// `workflow` today.
+    pub target_kind: String,
+    pub target_id: String,
+    /// The number of the proposed version.
+    pub version: u64,
+    /// The active version it replaces; absent for a new target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_version: Option<u64>,
+    /// SHA-256 of the proposed version's canonical JSON, 64 hex digits.
+    pub proposed_hash: String,
+    /// `{"added": [..], "removed": [..]}`: the inputs an approval grants or takes away.
+    pub rights_delta: Value,
+    /// Other definitions whose behaviour the change alters; empty for a new workflow.
+    pub affected_readers: Vec<String>,
+    /// The proposed definition in one sentence.
+    pub sentence: String,
+    /// The whole proposed definition, as indented canonical JSON. For a new target every line
+    /// is an addition.
+    pub definition: String,
+}
+
+/// `POST /api/v1/cards/{id}/answer` body: the option chosen (`approve`) or `refuse`, and the
+/// binding the owner was shown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardAnswer {
+    pub option: String,
+    pub binding: String,
 }
 
 /// `GET /api/v1/tasks` query. Filters are equality on fields of the list item.
@@ -335,13 +372,17 @@ pub struct Diagnostic {
 }
 
 /// An RFC 9457 problem (`application/problem+json`) with a stable machine-readable `code`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Problem {
     pub status: u16,
     pub title: String,
     pub code: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<Diagnostic>,
+    /// For a refused card answer, the card as it is now: who answered first and how, its
+    /// expiry, or the card that replaced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<Box<CardItem>>,
 }
 
 /// The media type of every error body.

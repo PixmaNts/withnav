@@ -1,9 +1,6 @@
 //! Tasks a persona asks the engine to create. The engine picks the id, the kind and the first
 //! state; the host names the creator from the persona it authenticated, never from the request.
 
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use assistant_api::web::{Diagnostic, TaskDetail};
@@ -271,18 +268,8 @@ fn due_instant(text: &str, now: SystemTime) -> Result<i64, &'static str> {
     i64::try_from(instant.unix_timestamp_nanos() / 1_000_000).map_err(|_| "out of range")
 }
 
-/// `task-` and 16 hex digits drawn from the process's random hash keys, the clock and a
-/// counter, so two creations in the same instant still differ.
 fn task_id(now: SystemTime) -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut hasher = RandomState::new().build_hasher();
-    hasher.write_u128(
-        now.duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default(),
-    );
-    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-    format!("task-{:016x}", hasher.finish())
+    super::fresh_id("task", now)
 }
 
 #[cfg(test)]

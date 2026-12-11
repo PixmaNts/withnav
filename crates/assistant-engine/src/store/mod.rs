@@ -22,6 +22,7 @@ pub(crate) mod checkpoint;
 pub(crate) mod claim;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod crash_fixture;
+pub(crate) mod definitions;
 pub(crate) mod demo;
 mod disk;
 pub(crate) mod dispatcher;

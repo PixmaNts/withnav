@@ -11,6 +11,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 impl Store {
     /// Record a card, bound to what it shows and expiring at `expires_ms`. With `replacing`, the
     /// pending card it names is withdrawn and points to the new one in the same transaction.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn create_card(
         &self,
         card: NewCard,
@@ -22,14 +23,22 @@ impl Store {
             .await
     }
 
-    /// Record `answering` if the card is still pending, before its deadline at `now_ms` and bound
-    /// to the submitted binding; otherwise say why not.
+    /// Record `answering` if the card is still pending, before its deadline and bound to the
+    /// submitted binding; otherwise say why not. The deadline is checked against `clock` read
+    /// inside the writer transaction, when the answer is processed.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub(crate) async fn answer_card(
         &self,
         answering: Answering,
-        now_ms: i64,
+        clock: std::sync::Arc<dyn crate::ports::clock::Clock>,
     ) -> Result<AnswerOutcome, StoreError> {
-        self.write(move |tx| answer(tx, &answering, now_ms)).await
+        self.write(move |tx| {
+            let Some(now_ms) = cards::now_ms(clock.as_ref()) else {
+                return Ok(AnswerOutcome::InvalidClock);
+            };
+            answer(tx, &answering, now_ms)
+        })
+        .await
     }
 
     /// Claim an application alone, committed by itself. Only for tests and fixtures: production
@@ -87,7 +96,7 @@ pub(in crate::store) fn claim_application(
     )? == 1)
 }
 
-fn create(
+pub(in crate::store) fn create(
     tx: &Transaction<'_>,
     card: &NewCard,
     replacing: Option<&str>,
@@ -213,6 +222,20 @@ fn answer(
     answering: &Answering,
     now_ms: i64,
 ) -> rusqlite::Result<AnswerOutcome> {
+    match check(tx, answering, now_ms)? {
+        Some(outcome) => Ok(outcome),
+        None => record(tx, answering, now_ms),
+    }
+}
+
+/// Whether `answering` can be recorded at `now_ms`: `None` when it can, else the outcome to
+/// return. A pending card past its deadline is marked expired here, in the caller's transaction,
+/// which must commit so the expiry is kept.
+pub(in crate::store) fn check(
+    tx: &Transaction<'_>,
+    answering: &Answering,
+    now_ms: i64,
+) -> rusqlite::Result<Option<AnswerOutcome>> {
     let row: Option<CardRow> = tx
         .query_row(
             "SELECT state, binding, options, expires_at, answer, surface, replaced_by
@@ -232,20 +255,20 @@ fn answer(
         )
         .optional()?;
     let Some((state, binding, options, expires_at, chosen, surface, replaced_by)) = row else {
-        return Ok(AnswerOutcome::Missing);
+        return Ok(Some(AnswerOutcome::Missing));
     };
     let state = cards::parse_state(&state).ok_or(rusqlite::Error::InvalidQuery)?;
     let surface = surface.as_deref().and_then(cards::parse_surface);
     match state {
         CardState::Pending => {}
-        CardState::Withdrawn => return Ok(AnswerOutcome::Withdrawn { replaced_by }),
-        CardState::Expired => return Ok(AnswerOutcome::Expired),
+        CardState::Withdrawn => return Ok(Some(AnswerOutcome::Withdrawn { replaced_by })),
+        CardState::Expired => return Ok(Some(AnswerOutcome::Expired)),
         state => {
-            return Ok(AnswerOutcome::AlreadyAnswered {
+            return Ok(Some(AnswerOutcome::AlreadyAnswered {
                 state,
                 answer: chosen,
                 surface,
-            });
+            }));
         }
     }
     // The deadline comes before the binding: a late answer is late whatever version it saw.
@@ -254,21 +277,30 @@ fn answer(
             "UPDATE card SET state='expired' WHERE id=?1 AND state='pending'",
             [&answering.card_id],
         )?;
-        return Ok(AnswerOutcome::Expired);
+        return Ok(Some(AnswerOutcome::Expired));
     }
     if answering.binding != binding {
-        return Ok(AnswerOutcome::Changed);
+        return Ok(Some(AnswerOutcome::Changed));
     }
+    if let Answer::Option(option) = &answering.answer {
+        let options: Vec<String> =
+            serde_json::from_str(&options).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        if !options.contains(option) {
+            return Ok(Some(AnswerOutcome::UnknownOption));
+        }
+    }
+    Ok(None)
+}
+
+/// Record `answering`, which [`check`] passed in this same transaction.
+pub(in crate::store) fn record(
+    tx: &Transaction<'_>,
+    answering: &Answering,
+    now_ms: i64,
+) -> rusqlite::Result<AnswerOutcome> {
     let (state, chosen) = match &answering.answer {
         Answer::Refuse => (CardState::Refused, None),
-        Answer::Option(option) => {
-            let options: Vec<String> =
-                serde_json::from_str(&options).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            if !options.contains(option) {
-                return Ok(AnswerOutcome::UnknownOption);
-            }
-            (CardState::Approved, Some(option.as_str()))
-        }
+        Answer::Option(option) => (CardState::Approved, Some(option.as_str())),
     };
     // The compare-and-swap: only a pending card takes an answer.
     let changed = tx.execute(
@@ -280,7 +312,7 @@ fn answer(
             chosen,
             cards::surface_name(answering.surface),
             now_ms,
-            binding
+            answering.binding
         ],
     )?;
     // Unreachable inside one writer transaction; an error rather than a misleading outcome.

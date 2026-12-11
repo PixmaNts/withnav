@@ -18,7 +18,9 @@ fn main() {
         })
         .unwrap_or(0);
     assert!(args.next().is_none());
-    if stage.starts_with("card-") {
+    if stage.starts_with("proposal-") {
+        assistant_engine::test_support::crash_points::proposal_child(&path, &stage);
+    } else if stage.starts_with("card-") {
         assistant_engine::test_support::crash_points::card_child(&path, &stage);
     } else if stage.starts_with("demo-") {
         assistant_engine::test_support::crash_points::demo_child(&path, &stage);

@@ -2,7 +2,9 @@
 
 mod common;
 
-use assistant_engine::test_support::crash_points::{card_seed, card_snapshot};
+use assistant_engine::test_support::crash_points::{
+    card_seed, card_snapshot, proposal_seed, proposal_snapshot,
+};
 use std::path::Path;
 use std::process::Command;
 
@@ -102,4 +104,34 @@ fn card_single_answer_after_restart() {
     assert_eq!(run(&path, "card-answer-telegram"), "Expired");
     assert_eq!(state(&path), ("expired".into(), None, None, false));
     assert_eq!(run(&path, "card-apply"), "false");
+}
+
+/// A workflow proposal's approval and activation commit together, whichever process dies where.
+#[test]
+fn proposal_activates_once_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let approved = "Card(Accepted(Approved))";
+
+    // Killed inside the activating transaction: neither the answer nor the workflow is kept, and
+    // the replayed approval activates it once.
+    let path = dir.path().join("before.db");
+    proposal_seed(&path);
+    common::process::kill_at_marker(
+        &mut fixture(&path, "proposal-approve-before"),
+        "CARD_BEFORE_COMMIT",
+    );
+    assert_eq!(proposal_snapshot(&path), ("pending".into(), false, 0, 0));
+    assert_eq!(run(&path, "proposal-approve"), approved);
+    assert_eq!(proposal_snapshot(&path), ("approved".into(), true, 1, 1));
+
+    // Killed right after the commit: the activation survives, and a replay applies nothing.
+    let path = dir.path().join("after.db");
+    proposal_seed(&path);
+    common::process::kill_at_marker(
+        &mut fixture(&path, "proposal-approve-after"),
+        "CARD_AFTER_COMMIT",
+    );
+    assert_eq!(proposal_snapshot(&path), ("approved".into(), true, 1, 1));
+    assert!(run(&path, "proposal-approve").starts_with("Card(AlreadyAnswered"));
+    assert_eq!(proposal_snapshot(&path), ("approved".into(), true, 1, 1));
 }

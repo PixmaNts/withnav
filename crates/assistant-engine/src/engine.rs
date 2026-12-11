@@ -1,8 +1,14 @@
 //! The engine as a host sees it: open `engine.db`, then read tasks, cards, workflows and runs as
-//! the web API's bodies, and create a task for a persona the host authenticated ([`tasks`]).
-//! Nothing here starts an effect or hands out a permit.
+//! the web API's bodies, create a task for a persona the host authenticated ([`tasks`]), propose
+//! a new workflow and answer its card ([`definitions`]). Nothing here starts an effect or hands
+//! out a permit.
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use assistant_api::web::{
     CardItem, CardQuery, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT, Page, PathStep, RunDetail,
@@ -10,17 +16,22 @@ use assistant_api::web::{
     WorkflowQuery,
 };
 use assistant_core::execution::RunState;
+use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
 
+use crate::cards::CardRules;
 use crate::history::projection;
+use crate::ports::clock::{Clock, SystemClock};
 use crate::store::{
     Store,
     views::{CardFilter, TaskFilter},
     workflow_views::{RunFilter, WorkflowFilter, WorkflowRow},
 };
 
+mod definitions;
 mod tasks;
 mod workflows;
 
+pub use definitions::{CardAnswered, Proposal};
 pub use tasks::{Finish, NewTask, local_today};
 
 /// The most nodes a run detail lists; a longer path is marked truncated.
@@ -81,14 +92,32 @@ impl From<crate::store::StoreError> for EngineError {
 #[derive(Clone)]
 pub struct Engine {
     store: Store,
+    /// Read inside the writer transaction that needs the time, never before queueing.
+    clock: Arc<dyn Clock>,
+    /// Card deadlines: one hour, later when created in quiet hours. Paris and 22:00-08:00 until
+    /// the owner's settings carry them.
+    rules: CardRules,
 }
 
 impl Engine {
     /// Open `path`, creating it or upgrading it to the latest schema first (with a backup of the
     /// previous version). A database from a newer engine is refused.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, EngineError> {
+        Self::open_with_clock(path, Arc::new(SystemClock))
+    }
+
+    /// [`Engine::open`] with the clock card deadlines and answers are timed by (tests).
+    pub fn open_with_clock(
+        path: impl AsRef<Path>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, EngineError> {
         Ok(Self {
             store: Store::open(path)?,
+            clock,
+            rules: CardRules {
+                quiet: DEFAULT,
+                zone: Arc::new(PARIS),
+            },
         })
     }
 
@@ -156,15 +185,23 @@ impl Engine {
         if !errors.is_empty() {
             return Err(EngineError::Invalid(errors));
         }
-        Ok(self.store.card_page(CardFilter {
+        let page = self.store.card_page(CardFilter {
             state: query.state.clone(),
             after,
             limit,
-        })?)
+        })?;
+        Ok(Page {
+            items: page.items.into_iter().map(definitions::render).collect(),
+            next_cursor: page.next_cursor,
+            watermark: page.watermark,
+        })
     }
 
     pub fn card(&self, id: &str) -> Result<Option<CardItem>, EngineError> {
-        Ok(self.store.card_detail(id.to_owned())?)
+        Ok(self
+            .store
+            .card_detail(id.to_owned())?
+            .map(definitions::render))
     }
 
     /// Workflows, newest first, each with the sentence of its active version.
@@ -279,6 +316,20 @@ fn workflow(row: WorkflowRow) -> WorkflowDetail {
             .map(|(_, definition)| workflows::outputs(definition))
             .unwrap_or_default(),
     }
+}
+
+/// `<prefix>-` and 16 hex digits drawn from the process's random hash keys, the clock and a
+/// counter, so two ids drawn in the same instant still differ.
+pub(crate) fn fresh_id(prefix: &str, now: SystemTime) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u128(
+        now.duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default(),
+    );
+    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    format!("{prefix}-{:016x}", hasher.finish())
 }
 
 fn diagnostic(path: &str, message: &str) -> Diagnostic {

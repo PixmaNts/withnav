@@ -1,0 +1,191 @@
+//! New workflows as the owner approves them: a persona proposes a definition, the engine stores it
+//! as one numbered version with a card, and the owner's answer to that card activates exactly
+//! that version or nothing.
+
+use assistant_api::web::{CardChange, CardItem, Diagnostic, KindRef};
+use assistant_core::definitions;
+use serde_json::Value;
+
+use super::{Engine, EngineError, fresh_id, workflows};
+use crate::cards::{Answer, AnswerOutcome, Answering, REFUSE, Surface};
+use crate::store::definitions::{Answered, ProposalIds, Proposed};
+use crate::store::views::{CardRecord, StoredChange};
+
+/// The most bytes a proposed definition may take. The supported subset fits in a few kilobytes;
+/// the bound keeps a runaway model output out of the writer.
+pub const MAX_DEFINITION_BYTES: usize = 64 * 1024;
+
+/// What a proposal did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Proposal {
+    /// The pending card of the proposed version. `reused` when the same definition already had
+    /// a pending card, which is returned unchanged.
+    Proposed {
+        card: Box<CardItem>,
+        version: u64,
+        reused: bool,
+    },
+    /// Refused, nothing stored: one diagnostic per problem, with its path and step id.
+    Invalid(Vec<Diagnostic>),
+}
+
+/// What the owner's answer to a card did. Every variant but [`CardAnswered::Missing`] and
+/// [`CardAnswered::UnknownOption`] carries the card as it is after the answer was processed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CardAnswered {
+    /// This answer is the card's answer; an approval of a change card activated its version.
+    Answered(Box<CardItem>),
+    /// The binding is not the card's: the owner saw another version. Nothing recorded.
+    Changed(Box<CardItem>),
+    /// The card was replaced or withdrawn before this answer.
+    Withdrawn(Box<CardItem>),
+    /// Already answered (the card says by whom and how), or expired, now included.
+    NotPending(Box<CardItem>),
+    /// The target gained an active version since the proposal: the card is withdrawn.
+    StaleBase(Box<CardItem>),
+    /// The stored version no longer validates or no longer matches the card: withdrawn.
+    Invalidated(Box<CardItem>),
+    UnknownOption,
+    Missing,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+impl Engine {
+    /// Propose `bytes`, the JSON text of a lang 1 workflow definition, as a new workflow. The
+    /// bytes go to the strict parser as they are: duplicate keys and fractional numbers are
+    /// refused there, never folded by an earlier decoding.
+    pub async fn propose_workflow(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
+        if bytes.len() > MAX_DEFINITION_BYTES {
+            return Ok(Proposal::Invalid(vec![Diagnostic {
+                code: "too_large".into(),
+                path: String::new(),
+                step_id: None,
+                message: format!("a definition takes at most {MAX_DEFINITION_BYTES} bytes"),
+            }]));
+        }
+        let now = self.clock.now();
+        let ids = ProposalIds {
+            change_id: fresh_id("change", now),
+            card_id: fresh_id("card", now),
+        };
+        let proposed = self
+            .store
+            .propose_workflow(bytes, ids, self.clock.clone(), self.rules.clone())
+            .await?;
+        match proposed {
+            Proposed::Invalid(errors) => Ok(Proposal::Invalid(errors)),
+            Proposed::Card {
+                card_id,
+                version,
+                reused,
+            } => Ok(Proposal::Proposed {
+                card: Box::new(self.card_after_write(&card_id)?),
+                version: u64::try_from(version)
+                    .map_err(|_| EngineError::Store("a negative version".into()))?,
+                reused,
+            }),
+        }
+    }
+
+    /// Answer card `card_id` with `option` (one of its options, or `refuse`), naming the binding
+    /// the owner was shown, from `surface`. The caller authenticated the owner.
+    pub async fn answer_card(
+        &self,
+        card_id: &str,
+        binding: &str,
+        option: &str,
+        surface: Surface,
+    ) -> Result<CardAnswered, EngineError> {
+        let answer = if option == REFUSE {
+            Answer::Refuse
+        } else {
+            Answer::Option(option.to_owned())
+        };
+        let answering = Answering {
+            card_id: card_id.to_owned(),
+            binding: binding.to_owned(),
+            answer,
+            surface,
+        };
+        let answered = self
+            .store
+            .answer_activating(answering, self.clock.clone())
+            .await?;
+        let card = || self.card_after_write(card_id).map(Box::new);
+        Ok(match answered {
+            Answered::Card(outcome) => match outcome {
+                AnswerOutcome::Accepted(_) => CardAnswered::Answered(card()?),
+                AnswerOutcome::AlreadyAnswered { .. } | AnswerOutcome::Expired => {
+                    CardAnswered::NotPending(card()?)
+                }
+                AnswerOutcome::Changed => CardAnswered::Changed(card()?),
+                AnswerOutcome::Withdrawn { .. } => CardAnswered::Withdrawn(card()?),
+                AnswerOutcome::UnknownOption => CardAnswered::UnknownOption,
+                AnswerOutcome::Missing => CardAnswered::Missing,
+                AnswerOutcome::InvalidClock => {
+                    return Err(EngineError::Store("the clock is out of range".into()));
+                }
+            },
+            Answered::StaleBase => CardAnswered::StaleBase(card()?),
+            Answered::Invalidated => CardAnswered::Invalidated(card()?),
+        })
+    }
+
+    fn card_after_write(&self, id: &str) -> Result<CardItem, EngineError> {
+        self.card(id)?
+            .ok_or_else(|| EngineError::Store("a written card could not be read back".into()))
+    }
+}
+
+/// A stored card as the API shows it: a change card carries its change, rendered from the stored
+/// version only when those bytes still hash to the digest the card is bound to.
+pub(super) fn render(record: CardRecord) -> CardItem {
+    let CardRecord { mut item, change } = record;
+    item.change = change.and_then(|change| change_view(&item, change));
+    item
+}
+
+fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
+    let (value, canonical) = definitions::parse(change.definition.as_bytes()).ok()?;
+    let digest = hex(&canonical.sha256);
+    if canonical.bytes != change.definition.as_bytes()
+        || digest != change.proposed_hash
+        || digest != change.stored_hash
+        || item.request["proposed_hash"] != digest.as_str()
+    {
+        return None;
+    }
+    let subscriptions: Vec<KindRef> = value["subscribe"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let (kind, version) = s["event"].as_str()?.rsplit_once('@')?;
+            Some(KindRef {
+                kind: kind.to_owned(),
+                version: version.parse().ok()?,
+            })
+        })
+        .collect();
+    Some(CardChange {
+        target_kind: change.target_kind,
+        target_id: change.target_id,
+        version: u64::try_from(change.version).ok()?,
+        base_version: change.base_version.and_then(|v| u64::try_from(v).ok()),
+        proposed_hash: change.proposed_hash,
+        rights_delta: item
+            .request
+            .get("rights_delta")
+            .cloned()
+            .unwrap_or(Value::Null),
+        affected_readers: vec![],
+        sentence: workflows::sentence(&value, &subscriptions),
+        definition: serde_json::to_string_pretty(&value).ok()?,
+    })
+}
+
+#[cfg(test)]
+mod tests;

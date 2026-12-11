@@ -64,7 +64,7 @@ async fn card_answer_is_bound_timed_and_single() {
         answer,
         surface,
     };
-    let answer = |a| cards::answer(&store, &clock, a);
+    let answer = |a| cards::answer(&store, Arc::new(clock.clone()), a);
     let wrong = "0".repeat(64);
     assert_eq!(
         answer(answering(&wrong, Answer::Refuse, Surface::Web))
@@ -112,11 +112,15 @@ async fn card_answer_is_bound_timed_and_single() {
         ..answering.clone()
     };
     assert_eq!(
-        cards::answer(&store, &clock, stale).await.unwrap(),
+        cards::answer(&store, Arc::new(clock.clone()), stale)
+            .await
+            .unwrap(),
         AnswerOutcome::Expired
     );
     assert_eq!(
-        cards::answer(&store, &clock, answering).await.unwrap(),
+        cards::answer(&store, Arc::new(clock.clone()), answering)
+            .await
+            .unwrap(),
         AnswerOutcome::Expired
     );
     assert!(!store.claim_card_application("c4".into(), 3).await.unwrap());
@@ -157,7 +161,10 @@ async fn card_deadline_follows_quiet_hours_and_withdrawal_is_final() {
     // answers and names its replacement, and cannot be replaced twice.
     let mut edited = step_card("c3", "r3");
     edited.request = serde_json::json!({"shown": "Pay EDF 90.00 EUR?"});
-    let replaced = cards::replace(&store, &clock, &rules(), "c2".into(), edited.clone()).await;
+    let (created_ms, expires_ms) = cards::deadline_ms(night, false, &DEFAULT, &PARIS).unwrap();
+    let replaced = store
+        .create_card(edited.clone(), Some("c2".into()), created_ms, expires_ms)
+        .await;
     assert!(matches!(replaced.unwrap(), CreateOutcome::Created { .. }));
     let answering = Answering {
         card_id: "c2".into(),
@@ -166,14 +173,18 @@ async fn card_deadline_follows_quiet_hours_and_withdrawal_is_final() {
         surface: Surface::Telegram,
     };
     assert_eq!(
-        cards::answer(&store, &clock, answering).await.unwrap(),
+        cards::answer(&store, Arc::new(clock.clone()), answering)
+            .await
+            .unwrap(),
         AnswerOutcome::Withdrawn {
             replaced_by: Some("c3".into())
         }
     );
     edited.request_id = "r4".into();
     edited.id = "c4".into();
-    let twice = cards::replace(&store, &clock, &rules(), "c2".into(), edited).await;
+    let twice = store
+        .create_card(edited, Some("c2".into()), created_ms, expires_ms)
+        .await;
     assert_eq!(twice.unwrap(), CreateOutcome::NotReplaceable);
     // A cancelled run withdraws its card, with no replacement.
     assert!(store.withdraw_card("c3".into()).await.unwrap());

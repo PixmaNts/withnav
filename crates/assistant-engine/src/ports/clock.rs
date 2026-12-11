@@ -23,6 +23,31 @@ pub trait Clock: Send + Sync {
     fn wait_until_monotonic(&self, deadline: Instant) -> Wait<'_>;
 }
 
+/// The machine's clocks: wall time from the system, monotonic time from [`Instant`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+
+    fn wait_until(&self, deadline: SystemTime) -> Wait<'_> {
+        let delay = deadline
+            .duration_since(SystemTime::now())
+            .unwrap_or_default();
+        Box::pin(tokio::time::sleep(delay))
+    }
+
+    fn monotonic_now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn wait_until_monotonic(&self, deadline: Instant) -> Wait<'_> {
+        Box::pin(tokio::time::sleep_until(deadline.into()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

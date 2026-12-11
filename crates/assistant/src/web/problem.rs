@@ -6,12 +6,17 @@ use axum::response::{IntoResponse, Response};
 
 /// A problem response: `application/problem+json`, never cached.
 pub(crate) fn problem(status: StatusCode, code: &str, errors: Vec<Diagnostic>) -> Response {
-    let body = Problem {
+    respond(Problem {
         status: status.as_u16(),
         title: status.canonical_reason().unwrap_or("Error").to_owned(),
         code: code.to_owned(),
         errors,
-    };
+        card: None,
+    })
+}
+
+fn respond(body: Problem) -> Response {
+    let status = StatusCode::from_u16(body.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = (
         status,
         serde_json::to_vec(&body).expect("a problem serializes"),

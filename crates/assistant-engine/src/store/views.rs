@@ -29,7 +29,31 @@ pub(crate) struct CardFilter {
 // runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
 // may renumber row ids of a table keyed by text; a renumbering would reorder pages.
 const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason";
-const CARD_COLUMNS: &str = "rowid,id,state,change_id,run_id,node_id,iteration,request,options,urgent,binding,created_at,expires_at,answered_at,answer,surface,replaced_by";
+const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.change_id,card.run_id,card.node_id,card.iteration,card.request,card.options,card.urgent,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,card.replaced_by,d.target_kind,d.target_id,d.proposed_version,d.base_version,d.proposed_hash,v.content_hash,v.definition";
+/// A change card's change and the version it proposes, joined on that exact version.
+const CARD_FROM: &str = "card
+     LEFT JOIN definition_change d ON d.id=card.change_id
+     LEFT JOIN definition_version v ON v.target_kind=d.target_kind AND v.target_id=d.target_id
+          AND v.version=d.proposed_version";
+
+/// A change card's change as stored; the engine renders it ([`CardRecord`]).
+#[derive(Clone, Debug)]
+pub(crate) struct StoredChange {
+    pub(crate) target_kind: String,
+    pub(crate) target_id: String,
+    pub(crate) version: i64,
+    pub(crate) base_version: Option<i64>,
+    pub(crate) proposed_hash: String,
+    pub(crate) stored_hash: String,
+    pub(crate) definition: String,
+}
+
+/// A card as stored, with its change for a change card.
+#[derive(Clone, Debug)]
+pub(crate) struct CardRecord {
+    pub(crate) item: CardItem,
+    pub(crate) change: Option<StoredChange>,
+}
 
 impl Store {
     pub(crate) fn task_page(&self, filter: TaskFilter) -> Result<Page<TaskItem>, StoreError> {
@@ -82,13 +106,13 @@ impl Store {
         })
     }
 
-    pub(crate) fn card_page(&self, filter: CardFilter) -> Result<Page<CardItem>, StoreError> {
+    pub(crate) fn card_page(&self, filter: CardFilter) -> Result<Page<CardRecord>, StoreError> {
         self.read(move |tx| {
             let rows = tx
                 .prepare(&format!(
-                    "SELECT {CARD_COLUMNS} FROM card
-                     WHERE (?1 IS NULL OR state=?1) AND (?2 IS NULL OR rowid<?2)
-                     ORDER BY rowid DESC LIMIT ?3"
+                    "SELECT {CARD_COLUMNS} FROM {CARD_FROM}
+                     WHERE (?1 IS NULL OR card.state=?1) AND (?2 IS NULL OR card.rowid<?2)
+                     ORDER BY card.rowid DESC LIMIT ?3"
                 ))?
                 .query_map(
                     params![filter.state, filter.after, i64::from(filter.limit) + 1],
@@ -99,10 +123,10 @@ impl Store {
         })
     }
 
-    pub(crate) fn card_detail(&self, id: String) -> Result<Option<CardItem>, StoreError> {
+    pub(crate) fn card_detail(&self, id: String) -> Result<Option<CardRecord>, StoreError> {
         self.read(move |tx| {
             tx.query_row(
-                &format!("SELECT {CARD_COLUMNS} FROM card WHERE id=?1"),
+                &format!("SELECT {CARD_COLUMNS} FROM {CARD_FROM} WHERE card.id=?1"),
                 [id],
                 card_item,
             )
@@ -206,7 +230,7 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
     })
 }
 
-fn card_item(row: &Row<'_>) -> rusqlite::Result<CardItem> {
+fn card_item(row: &Row<'_>) -> rusqlite::Result<CardRecord> {
     let change_id: Option<String> = row.get(3)?;
     let subject = match change_id {
         Some(change_id) => CardSubject::Change { change_id },
@@ -220,7 +244,19 @@ fn card_item(row: &Row<'_>) -> rusqlite::Result<CardItem> {
             }
         }
     };
-    Ok(CardItem {
+    let change = match row.get::<_, Option<String>>(17)? {
+        Some(target_kind) => Some(StoredChange {
+            target_kind,
+            target_id: row.get(18)?,
+            version: row.get(19)?,
+            base_version: row.get(20)?,
+            proposed_hash: row.get(21)?,
+            stored_hash: row.get(22)?,
+            definition: row.get(23)?,
+        }),
+        None => None,
+    };
+    let item = CardItem {
         id: row.get(1)?,
         state: row.get(2)?,
         subject,
@@ -234,7 +270,9 @@ fn card_item(row: &Row<'_>) -> rusqlite::Result<CardItem> {
         answer: row.get(14)?,
         surface: row.get(15)?,
         replaced_by: row.get(16)?,
-    })
+        change: None,
+    };
+    Ok(CardRecord { item, change })
 }
 
 #[cfg(test)]

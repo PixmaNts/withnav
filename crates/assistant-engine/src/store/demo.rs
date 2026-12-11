@@ -52,11 +52,10 @@ pub(crate) struct DemoWorkflow {
     pub(crate) kind_version: i64,
 }
 
-/// Everything a demo home holds besides its tasks: the event kinds (each at its version), the
-/// personas workflows link to, and the demonstration workflows.
+/// Everything a demo home holds besides its tasks: the event kinds (each at its version) and the
+/// demonstration workflows, whose personas are recorded with them.
 pub(crate) struct DemoCatalogue {
     pub(crate) kinds: Vec<(StoredDefinition, i64)>,
-    pub(crate) personas: Vec<String>,
     pub(crate) workflows: Vec<DemoWorkflow>,
 }
 
@@ -89,7 +88,7 @@ impl Policy for DemoPolicy {
 }
 
 impl Store {
-    /// Install the demonstration source, event kinds, personas and workflows that are not there
+    /// Install the demonstration source, event kinds and workflows (with their personas) not there
     /// yet, in one transaction; returns how many workflows it created. Each workflow is enabled
     /// at version 1, linked to its persona, and subscribed, without a condition, to its kind.
     pub(crate) async fn install_demo(&self, catalogue: DemoCatalogue) -> Result<usize, StoreError> {
@@ -105,15 +104,13 @@ impl Store {
                     params![kind.id, version, kind.hash, kind.text],
                 )?;
             }
-            for persona in &catalogue.personas {
-                tx.execute(
-                    "INSERT INTO persona(id,state) VALUES (?1,'enabled') ON CONFLICT(id) DO NOTHING",
-                    [persona],
-                )?;
-            }
             let mut created = 0;
             for workflow in &catalogue.workflows {
                 let definition = &workflow.definition;
+                tx.execute(
+                    "INSERT INTO persona(id,state) VALUES (?1,'enabled') ON CONFLICT(id) DO NOTHING",
+                    [&workflow.persona],
+                )?;
                 tx.execute(
                     "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
                      VALUES ('workflow',?1,1,?2,?3) ON CONFLICT DO NOTHING",

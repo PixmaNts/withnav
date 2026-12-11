@@ -45,7 +45,7 @@ struct Home {
 
 fn open(path: &Path, clock: &ControlledClock) -> Engine {
     let engine = Engine::open_with_clock(path, Arc::new(clock.clone())).unwrap();
-    engine.set_personas(crate::demo::PERSONAS);
+    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
     engine
 }
 

@@ -167,7 +167,6 @@ pub(crate) async fn seed(
                 super::invoices::KIND_VERSION,
             ),
         ],
-        personas: super::PERSONAS.iter().map(|p| (*p).to_owned()).collect(),
         workflows,
     };
     report.workflows_created = store.install_demo(catalogue).await?;
@@ -225,6 +224,13 @@ mod tests {
             (WORKFLOWS[1], "weekend_check", "weekend", "false"),
         ];
         assert_eq!(first.len(), 2);
+        // Only the seeded workflows' persona is recorded; any other comes with its activation.
+        let reader = rusqlite::Connection::open(&path).unwrap();
+        let personas: String = reader
+            .query_row("SELECT group_concat(id) FROM persona", [], |r| r.get(0))
+            .unwrap();
+        drop(reader);
+        assert_eq!(personas, "budget");
         for (run, (workflow, step, output, value)) in first.iter().zip(expected) {
             assert_eq!(run.run_id, format!("event:1:{workflow}"));
             assert_eq!(run.workflow_id, workflow);

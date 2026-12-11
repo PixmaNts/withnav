@@ -30,9 +30,6 @@ use crate::kanban::{CreateResult, CreateTask};
 pub mod invoices;
 pub mod workflows;
 
-/// The personas a demo home's workflows may link to: the host's conversational roster.
-pub(crate) const PERSONAS: [&str; 4] = ["coordinator", "budget", "ops", "shopper"];
-
 /// The label every demonstration task carries.
 pub const DEMO_LABEL: &str = "démo";
 

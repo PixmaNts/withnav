@@ -334,6 +334,22 @@ async fn a_task_workflow_needs_the_synthetic_kind_and_a_known_persona() {
             .unwrap(),
     );
     assert_eq!(found, ["unknown_persona"]);
+    // Without a roster (no host named its personas), no persona is known.
+    let lone = Engine::open_with_clock(
+        home.dir.path().join("other.db"),
+        Arc::new(home.clock.clone()),
+    )
+    .unwrap();
+    let mut valid = invoice_workflow("'Relevé'");
+    valid["subscribe"] = json!([]);
+    valid["outputs"] = json!({"ok": {"type": "boolean"}});
+    valid["steps"] = json!([{"id": "only", "output": {"ok": "True"}}]);
+    let found = codes(
+        lone.propose_workflow(serde_json::to_vec(&valid).unwrap())
+            .await
+            .unwrap(),
+    );
+    assert_eq!(found, ["unknown_persona"]);
 }
 
 // Given an invoice admitted by a process that stopped before running its workflow

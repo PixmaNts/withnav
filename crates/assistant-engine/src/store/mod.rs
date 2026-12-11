@@ -73,21 +73,13 @@ struct Job {
     operation: Operation,
 }
 
+#[derive(Default)]
 struct Metrics {
     transactions: AtomicU64,
     queue_jobs: AtomicU64,
     /// Write jobs accepted into the writer's queue, so a test can wait until a job is queued.
+    #[cfg(test)]
     enqueued: tokio::sync::watch::Sender<u64>,
-}
-
-impl Default for Metrics {
-    fn default() -> Self {
-        Self {
-            transactions: AtomicU64::new(0),
-            queue_jobs: AtomicU64::new(0),
-            enqueued: tokio::sync::watch::Sender::new(0),
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -219,6 +211,7 @@ impl Store {
             .send(job)
             .await
             .map_err(|_| StoreError::WriterStopped)?;
+        #[cfg(test)]
         self.metrics.enqueued.send_modify(|count| *count += 1);
         response.await.map_err(|_| StoreError::WriterStopped)?
     }

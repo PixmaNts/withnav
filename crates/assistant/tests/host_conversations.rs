@@ -1779,3 +1779,286 @@ const COORDINATOR_OFFERED: [&str; 6] = [
     "tasks_read",
     "workflows_read",
 ];
+
+/// One `task` row of engine.db, read with a connection of its own, apart from the engine.
+#[derive(Debug, PartialEq)]
+struct TaskRow {
+    id: String,
+    title: String,
+    state: String,
+    creator: (String, Option<String>),
+    assignee: (String, Option<String>),
+    due_at: Option<i64>,
+}
+
+fn task_rows(host: &Host) -> Vec<TaskRow> {
+    let db = rusqlite::Connection::open_with_flags(
+        host.dirs.data_dir.join("engine.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let mut statement = db
+        .prepare("SELECT id,title,state,creator_kind,creator_id,assignee_kind,assignee_id,due_at FROM task ORDER BY rowid")
+        .unwrap();
+    statement
+        .query_map([], |row| {
+            Ok(TaskRow {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                state: row.get(2)?,
+                creator: (row.get(3)?, row.get(4)?),
+                assignee: (row.get(5)?, row.get(6)?),
+                due_at: row.get(7)?,
+            })
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// The ids of the three demonstration tasks `seed-demo` writes.
+const DEMO_TASKS: [&str; 3] = ["demo-task-edf", "demo-task-insurance", "demo-task-parcel"];
+
+/// The owner's request the scripted model turns into a `task_create` call.
+fn create_edf() -> String {
+    format!(
+        "call task_create {}",
+        json!({"title": "Payer EDF", "category": "factures", "due_at": "2026-12-11"})
+    )
+}
+
+/// 2026-12-11 23:59 in Paris (UTC+1), in milliseconds: the due instant of [`create_edf`].
+const EDF_DUE_MS: i64 = 1_797_029_940_000;
+
+/// A host serving the Coordinator and the Shopper over the scripted model, whose permission
+/// flow asks `judge`.
+async fn engine_host(judge: support::Judge) -> Host {
+    let model = support::scripted_model_judging(Some(judge)).await;
+    let base = model.uri();
+    Host::serving(
+        model,
+        &base,
+        &[Persona::Coordinator, Persona::Shopper],
+        None,
+        None,
+        true,
+    )
+    .await
+}
+
+/// The one `tool.post_call` of `frames`, after no permission card.
+fn single_result(frames: &[Frame]) -> Value {
+    assert!(
+        payloads(frames, "permission.requested").is_empty(),
+        "{frames:?}"
+    );
+    let results = payloads(frames, "tool.post_call");
+    assert_eq!(results.len(), 1, "{frames:?}");
+    results[0].clone()
+}
+
+// Given the demo engine and a permission flow whose judge finds every call requested and
+//   read-only
+// When the owner's Coordinator conversation reads tasks, one task, workflows, runs and cards,
+//   then creates a task, then sends a creation naming its own creator, then one without a
+//   title, and creates again after a stop and resume
+// Then the reads return the engine's demo records with today's date and ask nothing; each
+//   valid creation adds exactly one todo row created by the coordinator, due at the end of the
+//   given day in Paris and listed by the tasks route; the forged creator and the missing title
+//   are refused with nothing written; the model is offered exactly the granted tools
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_reads_the_engine_and_creates_a_task() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let today = assistant_engine::local_today(SystemTime::now()).unwrap();
+
+    let tasks = single_result(&host.turn("coordinator", &id, "call tasks_read {}").await);
+    assert_eq!(tasks["status"], "ok", "{tasks}");
+    let text = tasks.to_string();
+    for demo in DEMO_TASKS {
+        assert!(text.contains(demo), "{demo}: {text}");
+    }
+    assert!(text.contains(&today), "{text}");
+    let one = single_result(
+        &host
+            .turn(
+                "coordinator",
+                &id,
+                r#"call tasks_read {"id": "demo-task-edf"}"#,
+            )
+            .await,
+    );
+    assert!(one.to_string().contains("Payer la facture EDF"), "{one}");
+    let workflows = single_result(
+        &host
+            .turn("coordinator", &id, "call workflows_read {}")
+            .await,
+    );
+    for workflow in assistant_engine::demo::workflows::WORKFLOWS {
+        assert!(workflows.to_string().contains(workflow), "{workflows}");
+    }
+    let runs = single_result(&host.turn("coordinator", &id, "call runs_read {}").await);
+    assert_eq!(runs["status"], "ok", "{runs}");
+    assert!(runs.to_string().contains("demo-releve-matin"), "{runs}");
+    let cards = single_result(&host.turn("coordinator", &id, "call cards_read {}").await);
+    assert!(cards.to_string().contains("demo-card-edf"), "{cards}");
+    assert_eq!(task_rows(&host).len(), 3, "reads write nothing");
+
+    let created = single_result(&host.turn("coordinator", &id, &create_edf()).await);
+    assert_eq!(created["status"], "ok", "{created}");
+    let rows = task_rows(&host);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    let row = &rows[3];
+    assert!(row.id.starts_with("task-"), "{row:?}");
+    assert!(created.to_string().contains(&row.id), "{created}");
+    assert_eq!(
+        (row.title.as_str(), row.state.as_str()),
+        ("Payer EDF", "todo")
+    );
+    assert_eq!(row.creator, ("persona".into(), Some("coordinator".into())));
+    assert_eq!(row.assignee, ("owner".into(), None));
+    assert_eq!(row.due_at, Some(EDF_DUE_MS));
+    let listed = json_body(host.read("/api/v1/tasks").await).await;
+    let item = &listed["items"][0];
+    assert_eq!(item["id"], row.id.as_str(), "{listed}");
+    assert_eq!(
+        item["creator"],
+        json!({"kind": "persona", "id": "coordinator"})
+    );
+    assert_eq!(item["due_at"], "2026-12-11T22:59:00Z");
+
+    let forged = format!(
+        "call task_create {}",
+        json!({"title": "Payer EDF", "category": "factures", "creator": "owner"})
+    );
+    let refused = single_result(&host.turn("coordinator", &id, &forged).await);
+    assert_eq!(refused["status"], "error", "{refused}");
+    assert!(refused.to_string().contains("creator"), "{refused}");
+    let untitled = format!("call task_create {}", json!({"category": "factures"}));
+    let refused = single_result(&host.turn("coordinator", &id, &untitled).await);
+    assert_eq!(refused["status"], "error", "{refused}");
+    assert!(refused.to_string().contains("title"), "{refused}");
+    assert_eq!(task_rows(&host).len(), 4, "refusals write nothing");
+
+    let path = "/api/v1/personas/coordinator/conversations";
+    let stopped = host
+        .owner("POST", &format!("{path}/{id}/stop"), json!({}))
+        .await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let resumed = host.owner("POST", path, json!({"resume": id})).await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    let again = single_result(&host.turn("coordinator", &id, &create_edf()).await);
+    assert_eq!(again["status"], "ok", "{again}");
+    assert_eq!(task_rows(&host).len(), 5);
+
+    for request in support::model_requests(&host.provider).await {
+        assert_eq!(support::offered(&request), COORDINATOR_OFFERED);
+    }
+    host.personas.close().await;
+}
+
+// Given a permission flow whose judge finds a task creation neither requested nor harmless
+// When the Coordinator's model calls task_create, the owner rejects the card, and then allows
+//   the next one
+// Then each call waits on a permission card with nothing written; the rejected call never runs
+//   and writes nothing; the allowed one writes exactly one row, created by the coordinator
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    for (decision, written) in [("reject", 3), ("allow_once", 4)] {
+        let frames = host.turn("coordinator", &id, &create_edf()).await;
+        let asked = payloads(&frames, "permission.requested");
+        assert_eq!(asked.len(), 1, "{frames:?}");
+        assert_eq!(asked[0]["tool"], "task_create");
+        assert!(payloads(&frames, "tool.post_call").is_empty(), "{frames:?}");
+        assert_eq!(task_rows(&host).len(), 3, "nothing before the answer");
+        let request = asked[0]["request_id"].as_str().unwrap();
+        let answered = host
+            .owner(
+                "POST",
+                &format!("/api/v1/personas/coordinator/conversations/{id}/permissions/{request}"),
+                json!({"decision": decision, "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
+            )
+            .await;
+        assert_eq!(answered.status(), StatusCode::OK);
+        // The asking turn yielded for the card; the one the answer resumes ends the exchange.
+        let after = host
+            .frames(&id, frames.last().unwrap().id, |f| {
+                f.kind() == Some("turn.end")
+                    && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+            })
+            .await;
+        assert_eq!(
+            payloads(&after, "permission.resolved").len(),
+            1,
+            "{after:?}"
+        );
+        // A rejected call never runs: the model reads the refusal, and no result is published.
+        let results = payloads(&after, "tool.post_call");
+        if decision == "reject" {
+            assert!(results.is_empty(), "{after:?}");
+        } else {
+            assert_eq!(results.len(), 1, "{after:?}");
+            assert_eq!(results[0]["status"], "ok", "{}", results[0]);
+        }
+        let rows = task_rows(&host);
+        assert_eq!(rows.len(), written, "{decision}: {rows:?}");
+    }
+    let rows = task_rows(&host);
+    assert_eq!(
+        rows[3].creator,
+        ("persona".into(), Some("coordinator".into()))
+    );
+    host.personas.close().await;
+}
+
+// Given a permission flow that would allow any requested call
+// When the Shopper's model calls task_create and tasks_read in a fresh conversation, and again
+//   after the conversation was stopped and resumed
+// Then every call is refused by the Shopper's policy before it runs, with no card, and
+//   engine.db keeps exactly its three demo tasks
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_shopper_cannot_reach_the_engine_tools() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let before = task_rows(&host);
+    let shopper = host.create_for("shopper").await;
+    for round in 0..2 {
+        if round == 1 {
+            let path = "/api/v1/personas/shopper/conversations";
+            let stopped = host
+                .owner("POST", &format!("{path}/{shopper}/stop"), json!({}))
+                .await;
+            assert_eq!(stopped.status(), StatusCode::OK);
+            let resumed = host.owner("POST", path, json!({"resume": shopper})).await;
+            assert_eq!(resumed.status(), StatusCode::OK);
+        }
+        let frames = host.turn("shopper", &shopper, &create_edf()).await;
+        assert_refused(&host, Persona::Shopper, &shopper, &frames, "task_create").await;
+        let frames = host.turn("shopper", &shopper, "call tasks_read {}").await;
+        assert_refused(&host, Persona::Shopper, &shopper, &frames, "tasks_read").await;
+        assert_eq!(task_rows(&host), before, "round {round}");
+    }
+    for request in support::model_requests(&host.provider).await {
+        let offered = support::offered(&request);
+        assert!(
+            offered
+                .iter()
+                .all(|t| !t.ends_with("_read") && t != "task_create"),
+            "{offered:?}"
+        );
+    }
+    host.personas.close().await;
+}

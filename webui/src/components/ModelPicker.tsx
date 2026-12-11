@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentEntry, ModelEntry } from "../api/types";
 import { windowSize } from "../lib/format";
 import { groupCatalog, shortName, type CatalogRow } from "../lib/catalog";
-import type { Chat } from "../session/useChat";
+import type { SessionChat } from "../session/useSessionChat";
 
 // The model picker popover: a session override of the active agent's model and
 // variant. Chat models only, grouped gateway › provider and collapsible, like
@@ -35,7 +35,7 @@ function detail(m: ModelEntry): string {
   return [m.name, variants, caps].filter(Boolean).join(" · ");
 }
 
-export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: Chat; onClose: () => void; onSwitchAgent: (id: string) => void }) {
+export function ModelPicker({ chat, onClose, onSwitchAgent }: { chat: SessionChat; onClose: () => void; onSwitchAgent: (id: string) => void }) {
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [tab, setTab] = useState(chat.agentId);

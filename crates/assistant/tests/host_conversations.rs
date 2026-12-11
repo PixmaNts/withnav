@@ -3,9 +3,11 @@
 //! limited to the Coordinator's workspace, behind the paired-owner classes. The model is a
 //! scripted local provider; every directory is temporary.
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use assistant::AssistantDirs;
+use assistant::grants::PersonaGrants;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
 use assistant::personas::Persona;
@@ -110,6 +112,28 @@ impl Host {
         global_mcp: Option<Value>,
         judged: bool,
     ) -> Self {
+        Self::serving_with(
+            provider,
+            base,
+            personas,
+            declarations,
+            global_mcp,
+            judged,
+            Arc::new(assistant::grants::SeededGrants),
+        )
+        .await
+    }
+
+    /// [`Host::serving`] whose persona services read their grants from `grants`.
+    async fn serving_with(
+        provider: MockServer,
+        base: &str,
+        personas: &[Persona],
+        declarations: Option<Value>,
+        global_mcp: Option<Value>,
+        judged: bool,
+        grants: Arc<dyn PersonaGrants>,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
         configure_provider(&dirs, base, judged);
@@ -129,7 +153,8 @@ impl Host {
         std::fs::write(demo::marker(&engine_db), "demo\n").unwrap();
         demo::seed(&engine_db, SystemTime::now()).await.unwrap();
         let engine = Engine::open(&engine_db).unwrap();
-        let personas = PersonaHost::start_only(&dirs, None, personas, &engine).unwrap();
+        let personas =
+            PersonaHost::start_with_grants(&dirs, None, personas, &engine, grants).unwrap();
         let conversations = Conversations::from_host(&personas);
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
@@ -1677,10 +1702,8 @@ async fn a_missing_or_program_declaration_runs_nothing() {
 
 // Given the Shopper, who is not granted `skill`, and the Coordinator's shipped skill on disk
 // When the Shopper's model calls `skill` for that skill
-// Then the call fails without a card or a decision, and no model request carries any of the
-//   skill's text. Today the harness answers a `skill` call before its tool ceiling (the skill is
-//   unknown in the Shopper's workspace), not with the ceiling's refusal; pinned here so the
-//   per-call gate that will refuse it by policy changes this test knowingly.
+// Then the host's gate refuses it by policy before any skill is looked up, without a card or a
+//   decision, and no model request carries any of the skill's text
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persona_without_skill_reads_no_skill_text() {
     let mcp = support::mcp_server().await;
@@ -1696,7 +1719,7 @@ async fn a_persona_without_skill_reads_no_skill_text() {
         &shopper,
         &frames,
         "skill",
-        "skill_unknown: no listed skill with id",
+        "tool 'skill' is refused by this session's host policy: not granted to shopper",
     )
     .await;
     let requests = support::model_requests(&host.provider).await;
@@ -2593,5 +2616,83 @@ async fn a_lasting_answer_to_an_unknown_request_is_once_only_where_writes_are_gr
         .await;
     }
     assert!(rules(&host).is_empty(), "{:?}", rules(&host));
+    host.personas.close().await;
+}
+
+/// Grants that the test revokes by exact name while a conversation runs.
+#[derive(Debug, Default)]
+struct Revocable(std::sync::Mutex<std::collections::BTreeSet<String>>);
+
+impl PersonaGrants for Revocable {
+    fn granted(&self, persona: Persona) -> Result<std::collections::BTreeSet<String>, String> {
+        let revoked = self.0.lock().unwrap();
+        Ok(persona
+            .granted()
+            .into_iter()
+            .filter(|name| !revoked.contains(name))
+            .collect())
+    }
+}
+
+// Given the Coordinator's task_create card waiting for the owner
+// When task_create is revoked from the Coordinator and the owner then allows the card once
+// Then the answer runs nothing: the model reads the host's refusal and engine.db keeps its three
+//   demo tasks; the next task_create is refused before any card
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_revoked_while_its_card_waits_runs_nothing() {
+    let model = support::scripted_model_judging(Some(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    }))
+    .await;
+    let base = model.uri();
+    let grants = Arc::new(Revocable::default());
+    let host = Host::serving_with(
+        model,
+        &base,
+        &[Persona::Coordinator],
+        None,
+        None,
+        true,
+        grants.clone(),
+    )
+    .await;
+    let id = host.create_for("coordinator").await;
+    let frames = host.turn("coordinator", &id, &create_edf()).await;
+    let asked = payloads(&frames, "permission.requested")[0].clone();
+    assert_eq!(asked["tool"], "task_create");
+    grants.0.lock().unwrap().insert("task_create".into());
+    let allowed = host.answer(&id, &asked, "allow_once").await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    let after = host
+        .frames(&id, frames.last().unwrap().id, |f| {
+            f.kind() == Some("turn.end")
+                && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+        })
+        .await;
+    let results = payloads(&after, "tool.post_call");
+    assert_eq!(results.len(), 1, "{after:?}");
+    assert_eq!(results[0]["status"], "error", "{}", results[0]);
+    assert!(
+        results[0]
+            .to_string()
+            .contains("not granted to coordinator"),
+        "{}",
+        results[0]
+    );
+    assert_eq!(task_rows(&host).len(), 3);
+    assert!(rules(&host).is_empty(), "{:?}", rules(&host));
+
+    let frames = host.turn("coordinator", &id, &create_edf()).await;
+    assert!(
+        payloads(&frames, "permission.requested").is_empty(),
+        "{frames:?}"
+    );
+    assert!(
+        payloads(&frames, "tool.post_call")[0]
+            .to_string()
+            .contains("not granted to coordinator")
+    );
+    assert_eq!(task_rows(&host).len(), 3);
     host.personas.close().await;
 }

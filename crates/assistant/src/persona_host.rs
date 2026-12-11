@@ -30,6 +30,7 @@ use withnav_harness::provider::openai::ClientCache;
 use withnav_harness::session::{NoHooks, Service, SessionConfig, SessionHooks, SessionId};
 
 use crate::dirs::AssistantDirs;
+use crate::grants::{PersonaGrants, SeededGrants};
 use crate::host::{HostError, PermissionAsk, answer_and_wait, send_and_wait};
 use crate::personas::{CONVERSATIONAL, Persona};
 
@@ -73,6 +74,8 @@ pub struct PersonaHost {
     coordinator_workspace: PathBuf,
     services: BTreeMap<&'static str, (Persona, Service)>,
     model: Option<String>,
+    /// Where every persona service's gate reads the persona's grants.
+    grants: Arc<dyn PersonaGrants>,
 }
 
 impl PersonaHost {
@@ -97,6 +100,18 @@ impl PersonaHost {
         model: Option<String>,
         personas: &[Persona],
         engine: &Engine,
+    ) -> Result<Self, HostError> {
+        Self::start_with_grants(dirs, model, personas, engine, Arc::new(SeededGrants))
+    }
+
+    /// [`PersonaHost::start_only`] with the persona grants read from `grants` at each action
+    /// instead of the seeded ones.
+    pub fn start_with_grants(
+        dirs: &AssistantDirs,
+        model: Option<String>,
+        personas: &[Persona],
+        engine: &Engine,
+        grants: Arc<dyn PersonaGrants>,
     ) -> Result<Self, HostError> {
         dirs.create()?;
         // A proposed workflow links to one of the host's conversational personas, whichever of
@@ -131,7 +146,14 @@ impl PersonaHost {
                 persona.id(),
                 (
                     persona,
-                    start_persona(dirs, &root, persona, Arc::clone(&cache), hooks)?,
+                    start_persona(
+                        dirs,
+                        &root,
+                        persona,
+                        Arc::clone(&grants),
+                        Arc::clone(&cache),
+                        hooks,
+                    )?,
                 ),
             );
         }
@@ -140,6 +162,7 @@ impl PersonaHost {
             coordinator_workspace,
             services,
             model,
+            grants,
         })
     }
 
@@ -153,7 +176,7 @@ impl PersonaHost {
 
     /// The composition `persona`'s sessions run with.
     pub fn composition(&self, persona: Persona) -> Arc<HostComposition> {
-        service_composition(persona)
+        service_composition(persona, Arc::clone(&self.grants))
     }
 
     /// Continues `persona`'s conversation `session` (a new one when `None`, or when it is no
@@ -258,6 +281,7 @@ fn start_persona(
     dirs: &AssistantDirs,
     root: &std::path::Path,
     persona: Persona,
+    grants: Arc<dyn PersonaGrants>,
     cache: Arc<ClientCache>,
     hooks: Arc<dyn SessionHooks>,
 ) -> Result<Service, HostError> {
@@ -265,7 +289,7 @@ fn start_persona(
         history_db: root.join(format!("{}.db", persona.id())),
         ..dirs.session_config()
     };
-    crate::persona_mcp::start_service(config, Some(persona), cache, hooks)
+    crate::persona_mcp::start_service(config, Some(persona), grants, cache, hooks)
 }
 
 /// The skills the Coordinator loads, by id, with their text. Embedded in the binary and written
@@ -387,8 +411,11 @@ fn validate_coordinator_skills(
 /// alias has the persona's own prompt; the contract and the tool ceiling belong to the service,
 /// so nothing of another persona or of the mail assistant comes with it. Sessions are always
 /// created as the persona's agent.
-pub(crate) fn service_composition(persona: Persona) -> Arc<HostComposition> {
-    let mut host = (*persona.composition()).clone();
+pub(crate) fn service_composition(
+    persona: Persona,
+    grants: Arc<dyn PersonaGrants>,
+) -> Arc<HostComposition> {
+    let mut host = (*persona.composition(grants)).clone();
     if let Some(agents) = &host.agents {
         let own = agents
             .get(persona.id())
@@ -411,8 +438,9 @@ mod tests {
     #[test]
     fn each_service_composition_is_its_personas_alone() {
         for persona in CONVERSATIONAL {
-            let host = service_composition(persona);
-            let own = persona.composition();
+            let host = service_composition(persona, Arc::new(SeededGrants));
+            let own = persona.composition(Arc::new(SeededGrants));
+            assert!(host.gate.is_some());
             assert_eq!(host.contract, own.contract);
             assert_eq!(host.tools, own.tools);
             let agents = host.agents.as_ref().unwrap();

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use withnav_harness::agent::definitions::{
     AgentAccess, AgentDefinition, AgentId, AgentMode, AgentSource, Agents,
 };
-use withnav_harness::agent::host::{HostComposition, ToolCeiling};
+use withnav_harness::agent::host::{HostComposition, ToolCeiling, ToolGate};
 use withnav_harness::flows::profile::FlowProfile;
 
 /// The one primary agent sessions run as.
@@ -36,12 +36,12 @@ ask one question.";
 #[cfg(test)]
 const EDITOR_TRIGGERS: [&str; 4] = ["conversation", "diagnostics", "idle", "save"];
 
-/// The assistant's composition.
+/// The assistant's composition: no tool, and a gate that refuses every action.
 pub fn composition() -> Arc<HostComposition> {
-    Arc::new(HostComposition {
-        contract: Arc::from(CONTRACT),
-        tools: ToolCeiling::Only(BTreeSet::new()),
-        agents: Some(Arc::new(Agents::from_definitions([AgentDefinition {
+    compose(
+        CONTRACT,
+        ToolCeiling::Only(BTreeSet::new()),
+        Agents::from_definitions([AgentDefinition {
             id: AgentId::parse(AGENT).expect("a valid agent id"),
             description: "The owner's personal assistant".into(),
             mode: AgentMode::Primary,
@@ -51,11 +51,28 @@ pub fn composition() -> Arc<HostComposition> {
             access: AgentAccess::Full,
             source: AgentSource::Builtin,
             extra: Default::default(),
-        }]))),
+        }]),
+        crate::grants::GrantGate::tool_less(),
+    )
+}
+
+/// The one way the assistant builds a composition: no workspace instruction file, the
+/// assistant's flows and summary instructions, and a tool gate, which is required: no
+/// assistant session runs without its policy consulted before each action.
+pub(crate) fn compose(
+    contract: &str,
+    tools: ToolCeiling,
+    agents: Agents,
+    gate: Arc<dyn ToolGate>,
+) -> Arc<HostComposition> {
+    Arc::new(HostComposition {
+        contract: Arc::from(contract),
+        tools,
+        agents: Some(Arc::new(agents)),
         local_instructions: false,
         flows: flows(),
         summary_prompt: Arc::from(SUMMARY_PROMPT),
-        gate: None,
+        gate: Some(gate),
     })
 }
 
@@ -89,6 +106,7 @@ mod tests {
             assert!(!host.permits(tool), "{tool}");
         }
         assert!(!host.local_instructions);
+        assert!(host.gate.is_some());
         assert_eq!(&*host.contract, CONTRACT);
         let agents = host.agents.as_ref().expect("an explicit roster");
         assert!(agents.get(AGENT).is_some());

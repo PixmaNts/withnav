@@ -253,6 +253,7 @@ impl Assistant {
         let service = crate::persona_mcp::start_service(
             dirs.session_config(),
             None,
+            Arc::new(crate::grants::SeededGrants),
             Arc::new(ClientCache::new()),
             Arc::new(withnav_harness::session::NoHooks),
         )?;

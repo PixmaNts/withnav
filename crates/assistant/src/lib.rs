@@ -10,7 +10,8 @@
 //!   external observation.
 //! - [`persona_host`], [`persona_mcp`], [`personas`]: the Coordinator, Budget, Ops and Shopper,
 //!   each in its own session service; [`engine_tools`]: the Coordinator's reads of the engine
-//!   and its task creation.
+//!   and its task creation; [`grants`]: the tool gate that checks each of their actions against
+//!   the persona's grants.
 //! - [`mail`], [`mailbox`]: the read-only mail connectors (Thunderbird over MCP, a fixture
 //!   folder).
 
@@ -20,6 +21,7 @@ pub mod decision_flows;
 pub mod demo_home;
 pub mod dirs;
 pub mod engine_tools;
+pub mod grants;
 pub mod host;
 pub mod mail;
 pub mod mailbox;

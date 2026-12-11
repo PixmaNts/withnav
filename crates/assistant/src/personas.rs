@@ -13,6 +13,7 @@ use withnav_harness::agent::definitions::{
 };
 use withnav_harness::agent::host::{HostComposition, ToolCeiling};
 
+use crate::grants::{GrantGate, PersonaGrants};
 use crate::profile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -210,7 +211,9 @@ impl Persona {
             .collect()
     }
 
-    pub fn composition(self) -> Arc<HostComposition> {
+    /// This persona's composition, whose every action is checked against its grants as
+    /// `grants` reads them at that moment.
+    pub fn composition(self, grants: Arc<dyn PersonaGrants>) -> Arc<HostComposition> {
         let policy = self.policy();
         let prompt = if self == Persona::Extraction {
             policy.contract.to_owned()
@@ -228,15 +231,12 @@ impl Persona {
             source: AgentSource::Builtin,
             extra: Default::default(),
         }]);
-        Arc::new(HostComposition {
-            contract: Arc::from(policy.contract),
-            tools: ToolCeiling::Only(self.granted()),
-            agents: Some(Arc::new(agents)),
-            local_instructions: false,
-            flows: profile::flows(),
-            summary_prompt: Arc::clone(&profile::composition().summary_prompt),
-            gate: None,
-        })
+        profile::compose(
+            policy.contract,
+            ToolCeiling::Only(self.granted()),
+            agents,
+            GrantGate::persona(self, grants),
+        )
     }
 }
 
@@ -271,7 +271,8 @@ mod tests {
         let mut rosters = BTreeSet::new();
         for persona in personas {
             let policy = persona.policy();
-            let host = persona.composition();
+            let host = persona.composition(Arc::new(crate::grants::SeededGrants));
+            assert!(host.gate.is_some());
             assert!(contracts.insert(policy.contract));
             let agents = host.agents.as_ref().unwrap();
             assert!(agents.get(policy.agent_id).is_some());
@@ -357,7 +358,7 @@ mod tests {
 
     #[test]
     fn extraction_is_strictly_toolless() {
-        let host = Persona::Extraction.composition();
+        let host = Persona::Extraction.composition(Arc::new(crate::grants::SeededGrants));
         assert_eq!(host.tools, ToolCeiling::Only(BTreeSet::new()));
         for name in ["read", "fetch", "ask", "task", "write", "edit", "bash"] {
             assert!(!host.permits(name));

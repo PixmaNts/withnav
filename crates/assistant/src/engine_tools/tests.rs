@@ -1,5 +1,6 @@
 use super::*;
 use crate::personas::PERSONAS;
+use std::sync::Arc;
 use withnav_harness::agent::host::ToolCeiling;
 
 fn session(workspace: &Path, editor: bool) -> StartedSession {
@@ -39,7 +40,9 @@ fn writes_reach_only_the_owners_conversations() {
 #[test]
 fn only_the_coordinator_is_granted_the_engine_tools() {
     for policy in PERSONAS {
-        let host = policy.persona.composition();
+        let host = policy
+            .persona
+            .composition(Arc::new(crate::grants::SeededGrants));
         for name in READS.into_iter().chain(WRITES) {
             assert_eq!(
                 host.permits(name),
@@ -49,7 +52,10 @@ fn only_the_coordinator_is_granted_the_engine_tools() {
             );
         }
     }
-    let ToolCeiling::Only(names) = &Persona::Coordinator.composition().tools else {
+    let ToolCeiling::Only(names) = &Persona::Coordinator
+        .composition(Arc::new(crate::grants::SeededGrants))
+        .tools
+    else {
         panic!("the Coordinator has an exact ceiling");
     };
     assert!(!names.contains("task"));

@@ -19,6 +19,7 @@ use withnav_harness::mcp::config::ToolScope;
 use withnav_harness::provider::openai::ClientCache;
 use withnav_harness::session::{Service, SessionConfig, SessionHooks};
 
+use crate::grants::PersonaGrants;
 use crate::personas::{McpGrant, Persona};
 use crate::{HostError, profile};
 
@@ -134,15 +135,16 @@ fn declarations(text: &str) -> Result<serde_json::Map<String, Value>, String> {
 pub fn start_service(
     config: SessionConfig,
     persona: Option<Persona>,
+    grants: Arc<dyn PersonaGrants>,
     cache: Arc<ClientCache>,
     hooks: Arc<dyn SessionHooks>,
 ) -> Result<Service, HostError> {
     // A persona's roster also names the default agent of the shared config.json, which every
     // service checks before starting a session; see `persona_host::service_composition`.
-    let host = persona.map_or_else(
-        profile::composition,
-        crate::persona_host::service_composition,
-    );
+    let host = match persona {
+        Some(persona) => crate::persona_host::service_composition(persona, grants),
+        None => profile::composition(),
+    };
     let scope = match persona {
         Some(persona) => scope(&config.config_dir, persona.policy().mcp)?,
         None => ToolScope::default(),

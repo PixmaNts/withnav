@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
-import { ArrowClockwiseIcon, CloudSlashIcon, LinkSimpleIcon, PlugsIcon, SignOutIcon, KanbanIcon } from "@phosphor-icons/react"
+import { ArrowClockwiseIcon, CheckIcon, CloudSlashIcon, LinkSimpleIcon, PlugsIcon, SignOutIcon, KanbanIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { ITEMS, Page, useScreen, type ScreenId } from "../app"
 import { Callout, H1, H2, Loading, Observed, Pill, plural } from "../ui"
-import { EngineError, closed, listCards, listTasks, logout, shown, type EngineCard, type EngineTask } from "./api"
+import { EngineError, closed, finishTask, listCards, listTasks, logout, shown, type EngineCard, type EngineTask } from "./api"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 
@@ -34,11 +34,12 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
       setLoad((l) => (l.status === "ready" ? { ...l, error: describe(e) } : { status: "error", error: describe(e) }))
     } finally { setBusy(false) }
   }, [onSignedOut])
+  // Read again on every screen change too: a task the Coordinator just created shows when Tasks opens.
   useEffect(() => {
     void refresh()
     const timer = setInterval(() => void refresh(), POLL_MS)
     return () => clearInterval(timer)
-  }, [refresh])
+  }, [refresh, screen])
   const label = ITEMS.find((i) => i.id === screen)!.label
   useEffect(() => { document.title = `${label} — Assistant WithNav` }, [label])
   const signOut = async () => {
@@ -70,7 +71,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
           <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
         </header>
         <aside aria-label="Mode" className="shrink-0 border-b bg-tint/60 px-4 py-1.5 text-meta max-[760px]:px-3">
-          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Tâches, cartes et workflows viennent de engine.db, en lecture seule depuis cette page. Les conversations avec les personas sont actives : choisissez le persona à côté de Nouvelle conversation ; il répond, et ses demandes d’autorisation se règlent ici.</p>
+          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Tâches, cartes et workflows viennent de engine.db. Depuis cette page, vous pouvez terminer une tâche ; les cartes et les workflows sont en lecture seule. Les conversations avec les personas sont actives : choisissez le persona à côté de Nouvelle conversation ; il répond, et ses demandes d’autorisation se règlent ici.</p>
         </aside>
         <main id="contenu" ref={main} tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 flex-1 flex-col overflow-auto outline-none">
           <Screen screen={screen} load={load} retry={() => void refresh()} onSignedOut={onSignedOut} />
@@ -126,7 +127,7 @@ function Screen({ screen, load, retry, onSignedOut }: { screen: ScreenId; load: 
       </div>
     </Page>
   )
-  return screen === "taches" ? <EngineTasks data={load.data} /> : <EngineToday data={load.data} />
+  return screen === "taches" ? <EngineTasks data={load.data} reread={retry} onSignedOut={onSignedOut} /> : <EngineToday data={load.data} />
 }
 
 const NOT_WIRED: Record<"mails", string> = {
@@ -162,13 +163,21 @@ function assigneeFr(t: EngineTask) {
   return t.assignee.id ?? t.assignee.kind
 }
 
+/** Who created a task: you, a persona by its id, a workflow through its persona, or the engine itself. */
+function creatorFr(t: EngineTask) {
+  if (t.creator.kind === "owner") return "vous"
+  if (t.creator.kind === "persona") return t.creator.id ?? "un persona"
+  if (t.creator.kind === "workflow") return t.creator.id ? `un workflow (${t.creator.id})` : "un workflow"
+  return "le moteur"
+}
+
 /** A title from outside data is quoted as an observation, never shown as an instruction. */
 function Title({ task }: { task: EngineTask }) {
   if (task.provenance === "external") return <Observed label="Titre lu dans une source externe" compact>{task.title}</Observed>
   return <h3 className="m-0 font-medium [overflow-wrap:anywhere]">{task.title}</h3>
 }
 
-function EngineTaskCard({ task }: { task: EngineTask }) {
+function EngineTaskCard({ task, onFinish }: { task: EngineTask; onFinish?: (task: EngineTask) => void }) {
   const due = dateFr(task.due_at)
   return (
     <article aria-label={task.title} className="flex flex-col gap-1.5 rounded-xl border bg-card p-3">
@@ -179,7 +188,12 @@ function EngineTaskCard({ task }: { task: EngineTask }) {
       </div>
       <Title task={task} />
       {task.description && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">{task.description}</p>}
-      <p className="m-0 text-meta text-muted-foreground">Pour {assigneeFr(task)}{due && <> · échéance {due}</>}</p>
+      <p className="m-0 text-meta text-muted-foreground">Pour {assigneeFr(task)} · créée par {creatorFr(task)}{due && <> · échéance {due}</>}</p>
+      {onFinish && !closed(task) && (
+        <Button variant="outline" size="sm" className="self-start" aria-label={`Terminer « ${task.title} »`} onClick={() => onFinish(task)}>
+          <CheckIcon aria-hidden />Terminer
+        </Button>
+      )}
     </article>
   )
 }
@@ -225,12 +239,26 @@ function EngineToday({ data }: { data: Data }) {
   )
 }
 
-function EngineTasks({ data }: { data: Data }) {
+function EngineTasks({ data, reread, onSignedOut }: { data: Data; reread: () => void; onSignedOut: () => void }) {
   const open = data.tasks.filter((t) => !closed(t))
   const done = data.tasks.filter(closed)
+  const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null)
+  const finish = async (task: EngineTask) => {
+    try {
+      await finishTask(task)
+      setNotice({ text: `« ${task.title} » est terminée.`, bad: false })
+    } catch (e) {
+      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
+      setNotice(e instanceof EngineError && e.code === "task_changed"
+        ? { text: `« ${task.title} » a changé depuis la dernière lecture : le tableau a été relu, vérifiez-la avant de la terminer.`, bad: true }
+        : { text: `« ${task.title} » n’a pas pu être terminée : ${describe(e)}.`, bad: true })
+    }
+    reread()
+  }
   return (
     <Page wide>
-      <H1 sub="Le tableau des tâches du moteur, de la plus récente à la plus ancienne. Lecture seule pour l’instant.">Tâches</H1>
+      <H1 sub="Le tableau des tâches du moteur, de la plus récente à la plus ancienne. Terminer une tâche la ferme pour tout le monde.">Tâches</H1>
+      {notice && <p role="status" className={cn("m-0 [overflow-wrap:anywhere]", notice.bad ? "text-destructive" : "text-muted-foreground")}>{notice.text}</p>}
       {data.tasks.length === 0 ? (
         <Empty className="border">
           <EmptyHeader>
@@ -241,7 +269,7 @@ function EngineTasks({ data }: { data: Data }) {
         </Empty>
       ) : (
         <div className="grid items-start gap-4 @3xl:grid-cols-2">
-          <Column id="e-col-open" title="Ouvertes" tasks={open} />
+          <Column id="e-col-open" title="Ouvertes" tasks={open} onFinish={(t) => void finish(t)} />
           <Column id="e-col-done" title="Closes" tasks={done} />
         </div>
       )}
@@ -249,12 +277,12 @@ function EngineTasks({ data }: { data: Data }) {
   )
 }
 
-function Column({ id, title, tasks }: { id: string; title: string; tasks: EngineTask[] }) {
+function Column({ id, title, tasks, onFinish }: { id: string; title: string; tasks: EngineTask[]; onFinish?: (task: EngineTask) => void }) {
   return (
     <section aria-labelledby={id} className="flex min-w-0 flex-col gap-2 rounded-xl bg-muted/50 p-2">
       <h2 id={id} className="m-0 flex items-baseline gap-2 px-1.5 pt-1 font-heading font-semibold">{title}<span className="num text-meta font-normal text-muted-foreground">{tasks.length}</span></h2>
       {tasks.length === 0 ? <p className="m-0 rounded-lg border border-dashed px-3 py-4 text-center text-meta text-muted-foreground">Aucune.</p>
-        : <ul className="m-0 flex list-none flex-col gap-2 p-0">{tasks.map((t) => <li key={t.id}><EngineTaskCard task={t} /></li>)}</ul>}
+        : <ul className="m-0 flex list-none flex-col gap-2 p-0">{tasks.map((t) => <li key={t.id}><EngineTaskCard task={t} onFinish={onFinish} /></li>)}</ul>}
     </section>
   )
 }

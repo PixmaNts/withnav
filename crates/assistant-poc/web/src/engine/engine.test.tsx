@@ -247,6 +247,49 @@ describe("engine host", () => {
     expect(screen.getByText("Terminée")).toBeTruthy()
   })
 
+  it("says who created each task and reads the board again when Tasks opens", async () => {
+    serve(engineHost({ paired: true }))
+    await open("taches")
+    expect(await screen.findByText(/créée par shopper/)).toBeTruthy()
+    expect(screen.getByText(/créée par un workflow \(budget\)/)).toBeTruthy()
+    const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/tasks?")).length
+    const before = reads()
+    await act(async () => { location.hash = "aujourdhui"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
+    await act(async () => { location.hash = "taches"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
+    await settle()
+    expect(reads()).toBeGreaterThanOrEqual(before + 2)
+  })
+
+  it("marks an open task done at its revision with the CSRF header, then reads the board again", async () => {
+    const host = engineHost({ paired: true })
+    serve((c) => (c.method === "POST" && c.path === "/api/v1/tasks/demo-task-edf/done" ? { status: 200, body: { ...TASKS[1], state: "done", revision: 1 } } : host(c)))
+    await open("taches")
+    const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/tasks?")).length
+    // A closed task offers no button.
+    expect(screen.queryByRole("button", { name: "Terminer « Classer les relevés »" })).toBeNull()
+    const before = reads()
+    fireEvent.click(await screen.findByRole("button", { name: "Terminer « Payer la facture EDF de décembre (82,00 €) »" }))
+    expect(await screen.findByText("« Payer la facture EDF de décembre (82,00 €) » est terminée.")).toBeTruthy()
+    const posts = calls.filter((c) => c.method === "POST")
+    expect(posts.map((c) => c.path)).toEqual(["/api/v1/tasks/demo-task-edf/done"])
+    expect(posts[0].headers["x-assistant-request"]).toBe("1")
+    expect(posts[0].headers["if-match"]).toBe('"0"')
+    expect(posts[0].body).toBeNull()
+    expect("authorization" in posts[0].headers).toBe(false)
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+  })
+
+  it("says a task that moved since the last read was not finished, and reads the board again", async () => {
+    const host = engineHost({ paired: true })
+    serve((c) => (c.method === "POST" && c.path.endsWith("/done") ? { status: 412, problem: "task_changed" } : host(c)))
+    await open("taches")
+    const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/tasks?")).length
+    const before = reads()
+    fireEvent.click(await screen.findByRole("button", { name: "Terminer « Suivre le colis de la commande Fnac »" }))
+    expect(await screen.findByText(/a changé depuis la dernière lecture/)).toBeTruthy()
+    await waitFor(() => expect(reads()).toBeGreaterThan(before))
+  })
+
   it.each(["mails"])("shows %s as not wired yet, without data", async (hash) => {
     serve(engineHost({ paired: true }))
     await open(hash)

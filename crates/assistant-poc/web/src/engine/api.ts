@@ -161,6 +161,22 @@ function card(v: unknown): EngineCard | null {
 export const listTasks = async () => (await all("/api/v1/tasks")).map(task).filter((t): t is EngineTask => t !== null)
 export const listCards = async () => (await all("/api/v1/cards")).map(card).filter((c): c is EngineCard => c !== null)
 
+/**
+ * The owner marks `task` done at the revision the page shows (If-Match), with the CSRF header; the browser adds the
+ * Origin. A task that moved since is refused with 412 task_changed and left as it was.
+ */
+export async function finishTask(task: EngineTask): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/tasks/${encodeURIComponent(task.id)}/done`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "x-assistant-request": "1", "if-match": `"${task.revision}"` },
+    })
+  } catch { throw new EngineError(null, null) }
+  if (!response.ok) throw new EngineError(response.status, await problemCode(response))
+}
+
 /** A terminal task state: done, failure or cancelled. */
 export const closed = (t: EngineTask) => t.state === "done" || t.state === "failure" || t.state === "cancelled"
 

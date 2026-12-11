@@ -11,9 +11,12 @@ use std::path::{Path, PathBuf};
 use withnav_harness::agent::instructions::RulesRoots;
 use withnav_harness::session::SessionConfig;
 
-/// The folder name of the assistant's per-user directories (`~/.config/withnav-assistant`,
-/// `~/.local/share/withnav-assistant` on Linux).
-pub const APP_NAME: &str = "withnav-assistant";
+/// The folder name of the assistant's per-user directories (`~/.config/assistant`,
+/// `~/.local/share/assistant` on Linux).
+pub const APP_NAME: &str = "assistant";
+
+/// The optional file, in the configuration directory, that moves the persona folders.
+pub const SETTINGS_FILE: &str = "assistant.json";
 
 /// The conversation database, in the data directory.
 pub const HISTORY_DB: &str = "assistant.db";
@@ -28,6 +31,8 @@ pub enum DirsError {
     WithNavOverlap { path: PathBuf, withnav: PathBuf },
     #[error("{path} is ambiguous ({reason}); give a plain absolute path without '..'")]
     Ambiguous { path: PathBuf, reason: String },
+    #[error("invalid {path}: {reason}")]
+    Settings { path: PathBuf, reason: String },
     #[error("cannot create {path}: {source}")]
     Create {
         path: PathBuf,
@@ -35,40 +40,95 @@ pub enum DirsError {
     },
 }
 
-/// The assistant's configuration and data directories, and the folder its sessions work in.
+/// The assistant's configuration and data directories, where its personas are defined and
+/// where each of them works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssistantDirs {
-    /// `models.json`, `auth.json`, `config.json`.
+    /// `models.json`, `auth.json`, `config.json`, `assistant.json`.
     pub config_dir: PathBuf,
-    /// The conversation database, secrets, permission rules, captures and logs.
+    /// The conversation databases, secrets, permission rules, captures and logs.
     pub data_dir: PathBuf,
-    /// The working folder of every session: the assistant's own, never a project checkout.
+    /// The working folder of the tool-less profile's sessions (`ask`, mail extraction), never a
+    /// persona's.
     pub workspace: PathBuf,
+    /// The persona definitions (`<id>.json`) and each persona's shipped skills
+    /// (`<id>/.agents/skills`): configuration, which no persona session works in.
+    pub personas_dir: PathBuf,
+    /// Where a persona works when its definition names no `root`: `<persona_roots>/<id>`.
+    pub persona_roots: PathBuf,
 }
 
 impl AssistantDirs {
-    /// Everything under one folder: `<home>/config`, `<home>/data` and `<home>/data/workspace`.
+    /// Everything under one folder: `<home>/config` (its definitions in `config/personas`),
+    /// `<home>/data` and the personas' working folders in `<home>/personas`.
     pub fn under(home: &Path) -> Result<Self, DirsError> {
         if !home.is_absolute() {
             return Err(DirsError::Relative(home.to_path_buf()));
         }
+        let config_dir = home.join("config");
         let data_dir = home.join("data");
         Ok(Self {
-            config_dir: home.join("config"),
+            personas_dir: config_dir.join("personas"),
+            persona_roots: home.join("personas"),
             workspace: data_dir.join("workspace"),
+            config_dir,
             data_dir,
         })
     }
 
-    /// The current user's directories for [`APP_NAME`].
+    /// The current user's directories for [`APP_NAME`], the definitions in
+    /// `<config>/personas` and the working folders in `~/.assistant`.
     pub fn user() -> Result<Self, DirsError> {
         let dirs = directories::ProjectDirs::from("", "", APP_NAME).ok_or(DirsError::NoHome)?;
+        let home = directories::BaseDirs::new().ok_or(DirsError::NoHome)?;
+        let config_dir = dirs.config_dir().to_path_buf();
         let data_dir = dirs.data_dir().to_path_buf();
         Ok(Self {
-            config_dir: dirs.config_dir().to_path_buf(),
+            personas_dir: config_dir.join("personas"),
+            persona_roots: home.home_dir().join(".assistant"),
             workspace: data_dir.join("workspace"),
+            config_dir,
             data_dir,
         })
+    }
+
+    /// These directories with the persona folders `<config>/assistant.json` sets, when it
+    /// exists: `{"personas_dir": "<absolute path>", "persona_roots": "<absolute path>"}`, both
+    /// optional, no other field. An unreadable or invalid file refuses the start.
+    pub fn configured(mut self) -> Result<Self, DirsError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Settings {
+            personas_dir: Option<PathBuf>,
+            persona_roots: Option<PathBuf>,
+        }
+        let path = self.config_dir.join(SETTINGS_FILE);
+        let invalid = |reason: String| DirsError::Settings {
+            path: path.clone(),
+            reason,
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(self),
+            Err(error) => return Err(invalid(error.to_string())),
+        };
+        let settings: Settings = serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
+        for (field, value, slot) in [
+            ("personas_dir", settings.personas_dir, &mut self.personas_dir),
+            (
+                "persona_roots",
+                settings.persona_roots,
+                &mut self.persona_roots,
+            ),
+        ] {
+            if let Some(value) = value {
+                if !value.is_absolute() {
+                    return Err(invalid(format!("{field} must be an absolute path")));
+                }
+                *slot = value;
+            }
+        }
+        Ok(self)
     }
 
     /// Refuses a directory equal to, inside or containing one of `withnav`'s.
@@ -86,7 +146,13 @@ impl AssistantDirs {
             theirs.push((other.clone(), other.clone()));
             theirs.push((resolve(other)?, other.clone()));
         }
-        for path in [&self.config_dir, &self.data_dir, &self.workspace] {
+        for path in [
+            &self.config_dir,
+            &self.data_dir,
+            &self.workspace,
+            &self.personas_dir,
+            &self.persona_roots,
+        ] {
             let resolved = resolve(path)?;
             for ours in [path, &resolved] {
                 for (other, named) in &theirs {
@@ -104,27 +170,71 @@ impl AssistantDirs {
 
     /// [`Self::check_apart_from`] WithNav's configured directories on this machine.
     pub fn check_apart_from_withnav(&self) -> Result<(), DirsError> {
-        let withnav: Vec<PathBuf> = [
-            withnav_harness::provider::dirs::config_dir(),
-            withnav_harness::provider::dirs::data_dir(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        self.check_apart_from(&withnav)
+        self.check_apart_from(&withnav_dirs())
     }
 
-    /// Creates the three directories, private to the user on Unix.
+    /// Why `root` cannot be a persona's working folder, if it cannot: it is equal to, inside or
+    /// containing the configuration, data or definitions folder, one of `withnav`'s directories
+    /// or one of `others` (the other personas' roots), or it lies inside a Git checkout, where
+    /// the harness's skill discovery would climb into the checkout's own files. Compared as
+    /// written and resolved, as [`Self::check_apart_from`] does.
+    pub fn root_refusal(
+        &self,
+        root: &Path,
+        others: &[&Path],
+        withnav: &[PathBuf],
+    ) -> Result<Option<String>, DirsError> {
+        let resolved = resolve(root)?;
+        let mut taken: Vec<(PathBuf, String)> = Vec::new();
+        for (path, what) in [
+            (&self.config_dir, "the assistant's configuration"),
+            (&self.data_dir, "the assistant's data"),
+            (&self.personas_dir, "the persona definitions"),
+        ] {
+            taken.push((path.clone(), format!("{what} {}", path.display())));
+        }
+        for path in withnav {
+            taken.push((path.clone(), format!("WithNav's {}", path.display())));
+        }
+        for path in others {
+            taken.push((
+                path.to_path_buf(),
+                format!("another persona's root {}", path.display()),
+            ));
+        }
+        for (path, named) in taken {
+            let theirs = [resolve(&path)?, path];
+            for ours in [root, resolved.as_path()] {
+                if theirs
+                    .iter()
+                    .any(|other| ours.starts_with(other) || other.starts_with(ours))
+                {
+                    return Ok(Some(format!("it overlaps {named}")));
+                }
+            }
+        }
+        if let Some(checkout) = resolved
+            .ancestors()
+            .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
+        {
+            return Ok(Some(format!(
+                "it is inside the Git checkout {}",
+                checkout.display()
+            )));
+        }
+        Ok(None)
+    }
+
+    /// Creates the configuration, data, workspace and definitions directories, private to the
+    /// user on Unix. The personas' roots are created once their definitions are checked.
     pub fn create(&self) -> Result<(), DirsError> {
-        for path in [&self.config_dir, &self.data_dir, &self.workspace] {
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            builder.create(path).map_err(|source| DirsError::Create {
-                path: path.clone(),
-                source,
-            })?;
+        for path in [
+            &self.config_dir,
+            &self.data_dir,
+            &self.workspace,
+            &self.personas_dir,
+        ] {
+            create_private(path)?;
         }
         Ok(())
     }
@@ -168,6 +278,29 @@ impl AssistantDirs {
     }
 }
 
+/// WithNav's configuration and data directories on this machine, as its overrides resolve them.
+pub fn withnav_dirs() -> Vec<PathBuf> {
+    [
+        withnav_harness::provider::dirs::config_dir(),
+        withnav_harness::provider::dirs::data_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Creates `path` and its missing parents, private to the user on Unix.
+pub(crate) fn create_private(path: &Path) -> Result<(), DirsError> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path).map_err(|source| DirsError::Create {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
 /// `path` with its longest existing ancestor canonicalized and the missing components appended.
 /// Refuses a relative path, a `..` component, and an existing part that cannot be resolved
 /// (permission denied, a dangling or looping symlink): none of them can be compared safely.
@@ -207,6 +340,7 @@ fn resolve(path: &Path) -> Result<PathBuf, DirsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// A fake user's WithNav directories, created under a temporary root.
     fn fake_withnav() -> (tempfile::TempDir, PathBuf, [PathBuf; 2]) {
@@ -277,7 +411,7 @@ mod tests {
         let (_root, base, withnav) = fake_withnav();
         for home in [
             base.join("home/elsewhere/../.local/share/withnav/assistant"),
-            base.join("home/.local/share/withnav-assistant/../withnav"),
+            base.join("home/.local/share/assistant/../withnav"),
             base.join("apart/../also-apart"),
         ] {
             assert!(
@@ -295,12 +429,17 @@ mod tests {
     #[test]
     fn a_plain_home_apart_is_accepted_and_private() {
         let (_root, base, withnav) = fake_withnav();
-        let dirs = AssistantDirs::under(&base.join("home/.local/share/withnav-assistant")).unwrap();
+        let dirs = AssistantDirs::under(&base.join("home/.local/share/assistant")).unwrap();
         dirs.check_apart_from(&withnav).unwrap();
         dirs.create().unwrap();
         dirs.check_apart_from(&withnav).unwrap();
         #[cfg(unix)]
-        for path in [&dirs.config_dir, &dirs.data_dir, &dirs.workspace] {
+        for path in [
+            &dirs.config_dir,
+            &dirs.data_dir,
+            &dirs.workspace,
+            &dirs.personas_dir,
+        ] {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "{}", path.display());
@@ -314,6 +453,8 @@ mod tests {
         assert_eq!(dirs.config_dir, home.join("config"));
         assert_eq!(dirs.data_dir, home.join("data"));
         assert_eq!(dirs.workspace, home.join("data").join("workspace"));
+        assert_eq!(dirs.personas_dir, home.join("config").join("personas"));
+        assert_eq!(dirs.persona_roots, home.join("personas"));
         let config = dirs.session_config();
         assert_eq!(config.history_db, home.join("data").join(HISTORY_DB));
         assert_eq!(
@@ -349,7 +490,73 @@ mod tests {
                 home.display()
             );
         }
-        let apart = AssistantDirs::under(&root.join(".local/share/withnav-assistant")).unwrap();
+        let apart = AssistantDirs::under(&root.join(".local/share/assistant")).unwrap();
         apart.check_apart_from(&withnav).unwrap();
+    }
+
+    // Given an assistant.json moving the definitions and the working folders, one with an
+    //   unknown field, one with a relative path, and none
+    // When the directories are configured
+    // Then the valid file moves both, the invalid ones refuse naming the file, and no file
+    //   keeps the defaults
+    #[test]
+    fn assistant_json_moves_the_persona_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = AssistantDirs::under(&root.path().join("home")).unwrap();
+        dirs.create().unwrap();
+        assert_eq!(dirs.clone().configured().unwrap(), dirs);
+        let file = dirs.config_dir.join(SETTINGS_FILE);
+        let moved = root.path().join("elsewhere");
+        std::fs::write(
+            &file,
+            json!({"personas_dir": moved.join("defs"), "persona_roots": moved.join("work")})
+                .to_string(),
+        )
+        .unwrap();
+        let configured = dirs.clone().configured().unwrap();
+        assert_eq!(configured.personas_dir, moved.join("defs"));
+        assert_eq!(configured.persona_roots, moved.join("work"));
+        assert_eq!(configured.config_dir, dirs.config_dir);
+        for bad in [
+            json!({"personas_dir": moved, "roots": moved}),
+            json!({"persona_roots": "relative/work"}),
+            json!(["not an object"]),
+        ] {
+            std::fs::write(&file, bad.to_string()).unwrap();
+            let error = dirs.clone().configured().unwrap_err().to_string();
+            assert!(error.contains(SETTINGS_FILE), "{error}");
+        }
+    }
+
+    // Given a home and the roots a persona could be given
+    // When each is checked
+    // Then a root apart from everything is accepted, and one overlapping the configuration,
+    //   the data, the definitions, WithNav, another root, or lying in a Git checkout is refused
+    #[test]
+    fn a_root_must_stand_apart() {
+        let (_root, base, withnav) = fake_withnav();
+        let dirs = AssistantDirs::under(&base.join("assistant")).unwrap();
+        let other = base.join("roots/budget");
+        let checkout = base.join("project");
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        let refusal = |root: PathBuf| {
+            dirs.root_refusal(&root, &[other.as_path()], &withnav)
+                .unwrap()
+        };
+        assert_eq!(refusal(base.join("roots/coordinator")), None);
+        assert_eq!(refusal(dirs.persona_roots.join("ops")), None);
+        for (root, said) in [
+            (dirs.config_dir.join("notes"), "configuration"),
+            (dirs.data_dir.clone(), "data"),
+            (dirs.personas_dir.join("budget"), "configuration"),
+            (base.join("assistant"), "configuration"),
+            (withnav[0].join("x"), "WithNav"),
+            (other.join("inner"), "another persona's root"),
+            (base.join("roots"), "another persona's root"),
+            (checkout.join("notes/budget"), "Git checkout"),
+        ] {
+            let why = refusal(root.clone()).unwrap_or_else(|| panic!("{}", root.display()));
+            assert!(why.contains(said), "{}: {why}", root.display());
+        }
     }
 }

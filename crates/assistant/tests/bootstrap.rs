@@ -112,15 +112,20 @@ fn default_directories_are_the_assistants_own() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         report["config_dir"],
-        json!(user.home.join(".config/withnav-assistant"))
+        json!(user.home.join(".config/assistant"))
     );
     assert_eq!(
+        report["personas_dir"],
+        json!(user.home.join(".config/assistant/personas"))
+    );
+    assert_eq!(report["persona_roots"], json!(user.home.join(".assistant")));
+    assert_eq!(
         report["data_dir"],
-        json!(user.home.join(".local/share/withnav-assistant"))
+        json!(user.home.join(".local/share/assistant"))
     );
     assert!(
         user.home
-            .join(".local/share/withnav-assistant/assistant.db")
+            .join(".local/share/assistant/assistant.db")
             .is_file()
     );
     user.assert_no_withnav_dir();

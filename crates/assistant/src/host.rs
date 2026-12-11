@@ -280,6 +280,8 @@ impl Assistant {
             "data_dir": config.data_dir,
             "history_db": config.history_db,
             "workspace": self.dirs.workspace,
+            "personas_dir": self.dirs.personas_dir,
+            "persona_roots": self.dirs.persona_roots,
             "models": {
                 "path": self.dirs.models_path(),
                 "present": self.dirs.models_path().is_file(),

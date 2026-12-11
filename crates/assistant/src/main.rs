@@ -11,8 +11,9 @@ use time::OffsetDateTime;
 #[derive(Debug, Parser)]
 #[command(name = "assistant", version)]
 struct Cli {
-    /// Keep configuration and data under this folder (`config/`, `data/`) instead of the user's
-    /// directories. `ASSISTANT_HOME` sets it too.
+    /// Keep configuration, data and the personas' working folders under this folder
+    /// (`config/`, `data/`, `personas/`) instead of the user's directories. `ASSISTANT_HOME`
+    /// sets it too; `config/assistant.json` can still move the persona folders.
     #[arg(long, global = true)]
     home: Option<PathBuf>,
     #[command(subcommand)]
@@ -62,10 +63,11 @@ enum Commands {
 
 fn dirs(home: Option<PathBuf>) -> anyhow::Result<AssistantDirs> {
     let home = home.or_else(|| std::env::var_os("ASSISTANT_HOME").map(PathBuf::from));
-    Ok(match home {
+    let dirs = match home {
         Some(home) => AssistantDirs::under(&std::path::absolute(home)?)?,
         None => AssistantDirs::user()?,
-    })
+    };
+    Ok(dirs.configured()?)
 }
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {

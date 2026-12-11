@@ -568,8 +568,16 @@ fn a_host_parses_an_agent_file_as_the_loader_does() {
 fn a_host_tells_a_written_mode_from_the_default() {
     let written = "---\ndescription: d\nmode: all\n---\nx";
     let absent = "---\ndescription: d\n---\nx";
-    assert!(AgentDefinition::header_keys(written).unwrap().contains("mode"));
-    assert!(!AgentDefinition::header_keys(absent).unwrap().contains("mode"));
+    assert!(
+        AgentDefinition::header_keys(written)
+            .unwrap()
+            .contains("mode")
+    );
+    assert!(
+        !AgentDefinition::header_keys(absent)
+            .unwrap()
+            .contains("mode")
+    );
     assert_eq!(
         AgentDefinition::from_file_text("d", written, AgentSource::Builtin)
             .unwrap()

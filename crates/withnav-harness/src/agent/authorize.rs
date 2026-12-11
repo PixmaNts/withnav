@@ -383,6 +383,19 @@ pub(super) async fn authorize(
     previous: Option<i64>,
     validated: bool,
 ) -> Authorized {
+    authorize_bound(actor, call, repeats, previous, validated, None).await
+}
+
+/// [`authorize`] for a call bound to `target`: the host's gate is asked about that target each
+/// time it is consulted during the decision.
+pub(super) async fn authorize_bound(
+    actor: &AgentActor,
+    call: &ToolCall,
+    repeats: usize,
+    previous: Option<i64>,
+    validated: bool,
+    target: Option<&std::path::Path>,
+) -> Authorized {
     let commands = if call.name == "bash" {
         shell::split(
             call.args
@@ -540,7 +553,8 @@ pub(super) async fn authorize(
                 update(actor, id, Outcome::Cancelled, None, None);
             }
             // The flows may have taken a while: a grant revoked meanwhile raises no card.
-            if let Some(message) = actor.gate_refusal(super::host::GatePoint::Admission, call, None)
+            if let Some(message) =
+                actor.gate_refusal(super::host::GatePoint::Admission, call, target)
             {
                 return Authorized::Refused(message);
             }
@@ -574,7 +588,8 @@ pub(super) async fn authorize(
             )
             .await;
             // Storing the question waited too: a grant revoked meanwhile closes it unasked.
-            if let Some(message) = actor.gate_refusal(super::host::GatePoint::Admission, call, None)
+            if let Some(message) =
+                actor.gate_refusal(super::host::GatePoint::Admission, call, target)
             {
                 if let Some(id) = request.decision_id {
                     update(actor, id, Outcome::Cancelled, None, None);
@@ -838,9 +853,10 @@ pub(super) async fn save_always(
     actor: &AgentActor,
     call: &crate::provider::ToolCall,
     always: &[RuleProposal],
+    target: Option<&std::path::Path>,
 ) -> Result<Vec<i64>, String> {
     // A lasting rule for a call the host refuses now is never written.
-    if let Some(message) = actor.gate_refusal(super::host::GatePoint::SaveRule, call, None) {
+    if let Some(message) = actor.gate_refusal(super::host::GatePoint::SaveRule, call, target) {
         return Err(message);
     }
     let rules: Vec<_> = always

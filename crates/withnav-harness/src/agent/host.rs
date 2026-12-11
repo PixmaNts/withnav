@@ -97,8 +97,12 @@ pub struct GateQuery<'a> {
     pub call_id: Option<&'a str>,
     pub tool: &'a str,
     pub args: &'a serde_json::Value,
-    /// The canonical target the permission decision resolved for a file tool or a search, at
-    /// [`GatePoint::Dispatch`]; `None` elsewhere.
+    /// The canonical target a file tool (`read`, `write`, `edit`) or a search (`grep`, `glob`)
+    /// is bound to before its decision: the same at [`GatePoint::Admission`],
+    /// [`GatePoint::SaveRule`] and [`GatePoint::Dispatch`], and the one its question names and
+    /// its approval runs on; a call whose path resolves to another file by then is refused.
+    /// `None` for any other tool, at the other points, and for a path with no single identity
+    /// (unresolvable, a directory for `read`/`write`/`edit`, or through a dangling link).
     pub target: Option<&'a Path>,
 }
 

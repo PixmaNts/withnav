@@ -578,6 +578,11 @@ async fn an_external_event_never_becomes_captain_evidence_even_after_replay() {
 #[derive(Debug, Default)]
 struct Gate {
     checks: std::sync::Mutex<Vec<(GatePoint, String, Option<String>)>>,
+    /// A link (at, to) the gate creates at its first admission check, as a concurrent change
+    /// during the decision would.
+    swap_link: std::sync::Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>,
+    /// The target each check was given, by call id.
+    targets: std::sync::Mutex<Vec<(GatePoint, String, Option<std::path::PathBuf>)>>,
     refused: std::sync::Mutex<std::collections::BTreeSet<String>>,
     only_at: std::sync::Mutex<Option<GatePoint>>,
     unavailable: std::sync::atomic::AtomicBool,
@@ -593,6 +598,17 @@ impl ToolGate for Gate {
             query.tool.to_owned(),
             query.call_id.map(str::to_owned),
         ));
+        self.targets.lock().unwrap().push((
+            query.point,
+            query.call_id.unwrap_or_default().to_owned(),
+            query.target.map(std::path::Path::to_path_buf),
+        ));
+        if query.point == GatePoint::Admission
+            && let Some((at, to)) = self.swap_link.lock().unwrap().take()
+        {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(to, at).unwrap();
+        }
         if self.unavailable.load(std::sync::atomic::Ordering::SeqCst) {
             return GateVerdict::Refuse("the grants cannot be read".into());
         }
@@ -2015,5 +2031,143 @@ async fn a_skill_always_reported_saved_is_stored_even_if_revoked_after() {
     assert_eq!(resolved[0].payload["always_saved"], true, "{resolved:?}");
     assert_eq!(stored.len(), 1, "{stored:?}");
     assert!(!provider.bodies().join("\n").contains(SKILL_BODY));
+    svc.close_all().await;
+}
+
+// Given a gated host whose rules allow every call
+// When the model reads, writes, edits, greps, globs and runs bash in one message
+// Then the gate sees each file tool's canonical target at its admission, the same at its
+//      dispatch, and no target for bash
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_sees_the_same_file_target_at_admission_and_dispatch() {
+    let env = TestEnv::new();
+    std::fs::write(env.ws.join("r.txt"), "r").unwrap();
+    std::fs::write(env.ws.join("e.txt"), "old").unwrap();
+    std::fs::create_dir_all(env.ws.join("sub")).unwrap();
+    let provider = spawn_capturing_provider(vec![
+        calls(&[
+            ("r1", "read", json!({"path": "r.txt"})),
+            (
+                "w1",
+                "write",
+                json!({"path": env.ws.join("w.txt"), "content": "w"}),
+            ),
+            (
+                "e1",
+                "edit",
+                json!({"path": env.ws.join("e.txt"), "old_string": "old", "new_string": "new"}),
+            ),
+            ("g1", "grep", json!({"pattern": "r", "path": "sub"})),
+            ("l1", "glob", json!({"pattern": "*.txt"})),
+            ("b1", "bash", json!({"command": "true"})),
+        ]),
+        text("done"),
+    ])
+    .await;
+    let gate = Arc::new(Gate::default());
+    let svc = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(gated(
+            &["read", "write", "edit", "grep", "glob", "bash"],
+            Some(gate.clone()),
+        )),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    turns_ended(&svc, id, 1).await;
+    let expected = [
+        ("r1", Some(env.ws.join("r.txt"))),
+        ("w1", Some(env.ws.join("w.txt"))),
+        ("e1", Some(env.ws.join("e.txt"))),
+        ("g1", Some(env.ws.join("sub"))),
+        ("l1", Some(env.ws.clone())),
+        ("b1", None),
+    ];
+    let targets = gate.targets.lock().unwrap().clone();
+    for (call, target) in expected {
+        for point in [GatePoint::Admission, GatePoint::Dispatch] {
+            let seen: Vec<_> = targets
+                .iter()
+                .filter(|(p, id, _)| *p == point && id == call)
+                .map(|(_, _, t)| t.clone())
+                .collect();
+            assert!(!seen.is_empty(), "{call} {point:?}: {targets:?}");
+            assert!(
+                seen.iter().all(|t| *t == target),
+                "{call} {point:?}: {seen:?}"
+            );
+        }
+    }
+    svc.close_all().await;
+}
+
+// Given a gated host with no rule, where a write raises the Captain's card
+// When the file the card names is replaced by a link to a file outside the workspace, and the
+//      Captain then allows the write once
+// Then the call is refused because its target changed, and nothing is written outside
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approved_write_whose_target_changed_is_refused() {
+    let env = TestEnv::new();
+    let target = env.ws.join("w.txt");
+    let outside = env.root.join("outside.txt");
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+        text("done"),
+    ])
+    .await;
+    let gate = Arc::new(Gate::default());
+    let svc = service(
+        asking_config(&env, &provider.url),
+        Some(gated(&["write"], Some(gate.clone()))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let request = first_request(&svc, id).await;
+    turns_ended(&svc, id, 1).await;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &target).unwrap();
+    svc.answer_permission(
+        id,
+        request,
+        withnav::agent::permissions::PermissionDecision::AllowOnce,
+    )
+    .await
+    .unwrap();
+    turns_ended(&svc, id, 2).await;
+    assert!(!outside.exists());
+    let posts = post_call_texts(&svc, id).await;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].1.contains("target changed"), "{posts:?}");
+    svc.close_all().await;
+}
+
+// Given a gated host whose rules allow every write
+// When the file a write names becomes a link to a file outside the workspace while the call is
+//      being decided
+// Then the call is refused because its target changed, and nothing is written outside
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_whose_target_changed_during_its_decision_is_refused() {
+    let env = TestEnv::new();
+    let target = env.ws.join("w.txt");
+    let outside = env.root.join("outside.txt");
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+        text("done"),
+    ])
+    .await;
+    let gate = Arc::new(Gate::default());
+    *gate.swap_link.lock().unwrap() = Some((target.clone(), outside.clone()));
+    let svc = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(gated(&["write"], Some(gate.clone()))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    turns_ended(&svc, id, 1).await;
+    assert!(!outside.exists());
+    let posts = post_call_texts(&svc, id).await;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].1.contains("target changed"), "{posts:?}");
+    assert!(gate.at(GatePoint::Dispatch).is_empty());
     svc.close_all().await;
 }

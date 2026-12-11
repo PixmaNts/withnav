@@ -630,7 +630,11 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
     }
     let always = request.always.clone();
     let call = call.clone();
-    let saved = authorize::save_always(actor, &call, &always).await;
+    let target = match &actor.pending {
+        Some(PendingInteraction::Permission { destination, .. }) => destination.clone(),
+        _ => None,
+    };
+    let saved = authorize::save_always(actor, &call, &always, target.as_deref()).await;
     let error = saved.as_ref().err().cloned();
     if let Some(PendingInteraction::Permission { request, .. }) = &mut actor.pending {
         request.always_saved = Some(saved);
@@ -745,7 +749,15 @@ pub async fn resolve_permission_with_origin(
             if decision == PermissionDecision::AllowAlways {
                 let saved = match request.always_saved.take() {
                     Some(saved) => saved,
-                    None => authorize::save_always(actor, &call, &request.always).await,
+                    None => {
+                        authorize::save_always(
+                            actor,
+                            &call,
+                            &request.always,
+                            destination.as_deref(),
+                        )
+                        .await
+                    }
                 };
                 match saved {
                     Ok(rules) => {
@@ -1109,7 +1121,7 @@ async fn run_skill(
     admitted: Option<serde_json::Value>,
     previous: Option<i64>,
 ) -> One {
-    if let Err(error) = preflight(actor, call) {
+    if let Err(error) = preflight(actor, call, None) {
         reject_call(actor, call, error, observe);
         return One::Settled;
     }
@@ -1342,7 +1354,8 @@ async fn run_calls(
     Calls::Finished
 }
 
-fn preflight(actor: &AgentActor, call: &ToolCall) -> Result<(), String> {
+/// `target` is the call's bound target ([`bind_target`]); the gate is asked about it.
+fn preflight(actor: &AgentActor, call: &ToolCall, target: Option<&Path>) -> Result<(), String> {
     if let Err(error) = crate::tools::reject_reserved_args(&call.args) {
         return Err(error.to_string());
     }
@@ -1356,7 +1369,7 @@ fn preflight(actor: &AgentActor, call: &ToolCall) -> Result<(), String> {
         ));
     }
     // Before any decision is recorded, question asked, or skill validated or loaded.
-    if let Some(message) = actor.gate_refusal(GatePoint::Admission, call, None) {
+    if let Some(message) = actor.gate_refusal(GatePoint::Admission, call, target) {
         return Err(message);
     }
     let schema = actor
@@ -1425,7 +1438,9 @@ async fn run_decided(
         }
         return one;
     }
-    if let Err(message) = preflight(actor, call) {
+    // A gated host decides on the target the call names now, and runs it on that one alone.
+    let bound = bind_target(actor, call);
+    if let Err(message) = preflight(actor, call, bound.as_deref()) {
         reject_call(actor, call, message, observe);
         return One::Settled;
     }
@@ -1450,27 +1465,40 @@ async fn run_decided(
     {
         return execute_and_settle(actor, call, None, None, observe).await;
     }
-    let note = match authorize::authorize(actor, call, repeats, previous, false).await {
-        Authorized::Run(note) => note,
-        Authorized::Denied { message, note } => {
-            deny_call(actor, call, message, note, observe);
-            return One::Settled;
-        }
-        Authorized::Ask(mut request) => {
-            request.repeats = repeats;
-            // The file the Captain is shown is the one an answer writes.
-            return One::Ask(request, decided_target(actor, call));
-        }
-        Authorized::Interrupted => return One::Interrupted,
-        Authorized::Refused(message) => {
+    let note =
+        match authorize::authorize_bound(actor, call, repeats, previous, false, bound.as_deref())
+            .await
+        {
+            Authorized::Run(note) => note,
+            Authorized::Denied { message, note } => {
+                deny_call(actor, call, message, note, observe);
+                return One::Settled;
+            }
+            Authorized::Ask(mut request) => {
+                request.repeats = repeats;
+                // The file the Captain is shown is the one an answer writes.
+                let target = match actor.host.gate {
+                    Some(_) => bound,
+                    None => decided_target(actor, call),
+                };
+                return One::Ask(request, target);
+            }
+            Authorized::Interrupted => return One::Interrupted,
+            Authorized::Refused(message) => {
+                reject_call(actor, call, message, observe);
+                return One::Settled;
+            }
+        };
+    if actor.cancel.is_cancelled() {
+        return One::Interrupted;
+    }
+    let destination = match rebind(actor, call, bound) {
+        Ok(destination) => destination,
+        Err(message) => {
             reject_call(actor, call, message, observe);
             return One::Settled;
         }
     };
-    if actor.cancel.is_cancelled() {
-        return One::Interrupted;
-    }
-    let destination = decided_target(actor, call);
     execute_and_settle(actor, call, destination.as_deref(), Some(note), observe).await
 }
 
@@ -1482,11 +1510,72 @@ async fn run_approved(
     note: serde_json::Value,
     observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
 ) -> One {
-    if let Err(message) = preflight(actor, call) {
+    if let Err(message) = preflight(actor, call, destination) {
         reject_call(actor, call, message, observe);
         return One::Settled;
     }
-    execute_and_settle(actor, call, destination, Some(note), observe).await
+    // Without a gate the answer runs on the file it was shown, whatever the path names now.
+    let destination = match actor.host.gate {
+        None => destination.map(Path::to_path_buf),
+        Some(_) => match rebind(actor, call, destination.map(Path::to_path_buf)) {
+            Ok(destination) => destination,
+            Err(message) => {
+                reject_call(actor, call, message, observe);
+                return One::Settled;
+            }
+        },
+    };
+    execute_and_settle(actor, call, destination.as_deref(), Some(note), observe).await
+}
+
+/// The target a gated host's file tool or search is bound to before its decision: the one its
+/// gate is asked about, its question names and its approval runs on. `None` without a gate,
+/// for any other tool, and for a path that cannot be resolved to one target (the host's gate
+/// decides what an unresolved file call may do).
+fn bind_target(actor: &AgentActor, call: &ToolCall) -> Option<PathBuf> {
+    actor.host.gate.as_ref()?;
+    identified_target(actor, call)
+}
+
+/// [`decided_target`] when the path, every link followed the way a write follows it, names that
+/// same file; `None` otherwise. A dangling link is not followed by [`decided_target`], which
+/// keeps the link's own name, while a write through it creates the file the link points at:
+/// such a path has no single identity, so a gated host never binds it.
+fn identified_target(actor: &AgentActor, call: &ToolCall) -> Option<PathBuf> {
+    let target = decided_target(actor, call)?;
+    let spelled = match call.args.get("path").and_then(serde_json::Value::as_str) {
+        Some(path) => path.to_owned(),
+        None if matches!(call.name.as_str(), "grep" | "glob") => {
+            actor.tool_context.workspace.to_string_lossy().into_owned()
+        }
+        None => return None,
+    };
+    let followed =
+        crate::permission::floor::resolve_path(&spelled, &authorize::floor_context(actor))?;
+    (followed == target).then_some(target)
+}
+
+/// The target `call` runs on: without a gate the one it names now, as always; with one, the
+/// target it was bound to, refused when its path now resolves to another file (a link swapped
+/// in while it was decided or while the Captain's card was open). A concurrent change between
+/// this check and the run itself stays out of scope (ADR 0015).
+fn rebind(
+    actor: &AgentActor,
+    call: &ToolCall,
+    bound: Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
+    if actor.host.gate.is_none() {
+        return Ok(decided_target(actor, call));
+    }
+    let now = identified_target(actor, call);
+    if now == bound {
+        Ok(bound)
+    } else {
+        Err(format!(
+            "tool '{}' is refused: its target changed while it was decided",
+            call.name
+        ))
+    }
 }
 
 /// The canonical target an allowed file tool or search runs on: the decision
@@ -1562,7 +1651,8 @@ async fn run_yolo(
     if call.name == "skill" {
         return run_skill(actor, call, observe, None, None).await;
     }
-    if let Err(message) = preflight(actor, call) {
+    let target = bind_target(actor, call);
+    if let Err(message) = preflight(actor, call, target.as_deref()) {
         reject_call(actor, call, message, observe);
         return One::Settled;
     }
@@ -2392,7 +2482,7 @@ mod tests {
                     args: serde_json::json!({"command":"not executed", "path":"file", "content":"no"}),
                     args_valid: true,
                 };
-                assert!(preflight(&actor, &call).is_err());
+                assert!(preflight(&actor, &call, None).is_err());
                 assert!(matches!(
                     run_decided(&mut actor, &call, &mut |_| {}, 1, None).await,
                     One::Settled

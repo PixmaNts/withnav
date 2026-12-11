@@ -2307,3 +2307,47 @@ async fn a_card_offers_always_only_when_the_gate_would_save_its_rule() {
         svc.close_all().await;
     }
 }
+
+// Given a gated host and a link in the workspace to a folder whose name is not valid UTF-8
+// When the model writes a file through the link
+// Then the call is bound to no target (its identity cannot be named exactly), so the gate is
+//      asked about no target at its admission
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_is_not_utf8_is_never_bound() {
+    use std::os::unix::ffi::OsStrExt;
+    let env = TestEnv::new();
+    let odd = env
+        .root
+        .join(std::ffi::OsStr::from_bytes(b"odd-\xff-folder"));
+    std::fs::create_dir_all(&odd).unwrap();
+    std::os::unix::fs::symlink(&odd, env.ws.join("alias")).unwrap();
+    let provider = spawn_capturing_provider(vec![
+        calls(&[(
+            "w1",
+            "write",
+            json!({"path": "alias/f.txt", "content": "w"}),
+        )]),
+        text("done"),
+    ])
+    .await;
+    let gate = Gate::refusing(&["write"]);
+    let svc = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(gated(&["write"], Some(gate.clone()))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    turns_ended(&svc, id, 1).await;
+    let admitted: Vec<_> = gate
+        .targets
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(point, id, _)| *point == GatePoint::Admission && id == "w1")
+        .map(|(_, _, target)| target.clone())
+        .collect();
+    assert_eq!(admitted, vec![None], "{admitted:?}");
+    assert!(!odd.join("f.txt").exists());
+    svc.close_all().await;
+}

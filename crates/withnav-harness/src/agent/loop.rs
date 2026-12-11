@@ -1551,7 +1551,8 @@ fn bind_target(actor: &AgentActor, call: &ToolCall) -> Option<PathBuf> {
 /// [`decided_target`] when the path, every link followed the way a write follows it, names that
 /// same file; `None` otherwise. A dangling link is not followed by [`decided_target`], which
 /// keeps the link's own name, while a write through it creates the file the link points at:
-/// such a path has no single identity, so a gated host never binds it.
+/// such a path has no single identity, so a gated host never binds it. Nor a target whose path
+/// is not valid UTF-8.
 pub(super) fn identified_target(actor: &AgentActor, call: &ToolCall) -> Option<PathBuf> {
     let target = decided_target(actor, call)?;
     let spelled = match call.args.get("path").and_then(serde_json::Value::as_str) {
@@ -1563,7 +1564,9 @@ pub(super) fn identified_target(actor: &AgentActor, call: &ToolCall) -> Option<P
     };
     let followed =
         crate::permission::floor::resolve_path(&spelled, &authorize::floor_context(actor))?;
-    (followed == target).then_some(target)
+    // Rules, proposals and the review name a target by its text: one that is not valid UTF-8
+    // cannot be named exactly, so it is never bound either.
+    (followed == target && target.to_str().is_some()).then_some(target)
 }
 
 /// The target `call` runs on: without a gate the one it names now, as always; with one, the

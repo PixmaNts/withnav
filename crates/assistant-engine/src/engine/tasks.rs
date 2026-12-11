@@ -80,7 +80,12 @@ impl Engine {
                 &format!("between 1 and {MAX_CATEGORY} characters"),
             ));
         }
-        let due_at_ms = match task.due_at.as_deref().map(due_instant).transpose() {
+        let due_at_ms = match task
+            .due_at
+            .as_deref()
+            .map(|text| due_instant(text, now))
+            .transpose()
+        {
             Ok(due) => due,
             Err(message) => {
                 errors.push(invalid("due_at", message));
@@ -163,18 +168,31 @@ pub enum Finish {
     Missing,
     /// The task changed since the revision the owner saw: nothing was written.
     Changed,
-    /// The task cannot become done from its state (already done, for one).
+    /// The owner finishes only a task to do or blocked: one already done, failed or cancelled
+    /// is closed, and a running or waiting one belongs to the session or the event it waits
+    /// on. Nothing was written.
     Refused,
 }
 
 impl Engine {
-    /// Mark task `id` done for the owner, if it is still at `expected_revision`. The caller
-    /// authenticated the owner; the owner may close a task from any state but `done`.
+    /// Mark task `id` done for the owner, if it is still at `expected_revision` and to do or
+    /// blocked. The caller authenticated the owner. The state is read first; the write then
+    /// checks the revision in its own transaction, so a task that moved in between (its
+    /// revision changed) is [`Finish::Changed`], never finished from a state not checked.
     pub async fn finish_task_as_owner(
         &self,
         id: &str,
         expected_revision: u64,
     ) -> Result<Finish, EngineError> {
+        let Some(current) = self.task(id)? else {
+            return Ok(Finish::Missing);
+        };
+        if current.item.revision != expected_revision {
+            return Ok(Finish::Changed);
+        }
+        if !matches!(current.item.state.as_str(), "todo" | "blocked") {
+            return Ok(Finish::Refused);
+        }
         let applied = self
             .store
             .update_task_state(StateUpdate {
@@ -214,15 +232,23 @@ fn invalid(path: &str, message: &str) -> Diagnostic {
     }
 }
 
-/// `text` as milliseconds since the epoch: an RFC 3339 instant, or a local date at 23:59.
-fn due_instant(text: &str) -> Result<i64, &'static str> {
+/// `text` as milliseconds since the epoch: an RFC 3339 instant, or a local date at 23:59. A due
+/// instant before `now` is refused: a task due in the past is a mistake about the date, most
+/// often a weekday resolved in the wrong week.
+fn due_instant(text: &str, now: SystemTime) -> Result<i64, &'static str> {
     const EXPECTED: &str = "expected a date YYYY-MM-DD or an RFC 3339 instant";
     let instant = if text.len() == 10 {
         let parts: Vec<&str> = text.split('-').collect();
         let [year, month, day] = parts[..] else {
             return Err(EXPECTED);
         };
-        let number = |part: &str| part.parse::<u16>().map_err(|_| EXPECTED);
+        // Digits only: `u16::from_str` also takes a leading `+`.
+        let number = |part: &str| {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(EXPECTED);
+            }
+            part.parse::<u16>().map_err(|_| EXPECTED)
+        };
         let month = Month::try_from(u8::try_from(number(month)?).map_err(|_| EXPECTED)?)
             .map_err(|_| EXPECTED)?;
         let date = Date::from_calendar_date(
@@ -239,6 +265,9 @@ fn due_instant(text: &str) -> Result<i64, &'static str> {
     } else {
         OffsetDateTime::parse(text, &Rfc3339).map_err(|_| EXPECTED)?
     };
+    if instant < OffsetDateTime::from(now) {
+        return Err("in the past: give a date from today on");
+    }
     i64::try_from(instant.unix_timestamp_nanos() / 1_000_000).map_err(|_| "out of range")
 }
 

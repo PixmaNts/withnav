@@ -19,7 +19,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `POST /api/v1/logout` | Owner | `204`, revokes the session and clears the cookie (`Max-Age=0`) |
 | `GET /api/v1/tasks?state=&assignee=&category=&cursor=&limit=` | Read | a page of tasks |
 | `GET /api/v1/tasks/{id}` | Read | one task with `ETag: "<revision>"` |
-| `POST /api/v1/tasks/{id}/done` | Owner | empty body, `If-Match: "<revision>"` (the task's `ETag`); the task marked done with its new `ETag`. `428 precondition_required` without `If-Match`, `400 malformed` for another tag or a body, `412 task_changed` when the task moved since, `409 transition_refused` when it is already done, `404 not_found` |
+| `POST /api/v1/tasks/{id}/done` | Owner | empty body, `If-Match: "<revision>"` (the task's `ETag`); the task marked done with its new `ETag`. `428 precondition_required` without `If-Match`, `400 malformed` for another tag or a body, `412 task_changed` when the task moved since, `409 transition_refused` unless it is `todo` or `blocked` (a done, failed or cancelled task stays closed; a running or waiting one is not the owner's to close here), `404 not_found` |
 | `GET /api/v1/cards?state=&cursor=&limit=` | Read | a page of cards |
 | `GET /api/v1/cards/{id}` | Read | one card |
 | `GET /api/v1/workflows?cursor=&limit=` | Read | a page of workflows, each with the sentence of its active version |

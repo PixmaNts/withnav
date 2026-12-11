@@ -161,6 +161,34 @@ fn invalid_fields_are_refused_without_a_row() {
             },
         ),
         (
+            "due_at",
+            NewTask {
+                due_at: Some("2026-+1-11".into()),
+                ..edf()
+            },
+        ),
+        (
+            "due_at",
+            NewTask {
+                due_at: Some("+026-12-11".into()),
+                ..edf()
+            },
+        ),
+        (
+            "due_at",
+            NewTask {
+                due_at: Some("2026-12-08".into()),
+                ..edf()
+            },
+        ),
+        (
+            "due_at",
+            NewTask {
+                due_at: Some("2026-12-09T08:00:00Z".into()),
+                ..edf()
+            },
+        ),
+        (
             "assignee",
             NewTask {
                 assignee: "unassigned".into(),
@@ -237,4 +265,77 @@ fn the_owner_finishes_a_task_at_its_revision() {
         Finish::Missing
     );
     assert_eq!(count(&engine), 1);
+}
+
+// Given an engine at 2026-12-09 10:00 in Paris
+// When a task is due today (by its end), and another yesterday
+// Then today's date is accepted and the past one is refused as in the past
+#[test]
+fn a_due_date_in_the_past_is_refused_today_is_not() {
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    let today = NewTask {
+        due_at: Some("2026-12-09".into()),
+        ..edf()
+    };
+    assert!(
+        rt.block_on(engine.create_task("coordinator", today, morning()))
+            .is_ok()
+    );
+    let past = NewTask {
+        due_at: Some("2026-12-08".into()),
+        ..edf()
+    };
+    let Err(EngineError::Invalid(errors)) =
+        rt.block_on(engine.create_task("coordinator", past, morning()))
+    else {
+        panic!("a past date was accepted");
+    };
+    assert_eq!(errors[0].message, "in the past: give a date from today on");
+    assert_eq!(count(&engine), 1);
+}
+
+// Given tasks in each state the owner cannot finish from (done, failure, cancelled, running,
+//   waiting) and one blocked
+// When the owner finishes each at its current revision
+// Then only the blocked one becomes done; every other is refused and keeps its state and
+//   revision
+#[test]
+fn the_owner_finishes_only_todo_and_blocked_tasks() {
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    let mut ids = Vec::new();
+    for state in [
+        "done",
+        "failure",
+        "cancelled",
+        "running",
+        "waiting",
+        "blocked",
+    ] {
+        let created = rt
+            .block_on(engine.create_task("coordinator", edf(), morning()))
+            .unwrap();
+        let id = created.item.id;
+        let waiting = if state == "waiting" { "'{}'" } else { "NULL" };
+        rt.block_on(engine.store.execute_batch_for_test(format!(
+            "UPDATE task SET state='{state}', waiting_for={waiting}, revision=4, \
+             ever_terminal=CASE WHEN '{state}' IN ('done','failure','cancelled') THEN 1 ELSE 0 END \
+             WHERE id='{id}'"
+        )));
+        ids.push((state, id));
+    }
+    for (state, id) in &ids {
+        let before = engine.task(id).unwrap().unwrap();
+        let outcome = rt.block_on(engine.finish_task_as_owner(id, 4)).unwrap();
+        if *state == "blocked" {
+            let Finish::Done(done) = outcome else {
+                panic!("a blocked task was not finished: {outcome:?}");
+            };
+            assert_eq!((done.item.state.as_str(), done.item.revision), ("done", 5));
+        } else {
+            assert_eq!(outcome, Finish::Refused, "{state}");
+            assert_eq!(engine.task(id).unwrap().unwrap(), before, "{state}");
+        }
+    }
 }

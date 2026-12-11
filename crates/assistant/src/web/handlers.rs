@@ -158,7 +158,8 @@ pub(super) async fn task(
 /// `POST /api/v1/tasks/{id}/done`, Owner class: the owner marks the task done. `If-Match`
 /// carries the revision the owner saw (the detail's `ETag`); the body is empty. `200` with the
 /// task and its new `ETag`; `412 task_changed` when it moved since, `409 transition_refused`
-/// when it cannot become done (already done), `428 precondition_required` without `If-Match`.
+/// when it is not to do or blocked (closed, running or waiting), `428 precondition_required`
+/// without `If-Match`.
 pub(super) async fn finish_task(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,

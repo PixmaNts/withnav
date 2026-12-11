@@ -397,14 +397,17 @@ fn plant_links(home: &Home) {
 async fn the_floor_is_refused_before_any_card() {
     let (mut home, _model) = Home::new(Presence::Owner, None).await;
     plant_links(&home);
+    // One conversation, continued across the restart: the second pass resumes it.
+    let mut session: Option<SessionId> = None;
     for resumed in [false, true] {
         let before = home.tree();
-        let mut session = None;
         for (tool, args, what) in floor_targets(&home) {
             let reply = home.call(Persona::Budget, session, tool, &args).await;
-            if resumed {
-                session = Some(reply.session_id);
-            }
+            assert_eq!(
+                *session.get_or_insert(reply.session_id),
+                reply.session_id,
+                "{what}: the conversation was not continued"
+            );
             assert_floor(
                 &home,
                 Persona::Budget,
@@ -487,32 +490,40 @@ async fn a_judged_write_in_the_root_still_raises_the_card() {
     assert!(!home.root(Persona::Budget).join("a.md").exists());
 }
 
-/// Writes `path` from Budget's owner conversation, which raises the card; returns the reply.
-async fn write_outside(home: &Home, path: &Path) -> PersonaReply {
+/// Writes `path` in Budget's owner conversation `session` (continued when it exists), which
+/// raises the card; returns the reply.
+async fn write_outside(home: &Home, session: &mut Option<SessionId>, path: &Path) -> PersonaReply {
     let reply = home
         .call(
             Persona::Budget,
-            None,
+            *session,
             "write",
             &json!({"path": path, "content": "once"}),
         )
         .await;
+    assert_eq!(
+        *session.get_or_insert(reply.session_id),
+        reply.session_id,
+        "the conversation was not continued"
+    );
     assert!(reply.permission.is_some(), "{}: {reply:?}", path.display());
     assert!(!path.exists());
     reply
 }
 
-// Given the owner's conversation with Budget, fresh and after a restart
-// When the model writes outside its root (a temporary folder, a scratch folder, another
-//   persona's root), and the owner allows once, rejects, or answers Always
-// Then each raises the owner's card; allowed once writes once, rejected writes nothing, and
-//   Always stores no rule
+// Given the owner's conversation with Budget, continued across a restart
+// When the model writes outside its root (a temporary folder, the configured scratch folder,
+//   another persona's root), and the owner allows once, rejects, or answers Always
+// Then each raises the owner's card, in the fresh and in the resumed session alike (neither has
+//   a temporary or scratch folder to write in freely); allowed once writes once, rejected writes
+//   nothing, and Always stores no rule
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outside_the_root_the_owner_decides_once() {
     let (mut home, _model) = Home::new(Presence::Owner, None).await;
+    let mut session = None;
     for round in 0..2 {
         let outside = home.base.join(format!("out/x{round}.txt"));
-        let reply = write_outside(&home, &outside).await;
+        let reply = write_outside(&home, &mut session, &outside).await;
         let ask = reply.permission.clone().unwrap();
         home.host
             .answer_permission(Persona::Budget, reply.session_id, &ask, true, TIMEOUT)
@@ -521,7 +532,7 @@ async fn outside_the_root_the_owner_decides_once() {
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "once");
 
         let scratch = home.base.join(format!("scratch/x{round}.txt"));
-        let reply = write_outside(&home, &scratch).await;
+        let reply = write_outside(&home, &mut session, &scratch).await;
         let ask = reply.permission.clone().unwrap();
         home.host
             .answer_permission(Persona::Budget, reply.session_id, &ask, false, TIMEOUT)
@@ -532,7 +543,7 @@ async fn outside_the_root_the_owner_decides_once() {
         let other = home
             .root(Persona::Coordinator)
             .join(format!("x{round}.txt"));
-        let reply = write_outside(&home, &other).await;
+        let reply = write_outside(&home, &mut session, &other).await;
         let ask = reply.permission.clone().unwrap();
         let rules = home.rules();
         // Refused as stale (the card keeps waiting) or run once: either way no rule.
@@ -685,4 +696,117 @@ async fn only_an_owner_coordinator_gets_the_engine_writes() {
             );
         }
     }
+}
+
+// Given Budget's service composed for this test only with a subagent (no shipped persona can
+//   delegate), and a child started from an owner conversation
+// When the child writes into the configured scratch folder, a temporary folder and the
+//   assistant's configuration
+// Then none of them is written: the child, like its root, has only the persona's root to write
+//   in freely, and the floor refuses the configuration by the host policy
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_has_only_its_personas_root_to_write_in() {
+    use withnav_harness::agent::definitions::{AgentDefinition, AgentId, AgentMode, Agents};
+    let (home, _model) = Home::new(Presence::Owner, None).await;
+    let roster = Arc::new(Roster::load(&home.dirs.personas_dir).unwrap());
+    let files = Arc::new(
+        Confinement::new(
+            &home.root(Persona::Budget),
+            &home.dirs.protected(&[]),
+            Presence::Owner,
+        )
+        .unwrap(),
+    );
+    let mut host = (*service_composition(
+        &roster,
+        Persona::Budget,
+        roster.clone(),
+        Some(files.clone()),
+    ))
+    .clone();
+    let own = host
+        .agents
+        .as_ref()
+        .unwrap()
+        .get(Persona::Budget.id())
+        .unwrap();
+    let helper = AgentDefinition {
+        id: AgentId::parse("helper").unwrap(),
+        mode: AgentMode::Subagent,
+        tools: [("write".to_owned(), true)].into_iter().collect(),
+        ..(**own).clone()
+    };
+    let agents: Vec<AgentDefinition> = host
+        .agents
+        .as_ref()
+        .unwrap()
+        .all()
+        .map(|agent| (**agent).clone())
+        .chain([helper])
+        .collect();
+    host.agents = Some(Arc::new(Agents::from_definitions(agents)));
+    let service = Service::with_composition(
+        SessionConfig {
+            history_db: home.base.join("child-test.db"),
+            ..persona_config(&home.dirs, Persona::Budget)
+        },
+        Arc::new(PersonaHooks {
+            root: files.canonical_root().to_path_buf(),
+            engine: None,
+        }),
+        Arc::new(host),
+        Arc::new(ClientCache::new()),
+    )
+    .unwrap();
+    let parent = service
+        .create_session_as(
+            home.host.workspace(Persona::Budget),
+            None,
+            false,
+            Some(Persona::Budget.id()),
+        )
+        .await
+        .unwrap();
+    let config = home.dirs.config_dir.join("child.json");
+    for (path, refused) in [
+        (home.base.join("scratch/child.txt"), false),
+        (
+            std::env::temp_dir().join(format!("child-{}.txt", ulid::Ulid::generate())),
+            false,
+        ),
+        (config.clone(), true),
+    ] {
+        let call = json!({"path": path, "content": "child"});
+        let child = service
+            .create_child_session(parent, "helper", &format!("call write {call}"))
+            .await
+            .unwrap();
+        let ended = tokio::time::timeout(TIMEOUT, async {
+            loop {
+                let events = match service.subscribe(child, None).await.unwrap().replay {
+                    ResumeOutcome::Replay(all) => all,
+                    _ => Vec::new(),
+                };
+                if events.iter().any(|e| e.kind == "turn.end") {
+                    return events;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the child's turn ended");
+        assert!(!path.exists(), "{}", path.display());
+        let posts: Vec<String> = ended
+            .iter()
+            .filter(|e| e.kind == "tool.post_call")
+            .map(|e| e.payload.to_string())
+            .collect();
+        assert_eq!(
+            posts.iter().any(|post| post.contains(HOST_POLICY)),
+            refused,
+            "{}: {posts:?}",
+            path.display()
+        );
+    }
+    service.close_all().await;
 }

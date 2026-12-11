@@ -75,13 +75,17 @@ fn invalid(path: &str, message: String) -> Diagnostic {
     }
 }
 
-/// Characters that change how text displays without showing: direction overrides and isolates,
-/// zero-width characters, the byte-order mark, and the line and paragraph separators. Removed, so
+/// Characters that change how text displays without showing: direction marks, overrides and
+/// isolates (the Arabic letter mark included), zero-width characters, the soft hyphen, the
+/// Mongolian vowel separator, the byte-order mark, and the line and paragraph separators. Removed, so
 /// a reference never reads differently in a title than it is stored.
 fn invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{200B}'..='\u{200F}'
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2028}'
             | '\u{2029}'
@@ -196,8 +200,8 @@ mod tests {
     #[test]
     fn invisible_and_direction_characters_are_removed_and_an_invisible_field_is_refused() {
         let bytes = invoice(
-            "F\u{202E}-1\u{200B}",
-            "E\u{2066}DF\u{2028}\u{FEFF}",
+            "F\u{202E}-\u{00AD}1\u{200B}\u{061C}",
+            "E\u{2066}D\u{180E}F\u{2028}\u{FEFF}",
             100,
             "2026-12-01",
         )

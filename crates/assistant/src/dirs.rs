@@ -51,7 +51,7 @@ pub struct AssistantDirs {
     /// The working folder of the tool-less profile's sessions (`ask`, mail extraction), never a
     /// persona's.
     pub workspace: PathBuf,
-    /// The persona definitions (`<id>.json`) and each persona's shipped skills
+    /// The persona definitions (`<id>.md`) and each persona's shipped skills
     /// (`<id>/.agents/skills`): configuration, which no persona session works in.
     pub personas_dir: PathBuf,
     /// Where a persona works when its definition names no `root`: `<persona_roots>/<id>`.
@@ -245,8 +245,7 @@ impl AssistantDirs {
                 .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
             {
                 return Ok(Some(format!(
-                    "{} holds a .git entry, which session discovery treats as a checkout root; \
-                     remove it or set persona_roots",
+                    "{} holds a .git entry, which session discovery treats as a checkout root",
                     checkout.display()
                 )));
             }

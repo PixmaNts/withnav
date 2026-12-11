@@ -155,8 +155,9 @@ tools set to `true`; `mcp` the MCP tools as server and original tool name pairs;
 folder its sessions work in, `<persona_roots>/<persona>` by default. The start is refused, naming
 the file and the field, for an unknown header key, a malformed header, an empty body, a `.md` file
 of no persona, an invalid MCP pair, a tool name the harness's sessions are never offered (a typo)
-or an engine tool outside `coordinator.md`, a granted tool no persona may hold (`bash`, `fetch`,
-`request_secret`, `intent`, `reveal`, `project_group_add`, `project_group_remove`,
+or an engine tool outside `coordinator.md` (the editor's `intent` and `reveal` are such unknown
+names: the harness never offers them to a persona's sessions), a granted tool no persona may hold
+(`bash`, `fetch`, `request_secret`, `project_group_add`, `project_group_remove`,
 `session_attach`, `session_detach`), a granted file tool (`read`, `grep`, `glob`, `write`,
 `edit`: not grantable until they are confined to the root), or a root that equals, contains or is
 inside the assistant's configuration, data or definitions folder, one of WithNav's, another

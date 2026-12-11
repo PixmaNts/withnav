@@ -90,7 +90,7 @@ pub struct PersonaHost {
 impl PersonaHost {
     /// Starts one service per persona over `<data>/personas/<persona>.db`. `model` overrides
     /// every persona's model; without it a persona uses the model `config.json` assigns to its
-    /// agent, then the default agent's (`assistant`). The Coordinator's engine tools work on
+    /// agent, then the `model` its definition names, then the default agent's (`assistant`). The Coordinator's engine tools work on
     /// `engine`.
     pub fn start(
         dirs: &AssistantDirs,

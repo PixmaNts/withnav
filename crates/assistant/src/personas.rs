@@ -326,7 +326,7 @@ impl Roster {
                         DefinitionError::new(
                             &definition_file(&dirs.personas_dir, **persona),
                             Some("root"),
-                            reason,
+                            format!("{reason}; choose another root in this file"),
                         )
                     } else {
                         DefinitionError::new(

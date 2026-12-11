@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useState, type FormEvent } from "react"
 import { ArrowClockwiseIcon, CloudSlashIcon, FlowArrowIcon, ClockCounterClockwiseIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Page } from "../app"
 import { H1, H2, Loading, Observed, Pill } from "../ui"
-import { EngineError, getRun, getWorkflow, listWorkflows, recentRuns, type RunDetail, type WorkflowDetail } from "./api"
+import { EngineError, INVOICE_KIND, getRun, getWorkflow, listWorkflows, recentRuns, submitDemoInvoice, type RunDetail, type WorkflowDetail } from "./api"
 
 type Load<T> = { status: "loading" } | { status: "ready"; data: T } | { status: "error"; error: string }
 
@@ -51,7 +51,7 @@ export function EngineWorkflows({ onSignedOut }: { onSignedOut: () => void }) {
   const [open, setOpen] = useState<string | null>(null)
   return (
     <Page wide>
-      <H1 sub="Les workflows du moteur, lus dans leur version active. Lecture seule : rien ne peut encore être modifié ni lancé depuis cette page.">Workflows</H1>
+      <H1 sub="Les workflows du moteur, lus dans leur version active. Rien ne s’y modifie ; dans un foyer de démonstration, une facture d’exemple fait tourner les workflows qui l’attendent.">Workflows</H1>
       {load.status === "loading" ? <Loading rows={2} label="Lecture des workflows" />
         : load.status === "error" ? <Failed error={load.error} retry={() => void retry()} />
           : load.data.length === 0 ? (
@@ -64,7 +64,7 @@ export function EngineWorkflows({ onSignedOut }: { onSignedOut: () => void }) {
             </Empty>
           ) : (
             <ul className="m-0 grid list-none items-start gap-3 p-0 @3xl:grid-cols-2">
-              {load.data.map((w) => <li key={w.id} className="min-w-0"><WorkflowCard workflow={w} open={open === w.id} toggle={() => setOpen(open === w.id ? null : w.id)} /></li>)}
+              {load.data.map((w) => <li key={w.id} className="min-w-0"><WorkflowCard workflow={w} open={open === w.id} toggle={() => setOpen(open === w.id ? null : w.id)} onSent={() => void retry()} onSignedOut={onSignedOut} /></li>)}
             </ul>
           )}
       {open && <History key={open} workflow={open} onSignedOut={onSignedOut} />}
@@ -74,8 +74,12 @@ export function EngineWorkflows({ onSignedOut }: { onSignedOut: () => void }) {
 
 const WORKFLOW_STATE: Record<string, string> = { enabled: "Actif", disabled: "Désactivé", invalid: "Invalide" }
 
-function WorkflowCard({ workflow, open, toggle }: { workflow: WorkflowDetail; open: boolean; toggle: () => void }) {
+const takesInvoices = (w: WorkflowDetail) =>
+  w.state === "enabled" && w.subscriptions.some((s) => s.kind === INVOICE_KIND.kind && s.version === INVOICE_KIND.version)
+
+function WorkflowCard({ workflow, open, toggle, onSent, onSignedOut }: { workflow: WorkflowDetail; open: boolean; toggle: () => void; onSent: () => void; onSignedOut: () => void }) {
   const historyId = `history-${workflow.id}`
+  const invoices = takesInvoices(workflow)
   return (
     <article aria-label={workflow.id} className="flex flex-col gap-3 rounded-xl border bg-card p-4 shadow-xs">
       <div className="flex flex-wrap items-center gap-2">
@@ -83,7 +87,7 @@ function WorkflowCard({ workflow, open, toggle }: { workflow: WorkflowDetail; op
         <Pill tone={workflow.state === "enabled" ? "ok" : "warn"}>{WORKFLOW_STATE[workflow.state] ?? workflow.state}</Pill>
         {workflow.active_version !== undefined && <Pill>version {workflow.active_version}</Pill>}
       </div>
-      {workflow.state === "enabled" && <p className="m-0 text-meta text-muted-foreground">Activé, aucune exécution automatique pour l’instant.</p>}
+      {workflow.state === "enabled" && <p className="m-0 text-meta text-muted-foreground">{invoices ? "Activé : il tourne à chaque facture d’exemple envoyée ci-dessous." : "Activé, aucune exécution automatique pour l’instant."}</p>}
       {workflow.sentence ? <p className="m-0 [overflow-wrap:anywhere]">{workflow.sentence}</p>
         : workflow.active_version === undefined ? <p className="m-0 text-muted-foreground">Aucune version active : rien à lire.</p>
           : <p className="m-0 text-destructive">La définition de la version active est illisible : rien à montrer.</p>}
@@ -92,6 +96,7 @@ function WorkflowCard({ workflow, open, toggle }: { workflow: WorkflowDetail; op
         <p className="m-0 text-meta text-muted-foreground">Sorties déclarées : {workflow.outputs.map((o) => `${o.name} (${o.type})`).join(", ")}</p>
       )}
       {workflow.failure_streak > 0 && <p className="m-0 text-meta text-destructive">{workflow.failure_streak} échec(s) consécutif(s) ; au troisième, le workflow est invalidé.</p>}
+      {invoices && <InvoiceForm workflow={workflow.id} onSent={onSent} onSignedOut={onSignedOut} />}
       <div className="border-t pt-3">
         <Button variant="ghost" size="sm" className="text-accent-text" aria-label={`Historique de ${workflow.id}`} aria-expanded={open} aria-controls={historyId} onClick={toggle}>
           <ClockCounterClockwiseIcon aria-hidden />Historique
@@ -192,5 +197,61 @@ function Run({ run }: { run: RunDetail }) {
           : <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{run.effects.map((e) => <li key={`${e.node_id}-${e.iteration}-${e.attempt}`}><code className="font-mono">{e.node_id}</code> · {e.class} · {EFFECT_STATE[e.state] ?? e.state}</li>)}</ul>}
       </div>
     </article>
+  )
+}
+
+const INVOICE_REFUSED: Record<string, string> = {
+  event_conflict: "cette référence a déjà été envoyée avec d’autres valeurs ; rien n’a tourné",
+  not_found: "ce foyer n’est pas un foyer de démonstration",
+  invalid: "un champ est hors limites",
+}
+const INVOICE_FIELD: Record<string, string> = { reference: "Référence", supplier: "Fournisseur", amount_cents: "Montant", issued_on: "Date" }
+
+/** `82,50` or `82.5` euros in cents; null for anything else. */
+const cents = (text: string) => {
+  const match = text.trim().match(/^(\d{1,7})(?:[.,](\d{1,2}))?$/)
+  return match ? Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0")) : null
+}
+
+/** A synthetic sample invoice: it runs every workflow subscribed to demo.invoice@1 once. */
+function InvoiceForm({ workflow, onSent, onSignedOut }: { workflow: string; onSent: () => void; onSignedOut: () => void }) {
+  const [reference, setReference] = useState("")
+  const [supplier, setSupplier] = useState("")
+  const [amount, setAmount] = useState("")
+  const [issued, setIssued] = useState(new Date().toISOString().slice(0, 10))
+  const [sending, setSending] = useState(false)
+  const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null)
+  const send = async (event: FormEvent) => {
+    event.preventDefault()
+    const amount_cents = cents(amount)
+    if (amount_cents === null) { setNotice({ text: "Montant illisible : écrivez par exemple 82,50.", bad: true }); return }
+    setSending(true)
+    try {
+      const sent = await submitDemoInvoice({ reference, supplier, amount_cents, issued_on: issued })
+      setNotice(sent.outcome === "duplicate"
+        ? { text: "Cette facture a déjà été envoyée : rien de nouveau.", bad: false }
+        : { text: `Facture admise : ${sent.runs_finished ?? 0} exécution(s) terminée(s). Sa tâche est dans Tâches.`, bad: false })
+      onSent()
+    } catch (e) {
+      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
+      const fields = e instanceof EngineError ? e.fields.map((f) => `${INVOICE_FIELD[f.path] ?? f.path} : ${f.message}`).join(" ; ") : ""
+      const why = e instanceof EngineError && e.unknown ? "résultat inconnu ; renvoyer la même facture ne la compte pas deux fois"
+        : e instanceof EngineError && e.code ? (INVOICE_REFUSED[e.code] ?? e.code) : describe(e)
+      setNotice({ text: `Facture non prise en compte : ${why}${fields ? ` (${fields})` : ""}.`, bad: true })
+    } finally { setSending(false) }
+  }
+  const field = "rounded-md border bg-background px-2 py-1"
+  return (
+    <form aria-label={`Facture d’exemple pour ${workflow}`} onSubmit={(e) => void send(e)} className="flex flex-col gap-2 border-t pt-3">
+      <p className="m-0 text-meta font-medium">Facture d’exemple (synthétique)</p>
+      <div className="grid gap-2 @md:grid-cols-2">
+        <label className="flex flex-col gap-1 text-meta">Référence<input className={field} required maxLength={40} value={reference} onChange={(e) => setReference(e.target.value)} /></label>
+        <label className="flex flex-col gap-1 text-meta">Fournisseur<input className={field} required maxLength={80} value={supplier} onChange={(e) => setSupplier(e.target.value)} /></label>
+        <label className="flex flex-col gap-1 text-meta">Montant (€)<input className={field} required inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+        <label className="flex flex-col gap-1 text-meta">Date d’émission<input className={field} required type="date" value={issued} onChange={(e) => setIssued(e.target.value)} /></label>
+      </div>
+      <div><Button type="submit" size="sm" disabled={sending}>Envoyer une facture d’exemple (synthétique)</Button></div>
+      {notice && <p role="status" className={notice.bad ? "m-0 text-meta text-destructive [overflow-wrap:anywhere]" : "m-0 text-meta text-muted-foreground"}>{notice.text}</p>}
+    </form>
   )
 }

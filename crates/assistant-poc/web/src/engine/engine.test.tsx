@@ -495,6 +495,58 @@ describe("engine host", () => {
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
+  describe("a workflow subscribed to the sample invoices", () => {
+    const INVOICES = { id: "tache-par-facture", state: "enabled", mode: "parallel", active_version: 1, subscriptions: [{ kind: "demo.invoice", version: 1 }], sentence: "Quand un événement demo.invoice@1 arrive : vous crée une tâche « event.payload.subject » (factures).", failure_streak: 0 }
+    const detail = { ...INVOICES, definition_hash: "c".repeat(64), outputs: [], graph: { nodes: [{ id: "event", kind: "trigger", label: "demo.invoice@1" }, { id: "invoice_task", kind: "task", label: "tâche « event.payload.subject » (factures)" }], edges: [{ from: "event", to: "invoice_task" }] } }
+    const invoiceHost = (reply: (c: Call) => Reply) => {
+      const host = engineHost({ paired: true })
+      return (c: Call) => {
+        if (c.method === "POST" && c.path === "/api/v1/demo/invoices") return reply(c)
+        if (c.path.startsWith("/api/v1/workflows?")) return { status: 200, body: { items: [INVOICES, ...WORKFLOWS], watermark: 0 } }
+        if (c.path === "/api/v1/workflows/tache-par-facture") return { status: 200, body: detail }
+        return host(c)
+      }
+    }
+    const fill = async () => {
+      const card = await screen.findByRole("article", { name: "tache-par-facture" })
+      const form = within(card).getByRole("form", { name: "Facture d’exemple pour tache-par-facture" })
+      fireEvent.change(within(form).getByLabelText("Référence"), { target: { value: "F-2026-001" } })
+      fireEvent.change(within(form).getByLabelText("Fournisseur"), { target: { value: "EDF" } })
+      fireEvent.change(within(form).getByLabelText("Montant (€)"), { target: { value: "82,5" } })
+      fireEvent.change(within(form).getByLabelText("Date d’émission"), { target: { value: "2026-12-01" } })
+      fireEvent.click(within(form).getByRole("button", { name: "Envoyer une facture d’exemple (synthétique)" }))
+      return card
+    }
+
+    it("sends the four fields with the CSRF header, says the run finished, and reads the workflows again", async () => {
+      serve(invoiceHost(() => ({ status: 201, body: { outcome: "admitted", admission_id: 3, runs_finished: 1 } })))
+      await open("workflows")
+      const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/workflows?")).length
+      const card = await fill()
+      expect(await within(card).findByText("Facture admise : 1 exécution(s) terminée(s). Sa tâche est dans Tâches.")).toBeTruthy()
+      const post = calls.find((c) => c.method === "POST")!
+      expect(JSON.parse(post.body!)).toEqual({ reference: "F-2026-001", supplier: "EDF", amount_cents: 8250, issued_on: "2026-12-01" })
+      expect(post.headers["x-assistant-request"]).toBe("1")
+      await waitFor(() => expect(reads()).toBeGreaterThan(1))
+      expect(within(card).getByText("Activé : il tourne à chaque facture d’exemple envoyée ci-dessous.")).toBeTruthy()
+      expect(screen.getByRole("article", { name: "demo-releve-matin" }).querySelector("form")).toBeNull()
+    })
+
+    it("says a resubmission adds nothing and a changed one is refused", async () => {
+      let first = true
+      serve(invoiceHost(() => {
+        const reply: Reply = first ? { status: 200, body: { outcome: "duplicate", admission_id: 3 } } : { status: 409, problem: "event_conflict" }
+        first = false
+        return reply
+      }))
+      await open("workflows")
+      const card = await fill()
+      expect(await within(card).findByText("Cette facture a déjà été envoyée : rien de nouveau.")).toBeTruthy()
+      fireEvent.click(within(card).getByRole("button", { name: "Envoyer une facture d’exemple (synthétique)" }))
+      expect(await within(card).findByText(/cette référence a déjà été envoyée avec d’autres valeurs/)).toBeTruthy()
+    })
+  })
+
   it("shows each workflow's sentence and graph, each opening its own history", async () => {
     serve(engineHost({ paired: true }))
     await open("workflows")

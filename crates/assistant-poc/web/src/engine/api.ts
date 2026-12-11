@@ -67,6 +67,8 @@ export class EngineError extends Error {
    * 504) without the host's problem body. The caller reads the record again; it never sends the request again.
    */
   unknown = false
+  /** For a refused invoice, each field out of bounds. */
+  fields: InvoiceProblem[] = []
   constructor(readonly status: number | null, readonly code: string | null) {
     super(code ?? (status === null ? "réseau" : `HTTP ${status}`))
   }
@@ -248,6 +250,47 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
   const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : response.ok ? "réponse illisible" : null)
   error.card = (problem && cardOf(problem.card)) ?? undefined
   // A success the page cannot read, or a gateway's own error page, says nothing of whether the answer was recorded.
+  error.unknown = response.ok || (problem === null && [502, 503, 504].includes(response.status))
+  throw error
+}
+
+/** One synthetic sample invoice as the owner types it; the server sets everything else. */
+export type DemoInvoice = { reference: string; supplier: string; amount_cents: number; issued_on: string }
+export type InvoiceResult = { outcome: "admitted" | "duplicate"; runs_finished?: number }
+/** A refused invoice field, as the server names it. */
+export type InvoiceProblem = { path: string; message: string }
+
+/** The event kind sample invoices are admitted as; a workflow subscribed to it runs on each one. */
+export const INVOICE_KIND = { kind: "demo.invoice", version: 1 }
+
+/**
+ * Send `invoice` to a demo home (with the CSRF header; the browser adds the Origin). Refused with the problem's code:
+ * event_conflict (its reference was sent with other fields), invalid (`fields` says which), not_found (not a demo
+ * home). Sending the same invoice again is a duplicate, never a second run.
+ */
+export async function submitDemoInvoice(invoice: DemoInvoice): Promise<InvoiceResult> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/demo/invoices", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify(invoice),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (response.ok && isObject(body) && (body.outcome === "admitted" || body.outcome === "duplicate")) {
+    return { outcome: body.outcome, runs_finished: typeof body.runs_finished === "number" ? body.runs_finished : undefined }
+  }
+  const problem = !response.ok && (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(body) ? body : null
+  const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : response.ok ? "réponse illisible" : null)
+  error.fields = problem && Array.isArray(problem.errors)
+    ? problem.errors.filter(isObject).map((e) => ({ path: str(e.path) ?? "", message: str(e.message) ?? "" }))
+    : []
   error.unknown = response.ok || (problem === null && [502, 503, 504].includes(response.status))
   throw error
 }

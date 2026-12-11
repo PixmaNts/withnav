@@ -65,7 +65,7 @@ server (`cargo test -p withnav-tui` does not compile `withnav`); the model acces
 | `withnav-provider` | the model access layer: the `models.json` catalogue and its model-list cache (`config.rs`, `catalog.rs`), canonical identities (`model_name.rs`), keys (`auth.rs`, with `auth/windows.rs` for the credential-file DACL), the config and data directories and their `WITHNAV_CONFIG_DIR` / `WITHNAV_DATA_DIR` overrides (`dirs.rs`), one `ModelClient` per endpoint (`client.rs`, `openai.rs`), the chat SSE adapter over `sse-stream` (`sse.rs`: delivers an unterminated last event, fails an event past `MAX_FRAME_BYTES`, 4 MiB) and the chat-completion accumulator (`lib.rs`), the FIM and System One wire clients (`fim.rs`, `systemone.rs`), the provider errors (`error.rs`). The `test-support` feature exposes `test_support` (scripted SSE bodies) to other crates' tests. | `withnav-client-api`, `instinct-flow`, `reqwest`, `sse-stream`, `tokio`, `serde_json`; no `withnav`, no axum, no rusqlite, no ratatui |
 | `withnav-harness` | the session harness, every module of the Modules table below except `app/`, `navigator/` and `server/`: the agent loop and its tools, the bus, the session service and its SQLite history, MCP, flows, permissions, memory, secrets, settings, the provider assignments. A host composes its sessions through `agent::host::HostComposition` and passes its own directories in `session::SessionConfig`. The `test-support` feature exposes the test points and the test-only service accessors to the hosts' tests. Its build script computes the same `WITHNAV_VERSION` as the root's. | `withnav-provider`, `withnav-client-api`, `withnav-client-state`, `instinct-flow`, `rmcp`, `rusqlite`, `reqwest`, `tokio`; no `withnav`, no axum, no tower-lsp |
 | `withnav-session-http` | the session operations over HTTP that every host of the harness serves the same way: request bodies, the server-assigned sender and a posted message's command (`request.rs`), create and resume validation (`create.rs`), the list body (`listing.rs`), the model catalogue body (`catalog.rs`), the permission answer mapping (`permission.rs`), and a subscription as SSE with `id:` = `seq`, `Last-Event-ID` resume, the `resync` frame and keep-alive (`sse.rs`). Plain functions returning `Result<Body, ServerError>`, no router: each host keeps its URLs, guards, session scope and error mapping. Its manifest is pinned by `tests/boundaries.rs`: no product crate, no feature `withnav` does not already enable. | `withnav-harness`, `withnav-client-api`, `axum`, `futures`; never `withnav` or an `assistant*` crate |
-| `assistant` | the personal assistant host: `serve` runs the engine host and the Coordinator's session service on one listener (`web/`: `/api/v1` routes in Public, Read and Owner classes over `assistant-engine`; `web/conversations.rs`: the owner's Coordinator conversations, nav's session operations from `withnav-session-http` over the Coordinator's own service and workspace, problems instead of nav's error bodies; CLI-minted browser pairing in `pairing.rs`, the shared assistant UI embedded from `crates/assistant-poc/web`), `pair` mints a pairing link, `seed-demo` fills a marked demo home; `health` and `ask` exercise the harness host (`dirs.rs`, `profile.rs`, `host.rs`); `persona_host.rs` starts one session service per persona (`start_only` for a subset). | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
+| `assistant` | the personal assistant host: `serve` runs the engine host and the Coordinator's session service on one listener (`web/`: `/api/v1` routes in Public, Read and Owner classes over `assistant-engine`; `web/conversations.rs`: the owner's Coordinator conversations, nav's session operations from `withnav-session-http` over the Coordinator's own service and workspace, problems instead of nav's error bodies; CLI-minted browser pairing in `pairing.rs`, the shared assistant UI embedded from `crates/assistant-poc/web`, whose Conversation tab is nav web's chat built from `webui/src/chat.ts`), `pair` mints a pairing link, `seed-demo` fills a marked demo home; `health` and `ask` exercise the harness host (`dirs.rs`, `profile.rs`, `host.rs`); `persona_host.rs` starts one session service per persona (`start_only` for a subset). | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
 | `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`), which connects to the owner and calls `withnav_tui::run`; `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `assistant` |
 
 Dependencies point one way: `withnav` → `withnav-tui` → `withnav-client`, `withnav-client-state` →
@@ -199,6 +199,20 @@ when `ServerConfig.web` is set (always by the owner, `nav serve`; tests may leav
 else `index.html`. Those paths and `/v1/health` need no token; every other `/v1/*` route still does,
 and an unknown `/v1/` path is a 404, never the page. HTML carries a strict Content-Security-Policy,
 `nosniff` and `no-referrer`.
+
+The chat inside it (the conversation controller `session/useSessionChat.ts`, its stream, the
+transcript, composer, model picker, cards and session rows) reaches the server only through a
+`SessionClient` (`session/client.ts`): nav's (`session/navClient.ts`) wraps the bearer `api` and
+`authHeaders`, and `session/useChat.ts` adds what only nav offers (bypass, secrets, commands, agents,
+MCP status). `src/chat.ts` is the one credential-free entry other products build the chat from;
+`src/chat.test.ts` fails if a module it reaches is the bearer client, its storage, or names
+`sessionStorage` or a bearer. The composer hides and refuses what a client's server does not offer
+(`ComposerCapabilities`: images, agents, themes, Delegate, server commands). The assistant's
+Conversation tab (`crates/assistant-poc/web/src/engine/conversation.tsx`) imports it as
+`@withnav/chat` with one React and one React Query (Vite `dedupe`, TypeScript `paths`), over its
+cookie client (`conversation-client.ts`: `/api/v1/conversations`, CSRF header on mutations, problem
+`code` as the error reason, 401 signs out), inside a shadow root holding nav's `styles.css` and a token
+bridge (`conversation.css`) so neither page's styles reach the other.
 
 Two read endpoints serve the page, both behind the token: `GET /v1/workspaces` lists the launch
 workspaces of the caller's browser credential (argument order, `launched:true`) and then the workspaces of the
@@ -794,6 +808,11 @@ the later 0.6 scope, not this contract.
   `crates/assistant/src/web/conversations.rs` (problems, Coordinator workspace only). nav's bytes
   are pinned by `tests/server_session_pins.rs` and the `error_response` test in
   `src/server/routes.rs`.
+
+- Chat UI shared by nav web and the assistant's page goes in `webui/src`, exported from
+  `webui/src/chat.ts`, and talks to the server only through the `SessionClient` it is given; a
+  product-only action (nav's bypass, secrets, commands) stays in that product's wrapper
+  (`session/useChat.ts` for nav). Never copy webui code into `crates/assistant-poc/web`.
 
 - The assistant prototype (`crates/assistant-poc`, throwaway) holds only the HTTP server, its
   axum routes (thin adapters mapping each service's `ErrorKind` to a status), the start-up wiring

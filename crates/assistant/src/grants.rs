@@ -4,14 +4,21 @@
 //! decision; the service's tool ceiling still decides what is offered to the model.
 //!
 //! A grant never installs a tool nor answers a permission question: it only lets a call the
-//! harness would run anyway go on.
+//! harness would run anyway go on. A file tool (`read`, `grep`, `glob`, `write`, `edit`) is
+//! checked on the target the harness bound it to as well ([`Confinement`]): never a protected
+//! folder or a credential, inside the persona's root, or outside it only in the owner's own
+//! conversation, where the harness's decision (a rule, the permission flow, the owner's card)
+//! still applies.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use withnav_harness::agent::host::{GateQuery, GateVerdict, ToolGate};
+use assistant_core::confinement;
+use withnav_harness::agent::host::{GatePoint, GateQuery, GateVerdict, ToolGate};
+use withnav_harness::permission::floor::{self, FloorContext};
 
-use crate::personas::Persona;
+use crate::personas::{FILE_TOOLS, Persona};
 
 /// Where a persona's grants are read: native tool names and MCP wire names
 /// (`mcp__<server>__<tool>`), exactly as the model calls them. Read at every check, so a
@@ -21,17 +28,171 @@ pub trait PersonaGrants: Send + Sync + std::fmt::Debug {
     fn granted(&self, persona: Persona) -> Result<BTreeSet<String>, String>;
 }
 
-/// The gate of one composition: the persona its sessions act for and where its grants are read,
-/// or none for the tool-less profile, whose sessions may take no action at all.
+/// Whether the owner takes part in a persona service's sessions. Bound when the host composes
+/// the service, never read from a session or a model's arguments; a child session shares its
+/// root's composition, so it inherits the root's presence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// The owner's own conversation: a file call outside the persona's root goes on to the
+    /// harness's decision, which may raise the owner's card.
+    Owner,
+    /// No owner takes part (a task or a scheduled run): file tools act inside the root only.
+    Unattended,
+}
+
+/// Where one persona's file tools may act: its root, the folders no file tool may touch (the
+/// assistant's configuration, definitions and data, WithNav's, earlier assistant folders), and
+/// whether the owner is there to be asked about anything else. Paths are resolved once, when
+/// the service is composed.
+#[derive(Debug)]
+pub struct Confinement {
+    /// The root as the persona's sessions are given it: relative paths are anchored there.
+    root: PathBuf,
+    /// The root with every link resolved: the harness's targets are compared to this.
+    canonical_root: PathBuf,
+    /// Every protected folder as written and as resolved.
+    protected: Vec<PathBuf>,
+    presence: Presence,
+}
+
+impl Confinement {
+    /// `root` must exist; `protected` are the folders no file tool may touch, as configured.
+    pub fn new(root: &Path, protected: &[PathBuf], presence: Presence) -> std::io::Result<Self> {
+        let canonical_root = std::fs::canonicalize(root)?;
+        let cx = FloorContext::default();
+        let mut spellings = Vec::new();
+        for dir in protected {
+            spellings.push(dir.clone());
+            if let Some(resolved) = floor::resolve_path(&dir.to_string_lossy(), &cx) {
+                spellings.push(resolved);
+            }
+        }
+        spellings.sort();
+        spellings.dedup();
+        Ok(Self {
+            root: root.to_path_buf(),
+            canonical_root,
+            protected: spellings,
+            presence,
+        })
+    }
+
+    /// The root the persona works in, resolved.
+    pub fn canonical_root(&self) -> &Path {
+        &self.canonical_root
+    }
+
+    /// Why the file call in `query` may not go on, if it may not.
+    fn refusal(&self, query: &GateQuery<'_>) -> Option<String> {
+        let writes = matches!(query.tool, "write" | "edit");
+        let search = matches!(query.tool, "grep" | "glob");
+        if writes && query.point == GatePoint::SaveRule {
+            return Some("a write can be allowed once only, never as a lasting rule".into());
+        }
+        let Some(target) = query.target else {
+            return Some(
+                "its path does not name one file or folder: it cannot be resolved, it is a \
+                 folder, or a link in it leads nowhere"
+                    .into(),
+            );
+        };
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let spelled = match query.args.get("path").and_then(serde_json::Value::as_str) {
+            Some(path) => path.to_owned(),
+            None if search => self.root.to_string_lossy().into_owned(),
+            None => return Some("it names no path".into()),
+        };
+        let requested = confinement::normalized(&match &home {
+            Some(home) if spelled == "~" => home.clone(),
+            Some(home) if spelled.starts_with("~/") => home.join(&spelled[2..]),
+            _ => self.root.join(&spelled),
+        });
+        let cx = FloorContext {
+            workspace: self.root.clone(),
+            home,
+            ..FloorContext::default()
+        };
+        // The harness binds a target only when the path, every link followed, names it; this
+        // checks it again, so a host gate never trusts a target it cannot account for.
+        match floor::resolve_path(&spelled, &cx) {
+            Some(followed) if followed == target => {}
+            _ => return Some("a link in its path leads somewhere else".into()),
+        }
+        for path in [Path::new(&spelled), requested.as_path(), target] {
+            if floor::credential(path) {
+                return Some("it names a credential".into());
+            }
+            if let Some(dir) = confinement::protected_by(path, &self.protected) {
+                return Some(format!(
+                    "{} belongs to the assistant or WithNav and no file tool may touch it",
+                    dir.display()
+                ));
+            }
+        }
+        if search {
+            if let Some(dir) = confinement::search_reaches(target, &self.protected) {
+                return Some(format!(
+                    "the search would reach {}, which no file tool may touch",
+                    dir.display()
+                ));
+            }
+            if query.tool == "glob"
+                && query
+                    .args
+                    .get("pattern")
+                    .and_then(serde_json::Value::as_str)
+                    .is_none_or(confinement::pattern_escapes)
+            {
+                return Some("its pattern must stay inside the folder it searches".into());
+            }
+        }
+        if writes
+            && (confinement::names_discovery_folder(target)
+                || confinement::names_discovery_folder(&requested))
+        {
+            return Some("skill and agent instruction folders are never written".into());
+        }
+        if confinement::confined(target, &self.canonical_root) {
+            return None;
+        }
+        match self.presence {
+            Presence::Owner => None,
+            Presence::Unattended => Some(format!(
+                "{} is outside the persona's working folder and the owner is not here to allow it",
+                target.display()
+            )),
+        }
+    }
+}
+
+/// The gate of one composition: the persona its sessions act for, where its grants are read
+/// and where its file tools may act (none: every file call is refused), or none for the
+/// tool-less profile, whose sessions may take no action at all.
 #[derive(Debug)]
 pub(crate) struct GrantGate {
-    persona: Option<(Persona, Arc<dyn PersonaGrants>)>,
+    persona: Option<PersonaPolicy>,
+}
+
+/// The persona a gate acts for, where its grants are read and where its file tools may act.
+#[derive(Debug)]
+struct PersonaPolicy {
+    persona: Persona,
+    grants: Arc<dyn PersonaGrants>,
+    files: Option<Arc<Confinement>>,
 }
 
 impl GrantGate {
-    pub(crate) fn persona(persona: Persona, grants: Arc<dyn PersonaGrants>) -> Arc<Self> {
+    pub(crate) fn persona(
+        persona: Persona,
+        grants: Arc<dyn PersonaGrants>,
+        files: Option<Arc<Confinement>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            persona: Some((persona, grants)),
+            persona: Some(PersonaPolicy {
+                persona,
+                grants,
+                files,
+            }),
         })
     }
 
@@ -42,18 +203,37 @@ impl GrantGate {
 
 impl ToolGate for GrantGate {
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict {
-        let Some((persona, grants)) = &self.persona else {
+        let Some(PersonaPolicy {
+            persona,
+            grants,
+            files,
+        }) = &self.persona
+        else {
             return GateVerdict::Refuse("this assistant profile has no tool".into());
         };
         let persona = *persona;
         match grants.granted(persona) {
-            Ok(granted) if granted.contains(query.tool) => GateVerdict::Run,
-            Ok(_) => GateVerdict::Refuse(format!("not granted to {}", persona.id())),
+            Ok(granted) if granted.contains(query.tool) => {}
+            Ok(_) => return GateVerdict::Refuse(format!("not granted to {}", persona.id())),
             Err(error) => {
                 // The reader's detail stays in the log: the model reads only that it failed.
                 tracing::warn!(persona = persona.id(), %error, "persona grants unreadable");
-                GateVerdict::Refuse(format!("the grants of {} cannot be read", persona.id()))
+                return GateVerdict::Refuse(format!(
+                    "the grants of {} cannot be read",
+                    persona.id()
+                ));
             }
+        }
+        if !FILE_TOOLS.contains(&query.tool) {
+            return GateVerdict::Run;
+        }
+        let refusal = match files {
+            None => Some(format!("{} has no working folder", persona.id())),
+            Some(files) => files.refusal(query),
+        };
+        match refusal {
+            None => GateVerdict::Run,
+            Some(reason) => GateVerdict::Refuse(reason),
         }
     }
 }
@@ -61,8 +241,8 @@ impl ToolGate for GrantGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::sync::Mutex;
-    use withnav_harness::agent::host::GatePoint;
 
     /// Grants a test can revoke, or make unreadable, between two checks.
     #[derive(Debug, Default)]
@@ -104,7 +284,7 @@ mod tests {
     fn the_roster_gate_runs_exactly_the_personas_grants() {
         let roster = Arc::new(crate::personas::Roster::builtin());
         for persona in crate::personas::CONVERSATIONAL {
-            let gate = GrantGate::persona(persona, roster.clone());
+            let gate = GrantGate::persona(persona, roster.clone(), None);
             for name in roster.granted(persona) {
                 assert_eq!(check(&gate, &name), GateVerdict::Run, "{persona:?} {name}");
             }
@@ -134,7 +314,7 @@ mod tests {
     #[test]
     fn a_revocation_or_an_unreadable_source_refuses_the_next_check() {
         let grants = Arc::new(Revocable::default());
-        let gate = GrantGate::persona(Persona::Coordinator, grants.clone());
+        let gate = GrantGate::persona(Persona::Coordinator, grants.clone(), None);
         assert_eq!(check(&gate, "task_create"), GateVerdict::Run);
         grants.revoked.lock().unwrap().insert("task_create".into());
         assert_eq!(
@@ -147,5 +327,210 @@ mod tests {
             panic!("an unreadable source refuses");
         };
         assert!(!reason.contains("/secret/path"), "{reason}");
+    }
+
+    /// Grants the five file tools to every persona.
+    #[derive(Debug)]
+    struct Files;
+
+    impl PersonaGrants for Files {
+        fn granted(&self, _: Persona) -> Result<BTreeSet<String>, String> {
+            Ok(FILE_TOOLS.iter().map(|t| (*t).to_owned()).collect())
+        }
+    }
+
+    /// A base folder holding a persona root, a protected configuration folder with a file and
+    /// a folder outside both.
+    struct Place {
+        _dir: tempfile::TempDir,
+        base: PathBuf,
+        root: PathBuf,
+        config: PathBuf,
+    }
+
+    fn place() -> Place {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (root, config) = (base.join("root"), base.join("config"));
+        for folder in [&root, &config, &base.join("out")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(config.join("config.json"), "{}").unwrap();
+        Place {
+            _dir: dir,
+            base,
+            root,
+            config,
+        }
+    }
+
+    fn gate(place: &Place, presence: Presence) -> Arc<GrantGate> {
+        let files =
+            Confinement::new(&place.root, std::slice::from_ref(&place.config), presence).unwrap();
+        GrantGate::persona(Persona::Budget, Arc::new(Files), Some(Arc::new(files)))
+    }
+
+    /// The gate's verdict on `tool` at `point` with `args`, bound to the target the harness would
+    /// give it: `target`, or the path resolved through every link.
+    fn file_check(
+        gate: &GrantGate,
+        place: &Place,
+        point: GatePoint,
+        tool: &str,
+        args: serde_json::Value,
+        target: Option<Option<PathBuf>>,
+    ) -> GateVerdict {
+        let target = target.unwrap_or_else(|| {
+            let spelled = args["path"]
+                .as_str()
+                .map_or(place.root.clone(), PathBuf::from);
+            floor::resolve_path(
+                &spelled.to_string_lossy(),
+                &FloorContext {
+                    workspace: place.root.clone(),
+                    home: std::env::var_os("HOME").map(PathBuf::from),
+                    ..FloorContext::default()
+                },
+            )
+        });
+        gate.check(&GateQuery {
+            session: "s",
+            agent: None,
+            point,
+            call_id: Some("c"),
+            tool,
+            args: &args,
+            target: target.as_deref(),
+        })
+    }
+
+    fn refused(verdict: &GateVerdict) -> bool {
+        matches!(verdict, GateVerdict::Refuse(_))
+    }
+
+    // Given a persona root, a protected folder and links from the root to both and to nowhere
+    // When file calls name the root, the protected folder, a credential, links and searches
+    // Then inside the root runs, the protected folder, a credential, a dangling link, an
+    //   escaping glob, a search over the protected folder and a write into a skill folder are
+    //   refused, whatever the spelling
+    #[test]
+    fn the_floor_is_refused_and_the_root_runs() {
+        let p = place();
+        let gate = gate(&p, Presence::Owner);
+        std::os::unix::fs::symlink(&p.config, p.root.join("cfg")).unwrap();
+        std::os::unix::fs::symlink(p.base.join("out/new.txt"), p.root.join("dangling")).unwrap();
+        let note = p.root.join("note.md");
+        let at = GatePoint::Admission;
+        let check = |tool: &str, args: serde_json::Value, target: Option<Option<PathBuf>>| {
+            file_check(&gate, &p, at, tool, args, target)
+        };
+        for tool in ["write", "edit", "read"] {
+            assert_eq!(check(tool, json!({"path": note}), None), GateVerdict::Run);
+            assert_eq!(
+                check(tool, json!({"path": "note.md"}), None),
+                GateVerdict::Run
+            );
+        }
+        assert_eq!(
+            check("glob", json!({"pattern": "**/*.md"}), None),
+            GateVerdict::Run
+        );
+        assert_eq!(
+            check("grep", json!({"pattern": "x"}), None),
+            GateVerdict::Run
+        );
+        let config = p.config.join("config.json");
+        for (tool, args, target) in [
+            ("read", json!({"path": config}), None),
+            ("write", json!({"path": config}), None),
+            ("read", json!({"path": "cfg/config.json"}), None),
+            ("write", json!({"path": "../config/new.json"}), None),
+            ("write", json!({"path": "cfg/new.json"}), None),
+            ("read", json!({"path": "~/.ssh/config"}), None),
+            ("read", json!({"path": "notes/.env"}), None),
+            // The harness keeps a dangling link's own name; a write would land where it points.
+            (
+                "write",
+                json!({"path": "dangling"}),
+                Some(Some(p.root.join("dangling"))),
+            ),
+            ("write", json!({"path": "nowhere"}), Some(None)),
+            ("grep", json!({"pattern": "x", "path": p.base}), None),
+            ("glob", json!({"pattern": "*", "path": "cfg"}), None),
+            ("glob", json!({"pattern": "../**"}), None),
+            ("glob", json!({"pattern": "/etc/*"}), None),
+            ("write", json!({"path": ".agents/skills/x/SKILL.md"}), None),
+            ("edit", json!({"path": ".claude/agents/x.md"}), None),
+        ] {
+            assert!(refused(&check(tool, args.clone(), target)), "{tool} {args}");
+        }
+        assert_eq!(
+            check("read", json!({"path": ".agents/notes.md"}), None),
+            GateVerdict::Run
+        );
+    }
+
+    // Given a target outside the root and outside every protected folder
+    // When the owner's conversation and an unattended session call file tools on it
+    // Then the owner's goes on to the harness's decision and the unattended one is refused
+    #[test]
+    fn outside_the_root_needs_the_owner() {
+        let p = place();
+        let outside = p.base.join("out/x.txt");
+        for (presence, runs) in [(Presence::Owner, true), (Presence::Unattended, false)] {
+            let gate = gate(&p, presence);
+            for tool in ["write", "read"] {
+                let verdict = file_check(
+                    &gate,
+                    &p,
+                    GatePoint::Admission,
+                    tool,
+                    json!({"path": outside}),
+                    None,
+                );
+                assert_eq!(verdict == GateVerdict::Run, runs, "{presence:?} {tool}");
+            }
+            let inside = file_check(
+                &gate,
+                &p,
+                GatePoint::Dispatch,
+                "write",
+                json!({"path": "a.txt"}),
+                None,
+            );
+            assert_eq!(inside, GateVerdict::Run, "{presence:?}");
+        }
+    }
+
+    // Given the owner's conversation
+    // When an Always answer would save a rule for a write, or for a read, outside the root
+    // Then the write's rule is refused and the read's is not
+    #[test]
+    fn a_write_is_never_allowed_as_a_rule() {
+        let p = place();
+        let gate = gate(&p, Presence::Owner);
+        let outside = json!({"path": p.base.join("out/x.txt")});
+        let save = |tool| file_check(&gate, &p, GatePoint::SaveRule, tool, outside.clone(), None);
+        assert!(refused(&save("write")));
+        assert!(refused(&save("edit")));
+        assert_eq!(save("read"), GateVerdict::Run);
+    }
+
+    // Given a persona composed with no working folder
+    // When it calls a file tool it is granted
+    // Then the call is refused
+    #[test]
+    fn no_working_folder_refuses_every_file_call() {
+        let p = place();
+        let gate = GrantGate::persona(Persona::Budget, Arc::new(Files), None);
+        let verdict = file_check(
+            &gate,
+            &p,
+            GatePoint::Admission,
+            "read",
+            json!({"path": p.root.join("a")}),
+            None,
+        );
+        assert!(refused(&verdict));
     }
 }

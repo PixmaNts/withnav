@@ -23,6 +23,7 @@ withnav-session-http = { path = "../withnav-session-http" }
 withnav-client-api = { path = "../withnav-client-api" }
 instinct-flow = { path = "../instinct-flow" }
 assistant-api = { path = "../assistant-api" }
+assistant-core = { path = "../assistant-core" }
 assistant-engine = { path = "../assistant-engine" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "signal", "net"] }
 tokio-util = { workspace = true, features = ["rt"] }

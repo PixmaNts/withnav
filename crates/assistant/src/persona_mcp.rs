@@ -136,6 +136,8 @@ pub struct PersonaService<'r> {
     pub roster: &'r Roster,
     pub persona: Persona,
     pub grants: Arc<dyn PersonaGrants>,
+    /// Where the persona's file tools may act.
+    pub files: Arc<crate::grants::Confinement>,
 }
 
 /// Starts the service with a fixed persona roster and the tools that persona may use.
@@ -158,12 +160,13 @@ pub fn start_service(
             roster,
             persona,
             grants,
+            files,
         }) => {
             let grants_of = roster
                 .definition(persona)
                 .map_or(&[][..], |definition| definition.mcp.as_slice());
             (
-                crate::persona_host::service_composition(roster, persona, grants),
+                crate::persona_host::service_composition(roster, persona, grants, Some(files)),
                 scope(&config.config_dir, grants_of)?,
             )
         }

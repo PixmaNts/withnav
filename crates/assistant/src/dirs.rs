@@ -306,6 +306,32 @@ impl AssistantDirs {
     }
 }
 
+/// The application names the assistant had before [`APP_NAME`]: their per-user folders may
+/// still hold an earlier configuration, database or model key on this machine.
+pub const EARLIER_APP_NAMES: [&str; 2] = ["withnav-assistant", "withnav-assistant-poc"];
+
+impl AssistantDirs {
+    /// The folders no persona's file tool may touch: the assistant's configuration, its persona
+    /// definitions (wherever `assistant.json` puts them), its data and the tool-less profile's
+    /// workspace, `withnav`'s directories, and the per-user folders of [`EARLIER_APP_NAMES`].
+    pub fn protected(&self, withnav: &[PathBuf]) -> Vec<PathBuf> {
+        let mut dirs = vec![
+            self.config_dir.clone(),
+            self.personas_dir.clone(),
+            self.data_dir.clone(),
+            self.workspace.clone(),
+        ];
+        dirs.extend(withnav.iter().cloned());
+        for name in EARLIER_APP_NAMES {
+            if let Some(earlier) = directories::ProjectDirs::from("", "", name) {
+                dirs.push(earlier.config_dir().to_path_buf());
+                dirs.push(earlier.data_dir().to_path_buf());
+            }
+        }
+        dirs
+    }
+}
+
 /// WithNav's configuration and data directories on this machine, as its overrides resolve them.
 pub fn withnav_dirs() -> Vec<PathBuf> {
     [

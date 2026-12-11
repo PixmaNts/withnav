@@ -24,7 +24,7 @@ use withnav_harness::agent::definitions::{
 use withnav_harness::agent::host::{HostComposition, ToolCeiling};
 
 use crate::dirs::AssistantDirs;
-use crate::grants::{GrantGate, PersonaGrants};
+use crate::grants::{Confinement, GrantGate, PersonaGrants};
 use crate::profile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -380,11 +380,13 @@ impl Roster {
     }
 
     /// `persona`'s composition, whose every action is checked against its grants as `grants`
-    /// reads them at that moment.
+    /// reads them at that moment, and whose file calls are confined by `files` (none: every
+    /// file call is refused).
     pub fn composition(
         &self,
         persona: Persona,
         grants: Arc<dyn PersonaGrants>,
+        files: Option<Arc<Confinement>>,
     ) -> Arc<HostComposition> {
         let (contract, agent) = match self.definition(persona) {
             Some(definition) => (definition.contract.clone(), definition.agent.clone()),
@@ -408,7 +410,7 @@ impl Roster {
             &contract,
             ToolCeiling::Only(self.granted(persona)),
             agents,
-            GrantGate::persona(persona, grants),
+            GrantGate::persona(persona, grants, files),
         )
     }
 }
@@ -580,7 +582,7 @@ mod tests {
         let mut contracts = BTreeSet::new();
         for persona in CONVERSATIONAL {
             let definition = roster.definition(persona).unwrap();
-            let host = roster.composition(persona, roster.clone());
+            let host = roster.composition(persona, roster.clone(), None);
             assert!(host.gate.is_some());
             assert!(contracts.insert(definition.contract.clone()));
             let agents = host.agents.as_ref().unwrap();
@@ -636,7 +638,7 @@ mod tests {
     fn extraction_is_compiled_and_strictly_toolless() {
         let roster = builtin();
         assert!(roster.definition(Persona::Extraction).is_none());
-        let host = roster.composition(Persona::Extraction, roster.clone());
+        let host = roster.composition(Persona::Extraction, roster.clone(), None);
         assert_eq!(host.tools, ToolCeiling::Only(BTreeSet::new()));
         for name in ["read", "fetch", "ask", "task", "write", "edit", "bash"] {
             assert!(!host.permits(name));
@@ -777,7 +779,7 @@ mod tests {
         assert_eq!(ops.agent.access, AgentAccess::ReadOnly);
         assert_eq!(ops.tools, ["ask"]);
         assert_eq!(ops.contract, "Plan.");
-        let host = roster.composition(Persona::Ops, Arc::new(roster.clone()));
+        let host = roster.composition(Persona::Ops, Arc::new(roster.clone()), None);
         assert_eq!(host.tools, ToolCeiling::only(["ask"]));
         assert_eq!(
             host.agents

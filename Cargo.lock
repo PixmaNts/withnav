@@ -170,6 +170,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assistant-api",
+ "assistant-core",
  "assistant-engine",
  "axum",
  "clap",

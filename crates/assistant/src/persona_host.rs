@@ -30,15 +30,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use assistant_engine::Engine;
+use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::agent::definitions::{AgentAccess, AgentDefinition, AgentId, Agents};
 use withnav_harness::agent::host::HostComposition;
 use withnav_harness::agent::instructions::RulesRoots;
 use withnav_harness::error::ServerError;
 use withnav_harness::provider::openai::ClientCache;
-use withnav_harness::session::{NoHooks, Service, SessionConfig, SessionHooks, SessionId};
+use withnav_harness::session::{Service, SessionConfig, SessionHooks, SessionId, StartedSession};
 
 use crate::dirs::AssistantDirs;
-use crate::grants::PersonaGrants;
+use crate::grants::{Confinement, PersonaGrants, Presence};
 use crate::host::{HostError, PermissionAsk, answer_and_wait, send_and_wait};
 use crate::persona_mcp::PersonaService;
 use crate::personas::{CONVERSATIONAL, Persona, Roster};
@@ -85,6 +86,8 @@ pub struct PersonaHost {
     model: Option<String>,
     /// Where every persona service's gate reads the persona's grants.
     grants: Arc<dyn PersonaGrants>,
+    /// Where each conversational persona's file tools may act.
+    files: BTreeMap<Persona, Arc<Confinement>>,
 }
 
 impl PersonaHost {
@@ -121,7 +124,21 @@ impl PersonaHost {
         engine: &Engine,
         grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
     ) -> Result<Self, HostError> {
-        Self::start_below(dirs, model, personas, engine, grants, None)
+        Self::start_as(Presence::Owner, dirs, model, personas, engine, grants)
+    }
+
+    /// [`PersonaHost::start_with`] for sessions in which the owner does, or does not, take
+    /// part: an [`Presence::Unattended`] host's file tools act inside each persona's root only.
+    /// The owner's conversations are [`Presence::Owner`].
+    pub fn start_as(
+        presence: Presence,
+        dirs: &AssistantDirs,
+        model: Option<String>,
+        personas: &[Persona],
+        engine: &Engine,
+        grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
+    ) -> Result<Self, HostError> {
+        Self::start_below(dirs, model, personas, engine, grants, None, presence)
     }
 
     /// [`PersonaHost::start_with`] with the roots' `.git` search bounded to `boundary`, see
@@ -133,10 +150,23 @@ impl PersonaHost {
         engine: &Engine,
         grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
         boundary: Option<&std::path::Path>,
+        presence: Presence,
     ) -> Result<Self, HostError> {
         dirs.create()?;
         let roster = Arc::new(Roster::load(&dirs.personas_dir)?);
-        let roots = roster.roots_below(dirs, &crate::dirs::withnav_dirs(), boundary)?;
+        let withnav = crate::dirs::withnav_dirs();
+        let roots = roster.roots_below(dirs, &withnav, boundary)?;
+        let protected = dirs.protected(&withnav);
+        let mut files = BTreeMap::new();
+        for (&persona, root) in &roots {
+            let confinement = Confinement::new(root, &protected, presence).map_err(|source| {
+                crate::dirs::DirsError::Create {
+                    path: root.clone(),
+                    source,
+                }
+            })?;
+            files.insert(persona, Arc::new(confinement));
+        }
         let grants = grants(Arc::clone(&roster));
         // A proposed workflow links to one of the host's conversational personas, whichever of
         // them get a service in this process.
@@ -160,18 +190,16 @@ impl PersonaHost {
             };
             // Only the Coordinator's sessions receive engine tools; another persona's service
             // has no hook installing any, whatever its grants say.
-            let hooks: Arc<dyn SessionHooks> = if persona == Persona::Coordinator {
+            let engine_tools = (persona == Persona::Coordinator).then(|| {
                 let access = roster
                     .definition(persona)
                     .map_or(AgentAccess::ReadOnly, |definition| definition.agent.access);
-                Arc::new(crate::engine_tools::EngineHooks::new(
-                    engine.clone(),
-                    root,
-                    access,
-                ))
-            } else {
-                Arc::new(NoHooks)
-            };
+                crate::engine_tools::EngineHooks::new(engine.clone(), root, access)
+            });
+            let hooks: Arc<dyn SessionHooks> = Arc::new(PersonaHooks {
+                root: files[&persona].canonical_root().to_path_buf(),
+                engine: engine_tools,
+            });
             let config = SessionConfig {
                 history_db: history.join(format!("{}.db", persona.id())),
                 ..persona_config(dirs, persona)
@@ -182,6 +210,7 @@ impl PersonaHost {
                     roster: &roster,
                     persona,
                     grants: Arc::clone(&grants),
+                    files: Arc::clone(&files[&persona]),
                 }),
                 Arc::clone(&cache),
                 hooks,
@@ -194,6 +223,7 @@ impl PersonaHost {
             services,
             model,
             grants,
+            files,
         })
     }
 
@@ -208,7 +238,12 @@ impl PersonaHost {
 
     /// The composition `persona`'s sessions run with.
     pub fn composition(&self, persona: Persona) -> Arc<HostComposition> {
-        service_composition(&self.roster, persona, Arc::clone(&self.grants))
+        service_composition(
+            &self.roster,
+            persona,
+            Arc::clone(&self.grants),
+            self.files.get(&persona).cloned(),
+        )
     }
 
     /// Continues `persona`'s conversation `session` (a new one when `None`, or when it is no
@@ -303,6 +338,31 @@ impl PersonaHost {
     pub async fn close(&self) {
         for (_, service) in self.services.values() {
             service.close_all().await;
+        }
+    }
+}
+
+/// The session hook of every persona service. A persona's sessions, fresh, resumed or children,
+/// may write in its root alone: the harness's scratch folders and the system temporary folders,
+/// where a native write would run without the permission flow, are taken away, so a write
+/// anywhere else goes through the full decision. The Coordinator's hook also installs its
+/// engine tools.
+#[derive(Debug)]
+struct PersonaHooks {
+    /// The persona's root, resolved.
+    root: PathBuf,
+    engine: Option<crate::engine_tools::EngineHooks>,
+}
+
+impl SessionHooks for PersonaHooks {
+    fn configure_actor(&self, _editor: bool, _actor: &mut AgentActor) {}
+
+    fn configure_session_actor(&self, session: &StartedSession, actor: &mut AgentActor) {
+        actor.tool_context.writable_roots = vec![self.root.clone()];
+        actor.scratch_roots.clear();
+        actor.permission_dirs.temp.clear();
+        if let Some(engine) = &self.engine {
+            engine.configure_session_actor(session, actor);
         }
     }
 }
@@ -456,8 +516,9 @@ pub(crate) fn service_composition(
     roster: &Roster,
     persona: Persona,
     grants: Arc<dyn PersonaGrants>,
+    files: Option<Arc<Confinement>>,
 ) -> Arc<HostComposition> {
-    let mut host = (*roster.composition(persona, grants)).clone();
+    let mut host = (*roster.composition(persona, grants, files)).clone();
     if let Some(agents) = &host.agents {
         let own = agents
             .get(persona.id())
@@ -481,8 +542,8 @@ mod tests {
     fn each_service_composition_is_its_personas_alone() {
         let roster = Arc::new(Roster::builtin());
         for persona in CONVERSATIONAL {
-            let host = service_composition(&roster, persona, roster.clone());
-            let own = roster.composition(persona, roster.clone());
+            let host = service_composition(&roster, persona, roster.clone(), None);
+            let own = roster.composition(persona, roster.clone(), None);
             assert!(host.gate.is_some());
             assert_eq!(host.contract, own.contract);
             assert_eq!(host.tools, own.tools);
@@ -725,6 +786,7 @@ mod tests {
                 &engine,
                 |roster| roster,
                 Some(root.path()),
+                Presence::Owner,
             );
             let Err(HostError::Definition(error)) = started else {
                 panic!("{text} was accepted");

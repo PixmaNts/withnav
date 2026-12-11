@@ -55,7 +55,7 @@ fn read_only_access_installs_no_engine_write() {
 fn only_the_coordinator_is_granted_the_engine_tools() {
     let roster = Arc::new(Roster::builtin());
     for persona in CONVERSATIONAL.into_iter().chain([Persona::Extraction]) {
-        let host = roster.composition(persona, roster.clone());
+        let host = roster.composition(persona, roster.clone(), None);
         for name in READS.into_iter().chain(WRITES) {
             assert_eq!(
                 host.permits(name),
@@ -65,7 +65,7 @@ fn only_the_coordinator_is_granted_the_engine_tools() {
         }
     }
     let ToolCeiling::Only(names) = &roster
-        .composition(Persona::Coordinator, roster.clone())
+        .composition(Persona::Coordinator, roster.clone(), None)
         .tools
     else {
         panic!("the Coordinator has an exact ceiling");

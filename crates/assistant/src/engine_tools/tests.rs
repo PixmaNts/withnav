@@ -1,4 +1,5 @@
 use super::*;
+use crate::grants::Presence;
 use crate::personas::{CONVERSATIONAL, Roster};
 use std::sync::Arc;
 use withnav_harness::agent::definitions::AgentAccess;
@@ -25,7 +26,7 @@ fn writes_reach_only_the_owners_conversations() {
     let other = root.path().join("elsewhere");
     std::fs::create_dir_all(&owner).unwrap();
     std::fs::create_dir_all(&other).unwrap();
-    let hooks = EngineHooks::new(engine.clone(), &owner, AgentAccess::Full);
+    let hooks = EngineHooks::new(engine.clone(), &owner, AgentAccess::Full, Presence::Owner);
     let all: Vec<&str> = READS.into_iter().chain(WRITES).collect();
     assert_eq!(hooks.granted(&session(&owner, false)), all);
     // The same folder spelled through a `..` is the same place.
@@ -44,7 +45,7 @@ fn read_only_access_installs_no_engine_write() {
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
     let owner = root.path().join("coordinator");
     std::fs::create_dir_all(&owner).unwrap();
-    let hooks = EngineHooks::new(engine, &owner, AgentAccess::ReadOnly);
+    let hooks = EngineHooks::new(engine, &owner, AgentAccess::ReadOnly, Presence::Owner);
     assert_eq!(hooks.granted(&session(&owner, false)), READS);
 }
 

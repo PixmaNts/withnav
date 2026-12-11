@@ -7,6 +7,7 @@ use assistant_engine::Engine;
 
 use super::{Conversations, HostConfig, HostState, router};
 use crate::AssistantDirs;
+use crate::grants::Presence;
 use crate::persona_host::PersonaHost;
 
 /// Open engine.db (creating or upgrading it), start one session service per conversational
@@ -40,8 +41,9 @@ pub async fn serve(
         }
     }
     // Each persona with its own conversation database, composition and granted MCP servers;
-    // the model `config.json` assigns to its agent unless a conversation picks one.
-    let personas = PersonaHost::start(&dirs, None, &engine)?;
+    // the model `config.json` assigns to its agent unless a conversation picks one. This host
+    // serves the owner's own conversations.
+    let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
     let conversations = Conversations::from_host(&personas);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.

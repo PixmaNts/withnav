@@ -40,6 +40,7 @@ use withnav_harness::error::ToolError;
 use withnav_harness::session::{SessionHooks, StartedSession};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
+use crate::grants::Presence;
 use crate::personas::{CONVERSATIONAL, Persona};
 
 pub const TASKS_READ: &str = "tasks_read";
@@ -677,6 +678,8 @@ pub struct EngineHooks {
     /// The Coordinator's definition's `access`: read-only removes the engine's writes too, as it
     /// removes the harness's own write tools.
     access: AgentAccess,
+    /// Whether the owner takes part in the service's sessions, as the host composed it.
+    presence: Presence,
 }
 
 impl std::fmt::Debug for EngineHooks {
@@ -688,19 +691,26 @@ impl std::fmt::Debug for EngineHooks {
 }
 
 impl EngineHooks {
-    pub fn new(engine: Engine, owner_workspace: &Path, access: AgentAccess) -> Self {
+    pub fn new(
+        engine: Engine,
+        owner_workspace: &Path,
+        access: AgentAccess,
+        presence: Presence,
+    ) -> Self {
         Self {
             engine,
             owner_workspace: same_place(owner_workspace),
             access,
+            presence,
         }
     }
 
     /// The engine tools a session gets: the reads always, the writes only in an owner
-    /// conversation (not an editor session, in the Coordinator's own workspace) of a Coordinator
-    /// with full access.
+    /// conversation (an owner service, not an editor session, in the Coordinator's own
+    /// workspace) of a Coordinator with full access.
     pub fn granted(&self, session: &StartedSession) -> Vec<&'static str> {
-        let owner = self.access == AgentAccess::Full
+        let owner = self.presence == Presence::Owner
+            && self.access == AgentAccess::Full
             && !session.editor
             && same_place(&session.workspace) == self.owner_workspace;
         READS

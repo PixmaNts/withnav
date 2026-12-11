@@ -42,7 +42,7 @@ export function useSessionStream(
   const sessionRef = useRef(sessionId);
   const snapshot = useRef(options);
   snapshot.current = options;
-  const seed = useCallback(() => ({ ...emptyView(), bypass: snapshot.current.bypass === true, bypassSeq: snapshot.current.bypassSeq ?? -1 }), []);
+  const seed = useCallback(() => ({ ...emptyView(), bypass: snapshot.current.bypass === true, bypassSeq: snapshot.current.bypassSeq ?? -1, bypassNotices: clientRef.current?.bypass ?? true }), []);
   useEffect(() => {
     setView((current) => (options.bypassSeq ?? -1) >= current.bypassSeq ? { ...current, bypass: options.bypass === true, bypassSeq: options.bypassSeq ?? -1 } : current);
   }, [options.bypass, options.bypassSeq]);

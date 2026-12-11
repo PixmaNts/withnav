@@ -135,7 +135,7 @@ describe("the cookie client's routes", () => {
   })
 
   it("offers none of nav's extra routes", () => {
-    expect([client.agents, client.upload, client.attachment]).toEqual([undefined, undefined, undefined])
+    expect([client.agents, client.upload, client.attachment, client.bypass]).toEqual([undefined, undefined, undefined, false])
   })
 })
 

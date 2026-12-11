@@ -50,6 +50,8 @@ export interface SessionClient {
   events(id: string, lastSeq: number | null, signal: AbortSignal): Promise<Response>;
   /** Told when the server no longer accepts this page. */
   onUnauthorized(): void;
+  /** Whether the server has nav's bypass mode; without it the transcript says nothing of bypass. */
+  bypass: boolean;
   /** nav only: the agents a session may run as. */
   agents?: (sessionId?: string) => Promise<AgentsBody>;
   /** nav only: stores an image for a message. */

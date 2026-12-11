@@ -31,6 +31,7 @@ export function navSessionClient(workspace: string | null): SessionClient {
       return fetch(`/v1/sessions/${encodeURIComponent(id)}/events`, { headers, signal });
     },
     onUnauthorized: reportUnauthorized,
+    bypass: true,
     agents: (sessionId) => api.agents(ws(), sessionId),
     upload: api.upload,
     attachment: api.attachment,

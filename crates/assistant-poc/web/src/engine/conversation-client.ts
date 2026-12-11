@@ -76,5 +76,7 @@ export function assistantSessionClient(onUnauthorized: () => void): SessionClien
       return fetch(`${one(id)}/events`, { credentials: "same-origin", headers, signal })
     },
     onUnauthorized,
+    // The Coordinator's conversations have no bypass mode.
+    bypass: false,
   }
 }

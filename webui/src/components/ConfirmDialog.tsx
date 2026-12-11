@@ -59,7 +59,9 @@ export function ConfirmDialog({
             // Two buttons: keep focus inside the dialog.
             const order = [cancel.current, confirm.current].filter((b): b is HTMLButtonElement => !!b && !b.disabled);
             if (!order.length) return;
-            const at = order.indexOf(document.activeElement as HTMLButtonElement);
+            // The dialog's own root: inside a shadow root, document.activeElement is its host.
+            const root = e.currentTarget.getRootNode() as Document | ShadowRoot;
+            const at = order.indexOf(root.activeElement as HTMLButtonElement);
             e.preventDefault();
             order[(at + (e.shiftKey ? -1 : 1) + order.length) % order.length]!.focus();
           }

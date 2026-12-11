@@ -534,6 +534,10 @@ pub(crate) fn service_composition(
 }
 
 #[cfg(test)]
+#[path = "persona_files_tests.rs"]
+mod files_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -774,7 +778,7 @@ mod tests {
         std::fs::create_dir_all(checkout.join(".git")).unwrap();
         let ops = crate::personas::definition_file(&dirs.personas_dir, Persona::Ops);
         for text in [
-            "---\ntools:\n  edit: true\n---\nPlan.".to_owned(),
+            "---\ntools:\n  bash: true\n---\nPlan.".to_owned(),
             format!("---\nroot: {}\n---\nPlan.", checkout.join("ops").display()),
         ] {
             std::fs::create_dir_all(&dirs.personas_dir).unwrap();

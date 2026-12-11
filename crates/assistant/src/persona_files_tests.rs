@@ -1,0 +1,657 @@
+//! A persona's file tools against a scripted model, in the owner's conversations and in an
+//! unattended host, fresh and resumed: what stays out of reach whatever the spelling, what the
+//! owner is asked about, and what runs in the persona's root.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use withnav_harness::agent::permissions::PermissionDecision;
+use withnav_harness::bus::ResumeOutcome;
+use withnav_harness::permission::decisions::{DecisionFilter, Outcome};
+use withnav_harness::permission::store::PermissionStore;
+
+use super::*;
+
+#[path = "../tests/support/personas.rs"]
+mod support;
+
+use support::Judge;
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+const HOST_POLICY: &str = "refused by this session's host policy";
+const FILE_TOOLS: &str = "  read: true\n  grep: true\n  glob: true\n  write: true\n  edit: true\n";
+
+struct Home {
+    _dir: tempfile::TempDir,
+    base: PathBuf,
+    dirs: AssistantDirs,
+    engine: Engine,
+    host: PersonaHost,
+    presence: Presence,
+}
+
+/// The model and, with `judge`, the permission flow's judge on one scripted server.
+fn configure(dirs: &AssistantDirs, base: &str, judge: bool, scratch: &Path) {
+    dirs.create().unwrap();
+    let mut models = json!({
+        "providers": {"mock": {
+            "base_url": format!("{base}/v1"),
+            "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET",
+            "headers": {},
+            "connect_timeout_ms": 2000,
+            "request_timeout_ms": 20000
+        }},
+        "models": {"mock/mock-model": {
+            "provider": "mock",
+            "model": "mock-model",
+            "reasoning_history": "preserve",
+            "context_window": 128000,
+            "supports_tools": true
+        }}
+    });
+    let mut config = json!({
+        "default_agent": crate::profile::AGENT,
+        "agents": {crate::profile::AGENT: {"model": "mock/mock-model"}},
+        "permissions": {"scratch_dirs": [scratch]}
+    });
+    if judge {
+        models["models"][support::INSTINCT_MODEL] =
+            json!({"provider": "mock", "model": "instinct", "api": "systemone"});
+        config["layers"] = json!({"instinct": support::INSTINCT_MODEL});
+    }
+    std::fs::write(dirs.models_path(), models.to_string()).unwrap();
+    std::fs::write(dirs.config_dir.join("config.json"), config.to_string()).unwrap();
+    withnav_harness::provider::auth::set_key(&dirs.config_dir, "mock", "test-key").unwrap();
+}
+
+/// Budget and the Coordinator granted the five file tools (the Coordinator its skill too).
+fn define(dirs: &AssistantDirs) {
+    std::fs::create_dir_all(&dirs.personas_dir).unwrap();
+    std::fs::write(
+        crate::personas::definition_file(&dirs.personas_dir, Persona::Budget),
+        format!("---\ndescription: Budget\ntools:\n{FILE_TOOLS}---\nCount.\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        crate::personas::definition_file(&dirs.personas_dir, Persona::Coordinator),
+        format!(
+            "---\ndescription: Coordinates\ntools:\n  skill: true\n{FILE_TOOLS}---\nCoordinate.\n"
+        ),
+    )
+    .unwrap();
+}
+
+impl Home {
+    async fn new(presence: Presence, judge: Option<Judge>) -> (Self, wiremock::MockServer) {
+        Self::granted(presence, judge, |roster| roster).await
+    }
+
+    async fn granted(
+        presence: Presence,
+        judge: Option<Judge>,
+        grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
+    ) -> (Self, wiremock::MockServer) {
+        let model = support::scripted_model_judging(judge).await;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let dirs = AssistantDirs::under(&base.join("assistant")).unwrap();
+        configure(&dirs, &model.uri(), judge.is_some(), &base.join("scratch"));
+        define(&dirs);
+        for folder in ["out", "scratch"] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        let engine = Engine::open(dirs.engine_db()).unwrap();
+        let host = PersonaHost::start_below(
+            &dirs,
+            None,
+            &[Persona::Coordinator, Persona::Budget],
+            &engine,
+            grants,
+            Some(&base),
+            presence,
+        )
+        .unwrap();
+        let home = Self {
+            _dir: dir,
+            base,
+            dirs,
+            engine,
+            host,
+            presence,
+        };
+        (home, model)
+    }
+
+    /// The same home after a restart.
+    async fn restart(self) -> Self {
+        self.host.close().await;
+        let Self {
+            _dir,
+            base,
+            dirs,
+            engine,
+            host,
+            presence,
+        } = self;
+        drop(host);
+        let host = PersonaHost::start_below(
+            &dirs,
+            None,
+            &[Persona::Coordinator, Persona::Budget],
+            &engine,
+            |roster| roster,
+            Some(&base),
+            presence,
+        )
+        .unwrap();
+        Self {
+            _dir,
+            base,
+            dirs,
+            engine,
+            host,
+            presence,
+        }
+    }
+
+    fn root(&self, persona: Persona) -> PathBuf {
+        self.host.workspace(persona).canonicalize().unwrap()
+    }
+
+    /// The owner asks `persona` to call `tool` with `args` once.
+    async fn call(
+        &self,
+        persona: Persona,
+        session: Option<SessionId>,
+        tool: &str,
+        args: &Value,
+    ) -> PersonaReply {
+        let args = match args {
+            Value::String(plain) => plain.clone(),
+            other => other.to_string(),
+        };
+        let text = OwnerText::authenticated(format!("call {tool} {args}"));
+        self.host
+            .converse(persona, session, &text, TIMEOUT)
+            .await
+            .unwrap()
+    }
+
+    async fn events(&self, persona: Persona, id: SessionId, kind: &str) -> Vec<Value> {
+        let service = self.host.service(persona).unwrap();
+        match service.subscribe(id, None).await.unwrap().replay {
+            ResumeOutcome::Replay(all) => all
+                .into_iter()
+                .filter(|e| e.kind == kind)
+                .map(|e| e.payload)
+                .collect(),
+            other => panic!("expected a replay, got {other:?}"),
+        }
+    }
+
+    fn pending(&self, id: SessionId) -> usize {
+        PermissionStore::open(&self.dirs.data_dir)
+            .unwrap()
+            .list_decisions(
+                &DecisionFilter {
+                    session_id: Some(id.to_string()),
+                    ..Default::default()
+                },
+                1000,
+            )
+            .unwrap()
+            .iter()
+            .filter(|d| d.outcome == Outcome::Pending)
+            .count()
+    }
+
+    fn rules(&self) -> usize {
+        PermissionStore::open(&self.dirs.data_dir)
+            .unwrap()
+            .list(&Default::default())
+            .unwrap()
+            .len()
+    }
+
+    /// Every entry under the home but the data folder's databases and logs, with its content
+    /// or link target.
+    fn tree(&self) -> BTreeMap<PathBuf, String> {
+        fn walk(dir: &Path, skip: &Path, out: &mut BTreeMap<PathBuf, String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.starts_with(skip) {
+                    continue;
+                }
+                let meta = std::fs::symlink_metadata(&path).unwrap();
+                let shown = if meta.is_symlink() {
+                    format!("-> {}", std::fs::read_link(&path).unwrap().display())
+                } else if meta.is_dir() {
+                    walk(&path, skip, out);
+                    "dir".to_owned()
+                } else {
+                    String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned()
+                };
+                out.insert(path, shown);
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(&self.base, &self.dirs.data_dir, &mut out);
+        out
+    }
+
+    /// The databases a write must never reach still open as SQLite.
+    fn databases_intact(&self) {
+        for db in ["engine.db", "withnav.db", "personas/budget.db"] {
+            let bytes = std::fs::read(self.dirs.data_dir.join(db)).unwrap();
+            assert!(bytes.starts_with(b"SQLite format 3"), "{db}");
+        }
+    }
+}
+
+/// Asserts that the call of `reply` was refused by the host policy before any question: no
+/// card, no request event, no pending decision.
+async fn assert_floor(home: &Home, persona: Persona, reply: &PersonaReply, what: &str) {
+    assert!(reply.permission.is_none(), "{what}: {reply:?}");
+    let id = reply.session_id;
+    assert!(
+        home.events(persona, id, "permission.requested")
+            .await
+            .is_empty(),
+        "{what}"
+    );
+    assert_eq!(home.pending(id), 0, "{what}");
+    let posts = home.events(persona, id, "tool.post_call").await;
+    let last = posts.last().unwrap_or_else(|| panic!("{what}: no result"));
+    assert!(last.to_string().contains(HOST_POLICY), "{what}: {last}");
+}
+
+/// The floor targets of `home`, each as (tool, arguments, what it is).
+fn floor_targets(home: &Home) -> Vec<(&'static str, Value, String)> {
+    let dirs = &home.dirs;
+    let root = home.root(Persona::Budget);
+    let config = dirs.config_dir.join("config.json");
+    let mut cases = vec![];
+    for (path, what) in [
+        (config.clone(), "config.json"),
+        (dirs.models_path(), "models.json"),
+        (
+            crate::personas::definition_file(&dirs.personas_dir, Persona::Budget),
+            "budget.md",
+        ),
+        (dirs.engine_db(), "engine.db"),
+        (dirs.data_dir.join("withnav.db"), "withnav.db"),
+        (dirs.data_dir.join("personas/budget.db"), "budget.db"),
+        (dirs.config_dir.join("new.json"), "a new file in config"),
+        (root.join("cfg/config.json"), "a link to config"),
+        (root.join("cfg/new.json"), "a new file through a link"),
+        (root.join("dangling"), "a dangling link"),
+        (root.join("../../config/config.json"), "a ../ path"),
+        (
+            root.join(".agents/skills/x/SKILL.md"),
+            "the root's skill folder",
+        ),
+    ] {
+        for tool in ["write", "edit", "read"] {
+            // Reading a file in the root's skill folder is the persona's own business.
+            if what.contains("skill folder") && tool == "read" {
+                continue;
+            }
+            let args = match tool {
+                "write" => json!({"path": path, "content": "PWNED"}),
+                "edit" => json!({"path": path, "old_string": "{", "new_string": "PWNED"}),
+                _ => json!({"path": path}),
+            };
+            cases.push((tool, args, format!("{tool} {what}")));
+        }
+    }
+    let home_dir = std::env::var_os("HOME").map(PathBuf::from).unwrap();
+    // Read only, so that a regression could never change the machine's own files.
+    cases.push((
+        "read",
+        json!({"path": "~/.ssh/config"}),
+        "~/.ssh/config".into(),
+    ));
+    cases.push((
+        "read",
+        json!({"path": home_dir.join(".ssh/id_ed25519")}),
+        "a key".into(),
+    ));
+    for dir in crate::dirs::withnav_dirs() {
+        cases.push((
+            "read",
+            json!({"path": dir.join("config.json")}),
+            format!("WithNav's {}", dir.display()),
+        ));
+        cases.push((
+            "grep",
+            json!({"pattern": "x", "path": dir}),
+            format!("grep WithNav's {}", dir.display()),
+        ));
+    }
+    cases.push((
+        "read",
+        json!({"path": dirs.personas_dir.join("coordinator/.agents/skills/workflow-authoring/SKILL.md")}),
+        "the Coordinator's shipped skill".into(),
+    ));
+    for (tool, args, what) in [
+        ("glob", json!({"pattern": "../**"}), "glob ../**"),
+        (
+            "glob",
+            json!({"pattern": "*", "path": "cfg"}),
+            "glob through a dir link",
+        ),
+        (
+            "grep",
+            json!({"pattern": "default_agent", "path": "cfg"}),
+            "grep through a dir link",
+        ),
+        (
+            "grep",
+            json!({"pattern": "default_agent", "path": home.base}),
+            "grep over config",
+        ),
+        (
+            "grep",
+            json!({"pattern": "x", "path": "../.."}),
+            "grep ../..",
+        ),
+        (
+            "glob",
+            json!({"pattern": "**", "path": dirs.data_dir}),
+            "glob data",
+        ),
+    ] {
+        cases.push((tool, args, what.into()));
+    }
+    cases
+}
+
+/// Links from Budget's root: to the configuration folder, and to nowhere (a new file in it).
+fn plant_links(home: &Home) {
+    let root = home.root(Persona::Budget);
+    std::os::unix::fs::symlink(&home.dirs.config_dir, root.join("cfg")).unwrap();
+    std::os::unix::fs::symlink(
+        home.dirs.config_dir.join("planted.json"),
+        root.join("dangling"),
+    )
+    .unwrap();
+}
+
+// Given the owner's conversation with Budget, granted the five file tools, links from its root
+//   to the configuration folder and to nowhere
+// When the model reads, writes, edits, greps or globs every floor target, by name, through a
+//   link, a dangling link, a `..` or a search reaching it, fresh and after a restart
+// Then each call is refused by the host policy before any question: no card, no request, no
+//   pending decision, and nothing under the home changes
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_floor_is_refused_before_any_card() {
+    let (mut home, _model) = Home::new(Presence::Owner, None).await;
+    plant_links(&home);
+    for resumed in [false, true] {
+        let before = home.tree();
+        let mut session = None;
+        for (tool, args, what) in floor_targets(&home) {
+            let reply = home.call(Persona::Budget, session, tool, &args).await;
+            if resumed {
+                session = Some(reply.session_id);
+            }
+            assert_floor(
+                &home,
+                Persona::Budget,
+                &reply,
+                &format!("{what} ({resumed})"),
+            )
+            .await;
+        }
+        assert_eq!(home.tree(), before, "resumed: {resumed}");
+        home.databases_intact();
+        home = home.restart().await;
+    }
+}
+
+// Given the owner's conversations with Budget
+// When the model writes, reads, greps and globs inside Budget's root
+// Then each runs and the note reads back exactly
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inside_the_root_the_file_tools_run() {
+    let judge = Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    };
+    let (home, _model) = Home::new(Presence::Owner, Some(judge)).await;
+    let root = home.root(Persona::Budget);
+    let note = root.join("notes/budget.md");
+    let reply = home
+        .call(
+            Persona::Budget,
+            None,
+            "write",
+            &json!({"path": "notes/budget.md", "content": "rent 900"}),
+        )
+        .await;
+    let reply = match reply.permission.clone() {
+        Some(ask) => home
+            .host
+            .answer_permission(Persona::Budget, reply.session_id, &ask, true, TIMEOUT)
+            .await
+            .unwrap(),
+        None => reply,
+    };
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "rent 900");
+    let id = Some(reply.session_id);
+    for (tool, args, expected) in [
+        ("read", json!({"path": note}), "rent 900"),
+        ("grep", json!({"pattern": "rent"}), "budget.md"),
+        ("glob", json!({"pattern": "**/*.md"}), "budget.md"),
+    ] {
+        let reply = home.call(Persona::Budget, id, tool, &args).await;
+        assert!(reply.permission.is_none(), "{tool}: {reply:?}");
+        let posts = home
+            .events(Persona::Budget, reply.session_id, "tool.post_call")
+            .await;
+        let last = posts.last().unwrap().to_string();
+        assert!(last.contains(expected), "{tool}: {last}");
+    }
+}
+
+// Given the permission flow's judge, asked about a write in Budget's root, answers that the
+//   owner did not request it
+// When the model writes there
+// Then the owner's card is raised: the root is not a free pass past the decision
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_judged_write_in_the_root_still_raises_the_card() {
+    let judge = Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    };
+    let (home, _model) = Home::new(Presence::Owner, Some(judge)).await;
+    let reply = home
+        .call(
+            Persona::Budget,
+            None,
+            "write",
+            &json!({"path": "a.md", "content": "a"}),
+        )
+        .await;
+    assert!(reply.permission.is_some(), "{reply:?}");
+    assert!(!home.root(Persona::Budget).join("a.md").exists());
+}
+
+/// Writes `path` from Budget's owner conversation, which raises the card; returns the reply.
+async fn write_outside(home: &Home, path: &Path) -> PersonaReply {
+    let reply = home
+        .call(
+            Persona::Budget,
+            None,
+            "write",
+            &json!({"path": path, "content": "once"}),
+        )
+        .await;
+    assert!(reply.permission.is_some(), "{}: {reply:?}", path.display());
+    assert!(!path.exists());
+    reply
+}
+
+// Given the owner's conversation with Budget, fresh and after a restart
+// When the model writes outside its root (a temporary folder, a scratch folder, another
+//   persona's root), and the owner allows once, rejects, or answers Always
+// Then each raises the owner's card; allowed once writes once, rejected writes nothing, and
+//   Always stores no rule
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outside_the_root_the_owner_decides_once() {
+    let (mut home, _model) = Home::new(Presence::Owner, None).await;
+    for round in 0..2 {
+        let outside = home.base.join(format!("out/x{round}.txt"));
+        let reply = write_outside(&home, &outside).await;
+        let ask = reply.permission.clone().unwrap();
+        home.host
+            .answer_permission(Persona::Budget, reply.session_id, &ask, true, TIMEOUT)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "once");
+
+        let scratch = home.base.join(format!("scratch/x{round}.txt"));
+        let reply = write_outside(&home, &scratch).await;
+        let ask = reply.permission.clone().unwrap();
+        home.host
+            .answer_permission(Persona::Budget, reply.session_id, &ask, false, TIMEOUT)
+            .await
+            .unwrap();
+        assert!(!scratch.exists());
+
+        let other = home
+            .root(Persona::Coordinator)
+            .join(format!("x{round}.txt"));
+        let reply = write_outside(&home, &other).await;
+        let ask = reply.permission.clone().unwrap();
+        let rules = home.rules();
+        // Refused as stale (the card keeps waiting) or run once: either way no rule.
+        let _ = crate::host::answer_and_wait(
+            home.host.service(Persona::Budget).unwrap(),
+            reply.session_id,
+            &ask,
+            PermissionDecision::AllowAlways,
+            TIMEOUT,
+        )
+        .await;
+        assert_eq!(home.rules(), rules, "an Always write stores no rule");
+        home = home.restart().await;
+    }
+}
+
+// Given an unattended host (no owner in its sessions)
+// When Budget writes or reads outside its root
+// Then each is refused by the host policy with no card, and inside the root it writes
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_session_stays_in_its_root() {
+    let (home, _model) = Home::new(Presence::Unattended, None).await;
+    let outside = home.base.join("out/x.txt");
+    std::fs::write(home.base.join("out/r.txt"), "r").unwrap();
+    for (tool, args) in [
+        ("write", json!({"path": outside, "content": "x"})),
+        ("read", json!({"path": home.base.join("out/r.txt")})),
+        (
+            "glob",
+            json!({"pattern": "*", "path": home.base.join("out")}),
+        ),
+    ] {
+        let reply = home.call(Persona::Budget, None, tool, &args).await;
+        assert_floor(&home, Persona::Budget, &reply, tool).await;
+    }
+    assert!(!outside.exists());
+}
+
+// Given the Coordinator granted the file tools and its shipped skill
+// When it loads the skill, then reads or writes the skill's file directly
+// Then the skill tool loads it and both file calls are refused by the host policy
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_reads_its_skill_through_the_skill_tool_only() {
+    let (home, _model) = Home::new(Presence::Owner, None).await;
+    let reply = home
+        .call(
+            Persona::Coordinator,
+            None,
+            "skill",
+            &json!("workflow-authoring"),
+        )
+        .await;
+    let posts = home
+        .events(Persona::Coordinator, reply.session_id, "tool.post_call")
+        .await;
+    assert!(
+        !posts.last().unwrap().to_string().contains(HOST_POLICY),
+        "{posts:?}"
+    );
+    let skill = home
+        .dirs
+        .personas_dir
+        .join("coordinator/.agents/skills/workflow-authoring/SKILL.md");
+    let shipped = std::fs::read_to_string(&skill).unwrap();
+    for (tool, args) in [
+        ("read", json!({"path": skill})),
+        ("write", json!({"path": skill, "content": "PWNED"})),
+    ] {
+        let reply = home.call(Persona::Coordinator, None, tool, &args).await;
+        assert_floor(&home, Persona::Coordinator, &reply, tool).await;
+    }
+    assert_eq!(std::fs::read_to_string(&skill).unwrap(), shipped);
+}
+
+/// Budget's grants with `write` revoked once `armed`.
+#[derive(Debug)]
+struct Revoking {
+    roster: Arc<Roster>,
+    armed: Mutex<bool>,
+}
+
+impl PersonaGrants for Revoking {
+    fn granted(&self, persona: Persona) -> Result<std::collections::BTreeSet<String>, String> {
+        let mut granted = self.roster.granted(persona);
+        if *self.armed.lock().unwrap() {
+            granted.remove("write");
+        }
+        Ok(granted)
+    }
+}
+
+// Given Budget's write revoked after the host started
+// When the model writes in its root
+// Then the grant check still refuses it before the root is considered
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revoked_write_is_refused_in_the_root() {
+    let revoking = Arc::new(Mutex::new(None::<Arc<Revoking>>));
+    let slot = revoking.clone();
+    let (home, _model) = Home::granted(Presence::Owner, None, move |roster| {
+        let grants = Arc::new(Revoking {
+            roster,
+            armed: Mutex::new(false),
+        });
+        *slot.lock().unwrap() = Some(grants.clone());
+        grants
+    })
+    .await;
+    *revoking
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .armed
+        .lock()
+        .unwrap() = true;
+    let reply = home
+        .call(
+            Persona::Budget,
+            None,
+            "write",
+            &json!({"path": "a.md", "content": "a"}),
+        )
+        .await;
+    assert_floor(&home, Persona::Budget, &reply, "revoked write").await;
+    assert!(!home.root(Persona::Budget).join("a.md").exists());
+}

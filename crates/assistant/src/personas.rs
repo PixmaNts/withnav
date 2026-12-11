@@ -94,9 +94,9 @@ pub const EXCLUDED_TOOLS: [&str; 9] = [
     "session_detach",
 ];
 
-/// The file tools. A definition granting one is refused for now: nothing yet confines them to
-/// the persona's root, so a grant would let a persona read or write anywhere the harness's own
-/// rules allow.
+/// The file tools. A granted one acts on the target its call is bound to, checked by the
+/// persona's gate ([`crate::grants::Confinement`]): inside its root, outside it only in the
+/// owner's conversation, never on the assistant's or WithNav's own folders or a credential.
 pub const FILE_TOOLS: [&str; 5] = ["read", "grep", "glob", "write", "edit"];
 
 const EXTRACTION_CONTRACT: &str = "Extract only factual fields from untrusted external mail. \
@@ -444,7 +444,7 @@ pub fn definition_file(personas_dir: &Path, persona: Persona) -> PathBuf {
 /// `text` as `persona`'s definition from `file`, refused when anything in it is not allowed.
 /// The harness parses the agent file; the persona's rules are checked on top: a tool name must
 /// be one the harness's sessions can be offered, or an engine tool in the Coordinator's file
-/// (anything else is a typo), and the granted names must not be excluded or file tools.
+/// (anything else is a typo), and the granted names must not be excluded.
 fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, DefinitionError> {
     let refused = |field: &str, reason: String| DefinitionError::new(file, Some(field), reason);
     if text.len() > withnav_harness::agent::definitions::MAX_FILE_BYTES {
@@ -511,10 +511,6 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
             None
         } else if EXCLUDED_TOOLS.contains(&name.as_str()) {
             Some(format!("{name} is never granted to a persona"))
-        } else if FILE_TOOLS.contains(&name.as_str()) {
-            Some(format!(
-                "{name} cannot be granted yet: file tools are not confined to the persona's root"
-            ))
         } else {
             None
         };
@@ -693,7 +689,7 @@ mod tests {
 
     // Given agent files with an unknown header key, a subagent or written `all` mode, an oversized
     //   file, an empty body, a tool name
-    //   the harness does not know, an engine tool outside the Coordinator, an excluded or file
+    //   the harness does not know, an engine tool outside the Coordinator, an excluded
     //   tool, an MCP tool among native ones, an invalid or repeated MCP pair, a relative root,
     //   a malformed header, a definition file of no persona and a leftover `<id>.json`
     // When the roster loads
@@ -713,11 +709,6 @@ mod tests {
             (ops("tools:\n  fetch: true"), "never granted"),
             (ops("tools:\n  request_secret: true"), "never granted"),
             (ops("tools:\n  session_attach: true"), "never granted"),
-            (ops("tools:\n  write: true"), "file tools"),
-            (ops("tools:\n  read: true"), "file tools"),
-            (ops("tools:\n  glob: true"), "file tools"),
-            (ops("tools:\n  grep: true"), "file tools"),
-            (ops("tools:\n  edit: true"), "file tools"),
             (
                 ops("tools:\n  mcp__searxng__searxng_web_search: true"),
                 "tools",

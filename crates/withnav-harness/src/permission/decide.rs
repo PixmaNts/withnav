@@ -107,6 +107,11 @@ pub struct Input<'a> {
     /// The Captain validated the exact content this call admits (a skill):
     /// with no rule it counts as allowed; `deny` and `ask` rules still apply.
     pub validated: bool,
+    /// The target a host's gate bound this file call to before its decision: the rules are
+    /// looked up, the free read and temporary write judged and the "Always" rules proposed for
+    /// it instead of resolving `call`'s path again. The floor still reads `call`'s spelling.
+    /// `None` resolves the path, as WithNav always does.
+    pub bound: Option<&'a Path>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -561,9 +566,11 @@ fn reads_inside_roots(input: &Input<'_>) -> bool {
     if !matches!(input.call.name.as_str(), "read" | "grep" | "glob") {
         return false;
     }
-    let Some(path) = path_argument(input.call) else {
+    let target = match (input.bound, path_argument(input.call)) {
+        (Some(bound), _) => Some(bound.to_path_buf()),
+        (None, Some(path)) => resolve_path(path, input.cx),
         // `grep` and `glob` default to the workspace.
-        return input.call.name != "read";
+        (None, None) => return input.call.name != "read",
     };
     let mut roots = project_roots(input.cx);
     roots.extend(
@@ -573,7 +580,7 @@ fn reads_inside_roots(input: &Input<'_>) -> bool {
             .iter()
             .filter_map(|root| resolve_path(&root.to_string_lossy(), input.cx)),
     );
-    resolve_path(path, input.cx).is_some_and(|path| inside(&path, &roots))
+    target.is_some_and(|path| inside(&path, &roots))
 }
 
 /// Whether a native `write` or `edit` lands inside a temporary directory:
@@ -584,7 +591,10 @@ fn writes_inside_temp(input: &Input<'_>) -> bool {
     if !matches!(input.call.name.as_str(), "write" | "edit") {
         return false;
     }
-    let Some(target) = path_argument(input.call).and_then(|path| resolve_path(path, input.cx))
+    let Some(target) = input
+        .bound
+        .map(Path::to_path_buf)
+        .or_else(|| path_argument(input.call).and_then(|path| resolve_path(path, input.cx)))
     else {
         return false;
     };
@@ -678,11 +688,13 @@ fn items(input: &Input<'_>) -> Result<Vec<Item>, Error> {
             Ok(items)
         }
         "read" | "grep" | "glob" | "write" | "edit" => {
-            let Some(path) = path_argument(call) else {
-                return Ok(vec![classify(find(tool, "*")?, None, "*".into())]);
-            };
-            let Some(resolved) = resolve_path(path, input.cx) else {
-                return Ok(vec![classify(None, None, path.to_owned())]);
+            let resolved = match (input.bound, path_argument(call)) {
+                (Some(bound), _) => bound.to_path_buf(),
+                (None, None) => return Ok(vec![classify(find(tool, "*")?, None, "*".into())]),
+                (None, Some(path)) => match resolve_path(path, input.cx) {
+                    Some(resolved) => resolved,
+                    None => return Ok(vec![classify(None, None, path.to_owned())]),
+                },
             };
             let text = resolved.to_string_lossy().into_owned();
             let proposal = project(tool, literal(&text));
@@ -965,6 +977,7 @@ mod tests {
                 agent: "build",
                 repeats,
                 validated: false,
+                bound: None,
             };
             futures::executor::block_on(decide(&input, flows))
         }
@@ -997,6 +1010,7 @@ mod tests {
                 agent: "build",
                 repeats: 1,
                 validated: true,
+                bound: None,
             };
             futures::executor::block_on(decide(&input, flows))
         }
@@ -2347,6 +2361,7 @@ mod tests {
                 agent: "build",
                 repeats,
                 validated: false,
+                bound: None,
             })
             .unwrap()
             .unchanged_since_question(rule_id)

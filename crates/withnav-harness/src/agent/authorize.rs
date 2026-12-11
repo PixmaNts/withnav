@@ -387,7 +387,9 @@ pub(super) async fn authorize(
 }
 
 /// [`authorize`] for a call bound to `target`: the host's gate is asked about that target each
-/// time it is consulted during the decision.
+/// time it is consulted during the decision, and the rules, the permission flows, the card's
+/// scope and the "Always" rules are all about that target. The fixed floor still reads the
+/// path as the call spells it, and the card shows the call's own arguments.
 pub(super) async fn authorize_bound(
     actor: &AgentActor,
     call: &ToolCall,
@@ -396,6 +398,10 @@ pub(super) async fn authorize_bound(
     validated: bool,
     target: Option<&std::path::Path>,
 ) -> Authorized {
+    let decided = match target {
+        Some(target) => std::borrow::Cow::Owned(bound_call(call, target)),
+        None => std::borrow::Cow::Borrowed(call),
+    };
     let commands = if call.name == "bash" {
         shell::split(
             call.args
@@ -409,7 +415,7 @@ pub(super) async fn authorize_bound(
     let mut cx = floor_context(actor);
     let agent = agent_name(actor);
     let scratch = actor.scratch_roots.clone();
-    let mut place = location(call, &commands, &cx, &scratch);
+    let mut place = location(&decided, &commands, &cx, &scratch);
     // A call that would leave the project may be in another worktree of the repository. The list
     // is read on this call, never kept: a worktree created a moment ago is already known, and a
     // call inside the project never runs git.
@@ -417,7 +423,7 @@ pub(super) async fn authorize_bound(
         let worktrees = crate::workspace::worktrees::list(&cx.workspace).await;
         if !worktrees.is_empty() {
             cx.worktree_roots = worktrees;
-            place = location(call, &commands, &cx, &scratch);
+            place = location(&decided, &commands, &cx, &scratch);
         }
     }
     let (turn_start, turn_start_lost) = actor.request_boundary();
@@ -425,7 +431,7 @@ pub(super) async fn authorize_bound(
         reason: std::sync::Mutex::new(None),
         runs: Default::default(),
         hook: actor.tool_flows.clone(),
-        call: call.clone(),
+        call: decided.clone().into_owned(),
         agent: actor.role.as_ref().map(|role| role.id.as_str().to_owned()),
         workspace: actor.tool_context.workspace.clone(),
         commands: (call.name == "bash").then(|| {
@@ -438,7 +444,7 @@ pub(super) async fn authorize_bound(
                 })
                 .collect()
         }),
-        inside_project: inside_project(call, &cx, place),
+        inside_project: inside_project(&decided, &cx, place),
         location: place.map(Location::as_str),
         skill: actor
             .active_validated_skill()
@@ -459,12 +465,13 @@ pub(super) async fn authorize_bound(
     // The rules, the floor and the paths are read on the blocking pool: a
     // locked database waits there, never on a runtime thread.
     let lookup = {
-        let (store, call, commands, cx, agent) = (
+        let (store, call, commands, cx, agent, bound) = (
             actor.permission_store.clone(),
             call.clone(),
             commands.clone(),
             cx.clone(),
             agent.clone(),
+            target.map(std::path::Path::to_path_buf),
         );
         let read = tokio::task::spawn_blocking(move || {
             decide::lookup(&Input {
@@ -476,6 +483,7 @@ pub(super) async fn authorize_bound(
                 agent: &agent,
                 repeats,
                 validated,
+                bound: bound.as_deref(),
             })
         });
         tokio::select! {
@@ -495,6 +503,7 @@ pub(super) async fn authorize_bound(
         agent: &agent,
         repeats,
         validated,
+        bound: target,
     };
     let mut decision = tokio::select! {
         biased;
@@ -558,7 +567,7 @@ pub(super) async fn authorize_bound(
             {
                 return Authorized::Refused(message);
             }
-            let mut request = PermissionRequest::new(call, scope(call, &cx), &agent);
+            let mut request = PermissionRequest::new(call, scope(&decided, &cx), &agent);
             // The scores behind the question, so that the card explains itself.
             request.reason = match flow_trace(&decision)
                 .map(|trace| decisions::trace_summary(&trace))
@@ -614,13 +623,16 @@ pub(super) async fn authorize_bound(
 
 /// Reads the rules and the floor again for a call the parallel review allowed: true when
 /// nothing changed since the question (see [`decide::Lookup::unchanged_since_question`]). A
-/// rule table that cannot be read counts as changed.
+/// rule table that cannot be read counts as changed. `bound` is the target a gated call is
+/// bound to (`None` resolves the path again, as WithNav does).
 pub(super) async fn review_still_holds(
     actor: &AgentActor,
     call: &ToolCall,
     repeats: usize,
     rule_id: Option<i64>,
+    bound: Option<&std::path::Path>,
 ) -> bool {
+    let bound = bound.map(std::path::Path::to_path_buf);
     let commands = if call.name == "bash" {
         shell::split(
             call.args
@@ -648,6 +660,7 @@ pub(super) async fn review_still_holds(
             agent: &agent,
             repeats,
             validated: false,
+            bound: bound.as_deref(),
         })
         .is_ok_and(|lookup| lookup.unchanged_since_question(rule_id))
     })
@@ -777,6 +790,18 @@ fn bound_review_input(mut input: Value, budget: usize) -> Option<String> {
     fits(&input).then(|| input.to_string())
 }
 
+/// `call` with its `path` replaced by the target a host's gate bound it to.
+fn bound_call(call: &ToolCall, target: &std::path::Path) -> ToolCall {
+    let mut bound = call.clone();
+    if let Some(args) = bound.args.as_object_mut() {
+        args.insert(
+            "path".into(),
+            Value::String(target.to_string_lossy().into_owned()),
+        );
+    }
+    bound
+}
+
 fn scope(call: &ToolCall, cx: &FloorContext) -> Scope {
     let path = call.args.get("path").and_then(Value::as_str);
     match call.name.as_str() {
@@ -858,6 +883,16 @@ pub(super) async fn save_always(
     // A lasting rule for a call the host refuses now is never written.
     if let Some(message) = actor.gate_refusal(super::host::GatePoint::SaveRule, call, target) {
         return Err(message);
+    }
+    // Nor one for a call whose path names another file than the one it was decided for.
+    if actor.host.gate.is_some()
+        && target.is_some()
+        && super::run_loop::identified_target(actor, call).as_deref() != target
+    {
+        return Err(format!(
+            "tool '{}' is refused: its target changed while it was decided",
+            call.name
+        ));
     }
     let rules: Vec<_> = always
         .iter()

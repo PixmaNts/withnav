@@ -728,7 +728,8 @@ pub async fn resolve_permission_with_origin(
         // through the normal decision instead of running it on the review's word.
         PermissionDecision::AllowOnce if reviewed => {
             let rule_id = request.review.as_ref().and_then(|ticket| ticket.rule_id);
-            if authorize::review_still_holds(actor, &call, request.repeats, rule_id).await {
+            let bound = destination.as_deref().filter(|_| actor.host.gate.is_some());
+            if authorize::review_still_holds(actor, &call, request.repeats, rule_id, bound).await {
                 if let Some(id) = request.decision_id {
                     authorize::update(
                         actor,
@@ -1476,9 +1477,19 @@ async fn run_decided(
             }
             Authorized::Ask(mut request) => {
                 request.repeats = repeats;
-                // The file the Captain is shown is the one an answer writes.
+                // The file the Captain is shown is the one an answer writes. A gated call whose
+                // path names another file by now raises no card: its question is closed unasked.
                 let target = match actor.host.gate {
-                    Some(_) => bound,
+                    Some(_) => match rebind(actor, call, bound) {
+                        Ok(target) => target,
+                        Err(message) => {
+                            if let Some(id) = request.decision_id {
+                                authorize::update(actor, id, Outcome::Cancelled, None, None);
+                            }
+                            reject_call(actor, call, message, observe);
+                            return One::Settled;
+                        }
+                    },
                     None => decided_target(actor, call),
                 };
                 return One::Ask(request, target);
@@ -1541,7 +1552,7 @@ fn bind_target(actor: &AgentActor, call: &ToolCall) -> Option<PathBuf> {
 /// same file; `None` otherwise. A dangling link is not followed by [`decided_target`], which
 /// keeps the link's own name, while a write through it creates the file the link points at:
 /// such a path has no single identity, so a gated host never binds it.
-fn identified_target(actor: &AgentActor, call: &ToolCall) -> Option<PathBuf> {
+pub(super) fn identified_target(actor: &AgentActor, call: &ToolCall) -> Option<PathBuf> {
     let target = decided_target(actor, call)?;
     let spelled = match call.args.get("path").and_then(serde_json::Value::as_str) {
         Some(path) => path.to_owned(),

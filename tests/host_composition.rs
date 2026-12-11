@@ -578,9 +578,9 @@ async fn an_external_event_never_becomes_captain_evidence_even_after_replay() {
 #[derive(Debug, Default)]
 struct Gate {
     checks: std::sync::Mutex<Vec<(GatePoint, String, Option<String>)>>,
-    /// A link (at, to) the gate creates at its first admission check, as a concurrent change
+    /// A link (at, to) the gate creates at its n-th admission check, as a concurrent change
     /// during the decision would.
-    swap_link: std::sync::Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>,
+    swap_link: std::sync::Mutex<Option<(std::path::PathBuf, std::path::PathBuf, usize)>>,
     /// The target each check was given, by call id.
     targets: std::sync::Mutex<Vec<(GatePoint, String, Option<std::path::PathBuf>)>>,
     refused: std::sync::Mutex<std::collections::BTreeSet<String>>,
@@ -603,8 +603,14 @@ impl ToolGate for Gate {
             query.call_id.unwrap_or_default().to_owned(),
             query.target.map(std::path::Path::to_path_buf),
         ));
+        let mut swap = self.swap_link.lock().unwrap();
         if query.point == GatePoint::Admission
-            && let Some((at, to)) = self.swap_link.lock().unwrap().take()
+            && let Some((_, _, left)) = swap.as_mut()
+            && {
+                *left -= 1;
+                *left == 0
+            }
+            && let Some((at, to, _)) = swap.take()
         {
             #[cfg(unix)]
             std::os::unix::fs::symlink(to, at).unwrap();
@@ -2162,7 +2168,7 @@ async fn a_write_whose_target_changed_during_its_decision_is_refused() {
     ])
     .await;
     let gate = Arc::new(Gate::default());
-    *gate.swap_link.lock().unwrap() = Some((target.clone(), outside.clone()));
+    *gate.swap_link.lock().unwrap() = Some((target.clone(), outside.clone(), 1));
     let svc = service(
         controlled_config(&env, &provider.url, &[]),
         Some(gated(&["write"], Some(gate.clone()))),
@@ -2175,5 +2181,76 @@ async fn a_write_whose_target_changed_during_its_decision_is_refused() {
     assert_eq!(posts.len(), 1, "{posts:?}");
     assert!(posts[0].1.contains("target changed"), "{posts:?}");
     assert!(gate.at(GatePoint::Dispatch).is_empty());
+    svc.close_all().await;
+}
+
+// Given a gated host with no rule, where a write raises the Captain's card
+// When the file the write names becomes a link elsewhere while the call is decided
+// Then no card is published, the call is refused because its target changed, and nothing is
+//      written
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_changed_before_its_card_raises_none() {
+    let env = TestEnv::new();
+    let target = env.ws.join("w.txt");
+    let outside = env.root.join("outside.txt");
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+        text("done"),
+    ])
+    .await;
+    let gate = Arc::new(Gate::default());
+    // The second admission check is the one made once the decision asks the Captain.
+    *gate.swap_link.lock().unwrap() = Some((target.clone(), outside.clone(), 2));
+    let svc = service(
+        asking_config(&env, &provider.url),
+        Some(gated(&["write"], Some(gate.clone()))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    turns_ended(&svc, id, 1).await;
+    assert!(events(&svc, id, "permission.requested").await.is_empty());
+    assert_eq!(pending_decisions(&env, id), 0);
+    assert!(!outside.exists());
+    let posts = post_call_texts(&svc, id).await;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].1.contains("target changed"), "{posts:?}");
+    svc.close_all().await;
+}
+
+// Given a gated host with no rule and a write's card open
+// When the file it names becomes a link elsewhere and the Captain answers Always
+// Then no rule is saved and nothing is written
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_always_for_a_changed_target_saves_no_rule() {
+    let env = TestEnv::new();
+    let target = env.ws.join("w.txt");
+    let outside = env.root.join("outside.txt");
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+        text("done"),
+    ])
+    .await;
+    let svc = service(
+        asking_config(&env, &provider.url),
+        Some(gated(&["write"], Some(Arc::new(Gate::default())))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    let rules = rule_count(&env);
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    let request = first_request(&svc, id).await;
+    turns_ended(&svc, id, 1).await;
+    std::os::unix::fs::symlink(&outside, &target).unwrap();
+    let _ = svc
+        .answer_permission(
+            id,
+            request,
+            withnav::agent::permissions::PermissionDecision::AllowAlways,
+        )
+        .await;
+    turns_ended(&svc, id, 2).await;
+    assert_eq!(rule_count(&env), rules);
+    assert!(!outside.exists());
     svc.close_all().await;
 }

@@ -363,10 +363,13 @@ fn closing_releases_the_lock_while_a_forked_child_still_holds_its_descriptor() {
     let path = dir.path().join("engine.db");
     let owner = Store::open(&path).unwrap();
     let (release_read, release_write) = pipe().unwrap();
-    // SAFETY: the child only blocks on read(2) and leaves with _exit(2), both
-    // async-signal-safe, so it touches no state another thread may have locked.
+    // SAFETY: the child only closes its write end, blocks on read(2) and leaves with _exit(2),
+    // all async-signal-safe, so it touches no state another thread may have locked.
     let child = match unsafe { fork() }.unwrap() {
         ForkResult::Child => {
+            // Only the parent's write end is left, so a parent that panics before releasing the
+            // child still ends it: its exit closes that end and the read returns end of file.
+            drop(release_write);
             let mut byte = [0u8; 1];
             let _ = read(&release_read, &mut byte);
             unsafe { nix::libc::_exit(0) }

@@ -965,9 +965,27 @@ impl Places {
 }
 
 /// Where an already resolved `target` lies, without resolving it again: for a call a host
-/// bound to that target before its decision.
+/// bound to that target before its decision. Compared as path keys ([`within_key`]): the bound
+/// target and a root may be spelled differently (on Windows a long target keeps its verbatim
+/// prefix, a short root loses it).
 pub fn location_of(target: &Path, cx: &FloorContext, scratch: &[PathBuf]) -> Location {
-    Places::of(cx, scratch).of_path(target)
+    let places = Places::of(cx, scratch);
+    let under = |roots: &[PathBuf]| roots.iter().any(|root| within_key(target, root));
+    if under(&places.scratch) {
+        Location::Scratch
+    } else if under(&places.project) {
+        Location::Project
+    } else if under(&places.temp) {
+        Location::Temp
+    } else {
+        Location::Outside
+    }
+}
+
+/// Whether `path` is `root` or lies below it, compared as the harness's path keys
+/// ([`crate::tools::path_key`]: on Windows without the verbatim prefix and case folded).
+pub fn within_key(path: &Path, root: &Path) -> bool {
+    crate::tools::path_key(path).starts_with(crate::tools::path_key(root))
 }
 
 pub fn location(
@@ -1998,6 +2016,36 @@ mod tests {
         };
         assert_eq!(resolve_entry("alias/leaf", &cx), Some(real.join("leaf")));
         assert_eq!(resolve_path("alias/leaf", &cx), Some(file));
+    }
+
+    // Given a long target spelled with the verbatim prefix and a short root spelled without it,
+    //   in another case
+    // When the target's place is compared to the root
+    // Then it is inside: the two spellings name the same folder
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_target_is_within_its_plain_root() {
+        let root = Path::new(r"C:\Users\Owner\.assistant\budget");
+        let long = format!(
+            r"\\?\C:\Users\owner\.assistant\budget\{}\x.txt",
+            "d".repeat(300)
+        );
+        assert!(within_key(Path::new(&long), root));
+        assert!(!within_key(
+            Path::new(r"\\?\C:\Users\owner\.assistant\budgets\x.txt"),
+            root
+        ));
+    }
+
+    // Given paths spelled alike on Unix
+    // When one is compared to a folder by key
+    // Then containment is by whole components
+    #[cfg(unix)]
+    #[test]
+    fn a_key_comparison_is_by_whole_components() {
+        let root = Path::new("/home/o/.assistant/budget");
+        assert!(within_key(Path::new("/home/o/.assistant/budget/x"), root));
+        assert!(!within_key(Path::new("/home/o/.assistant/budgets/x"), root));
     }
 
     // Given a folder holding a file link (where this account may create one)

@@ -1819,16 +1819,33 @@ fn task_rows(host: &Host) -> Vec<TaskRow> {
 /// The ids of the three demonstration tasks `seed-demo` writes.
 const DEMO_TASKS: [&str; 3] = ["demo-task-edf", "demo-task-insurance", "demo-task-parcel"];
 
-/// The owner's request the scripted model turns into a `task_create` call.
+/// A week after today in Paris, `YYYY-MM-DD`: a due date the engine never finds past.
+fn next_week() -> String {
+    let today = assistant_engine::local_today(SystemTime::now()).unwrap();
+    let parts: Vec<i32> = today[..10].split('-').map(|n| n.parse().unwrap()).collect();
+    let date = time::Date::from_calendar_date(
+        parts[0],
+        time::Month::try_from(u8::try_from(parts[1]).unwrap()).unwrap(),
+        u8::try_from(parts[2]).unwrap(),
+    )
+    .unwrap();
+    (date + time::Duration::days(7)).to_string()
+}
+
+/// The owner's request the scripted model turns into a `task_create` call, due [`next_week`].
 fn create_edf() -> String {
     format!(
         "call task_create {}",
-        json!({"title": "Payer EDF", "category": "factures", "due_at": "2026-12-11"})
+        json!({"title": "Payer EDF", "category": "factures", "due_at": next_week()})
     )
 }
 
-/// 2026-12-11 23:59 in Paris (UTC+1), in milliseconds: the due instant of [`create_edf`].
-const EDF_DUE_MS: i64 = 1_797_029_940_000;
+/// `text`, an RFC 3339 instant, in milliseconds.
+fn millis(text: &str) -> i64 {
+    let at =
+        time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339).unwrap();
+    i64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap()
+}
 
 /// A host serving the Coordinator and the Shopper over the scripted model, whose permission
 /// flow asks `judge`.
@@ -1874,15 +1891,17 @@ async fn the_coordinator_reads_the_engine_and_creates_a_task() {
     })
     .await;
     let id = host.create_for("coordinator").await;
-    let today = assistant_engine::local_today(SystemTime::now()).unwrap();
 
+    // The tool reads the clock itself: around midnight it may already be the next day.
+    let before = assistant_engine::local_today(SystemTime::now()).unwrap();
     let tasks = single_result(&host.turn("coordinator", &id, "call tasks_read {}").await);
+    let after = assistant_engine::local_today(SystemTime::now()).unwrap();
     assert_eq!(tasks["status"], "ok", "{tasks}");
     let text = tasks.to_string();
     for demo in DEMO_TASKS {
         assert!(text.contains(demo), "{demo}: {text}");
     }
-    assert!(text.contains(&today), "{text}");
+    assert!(text.contains(&before) || text.contains(&after), "{text}");
     let one = single_result(
         &host
             .turn(
@@ -1921,7 +1940,6 @@ async fn the_coordinator_reads_the_engine_and_creates_a_task() {
     );
     assert_eq!(row.creator, ("persona".into(), Some("coordinator".into())));
     assert_eq!(row.assignee, ("owner".into(), None));
-    assert_eq!(row.due_at, Some(EDF_DUE_MS));
     let listed = json_body(host.read("/api/v1/tasks").await).await;
     let item = &listed["items"][0];
     assert_eq!(item["id"], row.id.as_str(), "{listed}");
@@ -1929,7 +1947,14 @@ async fn the_coordinator_reads_the_engine_and_creates_a_task() {
         item["creator"],
         json!({"kind": "persona", "id": "coordinator"})
     );
-    assert_eq!(item["due_at"], "2026-12-11T22:59:00Z");
+    // 23:59 in Paris: 22:59 UTC in winter, 21:59 in summer.
+    let due = item["due_at"].as_str().unwrap();
+    let week = next_week();
+    assert!(
+        due == format!("{week}T22:59:00Z") || due == format!("{week}T21:59:00Z"),
+        "{due}"
+    );
+    assert_eq!(row.due_at, Some(millis(due)));
 
     let forged = format!(
         "call task_create {}",
@@ -2021,6 +2046,101 @@ async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
     host.personas.close().await;
 }
 
+/// Every permission rule of the shared store, revoked ones included.
+fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .list(&withnav_harness::permission::rules::RuleFilter {
+            include_revoked: true,
+            scope: None,
+        })
+        .unwrap()
+}
+
+impl Host {
+    /// The owner's answer `decision` to the card `asked` of the Coordinator's conversation `id`.
+    async fn answer(&self, id: &str, asked: &Value, decision: &str) -> Response {
+        let request = asked["request_id"].as_str().unwrap();
+        self.owner(
+            "POST",
+            &format!("/api/v1/personas/coordinator/conversations/{id}/permissions/{request}"),
+            json!({"decision": decision, "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}),
+        )
+        .await
+    }
+}
+
+// Given a permission flow whose judge finds no call requested or read-only
+// When the Coordinator's model calls task_create and the owner answers its card Always, for
+//   the folder and for the session's configuration, then Once, and the model calls
+//   task_create again; and the model reads the tasks and the owner answers that card Always
+// Then each lasting answer to the write is refused with nothing written and no rule stored,
+//   the card still waits and Once creates one task; the next creation asks again; Always on a
+//   read is still accepted, stores its rule, and the next read asks nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_creation_is_allowed_once_never_always() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let frames = host.turn("coordinator", &id, &create_edf()).await;
+    let asked = payloads(&frames, "permission.requested")[0].clone();
+    assert_eq!(asked["tool"], "task_create");
+    for decision in ["allow_always", "allow_folder", "allow_config_session"] {
+        let response = host.answer(&id, &asked, decision).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{decision}");
+        let body = json_body(response).await;
+        assert_eq!(body["code"], "permission_once_only", "{body}");
+        assert!(
+            body["errors"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("task_create"),
+            "{body}"
+        );
+        assert_eq!(task_rows(&host).len(), 3, "{decision}");
+        assert!(rules(&host).is_empty(), "{decision}: {:?}", rules(&host));
+    }
+    let allowed = host.answer(&id, &asked, "allow_once").await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    host.frames(&id, frames.last().unwrap().id, |f| {
+        f.kind() == Some("turn.end") && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+    })
+    .await;
+    assert_eq!(task_rows(&host).len(), 4);
+    assert!(rules(&host).is_empty(), "{:?}", rules(&host));
+
+    let frames = host.turn("coordinator", &id, &create_edf()).await;
+    let again = payloads(&frames, "permission.requested");
+    assert_eq!(again.len(), 1, "the next creation asks again: {frames:?}");
+    assert_eq!(task_rows(&host).len(), 4);
+    let refused = host.answer(&id, again[0], "reject").await;
+    assert_eq!(refused.status(), StatusCode::OK);
+    host.frames(&id, frames.last().unwrap().id, |f| {
+        f.kind() == Some("turn.end") && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+    })
+    .await;
+    assert_eq!(task_rows(&host).len(), 4);
+
+    let frames = host.turn("coordinator", &id, "call tasks_read {}").await;
+    let read = payloads(&frames, "permission.requested")[0].clone();
+    assert_eq!(read["tool"], "tasks_read");
+    let always = host.answer(&id, &read, "allow_always").await;
+    assert_eq!(always.status(), StatusCode::OK);
+    host.frames(&id, frames.last().unwrap().id, |f| {
+        f.kind() == Some("turn.end") && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+    })
+    .await;
+    let stored = rules(&host);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].action, "tasks_read");
+    let next = single_result(&host.turn("coordinator", &id, "call tasks_read {}").await);
+    assert_eq!(next["status"], "ok", "{next}");
+    host.personas.close().await;
+}
+
 // Given a permission flow that would allow any requested call
 // When the Shopper's model calls task_create and tasks_read in a fresh conversation, and again
 //   after the conversation was stopped and resumed
@@ -2060,5 +2180,143 @@ async fn the_shopper_cannot_reach_the_engine_tools() {
             "{offered:?}"
         );
     }
+    host.personas.close().await;
+}
+
+/// Sends `text` as the owner's to the Coordinator's session `id` through its service, and
+/// returns the turn's events up to its end.
+async fn service_turn(host: &Host, id: ulid::Ulid, text: &str) -> Vec<Frame> {
+    use withnav_harness::bus::command::{Command, ContentBlock, DeliveryMode};
+    let service = host.service();
+    let mut subscription = service.subscribe(id, None).await.unwrap();
+    let mut live = subscription.live.take().unwrap();
+    service
+        .send(Command {
+            command_id: ulid::Ulid::generate(),
+            session_id: id,
+            source_actor_id: "user:http".into(),
+            target_actor_id: withnav_harness::bus::event::ROOT_ACTOR_ID.into(),
+            mode: DeliveryMode::NextTurn,
+            content: vec![ContentBlock::Text { text: text.into() }],
+            created_at: SystemTime::now(),
+        })
+        .await
+        .unwrap();
+    let mut frames = Vec::new();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(20), live.recv())
+            .await
+            .expect("no event within 20 s")
+            .expect("the stream ended before the turn did");
+        let data = serde_json::to_value(&event).unwrap();
+        let end = event.kind == "turn.end";
+        frames.push(Frame {
+            id: data["seq"].as_u64(),
+            event: None,
+            data: Some(data),
+        });
+        if end {
+            return frames;
+        }
+    }
+}
+
+// Given a permission flow that would allow any requested call, and two Coordinator sessions
+//   that are not the owner's conversations: an editor session in the Coordinator's workspace,
+//   and a session in another folder
+// When each session's model calls task_create, fresh and again after it was stopped and resumed
+// Then every call is refused by the session's own registry before it runs, with no card, and
+//   engine.db keeps exactly its demo tasks; the reads stay available to both
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_create_reaches_only_the_owners_conversations() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let before = task_rows(&host);
+    let service = host.service().clone();
+    let own = host.personas.workspace(Persona::Coordinator).to_path_buf();
+    let elsewhere = host.dirs.workspace.clone();
+    for (workspace, editor) in [(&own, true), (&elsewhere, false)] {
+        let id = service
+            .create_session_as(workspace, None, editor, Some("coordinator"))
+            .await
+            .unwrap();
+        for round in 0..2 {
+            if round == 1 {
+                service.close_session(id).await.unwrap();
+                let (resumed, _) = service
+                    .create_or_resume_session_as(workspace, None, editor, None, Some(id))
+                    .await
+                    .unwrap();
+                assert_eq!(resumed, id);
+            }
+            let frames = service_turn(&host, id, &create_edf()).await;
+            assert!(
+                payloads(&frames, "permission.requested").is_empty(),
+                "{frames:?}"
+            );
+            let results = payloads(&frames, "tool.post_call");
+            assert_eq!(results.len(), 1, "{frames:?}");
+            assert_eq!(results[0]["name"], "task_create");
+            assert_eq!(results[0]["status"], "error", "{}", results[0]);
+            assert_eq!(task_rows(&host), before, "editor={editor} round={round}");
+            let read = service_turn(&host, id, "call tasks_read {}").await;
+            let read = payloads(&read, "tool.post_call");
+            assert_eq!(read[0]["status"], "ok", "{}", read[0]);
+        }
+    }
+    let offered: Vec<Vec<String>> = support::model_requests(&host.provider)
+        .await
+        .iter()
+        .map(support::offered)
+        .collect();
+    assert!(
+        offered
+            .iter()
+            .all(|names| names.iter().all(|n| n != "task_create")),
+        "{offered:?}"
+    );
+    host.personas.close().await;
+}
+
+// Given a task the Coordinator created
+// When the host restarts and the owner's conversation is resumed and creates another task
+// Then engine.db holds the first task unchanged and exactly one more, both created by the
+//   coordinator
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tasks_created_before_a_restart_stay_and_creation_still_works() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let first = single_result(&host.turn("coordinator", &id, &create_edf()).await);
+    assert_eq!(first["status"], "ok", "{first}");
+    let rows = task_rows(&host);
+    assert_eq!(rows.len(), 4);
+    let host = host
+        .restart(&[Persona::Coordinator, Persona::Shopper])
+        .await;
+    assert_eq!(task_rows(&host), rows, "a restart changes no task");
+    let resumed = host
+        .owner(
+            "POST",
+            "/api/v1/personas/coordinator/conversations",
+            json!({"resume": id}),
+        )
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    let second = single_result(&host.turn("coordinator", &id, &create_edf()).await);
+    assert_eq!(second["status"], "ok", "{second}");
+    let after = task_rows(&host);
+    assert_eq!(after.len(), 5, "{after:?}");
+    assert_eq!(after[..4], rows[..]);
+    assert_eq!(
+        after[4].creator,
+        ("persona".into(), Some("coordinator".into()))
+    );
     host.personas.close().await;
 }

@@ -1,9 +1,11 @@
 // Stored images of a conversation: thumbnails, the full-size view and their object URLs. The bytes
-// come from the loader the nearest ImageProvider is given (nav's attachment route); without one a
-// thumbnail stays a placeholder.
+// come from the loader the nearest ImageProvider is given, else from the page's SessionClient
+// (nav's attachment route; the session panel's full-size view sits outside the conversation's
+// provider); without either an image stays a placeholder.
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ImageRef } from "../api/types";
+import { SessionClientContext } from "../session/client";
 
 export interface ShownImage {
   sessionId: string;
@@ -77,7 +79,9 @@ export function acquireAttachmentUrl(sessionId: string, attachmentId: string, lo
 }
 
 function useAttachmentUrl(sessionId: string | null, attachmentId: string): string | null | "error" {
-  const { load } = useContext(ImageScope);
+  const scoped = useContext(ImageScope).load;
+  const client = useContext(SessionClientContext);
+  const load = scoped ?? client?.attachment ?? null;
   const key = sessionId && load ? `${sessionId}/${attachmentId}` : null;
   const [shown, setShown] = useState<{ key: string; url: string | "error" } | null>(null);
   useEffect(() => {

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/reac
 import {
   ChatLabelsContext, CommandPalette, Composer, ConfirmDialog, EmptySession, HttpError, keys, ModelPicker, PermissionHoldContext, SessionClientContext,
   SessionRows, sessionTitle, Transcript, useSessionChat, useSessionsQuery,
-  type ChatLabels, type ClientCommand, type ComposerHandle, type PalettePage, type SessionClient, type SessionListEntry,
+  type ChatLabels, type ClientCommand, type ComposerHandle, type Envelope, type PalettePage, type SessionClient, type SessionListEntry,
 } from "@withnav/chat"
 import chatStyles from "@withnav/chat-styles?inline"
 import bridgeStyles from "./conversation.css?inline"
@@ -144,7 +144,14 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized }:
   const onCreated = useCallback((created: string) => {
     if (current.current && route(readArg()).persona === persona) openConversation(persona, created, true)
   }, [persona])
-  const chat = useSessionChat(client, id, onCreated)
+  // What the open conversation offers its model changes with an applied MCP refresh, an agent or model switch, a start
+  // or a stop: each bumps the revision an open Tools panel reads again on.
+  const [toolsRevision, setToolsRevision] = useState(0)
+  const onEnvelope = useCallback((envelope: Envelope) => {
+    const payload = envelope.payload as { name?: unknown } | null
+    if (OFFER_KINDS.has(envelope.kind) || (envelope.kind === "command.result" && payload?.name === "mcp_tools")) setToolsRevision((n) => n + 1)
+  }, [])
+  const chat = useSessionChat(client, id, onCreated, { onEnvelope })
   const list = useSessionsQuery(client)
   const live = !!chat.summary && !chat.stopped
   const rows = list.data ?? []
@@ -217,7 +224,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized }:
           <button type="button" className="icon-btn" onClick={openSkills} title={live ? "Compétences de cette conversation" : "Les compétences s’affichent quand la conversation est active"}>Compétences</button>
           <button type="button" className="icon-btn" aria-expanded={overlay === "tools"} onClick={() => setOverlay(overlay === "tools" ? null : "tools")} title={`Les outils accordés à ${nameOf(persona)}`}>Outils</button>
         </header>
-        {overlay === "tools" && <ToolsPanel persona={persona} conversation={id} onUnauthorized={onUnauthorized} onClose={close} />}
+        {overlay === "tools" && <ToolsPanel persona={persona} conversation={id} revision={`${toolsRevision}:${live}`} onUnauthorized={onUnauthorized} onClose={close} />}
         <PermissionHoldContext.Provider value={chat.holdCard}>
           <Transcript
             view={chat.view}
@@ -271,6 +278,9 @@ const STATE_FR: Record<string, string> = { ready: "prêt", starting: "démarrage
 const toolDetail = (t: GrantedTool) =>
   t.kind === "mcp" ? `${t.server} · ${t.tool} · ${STATE_FR[t.server_state ?? ""] ?? t.server_state ?? ""}` : "outil natif"
 
+/** The events after which the open conversation's offer may differ (besides an `mcp_tools` command result). */
+const OFFER_KINDS = new Set(["session.start", "session.end", "model.changed", "session.agent_changed"])
+
 /** What the panel says of the open conversation's offer, when it has no list to show. */
 function offerNote(body: PersonaTools): string | null {
   const offer = body.conversation
@@ -286,7 +296,7 @@ function offerNote(body: PersonaTools): string | null {
  * down or not list the tool, an agent may narrow it). Opening it wakes nothing: a stopped conversation shows no offer.
  * Nothing here grants or removes a tool, and neither list authorizes a call.
  */
-function ToolsPanel({ persona, conversation, onUnauthorized, onClose }: { persona: string; conversation: string | null; onUnauthorized: () => void; onClose: () => void }) {
+function ToolsPanel({ persona, conversation, revision, onUnauthorized, onClose }: { persona: string; conversation: string | null; revision: string; onUnauthorized: () => void; onClose: () => void }) {
   const [body, setBody] = useState<PersonaTools | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -296,7 +306,7 @@ function ToolsPanel({ persona, conversation, onUnauthorized, onClose }: { person
       (e) => { if (current) setError(e instanceof Error ? e.message : String(e)) },
     )
     return () => { current = false }
-  }, [persona, conversation, onUnauthorized])
+  }, [persona, conversation, revision, onUnauthorized])
   const tools = body?.tools ?? null
   const granted = `Outils accordés à ${nameOf(persona)}`
   const offered = "Offerts par cette conversation"

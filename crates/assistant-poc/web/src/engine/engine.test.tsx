@@ -11,6 +11,8 @@ type Reply = { status: number; body?: unknown; raw?: string; problem?: string; c
 let calls: Call[] = []
 /** The abort signal of each event stream the page opened, by path. */
 let streams: { path: string; signal: AbortSignal | null | undefined }[] = []
+/** Sends more frames down the last held stream, as the host does while a conversation runs. */
+let pushHeld: ((frames: string) => void) | null = null
 
 function serve(handler: (c: Call) => Reply | undefined | Promise<Reply | undefined>) {
   calls = []
@@ -31,6 +33,7 @@ function serve(handler: (c: Call) => Reply | undefined | Promise<Reply | undefin
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(new TextEncoder().encode(EVENTS.join("")))
+          pushHeld = (frames) => controller.enqueue(new TextEncoder().encode(frames))
           signal?.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")))
         },
       })
@@ -504,6 +507,32 @@ describe("engine host", () => {
     expect(within(panel).queryByText(/pas encore disponible/)).toBeNull()
     // Opening the panel reads the persona's tools only: no conversation route, nothing resumed.
     expect(calls.slice(before).map((c) => `${c.method} ${c.path}`)).toEqual([`GET ${path}`])
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+  })
+
+  it("refreshes an open Tools panel when the conversation's tools change and when it stops", async () => {
+    serve(conversationHost(engineHost({ paired: true }), { hold: true }))
+    await open("conversation/coordinator/c1")
+    expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
+    fireEvent.click(chat().getByRole("button", { name: "Outils" }))
+    const panel = await chat().findByRole("region", { name: "Outils de Coordinateur" })
+    const offered = await within(panel).findByRole("list", { name: "Offerts par cette conversation" })
+    expect(within(offered).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["skill"])
+    const tools = () => calls.filter((c) => c.path === "/api/v1/personas/coordinator/tools?conversation=c1").length
+    const read = tools()
+    try {
+      OFFERS.c1 = []
+      await act(async () => { pushHeld!(frame(5, "command.result", { operation_id: "o1", name: "mcp_tools", ok: true, data: { removed: ["skill"] } })) })
+      expect(await within(panel).findByText("Cette conversation n’offre aucun outil à son modèle.")).toBeTruthy()
+      OFFERS.c1 = null
+      await act(async () => { pushHeld!(frame(6, "session.end", { reason: "stopped" })) })
+      expect(await within(panel).findByText("Conversation arrêtée : son modèle ne se voit offrir aucun outil tant qu’elle ne reprend pas.")).toBeTruthy()
+    } finally {
+      OFFERS.c1 = ["skill"]
+    }
+    expect(tools()).toBeGreaterThanOrEqual(read + 2)
+    // The panel stayed open, and only reads were made.
+    expect(chat().getByRole("region", { name: "Outils de Coordinateur" })).toBeTruthy()
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 

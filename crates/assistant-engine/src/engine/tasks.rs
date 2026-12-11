@@ -230,10 +230,12 @@ fn invalid(path: &str, message: &str) -> Diagnostic {
 }
 
 /// `text` as milliseconds since the epoch: an RFC 3339 instant, or a local date at 23:59. A due
-/// instant before `now` is refused: a task due in the past is a mistake about the date, most
-/// often a weekday resolved in the wrong week.
+/// day before today, or a due instant before `now`, is refused: a task due in the past is a
+/// mistake about the date, most often a weekday resolved in the wrong week. A date is compared as
+/// a date, so today stays acceptable in its last minute, past its 23:59.
 fn due_instant(text: &str, now: SystemTime) -> Result<i64, &'static str> {
     const EXPECTED: &str = "expected a date YYYY-MM-DD or an RFC 3339 instant";
+    const PAST: &str = "in the past: give a date from today on";
     let instant = if text.len() == 10 {
         let parts: Vec<&str> = text.split('-').collect();
         let [year, month, day] = parts[..] else {
@@ -254,17 +256,24 @@ fn due_instant(text: &str, now: SystemTime) -> Result<i64, &'static str> {
             u8::try_from(number(day)?).map_err(|_| EXPECTED)?,
         )
         .map_err(|_| "no such day")?;
+        let today = zone::to_local(OffsetDateTime::from(now), OWNER_ZONE)
+            .map_err(|_| "the clock is out of range")?
+            .date();
+        if date < today {
+            return Err(PAST);
+        }
         let local = date.with_time(Time::from_hms(23, 59, 0).map_err(|_| EXPECTED)?);
         match zone::resolve(local, OWNER_ZONE).map_err(|_| "a date the zone cannot place")? {
             Resolved::One(at) | Resolved::Twice(at, _) => at,
             Resolved::Skipped { next } => next,
         }
     } else {
-        OffsetDateTime::parse(text, &Rfc3339).map_err(|_| EXPECTED)?
+        let instant = OffsetDateTime::parse(text, &Rfc3339).map_err(|_| EXPECTED)?;
+        if instant < OffsetDateTime::from(now) {
+            return Err(PAST);
+        }
+        instant
     };
-    if instant < OffsetDateTime::from(now) {
-        return Err("in the past: give a date from today on");
-    }
     i64::try_from(instant.unix_timestamp_nanos() / 1_000_000).map_err(|_| "out of range")
 }
 

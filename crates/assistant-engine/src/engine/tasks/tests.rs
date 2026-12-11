@@ -293,6 +293,17 @@ fn a_due_date_in_the_past_is_refused_today_is_not() {
     };
     assert_eq!(errors[0].message, "in the past: give a date from today on");
     assert_eq!(count(&engine), 1);
+    // In the last minute of the day, past its 23:59, today is still today.
+    let late = morning() + Duration::from_secs(13 * 3600 + 59 * 60 + 30);
+    let today = NewTask {
+        due_at: Some("2026-12-09".into()),
+        ..edf()
+    };
+    assert!(
+        rt.block_on(engine.create_task("coordinator", today, late))
+            .is_ok()
+    );
+    assert_eq!(count(&engine), 2);
 }
 
 // Given tasks in each state the owner cannot finish from (done, failure, cancelled, running,

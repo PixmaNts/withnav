@@ -567,8 +567,8 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
 
 // Given, in the Coordinator's database, a root conversation in another workspace and a child
 //   conversation in the Coordinator's own workspace
-// When the web host is asked to read, list, stream, resume, send to, answer for, stop or delete
-//   either of them
+// When the web host is asked to read, list, stream, resume, send to, answer for, stop, delete
+//   or show the live tools of either of them
 // Then every answer is 404 not_found, neither is listed, both still exist unchanged, and
 //   nothing reaches the provider
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -611,6 +611,10 @@ async fn foreign_and_child_conversations_do_not_exist_here() {
     for id in [foreign.to_string(), child.to_string()] {
         let request = ulid::Ulid::generate();
         for response in [
+            host.read(&format!(
+                "/api/v1/personas/coordinator/tools?conversation={id}"
+            ))
+            .await,
             host.read(&format!("/api/v1/personas/coordinator/conversations/{id}"))
                 .await,
             host.read(&format!(

@@ -75,7 +75,21 @@ pub fn check(
             );
         }
     }
-    for subscription in subscriptions {
+    for (index, subscription) in subscriptions.iter().enumerate() {
+        // One subscription per kind: the engine keys subscriptions by (kind, version, workflow),
+        // so a second entry would fail at activation instead of here.
+        if subscriptions[..index]
+            .iter()
+            .any(|earlier| earlier.kind == subscription.kind)
+        {
+            push(
+                &mut errors,
+                "duplicate_subscription",
+                &subscription.location,
+                format!("event kind {:?} is already subscribed", subscription.kind),
+            );
+            continue;
+        }
         let versioned = subscription
             .kind
             .rsplit_once('@')
@@ -256,6 +270,43 @@ mod tests {
                 ("undeclared_actuator", "/send"),
                 ("unapproved_subscription", "/bare"),
                 ("unapproved_subscription", "/v2")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_kind_subscribed_twice_is_refused_at_its_second_entry() {
+        let sub = |path| Subscription {
+            kind: "mail.received@1",
+            location: Location {
+                path,
+                step_id: None,
+            },
+        };
+        let errors = check(
+            &[],
+            &[
+                sub("/subscribe/0/event"),
+                sub("/subscribe/1/event"),
+                sub("/subscribe/2/event"),
+            ],
+            &[],
+            &[],
+            &Catalogue {
+                declared_tools: &[],
+                authorized_tools: &[],
+                approved_kinds: &["mail.received@1"],
+                priced_models: &[],
+            },
+        );
+        assert_eq!(
+            errors
+                .iter()
+                .map(|e| (e.code, e.path.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("duplicate_subscription", "/subscribe/1/event"),
+                ("duplicate_subscription", "/subscribe/2/event")
             ]
         );
     }

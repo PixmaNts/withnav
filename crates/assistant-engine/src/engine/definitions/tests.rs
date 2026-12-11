@@ -140,6 +140,8 @@ fn an_invalid_proposal_stores_nothing() {
     let home = home();
     let mut asks_rights = definition("w", "dates.hour(now) < 12");
     asks_rights["inputs"] = json!(["mail"]);
+    let mut twice = definition("w", "dates.hour(now) < 12");
+    twice["subscribe"] = json!([{"event": "demo.reading@1"}, {"event": "demo.reading@1"}]);
     let mut decides = definition("w", "dates.hour(now) < 12");
     decides["steps"] =
         json!([{"id": "d", "decide": {"model": "m", "question": "q", "answers": {"unsure": []}}}]);
@@ -150,6 +152,7 @@ fn an_invalid_proposal_stores_nothing() {
         ),
         (b"not json".to_vec(), "parse"),
         (bytes(&asks_rights), "unsupported_rights_delta"),
+        (bytes(&twice), "duplicate_subscription"),
         (bytes(&decides), "unregistered_executor"),
         (
             bytes(&definition("w", "event.payload.kwh > 1")),

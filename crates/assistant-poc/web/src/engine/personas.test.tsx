@@ -29,7 +29,8 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
       { id: "files", whole: false, whole_allowed: true, tools: ["read", "grep", "glob", "write", "edit"].map((n) => tool(n, true)) },
       { id: "agentic", whole: false, whole_allowed: true, tools: [tool("ask", false), tool("skill", coordinator), tool("task", false)] },
       { id: "web", whole: false, whole_allowed: false, tools: [tool("fetch", false, false, "fetch is never granted to a persona")], note: "fetch reaches any address… MCP" },
-      { id: "tasks", whole: coordinator, whole_allowed: coordinator, tools: coordinator ? [tool("tasks_read", true), tool("task_create", true)] : [engineOnly("tasks_read"), engineOnly("task_create")] },
+      // The task board may be granted to any persona, by command or whole; none holds it by default but the Coordinator.
+      { id: "tasks", whole: coordinator, whole_allowed: true, tools: [tool("tasks_read", coordinator), tool("task_create", coordinator)] },
       { id: "workflows", whole: false, whole_allowed: coordinator, tools: coordinator ? [tool("workflows_read", true), tool("workflow_propose", false)] : [engineOnly("workflows_read")] },
       { id: "system", whole: false, whole_allowed: false, tools: [tool("todo", false), tool("bash", false, false, "bash is never granted to a persona")] },
     ],
@@ -129,7 +130,11 @@ describe("Personas", () => {
     // fetch is shown, never grantable; web search is MCP's.
     expect(within(group("Web")).getByText(/recherche web est un outil de serveur MCP/)).toBeTruthy()
     // The engine's groups belong to the Coordinator.
-    expect(within(group("Tâches")).getByText("Réservé au Coordinateur")).toBeTruthy()
+    // The task board is Shopper's to be granted, nothing granted yet; the workflow tools stay the Coordinator's.
+    expect(within(group("Tâches")).getByText("Aucun")).toBeTruthy()
+    expect(box(group("Tâches"), "tasks_read").getAttribute("aria-checked")).toBe("false")
+    expect(within(group("Tâches")).getByText(/ne lui est offert que dans vos conversations, et seulement avec l’accès Complet/)).toBeTruthy()
+    expect(within(group("Workflows")).getByText("Réservé au Coordinateur")).toBeTruthy()
     expect(box(group("Système"), "bash").hasAttribute("disabled") || box(group("Système"), "bash").getAttribute("aria-disabled") === "true").toBe(true)
     // Every tool a server offers, granted or not, then a granted name it no longer offers; one box per server.
     const searx = within(screen.getByRole("list", { name: "Serveur MCP searxng" }))
@@ -279,6 +284,24 @@ describe("Personas", () => {
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
     expect(lastEdit().mcp).toEqual([{ server: "searxng", whole: false, tools: ["searxng_web_search", "old_search"] }, { server: "docs", whole: true, tools: [] }])
+  })
+
+  it("grants Shopper the task board by command, or whole when both commands are ticked, without widening by itself", async () => {
+    host()
+    await open("personas/shopper")
+    const tasks = () => group("Tâches")
+    await screen.findByRole("group", { name: "Tâches" })
+    fireEvent.click(box(tasks(), "tasks_read"))
+    expect(within(tasks()).getByText("Sélection · 1 sur 2")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(lastEdit().tools.find((g: { group: string }) => g.group === "tasks")).toEqual({ group: "tasks", whole: false, granted: ["tasks_read"] })
+    // Ticking the last missing command grants the group whole.
+    fireEvent.click(box(tasks(), "task_create"))
+    expect(within(tasks()).getByText("Groupe entier")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(lastEdit().tools.find((g: { group: string }) => g.group === "tasks")).toEqual({ group: "tasks", whole: true, granted: [] })
   })
 
   it("promotes a native group to whole when its last missing tool is ticked, where the persona may hold it whole", async () => {

@@ -492,6 +492,13 @@ const GROUP_FR: Record<string, [string, string]> = {
   system: ["Système", "Les autres outils de l’assistant"],
 }
 
+/** What a group with nothing grantable says, from the server's reasons rather than from the persona's name. */
+function unavailableLabel(group: DefinitionGroup) {
+  const reasons = group.tools.map((t) => t.reason ?? "")
+  if (reasons.length > 0 && reasons.every((r) => /granted to the Coordinator only/.test(r))) return "Réservé au Coordinateur"
+  return "Rien à accorder"
+}
+
 /** Why a tool cannot be granted, in French when the server's reason is one this page knows. */
 function reasonFr(reason: string | undefined) {
   if (!reason) return "indisponible"
@@ -520,7 +527,7 @@ function GroupCard({ persona, group, value, invalid, onChange }: { persona: stri
         <span id={headId} className="font-semibold">{name}</span>
         <span className="text-meta text-muted-foreground">{desc}</span>
         {total > 0 ? <span className="ml-auto"><StatePill state={!group.whole_allowed && state === "all" ? "some" : state} label={pill} /></span>
-          : <span className="ml-auto text-meta text-muted-foreground">{persona !== DEFAULT_PERSONA && (group.id === "tasks" || group.id === "workflows") ? "Réservé au Coordinateur" : "Rien à accorder"}</span>}
+          : <span className="ml-auto text-meta text-muted-foreground">{unavailableLabel(group)}</span>}
       </div>
       {group.id === "web" ? (
         <p className="m-0 border-t px-3 py-2.5 text-meta text-muted-foreground">
@@ -541,6 +548,7 @@ function GroupCard({ persona, group, value, invalid, onChange }: { persona: stri
           })}
         </ul>
       )}
+      {group.id === "tasks" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Une tâche que {nameOf(persona)} crée porte son nom comme auteur. <code className="font-mono">task_create</code> ne lui est offert que dans vos conversations, et seulement avec l’accès Complet.</p>}
       {state === "some" && group.whole_allowed && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Sélection : un outil ajouté plus tard à {name} ne sera pas accordé tant que vous ne le cochez pas. Cocher tous ses outils accorde le groupe entier.</p>}
       {value.whole && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Groupe entier : un outil ajouté plus tard à {name} sera accordé aussi. Décocher un outil passe le groupe en sélection.</p>}
       {group.tools.some((t) => !t.available) && group.id !== "web" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Les outils barrés ne s’accordent pas : {[...new Set(group.tools.filter((t) => !t.available).map((t) => reasonFr(t.reason)))].join(" ; ")}.</p>}

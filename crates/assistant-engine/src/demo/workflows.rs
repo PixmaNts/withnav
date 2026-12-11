@@ -39,7 +39,7 @@ pub(crate) use crate::workers::drive::BeforeFinish;
 pub(crate) struct Report {
     pub(crate) workflows_created: usize,
     pub(crate) events_admitted: usize,
-    pub(crate) runs_finished: usize,
+    pub(crate) runs_finished: u64,
 }
 
 fn workflow(id: &str, step: &str, output: &str, expression: &str) -> Value {

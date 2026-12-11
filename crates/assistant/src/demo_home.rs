@@ -15,7 +15,7 @@ pub struct DemoSeeded {
     pub tasks_created: usize,
     pub workflows_created: usize,
     pub events_admitted: usize,
-    pub runs_finished: usize,
+    pub runs_finished: u64,
 }
 
 /// Seed `dirs` with the engine's demonstration tasks and workflows, and run the

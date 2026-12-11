@@ -188,7 +188,7 @@ pub struct DemoInvoiceRequest {
 pub struct DemoInvoiceResult {
     pub outcome: String,
     pub admission_id: i64,
-    pub runs_finished: Option<u64>,
+    pub runs_finished: u64,
 }
 
 /// `GET /api/v1/tasks` query. Filters are equality on fields of the list item.

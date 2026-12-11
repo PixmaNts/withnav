@@ -78,7 +78,7 @@ pub(crate) async fn drain(
     store: &Store,
     clock: Arc<dyn Clock>,
     before_finish: Option<&BeforeFinish>,
-) -> Result<usize, EngineError> {
+) -> Result<u64, EngineError> {
     for run_id in store
         // Another source's expired claim belongs to its own recovery.
         .expired_runs(EXPIRED_BATCH, Some(DEMO_SOURCE), clock.clone())

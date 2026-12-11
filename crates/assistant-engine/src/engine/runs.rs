@@ -14,13 +14,13 @@ pub enum InvoiceSubmitted {
     /// A new event: its admission id, and the runs the drain after it finished.
     Admitted {
         admission_id: i64,
-        runs_finished: usize,
+        runs_finished: u64,
     },
     /// The same invoice (same reference, same fields) was already admitted: no new event. Runs a
     /// stopped process left queued are driven all the same.
     Duplicate {
         admission_id: i64,
-        runs_finished: usize,
+        runs_finished: u64,
     },
     /// The reference was already admitted with other fields: refused, recorded as a conflict.
     Conflict,
@@ -32,13 +32,13 @@ impl Engine {
     /// Requeue the expired claims of the runs the engine drives, then run every queued one to its
     /// end; returns how many runs finished. Called at `assistant serve` start and after each
     /// sample invoice: there is no background scheduler.
-    pub async fn drain_runs(&self) -> Result<usize, EngineError> {
+    pub async fn drain_runs(&self) -> Result<u64, EngineError> {
         drive::drain(&self.store, self.clock.clone(), None).await
     }
 
     /// [`Engine::drain_runs`] after an admission: the event is stored whatever the drain does, so
     /// a drain error is logged and its runs stay queued for the next drain (0 finished).
-    async fn drain_logged(&self) -> usize {
+    async fn drain_logged(&self) -> u64 {
         self.drain_runs().await.unwrap_or_else(|error| {
             tracing::error!(%error, "draining runs after an admission failed; they stay queued");
             0
@@ -50,7 +50,7 @@ impl Engine {
     pub(crate) async fn drain_with(
         &self,
         before_finish: &drive::BeforeFinish,
-    ) -> Result<usize, EngineError> {
+    ) -> Result<u64, EngineError> {
         drive::drain(&self.store, self.clock.clone(), Some(before_finish)).await
     }
 

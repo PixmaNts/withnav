@@ -43,7 +43,7 @@ pub struct DemoReport {
     pub workflows_created: usize,
     pub events_admitted: usize,
     /// Runs this seeding finished, including one a stopped seeding left unfinished.
-    pub runs_finished: usize,
+    pub runs_finished: u64,
 }
 
 struct DemoTask {

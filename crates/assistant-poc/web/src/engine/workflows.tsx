@@ -214,7 +214,10 @@ const cents = (text: string) => {
   return match ? Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0")) : null
 }
 
-/** What sending a sample invoice did, from its outcome and the runs the drain after it finished. */
+/**
+ * What sending a sample invoice did, from its outcome and the runs the drain after it finished. A duplicate's drain
+ * finishes every run left queued, possibly another invoice's, so it never says the tasks are this invoice's.
+ */
 function invoiceNotice({ outcome, runs_finished: runs }: InvoiceResult): string {
   const finished = runs === 1 ? "1 exécution" : `${runs} exécutions`
   const tasks = runs === 1 ? "Sa tâche est dans Tâches." : "Leurs tâches sont dans Tâches."
@@ -225,7 +228,7 @@ function invoiceNotice({ outcome, runs_finished: runs }: InvoiceResult): string 
   }
   return runs === 0
     ? "Cette facture a déjà été envoyée : rien de nouveau."
-    : `Cette facture a déjà été envoyée ; ${finished} ${runs === 1 ? "restée en attente est maintenant terminée" : "restées en attente sont maintenant terminées"}. ${tasks}`
+    : `Cette facture a déjà été envoyée ; ${finished} ${runs === 1 ? "restée en attente est maintenant terminée" : "restées en attente sont maintenant terminées"}. Les tâches créées sont dans Tâches.`
 }
 
 /** A synthetic sample invoice: it runs every workflow subscribed to demo.invoice@1 once. */

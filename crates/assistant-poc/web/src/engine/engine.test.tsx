@@ -599,7 +599,7 @@ describe("engine host", () => {
       ["admitted", 2, "Facture admise : 2 exécutions terminées. Leurs tâches sont dans Tâches."],
       ["admitted", 0, "Facture admise, mais son exécution n’a pas pu tourner : renvoyez la même facture pour la relancer."],
       ["duplicate", 0, "Cette facture a déjà été envoyée : rien de nouveau."],
-      ["duplicate", 1, "Cette facture a déjà été envoyée ; 1 exécution restée en attente est maintenant terminée. Sa tâche est dans Tâches."],
+      ["duplicate", 1, "Cette facture a déjà été envoyée ; 1 exécution restée en attente est maintenant terminée. Les tâches créées sont dans Tâches."],
     ])("says what a %s invoice with %i finished run(s) did", async (outcome, runs, text) => {
       serve(invoiceHost(() => ({ status: outcome === "admitted" ? 201 : 200, body: { outcome, admission_id: 3, runs_finished: runs } })))
       await open("workflows")

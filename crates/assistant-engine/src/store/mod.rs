@@ -125,8 +125,12 @@ impl Store {
         capacity: usize,
         lock: Option<WriterLock>,
     ) -> Result<Self> {
+        let held = HeldWriter {
+            connection,
+            _lock: lock,
+        };
         #[cfg(unix)]
-        let disk_identity = disk::real::DatabaseIdentity::capture(&connection, &path)
+        let disk_identity = disk::real::DatabaseIdentity::capture(&held.connection, &path)
             .map_err(|error| error.to_string());
         drop(open_reader(&path)?);
         let (sender, mut receiver) = mpsc::channel::<Job>(capacity);
@@ -135,19 +139,16 @@ impl Store {
         let writer = std::thread::Builder::new()
             .name("assistant-sqlite-writer".into())
             .spawn(move || {
-                // Declared first so it is dropped, and the lock released, only after the
-                // connection below is closed.
-                let _lock = lock;
-                let mut connection = connection;
+                let mut held = held;
                 while let Some(job) = receiver.blocking_recv() {
                     thread_metrics.queue_jobs.fetch_add(1, Ordering::Relaxed);
                     tracing::info!(
                         queue_delay_us = elapsed_us(job.queued_at),
                         "store writer job dequeued"
                     );
-                    (job.operation)(&mut connection);
+                    (job.operation)(&mut held.connection);
                 }
-                drop(connection);
+                drop(held);
             })
             .map_err(StoreError::Thread)?;
         Ok(Self {
@@ -244,6 +245,14 @@ impl Store {
 
 fn elapsed_us(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+/// The writer's connection with the lock that guards it. Fields drop in declaration order, so
+/// on every path (a normal stop, a failed reader check, a failed thread spawn) the connection is
+/// closed before the lock is released and no other opener can see the database still in use.
+struct HeldWriter {
+    connection: Connection,
+    _lock: Option<WriterLock>,
 }
 
 /// The exclusive writer lock on `<database>.lock`, held from a successful `try_lock` until

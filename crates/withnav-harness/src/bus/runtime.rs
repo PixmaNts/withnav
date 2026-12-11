@@ -305,21 +305,25 @@ impl RuntimeStatus {
     /// Records what `actor`'s next request offers its model, from the same tool schemas the
     /// request is built from.
     pub(crate) fn record_offer(&self, actor: &AgentActor) {
-        self.record_offer_for(actor, actor.role.as_deref());
+        self.install_offer(Self::offer_for(actor, actor.role.as_deref()));
     }
 
-    /// [`Self::record_offer`] for `actor` running as `role`: a switch records its destination's
-    /// offer before its events are published, so a reader of them sees the new tools.
-    pub(crate) fn record_offer_for(
-        &self,
+    /// The tool names `actor` offers its model when it runs as `role`. A switch computes its
+    /// destination's offer up front and installs it with [`Self::install_offer`] once the switch
+    /// is committed, so a reader never sees the tools of a role that did not become active.
+    pub(crate) fn offer_for(
         actor: &AgentActor,
         role: Option<&crate::agent::definitions::AgentDefinition>,
-    ) {
-        let names = actor
+    ) -> Vec<String> {
+        actor
             .effective_tool_schemas_for_role(role)
             .into_iter()
             .map(|tool| tool.function.name)
-            .collect();
+            .collect()
+    }
+
+    /// Replaces the recorded offer with `names`.
+    pub(crate) fn install_offer(&self, names: Vec<String>) {
         *self.offer.lock().unwrap_or_else(|e| e.into_inner()) = names;
     }
 

@@ -560,3 +560,23 @@ fn a_host_parses_an_agent_file_as_the_loader_does() {
     );
     assert!(AgentDefinition::from_file_text("Bad Id", text, AgentSource::Builtin).is_err());
 }
+
+// Given agent files with and without a `mode` line
+// When a host asks which header keys each writes
+// Then `mode` is listed only where it is written, whatever the parsed default
+#[test]
+fn a_host_tells_a_written_mode_from_the_default() {
+    let written = "---\ndescription: d\nmode: all\n---\nx";
+    let absent = "---\ndescription: d\n---\nx";
+    assert!(AgentDefinition::header_keys(written).unwrap().contains("mode"));
+    assert!(!AgentDefinition::header_keys(absent).unwrap().contains("mode"));
+    assert_eq!(
+        AgentDefinition::from_file_text("d", written, AgentSource::Builtin)
+            .unwrap()
+            .mode,
+        AgentDefinition::from_file_text("d", absent, AgentSource::Builtin)
+            .unwrap()
+            .mode
+    );
+    assert!(AgentDefinition::header_keys("---\ntools: [\n---\n").is_err());
+}

@@ -256,7 +256,7 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
 
 /** One synthetic sample invoice as the owner types it; the server sets everything else. */
 export type DemoInvoice = { reference: string; supplier: string; amount_cents: number; issued_on: string }
-export type InvoiceResult = { outcome: "admitted" | "duplicate"; runs_finished?: number }
+export type InvoiceResult = { outcome: "admitted" | "duplicate"; runs_finished: number }
 /** A refused invoice field, as the server names it. */
 export type InvoiceProblem = { path: string; message: string }
 
@@ -291,8 +291,9 @@ export async function submitDemoInvoice(invoice: DemoInvoice): Promise<InvoiceRe
     throw lost
   }
   const body: unknown = await response.json().catch(() => null)
-  if (response.ok && isObject(body) && (body.outcome === "admitted" || body.outcome === "duplicate")) {
-    return { outcome: body.outcome, runs_finished: typeof body.runs_finished === "number" ? body.runs_finished : undefined }
+  if (response.ok && isObject(body) && (body.outcome === "admitted" || body.outcome === "duplicate")
+    && Number.isSafeInteger(body.runs_finished) && (body.runs_finished as number) >= 0) {
+    return { outcome: body.outcome, runs_finished: body.runs_finished as number }
   }
   const problem = !response.ok && (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(body) ? body : null
   const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : response.ok ? "réponse illisible" : null)

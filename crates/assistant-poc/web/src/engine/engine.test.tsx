@@ -582,7 +582,7 @@ describe("engine host", () => {
       await screen.findByRole("article", { name: "tache-par-facture" })
       const before = reads()
       const card = await fill()
-      expect(await within(card).findByText("Facture admise : 1 exécution(s) terminée(s). Sa tâche est dans Tâches.")).toBeTruthy()
+      expect(await within(card).findByText("Facture admise : 1 exécution terminée. Sa tâche est dans Tâches.")).toBeTruthy()
       const post = calls.find((c) => c.method === "POST")!
       expect(JSON.parse(post.body!)).toEqual({ reference: "F-2026-001", supplier: "EDF", amount_cents: 8250, issued_on: "2026-12-01" })
       expect(post.headers["x-assistant-request"]).toBe("1")
@@ -590,9 +590,28 @@ describe("engine host", () => {
       await settle()
       // Reading the workflows again keeps the card, its form and what the form said.
       const after = screen.getByRole("article", { name: "tache-par-facture" })
-      expect(within(after).getByText("Facture admise : 1 exécution(s) terminée(s). Sa tâche est dans Tâches.")).toBeTruthy()
+      expect(within(after).getByText("Facture admise : 1 exécution terminée. Sa tâche est dans Tâches.")).toBeTruthy()
       expect(within(after).getByText("Activé : il tourne à chaque facture d’exemple envoyée ci-dessous.")).toBeTruthy()
       expect(screen.getByRole("article", { name: "demo-releve-matin" }).querySelector("form")).toBeNull()
+    })
+
+    it.each([
+      ["admitted", 2, "Facture admise : 2 exécutions terminées. Leurs tâches sont dans Tâches."],
+      ["admitted", 0, "Facture admise, mais son exécution n’a pas pu tourner : renvoyez la même facture pour la relancer."],
+      ["duplicate", 0, "Cette facture a déjà été envoyée : rien de nouveau."],
+      ["duplicate", 1, "Cette facture a déjà été envoyée ; 1 exécution restée en attente est maintenant terminée. Sa tâche est dans Tâches."],
+    ])("says what a %s invoice with %i finished run(s) did", async (outcome, runs, text) => {
+      serve(invoiceHost(() => ({ status: outcome === "admitted" ? 201 : 200, body: { outcome, admission_id: 3, runs_finished: runs } })))
+      await open("workflows")
+      const card = await fill()
+      expect(await within(card).findByText(text)).toBeTruthy()
+    })
+
+    it("does not read an answer without its count of finished runs", async () => {
+      serve(invoiceHost(() => ({ status: 201, body: { outcome: "admitted", admission_id: 3 } })))
+      await open("workflows")
+      const card = await fill()
+      expect(await within(card).findByText(/résultat inconnu/)).toBeTruthy()
     })
 
     it("names each field the server refused", async () => {
@@ -613,7 +632,7 @@ describe("engine host", () => {
     it("says a resubmission adds nothing and a changed one is refused", async () => {
       let first = true
       serve(invoiceHost(() => {
-        const reply: Reply = first ? { status: 200, body: { outcome: "duplicate", admission_id: 3 } } : { status: 409, problem: "event_conflict" }
+        const reply: Reply = first ? { status: 200, body: { outcome: "duplicate", admission_id: 3, runs_finished: 0 } } : { status: 409, problem: "event_conflict" }
         first = false
         return reply
       }))

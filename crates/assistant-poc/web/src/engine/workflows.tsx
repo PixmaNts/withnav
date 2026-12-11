@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Page } from "../app"
 import { H1, H2, Loading, Observed, Pill } from "../ui"
-import { EngineError, INVOICE_KIND, getRun, getWorkflow, listWorkflows, recentRuns, submitDemoInvoice, type RunDetail, type WorkflowDetail } from "./api"
+import { EngineError, INVOICE_KIND, getRun, getWorkflow, listWorkflows, recentRuns, submitDemoInvoice, type InvoiceResult, type RunDetail, type WorkflowDetail } from "./api"
 
 type Load<T> = { status: "loading" } | { status: "ready"; data: T } | { status: "error"; error: string }
 
@@ -214,6 +214,20 @@ const cents = (text: string) => {
   return match ? Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0")) : null
 }
 
+/** What sending a sample invoice did, from its outcome and the runs the drain after it finished. */
+function invoiceNotice({ outcome, runs_finished: runs }: InvoiceResult): string {
+  const finished = runs === 1 ? "1 exécution" : `${runs} exécutions`
+  const tasks = runs === 1 ? "Sa tâche est dans Tâches." : "Leurs tâches sont dans Tâches."
+  if (outcome === "admitted") {
+    return runs === 0
+      ? "Facture admise, mais son exécution n’a pas pu tourner : renvoyez la même facture pour la relancer."
+      : `Facture admise : ${finished} ${runs === 1 ? "terminée" : "terminées"}. ${tasks}`
+  }
+  return runs === 0
+    ? "Cette facture a déjà été envoyée : rien de nouveau."
+    : `Cette facture a déjà été envoyée ; ${finished} ${runs === 1 ? "restée en attente est maintenant terminée" : "restées en attente sont maintenant terminées"}. ${tasks}`
+}
+
 /** A synthetic sample invoice: it runs every workflow subscribed to demo.invoice@1 once. */
 function InvoiceForm({ workflow, onSent, onSignedOut }: { workflow: string; onSent: () => void; onSignedOut: () => void }) {
   const [reference, setReference] = useState("")
@@ -229,9 +243,7 @@ function InvoiceForm({ workflow, onSent, onSignedOut }: { workflow: string; onSe
     setSending(true)
     try {
       const sent = await submitDemoInvoice({ reference, supplier, amount_cents, issued_on: issued })
-      setNotice(sent.outcome === "duplicate"
-        ? { text: "Cette facture a déjà été envoyée : rien de nouveau.", bad: false }
-        : { text: `Facture admise : ${sent.runs_finished ?? 0} exécution(s) terminée(s). Sa tâche est dans Tâches.`, bad: false })
+      setNotice({ text: invoiceNotice(sent), bad: false })
       onSent()
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }

@@ -358,10 +358,13 @@ pub(super) async fn submit_demo_invoice(
             }),
         )
             .into_response(),
-        Ok(InvoiceSubmitted::Duplicate { admission_id }) => Json(DemoInvoiceResult {
+        Ok(InvoiceSubmitted::Duplicate {
+            admission_id,
+            runs_finished,
+        }) => Json(DemoInvoiceResult {
             outcome: "duplicate".into(),
             admission_id,
-            runs_finished: None,
+            runs_finished: u64::try_from(runs_finished).ok(),
         })
         .into_response(),
         Ok(InvoiceSubmitted::Conflict) => {

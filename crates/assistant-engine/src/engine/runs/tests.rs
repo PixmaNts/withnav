@@ -335,3 +335,34 @@ async fn a_task_workflow_needs_the_synthetic_kind_and_a_known_persona() {
     );
     assert_eq!(found, ["unknown_persona"]);
 }
+
+// Given an invoice admitted by a process that stopped before running its workflow
+// When the owner sends the same invoice again
+// Then it is a duplicate, and the queued run is driven now: one run finished, one task
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resubmitted_invoice_drives_the_run_left_queued() {
+    let home = demo_home(invoice_workflow("event.payload.subject")).await;
+    let event = ParsedEvent::parse(&invoice("F-Q", "EDF", 100).event().unwrap()).unwrap();
+    home.engine
+        .store
+        .admit_demo_event(event, Arc::new(home.clock.clone()))
+        .await
+        .unwrap();
+    assert!(invoice_tasks(&home.engine).is_empty());
+    let again = home
+        .engine
+        .submit_demo_invoice(&invoice("F-Q", "EDF", 100))
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            again,
+            InvoiceSubmitted::Duplicate {
+                runs_finished: 1,
+                ..
+            }
+        ),
+        "{again:?}"
+    );
+    assert_eq!(invoice_tasks(&home.engine).len(), 1);
+}

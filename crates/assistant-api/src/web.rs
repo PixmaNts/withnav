@@ -181,13 +181,13 @@ pub struct DemoInvoiceRequest {
     pub issued_on: String,
 }
 
-/// What submitting a sample invoice did: `admitted` (201, with the runs the engine then
-/// finished) or `duplicate` (200, the same invoice was already admitted).
+/// What submitting a sample invoice did: `admitted` (201) or `duplicate` (200, the same invoice
+/// was already admitted), each with the runs the engine finished after it (a duplicate drives a
+/// run a stopped process left queued).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DemoInvoiceResult {
     pub outcome: String,
     pub admission_id: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub runs_finished: Option<u64>,
 }
 

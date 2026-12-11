@@ -16,8 +16,12 @@ pub enum InvoiceSubmitted {
         admission_id: i64,
         runs_finished: usize,
     },
-    /// The same invoice (same reference, same fields) was already admitted: nothing new.
-    Duplicate { admission_id: i64 },
+    /// The same invoice (same reference, same fields) was already admitted: no new event. Runs a
+    /// stopped process left queued are driven all the same.
+    Duplicate {
+        admission_id: i64,
+        runs_finished: usize,
+    },
     /// The reference was already admitted with other fields: refused, recorded as a conflict.
     Conflict,
     /// This home is not a demo home: sample invoices are refused there.
@@ -30,6 +34,15 @@ impl Engine {
     /// sample invoice: there is no background scheduler.
     pub async fn drain_runs(&self) -> Result<usize, EngineError> {
         drive::drain(&self.store, self.clock.clone(), None).await
+    }
+
+    /// [`Engine::drain_runs`] after an admission: the event is stored whatever the drain does, so
+    /// a drain error is logged and its runs stay queued for the next drain (0 finished).
+    async fn drain_logged(&self) -> usize {
+        self.drain_runs().await.unwrap_or_else(|error| {
+            tracing::error!(%error, "draining runs after an admission failed; they stay queued");
+            0
+        })
     }
 
     /// [`Engine::drain_runs`], calling `before_finish` before each run is finished (tests).
@@ -61,11 +74,12 @@ impl Engine {
         {
             Admission::Admitted { admission_id } => Ok(InvoiceSubmitted::Admitted {
                 admission_id,
-                runs_finished: self.drain_runs().await?,
+                runs_finished: self.drain_logged().await,
             }),
-            Admission::Duplicate { admission_id } => {
-                Ok(InvoiceSubmitted::Duplicate { admission_id })
-            }
+            Admission::Duplicate { admission_id } => Ok(InvoiceSubmitted::Duplicate {
+                admission_id,
+                runs_finished: self.drain_logged().await,
+            }),
             Admission::Conflict => Ok(InvoiceSubmitted::Conflict),
             other => Err(EngineError::Store(format!(
                 "a sample invoice was not admitted: {other:?}"

@@ -224,5 +224,5 @@ fn seed_demo_refuses_while_serve_holds_the_home_and_writes_nothing() {
     let seeded = seed_demo(&home);
     assert!(seeded.status.success(), "{seeded:?}");
     assert_eq!(engine_rows(&home).0.len(), 3);
-    assert_eq!(engine_rows(&home).1, ["demo-card-edf"]);
+    assert!(engine_rows(&home).1.is_empty(), "a demo home holds no card");
 }

@@ -2559,6 +2559,12 @@ impl Service {
             .await;
         let captured = self.capture_preparation(&workspace)?;
         let settings = &captured.settings;
+        // A host that checks every action never runs a root session under yolo: refused before
+        // the model is resolved, so nothing is fetched or written for a session that never runs.
+        if child_policy.is_none() && self.host.gate.is_some() && matches!(settings.yolo(), Ok(true))
+        {
+            return Err(ServerError::PermissionSkipRefused { mode: "yolo" });
+        }
         let wanted = if agent.is_none() && resumed.is_none() && child_parent.is_none() {
             Some(settings.default_agent().map_err(ServerError::History)?)
         } else {
@@ -2760,11 +2766,6 @@ impl Service {
             yolo: match &child_policy {
                 Some((_, _, _, _, yolo, _)) => *yolo,
                 None => match settings.yolo() {
-                    // Refused before anything of the session is built or recorded: a host
-                    // that checks every action never runs a root session without its check.
-                    Ok(true) if self.host.gate.is_some() => {
-                        return Err(ServerError::PermissionSkipRefused { mode: "yolo" });
-                    }
                     Ok(yolo) => yolo,
                     Err(error) => {
                         tracing::warn!("yolo ignored: {error}");

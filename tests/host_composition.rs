@@ -1536,3 +1536,66 @@ async fn a_resume_does_not_restore_a_question_the_host_now_refuses() {
     assert!(!q1[0].1.contains("CAPTAIN-WORDS"), "{results:?}");
     svc.close_all().await;
 }
+
+// Given a stored personal conversation saved before its resolution kept an endpoint, or before
+//      it kept a resolution at all while models.json lost its context window, and yolo on
+// When the conversation is resumed under a gated host
+// Then the resume is refused before the model is resolved: the provider is never contacted and
+//      the stored resolution is unchanged
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_yolo_resume_is_refused_before_the_model_is_resolved() {
+    for legacy in [false, true] {
+        let env = TestEnv::new();
+        let provider = spawn_capturing_provider(vec![]).await;
+        let cfg = controlled_config(&env, &provider.url, &[]);
+        let gate: Arc<dyn ToolGate> = Arc::new(Gate::default());
+        let first = service(cfg.clone(), Some(gated(&["read"], Some(gate.clone()))));
+        let id = first.create_session(&env.ws, None, false).await.unwrap();
+        first.close_all().await;
+        drop(first);
+
+        let db = rusqlite::Connection::open(&cfg.history_db).unwrap();
+        if legacy {
+            db.execute(
+                "UPDATE sessions SET model_resolution = NULL WHERE id = ?1",
+                [id.to_string()],
+            )
+            .unwrap();
+            let models_path = cfg.models_path.clone().unwrap();
+            let mut models: Value =
+                serde_json::from_str(&std::fs::read_to_string(&models_path).unwrap()).unwrap();
+            for (_, entry) in models["models"].as_object_mut().unwrap() {
+                entry.as_object_mut().unwrap().remove("context_window");
+            }
+            std::fs::write(&models_path, models.to_string()).unwrap();
+        } else {
+            common::server::move_saved_endpoint(&cfg.history_db, &id.to_string(), "");
+        }
+        let stored = |db: &rusqlite::Connection| -> Option<String> {
+            db.query_row(
+                "SELECT model_resolution FROM sessions WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let before = stored(&db);
+        let mut settings = withnav::settings::load(&cfg.config_dir).unwrap();
+        settings.set_dotted("yolo", json!(true));
+        withnav::settings::save(&cfg.config_dir, &settings).unwrap();
+
+        let svc = service(cfg, Some(gated(&["read"], Some(gate))));
+        skip_refused(
+            svc.create_or_resume_session(&env.ws, None, false, Some(id))
+                .await,
+            "yolo",
+        );
+        assert!(
+            provider.requests().is_empty(),
+            "legacy={legacy}: {:?}",
+            provider.requests()
+        );
+        assert_eq!(stored(&db), before, "legacy={legacy}");
+        svc.close_all().await;
+    }
+}

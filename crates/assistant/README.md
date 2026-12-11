@@ -127,6 +127,8 @@ checkout would offer the Coordinator another skill. Budget, Ops and Shopper see 
 Shopper can also use the search tool described above; Budget and Ops have no tools. Every
 engine tool call passes the permission flow: a read it does not find read-only, or a task
 creation it does not find requested, waits on the owner's permission card in the conversation.
+That card allows a task creation once only: it offers no Always, and the server refuses a
+lasting answer, so every later creation the flow does not allow asks again.
 
 What is per persona and what is not: the harness gives one service one composition (contract,
 tool ceiling, agent roster) and one MCP manager for all its sessions, so each persona is its own

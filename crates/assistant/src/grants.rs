@@ -17,6 +17,7 @@ use std::sync::Arc;
 use assistant_core::confinement;
 use withnav_harness::agent::host::{GatePoint, GateQuery, GateVerdict, ToolGate};
 use withnav_harness::permission::floor::{self, FloorContext};
+use withnav_harness::tools::path_key;
 
 use crate::personas::{FILE_TOOLS, Persona};
 
@@ -48,29 +49,41 @@ pub enum Presence {
 pub struct Confinement {
     /// The root as the persona's sessions are given it: relative paths are anchored there.
     root: PathBuf,
-    /// The root with every link resolved: the harness's targets are compared to this.
+    /// The root with every link resolved, as the harness resolves its targets.
     canonical_root: PathBuf,
-    /// Every protected folder as written and as resolved.
+    /// [`Self::canonical_root`] as a comparison key ([`path_key`]).
+    root_key: PathBuf,
+    /// Every protected folder as written and as resolved, as comparison keys.
     protected: Vec<PathBuf>,
     presence: Presence,
 }
 
 impl Confinement {
     /// `root` must exist; `protected` are the folders no file tool may touch, as configured.
+    /// Paths are resolved and compared the way the harness resolves and compares its targets
+    /// (on Windows: verbatim prefix dropped, case folded).
     pub fn new(root: &Path, protected: &[PathBuf], presence: Presence) -> std::io::Result<Self> {
-        let canonical_root = std::fs::canonicalize(root)?;
         let cx = FloorContext::default();
+        let canonical_root = floor::resolve_path(&root.to_string_lossy(), &cx)
+            .filter(|resolved| resolved.is_dir())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("{} cannot be resolved to a folder", root.display()),
+                )
+            })?;
         let mut spellings = Vec::new();
         for dir in protected {
-            spellings.push(dir.clone());
+            spellings.push(path_key(dir));
             if let Some(resolved) = floor::resolve_path(&dir.to_string_lossy(), &cx) {
-                spellings.push(resolved);
+                spellings.push(path_key(&resolved));
             }
         }
         spellings.sort();
         spellings.dedup();
         Ok(Self {
             root: root.to_path_buf(),
+            root_key: path_key(&canonical_root),
             canonical_root,
             protected: spellings,
             presence,
@@ -124,12 +137,14 @@ impl Confinement {
         let Some(entry) = floor::resolve_entry(&spelled, &cx) else {
             return Some("its path cannot be resolved".into());
         };
-        for path in [
+        let keys = [
             Path::new(&spelled),
             requested.as_path(),
             entry.as_path(),
             target,
-        ] {
+        ]
+        .map(path_key);
+        for path in &keys {
             if floor::credential(path) {
                 return Some("it names a credential".into());
             }
@@ -141,7 +156,7 @@ impl Confinement {
             }
         }
         if search {
-            if let Some(dir) = confinement::search_reaches(target, &self.protected) {
+            if let Some(dir) = confinement::search_reaches(&path_key(target), &self.protected) {
                 return Some(format!(
                     "the search would reach {}, which no file tool may touch",
                     dir.display()
@@ -158,13 +173,13 @@ impl Confinement {
             }
         }
         if writes
-            && [target, requested.as_path(), entry.as_path()]
-                .into_iter()
-                .any(confinement::names_discovery_folder)
+            && keys
+                .iter()
+                .any(|path| confinement::names_discovery_folder(path))
         {
             return Some("skill and agent instruction folders are never written".into());
         }
-        if confinement::confined(target, &self.canonical_root) {
+        if confinement::confined(&path_key(target), &self.root_key) {
             return None;
         }
         match self.presence {
@@ -430,6 +445,7 @@ mod tests {
     // Then inside the root runs, the protected folder, a credential, a dangling link, an
     //   escaping glob, a search over the protected folder and a write into a skill folder are
     //   refused, whatever the spelling
+    #[cfg(unix)]
     #[test]
     fn the_floor_is_refused_and_the_root_runs() {
         let p = place();

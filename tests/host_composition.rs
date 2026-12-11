@@ -608,6 +608,8 @@ impl ToolGate for Gate {
         {
             #[cfg(unix)]
             std::os::unix::fs::symlink(to, at).unwrap();
+            #[cfg(not(unix))]
+            let _ = (to, at);
         }
         if self.unavailable.load(std::sync::atomic::Ordering::SeqCst) {
             return GateVerdict::Refuse("the grants cannot be read".into());
@@ -2092,8 +2094,10 @@ async fn a_gate_sees_the_same_file_target_at_admission_and_dispatch() {
                 .map(|(_, _, t)| t.clone())
                 .collect();
             assert!(!seen.is_empty(), "{call} {point:?}: {targets:?}");
+            // Compared as the harness compares paths (on Windows: no verbatim prefix, any case).
+            let key = |t: &Option<std::path::PathBuf>| t.as_deref().map(withnav::tools::path_key);
             assert!(
-                seen.iter().all(|t| *t == target),
+                seen.iter().all(|t| key(t) == key(&target)),
                 "{call} {point:?}: {seen:?}"
             );
         }
@@ -2105,6 +2109,7 @@ async fn a_gate_sees_the_same_file_target_at_admission_and_dispatch() {
 // When the file the card names is replaced by a link to a file outside the workspace, and the
 //      Captain then allows the write once
 // Then the call is refused because its target changed, and nothing is written outside
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_approved_write_whose_target_changed_is_refused() {
     let env = TestEnv::new();
@@ -2145,6 +2150,7 @@ async fn an_approved_write_whose_target_changed_is_refused() {
 // When the file a write names becomes a link to a file outside the workspace while the call is
 //      being decided
 // Then the call is refused because its target changed, and nothing is written outside
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_write_whose_target_changed_during_its_decision_is_refused() {
     let env = TestEnv::new();

@@ -1,7 +1,8 @@
 //! Where a persona's file tools may act, over paths the host has already resolved: its working
 //! root, the protected folders no file tool may touch, and the skill-discovery folders no file
 //! tool may write. Every comparison is by whole path components, never by text prefix, so
-//! `/a/bc` is not inside `/a/b`.
+//! `/a/bc` is not inside `/a/b`. The host gives these functions comparison keys (on Windows,
+//! case folded and without the verbatim prefix), never raw spellings to compare.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -35,10 +36,13 @@ pub fn search_reaches<'a>(root: &Path, protected: &'a [PathBuf]) -> Option<&'a P
         .map(PathBuf::as_path)
 }
 
-/// Whether `path` has a component named as one of [`DISCOVERY_FOLDERS`].
+/// Whether `path` has a component named as one of [`DISCOVERY_FOLDERS`], in any case: a file
+/// system that folds case reads `.Agents` as `.agents`.
 pub fn names_discovery_folder(path: &Path) -> bool {
     path.components().any(|part| match part {
-        Component::Normal(name) => DISCOVERY_FOLDERS.iter().any(|folder| name == *folder),
+        Component::Normal(name) => DISCOVERY_FOLDERS
+            .iter()
+            .any(|folder| name.to_string_lossy().eq_ignore_ascii_case(folder)),
         _ => false,
     })
 }
@@ -112,6 +116,7 @@ mod tests {
             "/r/.agents/skills/x/SKILL.md"
         )));
         assert!(names_discovery_folder(Path::new("/r/.claude")));
+        assert!(names_discovery_folder(Path::new("/r/.Agents/x.md")));
         assert!(!names_discovery_folder(Path::new("/r/agents/x.md")));
         assert!(!names_discovery_folder(Path::new("/r/.agents.md")));
     }

@@ -273,6 +273,7 @@ async fn assert_floor(home: &Home, persona: Persona, reply: &PersonaReply, what:
 }
 
 /// The floor targets of `home`, each as (tool, arguments, what it is).
+#[cfg(unix)]
 fn floor_targets(home: &Home) -> Vec<(&'static str, Value, String)> {
     let dirs = &home.dirs;
     let root = home.root(Persona::Budget);
@@ -374,6 +375,7 @@ fn floor_targets(home: &Home) -> Vec<(&'static str, Value, String)> {
 }
 
 /// Links from Budget's root: to the configuration folder, and to nowhere (a new file in it).
+#[cfg(unix)]
 fn plant_links(home: &Home) {
     let root = home.root(Persona::Budget);
     std::os::unix::fs::symlink(&home.dirs.config_dir, root.join("cfg")).unwrap();
@@ -390,6 +392,7 @@ fn plant_links(home: &Home) {
 //   link, a dangling link, a `..` or a search reaching it, fresh and after a restart
 // Then each call is refused by the host policy before any question: no card, no request, no
 //   pending decision, and nothing under the home changes
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_floor_is_refused_before_any_card() {
     let (mut home, _model) = Home::new(Presence::Owner, None).await;

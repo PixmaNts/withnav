@@ -304,52 +304,166 @@ fn wide_proposal(id: &str, outputs: usize) -> String {
     .to_string()
 }
 
-// Given three cards, the middle one too large for a result
-// When the model reads the cards page by page
-// Then the large one is refused with its id and the cursor past it, and that cursor reaches the
-//   oldest card
+/// `name`'s card, read from the engine.
+fn card_of(engine: &Engine, name: &str) -> assistant_api::web::CardItem {
+    engine
+        .cards(&CardQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|c| c.change.as_ref().is_some_and(|c| c.target_id == name))
+        .unwrap()
+}
+
+// Given two cards whose definitions do not fit a result: one withdrawn because its workflow
+//   appeared since the proposal, one approved
+// When the model reads the cards as a list and each by its id
+// Then every read succeeds and gives each card's decision (state, answer, surface, why it was
+//   withdrawn, target, version) without the definition, which it says it left out
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_record_too_large_names_the_cursor_past_it() {
+async fn a_large_card_still_shows_its_decision() {
     let root = tempfile::tempdir().unwrap();
-    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    let path = root.path().join("engine.db");
+    let engine = Engine::open(&path).unwrap();
     let propose = tool(Kind::WorkflowPropose, &engine);
-    for (id, outputs) in [("oldest", 1), ("wide", 300), ("newest", 1)] {
-        let result = call(&propose, json!({"definition": wide_proposal(id, outputs)})).await;
+    for id in ["stale", "approved"] {
+        let result = call(&propose, json!({"definition": wide_proposal(id, 300)})).await;
         assert_eq!(
             result.status,
             withnav_harness::tools::ToolStatus::Ok,
             "{id}: {result:?}"
         );
+        let output: Value = serde_json::from_str(&result.output).unwrap();
+        assert!(
+            output["result"]["sentence"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 600,
+            "the sentence is bounded"
+        );
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "INSERT INTO workflow(id,mode,state,active_version) VALUES ('stale','parallel','disabled',1)",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    for (name, expected) in [("stale", "StaleBase"), ("approved", "Answered")] {
+        let card = card_of(&engine, name);
+        let answered = engine
+            .answer_card(
+                &card.id,
+                &card.binding,
+                "approve",
+                assistant_engine::cards::Surface::Web,
+            )
+            .await
+            .unwrap();
+        assert!(
+            format!("{answered:?}").starts_with(expected),
+            "{answered:?}"
+        );
     }
     let read = tool(Kind::CardsRead, &engine);
-    let first = call(&read, json!({})).await;
-    let output: Value = serde_json::from_str(&first.output).unwrap();
-    let cursor = output["result"]["next_cursor"].as_str().unwrap().to_owned();
-    let refused = call(&read, json!({"cursor": cursor})).await;
-    let error = refused.error.unwrap();
-    assert_eq!(error.code, "record_too_large");
-    let wide = engine
-        .cards(&CardQuery::default())
-        .unwrap()
-        .items
-        .into_iter()
-        .find(|c| c.change.as_ref().is_some_and(|c| c.target_id == "wide"))
-        .unwrap();
-    assert!(error.message.contains(&wide.id), "{}", error.message);
-    let past = error
+    let list = call(&read, json!({})).await;
+    assert_eq!(
+        list.status,
+        withnav_harness::tools::ToolStatus::Ok,
+        "{list:?}"
+    );
+    assert!(list.output.len() <= 32 * 1024);
+    let output: Value = serde_json::from_str(&list.output).unwrap();
+    let items = output["result"]["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), 2, "{output}");
+    for name in ["stale", "approved"] {
+        let id = card_of(&engine, name).id;
+        let alone = call(&read, json!({"id": id})).await;
+        assert_eq!(
+            alone.status,
+            withnav_harness::tools::ToolStatus::Ok,
+            "{alone:?}"
+        );
+        let alone: Value = serde_json::from_str(&alone.output).unwrap();
+        let listed = items.iter().find(|c| c["id"] == id.as_str()).unwrap();
+        for card in [listed, &alone["result"]] {
+            assert_eq!(card["change"]["target_id"], name, "{card}");
+            assert_eq!(card["change"]["version"], 1, "{card}");
+            assert!(card["change"].get("definition").is_none(), "{card}");
+            assert!(card["change"]["definition_omitted"].is_string(), "{card}");
+            if name == "stale" {
+                assert_eq!(card["state"], "withdrawn");
+                assert_eq!(card["withdrawal"], "stale_base");
+            } else {
+                assert_eq!(
+                    (
+                        card["state"].as_str(),
+                        card["answer"].as_str(),
+                        card["surface"].as_str()
+                    ),
+                    (Some("approved"), Some("approve"), Some("web"))
+                );
+            }
+        }
+    }
+}
+
+// Given a definition with hundreds of problems
+// When the Coordinator proposes it
+// Then the refusal lists the first problems and says how many more there are, within a bound
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_with_many_problems_is_bounded() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    let propose = tool(Kind::WorkflowPropose, &engine);
+    let broken = wide_proposal("broken", 300).replace("dates.hour(now) < 12", "unknown_name");
+    let result = call(&propose, json!({"definition": broken})).await;
+    let error = result.error.unwrap();
+    assert_eq!(error.code, "invalid_definition");
+    assert!(error.message.len() <= 4096, "{}", error.message.len());
+    assert!(error.message.contains("more"), "{}", error.message);
+    assert_eq!(card_count(&engine), 0);
+}
+
+// Given a list of three records whose middle one fits no result even alone, and no compact form
+// When the model reads it page by page
+// Then the large record is refused with its id and the cursor past it, and that cursor reaches the
+//   oldest record
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_too_large_names_the_cursor_past_it() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    // Newest first: 3, then 2 (too large), then 1; a cursor is the sequence of the last record read.
+    let list = |_: &Engine, query: &RunQuery| -> Result<Value, EngineError> {
+        let after: i64 = query.cursor.as_deref().map_or(4, |c| c.parse().unwrap());
+        let limit = query.limit.unwrap_or(50) as usize;
+        let records: Vec<(i64, Value)> = (1..after)
+            .rev()
+            .map(|n| (n, json!({"id": format!("r{n}"), "blob": if n == 2 { "x".repeat(40_000) } else { String::new() }})))
+            .collect();
+        let page: Vec<_> = records.iter().take(limit).collect();
+        let next = (records.len() > limit).then(|| page.last().unwrap().0.to_string());
+        Ok(
+            json!({"items": page.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(), "next_cursor": next, "watermark": 0}),
+        )
+    };
+    let read =
+        |args| super::read::<RunQuery, _, Value, _, _>(&engine, args, list, |_, _| Ok(None), None);
+    let first = read(json!({})).await.ok().unwrap();
+    assert_eq!(first["items"][0]["id"], "r3");
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let refused = read(json!({"cursor": cursor})).await.err().unwrap();
+    assert_eq!(refused.code, "record_too_large");
+    assert!(refused.message.contains("r2"), "{}", refused.message);
+    let past = refused
         .message
         .split("cursor=")
         .nth(1)
         .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
-        .unwrap_or_else(|| panic!("no cursor: {}", error.message))
+        .unwrap_or_else(|| panic!("no cursor: {}", refused.message))
         .to_owned();
-    let last = call(&read, json!({"cursor": past})).await;
-    let output: Value = serde_json::from_str(&last.output).unwrap();
-    let items = output["result"]["items"].as_array().unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["change"]["target_id"], "oldest");
-    // Read alone by its id, it is refused too, and says to page past it.
-    let alone = call(&read, json!({"id": wide.id})).await.error.unwrap();
-    assert_eq!(alone.code, "record_too_large");
-    assert!(alone.message.contains("cursor"), "{}", alone.message);
+    let last = read(json!({"cursor": past})).await.ok().unwrap();
+    assert_eq!(last["items"][0]["id"], "r1");
 }

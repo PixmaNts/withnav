@@ -200,6 +200,7 @@ impl Tool for EngineTool {
                         args,
                         |e, q| e.tasks(q),
                         |e, id| e.task(id),
+                        None,
                     )
                     .await
                 }
@@ -209,6 +210,7 @@ impl Tool for EngineTool {
                         args,
                         |e, q| e.workflows(q),
                         |e, id| e.workflow(id),
+                        None,
                     )
                     .await
                 }
@@ -218,6 +220,7 @@ impl Tool for EngineTool {
                         args,
                         |e, q| e.runs(q),
                         |e, id| e.run(id),
+                        None,
                     )
                     .await
                 }
@@ -227,6 +230,7 @@ impl Tool for EngineTool {
                         args,
                         |e, q| e.cards(q),
                         |e, id| e.card(id),
+                        Some(compact_card),
                     )
                     .await
                 }
@@ -302,23 +306,36 @@ impl EngineTool {
                 "state": card.state,
                 "version": version,
                 "binding_short": card.binding.get(..8).unwrap_or_default(),
-                "sentence": card.change.as_ref().map(|c| c.sentence.clone()),
+                "sentence": card.change.as_ref().map(|c| bounded(&c.sentence, MAX_SENTENCE_CHARS)),
                 "already_pending": reused,
                 "next": "the owner reviews and activates it in Aujourd'hui; it is not active yet",
             })),
-            Proposal::Invalid(errors) => Err(Refusal {
-                code: "invalid_definition",
-                message: errors
+            Proposal::Invalid(errors) => {
+                let mut message = errors
                     .iter()
-                    .map(|d| match &d.step_id {
-                        Some(step) => {
-                            format!("{} at {} (step {step}): {}", d.code, d.path, d.message)
-                        }
-                        None => format!("{} at {}: {}", d.code, d.path, d.message),
+                    .take(MAX_DIAGNOSTICS)
+                    .map(|d| {
+                        let text = match &d.step_id {
+                            Some(step) => {
+                                format!("{} at {} (step {step}): {}", d.code, d.path, d.message)
+                            }
+                            None => format!("{} at {}: {}", d.code, d.path, d.message),
+                        };
+                        bounded(&text, MAX_MESSAGE_CHARS)
                     })
                     .collect::<Vec<_>>()
-                    .join("; "),
-            }),
+                    .join("; ");
+                if errors.len() > MAX_DIAGNOSTICS {
+                    message.push_str(&format!(
+                        "; and {} more problems: fix these first",
+                        errors.len() - MAX_DIAGNOSTICS
+                    ));
+                }
+                Err(Refusal {
+                    code: "invalid_definition",
+                    message,
+                })
+            }
         }
     }
 }
@@ -356,6 +373,7 @@ async fn read<Q, L, D, LF, DF>(
     args: Value,
     list: LF,
     detail: DF,
+    shrink: Option<fn(&mut Value)>,
 ) -> Result<Value, Refusal>
 where
     Q: DeserializeOwned + Send + 'static,
@@ -395,6 +413,12 @@ where
             Ok(Err(error)) => return Err(failure(error)),
             Err(_) => return Err(failure(EngineError::Store("the read stopped".into()))),
         };
+        let mut body = body;
+        if let Some(shrink) = shrink
+            && body.to_string().len() > MAX_BODY_BYTES
+        {
+            shrink(&mut body);
+        }
         let size = body.to_string().len();
         if size > MAX_BODY_BYTES {
             return Err(Refusal {
@@ -415,6 +439,8 @@ where
             .ok_or_else(|| invalid(format!("limit: between 1 and {MAX_LIMIT}")))?,
     };
     let mut limit = asked;
+    // Once a page does not fit whole, every page is read in its compact form, if the kind has one.
+    let mut shrinking = false;
     loop {
         args.insert("limit".into(), json!(limit));
         let query: Q = serde_json::from_value(Value::Object(args.clone()))
@@ -441,7 +467,16 @@ where
             };
             body["more"] = json!(more);
         }
-        let size = body.to_string().len();
+        let mut size = body.to_string().len();
+        if let Some(shrink) = shrink
+            && (shrinking || size > MAX_BODY_BYTES)
+        {
+            shrinking = true;
+            for item in body["items"].as_array_mut().into_iter().flatten() {
+                shrink(item);
+            }
+            size = body.to_string().len();
+        }
         if size <= MAX_BODY_BYTES {
             return Ok(body);
         }
@@ -462,6 +497,51 @@ where
             });
         }
         limit /= 2;
+    }
+}
+
+/// The most characters of a sentence or a diagnostic message the model reads.
+const MAX_SENTENCE_CHARS: usize = 600;
+const MAX_MESSAGE_CHARS: usize = 300;
+/// The most diagnostics a refused proposal lists; the rest are counted.
+const MAX_DIAGNOSTICS: usize = 10;
+/// A step card's request larger than this is left out of a compact card.
+const MAX_REQUEST_BYTES: usize = 4 * 1024;
+
+/// `text` cut to `max` characters, an ellipsis marking the cut.
+fn bounded(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
+/// A card without what makes it large: the definition (the owner sees it whole in Aujourd'hui)
+/// and an oversized request. Its decision (state, answer, surface, withdrawal, replacement,
+/// target and version) stays whole.
+fn compact_card(card: &mut Value) {
+    if let Some(change) = card.get_mut("change").and_then(Value::as_object_mut) {
+        if let Some(Value::String(definition)) = change.remove("definition") {
+            change.insert(
+                "definition_omitted".into(),
+                json!(format!(
+                    "{} bytes, left out so the decision fits; the owner sees the definition whole in Aujourd'hui",
+                    definition.len()
+                )),
+            );
+        }
+        if let Some(Value::String(sentence)) = change.get("sentence") {
+            let sentence = bounded(sentence, MAX_SENTENCE_CHARS);
+            change.insert("sentence".into(), json!(sentence));
+        }
+    }
+    if card
+        .get("request")
+        .is_some_and(|request| request.to_string().len() > MAX_REQUEST_BYTES)
+    {
+        card["request"] = json!("left out: too large for a tool result");
     }
 }
 

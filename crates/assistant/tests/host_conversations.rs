@@ -2718,29 +2718,35 @@ async fn a_file_write_outside_the_root_is_allowed_once_never_always() {
     host.personas.close().await;
 }
 
-// Given a Coordinator conversation and a Shopper conversation, neither waiting on a card
+// Given a Coordinator conversation, and a Shopper conversation whose definition grants no
+//   write at all, neither waiting on a card
 // When the owner answers a request id neither is waiting on with a lasting decision
-// Then each refuses it as once-only, since the tool is unknown and both are granted a write:
-//   engine writes for the Coordinator, file writes for both
+// Then each refuses it as once-only: the request cannot be identified, so nothing says a
+//   lasting answer would be safe, whatever the persona is granted
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lasting_answer_to_an_unknown_request_is_once_only_where_writes_are_granted() {
+async fn a_lasting_answer_to_an_unknown_request_is_once_only() {
     let host = engine_host(support::Judge {
         requested: 1.0,
         read_only: 1.0,
     })
     .await;
+    std::fs::write(
+        host.dirs.personas_dir.join("shopper.md"),
+        "---\ndescription: Compares\ntools:\n  ask: true\n---\nCompare.\n",
+    )
+    .unwrap();
+    let host = host
+        .restart(&[Persona::Coordinator, Persona::Shopper])
+        .await;
     let unknown = ulid::Ulid::generate().to_string();
-    for (persona, code) in [
-        ("coordinator", "permission_once_only"),
-        ("shopper", "permission_once_only"),
-    ] {
+    for persona in ["coordinator", "shopper"] {
         let id = host.create_for(persona).await;
         let path = format!("/api/v1/personas/{persona}/conversations/{id}/permissions/{unknown}");
         let answer = json!({"decision": "allow_always", "call_digest": "0".repeat(64), "turn_id": ulid::Ulid::generate().to_string()});
         assert_problem(
             host.owner("POST", &path, answer).await,
             StatusCode::CONFLICT,
-            code,
+            "permission_once_only",
         )
         .await;
     }

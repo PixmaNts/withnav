@@ -723,12 +723,12 @@ pub(super) async fn answer_permission(
                 false
             }
             Some(waiting) => once_only(&waiting.tool),
-            // Not this conversation's own waiting request (claimed, or a child's): the tool is
-            // unknown, so a persona granted a write gets no lasting answer.
-            None => chat.definition.tools.iter().any(|tool| once_only(tool)),
+            // Not this conversation's own waiting request (claimed, a child's, or none): the
+            // request cannot be identified, so no lasting answer is accepted for it.
+            None => true,
         };
         if write {
-            let tool = waiting.map_or_else(|| "a write tool".to_owned(), |w| w.tool);
+            let tool = waiting.map_or_else(|| "an unidentified request".to_owned(), |w| w.tool);
             return problem::problem(
                 StatusCode::CONFLICT,
                 "permission_once_only",

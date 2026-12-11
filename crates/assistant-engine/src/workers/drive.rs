@@ -80,14 +80,11 @@ pub(crate) async fn drain(
     before_finish: Option<&BeforeFinish>,
 ) -> Result<usize, EngineError> {
     for run_id in store
-        .expired_runs(EXPIRED_BATCH, clock.clone())
+        // Another source's expired claim belongs to its own recovery.
+        .expired_runs(EXPIRED_BATCH, Some(DEMO_SOURCE), clock.clone())
         .await
         .map_err(run_error)?
     {
-        // Another source's expired claim belongs to its own recovery.
-        if !store.run_from_source(run_id.clone(), DEMO_SOURCE)? {
-            continue;
-        }
         let outcome = store
             .reclaim_expired(
                 run_id,

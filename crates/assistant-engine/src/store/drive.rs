@@ -2,7 +2,7 @@
 //! event that started it with the source it was admitted from and its approved kind.
 #![allow(clippy::disallowed_macros)]
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::OptionalExtension;
 
 use super::{Store, StoreError};
 
@@ -41,22 +41,6 @@ impl Store {
                 },
             )
             .optional()
-        })
-    }
-
-    /// Whether `run_id` was started by an event admitted from `source`.
-    pub(crate) fn run_from_source(
-        &self,
-        run_id: String,
-        source: &'static str,
-    ) -> Result<bool, StoreError> {
-        self.read(move |tx| {
-            tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM run r JOIN event e ON e.admission_id=r.event_admission_id
-                   WHERE r.id=?1 AND e.source_id=?2)",
-                params![run_id, source],
-                |r| r.get(0),
-            )
         })
     }
 }

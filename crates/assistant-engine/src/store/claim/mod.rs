@@ -59,12 +59,6 @@ impl RecoveryHold {
 pub(crate) trait Limits: Send + Sync {
     fn parallel_limit(&self, workflow_id: &str) -> Option<u32>;
 
-    /// Whether this caller claims runs of `workflow_id` at all, whatever the workflow's mode;
-    /// a caller scoped to some workflows leaves every other run queued for its own worker.
-    fn claims(&self, _workflow_id: &str) -> bool {
-        true
-    }
-
     /// Whether this caller claims a run triggered by an event admitted from `source` (none for a
     /// run no event started); a caller scoped to one source leaves every other run queued.
     fn claims_source(&self, _source: Option<&str>) -> bool {
@@ -97,17 +91,31 @@ impl Store {
         }).await.map_err(map_store_error)
     }
     /// Discover expired claims in bounded batches; reclaim rechecks under the writer lock.
+    /// With `source`, only runs started by an event admitted from it, so other runs never fill
+    /// the batch.
     pub(crate) async fn expired_runs(
         &self,
         limit: u32,
+        source: Option<&'static str>,
         clock: Arc<dyn Clock>,
     ) -> Result<Vec<String>, RunError> {
         self.write(move |tx| {
-            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
-            let mut statement = tx.prepare("SELECT id FROM run WHERE state='running' AND claim_expiry<=?1 ORDER BY claim_expiry,id LIMIT ?2")?;
-            let ids = statement.query_map(params![now, limit], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let now = match clock_ms(clock.as_ref()) {
+                Ok(now) => now,
+                Err(error) => return Ok(Err(error)),
+            };
+            let mut statement = tx.prepare(
+                "SELECT r.id FROM run r LEFT JOIN event e ON e.admission_id=r.event_admission_id
+                WHERE r.state='running' AND r.claim_expiry<=?1 AND (?3 IS NULL OR e.source_id=?3)
+                ORDER BY r.claim_expiry,r.id LIMIT ?2",
+            )?;
+            let ids = statement
+                .query_map(params![now, limit, source], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(Ok(ids))
-        }).await.map_err(map_store_error)?
+        })
+        .await
+        .map_err(map_store_error)?
     }
 
     /// Pilot: timed-out runs remain terminal while unresolved effects are inspected.
@@ -195,7 +203,7 @@ impl Store {
                 let prior: bool = row.get(6)?;
                 let waiting: bool = row.get(7)?;
                 let source: Option<String> = row.get(8)?;
-                if !limits.claims(&workflow) || !limits.claims_source(source.as_deref()) { continue; }
+                if !limits.claims_source(source.as_deref()) { continue; }
                 let eligible = if mode == "queued" { active == 0 && !prior && !waiting } else {
                     let Some(limit) = limits.parallel_limit(&workflow) else { tracing::error!(workflow_id=%workflow, "parallel limit unavailable; skipping run"); continue; };
                     active < i64::from(limit)

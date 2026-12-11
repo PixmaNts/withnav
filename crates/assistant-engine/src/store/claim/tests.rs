@@ -480,3 +480,33 @@ async fn a_source_scoped_claim_takes_only_its_runs_and_binds_their_entry() {
         ]
     );
 }
+
+// Given expired claims of a run from another source (expiring first) and of a demo-source run
+// When expired claims are listed for the demo source, one at a time
+// Then the demo run is found: another source's runs never fill the batch
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_claims_are_listed_by_source() {
+    let (_dir, store) = fixture();
+    store.write(|tx| {
+        tx.execute_batch(r#"
+            INSERT INTO source(id,kind) VALUES ('demo','demo'),('mail','mail');
+            INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash)
+              VALUES (1,'demo','e1','k',1,'external','2026-12-01T00:00:00Z',1,10,'h'),(2,'mail','e2','k',1,'external','2026-12-01T00:00:00Z',1,11,'h');
+            UPDATE run SET state='running', claim_owner='w', claim_generation=1, claim_expiry=1, event_admission_id=2 WHERE id='r1';
+            UPDATE run SET state='running', claim_owner='w', claim_generation=1, claim_expiry=2, event_admission_id=1 WHERE id='r2';
+        "#)?;
+        Ok(())
+    }).await.unwrap();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    assert_eq!(
+        store
+            .expired_runs(1, Some("demo"), clock.clone())
+            .await
+            .unwrap(),
+        ["r2"]
+    );
+    assert_eq!(
+        store.expired_runs(5, None, clock).await.unwrap(),
+        ["r1", "r2"]
+    );
+}

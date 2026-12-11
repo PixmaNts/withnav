@@ -169,6 +169,28 @@ pub struct CardAnswer {
     pub binding: String,
 }
 
+/// `POST /api/v1/demo/invoices` body: one synthetic sample invoice, in a demo home only. Exactly
+/// these fields: the server sets the kind, the source, the event id and the synthetic mark.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DemoInvoiceRequest {
+    pub reference: String,
+    pub supplier: String,
+    pub amount_cents: i64,
+    /// `YYYY-MM-DD`.
+    pub issued_on: String,
+}
+
+/// What submitting a sample invoice did: `admitted` (201, with the runs the engine then
+/// finished) or `duplicate` (200, the same invoice was already admitted).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DemoInvoiceResult {
+    pub outcome: String,
+    pub admission_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs_finished: Option<u64>,
+}
+
 /// `GET /api/v1/tasks` query. Filters are equality on fields of the list item.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]

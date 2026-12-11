@@ -1,10 +1,12 @@
 //! Route handlers. Engine reads are short blocking snapshots, run off the async threads.
 
 use assistant_api::web::{
-    CardAnswer, CardQuery, PairExchange, RunQuery, Session, TaskQuery, WorkflowQuery,
+    CardAnswer, CardQuery, DemoInvoiceRequest, DemoInvoiceResult, PairExchange, RunQuery, Session,
+    TaskQuery, WorkflowQuery,
 };
 use assistant_engine::cards::Surface;
-use assistant_engine::{CardAnswered, Engine, EngineError, Finish};
+use assistant_engine::demo::invoices::DemoInvoice;
+use assistant_engine::{CardAnswered, Engine, EngineError, Finish, InvoiceSubmitted};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -308,6 +310,69 @@ pub(super) async fn answer_card(
         Ok(CardAnswered::Missing) => problem::not_found(),
         Err(error) => {
             tracing::error!(%error, "answering a card failed");
+            problem::internal()
+        }
+    }
+}
+
+/// The most bytes a sample invoice body takes: four short fields.
+const MAX_INVOICE_BYTES: usize = 1024;
+
+/// `POST /api/v1/demo/invoices`: admit one synthetic invoice in a demo home and run the workflows
+/// subscribed to `demo.invoice@1`. Outside a demo home the route does not exist (404).
+pub(super) async fn submit_demo_invoice(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if matches!(caller, Caller::Bearer) {
+        return problem::forbidden("owner_only");
+    }
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_INVOICE_BYTES
+        || body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
+    {
+        return problem::malformed();
+    }
+    let Ok(request) = serde_json::from_slice::<DemoInvoiceRequest>(&body) else {
+        return problem::malformed();
+    };
+    let invoice = DemoInvoice {
+        reference: request.reference,
+        supplier: request.supplier,
+        amount_cents: request.amount_cents,
+        issued_on: request.issued_on,
+    };
+    match state.engine.submit_demo_invoice(&invoice).await {
+        Ok(InvoiceSubmitted::Admitted {
+            admission_id,
+            runs_finished,
+        }) => (
+            StatusCode::CREATED,
+            Json(DemoInvoiceResult {
+                outcome: "admitted".into(),
+                admission_id,
+                runs_finished: u64::try_from(runs_finished).ok(),
+            }),
+        )
+            .into_response(),
+        Ok(InvoiceSubmitted::Duplicate { admission_id }) => Json(DemoInvoiceResult {
+            outcome: "duplicate".into(),
+            admission_id,
+            runs_finished: None,
+        })
+        .into_response(),
+        Ok(InvoiceSubmitted::Conflict) => {
+            problem::problem(StatusCode::CONFLICT, "event_conflict", vec![])
+        }
+        Ok(InvoiceSubmitted::NotDemo) => problem::not_found(),
+        Err(EngineError::Invalid(errors)) => {
+            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "submitting a sample invoice failed");
             problem::internal()
         }
     }

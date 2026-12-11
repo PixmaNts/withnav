@@ -849,7 +849,13 @@ the later 0.6 scope, not this contract.
   A workflow is installed only by the owner's approval of its proposal card, which activates the
   exact numbered version the card binds in the transaction that records the answer.
   Demo-home data, including the demonstration workflows and the event that runs them, is written
-  only by `assistant_engine::demo` (`seed-demo`); it is not the production install path.
+  only by `assistant_engine::demo` (`seed-demo`); it is not the production install path. Runs are
+  executed by `workers/drive.rs` (claim, steps, checkpoint with the step's task, finish), only
+  for events admitted from the demonstration source and only when asked: `Engine::drain_runs`
+  at `serve` start and after `Engine::submit_demo_invoice` (`engine/runs.rs`, the synthetic
+  `demo.invoice@1` kind of `demo/invoices.rs`). A new step executor goes in the driver's
+  `execute`, its static checks in `assistant-core`'s validator, and its admission in
+  `store/definitions/`'s supported steps.
 
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,

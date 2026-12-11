@@ -27,6 +27,12 @@ pub async fn serve(
     // path had become in between.
     dirs.check_apart_from_withnav()?;
     let engine = Engine::open(dirs.engine_db())?;
+    // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
+    // run now. Only demonstration runs are driven, so a home without them does nothing here.
+    let finished = engine.drain_runs().await?;
+    if finished > 0 {
+        eprintln!("finished {finished} queued workflow runs");
+    }
     // Each persona with its own conversation database, composition and granted MCP servers;
     // the model `config.json` assigns to its agent unless a conversation picks one.
     let personas = PersonaHost::start(&dirs, None, &engine)?;

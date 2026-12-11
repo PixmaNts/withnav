@@ -42,14 +42,18 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 
 - `serve` requires `ASSISTANT_TOKEN` (the read-only bearer, at least 32 visible ASCII
   characters) and serves the web app and the engine API on `data/engine.db`, creating or
-  upgrading it, until Ctrl-C or SIGTERM. See [`API.md`](API.md) for the routes, their classes
+  upgrading it, until Ctrl-C or SIGTERM. At start it runs the demonstration runs a previous
+  server left queued or whose claim expired (there is no scheduler). See [`API.md`](API.md) for the routes, their classes
   and the wire contract.
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. It needs a home `serve` already created.
 - `seed-demo` writes three demonstration tasks (labelled `démo`) into the
   engine of an explicit `--home`, installs two demonstration workflows (`demo-releve-matin`,
   `demo-releve-weekend`) subscribed to the `demo.reading@1` event kind, admits one demonstration
-  reading and runs it through both, each run to its declared output. It prints what it added as
+  reading and runs it through both, each run to its declared output. It also installs the
+  synthetic `demo.invoice@1` kind: once the owner activates a workflow subscribed to it, each
+  sample invoice sent from the Workflows screen (`POST /api/v1/demo/invoices`) runs it, and a
+  `task` step gives one owner task per invoice. It prints what it added as
   JSON (`tasks_created`, `workflows_created`, `events_admitted`,
   `runs_finished`). An empty home becomes a demo home (`data/demo-home`); a home
   holding anything else without that marker is refused, and the engine checks the marker again

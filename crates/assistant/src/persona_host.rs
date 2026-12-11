@@ -99,6 +99,9 @@ impl PersonaHost {
         engine: &Engine,
     ) -> Result<Self, HostError> {
         dirs.create()?;
+        // A proposed workflow links to one of the host's conversational personas, whichever of
+        // them get a service in this process.
+        engine.set_personas(CONVERSATIONAL.iter().map(|p| p.id()));
         let root = Self::history_dir(dirs);
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);

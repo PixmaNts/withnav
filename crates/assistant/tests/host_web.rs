@@ -47,6 +47,7 @@ impl Host {
         std::fs::write(demo::marker(&path), "demo\n").unwrap();
         demo::seed(&path, SystemTime::now()).await.unwrap();
         let engine = Engine::open(&path).unwrap();
+        engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
         let state = HostState::new(
             engine.clone(),
             dir.path().join("browser.db"),
@@ -168,6 +169,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/cards", Class::Read),
         ("GET", "/api/v1/cards/{id}", Class::Read),
         ("POST", "/api/v1/cards/{id}/answer", Class::Owner),
+        ("POST", "/api/v1/demo/invoices", Class::Owner),
         ("GET", "/api/v1/workflows", Class::Read),
         ("GET", "/api/v1/workflows/{id}", Class::Read),
         ("GET", "/api/v1/runs", Class::Read),
@@ -1214,4 +1216,186 @@ async fn a_step_card_answer_is_recorded_only() {
         )
     );
     assert_eq!(state(&db), before);
+}
+
+/// « Une tâche pour chaque facture », as the Coordinator proposes it.
+fn invoice_workflow() -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": "tache-par-facture", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "demo.invoice@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [{"id": "invoice_task", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.subject", "category": "factures",
+            "data": {"reference": "event.payload.reference"}
+        }}}]
+    })
+}
+
+// Given a demo home whose owner activated « une tâche pour chaque facture » from its card
+// When the owner sends two sample invoices, the first again, then its reference with another
+//   amount, a malformed one and one out of bounds, and a bearer and a request without the CSRF
+//   header try
+// Then 201 twice with one finished run each and two owner tasks, 200 duplicate, 409
+//   event_conflict, 400, 422 with the field, 403 owner_only and csrf; nothing new after the
+//   first two
+#[tokio::test]
+async fn the_owner_sends_sample_invoices_that_become_tasks() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let card = match host
+        .engine
+        .propose_workflow(serde_json::to_vec(&invoice_workflow()).unwrap())
+        .await
+        .unwrap()
+    {
+        assistant_engine::Proposal::Proposed { card, .. } => card,
+        other => panic!("refused: {other:?}"),
+    };
+    let approve = json!({"option": "approve", "binding": card.binding}).to_string();
+    let path = format!("/api/v1/cards/{}/answer", card.id);
+    assert_eq!(
+        host.send("POST", &path, &approve, &owner).await.status(),
+        StatusCode::OK
+    );
+    let send = |reference: &str, amount: i64| {
+        json!({"reference": reference, "supplier": "EDF", "amount_cents": amount, "issued_on": "2026-12-01"})
+            .to_string()
+    };
+    let invoices = "/api/v1/demo/invoices";
+    for reference in ["F-1", "F-2"] {
+        let response = host
+            .send("POST", invoices, &send(reference, 8200), &owner)
+            .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = json_body(response).await;
+        assert_eq!(
+            (body["outcome"].as_str(), body["runs_finished"].as_u64()),
+            (Some("admitted"), Some(1))
+        );
+    }
+    let tasks = || {
+        host.engine
+            .tasks(&assistant_api::web::TaskQuery::default())
+            .unwrap()
+            .items
+            .into_iter()
+            .filter(|t| t.id.starts_with("run:"))
+            .map(|t| (t.title, t.source_label, t.assignee.kind))
+            .collect::<Vec<_>>()
+    };
+    let label = Some("facture d’exemple (synthétique)".to_owned());
+    let two = vec![
+        (
+            "Facture F-2 — EDF, 82,00 €".to_owned(),
+            label.clone(),
+            "owner".to_owned(),
+        ),
+        (
+            "Facture F-1 — EDF, 82,00 €".to_owned(),
+            label,
+            "owner".to_owned(),
+        ),
+    ];
+    assert_eq!(tasks(), two);
+    let again = host
+        .send("POST", invoices, &send("F-1", 8200), &owner)
+        .await;
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(json_body(again).await["outcome"], "duplicate");
+    assert_problem(
+        host.send("POST", invoices, &send("F-1", 9900), &owner)
+            .await,
+        StatusCode::CONFLICT,
+        "event_conflict",
+    )
+    .await;
+    let mut extra: Value = serde_json::from_str(&send("F-3", 1)).unwrap();
+    extra["synthetic"] = json!(false);
+    assert_problem(
+        host.send("POST", invoices, &extra.to_string(), &owner)
+            .await,
+        StatusCode::BAD_REQUEST,
+        "malformed",
+    )
+    .await;
+    let invalid = assert_problem(
+        host.send("POST", invoices, &send("F-3", 0), &owner).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid",
+    )
+    .await;
+    assert_eq!(invalid["errors"][0]["path"], "amount_cents");
+    let bearer = format!("Bearer {TOKEN}");
+    assert_problem(
+        host.send(
+            "POST",
+            invoices,
+            &send("F-4", 1),
+            &[("authorization", bearer.as_str())],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "owner_only",
+    )
+    .await;
+    assert_problem(
+        host.send(
+            "POST",
+            invoices,
+            &send("F-4", 1),
+            &[("cookie", cookie.as_str()), ("origin", ORIGIN)],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "csrf",
+    )
+    .await;
+    assert_eq!(tasks(), two);
+}
+
+// Given a home that is not a demo home
+// When the paired owner sends a sample invoice
+// Then the route answers 404 and nothing is admitted
+#[tokio::test]
+async fn sample_invoices_do_not_exist_outside_a_demo_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+    let state = HostState::new(
+        engine.clone(),
+        dir.path().join("browser.db"),
+        TOKEN.into(),
+        &config(None),
+    )
+    .unwrap();
+    let host = Host {
+        app: router(state),
+        dir,
+        engine,
+    };
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let body = json!({"reference": "F-1", "supplier": "EDF", "amount_cents": 1, "issued_on": "2026-12-01"}).to_string();
+    assert_problem(
+        host.send("POST", "/api/v1/demo/invoices", &body, &owner)
+            .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+    assert!(
+        host.engine
+            .runs(&assistant_api::web::RunQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
 }

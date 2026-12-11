@@ -367,8 +367,10 @@ pub struct Service {
     attachments: Option<Arc<super::attachments::AttachmentStore>>,
     /// Editor context injected by the host binary.
     hooks: Arc<dyn SessionHooks>,
-    /// The host's composition: contract, tool ceiling, agent roster, local instructions.
-    host: Arc<crate::agent::host::HostComposition>,
+    /// The host's composition: contract, tool ceiling, agent roster, local instructions. Read
+    /// when a session's actor is built (new, resumed, child): a session keeps the composition it
+    /// was built with, and [`Service::replace_composition`] changes it for later builds only.
+    host: Arc<std::sync::RwLock<Arc<crate::agent::host::HostComposition>>>,
     /// The lifecycle gates: resume, close and delete of one conversation
     /// tree run one at a time, so a session id never has two runtimes and is
     /// never resumed while it is being stopped or deleted; shutdown excludes
@@ -629,6 +631,19 @@ impl Service {
         &self.config
     }
 
+    /// The composition the next session built by this service starts with.
+    pub fn host(&self) -> Arc<crate::agent::host::HostComposition> {
+        Arc::clone(&self.host.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Composes the sessions built from now on (new, resumed, or children) with `host`. A
+    /// session already running keeps the composition it was built with, so its turn, its tools
+    /// and its contract never change under it. The flow catalogue and the MCP servers stay the
+    /// ones the service started with: a host changing either must start a new service.
+    pub fn replace_composition(&self, host: Arc<crate::agent::host::HostComposition>) {
+        *self.host.write().unwrap_or_else(|e| e.into_inner()) = host;
+    }
+
     /// The flow host of this service's sessions.
     pub fn flows(&self) -> &Arc<crate::flows::host::Host> {
         &self.flows
@@ -759,7 +774,7 @@ impl Service {
             history: Arc::new(history),
             attachments,
             hooks,
-            host,
+            host: Arc::new(std::sync::RwLock::new(host)),
             gates: Arc::default(),
             admission_gate: Arc::new(tokio::sync::Mutex::new(())),
             admission_state: Arc::default(),
@@ -999,7 +1014,7 @@ impl Service {
         let inherited_mcp = parent_handle.mcp_tools.get();
         for tool in super::actor::admissible_tools(&inherited_mcp) {
             let enabled =
-                self.host.permits(&tool) && child_tool_allowed(&tool, &definition, &parent_role);
+                self.host().permits(&tool) && child_tool_allowed(&tool, &definition, &parent_role);
             policy.insert(tool.clone(), enabled);
             allowed.insert(tool, enabled);
         }
@@ -1428,7 +1443,7 @@ impl Service {
             let agent = handle.status.selection.current();
             if !command.from_captain()
                 || agent.tools.get("skill") == Some(&false)
-                || !self.host.permits("skill")
+                || !self.host().permits("skill")
             {
                 return Err(ServerError::MalformedBody(
                     "this agent cannot use the skill tool".into(),
@@ -1436,7 +1451,7 @@ impl Service {
             }
             // The host refuses the selection before any skill content is read; its reason is
             // the host's text, so the conversation's secrets are hidden in it.
-            if let Some(mut message) = self.host.refusal(&crate::agent::host::GateQuery {
+            if let Some(mut message) = self.host().refusal(&crate::agent::host::GateQuery {
                 session: &command.session_id.to_string(),
                 agent: Some(agent.id.as_str()),
                 point: crate::agent::host::GatePoint::SkillLookup,
@@ -2091,7 +2106,7 @@ impl Service {
         }
         // A host that checks every action never lets bypass answer for it; turning it off
         // stays allowed.
-        if enabled && self.host.gate.is_some() {
+        if enabled && self.host().gate.is_some() {
             return Err(ServerError::PermissionSkipRefused { mode: "bypass" });
         }
         let _gate = handle.status.bypass_gate.lock().await;
@@ -2348,7 +2363,7 @@ impl Service {
     /// Reads the session's local instructions once and logs what became of
     /// each source. The snapshot lives on the actor for the whole session.
     async fn load_rules(&self, workspace: &Path, id: SessionId, resumed: bool) -> Instructions {
-        if !self.host.local_instructions {
+        if !self.host().local_instructions {
             return Instructions::default();
         }
         let roots = self.config.rules_roots.clone();
@@ -2380,7 +2395,7 @@ impl Service {
 
     /// Finds the agents of a session once: the built-ins and every agent file.
     async fn load_agents(&self, workspace: &Path, id: SessionId, resumed: bool) -> Arc<Agents> {
-        if let Some(agents) = &self.host.agents {
+        if let Some(agents) = &self.host().agents {
             return Arc::clone(agents);
         }
         let roots = AgentRoots {
@@ -2567,7 +2582,7 @@ impl Service {
         // the agents, the model catalogue or the model are read, so a session that never runs
         // fetches and writes nothing. Checked again on the settings the preparation captures.
         if child_policy.is_none()
-            && self.host.gate.is_some()
+            && self.host().gate.is_some()
             && matches!(self.capture_settings()?.yolo(), Ok(true))
         {
             return Err(ServerError::PermissionSkipRefused { mode: "yolo" });
@@ -2582,7 +2597,9 @@ impl Service {
         let settings = &captured.settings;
         // The same refusal on the settings this preparation goes on with, in case `config.json`
         // turned yolo on since the check above.
-        if child_policy.is_none() && self.host.gate.is_some() && matches!(settings.yolo(), Ok(true))
+        if child_policy.is_none()
+            && self.host().gate.is_some()
+            && matches!(settings.yolo(), Ok(true))
         {
             return Err(ServerError::PermissionSkipRefused { mode: "yolo" });
         }
@@ -3063,8 +3080,9 @@ impl Service {
         self.hooks.configure_session_actor(&actor_cx, &mut actor);
         // The host's ceiling applies to whatever the build, the service and the hooks
         // installed; the actor keeps checking it for tools that arrive later.
-        actor.host = Arc::clone(&self.host);
-        actor.registry.retain(|name| self.host.permits(name));
+        let host = self.host();
+        actor.registry.retain(|name| host.permits(name));
+        actor.host = host;
         if child_policy.is_some() {
             actor.max_steps = crate::agent::run_loop::max_steps();
         }

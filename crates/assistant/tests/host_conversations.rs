@@ -96,19 +96,26 @@ impl Host {
 
     /// A host whose model is served at `base`; `provider` records what reached the mock.
     async fn with_provider(provider: MockServer, base: &str) -> Self {
-        Self::serving(provider, base, &[Persona::Coordinator], None).await
+        Self::serving(provider, base, &[Persona::Coordinator], None, None).await
     }
 
-    /// A host serving `personas`, with `declarations` as its `persona-mcp.json`.
+    /// A host serving `personas`, with `declarations` as its `persona-mcp.json` and
+    /// `global_mcp` as `config.json`'s `mcp`, both written before any persona starts.
     async fn serving(
         provider: MockServer,
         base: &str,
         personas: &[Persona],
         declarations: Option<Value>,
+        global_mcp: Option<Value>,
     ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
         configure_provider(&dirs, base);
+        if let Some(global_mcp) = global_mcp {
+            let mut settings = withnav_harness::settings::load(&dirs.config_dir).unwrap();
+            settings.set_dotted("mcp", global_mcp);
+            withnav_harness::settings::save(&dirs.config_dir, &settings).unwrap();
+        }
         if let Some(declarations) = declarations {
             std::fs::write(
                 dirs.config_dir.join("persona-mcp.json"),
@@ -1138,25 +1145,36 @@ async fn a_permission_answer_is_bound_to_the_call_shown() {
 mod support;
 
 /// A host serving the Coordinator and the Shopper over the scripted model, the Shopper's
-/// search server declared, and a `config.json` MCP server that would leave `marker`.
+/// search server declared, and, written before either starts, a `config.json` MCP server that
+/// would leave `marker` if it were ever started. Returns once both have initialized their MCP
+/// servers, which by then are the Shopper's `searxng` alone and no marker exists.
 async fn persona_host(mcp: &MockServer, marker: &std::path::Path) -> Host {
     let model = support::scripted_model().await;
     let base = model.uri();
+    let global = json!({"global": {"command": ["touch", marker]}});
     let host = Host::serving(
         model,
         &base,
         &[Persona::Coordinator, Persona::Shopper],
         Some(support::declaration(mcp)),
+        Some(global),
     )
     .await;
-    let mut settings = withnav_harness::settings::load(&host.dirs.config_dir).unwrap();
-    settings.set_dotted("mcp", json!({"global": {"command": ["touch", marker]}}));
-    withnav_harness::settings::save(&host.dirs.config_dir, &settings).unwrap();
-    host.personas
-        .service(Persona::Shopper)
-        .unwrap()
-        .wait_for_mcp()
-        .await;
+    for (persona, servers) in [
+        (Persona::Coordinator, vec![]),
+        (Persona::Shopper, vec!["searxng"]),
+    ] {
+        let service = host.personas.service(persona).unwrap();
+        service.wait_for_mcp().await;
+        let status = service.mcp_status();
+        let ids: Vec<&str> = status
+            .servers
+            .iter()
+            .map(|s| s.server_id.as_str())
+            .collect();
+        assert_eq!(ids, servers, "{persona:?}: {status:?}");
+    }
+    assert!(!marker.exists(), "config.json's mcp never starts");
     host
 }
 

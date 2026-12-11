@@ -121,9 +121,22 @@ impl PersonaHost {
         engine: &Engine,
         grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
     ) -> Result<Self, HostError> {
+        Self::start_below(dirs, model, personas, engine, grants, None)
+    }
+
+    /// [`PersonaHost::start_with`] with the roots' `.git` search bounded to `boundary`, see
+    /// [`Roster::roots_below`].
+    fn start_below(
+        dirs: &AssistantDirs,
+        model: Option<String>,
+        personas: &[Persona],
+        engine: &Engine,
+        grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
+        boundary: Option<&std::path::Path>,
+    ) -> Result<Self, HostError> {
         dirs.create()?;
         let roster = Arc::new(Roster::load(&dirs.personas_dir)?);
-        let roots = roster.roots(dirs, &crate::dirs::withnav_dirs())?;
+        let roots = roster.roots_below(dirs, &crate::dirs::withnav_dirs(), boundary)?;
         let grants = grants(Arc::clone(&roster));
         // A proposed workflow links to one of the host's conversational personas, whichever of
         // them get a service in this process.
@@ -705,7 +718,15 @@ mod tests {
         ] {
             std::fs::create_dir_all(&dirs.personas_dir).unwrap();
             std::fs::write(&ops, &text).unwrap();
-            let Err(HostError::Definition(error)) = PersonaHost::start(&dirs, None, &engine) else {
+            let started = PersonaHost::start_below(
+                &dirs,
+                None,
+                &CONVERSATIONAL,
+                &engine,
+                |roster| roster,
+                Some(root.path()),
+            );
+            let Err(HostError::Definition(error)) = started else {
                 panic!("{text} was accepted");
             };
             assert_eq!(error.file, ops, "{error}");

@@ -14,6 +14,10 @@ function resolve(from: string, spec: string): string | null {
   throw new Error(`cannot resolve ${spec} from ${relative(SRC, from)}`);
 }
 
+/** A request made by the module itself: `fetch(`, `window.fetch(`, `globalThis.fetch(` or `self.fetch(`, never a method of
+ * another object such as `client.fetch(`. */
+const DIRECT_FETCH = /(?<![\w$.])(?:(?:window|globalThis|self)\s*\.\s*)?fetch\s*\(/;
+
 /** Every module of webui/src reached from `entry` through runtime imports (type-only ones are erased). */
 function reached(entry: string): Map<string, string> {
   const seen = new Map<string, string>();
@@ -57,7 +61,16 @@ describe("the chat entry", () => {
       }
       expect(/authorization/i.test(text), `${name} mentions authorization`).toBe(false);
       // Every request goes through the SessionClient the product provides.
-      expect(/(?<![\w.])fetch\(/.test(text), `${name} calls fetch`).toBe(false);
+      expect(DIRECT_FETCH.test(text), `${name} calls fetch`).toBe(false);
+    }
+  });
+
+  it("recognizes every direct request, and no method of another object", () => {
+    for (const call of ["fetch(url)", "await fetch (url)", "window.fetch(url)", "globalThis.fetch(url)", "globalThis . fetch(url)", "self.fetch(url)"]) {
+      expect(DIRECT_FETCH.test(call), call).toBe(true);
+    }
+    for (const call of ["client.fetch(url)", "this.fetch(url)", "refetch(url)", "prefetchQuery(key)", "$fetch(url)", "fetchSkills(id)", "fetch"]) {
+      expect(DIRECT_FETCH.test(call), call).toBe(false);
     }
   });
 

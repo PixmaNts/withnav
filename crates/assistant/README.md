@@ -141,11 +141,13 @@ the next start:
 ```
 
 `id` must be the file's persona; `contract` is the persona's first system message; `tools` are
-the native tools it may use, `mcp` the MCP tools as server and original tool name pairs; `root`
+the native tools it may use (each call decided by the same permission flow as nav: rules, the
+decision flow, the owner's card, the fixed floor), `mcp` the MCP tools as server and original tool name pairs; `root`
 (optional) is the folder its sessions work in, `<persona_roots>/<persona>` by default. The start
 is refused, naming the file and the field, for an unknown field, a `.json` file of no persona,
-an invalid MCP pair, a tool no persona may hold (`bash`, `fetch`, `request_secret`, `intent`,
-`reveal`, `project_group_add`, `project_group_remove`, `session_attach`, `session_detach`), a
+an invalid MCP pair, a tool name the harness does not provide (the tools a nav session can be
+offered, `withnav_harness::session::native_tool_names`, plus the engine tools, which only
+`coordinator.json` may grant), `task` granted with an engine write (a child would receive it), a
 file tool (`read`, `grep`, `glob`, `write`, `edit`: not grantable until they are confined to the
 root), or a root that equals, contains or is inside the assistant's configuration, data or
 definitions folder, one of WithNav's, another persona's root, or that lies in a git checkout.

@@ -334,9 +334,7 @@ frames and need nothing from the harness.
 
 Not reused, by rule:
 
-- the harness secret store and its `request_secret` tool (section 5.4, boundary H);
-- the harness `bash` and `fetch` tools (section 5.4);
-- the harness editor and memory-register controls (section 5.4);
+- the harness tools a persona's definition does not grant (section 5.4);
 - the harness permission question as a way to reach the owner (section 5.3);
 - yolo and bypass, the harness's two "skip the permission decision" modes (section 5.2).
 
@@ -463,21 +461,18 @@ therefore applies its own floor on the resolved target **(default)**:
 
 ### 5.4 Which harness tools a persona can have
 
-The tool ceiling of every assistant composition is an allow-list, so a harness tool added later is
-absent until someone classifies it. The full list of **harness-native** names, pinned by a test
-that fails when the harness registry gains a name not listed here **(default)**:
+Owner decision (2026-12-11) replaces the earlier exclusion list: a persona's tools are the same as
+WithNav's. A persona definition may grant any tool the harness provides, as
+`withnav_harness::session::native_tool_names` lists it (pinned by a harness test against what an
+unrestricted session is offered, so a tool the harness adds is grantable without a copied list),
+plus the Coordinator's engine tools in `coordinator.json` only. Any other name refuses the start as
+an unknown tool. Each call is then decided as in nav: rules, the decision flow, the owner's card,
+the fixed floor. The tool ceiling of each persona is exactly its definition's grants.
 
-| Harness tool | In assistant compositions | Why |
-| --- | --- | --- |
-| `read`, `grep`, `glob`, `write`, `edit` | yes, gated to the persona folder | the persona's files (product spec 5.2) |
-| `skill` | yes, gated at the skill-load point | persona skills |
-| `task`, `steer_subagent`, `decide_subagent` | yes, children inherit the root session's allowed set | sub-agents count in the persona's budget (zoom 4, 5.4) |
-| `ask` | owner conversations only | in a task session the persona finishes the task `blocked` with its question (zoom 4) |
-| `bash` | **no** | owner decision 2: no shell |
-| `fetch` | **no**; engine-mediated `web_fetch` is proposed | the harness tool calls the network directly; `web_fetch` authorization and egress policy remain pending |
-| `request_secret` | **no**, in every assistant composition | it stores a value in the harness's plain-text secret store; secrets enter through the one-time entry page (zoom 6, 6.4) |
-| `intent`, `reveal` | **no** | editor tools |
-| `project_group_add`, `project_group_remove`, `session_attach`, `session_detach` | **no** | the harness memory register; persona memory is in the engine's key-value tables |
+Until the persona root is the only writable root of its sessions, `read`, `grep`, `glob`, `write`
+and `edit` are refused in definitions. The Coordinator cannot hold `task` together with an engine
+write, since the engine hook cannot tell a child from the owner's conversation. The built-in
+definitions keep their grants: none of them holds `bash`, `fetch` or `request_secret`.
 
 Persona MCP servers are **HTTP only in v1**, regardless of the launcher probe (owner decision 2):
 the host's MCP scope refuses any server with a `command` (a local program to start).
@@ -667,7 +662,7 @@ test that must exist.
 | --- | --- | --- | --- |
 | H1 | No vault value enters a transcript, tool, event or log | secret-bearing fake API echoing the token: scan persona and step history stores, harness logs, `instinct-calls.jsonl`, events, the web stream | test |
 | H2 | A provider key appears only in trusted transport's outgoing authentication header | fake provider records headers; same scan as H1 | test |
-| H3 | The tool ceiling matches the allow-list of 5.4 | test over every composition: no `bash`, `fetch`, `request_secret`, `intent`, `reveal` or memory control; a harness tool name missing from the list fails; an MCP server with a `command` is refused | test |
+| H3 | The tool ceiling matches the definition's grants (5.4) | test over every composition: exactly the definition's names; an unknown name refuses the start; a harness tool name is grantable from the harness's own list; an MCP server with a `command` is refused | test |
 
 ### I. Owner words
 

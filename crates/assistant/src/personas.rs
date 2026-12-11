@@ -79,20 +79,6 @@ pub const BUILTIN: [(Persona, &str); 4] = [
     ),
 ];
 
-/// Harness tools no persona definition may grant: a shell, direct network access, the
-/// plain-text secret store, the editor's tools and the harness's memory register.
-pub const EXCLUDED_TOOLS: [&str; 9] = [
-    "bash",
-    "fetch",
-    "request_secret",
-    "intent",
-    "reveal",
-    "project_group_add",
-    "project_group_remove",
-    "session_attach",
-    "session_detach",
-];
-
 /// The file tools. A definition granting one is refused for now: nothing yet confines them to
 /// the persona's root, so a grant would let a persona read or write anywhere the harness's own
 /// rules allow.
@@ -413,11 +399,14 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
     if definition.contract.trim().is_empty() {
         return Err(refused("contract", "the contract is empty".into()));
     }
+    let harness = withnav_harness::session::native_tool_names();
+    let engine: Vec<&str> = crate::engine_tools::READS
+        .into_iter()
+        .chain(crate::engine_tools::WRITES)
+        .collect();
     let mut names = BTreeSet::new();
     for name in &definition.tools {
-        let why = if EXCLUDED_TOOLS.contains(&name.as_str()) {
-            Some(format!("{name} is never granted to a persona"))
-        } else if FILE_TOOLS.contains(&name.as_str()) {
+        let why = if FILE_TOOLS.contains(&name.as_str()) {
             Some(format!(
                 "{name} cannot be granted yet: file tools are not confined to the persona's root"
             ))
@@ -425,14 +414,38 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
             Some(format!(
                 "{name}: an MCP tool is granted in \"mcp\" as a server and tool pair"
             ))
-        } else if name.is_empty() || !names.insert(name.as_str()) {
-            Some(format!("{name:?} is empty or listed twice"))
+        } else if engine.contains(&name.as_str()) {
+            (persona != Persona::Coordinator)
+                .then(|| format!("{name} is an engine tool, granted to the Coordinator only"))
+        } else if !harness.iter().any(|tool| tool == name) {
+            Some(format!(
+                "unknown tool {name:?}; the tools are {} and, for the Coordinator, {}",
+                harness.join(", "),
+                engine.join(", ")
+            ))
         } else {
             None
         };
+        let why = why
+            .or_else(|| (!names.insert(name.as_str())).then(|| format!("{name} is listed twice")));
         if let Some(why) = why {
             return Err(refused("tools", why));
         }
+    }
+    // The engine hook gives the writes to every session in the Coordinator's root and cannot
+    // tell a child from the owner's conversation, so a Coordinator that can delegate would let
+    // a child create tasks and propose workflows.
+    if names.contains("task")
+        && crate::engine_tools::WRITES
+            .iter()
+            .any(|w| names.contains(w))
+    {
+        return Err(refused(
+            "tools",
+            "task cannot be granted with task_create or workflow_propose: a child session would \
+             receive the engine writes"
+                .into(),
+        ));
     }
     let mut wires = BTreeSet::new();
     for grant in &definition.mcp {
@@ -585,6 +598,37 @@ mod tests {
         );
     }
 
+    // Given definitions granting harness tools nav sessions have, and the Coordinator's engine
+    //   tools
+    // When the roster loads
+    // Then they are accepted: the harness's permission flow decides each call, as in nav
+    #[test]
+    fn every_harness_tool_but_the_file_tools_is_grantable() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools: Vec<String> = withnav_harness::session::native_tool_names()
+            .into_iter()
+            .filter(|name| !FILE_TOOLS.contains(&name.as_str()))
+            .collect();
+        assert!(tools.iter().any(|t| t == "bash"), "{tools:?}");
+        std::fs::write(
+            definition_file(dir.path(), Persona::Ops),
+            serde_json::json!({"id":"ops","contract":"Plan.","tools":tools,"mcp":[]}).to_string(),
+        )
+        .unwrap();
+        let mut coordinator = vec!["skill"];
+        coordinator.extend(crate::engine_tools::READS);
+        coordinator.extend(crate::engine_tools::WRITES);
+        std::fs::write(
+            definition_file(dir.path(), Persona::Coordinator),
+            serde_json::json!({"id":"coordinator","contract":"C.","tools":coordinator,"mcp":[]})
+                .to_string(),
+        )
+        .unwrap();
+        let roster = Roster::load(dir.path()).unwrap();
+        assert!(roster.granted(Persona::Ops).contains("bash"));
+        assert!(roster.granted(Persona::Coordinator).contains("task_create"));
+    }
+
     // Given definitions with an unknown field, a foreign id, an excluded or file tool, an MCP
     //   tool among native ones, an invalid or repeated MCP pair, a relative root, and a
     //   definition file of no persona
@@ -603,18 +647,15 @@ mod tests {
             (ok(serde_json::json!({"model": "x"})), "model"),
             (ok(serde_json::json!({"id": "budget"})), "id"),
             (ok(serde_json::json!({"contract": " "})), "contract"),
-            (ok(serde_json::json!({"tools": ["bash"]})), "tools"),
-            (
-                ok(serde_json::json!({"tools": ["request_secret"]})),
-                "tools",
-            ),
-            (
-                ok(serde_json::json!({"tools": ["session_attach"]})),
-                "tools",
-            ),
+            (ok(serde_json::json!({"tools": ["bsh"]})), "unknown tool"),
+            (ok(serde_json::json!({"tools": ["Read"]})), "unknown tool"),
+            (ok(serde_json::json!({"tools": ["tasks_read"]})), "tools"),
+            (ok(serde_json::json!({"tools": ["ask", "ask"]})), "tools"),
             (ok(serde_json::json!({"tools": ["write"]})), "tools"),
             (ok(serde_json::json!({"tools": ["read"]})), "tools"),
             (ok(serde_json::json!({"tools": ["glob"]})), "tools"),
+            (ok(serde_json::json!({"tools": ["grep"]})), "tools"),
+            (ok(serde_json::json!({"tools": ["edit"]})), "tools"),
             (
                 ok(serde_json::json!({"tools": ["mcp__searxng__searxng_web_search"]})),
                 "tools",
@@ -655,6 +696,17 @@ mod tests {
             assert!(shown.contains("ops.json"), "{shown}");
             assert!(shown.contains(field), "{text}: {shown}");
         }
+        // The Coordinator cannot delegate while it holds an engine write: the engine hook
+        // cannot tell a child from the owner's conversation.
+        let dir = tempfile::tempdir().unwrap();
+        let file = definition_file(dir.path(), Persona::Coordinator);
+        std::fs::write(
+            &file,
+            r#"{"id":"coordinator","contract":"C.","tools":["task","task_create"],"mcp":[]}"#,
+        )
+        .unwrap();
+        let error = Roster::load(dir.path()).unwrap_err();
+        assert_eq!((error.file, error.field.as_deref()), (file, Some("tools")));
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("mail-extraction.json"), "{}").unwrap();
         let error = Roster::load(dir.path()).unwrap_err().to_string();

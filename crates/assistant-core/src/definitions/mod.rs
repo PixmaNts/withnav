@@ -4,6 +4,7 @@ pub mod declarations;
 pub mod expressions;
 pub mod outputs;
 pub mod references;
+pub mod rights;
 pub mod schema_validation;
 pub mod scope;
 pub mod shape;

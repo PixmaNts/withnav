@@ -263,7 +263,12 @@ pub(super) async fn answer_card(
     if body.len() > MAX_ANSWER_BYTES {
         return problem::malformed();
     }
-    // Unknown and duplicate fields are refused by the closed body type.
+    // One JSON object: serde would also fill the struct from a positional array. Unknown and
+    // duplicate fields are refused by the closed body type, read from the bytes so a duplicate is
+    // never folded first.
+    if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return problem::malformed();
+    }
     let Ok(CardAnswer { option, binding }) = serde_json::from_slice::<CardAnswer>(&body) else {
         return problem::malformed();
     };

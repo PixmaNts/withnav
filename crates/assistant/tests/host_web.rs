@@ -967,6 +967,7 @@ async fn the_owner_activates_a_proposal_from_its_card() {
         json!({"option": "approve", "binding": binding, "surface": "telegram"}).to_string();
     let duplicate = format!(r#"{{"option":"refuse","option":"approve","binding":"{binding}"}}"#);
     let short = json!({"option": "approve", "binding": &binding[..8]}).to_string();
+    let positional = json!(["approve", binding]).to_string();
     let upper = json!({"option": "approve", "binding": binding.to_uppercase()}).to_string();
     let huge = json!({"option": "x".repeat(2000), "binding": binding}).to_string();
     let other_option = json!({"option": "Activer", "binding": binding}).to_string();
@@ -999,6 +1000,7 @@ async fn the_owner_activates_a_proposal_from_its_card() {
             "malformed",
         ),
         (owner.clone(), &short, StatusCode::BAD_REQUEST, "malformed"),
+        (owner.clone(), &positional, StatusCode::BAD_REQUEST, "malformed"),
         (owner.clone(), &upper, StatusCode::BAD_REQUEST, "malformed"),
         (owner.clone(), &huge, StatusCode::BAD_REQUEST, "malformed"),
         (

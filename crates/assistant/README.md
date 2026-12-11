@@ -172,7 +172,7 @@ The Coordinator can use `skill`, which loads instructions and changes nothing: t
 exact content (`assistant` records the validation in `data/withnav.db`; revoking it keeps it
 revoked). Each persona's skill discovery reads only `config/personas/<persona>/` and its root:
 the start is refused if the Coordinator's skill folder holds anything more, if another persona
-would see any skill, if a root holds one, or if `skills.paths` in `config.json` adds one. Budget,
+would see any skill, if a root holds one, or if `config.json` sets `skills.paths` to anything but an empty list (an empty folder there would take skills later). Budget,
 Ops and Shopper see no skill.
 Shopper can also use the search tool described above.
 

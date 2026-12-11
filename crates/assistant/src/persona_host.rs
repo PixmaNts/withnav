@@ -415,6 +415,16 @@ fn install_skills(
     }
     let settings = withnav_harness::settings::load(&dirs.config_dir)
         .map_err(|e| HostError::Skills(format!("cannot read config.json: {e}")))?;
+    // A configured skills folder is a discovery root of every persona's sessions: an empty one
+    // today would offer whatever is dropped there later. Only an empty list is accepted.
+    if let Some(paths) = settings.skills_paths()
+        && paths.as_array().is_none_or(|paths| !paths.is_empty())
+    {
+        return Err(HostError::Skills(format!(
+            "config.json sets skills.paths to {paths}; personas load only their shipped skills, \
+             so remove skills.paths"
+        )));
+    }
     for (&persona, root) in roots {
         let found = withnav_harness::agent::skills::Skills::load(
             &persona_config(dirs, persona).rules_roots,
@@ -708,9 +718,43 @@ mod tests {
         .unwrap();
         assert!(matches!(
             PersonaHost::start(&dirs, None, &engine, Presence::Owner),
-            Err(HostError::Skills(why)) if why.contains("rogue")
+            Err(HostError::Skills(why)) if why.contains("skills.paths")
         ));
         assert!(validations(&dirs).is_empty());
+    }
+
+    // Given config.json naming an empty skills folder, or a malformed skills.paths
+    // When the persona host starts
+    // Then it refuses: a configured discovery root would stay open to skills later, and only an
+    //   empty list is accepted
+    #[tokio::test]
+    async fn a_configured_skills_path_refuses_the_start_even_empty() {
+        for paths in [json!(["EMPTY"]), json!("EMPTY"), json!({"a": 1}), json!([])] {
+            let (root, dirs, engine) = home();
+            let empty = root.path().join("empty-skills");
+            std::fs::create_dir_all(&empty).unwrap();
+            let paths: serde_json::Value = serde_json::from_str(
+                &paths
+                    .to_string()
+                    .replace("EMPTY", &empty.display().to_string()),
+            )
+            .unwrap();
+            std::fs::write(
+                dirs.config_dir.join("config.json"),
+                json!({"skills": {"paths": paths}}).to_string(),
+            )
+            .unwrap();
+            let started = PersonaHost::start(&dirs, None, &engine, Presence::Owner);
+            if paths == json!([]) {
+                started.unwrap().close().await;
+            } else {
+                assert!(
+                    matches!(&started, Err(HostError::Skills(why)) if why.contains("skills.paths")),
+                    "{paths}: {:?}",
+                    started.as_ref().err()
+                );
+            }
+        }
     }
 
     // Given a skill dropped in a persona's root, or in another persona's skill folder

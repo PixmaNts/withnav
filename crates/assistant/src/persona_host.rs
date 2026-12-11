@@ -252,6 +252,17 @@ impl PersonaHost {
         let model = self.model.clone();
         let workspace = self.workspace(persona);
         let agent = Some(persona.id());
+        // A conversation is continued only in the folder it worked in: one stored under another
+        // root (the persona's root was moved since) is refused before anything is resumed.
+        if let Some(id) = session
+            && let Ok(summary) = service.session_summary(id).await
+            && (summary.parent_session_id.is_some()
+                || std::path::Path::new(&summary.workspace) != workspace)
+        {
+            return Err(HostError::NotStarted(Box::new(
+                ServerError::SessionNotFound(id.to_string()).into(),
+            )));
+        }
         let id = match session {
             Some(id) => match service
                 .create_or_resume_session_as(workspace, model.as_deref(), false, agent, Some(id))

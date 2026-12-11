@@ -810,3 +810,44 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
     }
     service.close_all().await;
 }
+
+// Given a conversation with Budget, then Budget's root moved by its definition and a restart
+// When the owner continues that conversation
+// Then it is refused before anything is resumed or created: its stored folder is no longer the
+//   persona's root
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_from_a_moved_root_is_not_resumed() {
+    let (home, _model) = Home::new(Presence::Owner, None).await;
+    let first = home.call(Persona::Budget, None, "x", &json!("y")).await;
+    let moved = home.base.join("moved-budget");
+    std::fs::write(
+        crate::personas::definition_file(&home.dirs.personas_dir, Persona::Budget),
+        format!(
+            "---\ndescription: Budget\nroot: {}\ntools:\n{FILE_TOOLS}---\nCount.\n",
+            moved.display()
+        ),
+    )
+    .unwrap();
+    let home = home.restart().await;
+    let service = home.host.service(Persona::Budget).unwrap();
+    let before = service
+        .list(&moved.display().to_string())
+        .await
+        .unwrap()
+        .len();
+    let text = OwnerText::authenticated("hello");
+    let resumed = home
+        .host
+        .converse(Persona::Budget, Some(first.session_id), &text, TIMEOUT)
+        .await;
+    assert!(resumed.is_err(), "{resumed:?}");
+    assert_eq!(
+        service
+            .list(&moved.display().to_string())
+            .await
+            .unwrap()
+            .len(),
+        before
+    );
+    assert!(service.session_handle(first.session_id).is_none());
+}

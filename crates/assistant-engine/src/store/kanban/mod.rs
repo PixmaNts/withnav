@@ -2,8 +2,8 @@
 #![allow(clippy::disallowed_macros)]
 
 use super::{Store, StoreError};
-use crate::kanban::{StateUpdate, UpdateResult};
-use assistant_core::kanban::{Actor, TaskState, may_transition, task::next_revision};
+use crate::kanban::{StateUpdate, TaskFields, UpdateResult};
+use assistant_core::kanban::{Actor, Assignee, TaskState, may_transition, task::next_revision};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 /// Insert a coordinator incident within its owning domain transaction.
@@ -116,6 +116,69 @@ impl Store {
                 )?;
             }
             Ok(result)
+        })
+        .await
+    }
+}
+
+impl Store {
+    /// Writes the owner's edit of an ordinary task, if it is still at the expected revision and
+    /// neither running nor waiting, and bumps the revision once.
+    pub(crate) async fn edit_task(&self, edit: TaskFields) -> Result<UpdateResult, StoreError> {
+        self.write(move |tx| {
+            let row: Option<(String, String, i64)> = tx
+                .query_row(
+                    "SELECT kind, state, revision FROM task WHERE id=?1",
+                    [&edit.id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            let Some((kind, state, current)) = row else {
+                return Ok(UpdateResult::Missing);
+            };
+            let current = u64::try_from(current)
+                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(2, current))?;
+            if current != edit.expected_revision {
+                return Ok(UpdateResult::Stale);
+            }
+            let Ok(next) = next_revision(current, edit.expected_revision) else {
+                return Ok(UpdateResult::RevisionExhausted);
+            };
+            let next_stored = i64::try_from(next).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            if kind != "task"
+                || matches!(state.as_str(), "running" | "waiting")
+                || matches!(edit.state, TaskState::Running | TaskState::Waiting)
+            {
+                return Ok(UpdateResult::Refused);
+            }
+            let (assignee_kind, assignee_id) = match &edit.assignee {
+                Assignee::Owner => ("owner", None),
+                Assignee::Unassigned => ("unassigned", None),
+                Assignee::Persona(id) => ("persona", Some(id.as_str())),
+            };
+            let changed = tx.execute(
+                "UPDATE task SET title=?1, description=?2, category=?3, due_at=?4,
+                    assignee_kind=?5, assignee_id=?6, state=?7, revision=?8,
+                    ever_terminal=CASE WHEN ?7 IN ('done','failure','cancelled') THEN 1 ELSE ever_terminal END
+                 WHERE id=?9 AND revision=?10",
+                params![
+                    edit.title,
+                    edit.description,
+                    edit.category,
+                    edit.due_at_ms,
+                    assignee_kind,
+                    assignee_id,
+                    state_name(edit.state),
+                    next_stored,
+                    edit.id,
+                    i64::try_from(current).expect("stored revision"),
+                ],
+            )?;
+            Ok(if changed == 1 {
+                UpdateResult::Applied { revision: next }
+            } else {
+                UpdateResult::Stale
+            })
         })
         .await
     }

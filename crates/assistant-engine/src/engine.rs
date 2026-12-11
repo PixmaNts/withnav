@@ -34,7 +34,7 @@ mod workflows;
 
 pub use definitions::{CardAnswered, MAX_DEFINITION_BYTES, Proposal};
 pub use runs::InvoiceSubmitted;
-pub use tasks::{Finish, NewTask, local_today};
+pub use tasks::{Edit, Finish, NewTask, TaskEdit, local_today};
 
 /// The most nodes a run detail lists; a longer path is marked truncated.
 const PATH_LIMIT: usize = 200;

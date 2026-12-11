@@ -1,5 +1,6 @@
-//! Tasks a persona asks the engine to create. The engine picks the id, the kind and the first
-//! state; the host names the creator from the persona it authenticated, never from the request.
+//! Tasks a persona or the owner asks the engine to create, and the owner's edits. The engine
+//! picks the id, the kind and the first state; the host names the creator from the caller it
+//! authenticated, never from the request.
 
 use std::time::SystemTime;
 
@@ -10,7 +11,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, Time};
 
 use super::{Engine, EngineError};
-use crate::kanban::{CreateResult, CreateTask, StateUpdate, UpdateResult};
+use crate::kanban::{CreateResult, CreateTask, StateUpdate, TaskFields, UpdateResult};
 use assistant_core::kanban::Actor;
 
 /// The owner's zone. Europe/Paris until the owner's settings carry one; a date without a time
@@ -52,10 +53,56 @@ impl Engine {
         task: NewTask,
         now: SystemTime,
     ) -> Result<TaskDetail, EngineError> {
-        let mut errors = Vec::new();
         if creator.is_empty() {
-            errors.push(invalid("creator", "the creating persona is unknown"));
+            return Err(EngineError::Invalid(vec![invalid(
+                "creator",
+                "the creating persona is unknown",
+            )]));
         }
+        self.create(Creator::Persona(creator.to_owned()), task, now)
+            .await
+    }
+
+    /// Create `task` as the owner, in state `todo`. The caller authenticated the owner.
+    ///
+    /// # Errors
+    /// [`EngineError::Invalid`] with one diagnostic per refused field, nothing written.
+    pub async fn create_owner_task(
+        &self,
+        task: NewTask,
+        now: SystemTime,
+    ) -> Result<TaskDetail, EngineError> {
+        self.create(Creator::Owner, task, now).await
+    }
+
+    /// `assignee` as the engine stores it: `owner`, or `persona:<id>` of a persona the host
+    /// runs when it named them ([`Engine::set_personas`]).
+    fn assignee(&self, assignee: &str) -> Result<Assignee, Diagnostic> {
+        match assignee {
+            "owner" => Ok(Assignee::Owner),
+            other => match other.strip_prefix("persona:") {
+                Some(id) if !id.is_empty() => {
+                    let known = self.personas();
+                    if !known.is_empty() && !known.iter().any(|p| p == id) {
+                        return Err(invalid(
+                            "assignee",
+                            &format!("no persona {id}; expected one of {}", known.join(", ")),
+                        ));
+                    }
+                    Ok(Assignee::Persona(id.to_owned()))
+                }
+                _ => Err(invalid("assignee", "expected owner or persona:<id>")),
+            },
+        }
+    }
+
+    async fn create(
+        &self,
+        creator: Creator,
+        task: NewTask,
+        now: SystemTime,
+    ) -> Result<TaskDetail, EngineError> {
+        let mut errors = Vec::new();
         let title = task.title.trim();
         if !fits(title, MAX_TITLE) {
             errors.push(invalid(
@@ -88,20 +135,16 @@ impl Engine {
                 None
             }
         };
-        let assignee = match task.assignee.as_str() {
-            "owner" => Some(Assignee::Owner),
-            other => match other.strip_prefix("persona:") {
-                Some(id) if !id.is_empty() => Some(Assignee::Persona(id.to_owned())),
-                _ => {
-                    errors.push(invalid("assignee", "expected owner or persona:<id>"));
-                    None
-                }
-            },
+        let assignee = match self.assignee(&task.assignee) {
+            Ok(assignee) => Some(assignee),
+            Err(error) => {
+                errors.push(error);
+                None
+            }
         };
         let Some(assignee) = assignee.filter(|_| errors.is_empty()) else {
             return Err(EngineError::Invalid(errors));
         };
-        let creator = Creator::Persona(creator.to_owned());
         for _ in 0..ID_ATTEMPTS {
             let id = task_id(now);
             let record = Task {
@@ -208,6 +251,179 @@ impl Engine {
             UpdateResult::Stale => Finish::Changed,
             UpdateResult::Refused | UpdateResult::RevisionExhausted => Finish::Refused,
         })
+    }
+}
+
+/// What the owner changes in a task: each field present is set, the others are kept.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TaskEdit {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    /// `Some(None)` removes the due date.
+    pub due_at: Option<Option<String>>,
+    /// `owner` or `persona:<id>`.
+    pub assignee: Option<String>,
+    /// `todo` (reopen), `done` or `cancelled`. Never `running`: only the dispatcher starts a task.
+    pub state: Option<String>,
+}
+
+/// What the owner's edit of a task did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// Applied; the new revision is in the detail.
+    Edited(Box<TaskDetail>),
+    Missing,
+    /// The task changed since the revision the owner saw: nothing was written.
+    Changed,
+    /// Not an edit the owner may make now; nothing was written.
+    Refused(String),
+}
+
+impl Engine {
+    /// Apply `edit` to task `id` for the owner, if it is still at `expected_revision`. Only an
+    /// ordinary task (not a suggestion or an incident) that is not running or waiting is
+    /// edited: those belong to their session or to the event they wait on. The state moves only
+    /// as the owner may move it ([`assistant_core::kanban::may_transition`]) to `todo`, `done` or
+    /// `cancelled`; a task is never set running here. Every field is checked as at creation.
+    ///
+    /// # Errors
+    /// [`EngineError::Invalid`] with one diagnostic per refused field, nothing written.
+    pub async fn edit_task_as_owner(
+        &self,
+        id: &str,
+        expected_revision: u64,
+        edit: TaskEdit,
+        now: SystemTime,
+    ) -> Result<Edit, EngineError> {
+        if edit == TaskEdit::default() {
+            return Err(EngineError::Invalid(vec![invalid(
+                "",
+                "nothing to change: give at least one field",
+            )]));
+        }
+        let Some(mut task) = self.store.load_task(id.to_owned()).await? else {
+            return Ok(Edit::Missing);
+        };
+        if task.revision != expected_revision {
+            return Ok(Edit::Changed);
+        }
+        if task.kind != TaskKind::Task {
+            return Ok(Edit::Refused(
+                "only an ordinary task is edited here, not a suggestion or an incident".into(),
+            ));
+        }
+        if matches!(task.state, TaskState::Running | TaskState::Waiting) {
+            return Ok(Edit::Refused(
+                "a running or waiting task belongs to its session or to the event it waits on"
+                    .into(),
+            ));
+        }
+        let mut errors = Vec::new();
+        if let Some(title) = &edit.title {
+            if fits(title, MAX_TITLE) {
+                task.title = title.trim().to_owned();
+            } else {
+                errors.push(invalid(
+                    "title",
+                    &format!("between 1 and {MAX_TITLE} characters"),
+                ));
+            }
+        }
+        if let Some(description) = &edit.description {
+            if description.chars().count() <= MAX_DESCRIPTION {
+                task.description = description.clone();
+            } else {
+                errors.push(invalid(
+                    "description",
+                    &format!("at most {MAX_DESCRIPTION} characters"),
+                ));
+            }
+        }
+        if let Some(category) = &edit.category {
+            if fits(category, MAX_CATEGORY) {
+                task.category = category.trim().to_owned();
+            } else {
+                errors.push(invalid(
+                    "category",
+                    &format!("between 1 and {MAX_CATEGORY} characters"),
+                ));
+            }
+        }
+        match &edit.due_at {
+            None => {}
+            Some(None) => task.due_at_ms = None,
+            Some(Some(text)) => match due_instant(text, now) {
+                Ok(due) => task.due_at_ms = Some(due),
+                Err(message) => errors.push(invalid("due_at", message)),
+            },
+        }
+        if let Some(assignee) = &edit.assignee {
+            match self.assignee(assignee) {
+                Ok(assignee) => task.assignee = assignee,
+                Err(error) => errors.push(error),
+            }
+        }
+        let target = match edit.state.as_deref() {
+            None => None,
+            Some("todo") => Some(TaskState::Todo),
+            Some("done") => Some(TaskState::Done),
+            Some("cancelled") => Some(TaskState::Cancelled),
+            Some(_) => {
+                errors.push(invalid("state", "todo, done or cancelled"));
+                None
+            }
+        };
+        if !errors.is_empty() {
+            return Err(EngineError::Invalid(errors));
+        }
+        if let Some(target) = target.filter(|target| *target != task.state) {
+            if !assistant_core::kanban::may_transition(Actor::Owner, task.state, target) {
+                return Ok(Edit::Refused(format!(
+                    "a task cannot go from {} to {}",
+                    state_word(task.state),
+                    state_word(target)
+                )));
+            }
+            task.state = target;
+        }
+        let applied = self
+            .store
+            .edit_task(TaskFields {
+                id: id.to_owned(),
+                expected_revision,
+                title: task.title,
+                description: task.description,
+                category: task.category,
+                due_at_ms: task.due_at_ms,
+                assignee: task.assignee,
+                state: task.state,
+            })
+            .await?;
+        Ok(match applied {
+            UpdateResult::Applied { .. } => {
+                Edit::Edited(Box::new(self.task(id)?.ok_or_else(|| {
+                    EngineError::Store("an edited task could not be read back".into())
+                })?))
+            }
+            UpdateResult::Missing => Edit::Missing,
+            UpdateResult::Stale => Edit::Changed,
+            UpdateResult::Refused | UpdateResult::RevisionExhausted => {
+                Edit::Refused("the task cannot be edited now".into())
+            }
+        })
+    }
+}
+
+fn state_word(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Todo => "todo",
+        TaskState::Running => "running",
+        TaskState::Waiting => "waiting",
+        TaskState::Blocked => "blocked",
+        TaskState::Done => "done",
+        TaskState::Failure => "failure",
+        TaskState::Cancelled => "cancelled",
     }
 }
 

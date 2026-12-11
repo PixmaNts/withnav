@@ -350,3 +350,180 @@ fn the_owner_finishes_only_todo_and_blocked_tasks() {
         }
     }
 }
+
+// Given an engine whose host runs four personas
+// When the owner creates a task, for itself and for a persona, and for an unknown persona
+// Then the first two exist with the owner as creator, owner provenance, state todo; the
+//   unknown persona is refused naming the assignee, nothing written
+#[test]
+fn the_owner_creates_tasks_for_itself_or_a_persona() {
+    let (_dir, engine) = engine();
+    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    let rt = runtime();
+    let mine = rt
+        .block_on(engine.create_owner_task(edf(), morning()))
+        .unwrap();
+    assert_eq!(
+        (
+            mine.item.creator.kind.as_str(),
+            mine.item.creator.id.as_deref()
+        ),
+        ("owner", None)
+    );
+    assert_eq!(serde_json::to_value(mine.item.provenance).unwrap(), "owner");
+    let theirs = rt
+        .block_on(engine.create_owner_task(
+            NewTask {
+                assignee: "persona:shopper".into(),
+                ..edf()
+            },
+            morning(),
+        ))
+        .unwrap();
+    assert_eq!(theirs.item.assignee.id.as_deref(), Some("shopper"));
+    assert_eq!(theirs.item.state, "todo");
+    let Err(EngineError::Invalid(errors)) = rt.block_on(engine.create_owner_task(
+        NewTask {
+            assignee: "persona:nobody".into(),
+            ..edf()
+        },
+        morning(),
+    )) else {
+        panic!("an unknown persona was accepted");
+    };
+    assert_eq!(errors[0].path, "assignee");
+    assert_eq!(count(&engine), 2);
+}
+
+// Given a task the owner created
+// When the owner edits its fields, cancels it, reopens it, finishes it, and tries an edit on an
+//   old revision, an invalid field, a move to running, an empty edit
+// Then each applied edit bumps the revision once and is read back; the old revision is
+//   Changed, an invalid field or empty edit is Invalid, running is not even a word, and a
+//   running or waiting task, a suggestion or an incident is refused untouched
+#[test]
+fn the_owner_edits_and_moves_an_ordinary_task() {
+    let (_dir, engine) = engine();
+    engine.set_personas(["coordinator", "budget"]);
+    let rt = runtime();
+    let task = rt
+        .block_on(engine.create_owner_task(edf(), morning()))
+        .unwrap();
+    let id = task.item.id.clone();
+    let edit =
+        |revision, edit| rt.block_on(engine.edit_task_as_owner(&id, revision, edit, morning()));
+    let Edit::Edited(edited) = edit(
+        0,
+        TaskEdit {
+            title: Some(" Payer EDF et Engie ".into()),
+            category: Some("maison".into()),
+            due_at: Some(None),
+            assignee: Some("persona:budget".into()),
+            ..TaskEdit::default()
+        },
+    )
+    .unwrap() else {
+        panic!("not edited");
+    };
+    assert_eq!(edited.item.title, "Payer EDF et Engie");
+    assert_eq!(edited.item.category, "maison");
+    assert_eq!(edited.item.due_at, None);
+    assert_eq!(edited.item.assignee.id.as_deref(), Some("budget"));
+    assert_eq!(edited.item.description, "La facture de décembre.");
+    assert_eq!(edited.item.revision, 1);
+    assert_eq!(
+        edit(
+            0,
+            TaskEdit {
+                title: Some("x".into()),
+                ..TaskEdit::default()
+            }
+        )
+        .unwrap(),
+        Edit::Changed
+    );
+    for (bad, path) in [
+        (
+            TaskEdit {
+                title: Some("  ".into()),
+                ..TaskEdit::default()
+            },
+            "title",
+        ),
+        (
+            TaskEdit {
+                due_at: Some(Some("2020-01-01".into())),
+                ..TaskEdit::default()
+            },
+            "due_at",
+        ),
+        (
+            TaskEdit {
+                assignee: Some("persona:nobody".into()),
+                ..TaskEdit::default()
+            },
+            "assignee",
+        ),
+        (
+            TaskEdit {
+                state: Some("running".into()),
+                ..TaskEdit::default()
+            },
+            "state",
+        ),
+        (TaskEdit::default(), ""),
+    ] {
+        let Err(EngineError::Invalid(errors)) = edit(1, bad.clone()) else {
+            panic!("{bad:?} was accepted");
+        };
+        assert_eq!(errors[0].path, path, "{bad:?}");
+    }
+    let state = |revision, word: &str| match edit(
+        revision,
+        TaskEdit {
+            state: Some(word.into()),
+            ..TaskEdit::default()
+        },
+    )
+    .unwrap()
+    {
+        Edit::Edited(task) => (task.item.state, task.item.revision),
+        other => panic!("{word}: {other:?}"),
+    };
+    assert_eq!(state(1, "cancelled"), ("cancelled".into(), 2));
+    assert_eq!(state(2, "todo"), ("todo".into(), 3));
+    assert_eq!(state(3, "done"), ("done".into(), 4));
+    assert_eq!(state(4, "todo"), ("todo".into(), 5));
+    assert_eq!(
+        engine.task(&id).unwrap().unwrap().item.title,
+        "Payer EDF et Engie"
+    );
+    for state in ["running", "waiting"] {
+        let other = rt
+            .block_on(engine.create_owner_task(edf(), morning()))
+            .unwrap()
+            .item
+            .id;
+        let waiting = if state == "waiting" { "'{}'" } else { "NULL" };
+        rt.block_on(engine.store.execute_batch_for_test(format!(
+            "UPDATE task SET state='{state}', waiting_for={waiting}, revision=4 WHERE id='{other}'"
+        )));
+        let before = engine.task(&other).unwrap().unwrap();
+        for change in [
+            TaskEdit {
+                title: Some("x".into()),
+                ..TaskEdit::default()
+            },
+            TaskEdit {
+                state: Some("cancelled".into()),
+                ..TaskEdit::default()
+            },
+        ] {
+            let outcome = rt
+                .block_on(engine.edit_task_as_owner(&other, 4, change, morning()))
+                .unwrap();
+            assert!(matches!(outcome, Edit::Refused(_)), "{state}: {outcome:?}");
+        }
+        assert_eq!(engine.task(&other).unwrap().unwrap(), before, "{state}");
+    }
+}

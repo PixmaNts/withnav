@@ -70,6 +70,21 @@ pub enum CreateResult {
     Invalid,
 }
 
+/// The owner's edit of a task: its new fields, written together with one revision. The caller
+/// checked the owner's authority and the transition; the store checks the revision and that the
+/// task is still an ordinary one, neither running nor waiting.
+#[derive(Clone, Debug)]
+pub struct TaskFields {
+    pub id: String,
+    pub expected_revision: u64,
+    pub title: String,
+    pub description: String,
+    pub category: String,
+    pub due_at_ms: Option<i64>,
+    pub assignee: assistant_core::kanban::Assignee,
+    pub state: TaskState,
+}
+
 /// A narrowly scoped state update; actor authority must be checked by the caller.
 #[derive(Clone, Debug)]
 pub struct StateUpdate {

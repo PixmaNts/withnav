@@ -366,3 +366,34 @@ fn a_task_step_outside_its_closed_shape_is_refused_at_its_path() {
         }
     }
 }
+
+// Given a workflow with no readable event
+// When an expression reads the event after another unknown name
+// Then the refusal still names the missing event schema: the read is found in the expression's
+//   structure, not in the checker's first message
+#[test]
+fn a_read_of_the_event_is_found_wherever_it_sits() {
+    let ctx = context();
+    let reads = r#"[{"id":"a","output":{"x":"other == event.payload.reference"}}]"#;
+    let errors = validate(&document(reads, r#"{"x":{"type":"boolean"}}"#, "[]"), &ctx);
+    assert!(
+        errors.iter().any(|e| e.code == "event_schema_unavailable"),
+        "{errors:?}"
+    );
+}
+
+// Given a task step projecting a date
+// Then it is refused with a message saying how to store it: as text, with str()
+#[test]
+fn a_projected_date_is_refused_with_its_remedy() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = task_context(&schemas);
+    let steps = task_step("'x'", "factures", r#"{"day":"dates.day(now)"}"#);
+    let errors = validate(
+        &document(&steps, "{}", r#"[{"event":"invoice.received@1"}]"#),
+        &ctx,
+    );
+    let date = errors.iter().find(|e| e.code == "task_data_type").unwrap();
+    assert!(date.message.contains("str("), "{}", date.message);
+}

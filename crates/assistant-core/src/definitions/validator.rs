@@ -203,24 +203,27 @@ fn checked(
     walker: &Walker<'_>,
     expression: &scope::Expression<'_>,
 ) -> Result<Option<schema::Type>, shape::Diagnostic> {
-    walker
-        .checker
-        .check_typed(expression, walker.scope)
-        .map_err(|error| {
-            if !walker.scope.contains_key("event")
-                && error.code == "n0.unknown_name"
-                && error.message.starts_with("unknown name `event`")
-            {
-                diag(
-                    "event_schema_unavailable",
-                    expression.path,
-                    (!expression.step_id.is_empty()).then_some(expression.step_id),
-                    "the event can be read only by a workflow subscribed to exactly one approved kind with a payload schema",
-                )
-            } else {
-                error
-            }
-        })
+    if !walker.scope.contains_key("event")
+        && syntax::parse(expression.text, &walker.checker.limits)
+            .is_ok_and(|ast| reads_name(&ast, "event"))
+    {
+        return Err(diag(
+            "event_schema_unavailable",
+            expression.path,
+            (!expression.step_id.is_empty()).then_some(expression.step_id),
+            "the event can be read only by a workflow subscribed to exactly one approved kind with a payload schema",
+        ));
+    }
+    walker.checker.check_typed(expression, walker.scope)
+}
+
+/// Whether `expr` reads the visible value `name` anywhere in its tree.
+fn reads_name(expr: &syntax::Expr, name: &str) -> bool {
+    matches!(&expr.kind, syntax::Kind::Name(n) if n == name)
+        || expr
+            .children()
+            .into_iter()
+            .any(|child| reads_name(child, name))
 }
 
 /// What every step of one document is checked against.
@@ -528,6 +531,12 @@ fn task_create(
         match checked(walker, &field) {
             Err(error) => errors.push(error),
             Ok(Some(value)) if scalar(&value) => {}
+            Ok(Some(schema::Type::Date | schema::Type::DateTime)) => errors.push(diag(
+                "task_data_type",
+                &field_path,
+                Some(id),
+                "a date has no stored form yet: store it as text with str(...)",
+            )),
             Ok(_) => errors.push(diag(
                 "task_data_type",
                 &field_path,

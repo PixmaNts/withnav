@@ -137,11 +137,6 @@ pub struct HostComposition {
     pub summary_prompt: Arc<str>,
     /// The host's policy on every action; `None` is WithNav's: no check at all.
     pub gate: Option<Arc<dyn ToolGate>>,
-    /// The agent a new session runs as when none is named, and whose model a session falls
-    /// back to when its own agent has none. `None` reads `config.json`'s `default_agent`; a host
-    /// whose roster is its own names one of its agents, since the shared setting may name an
-    /// agent its roster does not hold.
-    pub default_agent: Option<Arc<str>>,
 }
 
 static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
@@ -153,7 +148,6 @@ static WITHNAV: LazyLock<Arc<HostComposition>> = LazyLock::new(|| {
         flows: FlowProfile::withnav(),
         summary_prompt: Arc::from(SUMMARY_PROMPT),
         gate: None,
-        default_agent: None,
     })
 });
 

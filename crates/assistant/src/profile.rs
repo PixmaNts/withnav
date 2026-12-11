@@ -73,9 +73,6 @@ pub(crate) fn compose(
         flows: flows(),
         summary_prompt: Arc::from(SUMMARY_PROMPT),
         gate: Some(gate),
-        // Every assistant roster holds `assistant`: config.json's `default_agent` is shared
-        // with nav's habits and may name an agent of another persona's service.
-        default_agent: Some(Arc::from(AGENT)),
     })
 }
 

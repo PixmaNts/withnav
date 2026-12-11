@@ -106,8 +106,7 @@ pub struct ModelView {
     pub configured: Option<String>,
     /// `config.json`'s `agents.<id>.model`: it wins over `configured` and is not changed here.
     pub assignment: Option<String>,
-    /// The model `config.json` assigns to the `assistant` agent, every persona's fallback when
-    /// neither of the above is set.
+    /// The model of `config.json`'s default agent, used when neither of the above is set.
     pub default_agent: Option<String>,
     /// The model the assistant was started with for every persona (`--model`), if any.
     pub host_override: Option<String>,
@@ -509,9 +508,10 @@ impl PersonaEditor {
                 .map(|a| a.model)
         };
         let assignment = assigned(persona.id());
-        // A persona service's default agent is always `assistant`, whatever config.json's
-        // `default_agent` names (see `profile::compose`).
-        let default_agent = assigned(crate::profile::AGENT);
+        let default_agent = settings
+            .as_ref()
+            .and_then(|s| s.default_agent().ok().map(str::to_owned))
+            .and_then(|agent| assigned(&agent));
         let configured = definition.agent.model.clone();
         let host_override = self.core.model.clone();
         let (effective, source) = [

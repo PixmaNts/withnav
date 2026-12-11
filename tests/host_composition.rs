@@ -71,7 +71,6 @@ fn gated(ceiling: &[&str], gate: Option<Arc<dyn ToolGate>>) -> Arc<HostCompositi
         flows: personal_flows(),
         summary_prompt: Arc::from(PERSONAL_SUMMARY),
         gate,
-        default_agent: None,
     })
 }
 

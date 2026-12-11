@@ -612,11 +612,10 @@ fn validate_coordinator_skills(
     Ok(())
 }
 
-/// `persona`'s composition, with the assistant's default agent ([`crate::profile::AGENT`]) as a
-/// second name for the persona's own agent. The composition names that agent as its default
-/// (`config.json`'s `default_agent` may name another persona's agent, absent from this roster),
-/// so a persona without its own model assignment or definition model falls back to the model
-/// `config.json` assigns to `assistant`. The
+/// `persona`'s composition, with the configured default agent ([`crate::profile::AGENT`]) as a
+/// second name for the persona's own agent. Every service reads the assistant's one
+/// `config.json`, whose `default_agent` must exist in each roster for sessions to start and for
+/// a persona without its own model assignment to fall back to the default agent's model. The
 /// alias has the persona's own prompt; the contract and the tool ceiling belong to the service,
 /// so nothing of another persona or of the mail assistant comes with it. Sessions are always
 /// created as the persona's agent.

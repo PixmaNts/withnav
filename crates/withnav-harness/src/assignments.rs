@@ -232,16 +232,6 @@ impl<'a> AssignmentResolver<'a> {
             .settings
             .default_agent()
             .map_err(DefaultAgentError::InvalidSetting)?;
-        self.named_default_check(name, known_agents)
-    }
-
-    /// [`Self::default_agent_check`] of the agent `name`, which the host chose instead of the
-    /// setting.
-    pub fn named_default_check(
-        &self,
-        name: &str,
-        known_agents: &[(&str, Option<&str>, bool)],
-    ) -> Result<String, DefaultAgentError> {
         let mut valid_agents: Vec<_> = known_agents
             .iter()
             .filter(|(_, _, primary)| *primary)

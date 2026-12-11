@@ -740,16 +740,12 @@ mod tests {
     //   empty list is accepted
     #[tokio::test]
     async fn a_configured_skills_path_refuses_the_start_even_empty() {
-        for paths in [json!(["EMPTY"]), json!("EMPTY"), json!({"a": 1}), json!([])] {
+        for case in 0..4 {
             let (root, dirs, engine) = home();
             let empty = root.path().join("empty-skills");
             std::fs::create_dir_all(&empty).unwrap();
-            let paths: serde_json::Value = serde_json::from_str(
-                &paths
-                    .to_string()
-                    .replace("EMPTY", &empty.display().to_string()),
-            )
-            .unwrap();
+            // Built as JSON values, so a path with backslashes is written escaped.
+            let paths = [json!([empty]), json!(empty), json!({"a": 1}), json!([])][case].clone();
             std::fs::write(
                 dirs.config_dir.join("config.json"),
                 json!({"skills": {"paths": paths}}).to_string(),

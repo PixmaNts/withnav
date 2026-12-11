@@ -318,6 +318,7 @@ function ToolsPanel({ persona, conversation, revision, onUnauthorized, onClose }
         <button type="button" className="icon-btn" onClick={onClose}>Fermer</button>
       </div>
       {error && <div className="side-note">Les outils n’ont pas pu être lus : {error}</div>}
+      {body && <div className="wn-tools-root"><span className="muted">Dossier de travail</span> <code>{body.root}</code></div>}
       {!error && !tools && <div className="muted">Lecture…</div>}
       {tools && tools.length === 0 && <div className="muted">Aucun outil : {nameOf(persona)} répond en texte seulement.</div>}
       {tools && tools.length > 0 && (

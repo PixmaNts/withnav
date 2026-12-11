@@ -309,6 +309,7 @@ pub(super) async fn tools(
     });
     Json(serde_json::json!({
         "persona": chat.persona.id(),
+        "root": chat.workspace,
         "tools": native.chain(mcp).collect::<Vec<_>>(),
         "conversation": conversation,
     }))

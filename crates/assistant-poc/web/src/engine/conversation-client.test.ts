@@ -149,7 +149,7 @@ describe("the cookie client's routes", () => {
     expect(await listPersonas(signedOut)).toEqual([{ id: "coordinator" }, { id: "shopper" }])
     expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas", null])
     expectCookieOnly(last(), false)
-    const tools = { persona: "shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" }] }
+    const tools = { persona: "shopper", root: "/home/o/.assistant/shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" }] }
     serve(json(tools))
     expect(await personaTools("shopper", signedOut)).toEqual(tools)
     expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas/shopper/tools", null])
@@ -225,6 +225,14 @@ describe("the event stream", () => {
     const text = await (await client.events("c1", null, new AbortController().signal)).text()
     const data = JSON.parse(text.split("\n").find((l) => l.startsWith("data: "))!.slice(6))
     expect(data.payload).toEqual({ request_id: "r-workflow_propose", tool: "workflow_propose" })
+  })
+
+  it("removes Always from a native file write's card, not from a read's", async () => {
+    const frames = ["write", "edit", "read"].map((tool, i) => `id: ${4 + i}\ndata: ${JSON.stringify({ ...card(tool), seq: 4 + i })}\n\n`).join("")
+    serve(() => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }))
+    const text = await (await client.events("c1", null, new AbortController().signal)).text()
+    const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)))
+    expect(data.map((e) => "always_label" in e.payload)).toEqual([false, false, true])
   })
 
   it("passes a refused stream through untouched", async () => {

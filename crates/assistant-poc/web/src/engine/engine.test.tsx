@@ -142,9 +142,9 @@ const EVENTS = [
 const SHOPPER_CONVERSATIONS = [
   { id: "s1", title: "Lampe", created_at: "2026-12-11T07:00:00Z", updated_at: "2026-12-11T07:01:00Z", message_count: 2, agent: "shopper", model: "mock/mock-model", variant: null, live: false, read_only: false, resume_disabled_reason: null },
 ]
-const TOOLS: Record<string, { persona: string; tools: unknown[] }> = {
-  coordinator: { persona: "coordinator", tools: [{ name: "skill", kind: "native" }, { name: "task_create", kind: "native" }] },
-  shopper: { persona: "shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" }] },
+const TOOLS: Record<string, { persona: string; root: string; tools: unknown[] }> = {
+  coordinator: { persona: "coordinator", root: "/home/o/.assistant/coordinator", tools: [{ name: "skill", kind: "native" }, { name: "task_create", kind: "native" }] },
+  shopper: { persona: "shopper", root: "/home/o/.assistant/shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" }] },
 }
 /** What each conversation's model is offered now, as the host serves it: `null` for a stopped one. */
 const OFFERS: Record<string, string[] | null> = { c1: ["skill"], c2: null, s1: null, s3: [] }
@@ -502,6 +502,8 @@ describe("engine host", () => {
     expect(within(panel).getByText("searxng · searxng_web_search · prêt")).toBeTruthy()
     expect(within(panel).queryAllByRole("button").map((b) => b.textContent)).toEqual(["Fermer"])
     expect(within(panel).getByRole("heading", { name: "Outils accordés à Shopper" })).toBeTruthy()
+    expect(within(panel).getByText("Dossier de travail")).toBeTruthy()
+    expect(within(panel).getByText("/home/o/.assistant/shopper")).toBeTruthy()
     expect(within(panel).getByRole("heading", { name: "Offerts par cette conversation" })).toBeTruthy()
     expect(await within(panel).findByText(note)).toBeTruthy()
     expect(within(panel).queryByText(/pas encore disponible/)).toBeNull()

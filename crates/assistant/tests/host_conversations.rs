@@ -1366,7 +1366,7 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
     let tools = json_body(host.read("/api/v1/personas/coordinator/tools").await).await;
     assert_eq!(
         tools,
-        json!({"persona": "coordinator", "tools": COORDINATOR_OFFERED
+        json!({"persona": "coordinator", "root": host.personas.workspace(Persona::Coordinator), "tools": COORDINATOR_OFFERED
             .iter()
             .map(|name| json!({"name": name, "kind": "native"}))
             .collect::<Vec<_>>(), "conversation": null})
@@ -1383,7 +1383,7 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         json_body(response).await,
-        json!({"persona": "shopper", "tools": FILE_TOOLS
+        json!({"persona": "shopper", "root": host.personas.workspace(Persona::Shopper), "tools": FILE_TOOLS
             .iter()
             .map(|name| json!({"name": name, "kind": "native"}))
             .chain([json!({

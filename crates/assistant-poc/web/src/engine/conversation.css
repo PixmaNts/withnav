@@ -109,6 +109,13 @@
   flex-direction: column;
   gap: 4px;
 }
+.wn-tools-root {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
 .wn-tools li {
   display: flex;
   flex-wrap: wrap;

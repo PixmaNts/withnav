@@ -19,7 +19,8 @@ export type GrantedTool = { name: string; kind: "native" | "mcp"; server?: strin
  * when the conversation is stopped, `[]` when it runs and offers nothing. Informational: each call is still checked.
  */
 export type ConversationOffer = { id: string; live: boolean; advertised: string[] | null }
-export type PersonaTools = { persona: string; tools: GrantedTool[]; conversation: ConversationOffer | null }
+/** `root`: the folder the persona's file tools work in. */
+export type PersonaTools = { persona: string; root: string; tools: GrantedTool[]; conversation: ConversationOffer | null }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 
@@ -61,11 +62,11 @@ async function request<T>(onUnauthorized: () => void, method: string, path: stri
 }
 
 /**
- * The engine writes a permission card allows once only (`WRITES` in crates/assistant/src/engine_tools.rs): the server
- * answers a lasting decision on them `409 permission_once_only`, since an Always rule would let every later write pass
- * without the owner. Their cards therefore do not offer Always.
+ * The writes a permission card allows once only: the engine's (`WRITES` in crates/assistant/src/engine_tools.rs) and the
+ * native file writes. The server answers a lasting decision on them `409 permission_once_only`, since an Always rule
+ * would let every later write pass without the owner. Their cards therefore do not offer Always.
  */
-export const ONCE_ONLY_TOOLS: readonly string[] = ["task_create", "workflow_propose"]
+export const ONCE_ONLY_TOOLS: readonly string[] = ["task_create", "workflow_propose", "write", "edit"]
 
 /** One SSE line, with Always removed from the card of a once-only tool; any other line as it came. */
 function withoutAlways(line: string): string {

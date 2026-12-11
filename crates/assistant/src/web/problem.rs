@@ -1,6 +1,6 @@
 //! RFC 9457 problem responses with the web API's stable codes.
 
-use assistant_api::web::{Diagnostic, PROBLEM_CONTENT_TYPE, Problem};
+use assistant_api::web::{CardItem, Diagnostic, PROBLEM_CONTENT_TYPE, Problem};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
@@ -12,6 +12,18 @@ pub(crate) fn problem(status: StatusCode, code: &str, errors: Vec<Diagnostic>) -
         code: code.to_owned(),
         errors,
         card: None,
+    })
+}
+
+/// A refused card answer: `409 code` with the card as it is now.
+pub(crate) fn card_conflict(code: &str, card: Option<CardItem>) -> Response {
+    let status = StatusCode::CONFLICT;
+    respond(Problem {
+        status: status.as_u16(),
+        title: status.canonical_reason().unwrap_or("Error").to_owned(),
+        code: code.to_owned(),
+        errors: vec![],
+        card: card.map(Box::new),
     })
 }
 

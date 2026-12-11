@@ -22,6 +22,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `POST /api/v1/tasks/{id}/done` | Owner | empty body, `If-Match: "<revision>"` (the task's `ETag`); the task marked done with its new `ETag`. `428 precondition_required` without `If-Match`, `400 malformed` for another tag or a body, `412 task_changed` when the task moved since, `409 transition_refused` unless it is `todo` or `blocked` (a done, failed or cancelled task stays closed; a running or waiting one is not the owner's to close here), `404 not_found` |
 | `GET /api/v1/cards?state=&cursor=&limit=` | Read | a page of cards |
 | `GET /api/v1/cards/{id}` | Read | one card |
+| `POST /api/v1/cards/{id}/answer` | Owner | `{"option", "binding"}` exactly: `approve` (a change card's only option) or `refuse`, and the 64 lowercase hex digits of the binding shown; the surface is always `web`. `200` with the answered card: an approval activates the exact proposed version in the same transaction. `409` with the card as it is now in `card`: `card_changed` (another binding), `card_withdrawn` (`replaced_by`), `card_not_pending` (answered first, with `answer` and `surface`, or expired when processed), `stale_base` (the workflow appeared since the proposal; the card is now withdrawn), `change_invalid` (the stored version no longer validates or matches; withdrawn). `422 invalid` for an option the card does not offer, `400 malformed` for any other body (unknown or duplicate field, short binding, over 1 KiB), `404 not_found` |
 | `GET /api/v1/workflows?cursor=&limit=` | Read | a page of workflows, each with the sentence of its active version |
 | `GET /api/v1/workflows/{id}` | Read | one workflow with its active version's hash, graph and declared outputs |
 | `GET /api/v1/runs?workflow=&state=&cursor=&limit=` | Read | a page of runs |
@@ -77,6 +78,14 @@ equality: task `state` (`todo`, `running`, `waiting`, `blocked`, `done`, `failur
 A card item: `id`, `state`, `subject` (`{"kind": "change", "change_id"}` or `{"kind": "step",
 "run_id", "node_id", "iteration"}`), `request` (exactly what it shows), `options`, `urgent`,
 `binding`, `created_at`, `expires_at`, and once answered `answered_at`, `answer`, `surface`.
+
+A change card's `request` is the change it binds, hashed once into `binding` (SHA-256 of its RFC
+8785 canonical JSON): `{"target": {"kind", "id"}, "base_hash" (null for a new workflow),
+"proposed_hash", "rights_delta": {"added": [], "removed": []}}`. The card also carries `change`,
+rendered from the stored version an approval activates: `target_kind`, `target_id`, `version`,
+`base_version` (absent for a new workflow), `proposed_hash`, `rights_delta`, `affected_readers`,
+`sentence` and `definition` (the whole definition, indented). `change` is absent when the stored
+bytes no longer hash to `proposed_hash`.
 
 A workflow item: `id`, `state` (`enabled`, `disabled`, `invalid`), `mode`, `active_version`,
 `subscriptions` (`[{"kind", "version"}]`), `sentence` and `failure_streak`. Its detail adds

@@ -1,7 +1,10 @@
 //! Route handlers. Engine reads are short blocking snapshots, run off the async threads.
 
-use assistant_api::web::{CardQuery, PairExchange, RunQuery, Session, TaskQuery, WorkflowQuery};
-use assistant_engine::{Engine, EngineError, Finish};
+use assistant_api::web::{
+    CardAnswer, CardQuery, PairExchange, RunQuery, Session, TaskQuery, WorkflowQuery,
+};
+use assistant_engine::cards::Surface;
+use assistant_engine::{CardAnswered, Engine, EngineError, Finish};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -225,6 +228,83 @@ pub(super) async fn card(
         return problem::not_found();
     };
     found(engine_read(state.engine, move |engine| engine.card(&id)).await)
+}
+
+/// The most bytes a card answer body may take; `{"option":"approve","binding":"<64 hex>"}` takes
+/// about a hundred.
+const MAX_ANSWER_BYTES: usize = 1024;
+
+/// `POST /api/v1/cards/{id}/answer`, Owner class: the owner answers a card from the web. The
+/// body is exactly `{"option", "binding"}`: the option chosen (`approve`) or `refuse`, and the
+/// 64 hex digits of the binding the owner was shown. The surface is always the web, set here.
+///
+/// `200` with the card as answered (an approved change card has activated its version);
+/// `409` with the card as it is now: `card_changed` (another binding), `card_withdrawn` (with
+/// `replaced_by`), `card_not_pending` (already answered, or expired at processing),
+/// `stale_base` (the target moved since the proposal; the card is withdrawn) or
+/// `change_invalid` (the stored version no longer validates; withdrawn). `422 invalid` for an
+/// option the card does not offer, `404` for no card, `400 malformed` for any other body.
+pub(super) async fn answer_card(
+    State(state): State<HostState>,
+    Extension(caller): Extension<Caller>,
+    id: Result<Path<String>, PathRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    // The Owner class already refuses a bearer; kept here so consent is never built without it.
+    if matches!(caller, Caller::Bearer) {
+        return problem::forbidden("owner_only");
+    }
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_ANSWER_BYTES {
+        return problem::malformed();
+    }
+    // Unknown and duplicate fields are refused by the closed body type.
+    let Ok(CardAnswer { option, binding }) = serde_json::from_slice::<CardAnswer>(&body) else {
+        return problem::malformed();
+    };
+    if binding.len() != 64
+        || !binding
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return problem::malformed();
+    }
+    match state
+        .engine
+        .answer_card(&id, &binding, &option, Surface::Web)
+        .await
+    {
+        Ok(CardAnswered::Answered(card)) => Json(card).into_response(),
+        Ok(CardAnswered::Changed(card)) => problem::card_conflict("card_changed", Some(*card)),
+        Ok(CardAnswered::Withdrawn(card)) => problem::card_conflict("card_withdrawn", Some(*card)),
+        Ok(CardAnswered::NotPending(card)) => {
+            problem::card_conflict("card_not_pending", Some(*card))
+        }
+        Ok(CardAnswered::StaleBase(card)) => problem::card_conflict("stale_base", Some(*card)),
+        Ok(CardAnswered::Invalidated(card)) => {
+            problem::card_conflict("change_invalid", Some(*card))
+        }
+        Ok(CardAnswered::UnknownOption) => problem::problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+            vec![assistant_api::web::Diagnostic {
+                code: "unknown_option".into(),
+                path: "option".into(),
+                step_id: None,
+                message: "not an option of this card, nor refuse".into(),
+            }],
+        ),
+        Ok(CardAnswered::Missing) => problem::not_found(),
+        Err(error) => {
+            tracing::error!(%error, "answering a card failed");
+            problem::internal()
+        }
+    }
 }
 
 pub(super) async fn workflows(

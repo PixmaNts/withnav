@@ -22,6 +22,7 @@ const PROBLEM: &str = "application/problem+json";
 struct Host {
     dir: tempfile::TempDir,
     app: Router,
+    engine: Engine,
 }
 
 fn now_ms() -> i64 {
@@ -46,11 +47,17 @@ impl Host {
         std::fs::write(demo::marker(&path), "demo\n").unwrap();
         demo::seed(&path, SystemTime::now()).await.unwrap();
         let engine = Engine::open(&path).unwrap();
-        let state =
-            HostState::new(engine, dir.path().join("browser.db"), TOKEN.into(), &config).unwrap();
+        let state = HostState::new(
+            engine.clone(),
+            dir.path().join("browser.db"),
+            TOKEN.into(),
+            &config,
+        )
+        .unwrap();
         Self {
             app: router(adjust(state)),
             dir,
+            engine,
         }
     }
 
@@ -100,6 +107,27 @@ impl Host {
         }
     }
 
+    /// Propose the new workflow `id`, subscribed to the demonstration kind, and return its card.
+    async fn propose(&self, id: &str, expression: &str) -> Value {
+        let definition = json!({
+            "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+            "sensitivity": "private", "inputs": [], "subscribe": [{"event": "demo.reading@1"}],
+            "limits": {"allowance_s": 60}, "outputs": {"morning": {"type": "boolean"}},
+            "steps": [{"id": "morning_check", "output": {"morning": expression}}]
+        });
+        match self
+            .engine
+            .propose_workflow(serde_json::to_vec(&definition).unwrap())
+            .await
+            .unwrap()
+        {
+            assistant_engine::Proposal::Proposed { card, .. } => {
+                serde_json::to_value(card).unwrap()
+            }
+            other => panic!("refused: {other:?}"),
+        }
+    }
+
     /// Pair a browser and return its `Cookie` header.
     async fn pair(&self) -> String {
         let response = self.exchange(&self.code(), Some(ORIGIN)).await;
@@ -139,6 +167,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/tasks/{id}/done", Class::Owner),
         ("GET", "/api/v1/cards", Class::Read),
         ("GET", "/api/v1/cards/{id}", Class::Read),
+        ("POST", "/api/v1/cards/{id}/answer", Class::Owner),
         ("GET", "/api/v1/workflows", Class::Read),
         ("GET", "/api/v1/workflows/{id}", Class::Read),
         ("GET", "/api/v1/runs", Class::Read),
@@ -440,11 +469,15 @@ async fn a_paired_browser_reads_tasks_and_cards() {
     assert_eq!(detail["data"], json!({"demo": true}));
     assert_eq!(detail["revision"], 0);
 
+    let proposed = host.propose("matin", "dates.hour(now) < 12").await;
     let cards = json_body(host.get("/api/v1/cards?state=pending", &with).await).await;
     assert_eq!(cards["items"].as_array().unwrap().len(), 1);
-    assert_eq!(cards["items"][0]["id"], "demo-card-edf");
+    assert_eq!(cards["items"][0]["id"], proposed["id"]);
     assert_eq!(cards["items"][0]["subject"]["kind"], "change");
-    let card = host.get("/api/v1/cards/demo-card-edf", &with).await;
+    assert_eq!(cards["items"][0]["change"]["target_id"], "matin");
+    assert_eq!(cards["items"][0]["change"]["version"], 1);
+    let path = format!("/api/v1/cards/{}", proposed["id"].as_str().unwrap());
+    let card = host.get(&path, &with).await;
     assert_eq!(card.status(), StatusCode::OK);
     assert!(card.headers().get(header::ETAG).is_none());
     assert_eq!(json_body(card).await, cards["items"][0]);
@@ -853,4 +886,272 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
         "not_found",
     )
     .await;
+}
+
+/// Card `id`'s state, answer, surface and whether it was applied, read with its own connection.
+fn card_row(host: &Host, id: &str) -> (String, Option<String>, Option<String>, bool) {
+    let db = rusqlite::Connection::open_with_flags(
+        host.dir.path().join("engine.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    db.query_row(
+        "SELECT state, answer, surface, applied_at IS NOT NULL FROM card WHERE id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
+    .unwrap()
+}
+
+fn enabled_workflow(host: &Host, id: &str) -> Option<i64> {
+    let db = rusqlite::Connection::open_with_flags(
+        host.dir.path().join("engine.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    db.query_row(
+        "SELECT active_version FROM workflow WHERE id=?1 AND state='enabled'",
+        [id],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+fn pending() -> (String, Option<String>, Option<String>, bool) {
+    ("pending".into(), None, None, false)
+}
+
+// Given a pending proposal card and a paired browser
+// When the owner answers without the owner's credentials (a bearer beside a valid cookie
+//   included), the CSRF header or one allowed Origin, with a malformed, unknown-field,
+//   duplicate-field or short binding body, an option the card does not offer, or a full but
+//   wrong binding, then with Activer, then again
+// Then only the paired owner's approval with the shown binding changes the row, once, to
+//   approved on the web and applied, with the workflow enabled at the proposed version; every
+//   other request is refused with its problem and leaves the card pending
+#[tokio::test]
+async fn the_owner_activates_a_proposal_from_its_card() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let card = host.propose("matin", "dates.hour(now) < 12").await;
+    let id = card["id"].as_str().unwrap().to_owned();
+    let binding = card["binding"].as_str().unwrap().to_owned();
+    let path = format!("/api/v1/cards/{id}/answer");
+    let bearer = format!("Bearer {TOKEN}");
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let approve = json!({"option": "approve", "binding": binding}).to_string();
+    let with_bearer = vec![
+        ("authorization", bearer.as_str()),
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
+    let wrong_csrf = vec![
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "yes"),
+        ("origin", ORIGIN),
+    ];
+    let no_origin = vec![("cookie", cookie.as_str()), ("x-assistant-request", "1")];
+    let two_origins = vec![
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+        ("origin", ORIGIN),
+    ];
+    let unknown_field =
+        json!({"option": "approve", "binding": binding, "surface": "telegram"}).to_string();
+    let duplicate = format!(r#"{{"option":"refuse","option":"approve","binding":"{binding}"}}"#);
+    let short = json!({"option": "approve", "binding": &binding[..8]}).to_string();
+    let upper = json!({"option": "approve", "binding": binding.to_uppercase()}).to_string();
+    let huge = json!({"option": "x".repeat(2000), "binding": binding}).to_string();
+    let other_option = json!({"option": "Activer", "binding": binding}).to_string();
+    let wrong = json!({"option": "approve", "binding": "0".repeat(64)}).to_string();
+    type Refusal<'a> = (Vec<(&'a str, &'a str)>, &'a str, StatusCode, &'a str);
+    let refusals: Vec<Refusal> = vec![
+        (
+            vec![],
+            &approve,
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+        ),
+        (with_bearer, &approve, StatusCode::FORBIDDEN, "owner_only"),
+        (no_csrf, &approve, StatusCode::FORBIDDEN, "csrf"),
+        (wrong_csrf, &approve, StatusCode::FORBIDDEN, "csrf"),
+        (no_origin, &approve, StatusCode::FORBIDDEN, "origin"),
+        (two_origins, &approve, StatusCode::FORBIDDEN, "origin"),
+        (owner.clone(), "", StatusCode::BAD_REQUEST, "malformed"),
+        (owner.clone(), "{", StatusCode::BAD_REQUEST, "malformed"),
+        (
+            owner.clone(),
+            &unknown_field,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (
+            owner.clone(),
+            &duplicate,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+        (owner.clone(), &short, StatusCode::BAD_REQUEST, "malformed"),
+        (owner.clone(), &upper, StatusCode::BAD_REQUEST, "malformed"),
+        (owner.clone(), &huge, StatusCode::BAD_REQUEST, "malformed"),
+        (
+            owner.clone(),
+            &other_option,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+        ),
+        (owner.clone(), &wrong, StatusCode::CONFLICT, "card_changed"),
+    ];
+    for (headers, body, status, code) in refusals {
+        assert_problem(host.send("POST", &path, body, &headers).await, status, code).await;
+        assert_eq!(card_row(&host, &id), pending(), "{code}");
+        assert_eq!(enabled_workflow(&host, "matin"), None, "{code}");
+    }
+    let done = host.send("POST", &path, &approve, &owner).await;
+    assert_eq!(done.status(), StatusCode::OK);
+    let body = json_body(done).await;
+    assert_eq!(
+        (
+            body["state"].as_str(),
+            body["answer"].as_str(),
+            body["surface"].as_str()
+        ),
+        (Some("approved"), Some("approve"), Some("web"))
+    );
+    let approved = (
+        "approved".to_owned(),
+        Some("approve".to_owned()),
+        Some("web".to_owned()),
+        true,
+    );
+    assert_eq!(card_row(&host, &id), approved);
+    assert_eq!(enabled_workflow(&host, "matin"), Some(1));
+    // A second click: who answered and how, nothing applied twice.
+    let again = assert_problem(
+        host.send("POST", &path, &approve, &owner).await,
+        StatusCode::CONFLICT,
+        "card_not_pending",
+    )
+    .await;
+    assert_eq!(
+        (
+            again["card"]["answer"].as_str(),
+            again["card"]["surface"].as_str()
+        ),
+        (Some("approve"), Some("web"))
+    );
+    assert_eq!(card_row(&host, &id), approved);
+    assert_problem(
+        host.send("POST", "/api/v1/cards/missing/answer", &approve, &owner)
+            .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+}
+
+// Given pending proposal cards
+// When the owner refuses one, answers a card a newer proposal replaced, and approves one whose
+//   workflow appeared since the proposal
+// Then the refusal is recorded with nothing activated, the replaced card names its replacement,
+//   and the stale card ends withdrawn with nothing applied
+#[tokio::test]
+async fn a_refusal_a_replaced_card_and_a_moved_base_apply_nothing() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let answer = |card: &Value, option: &str| {
+        (
+            format!("/api/v1/cards/{}/answer", card["id"].as_str().unwrap()),
+            json!({"option": option, "binding": card["binding"]}).to_string(),
+        )
+    };
+
+    let soir = host.propose("soir", "dates.hour(now) >= 18").await;
+    let (path, body) = answer(&soir, "refuse");
+    let refused = host.send("POST", &path, &body, &owner).await;
+    assert_eq!(refused.status(), StatusCode::OK);
+    assert_eq!(json_body(refused).await["state"], "refused");
+    let id = soir["id"].as_str().unwrap();
+    assert_eq!(
+        card_row(&host, id),
+        ("refused".into(), None, Some("web".into()), false)
+    );
+    assert_eq!(enabled_workflow(&host, "soir"), None);
+
+    let first = host.propose("midi", "dates.hour(now) < 12").await;
+    let second = host.propose("midi", "dates.hour(now) < 13").await;
+    let (path, body) = answer(&first, "approve");
+    let withdrawn = assert_problem(
+        host.send("POST", &path, &body, &owner).await,
+        StatusCode::CONFLICT,
+        "card_withdrawn",
+    )
+    .await;
+    assert_eq!(withdrawn["card"]["replaced_by"], second["id"]);
+    assert_eq!(enabled_workflow(&host, "midi"), None);
+
+    let stale = host.propose("nuit", "dates.hour(now) < 6").await;
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute(
+        "INSERT INTO workflow(id,mode,state,active_version) VALUES ('nuit','parallel','disabled',1)",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let (path, body) = answer(&stale, "approve");
+    assert_problem(
+        host.send("POST", &path, &body, &owner).await,
+        StatusCode::CONFLICT,
+        "stale_base",
+    )
+    .await;
+    let id = stale["id"].as_str().unwrap();
+    assert_eq!(card_row(&host, id), ("withdrawn".into(), None, None, false));
+    assert_eq!(enabled_workflow(&host, "nuit"), None);
+}
+
+// Given an approved proposal
+// When the host restarts before anything reads it
+// Then exactly one workflow is listed, enabled at the approved version
+#[tokio::test]
+async fn an_activation_survives_a_restart() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let card = host.propose("matin", "dates.hour(now) < 12").await;
+    let path = format!("/api/v1/cards/{}/answer", card["id"].as_str().unwrap());
+    let body = json!({"option": "approve", "binding": card["binding"]}).to_string();
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    assert_eq!(
+        host.send("POST", &path, &body, &owner).await.status(),
+        StatusCode::OK
+    );
+    let Host { dir, app, engine } = host;
+    drop(app);
+    engine.close();
+    let reopened = Engine::open(dir.path().join("engine.db")).unwrap();
+    let workflows = reopened
+        .workflows(&assistant_api::web::WorkflowQuery::default())
+        .unwrap();
+    let matin: Vec<_> = workflows.items.iter().filter(|w| w.id == "matin").collect();
+    assert_eq!(matin.len(), 1);
+    assert_eq!(
+        (matin[0].state.as_str(), matin[0].active_version),
+        ("enabled", Some(1))
+    );
 }

@@ -662,7 +662,7 @@ fn items(input: &Input<'_>) -> Result<Vec<Item>, Error> {
                 resource,
                 &input.cx.workspace,
                 input.agent,
-                bound_agent.as_deref(),
+                bound_agent.as_ref(),
             )
         })
     };
@@ -670,7 +670,7 @@ fn items(input: &Input<'_>) -> Result<Vec<Item>, Error> {
         action: action.to_owned(),
         resource,
         scope: match &bound_agent {
-            Some(key) => RuleScope::Agent(key.clone()),
+            Some(scope) => scope.clone(),
             None => RuleScope::Project(input.cx.workspace.clone()),
         },
     };
@@ -879,6 +879,8 @@ fn opaque_deny(input: &Input<'_>) -> Result<Option<Rule>, Error> {
                 crate::tools::resolved_path_key(path) == crate::tools::resolved_path_key(&workspace)
             }
             RuleScope::Agent(name) => name == input.agent,
+            // Saved for file calls only, and never consulted for a shell command.
+            RuleScope::AgentInWorkspace { .. } => false,
         }))
 }
 

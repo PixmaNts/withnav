@@ -881,6 +881,7 @@ fn scope_name(scope: &RuleScope) -> &'static str {
         RuleScope::Global => "global",
         RuleScope::Project(_) => "project",
         RuleScope::Agent(_) => "agent",
+        RuleScope::AgentInWorkspace { .. } => "this agent in this workspace",
     }
 }
 

@@ -2663,9 +2663,7 @@ async fn a_file_write_inside_the_root_may_be_allowed_always() {
     // Saved for the Coordinator in its root alone, never for whoever works there next.
     assert_eq!(
         saved[0].scope,
-        RuleScope::Agent(
-            withnav_harness::permission::rules::agent_in_workspace("coordinator", &root).unwrap()
-        ),
+        withnav_harness::permission::rules::agent_in_workspace("coordinator", &root).unwrap(),
         "{saved:?}"
     );
     let again = host

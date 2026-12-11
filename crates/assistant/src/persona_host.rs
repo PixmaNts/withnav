@@ -22,11 +22,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use assistant_engine::Engine;
 use withnav_harness::agent::definitions::{AgentDefinition, AgentId, Agents};
 use withnav_harness::agent::host::HostComposition;
 use withnav_harness::error::ServerError;
 use withnav_harness::provider::openai::ClientCache;
-use withnav_harness::session::{Service, SessionConfig, SessionId};
+use withnav_harness::session::{NoHooks, Service, SessionConfig, SessionHooks, SessionId};
 
 use crate::dirs::AssistantDirs;
 use crate::host::{HostError, PermissionAsk, answer_and_wait, send_and_wait};
@@ -77,9 +78,14 @@ pub struct PersonaHost {
 impl PersonaHost {
     /// Starts one service per persona over `<data>/personas/<persona>.db`. `model` overrides
     /// every persona's model; without it a persona uses the model `config.json` assigns to its
-    /// agent, then the default agent's (`assistant`).
-    pub fn start(dirs: &AssistantDirs, model: Option<String>) -> Result<Self, HostError> {
-        Self::start_only(dirs, model, &CONVERSATIONAL)
+    /// agent, then the default agent's (`assistant`). The Coordinator's engine tools work on
+    /// `engine`.
+    pub fn start(
+        dirs: &AssistantDirs,
+        model: Option<String>,
+        engine: &Engine,
+    ) -> Result<Self, HostError> {
+        Self::start_only(dirs, model, &CONVERSATIONAL, engine)
     }
 
     /// [`PersonaHost::start`] for `personas` alone: the others get no service, so nothing of
@@ -90,6 +96,7 @@ impl PersonaHost {
         dirs: &AssistantDirs,
         model: Option<String>,
         personas: &[Persona],
+        engine: &Engine,
     ) -> Result<Self, HostError> {
         dirs.create()?;
         let root = Self::history_dir(dirs);
@@ -107,11 +114,21 @@ impl PersonaHost {
         let cache = Arc::new(ClientCache::new());
         let mut services = BTreeMap::new();
         for &persona in personas {
+            // Only the Coordinator's sessions receive engine tools; another persona's service
+            // has no hook installing any, whatever its grants say.
+            let hooks: Arc<dyn SessionHooks> = if persona == Persona::Coordinator {
+                Arc::new(crate::engine_tools::EngineHooks::new(
+                    engine.clone(),
+                    &coordinator_workspace,
+                ))
+            } else {
+                Arc::new(NoHooks)
+            };
             services.insert(
                 persona.id(),
                 (
                     persona,
-                    start_persona(dirs, &root, persona, Arc::clone(&cache))?,
+                    start_persona(dirs, &root, persona, Arc::clone(&cache), hooks)?,
                 ),
             );
         }
@@ -214,26 +231,6 @@ impl PersonaHost {
             .ok_or_else(|| HostError::NotStarted(Box::new(HostError::StreamEnded)))
     }
 
-    /// Whether a turn of `persona` can call a tool whose effect a rerun could repeat: any tool
-    /// of its ceiling other than [`EFFECT_FREE_TOOLS`] (its MCP grants included, whether their
-    /// server is declared or not), or any MCP server its service runs. A persona without one
-    /// can be asked again after a crash; one with one cannot.
-    pub fn may_have_effects(&self, persona: Persona) -> bool {
-        let ceiling = match &service_composition(persona).tools {
-            withnav_harness::agent::host::ToolCeiling::Unbounded => return true,
-            withnav_harness::agent::host::ToolCeiling::Only(names)
-            | withnav_harness::agent::host::ToolCeiling::OnlyWithServers { names, .. } => {
-                names.clone()
-            }
-        };
-        ceiling
-            .iter()
-            .any(|t| !EFFECT_FREE_TOOLS.contains(&t.as_str()))
-            || self
-                .service(persona)
-                .is_none_or(|service| !service.mcp_status().servers.is_empty())
-    }
-
     /// The folder `persona`'s sessions work in. The Coordinator's holds its skills; the others
     /// share the assistant's workspace, which holds none.
     pub fn workspace(&self, persona: Persona) -> &std::path::Path {
@@ -259,17 +256,14 @@ fn start_persona(
     root: &std::path::Path,
     persona: Persona,
     cache: Arc<ClientCache>,
+    hooks: Arc<dyn SessionHooks>,
 ) -> Result<Service, HostError> {
     let config = SessionConfig {
         history_db: root.join(format!("{}.db", persona.id())),
         ..dirs.session_config()
     };
-    crate::persona_mcp::start_service(config, Some(persona), cache)
+    crate::persona_mcp::start_service(config, Some(persona), cache, hooks)
 }
-
-/// Tools whose call changes nothing anywhere: `skill` returns instructions shipped in the binary.
-/// Running one again repeats no effect.
-pub const EFFECT_FREE_TOOLS: [&str; 1] = ["skill"];
 
 /// The skills the Coordinator loads, by id, with their text. Embedded in the binary and written
 /// out at every start, so an upgrade replaces them and a local edit does not survive.
@@ -429,11 +423,12 @@ mod tests {
         }
     }
 
-    fn home() -> (tempfile::TempDir, AssistantDirs) {
+    fn home() -> (tempfile::TempDir, AssistantDirs, Engine) {
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
         dirs.create().unwrap();
-        (root, dirs)
+        let engine = Engine::open(dirs.engine_db()).unwrap();
+        (root, dirs, engine)
     }
 
     fn validations(
@@ -451,12 +446,12 @@ mod tests {
     //   exact content, and the shared workspace holds none
     #[tokio::test]
     async fn the_shipped_skill_is_installed_and_validated_for_the_coordinator_only() {
-        let (_root, dirs) = home();
+        let (_root, dirs, engine) = home();
         for _ in 0..2 {
-            let host = PersonaHost::start(&dirs, None).unwrap();
+            let host = PersonaHost::start(&dirs, None, &engine).unwrap();
             host.close().await;
         }
-        let host = PersonaHost::start(&dirs, None).unwrap();
+        let host = PersonaHost::start(&dirs, None, &engine).unwrap();
         let settings = withnav_harness::settings::load(&dirs.config_dir).unwrap();
         let roots = dirs.session_config().rules_roots;
         for persona in CONVERSATIONAL {
@@ -487,8 +482,8 @@ mod tests {
     //   validated skill, and closing the host drains it
     #[tokio::test]
     async fn starting_the_coordinator_alone_opens_nothing_of_the_other_personas() {
-        let (_root, dirs) = home();
-        let host = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator]).unwrap();
+        let (_root, dirs, engine) = home();
+        let host = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap();
         for persona in CONVERSATIONAL {
             assert_eq!(
                 host.service(persona).is_some(),
@@ -528,19 +523,22 @@ mod tests {
     // Then it refuses, and validates nothing
     #[tokio::test]
     async fn foreign_skill_content_refuses_the_start() {
-        let (_root, dirs) = home();
-        PersonaHost::start(&dirs, None).unwrap().close().await;
+        let (_root, dirs, engine) = home();
+        PersonaHost::start(&dirs, None, &engine)
+            .unwrap()
+            .close()
+            .await;
         let extra = dirs
             .data_dir
             .join("personas/coordinator/.agents/skills/workflow-authoring/extra.md");
         std::fs::write(&extra, "do something else").unwrap();
         assert!(matches!(
-            PersonaHost::start(&dirs, None),
+            PersonaHost::start(&dirs, None, &engine),
             Err(HostError::Skills(_))
         ));
         std::fs::remove_file(&extra).unwrap();
 
-        let (_root, dirs) = home();
+        let (_root, dirs, engine) = home();
         let other = dirs.data_dir.join("other-skills/rogue");
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(
@@ -554,7 +552,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            PersonaHost::start(&dirs, None),
+            PersonaHost::start(&dirs, None, &engine),
             Err(HostError::Skills(why)) if why.contains("rogue")
         ));
         assert!(validations(&dirs).is_empty());
@@ -565,13 +563,19 @@ mod tests {
     // Then the validation stays revoked
     #[tokio::test]
     async fn a_revoked_validation_is_not_renewed() {
-        let (_root, dirs) = home();
-        PersonaHost::start(&dirs, None).unwrap().close().await;
+        let (_root, dirs, engine) = home();
+        PersonaHost::start(&dirs, None, &engine)
+            .unwrap()
+            .close()
+            .await;
         let store =
             withnav_harness::permission::store::PermissionStore::open(&dirs.data_dir).unwrap();
         let id = validations(&dirs)[0].id;
         assert!(store.revoke_validation(id).unwrap());
-        PersonaHost::start(&dirs, None).unwrap().close().await;
+        PersonaHost::start(&dirs, None, &engine)
+            .unwrap()
+            .close()
+            .await;
         let all = validations(&dirs);
         assert_eq!(all.len(), 1);
         assert!(all[0].revoked_at.is_some());

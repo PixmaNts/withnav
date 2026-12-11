@@ -29,6 +29,8 @@ const PROBLEM: &str = "application/problem+json";
 struct Host {
     _root: tempfile::TempDir,
     dirs: AssistantDirs,
+    /// The engine the router and the Coordinator's tools share.
+    engine: Engine,
     personas: PersonaHost,
     app: Router,
     cookie: String,
@@ -39,35 +41,34 @@ fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
 }
 
-fn configure_provider(dirs: &AssistantDirs, base: &str) {
+/// The mock model at `base`; with `judged`, the same server is also the Instinct layer, so the
+/// permission flow's questions reach the scripted judge.
+fn configure_provider(dirs: &AssistantDirs, base: &str, judged: bool) {
     dirs.create().unwrap();
-    std::fs::write(
-        dirs.models_path(),
-        json!({
-            "providers": {"mock": {
-                "base_url": format!("{base}/v1"),
-                "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET",
-                "headers": {},
-                "connect_timeout_ms": 2000,
-                "request_timeout_ms": 20000
-            }},
-            "models": {"mock/mock-model": {
-                "provider": "mock",
-                "model": "mock-model",
-                "reasoning_history": "preserve",
-                "context_window": 128000,
-                "supports_tools": true
-            }}
-        })
-        .to_string(),
-    )
-    .unwrap();
-    std::fs::write(
-        dirs.config_dir.join("config.json"),
-        json!({"default_agent": profile::AGENT, "agents": {profile::AGENT: {"model": "mock/mock-model"}}})
-            .to_string(),
-    )
-    .unwrap();
+    let mut models = json!({
+        "providers": {"mock": {
+            "base_url": format!("{base}/v1"),
+            "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET",
+            "headers": {},
+            "connect_timeout_ms": 2000,
+            "request_timeout_ms": 20000
+        }},
+        "models": {"mock/mock-model": {
+            "provider": "mock",
+            "model": "mock-model",
+            "reasoning_history": "preserve",
+            "context_window": 128000,
+            "supports_tools": true
+        }}
+    });
+    let mut config = json!({"default_agent": profile::AGENT, "agents": {profile::AGENT: {"model": "mock/mock-model"}}});
+    if judged {
+        models["models"][support::INSTINCT_MODEL] =
+            json!({"provider": "mock", "model": "instinct", "api": "systemone"});
+        config["layers"] = json!({"instinct": support::INSTINCT_MODEL});
+    }
+    std::fs::write(dirs.models_path(), models.to_string()).unwrap();
+    std::fs::write(dirs.config_dir.join("config.json"), config.to_string()).unwrap();
     withnav_harness::provider::auth::set_key(&dirs.config_dir, "mock", "test-key").unwrap();
 }
 
@@ -96,7 +97,7 @@ impl Host {
 
     /// A host whose model is served at `base`; `provider` records what reached the mock.
     async fn with_provider(provider: MockServer, base: &str) -> Self {
-        Self::serving(provider, base, &[Persona::Coordinator], None, None).await
+        Self::serving(provider, base, &[Persona::Coordinator], None, None, false).await
     }
 
     /// A host serving `personas`, with `declarations` as its `persona-mcp.json` and
@@ -107,10 +108,11 @@ impl Host {
         personas: &[Persona],
         declarations: Option<Value>,
         global_mcp: Option<Value>,
+        judged: bool,
     ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
-        configure_provider(&dirs, base);
+        configure_provider(&dirs, base, judged);
         if let Some(global_mcp) = global_mcp {
             let mut settings = withnav_harness::settings::load(&dirs.config_dir).unwrap();
             settings.set_dotted("mcp", global_mcp);
@@ -127,18 +129,19 @@ impl Host {
         std::fs::write(demo::marker(&engine_db), "demo\n").unwrap();
         demo::seed(&engine_db, SystemTime::now()).await.unwrap();
         let engine = Engine::open(&engine_db).unwrap();
-        let personas = PersonaHost::start_only(&dirs, None, personas).unwrap();
+        let personas = PersonaHost::start_only(&dirs, None, personas, &engine).unwrap();
         let conversations = Conversations::from_host(&personas);
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine, dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
             .with_conversations(conversations);
         let mut host = Self {
             _root: root,
             dirs,
+            engine,
             personas,
             app: router(state),
             cookie: String::new(),
@@ -168,13 +171,14 @@ impl Host {
         let Self {
             _root,
             dirs,
+            engine: old_engine,
             personas: old,
             cookie,
             provider,
             app,
         } = self;
-        // The router holds engine.db open; the restart opens it again.
-        drop((app, old));
+        // The router and the Coordinator's tools hold engine.db open; the restart opens it again.
+        drop((app, old, old_engine));
         // The engine's writer thread lets go of engine.db's lock once it has drained.
         let mut engine = Engine::open(dirs.data_dir.join("engine.db"));
         for _ in 0..100 {
@@ -185,17 +189,18 @@ impl Host {
             engine = Engine::open(dirs.data_dir.join("engine.db"));
         }
         let engine = engine.unwrap();
-        let personas = PersonaHost::start_only(&dirs, None, personas).unwrap();
+        let personas = PersonaHost::start_only(&dirs, None, personas, &engine).unwrap();
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
-        let state = HostState::new(engine, dirs.browser_db(), TOKEN.into(), &config)
+        let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
             .with_conversations(Conversations::from_host(&personas));
         Self {
             _root,
             dirs,
+            engine,
             app: router(state),
             personas,
             cookie,
@@ -1167,6 +1172,7 @@ async fn persona_host(mcp: &MockServer, marker: &std::path::Path) -> Host {
         &[Persona::Coordinator, Persona::Shopper],
         Some(support::declaration(mcp)),
         Some(global),
+        false,
     )
     .await;
     for (persona, servers) in [
@@ -1331,7 +1337,14 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
     let tools = json_body(host.read("/api/v1/personas/coordinator/tools").await).await;
     assert_eq!(
         tools,
-        json!({"persona": "coordinator", "tools": [{"name": "skill", "kind": "native"}]})
+        json!({"persona": "coordinator", "tools": [
+            {"name": "skill", "kind": "native"},
+            {"name": "tasks_read", "kind": "native"},
+            {"name": "workflows_read", "kind": "native"},
+            {"name": "runs_read", "kind": "native"},
+            {"name": "cards_read", "kind": "native"},
+            {"name": "task_create", "kind": "native"}
+        ]})
     );
     let bearer = format!("Bearer {TOKEN}");
     let response = host
@@ -1561,7 +1574,7 @@ async fn only_the_shopper_runs_its_granted_search() {
         let expected: &[&str] = if system.contains("compare shopping") {
             &[SEARCH_WIRE]
         } else {
-            &["skill"]
+            &COORDINATOR_OFFERED
         };
         assert_eq!(offered, expected, "{system}");
     }
@@ -1653,7 +1666,7 @@ async fn a_missing_or_program_declaration_runs_nothing() {
     .unwrap();
     host.personas.close().await;
     assert!(matches!(
-        PersonaHost::start_only(&host.dirs, None, &[Persona::Coordinator]),
+        PersonaHost::start_only(&host.dirs, None, &[Persona::Coordinator], &host.engine),
         Err(assistant::HostError::PersonaMcp(_))
     ));
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1755,3 +1768,14 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
     assert!(support::offered(&requests[requests.len() - 2]).is_empty());
     host.personas.close().await;
 }
+
+/// What the Coordinator's model is offered, in the registry's order: its skill and the engine's
+/// four reads and one write.
+const COORDINATOR_OFFERED: [&str; 6] = [
+    "cards_read",
+    "runs_read",
+    "skill",
+    "task_create",
+    "tasks_read",
+    "workflows_read",
+];

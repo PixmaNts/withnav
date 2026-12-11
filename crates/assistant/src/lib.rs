@@ -9,7 +9,8 @@
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
 //! - [`persona_host`], [`persona_mcp`], [`personas`]: the Coordinator, Budget, Ops and Shopper,
-//!   each in its own session service.
+//!   each in its own session service; [`engine_tools`]: the Coordinator's reads of the engine
+//!   and its task creation.
 //! - [`mail`], [`mailbox`]: the read-only mail connectors (Thunderbird over MCP, a fixture
 //!   folder).
 
@@ -18,6 +19,7 @@ pub mod auth;
 pub mod decision_flows;
 pub mod demo_home;
 pub mod dirs;
+pub mod engine_tools;
 pub mod host;
 pub mod mail;
 pub mod mailbox;

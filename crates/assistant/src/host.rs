@@ -254,6 +254,7 @@ impl Assistant {
             dirs.session_config(),
             None,
             Arc::new(ClientCache::new()),
+            Arc::new(withnav_harness::session::NoHooks),
         )?;
         Ok(Self { dirs, service })
     }

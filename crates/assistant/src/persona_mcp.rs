@@ -17,7 +17,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use withnav_harness::mcp::config::ToolScope;
 use withnav_harness::provider::openai::ClientCache;
-use withnav_harness::session::{NoHooks, Service, SessionConfig};
+use withnav_harness::session::{Service, SessionConfig, SessionHooks};
 
 use crate::personas::{McpGrant, Persona};
 use crate::{HostError, profile};
@@ -125,8 +125,9 @@ fn declarations(text: &str) -> Result<serde_json::Map<String, Value>, String> {
 }
 
 /// Starts the service with a fixed persona roster and the tools that persona may use.
-/// The caller supplies the persona's own history database in `config`. `None` is the
-/// tool-less Assistant service (mail extraction and CLI).
+/// The caller supplies the persona's own history database in `config`, and in `hooks` the
+/// native tools its sessions receive (still bounded by the ceiling). `None` is the tool-less
+/// Assistant service (mail extraction and CLI).
 ///
 /// # Errors
 /// Refuses an invalid `persona-mcp.json` or a service that cannot open its history.
@@ -134,6 +135,7 @@ pub fn start_service(
     config: SessionConfig,
     persona: Option<Persona>,
     cache: Arc<ClientCache>,
+    hooks: Arc<dyn SessionHooks>,
 ) -> Result<Service, HostError> {
     // A persona's roster also names the default agent of the shared config.json, which every
     // service checks before starting a session; see `persona_host::service_composition`.
@@ -146,11 +148,7 @@ pub fn start_service(
         None => ToolScope::default(),
     };
     Ok(Service::with_composition_and_mcp(
-        config,
-        Arc::new(NoHooks),
-        host,
-        cache,
-        scope,
+        config, hooks, host, cache, scope,
     )?)
 }
 

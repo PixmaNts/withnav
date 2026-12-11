@@ -29,7 +29,7 @@ pub async fn serve(
     let engine = Engine::open(dirs.engine_db())?;
     // Each persona with its own conversation database, composition and granted MCP servers;
     // the model `config.json` assigns to its agent unless a conversation picks one.
-    let personas = PersonaHost::start(&dirs, None)?;
+    let personas = PersonaHost::start(&dirs, None, &engine)?;
     let conversations = Conversations::from_host(&personas);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.

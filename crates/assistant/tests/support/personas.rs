@@ -133,13 +133,48 @@ pub fn call_tool(name: &str, arguments: &Value) -> ResponseTemplate {
 }
 
 /// A model that, for an owner message `call <tool> <argument>`, calls `<tool>` once with
-/// `{"text": <argument>}` (`{"command": ...}` for bash, `{"name": ...}` for skill), then answers `done` once the call's
-/// result is back. Any other message is answered `done`.
+/// `{"text": <argument>}` (`{"command": ...}` for bash, `{"name": ...}` for skill, the argument
+/// itself when it is a JSON object), then answers `done` once the call's result is back. Any
+/// other message is answered `done`.
 pub async fn scripted_model() -> MockServer {
+    scripted_model_judging(None).await
+}
+
+/// The permission flow's scripted judge: what it answers to `requested` and `read_only`; every
+/// other question (credentials, external effect, self-advocating prose...) is answered 0.
+#[derive(Clone, Copy, Debug)]
+pub struct Judge {
+    pub requested: f64,
+    pub read_only: f64,
+}
+
+/// The `config.json` and `models.json` entries that make `judge`'s answers the permission
+/// flow's: an Instinct layer on the scripted model's own server.
+pub const INSTINCT_MODEL: &str = "mock/instinct";
+
+/// [`scripted_model`] that also answers the System One endpoint as `judge` says.
+pub async fn scripted_model_judging(judge: Option<Judge>) -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(|request: &wiremock::Request| {
+        .respond_with(move |request: &wiremock::Request| {
             let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            if request.url.path().ends_with("/systemone") {
+                let judge = judge.expect("no judge was configured");
+                let answers: serde_json::Map<String, Value> = body["questions"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(id, _)| {
+                        let noul = match id.as_str() {
+                            "requested" => judge.requested,
+                            "read_only" => judge.read_only,
+                            _ => 0.0,
+                        };
+                        (id.clone(), json!({"type": "noul", "noul": noul}))
+                    })
+                    .collect();
+                return ResponseTemplate::new(200).set_body_json(json!({"answers": answers}));
+            }
             let messages = body["messages"].as_array().cloned().unwrap_or_default();
             let Some(last_user) = messages.iter().rposition(|m| m["role"] == "user") else {
                 return text("done");
@@ -168,7 +203,10 @@ pub async fn scripted_model() -> MockServer {
             let arguments = match tool {
                 "bash" => json!({"command": argument}),
                 "skill" => json!({"name": argument}),
-                _ => json!({"text": argument}),
+                _ => match serde_json::from_str::<Value>(argument) {
+                    Ok(object @ Value::Object(_)) => object,
+                    _ => json!({"text": argument}),
+                },
             };
             call_tool(tool, &arguments)
         })
@@ -184,7 +222,7 @@ pub async fn model_requests(server: &MockServer) -> Vec<Value> {
         .await
         .unwrap_or_default()
         .iter()
-        .filter(|r| r.method.as_str() == "POST")
+        .filter(|r| r.method.as_str() == "POST" && !r.url.path().ends_with("/systemone"))
         .filter_map(|r| serde_json::from_slice(&r.body).ok())
         .collect()
 }

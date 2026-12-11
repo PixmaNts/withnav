@@ -80,9 +80,17 @@ pub struct PersonaPolicy {
     pub mcp: &'static [McpGrant],
 }
 
-/// The Coordinator may load its instruction skills (workflow authoring). Loading a skill only
-/// returns text; no other persona may load one.
-const COORDINATOR_TOOLS: &[&str] = &["skill"];
+/// The Coordinator may load its instruction skills (workflow authoring), read the engine's
+/// tasks, workflows, runs and cards, and create a task ([`crate::engine_tools`]). Loading a skill
+/// only returns text; no other persona may load one or reach the engine.
+const COORDINATOR_TOOLS: &[&str] = &[
+    "skill",
+    crate::engine_tools::TASKS_READ,
+    crate::engine_tools::WORKFLOWS_READ,
+    crate::engine_tools::RUNS_READ,
+    crate::engine_tools::CARDS_READ,
+    crate::engine_tools::TASK_CREATE,
+];
 const BUDGET_TOOLS: &[&str] = &[];
 const OPS_TOOLS: &[&str] = &[];
 const SHOPPER_TOOLS: &[&str] = &[];
@@ -99,7 +107,7 @@ pub const PERSONAS: [PersonaPolicy; 5] = [
         persona: Persona::Coordinator,
         mandate: Mandate::Coordinate,
         agent_id: "coordinator",
-        contract: "Coordinate the owner's requests, identify dependencies and ask before consequential action. Never claim an action was performed.",
+        contract: "Coordinate the owner's requests, identify dependencies and ask before consequential action. Read the engine's tasks, workflows, runs and cards with your read tools instead of guessing them. Create a task with task_create only when the owner asks for one. Never claim an action was performed unless a tool result says it was: say a task was created only when task_create's result shows it.",
         tools: COORDINATOR_TOOLS,
         mcp: &[],
     },
@@ -266,7 +274,14 @@ mod tests {
             assert!(agents.get(policy.agent_id).is_some());
             assert_eq!(host.contract.as_ref(), policy.contract);
             let expected: &[&str] = if persona == Persona::Coordinator {
-                &["skill"]
+                &[
+                    "skill",
+                    "tasks_read",
+                    "workflows_read",
+                    "runs_read",
+                    "cards_read",
+                    "task_create",
+                ]
             } else {
                 &[]
             };

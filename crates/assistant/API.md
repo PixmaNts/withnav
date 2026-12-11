@@ -25,18 +25,20 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/workflows/{id}` | Read | one workflow with its active version's hash, graph and declared outputs |
 | `GET /api/v1/runs?workflow=&state=&cursor=&limit=` | Read | a page of runs |
 | `GET /api/v1/runs/{id}` | Read | one run with its path, outputs and effects |
-| `GET /api/v1/models` | Read | the model catalogue, as `nav`'s `GET /v1/models` |
-| `GET /api/v1/conversations` | Read | the Coordinator's root conversations, newest activity first, as `nav`'s list rows |
-| `POST /api/v1/conversations` | Owner | `{"model"?, "variant"?}` starts one, `{"resume": "<id>"}` resumes a stopped one under its id; `{session_id, root_actor_id, actor_state}` |
-| `GET /api/v1/conversations/{id}` | Read | its state and selection, as `nav`'s `GET /v1/sessions/{id}` |
-| `DELETE /api/v1/conversations/{id}` | Owner | `204`; stops and deletes it with its child sessions |
-| `POST /api/v1/conversations/{id}/messages` | Owner | `{"content": [text blocks, at most one {"type": "skill", "name"}], "mode"?, "answer"?}`; `{command_id, accepted, actor_state}` once recorded, never waiting for the reply |
-| `POST /api/v1/conversations/{id}/stop` | Owner | `{"accepted": true, "actor_state": "stopped"}`; resume it to continue |
-| `POST /api/v1/conversations/{id}/model` | Owner | `{"model": "<alias>"}` or `{"variant": "<name>" \| null}`; the session operation's `{operation_id, ok: true, data?}`, or `409 selection_refused` with the harness's reason when it refused the choice |
-| `POST /api/v1/conversations/{id}/permissions/{request_id}` | Owner | the answer to a `permission.requested`, `nav`'s body; `{"accepted": true}` |
-| `GET /api/v1/conversations/{id}/events` | Read | `text/event-stream` of the conversation's events, `nav`'s framing |
-| `GET /api/v1/conversations/{id}/skills` | Read | `{skills: [{name, description}]}` a message may name |
-| `GET /api/v1/conversations/{id}/context` | Read | the estimate of the next request's context |
+| `GET /api/v1/personas` | Read | `{"personas": [{"id"}]}`: the personas served, in roster order (`coordinator`, `budget`, `ops`, `shopper`) |
+| `GET /api/v1/personas/{persona}/tools` | Read | `{persona, tools: [{name, kind, server?, tool?, server_state?}]}`: its seeded grants as the model names them; for an MCP grant, its server and original tool name and the server's state (`ready`, `starting`, `failed`, `disabled`, or `not_declared`: granted but unavailable). Reads no conversation |
+| `GET /api/v1/personas/{persona}/models` | Read | the model catalogue, as `nav`'s `GET /v1/models` |
+| `GET /api/v1/personas/{persona}/conversations` | Read | the persona's root conversations, newest activity first, as `nav`'s list rows |
+| `POST /api/v1/personas/{persona}/conversations` | Owner | `{"model"?, "variant"?}` starts one, `{"resume": "<id>"}` resumes a stopped one under its id; `{session_id, root_actor_id, actor_state}` |
+| `GET /api/v1/personas/{persona}/conversations/{id}` | Read | its state and selection, as `nav`'s `GET /v1/sessions/{id}` |
+| `DELETE /api/v1/personas/{persona}/conversations/{id}` | Owner | `204`; stops and deletes it with its child sessions |
+| `POST /api/v1/personas/{persona}/conversations/{id}/messages` | Owner | `{"content": [text blocks, at most one {"type": "skill", "name"}], "mode"?, "answer"?}`; `{command_id, accepted, actor_state}` once recorded, never waiting for the reply |
+| `POST /api/v1/personas/{persona}/conversations/{id}/stop` | Owner | `{"accepted": true, "actor_state": "stopped"}`; resume it to continue |
+| `POST /api/v1/personas/{persona}/conversations/{id}/model` | Owner | `{"model": "<alias>"}` or `{"variant": "<name>" \| null}`; the session operation's `{operation_id, ok: true, data?}`, or `409 selection_refused` with the harness's reason when it refused the choice |
+| `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}` | Owner | the answer to a `permission.requested`, `nav`'s body; `{"accepted": true}` |
+| `GET /api/v1/personas/{persona}/conversations/{id}/events` | Read | `text/event-stream` of the conversation's events, `nav`'s framing |
+| `GET /api/v1/personas/{persona}/conversations/{id}/skills` | Read | `{skills: [{name, description}]}` a message may name |
+| `GET /api/v1/personas/{persona}/conversations/{id}/context` | Read | the estimate of the next request's context |
 
 - **Public**: no credential; at most 120 requests per minute per client address
   (`429 rate_limited` with `Retry-After`).
@@ -98,14 +100,17 @@ in commit order: `node_id`, `iteration`, `duration_ms`; never a node's input or 
 `effects` (`node_id`, `iteration`, `attempt`, `class`, `state`). An empty `effects` means nothing
 left the assistant.
 
-**Conversations** are the owner's conversations with the Coordinator, served by the
-Coordinator's own session service (`data/personas/coordinator.db`) in its own workspace
-(`data/personas/coordinator`). They behave as `nav web`'s sessions and use the same code
-(`withnav-session-http`); only security differs:
+**Conversations** are the owner's conversations with a persona, each persona served by its
+own session service (`data/personas/<persona>.db`) in its own workspace (the Coordinator's
+`data/personas/coordinator`, the others the assistant's workspace). They behave as `nav web`'s
+sessions and use the same code (`withnav-session-http`); only security differs:
 
-- The workspace and the agent (`coordinator`) are fixed by the server; no body names them. A
-  session outside that workspace, or with a parent, answers `404 not_found` on every route, as
-  if it did not exist, and is not listed.
+- `{persona}` picks one of the personas the host serves; mail extraction, the `assistant`
+  alias or any other name is `404 not_found`. The workspace and the agent (the persona's) are
+  fixed by the server; no body names them, and a conversation keeps its persona (nav switches
+  agents inside one session; here each persona's tools are its service's). A conversation of
+  another persona, a session outside the workspace, or one with a parent answers
+  `404 not_found` on every route, as if it did not exist, and is not listed.
 - The sender of a message is the server's (`user:http`); its `content` is text blocks and at
   most one skill the conversation lists (an unknown skill is refused before anything is sent),
   plus an optional `answer` to an `ask`; `mode` is `next-turn` (default), `steer` or

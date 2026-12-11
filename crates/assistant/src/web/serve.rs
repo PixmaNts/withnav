@@ -1,5 +1,5 @@
-//! `assistant serve`: the engine host and the Coordinator's conversations on one listener,
-//! until SIGINT or SIGTERM.
+//! `assistant serve`: the engine host and the personas' conversations on one listener, until
+//! SIGINT or SIGTERM.
 
 use std::net::SocketAddr;
 
@@ -8,12 +8,11 @@ use assistant_engine::Engine;
 use super::{Conversations, HostConfig, HostState, router};
 use crate::AssistantDirs;
 use crate::persona_host::PersonaHost;
-use crate::personas::Persona;
 
-/// Open engine.db (creating or upgrading it), start the Coordinator's session service, and
-/// serve the web app and API on `listen`. The read-only bearer token comes from
-/// `ASSISTANT_TOKEN`. On a signal, the Coordinator's sessions are closed first (each ends its
-/// event stream), then the listener drains.
+/// Open engine.db (creating or upgrading it), start one session service per conversational
+/// persona, and serve the web app and API on `listen`. The read-only bearer token comes from
+/// `ASSISTANT_TOKEN`. On a signal, the personas' sessions are closed first (each ends its event
+/// stream), then the listener drains.
 pub async fn serve(
     dirs: AssistantDirs,
     listen: SocketAddr,
@@ -28,17 +27,10 @@ pub async fn serve(
     // path had become in between.
     dirs.check_apart_from_withnav()?;
     let engine = Engine::open(dirs.engine_db())?;
-    // The Coordinator alone: its own conversation database, workspace, shipped skill and
-    // composition; the model `config.json` assigns to its agent unless a conversation picks one.
-    let personas = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator])?;
-    let coordinator = personas
-        .service(Persona::Coordinator)
-        .expect("the Coordinator was started")
-        .clone();
-    let conversations = Conversations::new(
-        coordinator,
-        personas.workspace(Persona::Coordinator).to_path_buf(),
-    );
+    // Each persona with its own conversation database, composition and granted MCP servers;
+    // the model `config.json` assigns to its agent unless a conversation picks one.
+    let personas = PersonaHost::start(&dirs, None)?;
+    let conversations = Conversations::from_host(&personas);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
     let config = HostConfig {

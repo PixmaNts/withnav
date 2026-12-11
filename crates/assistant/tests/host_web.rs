@@ -142,22 +142,64 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/workflows/{id}", Class::Read),
         ("GET", "/api/v1/runs", Class::Read),
         ("GET", "/api/v1/runs/{id}", Class::Read),
-        ("GET", "/api/v1/models", Class::Read),
-        ("GET", "/api/v1/conversations", Class::Read),
-        ("POST", "/api/v1/conversations", Class::Owner),
-        ("GET", "/api/v1/conversations/{id}", Class::Read),
-        ("DELETE", "/api/v1/conversations/{id}", Class::Owner),
-        ("POST", "/api/v1/conversations/{id}/messages", Class::Owner),
-        ("POST", "/api/v1/conversations/{id}/stop", Class::Owner),
-        ("POST", "/api/v1/conversations/{id}/model", Class::Owner),
+        ("GET", "/api/v1/personas", Class::Read),
+        ("GET", "/api/v1/personas/{persona}/tools", Class::Read),
+        ("GET", "/api/v1/personas/{persona}/models", Class::Read),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations",
+            Class::Read,
+        ),
         (
             "POST",
-            "/api/v1/conversations/{id}/permissions/{request_id}",
+            "/api/v1/personas/{persona}/conversations",
             Class::Owner,
         ),
-        ("GET", "/api/v1/conversations/{id}/events", Class::Read),
-        ("GET", "/api/v1/conversations/{id}/skills", Class::Read),
-        ("GET", "/api/v1/conversations/{id}/context", Class::Read),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations/{id}",
+            Class::Read,
+        ),
+        (
+            "DELETE",
+            "/api/v1/personas/{persona}/conversations/{id}",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/personas/{persona}/conversations/{id}/messages",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/personas/{persona}/conversations/{id}/stop",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/personas/{persona}/conversations/{id}/model",
+            Class::Owner,
+        ),
+        (
+            "POST",
+            "/api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}",
+            Class::Owner,
+        ),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations/{id}/events",
+            Class::Read,
+        ),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations/{id}/skills",
+            Class::Read,
+        ),
+        (
+            "GET",
+            "/api/v1/personas/{persona}/conversations/{id}/context",
+            Class::Read,
+        ),
     ]
     .map(|(method, path, class)| Route {
         method,
@@ -196,7 +238,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/commands"),
         (
             "POST",
-            "/api/v1/conversations/01J00000000000000000000000/commands",
+            "/api/v1/personas/coordinator/conversations/01J00000000000000000000000/commands",
         ),
         (
             "POST",
@@ -210,6 +252,16 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/coordinator/connect"),
         ("GET", "/v1/sessions"),
         ("PUT", "/api/v1/conversations/01J00000000000000000000000"),
+        // The conversations live under their persona; the unscoped routes are gone.
+        ("GET", "/api/v1/conversations"),
+        ("POST", "/api/v1/conversations"),
+        ("GET", "/api/v1/conversations/01J00000000000000000000000"),
+        ("GET", "/api/v1/models"),
+        (
+            "POST",
+            "/api/v1/personas/coordinator/conversations/01J00000000000000000000000/bypass",
+        ),
+        ("POST", "/api/v1/personas/coordinator/tools"),
     ] {
         let response = host.send(method, path, "", &[("cookie", &cookie)]).await;
         assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;

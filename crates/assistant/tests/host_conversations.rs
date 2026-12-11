@@ -96,18 +96,32 @@ impl Host {
 
     /// A host whose model is served at `base`; `provider` records what reached the mock.
     async fn with_provider(provider: MockServer, base: &str) -> Self {
+        Self::serving(provider, base, &[Persona::Coordinator], None).await
+    }
+
+    /// A host serving `personas`, with `declarations` as its `persona-mcp.json`.
+    async fn serving(
+        provider: MockServer,
+        base: &str,
+        personas: &[Persona],
+        declarations: Option<Value>,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
         configure_provider(&dirs, base);
+        if let Some(declarations) = declarations {
+            std::fs::write(
+                dirs.config_dir.join("persona-mcp.json"),
+                declarations.to_string(),
+            )
+            .unwrap();
+        }
         let engine_db = dirs.data_dir.join("engine.db");
         std::fs::write(demo::marker(&engine_db), "demo\n").unwrap();
         demo::seed(&engine_db, SystemTime::now()).await.unwrap();
         let engine = Engine::open(&engine_db).unwrap();
-        let personas = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator]).unwrap();
-        let conversations = Conversations::new(
-            personas.service(Persona::Coordinator).unwrap().clone(),
-            personas.workspace(Persona::Coordinator).to_path_buf(),
-        );
+        let personas = PersonaHost::start_only(&dirs, None, personas).unwrap();
+        let conversations = Conversations::from_host(&personas);
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
@@ -186,7 +200,9 @@ impl Host {
     }
 
     async fn create(&self, body: Value) -> String {
-        let response = self.owner("POST", "/api/v1/conversations", body).await;
+        let response = self
+            .owner("POST", "/api/v1/personas/coordinator/conversations", body)
+            .await;
         let status = response.status();
         let body = json_body(response).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -197,7 +213,7 @@ impl Host {
     async fn say(&self, id: &str, text: &str) -> Response {
         self.owner(
             "POST",
-            &format!("/api/v1/conversations/{id}/messages"),
+            &format!("/api/v1/personas/coordinator/conversations/{id}/messages"),
             json!({"content": [{"type": "text", "text": text}]}),
         )
         .await
@@ -210,6 +226,17 @@ impl Host {
         cursor: Option<u64>,
         until: impl Fn(&Frame) -> bool,
     ) -> Vec<Frame> {
+        self.frames_of("coordinator", id, cursor, until).await
+    }
+
+    /// [`Host::frames`] of `persona`'s conversation `id`.
+    async fn frames_of(
+        &self,
+        persona: &str,
+        id: &str,
+        cursor: Option<u64>,
+        until: impl Fn(&Frame) -> bool,
+    ) -> Vec<Frame> {
         let cursor = cursor.map(|c| c.to_string());
         let mut headers = vec![("cookie", self.cookie.as_str())];
         if let Some(cursor) = &cursor {
@@ -218,7 +245,7 @@ impl Host {
         let response = self
             .send(
                 "GET",
-                &format!("/api/v1/conversations/{id}/events"),
+                &format!("/api/v1/personas/{persona}/conversations/{id}/events"),
                 "",
                 &headers,
             )
@@ -322,22 +349,32 @@ async fn provider_turns(server: &MockServer) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_conversation_runs_and_reconnects_like_nav() {
     let host = Host::new().await;
-    let listed = json_body(host.read("/api/v1/conversations").await).await;
+    let listed = json_body(
+        host.read("/api/v1/personas/coordinator/conversations")
+            .await,
+    )
+    .await;
     assert_eq!(listed, json!({"sessions": []}));
 
-    let models = json_body(host.read("/api/v1/models").await).await;
+    let models = json_body(host.read("/api/v1/personas/coordinator/models").await).await;
     assert_eq!(models["models"][0]["name"], "mock/mock-model");
 
     let id = host.create(json!({})).await;
-    let summary = json_body(host.read(&format!("/api/v1/conversations/{id}")).await).await;
+    let summary = json_body(
+        host.read(&format!("/api/v1/personas/coordinator/conversations/{id}"))
+            .await,
+    )
+    .await;
     assert_eq!(summary["agent"], "coordinator");
     assert_eq!(
         summary["workspace"],
         json!(host.personas.workspace(Persona::Coordinator))
     );
     let skills = json_body(
-        host.read(&format!("/api/v1/conversations/{id}/skills"))
-            .await,
+        host.read(&format!(
+            "/api/v1/personas/coordinator/conversations/{id}/skills"
+        ))
+        .await,
     )
     .await;
     assert_eq!(
@@ -345,7 +382,9 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
         "{skills}"
     );
     let context = host
-        .read(&format!("/api/v1/conversations/{id}/context"))
+        .read(&format!(
+            "/api/v1/personas/coordinator/conversations/{id}/context"
+        ))
         .await;
     assert_eq!(context.status(), StatusCode::OK);
 
@@ -374,7 +413,7 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
     let stopped = host
         .owner(
             "POST",
-            &format!("/api/v1/conversations/{id}/stop"),
+            &format!("/api/v1/personas/coordinator/conversations/{id}/stop"),
             json!({}),
         )
         .await;
@@ -406,13 +445,21 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
     )
     .await;
     assert_eq!(host.create(json!({"resume": id})).await, id);
-    let listed = json_body(host.read("/api/v1/conversations").await).await;
+    let listed = json_body(
+        host.read("/api/v1/personas/coordinator/conversations")
+            .await,
+    )
+    .await;
     assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
     assert_eq!(listed["sessions"][0]["id"], json!(id));
 
     // A second conversation lists first (newest activity), and deleting it leaves the first.
     let second = host.create(json!({"model": "mock/mock-model"})).await;
-    let listed = json_body(host.read("/api/v1/conversations").await).await;
+    let listed = json_body(
+        host.read("/api/v1/personas/coordinator/conversations")
+            .await,
+    )
+    .await;
     let ids: Vec<&str> = listed["sessions"]
         .as_array()
         .unwrap()
@@ -423,13 +470,16 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
     let deleted = host
         .owner(
             "DELETE",
-            &format!("/api/v1/conversations/{second}"),
+            &format!("/api/v1/personas/coordinator/conversations/{second}"),
             json!({}),
         )
         .await;
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
     assert_problem(
-        host.read(&format!("/api/v1/conversations/{second}")).await,
+        host.read(&format!(
+            "/api/v1/personas/coordinator/conversations/{second}"
+        ))
+        .await,
         StatusCode::NOT_FOUND,
         "not_found",
     )
@@ -483,53 +533,73 @@ async fn foreign_and_child_conversations_do_not_exist_here() {
     for id in [foreign.to_string(), child.to_string()] {
         let request = ulid::Ulid::generate();
         for response in [
-            host.read(&format!("/api/v1/conversations/{id}")).await,
-            host.read(&format!("/api/v1/conversations/{id}/events"))
+            host.read(&format!("/api/v1/personas/coordinator/conversations/{id}"))
                 .await,
-            host.read(&format!("/api/v1/conversations/{id}/skills"))
-                .await,
-            host.read(&format!("/api/v1/conversations/{id}/context"))
-                .await,
+            host.read(&format!(
+                "/api/v1/personas/coordinator/conversations/{id}/events"
+            ))
+            .await,
+            host.read(&format!(
+                "/api/v1/personas/coordinator/conversations/{id}/skills"
+            ))
+            .await,
+            host.read(&format!(
+                "/api/v1/personas/coordinator/conversations/{id}/context"
+            ))
+            .await,
             host.say(&id, "hello").await,
             host.owner(
                 "POST",
-                &format!("/api/v1/conversations/{id}/messages"),
+                &format!("/api/v1/personas/coordinator/conversations/{id}/messages"),
                 json!({"content": [], "answer": {"question_call_id": "q", "selected": [0]}}),
             )
             .await,
             host.owner(
                 "POST",
-                &format!("/api/v1/conversations/{id}/permissions/{request}"),
+                &format!("/api/v1/personas/coordinator/conversations/{id}/permissions/{request}"),
                 json!({"decision": "allow_once"}),
             )
             .await,
-            host.owner("POST", "/api/v1/conversations", json!({"resume": id}))
-                .await,
             host.owner(
                 "POST",
-                &format!("/api/v1/conversations/{id}/model"),
+                "/api/v1/personas/coordinator/conversations",
+                json!({"resume": id}),
+            )
+            .await,
+            host.owner(
+                "POST",
+                &format!("/api/v1/personas/coordinator/conversations/{id}/model"),
                 json!({"model": "mock/mock-model"}),
             )
             .await,
             host.owner(
                 "POST",
-                &format!("/api/v1/conversations/{id}/stop"),
+                &format!("/api/v1/personas/coordinator/conversations/{id}/stop"),
                 json!({}),
             )
             .await,
-            host.owner("DELETE", &format!("/api/v1/conversations/{id}"), json!({}))
-                .await,
+            host.owner(
+                "DELETE",
+                &format!("/api/v1/personas/coordinator/conversations/{id}"),
+                json!({}),
+            )
+            .await,
         ] {
             assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
         }
     }
     assert_problem(
-        host.read("/api/v1/conversations/not-an-id").await,
+        host.read("/api/v1/personas/coordinator/conversations/not-an-id")
+            .await,
         StatusCode::NOT_FOUND,
         "not_found",
     )
     .await;
-    let listed = json_body(host.read("/api/v1/conversations").await).await;
+    let listed = json_body(
+        host.read("/api/v1/personas/coordinator/conversations")
+            .await,
+    )
+    .await;
     let ids: Vec<&str> = listed["sessions"]
         .as_array()
         .unwrap()
@@ -556,7 +626,7 @@ async fn mutations_need_the_owner_and_a_typed_body() {
     let refused = host
         .send(
             "POST",
-            "/api/v1/conversations",
+            "/api/v1/personas/coordinator/conversations",
             "{}",
             &[
                 ("authorization", bearer.as_str()),
@@ -569,7 +639,7 @@ async fn mutations_need_the_owner_and_a_typed_body() {
     let no_csrf = host
         .send(
             "POST",
-            "/api/v1/conversations",
+            "/api/v1/personas/coordinator/conversations",
             "{}",
             &[("cookie", &host.cookie), ("origin", ORIGIN)],
         )
@@ -578,7 +648,7 @@ async fn mutations_need_the_owner_and_a_typed_body() {
     let no_origin = host
         .send(
             "POST",
-            "/api/v1/conversations",
+            "/api/v1/personas/coordinator/conversations",
             "{}",
             &[("cookie", &host.cookie), ("x-assistant-request", "1")],
         )
@@ -587,7 +657,7 @@ async fn mutations_need_the_owner_and_a_typed_body() {
     let read = host
         .send(
             "GET",
-            "/api/v1/conversations",
+            "/api/v1/personas/coordinator/conversations",
             "",
             &[("authorization", bearer.as_str())],
         )
@@ -602,7 +672,11 @@ async fn mutations_need_the_owner_and_a_typed_body() {
         json!({"resume": "01J00000000000000000000000", "model": "mock/mock-model"}),
     ] {
         let response = host
-            .owner("POST", "/api/v1/conversations", body.clone())
+            .owner(
+                "POST",
+                "/api/v1/personas/coordinator/conversations",
+                body.clone(),
+            )
             .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
     }
@@ -610,7 +684,7 @@ async fn mutations_need_the_owner_and_a_typed_body() {
     let bearer_send = host
         .send(
             "POST",
-            &format!("/api/v1/conversations/{id}/messages"),
+            &format!("/api/v1/personas/coordinator/conversations/{id}/messages"),
             &json!({"content": [{"type": "text", "text": "hi"}]}).to_string(),
             &[
                 ("authorization", bearer.as_str()),
@@ -620,7 +694,7 @@ async fn mutations_need_the_owner_and_a_typed_body() {
         )
         .await;
     assert_problem(bearer_send, StatusCode::FORBIDDEN, "owner_only").await;
-    let messages = format!("/api/v1/conversations/{id}/messages");
+    let messages = format!("/api/v1/personas/coordinator/conversations/{id}/messages");
     for body in [
         json!({"target_actor_id": "agent:other", "content": [{"type": "text", "text": "hi"}]}),
         json!({"content": [{"type": "image", "attachment_id": "x"}]}),
@@ -641,7 +715,7 @@ async fn mutations_need_the_owner_and_a_typed_body() {
         )
         .await;
     assert_eq!(unknown_skill.status(), StatusCode::BAD_REQUEST);
-    let model = format!("/api/v1/conversations/{id}/model");
+    let model = format!("/api/v1/personas/coordinator/conversations/{id}/model");
     for body in [
         json!({}),
         json!({"model": "a b"}),
@@ -683,7 +757,7 @@ async fn nested_unknown_fields_and_stray_bodies_are_refused_before_acting() {
     let host = Host::new().await;
     let id = host.create(json!({})).await;
     let before = stored_kinds(&host, &id).await;
-    let messages = format!("/api/v1/conversations/{id}/messages");
+    let messages = format!("/api/v1/personas/coordinator/conversations/{id}/messages");
     for body in [
         json!({"content": [{"type": "text", "text": "hi", "extra": true}]}),
         json!({"content": [{"type": "text", "text": "hi"}, {"type": "skill", "name": "workflow-authoring", "origin": "model"}]}),
@@ -694,8 +768,14 @@ async fn nested_unknown_fields_and_stray_bodies_are_refused_before_acting() {
         assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
     }
     for (method, path) in [
-        ("POST", format!("/api/v1/conversations/{id}/stop")),
-        ("DELETE", format!("/api/v1/conversations/{id}")),
+        (
+            "POST",
+            format!("/api/v1/personas/coordinator/conversations/{id}/stop"),
+        ),
+        (
+            "DELETE",
+            format!("/api/v1/personas/coordinator/conversations/{id}"),
+        ),
     ] {
         for body in [r#"{"force": true}"#, "not json", "[]"] {
             let response = host
@@ -718,7 +798,11 @@ async fn nested_unknown_fields_and_stray_bodies_are_refused_before_acting() {
             assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
         }
     }
-    let summary = json_body(host.read(&format!("/api/v1/conversations/{id}")).await).await;
+    let summary = json_body(
+        host.read(&format!("/api/v1/personas/coordinator/conversations/{id}"))
+            .await,
+    )
+    .await;
     assert_eq!(summary["actor_state"], "idle", "{summary}");
     assert_eq!(stored_kinds(&host, &id).await, before);
     assert_eq!(provider_turns(&host.provider).await, 0);
@@ -726,7 +810,7 @@ async fn nested_unknown_fields_and_stray_bodies_are_refused_before_acting() {
     let stopped = host
         .send(
             "POST",
-            &format!("/api/v1/conversations/{id}/stop"),
+            &format!("/api/v1/personas/coordinator/conversations/{id}/stop"),
             "",
             &[
                 ("cookie", &host.cookie),
@@ -737,7 +821,11 @@ async fn nested_unknown_fields_and_stray_bodies_are_refused_before_acting() {
         .await;
     assert_eq!(stopped.status(), StatusCode::OK);
     let deleted = host
-        .owner("DELETE", &format!("/api/v1/conversations/{id}"), json!({}))
+        .owner(
+            "DELETE",
+            &format!("/api/v1/personas/coordinator/conversations/{id}"),
+            json!({}),
+        )
         .await;
     assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
     host.personas.close().await;
@@ -752,7 +840,7 @@ async fn nested_unknown_fields_and_stray_bodies_are_refused_before_acting() {
 async fn a_refused_model_choice_is_a_conflict_problem() {
     let host = Host::new().await;
     let id = host.create(json!({})).await;
-    let model = format!("/api/v1/conversations/{id}/model");
+    let model = format!("/api/v1/personas/coordinator/conversations/{id}/model");
     for body in [
         json!({"model": "mock/absent-model"}),
         json!({"variant": "high"}),
@@ -947,7 +1035,7 @@ async fn a_permission_answer_is_bound_to_the_call_shown() {
     let sent = host
         .owner(
             "POST",
-            &format!("/api/v1/conversations/{id}/messages"),
+            &format!("/api/v1/personas/coordinator/conversations/{id}/messages"),
             json!({"content": [
                 {"type": "text", "text": "Écris un workflow."},
                 {"type": "skill", "name": "workflow-authoring"}
@@ -964,7 +1052,7 @@ async fn a_permission_answer_is_bound_to_the_call_shown() {
     let request = payload["request_id"].as_str().unwrap().to_owned();
     let digest = payload["call_digest"].as_str().unwrap().to_owned();
     let turn = payload["turn_id"].as_str().unwrap().to_owned();
-    let path = format!("/api/v1/conversations/{id}/permissions/{request}");
+    let path = format!("/api/v1/personas/coordinator/conversations/{id}/permissions/{request}");
 
     let foreign = json!({"decision": "allow_once", "call_digest": "0".repeat(64), "turn_id": turn});
     assert_problem(

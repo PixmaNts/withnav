@@ -1,15 +1,16 @@
-//! The owner's conversations with the Coordinator: `nav`'s session operations
-//! ([`withnav_session_http`]) over the Coordinator's own session service, limited to the
-//! Coordinator's workspace.
+//! The owner's conversations with the conversational personas: `nav`'s session operations
+//! ([`withnav_session_http`]) over each persona's own session service, under
+//! `/api/v1/personas/{persona}/`, limited to that persona's workspace.
 //!
-//! What differs from `nav` is security only: the workspace and the agent are fixed by the server
-//! (no client field names them), a conversation outside the workspace or with a parent answers
+//! What differs from `nav` is security only: the persona, its workspace and its agent are fixed
+//! by the server (no client field names them, the path only picks among the personas this host
+//! serves), a conversation of another persona, outside the workspace or with a parent answers
 //! `404 not_found` as if it did not exist, the sender is the server's, the model is chosen by a
 //! typed operation (no generic command, no bypass, no MCP call), and errors are RFC 9457
-//! problems.
+//! problems. Nav switches agents inside one session; here a conversation keeps its persona,
+//! since each persona's composition is its service's.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
@@ -18,7 +19,7 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, extract::Query};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 use withnav_harness::bus::command::ContentBlock;
 use withnav_harness::bus::event::ROOT_ACTOR_ID;
@@ -31,30 +32,55 @@ use withnav_session_http::request::{
 };
 
 use super::{Caller, HostState, problem};
-use crate::persona_host::OwnerText;
-use crate::personas::Persona;
+use crate::persona_host::{OwnerText, PersonaHost};
+use crate::personas::{CONVERSATIONAL, Persona};
 
-/// The Coordinator's session service and the one workspace its conversations run in.
+/// The personas this host serves, each with its session service and the one workspace its
+/// conversations run in.
 #[derive(Clone)]
 pub struct Conversations {
+    chats: std::sync::Arc<[Chat]>,
+}
+
+/// One persona's conversations.
+#[derive(Clone)]
+struct Chat {
+    persona: Persona,
     service: Service,
-    workspace: Arc<PathBuf>,
+    workspace: PathBuf,
 }
 
 impl Conversations {
-    pub fn new(service: Service, workspace: PathBuf) -> Self {
-        Self {
-            service,
-            workspace: Arc::new(workspace),
-        }
+    /// Every conversational persona `host` started, in roster order.
+    pub fn from_host(host: &PersonaHost) -> Self {
+        let chats = CONVERSATIONAL
+            .into_iter()
+            .filter_map(|persona| {
+                Some(Chat {
+                    persona,
+                    service: host.service(persona)?.clone(),
+                    workspace: host.workspace(persona).to_path_buf(),
+                })
+            })
+            .collect();
+        Self { chats }
     }
 
-    /// `id` when it names a root conversation of the Coordinator's workspace; any other id,
+    /// The served persona whose id is `id`; mail extraction, the `assistant` alias and a
+    /// persona this host did not start are unknown.
+    fn chat(&self, id: &str) -> Option<&Chat> {
+        let persona = Persona::conversational(id)?;
+        self.chats.iter().find(|chat| chat.persona == persona)
+    }
+}
+
+impl Chat {
+    /// `id` when it names a root conversation of this persona's workspace; any other id,
     /// stored or not, is unknown to this host.
     async fn reachable(&self, id: String) -> Result<Ulid, ServerError> {
         let id = parse_session_id(id)?;
         let summary = self.service.session_summary(id).await?;
-        if summary.parent_session_id.is_some() || Path::new(&summary.workspace) != *self.workspace {
+        if summary.parent_session_id.is_some() || Path::new(&summary.workspace) != self.workspace {
             return Err(ServerError::SessionNotFound(id.to_string()));
         }
         Ok(id)
@@ -78,6 +104,13 @@ fn conversations(state: &HostState) -> Result<&Conversations, Refused> {
             vec![],
         ))
     })
+}
+
+/// The persona the path names, among those served; any other is `404 not_found`.
+fn chat<'s>(state: &'s HostState, persona: &str) -> Result<&'s Chat, Refused> {
+    conversations(state)?
+        .chat(persona)
+        .ok_or_else(|| Box::new(problem::not_found()))
 }
 
 /// A session failure as a problem. Client mistakes carry their message; server faults are
@@ -146,8 +179,11 @@ fn body<T: serde::de::DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> 
     serde_json::from_slice(&body).map_err(|_| Box::new(problem::malformed()))
 }
 
-fn id(id: Result<UrlPath<String>, PathRejection>) -> Result<String, Refused> {
-    id.map(|UrlPath(id)| id)
+/// The path's parameters; an unreadable path is `404 not_found`.
+type Params<T> = Result<UrlPath<T>, PathRejection>;
+
+fn params<T>(raw: Params<T>) -> Result<T, Refused> {
+    raw.map(|UrlPath(params)| params)
         .map_err(|_| Box::new(problem::not_found()))
 }
 
@@ -169,9 +205,79 @@ macro_rules! try_response {
     };
 }
 
-/// `GET /api/v1/models`: the catalogue a conversation can choose from.
-pub(super) async fn models(State(state): State<HostState>) -> Response {
-    let chat = try_response!(conversations(&state));
+/// `GET /api/v1/personas`: the personas the owner can talk to here, in roster order.
+pub(super) async fn personas(State(state): State<HostState>) -> Response {
+    let chats = try_response!(conversations(&state));
+    #[derive(Serialize)]
+    struct Listed {
+        id: &'static str,
+    }
+    let personas: Vec<_> = chats
+        .chats
+        .iter()
+        .map(|chat| Listed {
+            id: chat.persona.id(),
+        })
+        .collect();
+    Json(serde_json::json!({ "personas": personas })).into_response()
+}
+
+/// One tool a persona is granted, as the model calls it.
+#[derive(Serialize)]
+struct GrantedTool {
+    name: String,
+    /// `native` or `mcp`.
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<&'static str>,
+    /// The tool's original name on its server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<&'static str>,
+    /// The server's state in this persona's service (`starting`, `ready`, `failed`,
+    /// `disabled`), or `not_declared` when `persona-mcp.json` does not declare it: the tool is
+    /// granted but unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_state: Option<String>,
+}
+
+/// `GET /api/v1/personas/{persona}/tools`: the tools the persona is granted, read from its
+/// seeded grants and its service's MCP status; no conversation is read or woken.
+pub(super) async fn tools(State(state): State<HostState>, raw: Params<String>) -> Response {
+    let persona = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
+    let policy = chat.persona.policy();
+    let status = chat.service.mcp_status();
+    let native = policy.tools.iter().map(|name| GrantedTool {
+        name: (*name).to_owned(),
+        kind: "native",
+        server: None,
+        tool: None,
+        server_state: None,
+    });
+    let mcp = policy.mcp.iter().map(|grant| GrantedTool {
+        name: grant.wire(),
+        kind: "mcp",
+        server: Some(grant.server),
+        tool: Some(grant.tool),
+        server_state: Some(
+            status
+                .servers
+                .iter()
+                .find(|server| server.server_id == grant.server)
+                .map_or_else(|| "not_declared".to_owned(), |server| server.state.clone()),
+        ),
+    });
+    Json(serde_json::json!({
+        "persona": chat.persona.id(),
+        "tools": native.chain(mcp).collect::<Vec<_>>(),
+    }))
+    .into_response()
+}
+
+/// `GET /api/v1/personas/{persona}/models`: the catalogue a conversation can choose from.
+pub(super) async fn models(State(state): State<HostState>, raw: Params<String>) -> Response {
+    let persona = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
     json(withnav_session_http::catalog::list_models(&chat.service, &chat.workspace).await)
 }
 
@@ -179,15 +285,18 @@ pub(super) async fn models(State(state): State<HostState>) -> Response {
 #[serde(deny_unknown_fields)]
 pub(super) struct NoQuery {}
 
-/// `GET /api/v1/conversations`: the root conversations, newest activity first.
+/// `GET /api/v1/personas/{persona}/conversations`: the root conversations, newest activity
+/// first.
 pub(super) async fn list(
     State(state): State<HostState>,
+    raw: Params<String>,
     query: Result<Query<NoQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
+    let persona = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
     if query.is_err() {
         return problem::malformed();
     }
-    let chat = try_response!(conversations(&state));
     let workspace = match chat.workspace_text() {
         Ok(workspace) => workspace,
         Err(error) => return session_problem(error),
@@ -202,7 +311,7 @@ pub(super) async fn list(
     )
 }
 
-/// `POST /api/v1/conversations` body: a new conversation's selection, or the id to resume.
+/// `POST /api/v1/personas/{persona}/conversations` body: a new conversation's selection, or the id to resume.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateConversation {
@@ -214,14 +323,17 @@ struct CreateConversation {
     resume: Option<String>,
 }
 
-/// `POST /api/v1/conversations`: a new Coordinator conversation, or the resume of one.
+/// `POST /api/v1/personas/{persona}/conversations`: a new conversation with the persona, or
+/// the resume of one of its own.
 pub(super) async fn create(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
+    persona: Params<String>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     try_response!(owner(caller));
-    let chat = try_response!(conversations(&state));
+    let persona = try_response!(params(persona));
+    let chat = try_response!(chat(&state, &persona));
     let request: CreateConversation = try_response!(body(raw));
     let start = match request.resume {
         Some(resume) => {
@@ -235,7 +347,7 @@ pub(super) async fn create(
                 Err(error) => return session_problem(error),
             };
             SessionStart {
-                workspace: (*chat.workspace).clone(),
+                workspace: chat.workspace.clone(),
                 model: None,
                 editor: false,
                 agent: None,
@@ -244,10 +356,10 @@ pub(super) async fn create(
             }
         }
         None => SessionStart {
-            workspace: (*chat.workspace).clone(),
+            workspace: chat.workspace.clone(),
             model: request.model,
             editor: false,
-            agent: Some(Persona::Coordinator.id().to_owned()),
+            agent: Some(chat.persona.id().to_owned()),
             variant: match request.variant {
                 None => withnav_harness::session::VariantChoice::Default,
                 Some(None) => withnav_harness::session::VariantChoice::Clear,
@@ -259,13 +371,11 @@ pub(super) async fn create(
     json(create_session(&chat.service, start).await)
 }
 
-/// `GET /api/v1/conversations/{id}`: the conversation's state and selection.
-pub(super) async fn get(
-    State(state): State<HostState>,
-    raw: Result<UrlPath<String>, PathRejection>,
-) -> Response {
-    let chat = try_response!(conversations(&state));
-    let raw = try_response!(id(raw));
+/// `GET /api/v1/personas/{persona}/conversations/{id}`: the conversation's state and
+/// selection.
+pub(super) async fn get(State(state): State<HostState>, raw: Params<(String, String)>) -> Response {
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
     json(
         async {
             let id = chat.reachable(raw).await?;
@@ -275,16 +385,17 @@ pub(super) async fn get(
     )
 }
 
-/// `DELETE /api/v1/conversations/{id}`: stops and deletes it with its children; `204`.
+/// `DELETE /api/v1/personas/{persona}/conversations/{id}`: stops and deletes it with its
+/// children; `204`.
 pub(super) async fn delete(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
-    raw: Result<UrlPath<String>, PathRejection>,
+    raw: Params<(String, String)>,
     request: Result<Bytes, BytesRejection>,
 ) -> Response {
     try_response!(owner(caller));
-    let chat = try_response!(conversations(&state));
-    let raw = try_response!(id(raw));
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
     try_response!(empty_body(request));
     let result = async {
         let id = chat.reachable(raw).await?;
@@ -297,7 +408,7 @@ pub(super) async fn delete(
     }
 }
 
-/// `POST /api/v1/conversations/{id}/messages` body: `nav`'s message without a target, which
+/// `POST /api/v1/personas/{persona}/conversations/{id}/messages` body: `nav`'s message without a target, which
 /// is always the conversation's root agent. Content is text and at most one skill.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -348,17 +459,17 @@ fn empty_body(raw: Result<Bytes, BytesRejection>) -> Result<(), Refused> {
     }
 }
 
-/// `POST /api/v1/conversations/{id}/messages`: the owner's message, acknowledged once the
-/// conversation has recorded it; never waits for the reply.
+/// `POST /api/v1/personas/{persona}/conversations/{id}/messages`: the owner's message,
+/// acknowledged once the conversation has recorded it; never waits for the reply.
 pub(super) async fn send(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
-    raw_id: Result<UrlPath<String>, PathRejection>,
+    raw_id: Params<(String, String)>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     try_response!(owner(caller));
-    let chat = try_response!(conversations(&state));
-    let raw_id = try_response!(id(raw_id));
+    let (persona, raw_id) = try_response!(params(raw_id));
+    let chat = try_response!(chat(&state, &persona));
     let request: OwnerMessage = try_response!(body(raw));
     let id = match chat.reachable(raw_id).await {
         Ok(id) => id,
@@ -423,17 +534,17 @@ fn owner_content(blocks: Vec<OwnerBlock>, answers: bool) -> Result<Vec<ContentBl
     Ok(content)
 }
 
-/// `POST /api/v1/conversations/{id}/stop`: ends the conversation, as `nav web`'s stop button;
-/// it is resumed with `POST /api/v1/conversations` `{"resume"}`.
+/// `POST /api/v1/personas/{persona}/conversations/{id}/stop`: ends the conversation, as
+/// `nav web`'s stop button; it is resumed with `POST .../conversations` `{"resume"}`.
 pub(super) async fn stop(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
-    raw: Result<UrlPath<String>, PathRejection>,
+    raw: Params<(String, String)>,
     request: Result<Bytes, BytesRejection>,
 ) -> Response {
     try_response!(owner(caller));
-    let chat = try_response!(conversations(&state));
-    let raw = try_response!(id(raw));
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
     try_response!(empty_body(request));
     json(
         async {
@@ -448,7 +559,7 @@ pub(super) async fn stop(
     )
 }
 
-/// `POST /api/v1/conversations/{id}/model` body: exactly one of a model alias or a variant
+/// `POST /api/v1/personas/{persona}/conversations/{id}/model` body: exactly one of a model alias or a variant
 /// (`null` clears it).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -470,18 +581,18 @@ fn selection_word(word: &str) -> Result<&str, ServerError> {
     Ok(word)
 }
 
-/// `POST /api/v1/conversations/{id}/model`: switches the conversation's model or variant
-/// through the same session operation as `nav`'s `/model` and `/variant`; the answer is that
-/// operation's outcome (`ok: false` with `error` when it was refused).
+/// `POST /api/v1/personas/{persona}/conversations/{id}/model`: switches the conversation's
+/// model or variant through the same session operation as `nav`'s `/model` and `/variant`; the
+/// answer is that operation's outcome (`ok: false` with `error` when it was refused).
 pub(super) async fn select_model(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
-    raw_id: Result<UrlPath<String>, PathRejection>,
+    raw_id: Params<(String, String)>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     try_response!(owner(caller));
-    let chat = try_response!(conversations(&state));
-    let raw_id = try_response!(id(raw_id));
+    let (persona, raw_id) = try_response!(params(raw_id));
+    let chat = try_response!(chat(&state, &persona));
     let choice: ModelChoice = try_response!(body(raw));
     let (name, argument) = match (&choice.model, &choice.variant) {
         (Some(model), None) => ("model", model.as_str()),
@@ -524,19 +635,17 @@ pub(super) async fn select_model(
     }
 }
 
-/// `POST /api/v1/conversations/{id}/permissions/{request_id}`: the owner's answer to a
-/// `permission.requested`, as `nav`'s.
+/// `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}`: the owner's
+/// answer to a `permission.requested`, as `nav`'s.
 pub(super) async fn answer_permission(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
-    raw_ids: Result<UrlPath<(String, String)>, PathRejection>,
+    raw_ids: Params<(String, String, String)>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Response {
     try_response!(owner(caller));
-    let chat = try_response!(conversations(&state));
-    let Ok(UrlPath((raw_id, request_id))) = raw_ids else {
-        return problem::not_found();
-    };
+    let (persona, raw_id, request_id) = try_response!(params(raw_ids));
+    let chat = try_response!(chat(&state, &persona));
     let id = match chat.reachable(raw_id).await {
         Ok(id) => id,
         Err(error) => return session_problem(error),
@@ -572,16 +681,16 @@ pub(super) async fn answer_permission(
     }
 }
 
-/// `GET /api/v1/conversations/{id}/events`: the conversation's events as `nav` streams them
-/// (`id:` = event `seq`, `Last-Event-ID` resumes, `resync` for a rejected cursor). An absent or
-/// unreadable `Last-Event-ID` replays everything; it is never read as `0`.
+/// `GET /api/v1/personas/{persona}/conversations/{id}/events`: the conversation's events as
+/// `nav` streams them (`id:` = event `seq`, `Last-Event-ID` resumes, `resync` for a rejected
+/// cursor). An absent or unreadable `Last-Event-ID` replays everything; it is never read as `0`.
 pub(super) async fn events(
     State(state): State<HostState>,
-    raw: Result<UrlPath<String>, PathRejection>,
+    raw: Params<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    let chat = try_response!(conversations(&state));
-    let raw = try_response!(id(raw));
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
     let cursor = withnav_session_http::sse::parse_last_event_id(&headers);
     let subscription = async {
         let id = chat.reachable(raw).await?;
@@ -596,13 +705,13 @@ pub(super) async fn events(
     }
 }
 
-/// `GET /api/v1/conversations/{id}/skills`: the skills a message may name.
+/// `GET /api/v1/personas/{persona}/conversations/{id}/skills`: the skills a message may name.
 pub(super) async fn skills(
     State(state): State<HostState>,
-    raw: Result<UrlPath<String>, PathRejection>,
+    raw: Params<(String, String)>,
 ) -> Response {
-    let chat = try_response!(conversations(&state));
-    let raw = try_response!(id(raw));
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
     json(
         async {
             let id = chat.reachable(raw).await?;
@@ -612,13 +721,14 @@ pub(super) async fn skills(
     )
 }
 
-/// `GET /api/v1/conversations/{id}/context`: the estimate of the next request's context.
+/// `GET /api/v1/personas/{persona}/conversations/{id}/context`: the estimate of the next
+/// request's context.
 pub(super) async fn context(
     State(state): State<HostState>,
-    raw: Result<UrlPath<String>, PathRejection>,
+    raw: Params<(String, String)>,
 ) -> Response {
-    let chat = try_response!(conversations(&state));
-    let raw = try_response!(id(raw));
+    let (persona, raw) = try_response!(params(raw));
+    let chat = try_response!(chat(&state, &persona));
     json(
         async {
             let id = chat.reachable(raw).await?;

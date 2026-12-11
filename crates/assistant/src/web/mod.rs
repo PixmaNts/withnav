@@ -61,6 +61,16 @@ const fn route(method: &'static str, path: &'static str, class: Class) -> Route 
     }
 }
 
+const CONVERSATIONS: &str = "/api/v1/personas/{persona}/conversations";
+const CONVERSATION: &str = "/api/v1/personas/{persona}/conversations/{id}";
+const MESSAGES: &str = "/api/v1/personas/{persona}/conversations/{id}/messages";
+const STOP: &str = "/api/v1/personas/{persona}/conversations/{id}/stop";
+const MODEL: &str = "/api/v1/personas/{persona}/conversations/{id}/model";
+const PERMISSION: &str = "/api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}";
+const EVENTS: &str = "/api/v1/personas/{persona}/conversations/{id}/events";
+const SKILLS: &str = "/api/v1/personas/{persona}/conversations/{id}/skills";
+const CONTEXT: &str = "/api/v1/personas/{persona}/conversations/{id}/context";
+
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
     route("GET", "/", Class::Public),
@@ -77,22 +87,20 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/workflows/{id}", Class::Read),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
-    route("GET", "/api/v1/models", Class::Read),
-    route("GET", "/api/v1/conversations", Class::Read),
-    route("POST", "/api/v1/conversations", Class::Owner),
-    route("GET", "/api/v1/conversations/{id}", Class::Read),
-    route("DELETE", "/api/v1/conversations/{id}", Class::Owner),
-    route("POST", "/api/v1/conversations/{id}/messages", Class::Owner),
-    route("POST", "/api/v1/conversations/{id}/stop", Class::Owner),
-    route("POST", "/api/v1/conversations/{id}/model", Class::Owner),
-    route(
-        "POST",
-        "/api/v1/conversations/{id}/permissions/{request_id}",
-        Class::Owner,
-    ),
-    route("GET", "/api/v1/conversations/{id}/events", Class::Read),
-    route("GET", "/api/v1/conversations/{id}/skills", Class::Read),
-    route("GET", "/api/v1/conversations/{id}/context", Class::Read),
+    route("GET", "/api/v1/personas", Class::Read),
+    route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
+    route("GET", "/api/v1/personas/{persona}/models", Class::Read),
+    route("GET", CONVERSATIONS, Class::Read),
+    route("POST", CONVERSATIONS, Class::Owner),
+    route("GET", CONVERSATION, Class::Read),
+    route("DELETE", CONVERSATION, Class::Owner),
+    route("POST", MESSAGES, Class::Owner),
+    route("POST", STOP, Class::Owner),
+    route("POST", MODEL, Class::Owner),
+    route("POST", PERMISSION, Class::Owner),
+    route("GET", EVENTS, Class::Read),
+    route("GET", SKILLS, Class::Read),
+    route("GET", CONTEXT, Class::Read),
 ];
 
 /// Requests a client address may make to public routes per [`PUBLIC_WINDOW`].
@@ -139,7 +147,7 @@ pub struct HostState {
     origins: Arc<[String]>,
     secure_cookies: bool,
     public_limit: Arc<limit::RateLimit>,
-    /// The owner's conversations with the Coordinator; `None` answers their routes
+    /// The owner's conversations with the personas; `None` answers their routes
     /// `503 conversations_unavailable`.
     conversations: Option<Conversations>,
 }
@@ -169,7 +177,7 @@ impl HostState {
         })
     }
 
-    /// Serve the owner's conversations from `conversations`.
+    /// Serve the owner's persona conversations from `conversations`.
     pub fn with_conversations(mut self, conversations: Conversations) -> Self {
         self.conversations = Some(conversations);
         self
@@ -205,20 +213,20 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
-        ("GET", "/api/v1/models") => get(conversations::models),
-        ("GET", "/api/v1/conversations") => get(conversations::list),
-        ("POST", "/api/v1/conversations") => post(conversations::create),
-        ("GET", "/api/v1/conversations/{id}") => get(conversations::get),
-        ("DELETE", "/api/v1/conversations/{id}") => delete(conversations::delete),
-        ("POST", "/api/v1/conversations/{id}/messages") => post(conversations::send),
-        ("POST", "/api/v1/conversations/{id}/stop") => post(conversations::stop),
-        ("POST", "/api/v1/conversations/{id}/model") => post(conversations::select_model),
-        ("POST", "/api/v1/conversations/{id}/permissions/{request_id}") => {
-            post(conversations::answer_permission)
-        }
-        ("GET", "/api/v1/conversations/{id}/events") => get(conversations::events),
-        ("GET", "/api/v1/conversations/{id}/skills") => get(conversations::skills),
-        ("GET", "/api/v1/conversations/{id}/context") => get(conversations::context),
+        ("GET", "/api/v1/personas") => get(conversations::personas),
+        ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),
+        ("GET", "/api/v1/personas/{persona}/models") => get(conversations::models),
+        ("GET", CONVERSATIONS) => get(conversations::list),
+        ("POST", CONVERSATIONS) => post(conversations::create),
+        ("GET", CONVERSATION) => get(conversations::get),
+        ("DELETE", CONVERSATION) => delete(conversations::delete),
+        ("POST", MESSAGES) => post(conversations::send),
+        ("POST", STOP) => post(conversations::stop),
+        ("POST", MODEL) => post(conversations::select_model),
+        ("POST", PERMISSION) => post(conversations::answer_permission),
+        ("GET", EVENTS) => get(conversations::events),
+        ("GET", SKILLS) => get(conversations::skills),
+        ("GET", CONTEXT) => get(conversations::context),
         (method, path) => panic!("route {method} {path} has no handler"),
     }
 }

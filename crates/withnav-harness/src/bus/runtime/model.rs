@@ -382,15 +382,16 @@ pub(super) async fn run(
     if request.command == "agent" {
         candidates.push(Candidate::new(EventKind::SessionAgentChanged, json!({"agent": destination_role.as_ref().map(|r| r.id.as_str()), "previous": old_role.as_ref().map(|r| r.id.as_str())})));
     }
-    sequencer
-        .commit_batch_acked(candidates, commit)
-        .await
-        .map_err(|e| format!("the model switch could not be saved: {e}"))?;
+    // The destination's offer is in place before the switch is published.
+    status.record_offer_for(actor, destination_role.as_deref());
+    if let Err(e) = sequencer.commit_batch_acked(candidates, commit).await {
+        status.record_offer(actor);
+        return Err(format!("the model switch could not be saved: {e}"));
+    }
     status.controls.before_switch_swap().await;
 
     actor.reasoning_floor = floor;
     actor.role = destination_role;
-    status.record_offer(actor);
     if let Some(staged) = staged {
         actor.compaction = Some(staged.checkpoint);
     }

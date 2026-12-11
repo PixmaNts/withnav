@@ -305,8 +305,18 @@ impl RuntimeStatus {
     /// Records what `actor`'s next request offers its model, from the same tool schemas the
     /// request is built from.
     pub(crate) fn record_offer(&self, actor: &AgentActor) {
+        self.record_offer_for(actor, actor.role.as_deref());
+    }
+
+    /// [`Self::record_offer`] for `actor` running as `role`: a switch records its destination's
+    /// offer before its events are published, so a reader of them sees the new tools.
+    pub(crate) fn record_offer_for(
+        &self,
+        actor: &AgentActor,
+        role: Option<&crate::agent::definitions::AgentDefinition>,
+    ) {
         let names = actor
-            .effective_tool_schemas()
+            .effective_tool_schemas_for_role(role)
             .into_iter()
             .map(|tool| tool.function.name)
             .collect();
@@ -1703,8 +1713,7 @@ async fn runtime_loop(
             }
             _ = std::future::ready(()), if mcp_waiting.is_some() && !actor.has_pending() && !status.progress_parked() => {
                 if let Some(request) = mcp_waiting.take() {
-                    mcp_tools::apply(&mut actor, &sequencer, request);
-                    status.record_offer(&actor);
+                    mcp_tools::apply(&mut actor, &status, &sequencer, request);
                 }
                 continue;
             }

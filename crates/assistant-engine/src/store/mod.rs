@@ -308,6 +308,22 @@ impl Store {
         self.write(move |tx| tx.execute_batch(&sql)).await.unwrap();
     }
 
+    /// Occupy the writer until `release` receives or closes; `started` is sent once it holds it,
+    /// so jobs queued afterwards wait behind it.
+    pub(crate) async fn hold_writer_for_test(
+        &self,
+        started: tokio::sync::oneshot::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) {
+        self.write(move |_| {
+            let _ = started.send(());
+            let _ = release.recv();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+
     pub(crate) fn text_for_test(&self, sql: &'static str) -> Option<String> {
         self.read(|tx| tx.query_row(sql, [], |r| r.get(0))).unwrap()
     }

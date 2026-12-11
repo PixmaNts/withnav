@@ -348,20 +348,55 @@ fn an_altered_version_is_invalidated() {
     assert_eq!(home.rows()[3], 0);
 }
 
-// Given a pending proposal
-// When the answer is processed exactly at the deadline (queued before it)
-// Then the card is expired, which is committed, and nothing is applied
+// Given a pending proposal and a writer busy with another job
+// When the owner's approval is submitted before the deadline, waits in the writer's queue, and
+//   the deadline passes before the writer takes it
+// Then the card is expired, nothing is applied, and both hold after reopening the database
 #[test]
-fn an_answer_processed_at_the_deadline_expires_the_card() {
+fn an_answer_queued_before_the_deadline_and_processed_at_it_expires_the_card() {
     let home = home();
     let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
-    home.clock.advance(HOUR);
-    let CardAnswered::NotPending(after) = home.answer(&card, "approve") else {
-        panic!("not expired");
+    let outcome = home.rt.block_on(async {
+        let (started, held) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let store = home.engine.store.clone();
+        let hold = tokio::spawn(async move { store.hold_writer_for_test(started, gate).await });
+        held.await.unwrap();
+        // Submitted one second before the deadline; it waits behind the held job.
+        home.clock.advance(HOUR - Duration::from_secs(1));
+        let engine = home.engine.clone();
+        let (id, binding) = (card.id.clone(), card.binding.clone());
+        let answer = tokio::spawn(async move {
+            engine
+                .answer_card(&id, &binding, "approve", Surface::Web)
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!answer.is_finished());
+        home.clock.advance(Duration::from_secs(1));
+        release.send(()).unwrap();
+        hold.await.unwrap();
+        answer.await.unwrap()
+    });
+    let CardAnswered::NotPending(after) = outcome else {
+        panic!("not expired: {outcome:?}");
     };
     assert_eq!(after.state, "expired");
-    assert_eq!(home.card(&card.id).state, "expired");
-    assert_eq!(home.rows()[3], 0);
+    let Home {
+        _dir: dir, engine, ..
+    } = home;
+    engine.close();
+    let reopened = Engine::open(dir.path().join("engine.db")).unwrap();
+    let card = reopened.card(&card.id).unwrap().unwrap();
+    assert_eq!((card.state.as_str(), card.answered_at), ("expired", None));
+    assert!(
+        reopened
+            .workflows(&WorkflowQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
 }
 
 // Given a pending card past its deadline

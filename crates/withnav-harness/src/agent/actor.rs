@@ -618,7 +618,7 @@ impl AgentActor {
                 .iter()
                 .any(|m| matches!(m, ChatMessage::Tool { tool_call_id, .. } if tool_call_id == id))
         };
-        self.pending = tool_calls
+        let Some(waiting) = tool_calls
             .iter()
             .rev()
             .find(|tc| {
@@ -627,9 +627,40 @@ impl AgentActor {
                     "ask" | crate::tools::secret::REQUEST_SECRET_TOOL
                 ) && !answered(&tc.id)
             })
-            .map(|tc| PendingInteraction::Ask {
-                tool_call_id: tc.id.clone(),
-            });
+            .cloned()
+        else {
+            return;
+        };
+        // A host that gates every action is asked again: a question it refuses now is settled
+        // with that refusal under its own id and never waits for an answer.
+        if self.host.gate.is_some() {
+            let call = crate::provider::ToolCall {
+                id: waiting.id.clone(),
+                name: waiting.function.name.clone(),
+                args: serde_json::from_str(&waiting.function.arguments)
+                    .unwrap_or(serde_json::Value::Null),
+                args_valid: true,
+            };
+            let refusal = if self.tool_allowed(&call.name) {
+                self.gate_refusal(super::host::GatePoint::Yield, &call, None)
+            } else {
+                Some(format!(
+                    "tool '{}' is disabled by this session's policy",
+                    call.name
+                ))
+            };
+            if let Some(message) = refusal {
+                super::run_loop::append_tool_result(
+                    self,
+                    &call.id,
+                    &crate::tools::ToolResult::error("tool_error", message),
+                );
+                return;
+            }
+        }
+        self.pending = Some(PendingInteraction::Ask {
+            tool_call_id: waiting.id,
+        });
     }
 
     /// Appends user text. It answers a pending `ask`; it never answers a

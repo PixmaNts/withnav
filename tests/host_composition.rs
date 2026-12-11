@@ -1494,3 +1494,45 @@ async fn a_skill_revoked_while_its_answer_is_decided_is_not_loaded() {
     );
     svc.close_all().await;
 }
+
+// Given a personal conversation stopped while its question to the Captain was waiting
+// When ask is revoked and the conversation is resumed in a new process, and the Captain writes
+// Then no question waits after the resume: the call is settled with the host's refusal under its
+//      own id, and the Captain's words never become its answer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_does_not_restore_a_question_the_host_now_refuses() {
+    let env = TestEnv::new();
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("q1", "ask", json!({"question": "which one?"}))]),
+        text("done"),
+    ])
+    .await;
+    let cfg = controlled_config(&env, &provider.url, &[]);
+    let first = service(
+        cfg.clone(),
+        Some(gated(&["ask"], Some(Arc::new(Gate::default())))),
+    );
+    let id = first.create_session(&env.ws, None, false).await.unwrap();
+    first.send(captain_command(id, "go".into())).await.unwrap();
+    turns_ended(&first, id, 1).await;
+    assert_eq!(events(&first, id, "agent.yield").await.len(), 1);
+    first.close_all().await;
+    drop(first);
+
+    let svc = service(cfg, Some(gated(&["ask"], Some(Gate::refusing(&["ask"])))));
+    let (resumed, _) = svc
+        .create_or_resume_session(&env.ws, None, false, Some(id))
+        .await
+        .unwrap();
+    assert_eq!(resumed, id);
+    svc.send(captain_command(id, "CAPTAIN-WORDS".into()))
+        .await
+        .unwrap();
+    turns_ended(&svc, id, 2).await;
+    let results = tool_results(&svc, id).await;
+    let q1: Vec<_> = results.iter().filter(|(call, _)| call == "q1").collect();
+    assert_eq!(q1.len(), 1, "{results:?}");
+    assert!(q1[0].1.contains("ask is not granted"), "{results:?}");
+    assert!(!q1[0].1.contains("CAPTAIN-WORDS"), "{results:?}");
+    svc.close_all().await;
+}

@@ -1789,7 +1789,7 @@ fn tool_result_images(result: &ToolResult) -> Vec<crate::provider::openai::Image
         .unwrap_or_default()
 }
 
-fn append_tool_result(actor: &mut AgentActor, tool_call_id: &str, result: &ToolResult) {
+pub(crate) fn append_tool_result(actor: &mut AgentActor, tool_call_id: &str, result: &ToolResult) {
     let mut content = match result.status {
         ToolStatus::Ok => result.output.clone(),
         ToolStatus::Interrupted => interrupted_content(result),

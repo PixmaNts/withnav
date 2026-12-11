@@ -128,6 +128,12 @@ impl Home {
 
     /// The same home after a restart.
     async fn restart(self) -> Self {
+        self.restart_serving(&[Persona::Coordinator, Persona::Budget])
+            .await
+    }
+
+    /// The same home after a restart serving `personas`.
+    async fn restart_serving(self, personas: &[Persona]) -> Self {
         self.host.close().await;
         let Self {
             _dir,
@@ -141,7 +147,7 @@ impl Home {
         let host = PersonaHost::start_below(
             &dirs,
             None,
-            &[Persona::Coordinator, Persona::Budget],
+            personas,
             &engine,
             |roster| roster,
             Some(&base),
@@ -861,4 +867,57 @@ async fn a_conversation_from_a_moved_root_is_not_resumed() {
         before
     );
     assert!(service.session_handle(first.session_id).is_none());
+}
+
+// Given Budget's owner allowed Always a write of a file in Budget's root R
+// When, after a restart, R is Ops's root and Budget works elsewhere, and Ops writes that file
+// Then Ops is asked: the rule Budget's Always saved is Budget's alone, in R alone
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_always_rule_stays_with_its_persona_and_root() {
+    let judge = Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    };
+    let (home, _model) = Home::new(Presence::Owner, Some(judge)).await;
+    let root = home.root(Persona::Budget);
+    let note = root.join("note.md");
+    let write = json!({"path": note, "content": "one"});
+    let reply = home.call(Persona::Budget, None, "write", &write).await;
+    let ask = reply.permission.clone().expect("the judge asks");
+    crate::host::answer_and_wait(
+        home.host.service(Persona::Budget).unwrap(),
+        reply.session_id,
+        &ask,
+        PermissionDecision::AllowAlways,
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "one");
+    assert_eq!(home.rules(), 1);
+    // The same write by Budget, in R, now asks nothing.
+    let again = home.call(Persona::Budget, None, "write", &write).await;
+    assert!(again.permission.is_none(), "{again:?}");
+
+    let elsewhere = home.base.join("budget-elsewhere");
+    std::fs::write(
+        crate::personas::definition_file(&home.dirs.personas_dir, Persona::Budget),
+        format!(
+            "---\ndescription: Budget\nroot: {}\ntools:\n{FILE_TOOLS}---\nCount.\n",
+            elsewhere.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        crate::personas::definition_file(&home.dirs.personas_dir, Persona::Ops),
+        format!(
+            "---\ndescription: Ops\nroot: {}\ntools:\n{FILE_TOOLS}---\nPlan.\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    let home = home.restart_serving(&[Persona::Budget, Persona::Ops]).await;
+    assert_eq!(home.root(Persona::Ops), root);
+    let ops = home.call(Persona::Ops, None, "write", &write).await;
+    assert!(ops.permission.is_some(), "{ops:?}");
 }

@@ -2622,8 +2622,8 @@ async fn workflow_propose_reaches_only_the_owners_conversations() {
 // Given a permission flow whose judge finds no call requested
 // When the Coordinator's model writes a file inside its root, and the owner answers the card
 //   for the folder (refused), then Always
-// Then the card offers Always; Always stores exactly one rule, for that write of that file in
-//   the Coordinator's root, and the same write next asks nothing
+// Then the card offers Always; Always stores exactly one rule, for that write of that file, for
+//   the Coordinator in its root, and the same write next asks nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_write_inside_the_root_may_be_allowed_always() {
     use withnav_harness::permission::rules::{Effect, RuleScope};
@@ -2660,9 +2660,12 @@ async fn a_file_write_inside_the_root_may_be_allowed_always() {
     assert_eq!(saved[0].effect, Effect::Allow);
     assert!(saved[0].resource.contains("note.md"), "{saved:?}");
     assert!(!saved[0].resource.contains('*'), "{saved:?}");
-    assert!(
-        matches!(&saved[0].scope, RuleScope::Project(project)
-            if project.canonicalize().unwrap() == root),
+    // Saved for the Coordinator in its root alone, never for whoever works there next.
+    assert_eq!(
+        saved[0].scope,
+        RuleScope::Agent(
+            withnav_harness::permission::rules::agent_in_workspace("coordinator", &root).unwrap()
+        ),
         "{saved:?}"
     );
     let again = host

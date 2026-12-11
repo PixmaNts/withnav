@@ -1599,3 +1599,54 @@ async fn a_yolo_resume_is_refused_before_the_model_is_resolved() {
         svc.close_all().await;
     }
 }
+
+// Given a personal host whose gate allows skill, a real skill on disk, and a helper agent that
+//      may not use skill
+// When the helper's model calls the skill in a child session
+// Then the call is refused by the child's own policy before the skill is looked up: its
+//      arguments never gain the skill's snapshot or location
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_that_may_not_use_skill_never_looks_one_up() {
+    let env = TestEnv::new();
+    with_skill(&env);
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("s1", "skill", json!({"name": "ask-matt"}))]),
+        text("done"),
+    ])
+    .await;
+    let gate = Arc::new(Gate::default());
+    let host = gated(&["skill", "ask"], Some(gate.clone()));
+    let mut composition = (*host).clone();
+    let mut helper = persona("helper", AgentMode::Subagent);
+    helper.tools.insert("skill".into(), false);
+    composition.agents = Some(Arc::new(Agents::from_definitions([
+        persona("assistant", AgentMode::Primary),
+        helper,
+    ])));
+    let svc = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(Arc::new(composition)),
+    );
+    let parent = svc.create_session(&env.ws, None, false).await.unwrap();
+    let child = svc
+        .create_child_session(parent, "helper", "use ask-matt")
+        .await
+        .unwrap();
+    turns_ended(&svc, child, 1).await;
+    let pre = events(&svc, child, "tool.pre_call").await;
+    assert_eq!(pre.len(), 1, "{pre:?}");
+    let shown = pre[0].payload.to_string();
+    assert!(
+        !shown.contains("snapshot_id") && !shown.contains("location"),
+        "{shown}"
+    );
+    let posts = post_call_texts(&svc, child).await;
+    assert!(
+        posts[0]
+            .1
+            .contains("tool 'skill' is disabled by this session's policy"),
+        "{posts:?}"
+    );
+    assert!(!provider.bodies().join("\n").contains(SKILL_BODY));
+    svc.close_all().await;
+}

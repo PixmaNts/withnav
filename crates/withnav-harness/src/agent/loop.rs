@@ -1233,7 +1233,17 @@ async fn run_calls(
                 reject_call(actor, &call, "reserved skill argument".into(), observe);
                 continue;
             }
-            if let Some(message) = actor.gate_refusal(GatePoint::SkillLookup, &call, None) {
+            // On a host that gates every action, nothing is looked up for a skill the host or
+            // this session's own policy refuses; the host's reason comes first.
+            if actor.host.gate.is_some()
+                && let Some(message) = actor
+                    .gate_refusal(GatePoint::SkillLookup, &call, None)
+                    .or_else(|| {
+                        (!actor.tool_allowed(&call.name)).then(|| {
+                            format!("tool '{}' is disabled by this session's policy", call.name)
+                        })
+                    })
+            {
                 reject_call(actor, &call, message, observe);
                 continue;
             }

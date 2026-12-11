@@ -119,8 +119,12 @@ export const personaTools = (persona: string, onUnauthorized: () => void, conver
 export type DefinitionTool = { name: string; granted: boolean; available: boolean; reason?: string }
 /** A native tool group: `whole` grants every member, later ones included; `whole_allowed` whether this persona may. */
 export type DefinitionGroup = { id: string; whole: boolean; whole_allowed: boolean; tools: DefinitionTool[]; note?: string }
-/** An MCP server the persona is granted tools of, or that persona-mcp.json declares; `granted` lists exact tool names. */
-export type DefinitionServer = { id: string; declared: boolean; state: string | null; granted: string[] }
+/**
+ * An MCP server the persona is granted tools of, or that persona-mcp.json declares. `granted` lists exact tool names
+ * (empty when `whole`); `whole` grants every tool the server offers, later ones included; `offered` is what the server
+ * offers now, granted or not, or `null` when it cannot be reached (the granted names are kept).
+ */
+export type DefinitionServer = { id: string; declared: boolean; state: string | null; granted: string[]; whole: boolean; offered: string[] | null }
 /** The fields a definition holds, as the server names them in `pending_restart` and `applied`. */
 export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root"
 /**
@@ -151,7 +155,8 @@ export type DefinitionEdit = {
   access: string
   root: string | null
   tools: { group: string; whole: boolean; granted: string[] }[]
-  mcp: { server: string; tools: string[] }[]
+  /** The servers granted whole or by name; a server left out is granted nothing. */
+  mcp: { server: string; whole: boolean; tools: string[] }[]
 }
 
 /** `persona`'s definition as its file holds it now; the paired owner only. */

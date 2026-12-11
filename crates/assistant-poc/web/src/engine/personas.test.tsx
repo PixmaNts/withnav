@@ -33,10 +33,17 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
       { id: "workflows", whole: false, whole_allowed: coordinator, tools: coordinator ? [tool("workflows_read", true), tool("workflow_propose", false)] : [engineOnly("workflows_read")] },
       { id: "system", whole: false, whole_allowed: false, tools: [tool("todo", false), tool("bash", false, false, "bash is never granted to a persona")] },
     ],
-    mcp: coordinator ? { servers: [] } : { servers: [
-      { id: "searxng", declared: true, state: "ready", granted: ["searxng_web_search", "web_url_read"] },
-      { id: "thunderbird", declared: false, state: null, granted: ["list_mail"] },
-    ] },
+    // As the host serves them: `offered` in the server's own order, granted or not; null while it cannot be reached.
+    mcp: coordinator
+      ? { servers: [{ id: "searxng", declared: true, state: null, granted: [], whole: false, offered: ["searxng_news", "searxng_web_search", "web_url_read"] }] }
+      : { servers: [
+        // Granted by name, one name the server no longer offers.
+        { id: "searxng", declared: true, state: "ready", granted: ["searxng_web_search", "old_search"], whole: false, offered: ["searxng_news", "searxng_web_search", "web_url_read"] },
+        // Declared, granted whole, offline.
+        { id: "docs", declared: true, state: "failed", granted: [], whole: true, offered: null },
+        // Granted by name, not declared, unreachable.
+        { id: "thunderbird", declared: false, state: null, granted: ["list_mail"], whole: false, offered: null },
+      ] },
     pending_restart: [],
     ...over,
   }
@@ -69,14 +76,20 @@ function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona
     if (c.method === "GET") return json(200, saved[persona] ?? make(persona, revs[persona]))
     const edit = JSON.parse(c.body!)
     if (edit.revision !== `sha256:${persona}-${revs[persona]}`) return json(409, { status: 409, code: "definition_changed", title: "x", errors: [{ code: "definition_changed", path: "", message: "the definition changed since it was read; read it again" }] })
+    const previous = (saved[persona] ?? make(persona, revs[persona])) as ReturnType<typeof viewOf>
+    const grants = (v: ReturnType<typeof viewOf>) => JSON.stringify((v.mcp.servers as { id: string; whole: boolean; granted: string[] }[]).filter((x) => x.whole || x.granted.length).map((x) => [x.id, x.whole, [...x.granted].sort()]))
     revs[persona]++
     const before = make(persona, revs[persona])
     const view = { ...before, description: edit.description, role: edit.role, model: { ...before.model, configured: edit.model }, root: { ...before.root, configured: edit.root },
       tools: before.tools.map((g) => { const e = edit.tools.find((x: { group: string }) => x.group === g.id); return { ...g, whole: e.whole, tools: g.tools.map((t) => ({ ...t, granted: e.whole ? t.available : e.granted.includes(t.name) })) } }),
-      mcp: { servers: (before.mcp.servers as { id: string }[]).map((s) => ({ ...s, granted: edit.mcp.find((x: { server: string }) => x.server === s.id)?.tools ?? [] })) },
+      mcp: { servers: (before.mcp.servers as { id: string }[]).map((s) => {
+        const e = edit.mcp.find((x: { server: string }) => x.server === s.id)
+        return { ...s, whole: !!e?.whole, granted: e && !e.whole ? e.tools : [] }
+      }) },
       pending_restart: ["mcp", "root"].filter((f) => f === "root" ? edit.root !== null : false) }
     saved[persona] = view
-    return json(200, { ...view, applied: { new_conversations: ["role"], restart: [] } })
+    const mcpChanged = grants(previous) !== grants(view as ReturnType<typeof viewOf>)
+    return json(200, { ...view, applied: { new_conversations: ["role"], restart: mcpChanged ? ["mcp"] : [] } })
   }))
   return { revs }
 }
@@ -118,10 +131,20 @@ describe("Personas", () => {
     // The engine's groups belong to the Coordinator.
     expect(within(group("Tâches")).getByText("Réservé au Coordinateur")).toBeTruthy()
     expect(box(group("Système"), "bash").hasAttribute("disabled") || box(group("Système"), "bash").getAttribute("aria-disabled") === "true").toBe(true)
-    // Exact MCP grants per server, an undeclared server said so, no whole-server grant.
-    expect(within(screen.getByRole("list", { name: "Serveur MCP searxng" })).getAllByRole("checkbox").map((b) => b.getAttribute("aria-checked"))).toEqual(["true", "true"])
+    // Every tool a server offers, granted or not, then a granted name it no longer offers; one box per server.
+    const searx = within(screen.getByRole("list", { name: "Serveur MCP searxng" }))
+    expect(searx.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["searxng_news", "searxng_web_search", "web_url_read", "old_searchplus proposé"])
+    expect(searx.getAllByRole("checkbox").map((b) => b.getAttribute("aria-checked"))).toEqual(["false", "true", "false", "true"])
+    const server = document.querySelector('[data-mcp-server="searxng"][role="checkbox"]')!
+    expect(server.getAttribute("aria-checked")).toBe("mixed")
+    expect(server.getAttribute("aria-label")).toBe("Serveur searxng")
+    expect(within(group("searxng")).getByText("Sélection · 1 sur 3")).toBeTruthy()
+    // Whole and offline: kept as whole, the list unknown.
+    expect(box(group("docs"), "Serveur docs").getAttribute("aria-checked")).toBe("true")
+    expect(within(group("docs")).getByText("injoignable")).toBeTruthy()
+    expect(within(group("docs")).getByText(/y compris ceux qu’il ajoutera/)).toBeTruthy()
     expect(screen.getByText(/Absent de persona-mcp.json/)).toBeTruthy()
-    expect(screen.getByText(/l’accord du serveur entier.*ne sont pas encore disponibles/)).toBeTruthy()
+    expect(screen.getByText(/un outil retiré est refusé dès sa prochaine utilisation/)).toBeTruthy()
     expect(screen.getByText(/Pas encore disponible/)).toBeTruthy()
     expect(screen.queryByText(/Telegram/)).toBeNull()
     expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
@@ -161,8 +184,8 @@ describe("Personas", () => {
         { group: "workflows", whole: false, granted: [] },
         { group: "system", whole: false, granted: [] },
       ],
-      // Exactly the grants read, in their order.
-      mcp: [{ server: "searxng", tools: ["searxng_web_search", "web_url_read"] }, { server: "thunderbird", tools: ["list_mail"] }],
+      // An unrelated edit sends every grant back as read: exact names (one no longer offered), a whole offline server.
+      mcp: [{ server: "searxng", whole: false, tools: ["searxng_web_search", "old_search"] }, { server: "docs", whole: true, tools: [] }, { server: "thunderbird", whole: false, tools: ["list_mail"] }],
     })
     expect(await screen.findByText(/Enregistré à .* dans shopper\.md\. S’applique aux nouvelles conversations : rôle ; celles en cours gardent la version d’avant\./)).toBeTruthy()
     expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
@@ -193,26 +216,86 @@ describe("Personas", () => {
     expect(edit.tools.find((g: { group: string }) => g.group === "tasks")).toEqual({ group: "tasks", whole: false, granted: ["tasks_read"] })
     expect(edit.tools.find((g: { group: string }) => g.group === "files")).toEqual({ group: "files", whole: true, granted: [] })
     expect(edit.tools.find((g: { group: string }) => g.group === "workflows")).toEqual({ group: "workflows", whole: false, granted: ["workflows_read"] })
+    // A declared server nobody granted is not sent: no grant comes from reading it.
     expect(edit.mcp).toEqual([])
   })
 
-  it("withdraws and gives back exact MCP grants, never adding a tool or a whole server", async () => {
+  it("grants a server whole only when the owner ticks its box or its last missing tool, and narrows whole to exact names", async () => {
     host()
     await open("personas/shopper")
-    const searx = await screen.findByRole("group", { name: "searxng" })
-    fireEvent.click(box(searx, "web_url_read"))
-    expect(box(searx, /Serveur searxng/).getAttribute("aria-checked")).toBe("mixed")
-    const thunder = group("thunderbird")
-    fireEvent.click(box(thunder, /Serveur thunderbird/))
-    expect(within(thunder).getByText("Aucun")).toBeTruthy()
-    expect(within(screen.getByRole("region", { name: "Modifications non enregistrées" })).getByText("· Outils MCP")).toBeTruthy()
+    const searx = () => group("searxng")
+    const serverBox = () => document.querySelector<HTMLElement>('[data-mcp-server="searxng"][role="checkbox"]')!
+    await screen.findByRole("group", { name: "searxng" })
+    // Ticking tools one by one: a selection until the last missing one of the complete offer.
+    fireEvent.click(box(searx(), "searxng_news"))
+    expect(serverBox().getAttribute("aria-checked")).toBe("mixed")
+    expect(within(searx()).getByText("Sélection · 2 sur 3")).toBeTruthy()
+    fireEvent.click(box(searx(), "web_url_read"))
+    expect(serverBox().getAttribute("aria-checked")).toBe("true")
+    expect(within(searx()).getByText("Serveur entier")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
-    expect(lastEdit().mcp).toEqual([{ server: "searxng", tools: ["searxng_web_search"] }])
-    // Given back, a tool returns to its place in the server's list.
-    fireEvent.click(box(screen.getByRole("group", { name: "searxng" }), /Serveur searxng/))
-    fireEvent.click(box(screen.getByRole("group", { name: "searxng" }), /Serveur searxng/))
+    expect(lastEdit().mcp[0]).toEqual({ server: "searxng", whole: true, tools: [] })
+    expect(screen.getByText(/Au prochain démarrage de l’assistant : outils MCP\. Un outil MCP retiré, lui, est refusé dès sa prochaine utilisation\./)).toBeTruthy()
+    // Unticking one tool of the whole server leaves the exact names of the others.
+    fireEvent.click(box(searx(), "searxng_news"))
+    expect(within(searx()).getByText("Sélection · 2 sur 3")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(lastEdit().mcp[0]).toEqual({ server: "searxng", whole: false, tools: ["searxng_web_search", "web_url_read"] })
+    expect(screen.getByText(/Outils MCP : un outil retiré est refusé dès sa prochaine utilisation\./)).toBeTruthy()
+    // The server's box: from a selection to nothing, then to the whole server.
+    fireEvent.click(serverBox())
+    expect(serverBox().getAttribute("aria-checked")).toBe("false")
+    fireEvent.click(serverBox())
+    expect(serverBox().getAttribute("aria-checked")).toBe("true")
+    fireEvent.click(serverBox())
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    // Nothing granted: the server is left out of the edit.
+    expect(lastEdit().mcp.map((s: { server: string }) => s.server)).toEqual(["docs", "thunderbird"])
+  })
+
+  it("keeps an unreachable server's grants and lets nothing new be ticked there", async () => {
+    host()
+    await open("personas/shopper")
+    const thunder = await screen.findByRole("group", { name: "thunderbird" })
+    expect(within(thunder).getByText("non déclaré")).toBeTruthy()
+    // An undeclared server cannot go whole: its box only withdraws and gives back its names.
+    fireEvent.click(box(thunder, "Serveur thunderbird"))
+    expect(box(thunder, "Serveur thunderbird").getAttribute("aria-checked")).toBe("false")
+    fireEvent.click(box(thunder, "Serveur thunderbird"))
+    expect(box(thunder, "Serveur thunderbird").getAttribute("aria-checked")).toBe("mixed")
     expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
+    // A whole offline server: withdrawn, then given back whole.
+    const docs = group("docs")
+    fireEvent.click(box(docs, "Serveur docs"))
+    expect(within(docs).getByText("Aucun")).toBeTruthy()
+    fireEvent.click(box(docs, "Serveur docs"))
+    expect(box(docs, "Serveur docs").getAttribute("aria-checked")).toBe("true")
+    expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
+    // Withdrawing an offline grant is sent as such; nothing else moves.
+    fireEvent.click(box(thunder, "list_mail"))
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(lastEdit().mcp).toEqual([{ server: "searxng", whole: false, tools: ["searxng_web_search", "old_search"] }, { server: "docs", whole: true, tools: [] }])
+  })
+
+  it("promotes a native group to whole when its last missing tool is ticked, where the persona may hold it whole", async () => {
+    host()
+    await open("personas/coordinator")
+    const workflows = await screen.findByRole("group", { name: "Workflows" })
+    expect(within(workflows).getByText("Sélection · 1 sur 2")).toBeTruthy()
+    fireEvent.click(box(workflows, "workflow_propose"))
+    expect(within(workflows).getByText("Groupe entier")).toBeTruthy()
+    // Not where the group cannot be whole: the system group stays by name.
+    fireEvent.click(box(group("Système"), "todo"))
+    expect(within(group("Système")).getByText("Par outil · 1 sur 1")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    const tools = lastEdit().tools
+    expect(tools.find((g: { group: string }) => g.group === "workflows")).toEqual({ group: "workflows", whole: true, granted: [] })
+    expect(tools.find((g: { group: string }) => g.group === "system")).toEqual({ group: "system", whole: false, granted: ["todo"] })
   })
 
   it("keeps the draft and writes nothing when the file changed since it was read, then reads it again on request", async () => {

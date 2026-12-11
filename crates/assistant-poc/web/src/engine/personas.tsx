@@ -19,7 +19,10 @@ import {
   type DefinitionField, type DefinitionGroup, type DefinitionServer, type DefinitionView,
 } from "./conversation-client"
 import { DEFAULT_PERSONA, PersonaAvatar, nameOf, openConversation } from "./persona"
-import { changed, draftOf, editOf, fieldsFr, groupState, toggleGroup, toggleMcp, toggleServer, toggleTool, type Draft, type GroupState } from "./persona-draft"
+import {
+  changed, draftOf, editOf, fieldsFr, groupState, mcpAdds, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
+  type Draft, type GroupState, type ServerDraft,
+} from "./persona-draft"
 
 /** One persona's editor state: the definition as last read or saved, the owner's draft on it, and what happened last. */
 type Entry =
@@ -28,7 +31,7 @@ type Entry =
   | { status: "ready"; view: DefinitionView; base: Draft; draft: Draft; notice: Notice | null; saving: boolean }
 
 type Notice =
-  | { kind: "saved"; at: Date; fresh: DefinitionField[]; restart: DefinitionField[] }
+  | { kind: "saved"; at: Date; fresh: DefinitionField[]; restart: DefinitionField[]; mcpAdded: boolean }
   | { kind: "changed" }
   | { kind: "invalid"; field: string; message: string }
   | { kind: "failed"; message: string }
@@ -111,7 +114,7 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
   const ids = roster.ids
   const picked = ids.includes(arg) ? arg : ids.includes(DEFAULT_PERSONA) ? DEFAULT_PERSONA : ids[0]
   return (
-    <div className="@container flex min-h-full flex-1">
+    <div className="@container flex min-h-full flex-[1_0_auto]">
       <div className="flex min-w-0 flex-1 @max-[40rem]:flex-col">
         <nav aria-label="Personas" className="flex w-64 shrink-0 flex-col gap-1 border-r bg-sidebar/60 p-2.5 @max-[40rem]:w-full @max-[40rem]:flex-row @max-[40rem]:gap-2 @max-[40rem]:overflow-x-auto @max-[40rem]:border-r-0 @max-[40rem]:border-b">
           <h2 className="m-0 flex items-center px-2 pt-1 pb-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase @max-[40rem]:hidden">
@@ -133,7 +136,11 @@ function grantedCount(view: DefinitionView, d: Draft) {
     const gd = d.groups[g.id]
     return n + (gd ? (gd.whole ? g.tools.filter((t) => t.available).length : gd.granted.length) : 0)
   }, 0)
-  const mcp = Object.values(d.mcp).reduce((n, l) => n + l.length, 0)
+  // A whole server counts what it offers now, at least one while that is unknown.
+  const mcp = view.mcp.servers.reduce((n, s) => {
+    const sd = d.mcp[s.id]
+    return n + (!sd ? 0 : sd.whole ? Math.max(s.offered?.length ?? 1, 1) : sd.tools.length)
+  }, 0)
   return { native, mcp }
 }
 
@@ -199,11 +206,12 @@ function Editor({ persona, onUnauthorized }: { persona: string; onUnauthorized: 
 
   const save = async () => {
     store.update(persona, (x) => ({ ...x, saving: true }))
+    const mcpAdded = mcpAdds(base, draft)
     try {
       const saved = await putDefinition(persona, editOf(view, draft), onUnauthorized)
       const next = draftOf(saved)
       store.set(persona, { status: "ready", view: saved, base: next, draft: next, saving: false,
-        notice: { kind: "saved", at: new Date(), fresh: saved.applied?.new_conversations ?? [], restart: saved.applied?.restart ?? [] } })
+        notice: { kind: "saved", at: new Date(), fresh: saved.applied?.new_conversations ?? [], restart: saved.applied?.restart ?? [], mcpAdded } })
     } catch (err) {
       const n: Notice = err instanceof HttpError && err.reason === "definition_changed" ? { kind: "changed" }
         : err instanceof HttpError && err.reason === "definition_invalid" ? { kind: "invalid", field: diagnosticPath(err.body), message: err.message }
@@ -287,7 +295,7 @@ function Editor({ persona, onUnauthorized }: { persona: string; onUnauthorized: 
             <NativeSelectOption value="full">Complet</NativeSelectOption>
             <NativeSelectOption value="read-only">Lecture seule</NativeSelectOption>
           </NativeSelect>
-          <FieldDescription>En lecture seule, le persona n’a que des actions sans écriture, quels que soient les outils cochés.</FieldDescription>
+          <FieldDescription>Lecture seule retire au persona les outils de l’assistant qui écrivent (fichiers, tâches…). Elle ne change rien à ce que fait un outil MCP coché : n’accordez que ceux dont vous acceptez l’effet.</FieldDescription>
         </Field>
         <div className="flex flex-col gap-2.5">
           {view.tools.map((g) => (
@@ -333,6 +341,13 @@ function diagnosticPath(body: unknown): string {
   return typeof path === "string" ? path : ""
 }
 
+function restartLine(n: Extract<Notice, { kind: "saved" }>) {
+  const fields = n.restart.filter((f) => f !== "mcp" || n.mcpAdded)
+  if (fields.length === 0) return false
+  const mcp = fields.includes("mcp") ? " Un outil MCP retiré, lui, est refusé dès sa prochaine utilisation." : ""
+  return `Au prochain démarrage de l’assistant : ${fieldsFr(fields)}.${mcp}`
+}
+
 const time = (d: Date) => d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })
 const basename = (p: string) => p.split("/").pop() ?? p
 
@@ -341,7 +356,9 @@ function NoticeView({ notice, file, onReread }: { notice: Notice | null; file: s
   if (notice.kind === "saved") {
     const parts = [
       notice.fresh.length > 0 && `S’applique aux nouvelles conversations : ${fieldsFr(notice.fresh)} ; celles en cours gardent la version d’avant.`,
-      notice.restart.length > 0 && `Au prochain démarrage de l’assistant : ${fieldsFr(notice.restart)}.`,
+      // A withdrawn MCP grant is refused from its next use; only an added one waits for the start.
+      restartLine(notice),
+      notice.restart.includes("mcp") && !notice.mcpAdded && "Outils MCP : un outil retiré est refusé dès sa prochaine utilisation.",
     ].filter(Boolean)
     return (
       <p role="status" className="m-0 flex items-start gap-2 rounded-lg bg-tint px-3 py-2 text-meta text-accent-text">
@@ -524,14 +541,14 @@ function GroupCard({ persona, group, value, invalid, onChange }: { persona: stri
           })}
         </ul>
       )}
-      {state === "some" && group.whole_allowed && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Sélection : un outil ajouté plus tard à {name} ne sera pas accordé tant que vous ne le cochez pas.</p>}
+      {state === "some" && group.whole_allowed && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Sélection : un outil ajouté plus tard à {name} ne sera pas accordé tant que vous ne le cochez pas. Cocher tous ses outils accorde le groupe entier.</p>}
       {value.whole && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Groupe entier : un outil ajouté plus tard à {name} sera accordé aussi. Décocher un outil passe le groupe en sélection.</p>}
       {group.tools.some((t) => !t.available) && group.id !== "web" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Les outils barrés ne s’accordent pas : {[...new Set(group.tools.filter((t) => !t.available).map((t) => reasonFr(t.reason)))].join(" ; ")}.</p>}
     </div>
   )
 }
 
-function McpCard({ view, draft, invalid, onChange }: { view: DefinitionView; draft: Draft; invalid: boolean; onChange: (mcp: Record<string, string[]>) => void }) {
+function McpCard({ view, draft, invalid, onChange }: { view: DefinitionView; draft: Draft; invalid: boolean; onChange: (mcp: Record<string, ServerDraft>) => void }) {
   const servers = view.mcp.servers
   return (
     <div role="group" aria-label="MCP" className={cn("rounded-xl border bg-card", invalid && "border-destructive")}>
@@ -543,8 +560,11 @@ function McpCard({ view, draft, invalid, onChange }: { view: DefinitionView; dra
       <div className="flex flex-col gap-2.5 border-t px-3 py-2.5">
         {view.mcp.error && <p className="m-0 text-meta text-destructive">Les déclarations de persona-mcp.json n’ont pas pu être lues : {view.mcp.error}</p>}
         {servers.length === 0 && <p className="m-0 text-meta text-muted-foreground">Aucun serveur MCP déclaré ni accordé.</p>}
-        {servers.map((s) => <ServerCard key={s.id} server={s} now={draft.mcp[s.id] ?? []} onChange={(tools) => onChange({ ...draft.mcp, [s.id]: tools })} />)}
-        <p className="m-0 text-meta text-muted-foreground">Un serveur s’accorde outil par outil : l’accord du serveur entier, et la liste des outils qu’un serveur propose, ne sont pas encore disponibles. Ici, on retire un outil accordé ou on le rend ; en ajouter un passe par le fichier. Ces changements s’appliquent au prochain démarrage de l’assistant.</p>
+        {servers.map((s) => (
+          <ServerCard key={s.id} server={s} value={draft.mcp[s.id] ?? { whole: false, tools: [] }}
+            invalid={invalid} onChange={(sd) => onChange({ ...draft.mcp, [s.id]: sd })} />
+        ))}
+        <p className="m-0 text-meta text-muted-foreground">Un serveur déclaré n’est accordé à personne tant que vous ne le cochez pas. Un outil ou un serveur ajouté sert après le prochain démarrage de l’assistant ; un outil retiré est refusé dès sa prochaine utilisation.</p>
       </div>
     </div>
   )
@@ -552,33 +572,51 @@ function McpCard({ view, draft, invalid, onChange }: { view: DefinitionView; dra
 
 const MCP_STATE_FR: Record<string, string> = { ready: "prêt", starting: "démarrage", failed: "en échec", disabled: "désactivé", not_declared: "non déclaré" }
 
-function ServerCard({ server, now, onChange }: { server: DefinitionServer; now: string[]; onChange: (tools: string[]) => void }) {
-  const read = server.granted
-  const state: GroupState = now.length === 0 ? "none" : "some"
+function ServerCard({ server, value, invalid, onChange }: { server: DefinitionServer; value: ServerDraft; invalid: boolean; onChange: (sd: ServerDraft) => void }) {
+  const state = serverState(value)
+  const offline = server.offered === null
+  const tools = serverTools(server, value)
+  const whole = wholeAllowed(server)
+  const offered = server.offered ?? []
+  const count = value.tools.length
+  const pill = state === "all" ? "Serveur entier"
+    : state === "some" ? (offline ? `Sélection · ${count} outil${count > 1 ? "s" : ""}` : `Sélection · ${value.tools.filter((t) => offered.includes(t)).length} sur ${offered.length}`)
+      : "Aucun"
   const headId = useId()
+  const status = !server.declared ? "non déclaré" : offline ? "injoignable" : server.state ? MCP_STATE_FR[server.state] ?? server.state : "déclaré"
+  const canToggle = state !== "none" || whole || server.granted.length > 0
   return (
-    <div role="group" aria-labelledby={headId} className="rounded-lg border">
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-2.5 py-2">
-        <Checkbox aria-label={`Serveur ${server.id} : ${now.length > 0 ? "retirer ses outils" : "rendre ses outils"}`} checked={state === "some" ? (now.length === read.length ? true : "indeterminate") : false}
-          disabled={read.length === 0} onCheckedChange={() => onChange(toggleServer(read, now))} />
+    <div role="group" aria-labelledby={headId} data-state={state} className="rounded-lg border">
+      <div className={cn("flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-t-lg px-2.5 py-2", state === "all" && "bg-tint")}>
+        <Checkbox data-mcp-server={server.id} aria-label={`Serveur ${server.id}`}
+          checked={state === "all" ? true : state === "some" ? "indeterminate" : false}
+          disabled={!canToggle} onCheckedChange={() => onChange(toggleServer(server, value))} />
         <span id={headId} className="font-mono font-medium">{server.id}</span>
-        <span className="text-meta text-muted-foreground">{server.declared ? (server.state ? MCP_STATE_FR[server.state] ?? server.state : "déclaré") : "non déclaré"}</span>
-        <span className="ml-auto"><StatePill state={state} label={now.length === 0 ? "Aucun" : `Sélection · ${now.length} outil${now.length > 1 ? "s" : ""}`} /></span>
+        <span className={cn("text-meta", offline || !server.declared ? "text-warn" : "text-muted-foreground")}>{status}</span>
+        <span className="ml-auto"><StatePill state={state} label={pill} /></span>
       </div>
-      {!server.declared && <p className="m-0 flex items-start gap-1.5 px-2.5 pb-2 text-meta text-warn"><WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />Absent de persona-mcp.json : ses outils restent inutilisables tant que le serveur n’y est pas déclaré.</p>}
-      {read.length === 0 ? <p className="m-0 border-t px-2.5 py-2 text-meta text-muted-foreground">Aucun outil accordé sur ce serveur.</p> : (
+      {!server.declared && <p className="m-0 flex items-start gap-1.5 px-2.5 pb-2 text-meta text-warn"><WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />Absent de persona-mcp.json : ses outils restent inutilisables, et il ne peut pas être accordé entier, tant qu’il n’y est pas déclaré.</p>}
+      {offline && server.declared && <p className="m-0 flex items-start gap-1.5 px-2.5 pb-2 text-meta text-warn"><WarningIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />La liste de ses outils n’a pas pu être lue. Ce qui est accordé est gardé tel quel ; rien d’autre ne peut être coché avant qu’il réponde.</p>}
+      {value.whole && offline && <p className="m-0 border-t px-2.5 py-2 text-meta text-muted-foreground">Accordé entier : tous ses outils, y compris ceux qu’il ajoutera.</p>}
+      {!(value.whole && offline) && (tools.length === 0 ? <p className="m-0 border-t px-2.5 py-2 text-meta text-muted-foreground">{offline ? "Aucun outil accordé sur ce serveur." : "Ce serveur ne propose aucun outil."}</p> : (
         <ul aria-label={`Serveur MCP ${server.id}`} className="m-0 grid list-none gap-x-2 gap-y-0.5 border-t p-0 px-2.5 py-2 @min-[40rem]:grid-cols-2">
-          {read.map((t) => {
+          {tools.map((t) => {
             const id = `${headId}-${t}`
+            const gone = !offline && !offered.includes(t)
+            const enabled = serverToolEnabled(server, value, t)
             return (
-              <li key={t} className="flex min-h-8 min-w-0 items-center gap-2 @max-[40rem]:min-h-11">
-                <Checkbox id={id} checked={now.includes(t)} onCheckedChange={() => onChange(toggleMcp(read, now, t))} />
-                <label htmlFor={id} className="min-w-0 truncate font-mono text-meta">{t}</label>
+              <li key={t} className="flex min-h-8 min-w-0 items-center gap-2 @max-[40rem]:min-h-11" title={gone ? "Le serveur ne propose plus cet outil ; le nom accordé est gardé." : undefined}>
+                <Checkbox id={id} checked={value.whole || value.tools.includes(t)} disabled={!enabled} onCheckedChange={() => onChange(toggleServerTool(server, value, t))} />
+                <label htmlFor={id} className={cn("min-w-0 truncate font-mono text-meta", value.whole && "text-muted-foreground", gone && "text-warn")}>{t}</label>
+                {gone && <span className="text-meta text-warn">plus proposé</span>}
               </li>
             )
           })}
         </ul>
-      )}
+      ))}
+      {state === "some" && whole && !offline && <p className="m-0 px-2.5 pb-2 text-meta text-muted-foreground">Sélection : un outil que {server.id} ajoutera plus tard ne sera pas accordé. Cocher tous ses outils accorde le serveur entier.</p>}
+      {state === "all" && !offline && <p className="m-0 px-2.5 pb-2 text-meta text-muted-foreground">Serveur entier : un outil qu’il ajoutera plus tard sera accordé aussi. Décocher un outil passe le serveur en sélection.</p>}
+      {invalid && <span className="sr-only">Vérifiez ce serveur : l’enregistrement a été refusé.</span>}
     </div>
   )
 }

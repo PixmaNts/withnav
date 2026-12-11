@@ -16,6 +16,20 @@ pub(crate) enum Action {
     Detach,
 }
 
+impl Action {
+    pub(crate) const ALL: [Action; 4] =
+        [Action::Add, Action::Remove, Action::Attach, Action::Detach];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Action::Add => "project_group_add",
+            Action::Remove => "project_group_remove",
+            Action::Attach => "session_attach",
+            Action::Detach => "session_detach",
+        }
+    }
+}
+
 pub(crate) struct MemoryScope {
     pub service: Service,
     pub session: SessionId,
@@ -27,12 +41,7 @@ impl Tool for MemoryScope {
         true
     }
     fn name(&self) -> &str {
-        match self.action {
-            Action::Add => "project_group_add",
-            Action::Remove => "project_group_remove",
-            Action::Attach => "session_attach",
-            Action::Detach => "session_detach",
-        }
+        self.action.name()
     }
 
     fn schema(&self) -> Value {

@@ -1125,6 +1125,25 @@ mod tests {
         service.close_session(id).await.unwrap();
     }
 
+    // Given a root session of the default agent, unrestricted
+    // When its live offer is read
+    // Then it is the harness's whole native tool list, `skill` aside (offered only when a skill
+    //      exists): the public list cannot drift from what sessions are really given
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_native_tool_names_are_what_an_unrestricted_session_is_offered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let service = service(tmp.path());
+        let id = service
+            .create_session(tmp.path(), None, false)
+            .await
+            .unwrap();
+        let mut offered = service.advertised_tools(id).unwrap();
+        offered.push("skill".into());
+        offered.sort();
+        assert_eq!(super::super::native_tool_names(), offered);
+        service.close_session(id).await.unwrap();
+    }
+
     // Given an /agent switch to an agent without a shell, parked after its store write and
     //       before its selection is installed
     // When the live offer is read there, and again when the role change reaches a subscriber

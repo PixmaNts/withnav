@@ -2837,7 +2837,7 @@ impl Service {
         actor.tool_context.secrets = Some(self.secret_access(secret_owner, &workspace));
         if root_tools_enabled && role.access != crate::agent::definitions::AgentAccess::ReadOnly {
             use crate::tools::memory_scope::{Action, MemoryScope};
-            for action in [Action::Add, Action::Remove, Action::Attach, Action::Detach] {
+            for action in Action::ALL {
                 actor.registry.register(Box::new(MemoryScope {
                     service: self.clone(),
                     session: session_id,

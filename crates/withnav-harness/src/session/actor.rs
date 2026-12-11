@@ -121,6 +121,23 @@ pub(super) fn admissible_tools(mcp: &[crate::mcp::McpTool]) -> Vec<String> {
     names
 }
 
+/// Every native tool name a session of this harness can be offered, before a composition's
+/// ceiling and agent policy: the base registry's, `skill`, a primary agent's delegation tools
+/// and the memory register's. A host that checks grants by name reads them here, so a tool the
+/// harness adds is known to it without a copied list.
+pub fn native_tool_names() -> Vec<String> {
+    let mut names = admissible_tools(&[]);
+    names.extend(["steer_subagent".to_string(), "decide_subagent".to_string()]);
+    names.extend(
+        crate::tools::memory_scope::Action::ALL
+            .iter()
+            .map(|action| action.name().to_string()),
+    );
+    names.sort();
+    names.dedup();
+    names
+}
+
 fn build_registry(
     allowed_tools: Option<std::collections::BTreeMap<String, bool>>,
     read_only: bool,

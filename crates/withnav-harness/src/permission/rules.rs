@@ -389,6 +389,16 @@ impl RuleScope {
     }
 }
 
+/// The agent-scope value of a rule bound to both `agent` and `workspace`, as a gated host's
+/// "Always" saves it: the agent id, a unit separator and the workspace's canonical key. No agent
+/// id holds that separator, so no rule a person writes for an agent takes its place, and a rule
+/// saved for one agent in one workspace never matches another agent there, nor that agent in
+/// another workspace.
+pub fn agent_in_workspace(agent: &str, workspace: &Path) -> Result<String, Error> {
+    let workspace = crate::tools::path_key(&crate::tools::canonical_path(workspace)?);
+    Ok(format!("{agent}\u{1f}{}", path_text(&workspace)?))
+}
+
 /// Escape a concrete value for the permission pattern language. Only `*` is
 /// a wildcard; backslash quotes a star or another backslash.
 pub fn literal(value: &str) -> String {
@@ -609,6 +619,20 @@ impl PermissionStore {
         workspace: &Path,
         agent: &str,
     ) -> Result<Option<Rule>, Error> {
+        self.matching_bound(action, resource, workspace, agent, None)
+    }
+
+    /// [`Self::matching`] that also matches the agent-scoped rules saved for `bound`, an
+    /// [`agent_in_workspace`] value: the rules a gated host's "Always" saves for one agent in one
+    /// workspace. `None` matches exactly what [`Self::matching`] matches.
+    pub fn matching_bound(
+        &self,
+        action: &str,
+        resource: &str,
+        workspace: &Path,
+        agent: &str,
+        bound: Option<&str>,
+    ) -> Result<Option<Rule>, Error> {
         if action.contains('\0') || resource.contains('\0') {
             return Err(Error::Invalid(
                 "permission values cannot contain NUL".into(),
@@ -642,7 +666,7 @@ impl PermissionStore {
              AND (?1 GLOB action_glob OR ?1 GLOB action_bare_glob)
              AND (?2 GLOB resource_glob OR ?2 GLOB resource_bare_glob)
               AND (scope='global' OR (scope='project' AND {project_scope})
-                  OR (scope='agent' AND scope_value=?4))
+                  OR (scope='agent' AND (scope_value=?4 OR scope_value=?5)))
              ORDER BY precision DESC,
                 CASE scope WHEN 'agent' THEN 2 WHEN 'project' THEN 1 ELSE 0 END DESC,
                 CASE effect WHEN 'deny' THEN 2 WHEN 'ask' THEN 1 ELSE 0 END DESC,
@@ -654,7 +678,7 @@ impl PermissionStore {
             Ok(db
                 .query_row(
                     sql,
-                    params![action, resource, path_text(&workspace)?, agent],
+                    params![action, resource, path_text(&workspace)?, agent, bound],
                     read_rule,
                 )
                 .optional()?)
@@ -663,7 +687,7 @@ impl PermissionStore {
         {
             let mut statement = db.prepare(sql)?;
             let rows = statement.query_map(
-                params![action, resource, path_text(&workspace)?, agent],
+                params![action, resource, path_text(&workspace)?, agent, bound],
                 read_rule,
             )?;
             for row in rows {

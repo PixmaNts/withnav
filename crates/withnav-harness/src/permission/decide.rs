@@ -646,15 +646,33 @@ fn classify(rule: Option<Rule>, proposal: Option<RuleProposal>, label: String) -
 
 fn items(input: &Input<'_>) -> Result<Vec<Item>, Error> {
     let call = input.call;
+    // A call a host's gate bound to its target is decided for its agent in its workspace: its
+    // "Always" rules are saved for both, and those are the agent rules it matches beyond its own.
+    let bound_agent = match input.bound {
+        Some(_) => Some(crate::permission::rules::agent_in_workspace(
+            input.agent,
+            &input.cx.workspace,
+        )?),
+        None => None,
+    };
     let find = |action: &str, resource: &str| {
         input.store.map_or(Ok(None), |store| {
-            store.matching(action, resource, &input.cx.workspace, input.agent)
+            store.matching_bound(
+                action,
+                resource,
+                &input.cx.workspace,
+                input.agent,
+                bound_agent.as_deref(),
+            )
         })
     };
     let project = |action: &str, resource: String| RuleProposal {
         action: action.to_owned(),
         resource,
-        scope: RuleScope::Project(input.cx.workspace.clone()),
+        scope: match &bound_agent {
+            Some(key) => RuleScope::Agent(key.clone()),
+            None => RuleScope::Project(input.cx.workspace.clone()),
+        },
     };
     let tool = call.name.as_str();
     match tool {

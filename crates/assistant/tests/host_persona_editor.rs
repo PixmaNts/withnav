@@ -41,8 +41,16 @@ fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
 }
 
-/// Two chat models of one scripted provider; the default agent uses the first.
-fn configure(dirs: &AssistantDirs, base: &str) {
+#[path = "support/personas.rs"]
+mod support;
+
+/// The default `config.json`: the `assistant` agent is the default and uses the first model.
+fn default_config() -> Value {
+    json!({"default_agent": profile::AGENT, "agents": {profile::AGENT: {"model": "mock/mock-model"}}})
+}
+
+/// Two chat models of one scripted provider, and `config` as `config.json`.
+fn configure(dirs: &AssistantDirs, base: &str, config: &Value) {
     dirs.create().unwrap();
     let model = |name: &str| {
         json!({"provider": "mock", "model": name, "reasoning_history": "preserve",
@@ -58,7 +66,6 @@ fn configure(dirs: &AssistantDirs, base: &str) {
         }},
         "models": {"mock/mock-model": model("mock-model"), "mock/other-model": model("other-model")}
     });
-    let config = json!({"default_agent": profile::AGENT, "agents": {profile::AGENT: {"model": "mock/mock-model"}}});
     std::fs::write(dirs.models_path(), models.to_string()).unwrap();
     std::fs::write(dirs.config_dir.join("config.json"), config.to_string()).unwrap();
     withnav_harness::provider::auth::set_key(&dirs.config_dir, "mock", "test-key").unwrap();
@@ -75,6 +82,11 @@ fn reply() -> ResponseTemplate {
 
 impl Host {
     async fn new() -> Self {
+        Self::configured(&default_config(), None).await
+    }
+
+    /// A host whose `config.json` is `config` and `persona-mcp.json` is `declarations`.
+    async fn configured(config: &Value, declarations: Option<Value>) -> Self {
         let provider = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(reply())
@@ -82,7 +94,14 @@ impl Host {
             .await;
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
-        configure(&dirs, &provider.uri());
+        configure(&dirs, &provider.uri(), config);
+        if let Some(declarations) = declarations {
+            std::fs::write(
+                dirs.config_dir.join("persona-mcp.json"),
+                declarations.to_string(),
+            )
+            .unwrap();
+        }
         let engine = Engine::open(dirs.engine_db()).unwrap();
         let mut host = Self::serving(root, dirs, engine, provider, String::new());
         let code = PairingStore::open(&host.dirs.browser_db())
@@ -684,5 +703,56 @@ async fn root_and_mcp_wait_for_a_restart_and_say_so() {
     for persona in CONVERSATIONAL {
         assert!(host.personas.service(persona).is_some());
     }
+    host.personas.close().await;
+}
+
+// Given config.json naming the Coordinator as its default agent, with its own model, and another
+//   model for `assistant`, as nav's habits leave it; and Shopper's search server ready
+// When the owner starts conversations with Budget, Shopper and the Coordinator
+// Then each runs: Budget and Shopper fall back to the `assistant` model, never the
+//   Coordinator's; the Coordinator keeps its assignment; Shopper is offered its search tool;
+//   and a model saved in Budget's definition wins over the fallback in its next conversation
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_persona_starts_whatever_agent_config_json_makes_the_default() {
+    let mcp = support::mcp_server().await;
+    let config = json!({"default_agent": "coordinator", "agents": {
+        "coordinator": {"model": "mock/other-model"},
+        profile::AGENT: {"model": "mock/mock-model"},
+    }});
+    let host = Host::configured(&config, Some(support::declaration(&mcp))).await;
+    host.personas
+        .service(Persona::Shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    for (persona, model) in [
+        ("budget", "mock-model"),
+        ("shopper", "mock-model"),
+        ("ops", "mock-model"),
+        ("coordinator", "other-model"),
+    ] {
+        let id = host.create(persona).await;
+        let (_, tools, used) = request_parts(&host.turn(persona, &id, "Bonjour").await);
+        assert_eq!(used, model, "{persona}");
+        if persona == "shopper" {
+            assert!(
+                tools.contains(&support::SEARCH_WIRE.to_owned()),
+                "{tools:?}"
+            );
+        }
+    }
+    let view = host.definition().await;
+    assert_eq!(view["model"]["default_agent"], "mock/mock-model");
+    assert_eq!(view["model"]["source"], "default_agent");
+    assert_eq!(view["model"]["effective"], "mock/mock-model");
+    let mut edit = edit_of(&view);
+    edit["model"] = json!("mock/other-model");
+    assert_eq!(
+        host.owner("PUT", BUDGET, &edit).await.status(),
+        StatusCode::OK
+    );
+    let id = host.create("budget").await;
+    let (_, _, used) = request_parts(&host.turn("budget", &id, "Bonjour").await);
+    assert_eq!(used, "other-model");
     host.personas.close().await;
 }

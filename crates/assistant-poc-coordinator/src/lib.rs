@@ -95,6 +95,7 @@ pub fn composition(model: Option<String>) -> Arc<HostComposition> {
         summary_prompt: Arc::from(SUMMARY_PROMPT),
         // The throwaway prototype has no persona grants to enforce: its ceiling is its policy.
         gate: None,
+        default_agent: None,
     })
 }
 

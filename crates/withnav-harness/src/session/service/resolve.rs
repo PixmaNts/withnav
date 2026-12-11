@@ -203,9 +203,11 @@ impl Service {
             .all()
             .map(|a| (a.id.as_str(), a.model.as_deref(), a.mode.is_primary()))
             .collect();
-        let default = resolver
-            .default_agent_check(&records)
-            .map_err(|e| ServerError::History(e.to_string()))?;
+        let default = match &self.host().default_agent {
+            Some(name) => resolver.named_default_check(name, &records),
+            None => resolver.default_agent_check(&records),
+        }
+        .map_err(|e| ServerError::History(e.to_string()))?;
         let header = agents.get(agent).and_then(|a| a.model.as_deref());
         let outcome = resolver
             .agent_model(agent, header)

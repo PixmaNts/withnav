@@ -177,7 +177,8 @@ conversations in its database, but they are no longer listed or resumable.
 browser only) read and save the definition file. The view shows the file path, its `revision`
 (the SHA-256 of its bytes), the description, the role (the body: the contract), the model (the
 definition's, `config.json`'s assignment for the agent, which wins and is not edited here, the
-default agent's, and the one a new conversation gets), the access, the root (configured, default,
+`assistant` agent's, every persona's fallback whatever `config.json`'s `default_agent` names,
+and the one a new conversation gets), the access, the root (configured, default,
 running), the native tools by group with each tool's availability and the reason it is
 unavailable, the MCP grants per server with whether `persona-mcp.json` declares the server (its
 URL is never shown), and `pending_restart`, the fields the file holds that the running host does

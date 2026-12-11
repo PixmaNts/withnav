@@ -2603,8 +2603,12 @@ impl Service {
         {
             return Err(ServerError::PermissionSkipRefused { mode: "yolo" });
         }
+        let host_default = self.host().default_agent.clone();
         let wanted = if agent.is_none() && resumed.is_none() && child_parent.is_none() {
-            Some(settings.default_agent().map_err(ServerError::History)?)
+            Some(match &host_default {
+                Some(name) => name,
+                None => settings.default_agent().map_err(ServerError::History)?,
+            })
         } else {
             agent
         };

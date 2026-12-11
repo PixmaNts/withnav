@@ -360,6 +360,7 @@ fn an_answer_queued_before_the_deadline_and_processed_at_it_expires_the_card() {
         let (started, held) = tokio::sync::oneshot::channel();
         let (release, gate) = std::sync::mpsc::channel();
         let store = home.engine.store.clone();
+        let seen = store.enqueued_for_test();
         let hold = tokio::spawn(async move { store.hold_writer_for_test(started, gate).await });
         held.await.unwrap();
         // Submitted one second before the deadline; it waits behind the held job.
@@ -372,7 +373,8 @@ fn an_answer_queued_before_the_deadline_and_processed_at_it_expires_the_card() {
                 .await
                 .unwrap()
         });
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // Both the held job and the answer are in the writer's queue before the deadline.
+        home.engine.store.wait_enqueued_for_test(seen + 1).await;
         assert!(!answer.is_finished());
         home.clock.advance(Duration::from_secs(1));
         release.send(()).unwrap();

@@ -72,10 +72,21 @@ struct Job {
     operation: Operation,
 }
 
-#[derive(Default)]
 struct Metrics {
     transactions: AtomicU64,
     queue_jobs: AtomicU64,
+    /// Write jobs accepted into the writer's queue, so a test can wait until a job is queued.
+    enqueued: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        Self {
+            transactions: AtomicU64::new(0),
+            queue_jobs: AtomicU64::new(0),
+            enqueued: tokio::sync::watch::Sender::new(0),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -202,6 +213,7 @@ impl Store {
             .send(job)
             .await
             .map_err(|_| StoreError::WriterStopped)?;
+        self.metrics.enqueued.send_modify(|count| *count += 1);
         response.await.map_err(|_| StoreError::WriterStopped)?
     }
 
@@ -322,6 +334,17 @@ impl Store {
         })
         .await
         .unwrap();
+    }
+
+    /// How many write jobs entered the writer's queue so far.
+    pub(crate) fn enqueued_for_test(&self) -> u64 {
+        *self.metrics.enqueued.borrow()
+    }
+
+    /// Wait until more than `seen` write jobs have entered the writer's queue.
+    pub(crate) async fn wait_enqueued_for_test(&self, seen: u64) {
+        let mut watch = self.metrics.enqueued.subscribe();
+        watch.wait_for(|count| *count > seen).await.unwrap();
     }
 
     pub(crate) fn text_for_test(&self, sql: &'static str) -> Option<String> {

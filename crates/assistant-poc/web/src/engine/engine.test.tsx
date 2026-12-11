@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
  * Each request is recorded with its method, path, headers and body, to prove what the page sends.
  */
 type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
-type Reply = { status: number; body?: unknown; problem?: string; card?: unknown; sse?: string }
+type Reply = { status: number; body?: unknown; raw?: string; problem?: string; card?: unknown; sse?: string }
 let calls: Call[] = []
 /** The abort signal of each event stream the page opened, by path. */
 let streams: { path: string; signal: AbortSignal | null | undefined }[] = []
@@ -37,6 +37,7 @@ function serve(handler: (c: Call) => Reply | undefined | Promise<Reply | undefin
       return new Response(body, { status: r.status, headers: { "content-type": "text/event-stream" } })
     }
     if (r.sse !== undefined) return new Response(r.sse, { status: r.status, headers: { "content-type": "text/event-stream" } })
+    if (r.raw !== undefined) return new Response(r.raw, { status: r.status, headers: { "content-type": "text/html" } })
     return new Response(r.body === undefined ? "" : JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } })
   }))
 }
@@ -626,6 +627,27 @@ describe("engine host", () => {
     expect(screen.queryByText(/refusé/)).toBeNull()
     expect(calls.some((c) => c.method === "GET" && c.path === "/api/v1/cards/card-1")).toBe(true)
   })
+
+  for (const [what, reply] of [
+    ["a committed answer whose body arrives truncated", { status: 200, raw: '{"id":"card-1","state":"appro' }],
+    ["a gateway error that may hide a committed answer", { status: 502, raw: "<html>Bad Gateway</html>" }],
+    ["a gateway timeout", { status: 504, raw: "" }],
+  ] as const) {
+    it(`treats ${what} as unknown: reads the card again by its id and never posts again`, async () => {
+      const host = engineHost({ paired: true })
+      let committed = false
+      serve((c) => {
+        if (c.method === "POST" && c.path === "/api/v1/cards/card-1/answer") { committed = true; return { ...reply } }
+        if (c.path === "/api/v1/cards/card-1") return { status: 200, body: { ...CARDS[0], state: committed ? "approved" : "pending", answer: "approve", surface: "web", answered_at: "2026-12-09T09:10:00Z" } }
+        return host(c)
+      })
+      await open("aujourdhui")
+      fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 2" }))
+      expect(await screen.findByText(/Résultat inconnu pour.*relue : approuvée \(approve, depuis le web\)/)).toBeTruthy()
+      expect(screen.queryByText(/non prise en compte/)).toBeNull()
+      expect(calls.filter((c) => c.method === "POST").length).toBe(1)
+    })
+  }
 
   it("shows the card a 409 returns as it is now: who answered first, and how", async () => {
     const host = engineHost({ paired: true })

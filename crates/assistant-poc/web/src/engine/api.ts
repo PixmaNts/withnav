@@ -62,6 +62,11 @@ export type Backend =
 export class EngineError extends Error {
   /** For a refused card answer, the card as the server says it is now. */
   card?: EngineCard
+  /**
+   * The request may or may not have taken effect: no response, an unreadable success, or a gateway error (502, 503,
+   * 504) without the host's problem body. The caller reads the record again; it never sends the request again.
+   */
+  unknown = false
   constructor(readonly status: number | null, readonly code: string | null) {
     super(code ?? (status === null ? "réseau" : `HTTP ${status}`))
   }
@@ -231,17 +236,20 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
       headers: { "content-type": "application/json", "x-assistant-request": "1" },
       body: JSON.stringify({ option: choice, binding: card.binding }),
     })
-  } catch { throw new EngineError(null, null) }
-  const body: unknown = await response.json().catch(() => null)
-  if (!response.ok) {
-    const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(body) ? body : null
-    const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : null)
-    error.card = (problem && cardOf(problem.card)) ?? undefined
-    throw error
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
   }
-  const answered = cardOf(body)
-  if (!answered) throw new EngineError(response.status, "réponse illisible")
-  return answered
+  const body: unknown = await response.json().catch(() => null)
+  const problem = !response.ok && (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(body) ? body : null
+  const answered = response.ok ? cardOf(body) : null
+  if (answered) return answered
+  const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : response.ok ? "réponse illisible" : null)
+  error.card = (problem && cardOf(problem.card)) ?? undefined
+  // A success the page cannot read, or a gateway's own error page, says nothing of whether the answer was recorded.
+  error.unknown = response.ok || (problem === null && [502, 503, 504].includes(response.status))
+  throw error
 }
 
 /** Card `id` read again, or null for 404. */

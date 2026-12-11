@@ -287,14 +287,15 @@ function EngineToday({ data, reread, onSignedOut }: { data: Data; reread: () => 
           : { text: `${name} : ${cardStateFr(answered)}.`, bad: false })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
-      if (e instanceof EngineError && e.status === null) {
+      if (e instanceof EngineError && e.unknown) {
         // The answer may have been recorded: never call it refused. Read the card again by its id.
         let now: string
         try {
           const read = await getCard(card.id)
           now = read ? `relue : ${cardStateFr(read)}` : "la carte n’existe plus"
         } catch { now = "la carte n’a pas pu être relue ; actualisez pour voir son état" }
-        setNotice({ text: `Résultat inconnu pour ${name} : réponse envoyée sans retour du serveur ; ${now}.`, bad: true })
+        const sent = e.status === null ? "réponse envoyée sans retour du serveur" : `réponse envoyée, retour illisible (HTTP ${e.status})`
+        setNotice({ text: `Résultat inconnu pour ${name} : ${sent} ; ${now}.`, bad: true })
       } else {
         const why = e instanceof EngineError && e.code ? ANSWER_REFUSED[e.code] : undefined
         const now = e instanceof EngineError && e.card ? ` La carte est maintenant ${cardStateFr(e.card)}.` : ""

@@ -172,7 +172,7 @@ pub fn protected_write(path: &Path, cx: &FloorContext) -> bool {
 /// the flows directory.
 fn protected_word(word: &str, cx: &FloorContext) -> Option<bool> {
     let followed = resolve_path(word, cx)?;
-    let requested = resolve(word, cx, false)?;
+    let requested = resolve_entry(word, cx)?;
     Some(protected_resolved(&followed, cx) || protected_resolved(&requested, cx))
 }
 
@@ -293,6 +293,13 @@ const MAX_LINKS: usize = 40;
 /// unreadable directory, a NUL byte); callers fail closed.
 pub fn resolve_path(path: &str, cx: &FloorContext) -> Option<PathBuf> {
     resolve(path, cx, true)
+}
+
+/// The directory entry `path` names: every directory resolved like [`resolve_path`], the final
+/// component kept as it is, even when it is a link. A write may replace that entry rather than
+/// what it points at, so a host checking where a call lands checks this entry as well.
+pub fn resolve_entry(path: &str, cx: &FloorContext) -> Option<PathBuf> {
+    resolve(path, cx, false)
 }
 
 /// [`resolve_path`], optionally leaving a link in the final component alone.
@@ -1923,5 +1930,27 @@ mod tests {
             "/x/auth.json"
         )));
         assert!(!crate::permission::floor::SENSITIVE_NAMES.is_empty());
+    }
+
+    // Given a link to a folder holding a link to a file
+    // When the path through both is resolved as an entry and followed
+    // Then the entry keeps the inner link's own name in the real folder, and following reaches
+    //   the file
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_resolves_its_folders_and_keeps_its_last_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let (real, file) = (base.join("real"), base.join("file.txt"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        std::os::unix::fs::symlink(&file, real.join("leaf")).unwrap();
+        std::os::unix::fs::symlink(&real, base.join("alias")).unwrap();
+        let cx = FloorContext {
+            workspace: base.clone(),
+            ..FloorContext::default()
+        };
+        assert_eq!(resolve_entry("alias/leaf", &cx), Some(real.join("leaf")));
+        assert_eq!(resolve_path("alias/leaf", &cx), Some(file));
     }
 }

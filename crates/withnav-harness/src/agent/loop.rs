@@ -451,7 +451,10 @@ async fn run_steps_inner(
 
         let sibling_ids: Vec<String> = message.tool_calls.iter().map(|tc| tc.id.clone()).collect();
 
-        match crate::agent::response::classify_with(message, |name| actor.tool_allowed(name)) {
+        match crate::agent::response::classify_with(message, |call| {
+            actor.tool_allowed(&call.name)
+                && actor.gate_refusal(GatePoint::Yield, call, None).is_none()
+        }) {
             StepOutcome::Done { response } => {
                 actor.state = AgentState::Idle;
                 return Ok(RunOutcome::Done(response));
@@ -546,7 +549,7 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
     if actor.cancel.is_cancelled() {
         return None;
     }
-    let Some(PendingInteraction::Permission { request, .. }) = &actor.pending else {
+    let Some(PendingInteraction::Permission { request, call, .. }) = &actor.pending else {
         return None;
     };
     if request.id != request_id
@@ -556,7 +559,8 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
         return None;
     }
     let always = request.always.clone();
-    let saved = authorize::save_always(actor, &always).await;
+    let call = call.clone();
+    let saved = authorize::save_always(actor, &call, &always).await;
     let error = saved.as_ref().err().cloned();
     if let Some(PendingInteraction::Permission { request, .. }) = &mut actor.pending {
         request.always_saved = Some(saved);
@@ -671,7 +675,7 @@ pub async fn resolve_permission_with_origin(
             if decision == PermissionDecision::AllowAlways {
                 let saved = match request.always_saved.take() {
                     Some(saved) => saved,
-                    None => authorize::save_always(actor, &request.always).await,
+                    None => authorize::save_always(actor, &call, &request.always).await,
                 };
                 match saved {
                     Ok(rules) => {
@@ -817,6 +821,17 @@ async fn resolve_skill(
             );
         }
         return Ok(run_steps(actor, observe, steps_left).await?);
+    }
+    // The answer validates nothing and loads nothing for a skill the host refuses now.
+    if let Some(message) = actor.gate_refusal(GatePoint::Admission, &call, None) {
+        reject_call(actor, &call, message.clone(), observe);
+        if call.args["captain_selected"] == true {
+            actor.push_user_with_provenance(
+                skill_host_block(&call, &ToolResult::error("skill_not_validated", message)),
+                crate::provider::openai::UserProvenance::Navigator,
+            );
+        }
+        return Ok(continue_after(actor, remaining_calls, steps_left, observe).await?);
     }
     let mut gate = None;
     if matches!(
@@ -1153,6 +1168,10 @@ async fn run_calls(
                 reject_call(actor, &call, "reserved skill argument".into(), observe);
                 continue;
             }
+            if let Some(message) = actor.gate_refusal(GatePoint::SkillLookup, &call, None) {
+                reject_call(actor, &call, message, observe);
+                continue;
+            }
             let skills = actor.skills.clone();
             let name = call.args["name"].as_str().unwrap_or("").to_owned();
             let snapshot = tokio::task::spawn_blocking(move || skills.snapshot(&name))
@@ -1217,6 +1236,10 @@ fn preflight(actor: &AgentActor, call: &ToolCall) -> Result<(), String> {
             "tool '{}' is disabled by this session's policy",
             call.name
         ));
+    }
+    // Before any decision is recorded, question asked, or skill validated or loaded.
+    if let Some(message) = actor.gate_refusal(GatePoint::Admission, call, None) {
+        return Err(message);
     }
     let schema = actor
         .registry

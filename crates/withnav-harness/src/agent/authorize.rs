@@ -820,8 +820,13 @@ pub(super) fn always_label(always: &[RuleProposal]) -> Option<String> {
 /// Save every proposal of an "Always" answer in one transaction.
 pub(super) async fn save_always(
     actor: &AgentActor,
+    call: &crate::provider::ToolCall,
     always: &[RuleProposal],
 ) -> Result<Vec<i64>, String> {
+    // A lasting rule for a call the host refuses now is never written.
+    if let Some(message) = actor.gate_refusal(super::host::GatePoint::SaveRule, call, None) {
+        return Err(message);
+    }
     let rules: Vec<_> = always
         .iter()
         .map(|p| {

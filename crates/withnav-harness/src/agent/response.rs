@@ -25,7 +25,7 @@ pub fn classify(msg: AssistantMessage) -> StepOutcome {
 }
 
 pub fn classify_with_ask(msg: AssistantMessage, allow_ask: bool) -> StepOutcome {
-    classify_with(msg, |name| name == ASK_TOOL && allow_ask)
+    classify_with(msg, |call| call.name == ASK_TOOL && allow_ask)
 }
 
 /// Whether a call pauses the turn for the Captain: an `ask`, or a valid `request_secret`.
@@ -37,11 +37,11 @@ pub fn is_human_call(call: &ToolCall) -> bool {
 }
 
 /// [`classify_with_ask`] for every human call `allowed` lets through.
-pub fn classify_with(msg: AssistantMessage, allowed: impl Fn(&str) -> bool) -> StepOutcome {
+pub fn classify_with(msg: AssistantMessage, allowed: impl Fn(&ToolCall) -> bool) -> StepOutcome {
     if let Some(ask) = msg
         .tool_calls
         .iter()
-        .find(|tc| is_human_call(tc) && allowed(&tc.name))
+        .find(|tc| is_human_call(tc) && allowed(tc))
     {
         return StepOutcome::Yield {
             request: human_request_from(ask),
@@ -209,7 +209,7 @@ mod tests {
             "",
         );
         assert!(matches!(
-            classify_with(disallowed, |name| name == "ask"),
+            classify_with(disallowed, |call| call.name == "ask"),
             StepOutcome::Continue { .. }
         ));
     }

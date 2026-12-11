@@ -798,3 +798,263 @@ async fn a_revocation_between_two_calls_of_one_turn_stops_the_second() {
     assert!(!posts[1].1.contains("READ-CONTENT"), "{posts:?}");
     service.close_all().await;
 }
+
+/// The personal config with permission control on and no rule: a write asks the Captain.
+fn asking_config(env: &TestEnv, provider: &str) -> ServerConfig {
+    let cfg = host_config(env, provider, true);
+    let mut settings = withnav::settings::load(&cfg.config_dir).unwrap();
+    settings.set_dotted("yolo", json!(false));
+    withnav::settings::save(&cfg.config_dir, &settings).unwrap();
+    cfg
+}
+
+fn rule_count(env: &TestEnv) -> usize {
+    withnav::permission::store::PermissionStore::open(env.root.join("data"))
+        .unwrap()
+        .list(&Default::default())
+        .unwrap()
+        .len()
+}
+
+async fn first_request(service: &Service, id: Ulid) -> Ulid {
+    let sub = service.subscribe(id, None).await.unwrap();
+    let seen = collect_until(sub, |e| e.kind == "permission.requested").await;
+    seen.iter()
+        .find(|e| e.kind == "permission.requested")
+        .unwrap()
+        .payload["request_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+// Given a personal host whose gate refuses ask, and rules that allow every call
+// When the model asks the Captain a question and reads a file in the same message
+// Then the turn never yields: the question settles as one refusal and the read runs
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_ask_never_yields_and_its_sibling_runs() {
+    let env = TestEnv::new();
+    std::fs::write(env.ws.join("r.txt"), "READ-CONTENT").unwrap();
+    let provider = spawn_capturing_provider(vec![
+        calls(&[
+            ("q1", "ask", json!({"question": "which one?"})),
+            ("r1", "read", json!({"path": env.ws.join("r.txt")})),
+        ]),
+        text("done"),
+    ])
+    .await;
+    let gate = Gate::refusing(&["ask"]);
+    let service = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(gated(&["ask", "read"], Some(gate.clone()))),
+    );
+    let id = service.create_session(&env.ws, None, false).await.unwrap();
+    service
+        .send(captain_command(id, "go".into()))
+        .await
+        .unwrap();
+    turns_ended(&service, id, 1).await;
+    assert!(events(&service, id, "agent.yield").await.is_empty());
+    assert_eq!(
+        gate.at(GatePoint::Yield),
+        vec![("ask".to_string(), Some("q1".to_string()))]
+    );
+    let posts = post_call_texts(&service, id).await;
+    assert_eq!(posts.len(), 2, "{posts:?}");
+    assert_eq!(posts[0].0, "q1");
+    assert!(posts[0].1.contains("ask is not granted"), "{posts:?}");
+    assert!(posts[1].1.contains("READ-CONTENT"), "{posts:?}");
+    assert_eq!(provider.bodies().len(), 2);
+    service.close_all().await;
+}
+
+// Given a personal host with permission control on and no rule
+// When the gate refuses write before the call, or revokes it while the Captain's card is open
+//      and the Captain then allows once or always
+// Then no question is raised for the refused call, the late answer runs nothing, and an
+//      "Always" saves no rule
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_call_raises_no_question_and_a_revoked_one_ignores_the_answer() {
+    // Refused before the decision: no card.
+    let env = TestEnv::new();
+    let target = env.ws.join("w.txt");
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+        text("done"),
+    ])
+    .await;
+    let gate = Gate::refusing(&["write"]);
+    let svc = service(
+        asking_config(&env, &provider.url),
+        Some(gated(&["write"], Some(gate.clone()))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    turns_ended(&svc, id, 1).await;
+    assert!(events(&svc, id, "permission.requested").await.is_empty());
+    assert!(gate.at(GatePoint::Dispatch).is_empty());
+    assert!(!target.exists());
+    svc.close_all().await;
+
+    // Revoked while the card is open.
+    for decision in [
+        withnav::agent::permissions::PermissionDecision::AllowOnce,
+        withnav::agent::permissions::PermissionDecision::AllowAlways,
+    ] {
+        let env = TestEnv::new();
+        let target = env.ws.join("w.txt");
+        let provider = spawn_capturing_provider(vec![
+            calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+            text("done"),
+        ])
+        .await;
+        let gate = Arc::new(Gate::default());
+        let svc = service(
+            asking_config(&env, &provider.url),
+            Some(gated(&["write"], Some(gate.clone()))),
+        );
+        let id = svc.create_session(&env.ws, None, false).await.unwrap();
+        let rules = rule_count(&env);
+        svc.send(captain_command(id, "go".into())).await.unwrap();
+        let request = first_request(&svc, id).await;
+        turns_ended(&svc, id, 1).await;
+        gate.refused.lock().unwrap().insert("write".into());
+        svc.answer_permission(id, request, decision.clone())
+            .await
+            .unwrap();
+        turns_ended(&svc, id, 2).await;
+        assert!(!target.exists(), "{decision:?}");
+        assert_eq!(rule_count(&env), rules, "{decision:?}");
+        let posts = post_call_texts(&svc, id).await;
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].1.contains("write is not granted"), "{posts:?}");
+        if decision == withnav::agent::permissions::PermissionDecision::AllowAlways {
+            let resolved = events(&svc, id, "permission.resolved").await;
+            assert_eq!(resolved[0].payload["always_saved"], false, "{resolved:?}");
+        }
+        svc.close_all().await;
+    }
+}
+
+const SKILL_BODY: &str = "SKILL-STEP-ONE: ask Matt.";
+
+fn with_skill(env: &TestEnv) {
+    let dir = env.home.join(".agents/skills/ask-matt");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: ask-matt\ndescription: Ask Matt.\n---\n\n{SKILL_BODY}\n"),
+    )
+    .unwrap();
+}
+
+fn select_skill(session: Ulid) -> Command {
+    let mut command = captain_command(session, "review this".into());
+    command.content.push(ContentBlock::Skill {
+        name: "ask-matt".into(),
+    });
+    command
+}
+
+// Given a personal host with a real skill on disk, whose gate refuses skill
+// When the model calls the skill, and when the Captain selects it
+// Then the model reads the host's refusal, not a lookup result, and the selection is refused
+//      before any content is read; the skill text never reaches the model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_skill_is_refused_before_its_lookup() {
+    let env = TestEnv::new();
+    with_skill(&env);
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("s1", "skill", json!({"name": "ask-matt"}))]),
+        text("done"),
+    ])
+    .await;
+    let gate = Gate::refusing(&["skill"]);
+    let service = service(
+        asking_config(&env, &provider.url),
+        Some(gated(&["skill"], Some(gate.clone()))),
+    );
+    let id = service.create_session(&env.ws, None, false).await.unwrap();
+    service
+        .send(captain_command(id, "use ask-matt".into()))
+        .await
+        .unwrap();
+    turns_ended(&service, id, 1).await;
+    let posts = post_call_texts(&service, id).await;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].1.contains("skill is not granted"), "{posts:?}");
+    assert_eq!(
+        gate.at(GatePoint::SkillLookup),
+        vec![("skill".to_string(), Some("s1".to_string()))]
+    );
+    assert!(
+        events(&service, id, "permission.requested")
+            .await
+            .is_empty()
+    );
+
+    let refused = service.send(select_skill(id)).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("skill is not granted"),
+        "{refused}"
+    );
+    assert!(!provider.bodies().join("\n").contains(SKILL_BODY));
+    service.close_all().await;
+}
+
+// Given a personal host with a real skill, whose Captain selected it
+// When the gate revokes skill while the validation card is open, and the Captain allows it
+// Then no validation is saved and the skill text never enters the conversation
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_revoked_during_its_validation_is_neither_validated_nor_loaded() {
+    let env = TestEnv::new();
+    with_skill(&env);
+    let provider = spawn_capturing_provider(vec![text("done")]).await;
+    let gate = Arc::new(Gate::default());
+    let service = service(
+        asking_config(&env, &provider.url),
+        Some(gated(&["skill"], Some(gate.clone()))),
+    );
+    let id = service.create_session(&env.ws, None, false).await.unwrap();
+    let sub = service.subscribe(id, None).await.unwrap();
+    service.send(select_skill(id)).await.unwrap();
+    let seen = collect_until(sub, |e| e.kind == "permission.requested").await;
+    let request: Ulid = seen
+        .iter()
+        .find(|e| e.kind == "permission.requested")
+        .unwrap()
+        .payload["request_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    turns_ended(&service, id, 1).await;
+    gate.refused.lock().unwrap().insert("skill".into());
+    service
+        .answer_permission(
+            id,
+            request,
+            withnav::agent::permissions::PermissionDecision::AllowAlways,
+        )
+        .await
+        .unwrap();
+    turns_ended(&service, id, 2).await;
+    let store = withnav::permission::store::PermissionStore::open(env.root.join("data")).unwrap();
+    assert!(store.list_validations().unwrap().is_empty());
+    let stored = service.history().load(id).await.unwrap().unwrap();
+    assert!(
+        !serde_json::to_string(&stored.transcript)
+            .unwrap()
+            .contains(SKILL_BODY)
+    );
+    assert!(!provider.bodies().join("\n").contains(SKILL_BODY));
+    let posts = post_call_texts(&service, id).await;
+    assert!(
+        posts
+            .iter()
+            .any(|(_, p)| p.contains("skill is not granted")),
+        "{posts:?}"
+    );
+    service.close_all().await;
+}

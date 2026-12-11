@@ -1370,7 +1370,7 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
             {"name": "cards_read", "kind": "native"},
             {"name": "task_create", "kind": "native"},
             {"name": "workflow_propose", "kind": "native"}
-        ]})
+        ], "conversation": null})
     );
     let bearer = format!("Bearer {TOKEN}");
     let response = host
@@ -1387,7 +1387,7 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
         json!({"persona": "shopper", "tools": [{
             "name": support::SEARCH_WIRE, "kind": "mcp", "server": "searxng",
             "tool": support::SEARCH, "server_state": "ready"
-        }]})
+        }], "conversation": null})
     );
     for persona in ["budget", "mail-extraction", "assistant", "Shopper", "%20"] {
         for path in ["tools", "models", "conversations"] {
@@ -2744,5 +2744,136 @@ async fn a_persona_never_starts_or_resumes_under_yolo() {
     assert_eq!(host.listed("coordinator").await, vec![id.clone()]);
     assert_eq!(stored(service).await, before);
     assert_eq!(provider_turns(&host.provider).await, 0);
+    host.personas.close().await;
+}
+
+/// `GET .../tools`, for `conversation` when given.
+async fn tools_of(host: &Host, persona: &str, conversation: Option<&str>) -> (StatusCode, Value) {
+    let path = match conversation {
+        Some(id) => format!("/api/v1/personas/{persona}/tools?conversation={id}"),
+        None => format!("/api/v1/personas/{persona}/tools"),
+    };
+    let response = host.read(&path).await;
+    let status = response.status();
+    (status, json_body(response).await)
+}
+
+fn granted_names(body: &Value) -> Vec<String> {
+    body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+// Given the Coordinator and the Shopper served, the Shopper's search server declared
+// When the Tools are read for a live conversation of each, after the Shopper's server dropped
+//   its search tool, for a stopped conversation and for ids of another persona or none
+// Then a live conversation shows exactly what its model was offered, engine tools included; the
+//   dropped search leaves the offer but stays granted; a stopped conversation shows no offer and
+//   is neither woken nor changed; another persona's or an unknown id is 404
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tools_show_what_a_live_conversation_offers() {
+    use support::{LOOKALIKE, SEARCH, SEARCH_WIRE, SIBLING};
+    let mcp = support::mcp_server_changing(&[SEARCH, SIBLING], Some(&[LOOKALIKE, SIBLING])).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let host = persona_host(&mcp, &scratch.path().join("global")).await;
+
+    let (status, body) = tools_of(&host, "coordinator", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["conversation"], Value::Null, "{body}");
+
+    let coordinator = host.create_for("coordinator").await;
+    host.turn("coordinator", &coordinator, "bonjour").await;
+    let offered = support::offered(
+        support::model_requests(&host.provider)
+            .await
+            .last()
+            .unwrap(),
+    );
+    let (_, body) = tools_of(&host, "coordinator", Some(&coordinator)).await;
+    assert_eq!(body["conversation"]["id"], coordinator, "{body}");
+    assert_eq!(body["conversation"]["live"], true, "{body}");
+    assert_eq!(body["conversation"]["advertised"], json!(offered), "{body}");
+    assert_eq!(offered, COORDINATOR_OFFERED, "{offered:?}");
+
+    let shopper = host.create_for("shopper").await;
+    host.turn("shopper", &shopper, "bonjour").await;
+    let offered = support::offered(
+        support::model_requests(&host.provider)
+            .await
+            .last()
+            .unwrap(),
+    );
+    let (_, body) = tools_of(&host, "shopper", Some(&shopper)).await;
+    assert_eq!(body["conversation"]["advertised"], json!(offered), "{body}");
+    assert_eq!(offered, [SEARCH_WIRE], "{offered:?}");
+
+    // The server drops the search tool after its first call; the refresh applies between turns.
+    let frames = host
+        .turn("shopper", &shopper, &format!("call {SEARCH_WIRE} lamp"))
+        .await;
+    let asked = payloads(&frames, "permission.requested");
+    let request = asked[0]["request_id"].as_str().unwrap();
+    let answered = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/shopper/conversations/{shopper}/permissions/{request}"),
+            json!({"decision": "allow_once", "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    host.frames_of("shopper", &shopper, frames.last().unwrap().id, |f| {
+        f.kind() == Some("command.result")
+            && f.data.as_ref().unwrap()["payload"]["name"] == "mcp_tools"
+    })
+    .await;
+    let (_, body) = tools_of(&host, "shopper", Some(&shopper)).await;
+    assert_eq!(body["conversation"]["advertised"], json!([]), "{body}");
+    assert!(
+        granted_names(&body).contains(&SEARCH_WIRE.to_owned()),
+        "{body}"
+    );
+
+    // Stopped: no offer, and reading it wakes nothing.
+    let stopped = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/shopper/conversations/{shopper}/stop"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let service = host.personas.service(Persona::Shopper).unwrap();
+    let id: ulid::Ulid = shopper.parse().unwrap();
+    let seq = service.session_summary(id).await.unwrap().current_seq;
+    let turns = provider_turns(&host.provider).await;
+    let (status, body) = tools_of(&host, "shopper", Some(&shopper)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["conversation"]["live"], false, "{body}");
+    assert_eq!(body["conversation"]["advertised"], Value::Null, "{body}");
+    assert!(
+        granted_names(&body).contains(&SEARCH_WIRE.to_owned()),
+        "{body}"
+    );
+    let summary = service.session_summary(id).await.unwrap();
+    assert_eq!(
+        (summary.current_seq, summary.actor_state.as_str()),
+        (seq, "stopped")
+    );
+    assert_eq!(provider_turns(&host.provider).await, turns);
+    assert_eq!(service.advertised_tools(id), None);
+
+    for (persona, id) in [
+        ("shopper", coordinator.as_str()),
+        ("coordinator", shopper.as_str()),
+        ("shopper", "01J00000000000000000000000"),
+    ] {
+        let (status, body) = tools_of(&host, persona, Some(id)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{persona} {id}: {body}");
+    }
+    let refused = host.read("/api/v1/personas/shopper/tools?other=1").await;
+    assert_problem(refused, StatusCode::BAD_REQUEST, "malformed").await;
     host.personas.close().await;
 }

@@ -244,11 +244,44 @@ struct GrantedTool {
     server_state: Option<String>,
 }
 
-/// `GET /api/v1/personas/{persona}/tools`: the tools the persona is granted, read from its
-/// seeded grants and its service's MCP status; no conversation is read or woken.
-pub(super) async fn tools(State(state): State<HostState>, raw: Params<String>) -> Response {
+/// `GET .../tools` query: the conversation whose live offer is shown with the grants.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ToolsQuery {
+    conversation: Option<String>,
+}
+
+/// `GET /api/v1/personas/{persona}/tools[?conversation=<id>]`: the tools the persona is
+/// granted, read from its seeded grants and its service's MCP status, and for one of its
+/// conversations what that conversation's model is offered now: `live` with its `advertised`
+/// names while it runs, `advertised: null` once it is stopped. Informational only: neither list
+/// authorizes a call. No conversation is read beyond its summary, woken or resumed; an id of
+/// another persona, a child or an unknown one is `404`.
+pub(super) async fn tools(
+    State(state): State<HostState>,
+    raw: Params<String>,
+    query: Result<Query<ToolsQuery>, axum::extract::rejection::QueryRejection>,
+) -> Response {
     let persona = try_response!(params(raw));
     let chat = try_response!(chat(&state, &persona));
+    let Ok(Query(query)) = query else {
+        return problem::malformed();
+    };
+    let conversation = match query.conversation {
+        None => serde_json::Value::Null,
+        Some(raw) => {
+            let id = match chat.reachable(raw).await {
+                Ok(id) => id,
+                Err(error) => return session_problem(error),
+            };
+            let advertised = chat.service.advertised_tools(id);
+            serde_json::json!({
+                "id": id.to_string(),
+                "live": advertised.is_some(),
+                "advertised": advertised,
+            })
+        }
+    };
     let policy = chat.persona.policy();
     let status = chat.service.mcp_status();
     let native = policy.tools.iter().map(|name| GrantedTool {
@@ -274,6 +307,7 @@ pub(super) async fn tools(State(state): State<HostState>, raw: Params<String>) -
     Json(serde_json::json!({
         "persona": chat.persona.id(),
         "tools": native.chain(mcp).collect::<Vec<_>>(),
+        "conversation": conversation,
     }))
     .into_response()
 }

@@ -923,3 +923,93 @@ async fn a_turn_finished_offline_is_replayed_once_on_reconnect() {
     assert_eq!(held.turns.load(std::sync::atomic::Ordering::SeqCst), 1);
     host.personas.close().await;
 }
+
+// Given an `ask` rule on the Coordinator's shipped skill (a fixture: no extra tool is enabled)
+// When the owner names the skill in a message, the card is asked, and the owner answers it with
+//   another call's digest, holds it, answers it bound to the call shown, and answers it again
+// Then the foreign digest is stale and changes nothing, the hold keeps the card, the bound
+//   answer is accepted and the skill loads, and the second answer is stale
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permission_answer_is_bound_to_the_call_shown() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let host = Host::new().await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            "skill",
+            "workflow-authoring",
+            Effect::Ask,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let id = host.create(json!({})).await;
+    let sent = host
+        .owner(
+            "POST",
+            &format!("/api/v1/conversations/{id}/messages"),
+            json!({"content": [
+                {"type": "text", "text": "Écris un workflow."},
+                {"type": "skill", "name": "workflow-authoring"}
+            ]}),
+        )
+        .await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    let frames = host
+        .frames(&id, None, |f| f.kind() == Some("permission.requested"))
+        .await;
+    let asked = frames.last().unwrap().data.clone().unwrap();
+    let payload = &asked["payload"];
+    assert_eq!(payload["tool"], "skill", "{asked}");
+    let request = payload["request_id"].as_str().unwrap().to_owned();
+    let digest = payload["call_digest"].as_str().unwrap().to_owned();
+    let turn = payload["turn_id"].as_str().unwrap().to_owned();
+    let path = format!("/api/v1/conversations/{id}/permissions/{request}");
+
+    let foreign = json!({"decision": "allow_once", "call_digest": "0".repeat(64), "turn_id": turn});
+    assert_problem(
+        host.owner("POST", &path, foreign).await,
+        StatusCode::CONFLICT,
+        "permission_stale",
+    )
+    .await;
+
+    let held = host
+        .owner(
+            "POST",
+            &path,
+            json!({"decision": "hold", "call_digest": digest, "turn_id": turn}),
+        )
+        .await;
+    assert_eq!(held.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(held).await,
+        json!({"accepted": true, "held": true})
+    );
+
+    let bound = json!({"decision": "allow_once", "call_digest": digest, "turn_id": turn});
+    let accepted = host.owner("POST", &path, bound.clone()).await;
+    assert_eq!(accepted.status(), StatusCode::OK);
+    assert_eq!(json_body(accepted).await, json!({"accepted": true}));
+    // The turn yielded for the card; the one the answer resumes ends the exchange.
+    let after = host
+        .frames(&id, asked["seq"].as_u64(), |f| {
+            f.kind() == Some("turn.end")
+                && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+        })
+        .await;
+    let resolved: Vec<&Value> = after
+        .iter()
+        .filter(|f| f.kind() == Some("permission.resolved"))
+        .filter_map(|f| f.data.as_ref())
+        .collect();
+    assert_eq!(resolved.len(), 1, "{after:?}");
+    assert_eq!(resolved[0]["payload"]["request_id"], request.as_str());
+
+    assert_problem(
+        host.owner("POST", &path, bound).await,
+        StatusCode::CONFLICT,
+        "permission_stale",
+    )
+    .await;
+}

@@ -179,14 +179,27 @@ impl AssistantDirs {
 
     /// Why `root` cannot be a persona's working folder, if it cannot: it is equal to, inside or
     /// containing the configuration, data or definitions folder, one of `withnav`'s directories
-    /// or one of `others` (the other personas' roots), or it lies inside a Git checkout, where
-    /// the harness's skill discovery would climb into the checkout's own files. Compared as
-    /// written and resolved, as [`Self::check_apart_from`] does.
+    /// or one of `others` (the other personas' roots), or it lies, as written or resolved,
+    /// under a folder holding a `.git` entry, where the harness's discovery would climb into
+    /// the checkout's own files. Compared as written and resolved, as
+    /// [`Self::check_apart_from`] does.
     pub fn root_refusal(
         &self,
         root: &Path,
         others: &[&Path],
         withnav: &[PathBuf],
+    ) -> Result<Option<String>, DirsError> {
+        self.root_refusal_below(root, others, withnav, None)
+    }
+
+    /// [`Self::root_refusal`] looking for a `.git` entry only in folders inside `boundary`, when
+    /// given: a test's temporary folder may itself lie in a checkout it does not control.
+    pub(crate) fn root_refusal_below(
+        &self,
+        root: &Path,
+        others: &[&Path],
+        withnav: &[PathBuf],
+        boundary: Option<&Path>,
     ) -> Result<Option<String>, DirsError> {
         let resolved = resolve(root)?;
         let mut taken: Vec<(PathBuf, String)> = Vec::new();
@@ -217,14 +230,20 @@ impl AssistantDirs {
                 }
             }
         }
-        if let Some(checkout) = resolved
-            .ancestors()
-            .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
-        {
-            return Ok(Some(format!(
-                "it is inside the Git checkout {}",
-                checkout.display()
-            )));
+        // Sessions run in the root as written and the harness's discovery climbs that path, so
+        // both the written and the resolved ancestors are searched.
+        for path in [root, resolved.as_path()] {
+            if let Some(checkout) = path
+                .ancestors()
+                .take_while(|dir| boundary.is_none_or(|b| dir.starts_with(b)))
+                .find(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
+            {
+                return Ok(Some(format!(
+                    "{} holds a .git entry, which session discovery treats as a checkout root; \
+                     remove it or set persona_roots",
+                    checkout.display()
+                )));
+            }
         }
         Ok(None)
     }
@@ -532,23 +551,33 @@ mod tests {
         }
     }
 
-    // Given a home and the roots a persona could be given
-    // When each is checked
+    // Given a home and the roots a persona could be given, including through links
+    // When each is checked, the Git search bounded to the test's own folder
     // Then a root apart from everything is accepted, and one overlapping the configuration,
-    //   the data, the definitions, WithNav, another root, or lying in a Git checkout is refused
+    //   the data, the definitions, WithNav, another root, or lying in a Git checkout as written
+    //   or as resolved is refused
+    #[cfg(unix)]
     #[test]
     fn a_root_must_stand_apart() {
         let (_root, base, withnav) = fake_withnav();
         let dirs = AssistantDirs::under(&base.join("assistant")).unwrap();
+        dirs.create().unwrap();
         let other = base.join("roots/budget");
         let checkout = base.join("project");
         std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::create_dir_all(base.join("notes")).unwrap();
+        // Written inside the checkout, resolved outside it.
+        std::os::unix::fs::symlink(base.join("notes"), checkout.join("link")).unwrap();
+        // Written outside, resolved into the data folder or into the checkout.
+        std::os::unix::fs::symlink(&dirs.data_dir, base.join("data-link")).unwrap();
+        std::os::unix::fs::symlink(&checkout, base.join("project-link")).unwrap();
         let refusal = |root: PathBuf| {
-            dirs.root_refusal(&root, &[other.as_path()], &withnav)
+            dirs.root_refusal_below(&root, &[other.as_path()], &withnav, Some(&base))
                 .unwrap()
         };
         assert_eq!(refusal(base.join("roots/coordinator")), None);
         assert_eq!(refusal(dirs.persona_roots.join("ops")), None);
+        assert_eq!(refusal(base.join("notes/budget")), None);
         for (root, said) in [
             (dirs.config_dir.join("notes"), "configuration"),
             (dirs.data_dir.clone(), "data"),
@@ -557,7 +586,10 @@ mod tests {
             (withnav[0].join("x"), "WithNav"),
             (other.join("inner"), "another persona's root"),
             (base.join("roots"), "another persona's root"),
-            (checkout.join("notes/budget"), "Git checkout"),
+            (checkout.join("notes/budget"), ".git entry"),
+            (checkout.join("link/budget"), ".git entry"),
+            (base.join("data-link/budget"), "data"),
+            (base.join("project-link/budget"), ".git entry"),
         ] {
             let why = refusal(root.clone()).unwrap_or_else(|| panic!("{}", root.display()));
             assert!(why.contains(said), "{}: {why}", root.display());

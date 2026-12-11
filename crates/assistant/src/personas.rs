@@ -282,6 +282,17 @@ impl Roster {
         dirs: &AssistantDirs,
         withnav: &[PathBuf],
     ) -> Result<BTreeMap<Persona, PathBuf>, DefinitionError> {
+        self.roots_below(dirs, withnav, None)
+    }
+
+    /// [`Self::roots`] with the `.git` search of [`AssistantDirs::root_refusal_below`] bounded
+    /// to `boundary`.
+    pub(crate) fn roots_below(
+        &self,
+        dirs: &AssistantDirs,
+        withnav: &[PathBuf],
+        boundary: Option<&Path>,
+    ) -> Result<BTreeMap<Persona, PathBuf>, DefinitionError> {
         let roots: BTreeMap<Persona, PathBuf> = self
             .definitions
             .iter()
@@ -316,7 +327,7 @@ impl Roster {
                     .map(|(_, path)| path.as_path())
                     .collect();
                 if let Some(why) = dirs
-                    .root_refusal(root, &others, withnav)
+                    .root_refusal_below(root, &others, withnav, boundary)
                     .map_err(|e| refused(e.to_string()))?
                 {
                     return Err(refused(format!(
@@ -662,7 +673,7 @@ mod tests {
         let dirs = AssistantDirs::under(&base.join("home")).unwrap();
         dirs.create().unwrap();
         let roster = Roster::load(&dirs.personas_dir).unwrap();
-        let roots = roster.roots(&dirs, &[]).unwrap();
+        let roots = roster.roots_below(&dirs, &[], Some(&base)).unwrap();
         for persona in CONVERSATIONAL {
             assert_eq!(roots[&persona], dirs.persona_roots.join(persona.id()));
             assert!(roots[&persona].is_dir());
@@ -676,7 +687,7 @@ mod tests {
         std::fs::write(&budget, with_root(&elsewhere)).unwrap();
         let roots = Roster::load(&dirs.personas_dir)
             .unwrap()
-            .roots(&dirs, &[])
+            .roots_below(&dirs, &[], Some(&base))
             .unwrap();
         assert_eq!(roots[&Persona::Budget], elsewhere);
         assert!(elsewhere.is_dir());
@@ -687,7 +698,7 @@ mod tests {
             std::fs::write(&budget, with_root(&bad)).unwrap();
             let error = Roster::load(&dirs.personas_dir)
                 .unwrap()
-                .roots(&dirs, &[])
+                .roots_below(&dirs, &[], Some(&base))
                 .unwrap_err();
             assert_eq!(error.file, budget);
             assert_eq!(error.field.as_deref(), Some("root"));

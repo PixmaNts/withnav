@@ -130,7 +130,9 @@ Shopper can also use the search tool described above; Budget and Ops have no too
 engine tool call passes the permission flow: a read it does not find read-only, or a write
 (task creation, workflow proposal) it does not find requested, waits on the owner's permission
 card in the conversation. That card allows a write once only: it offers no Always, and the
-server refuses a lasting answer, so every later write the flow does not allow asks again.
+server refuses Always (which would store a rule) as well as the folder and session-configuration
+answers (one approval in the harness, but named for a wider scope), so every later write the
+flow does not allow asks again.
 Allowing a workflow proposal never activates it: only the owner's Activer on its card in
 Aujourd'hui does (`POST /api/v1/cards/{id}/answer`), and an activated workflow runs nothing
 automatically yet.

@@ -638,9 +638,12 @@ pub(super) async fn select_model(
 
 /// `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}`: the owner's
 /// answer to a `permission.requested`, as `nav`'s, except that a write of the engine
-/// ([`WRITES`]) is allowed once only: a lasting answer would store an allow rule, and an allow
-/// rule skips the permission flow for every later call, so one card would become standing
-/// consent. It is `409 permission_once_only`, and the card still waits.
+/// ([`WRITES`]) is allowed once only. Always would store an allow rule, and an allow rule skips
+/// the permission flow for every later call, so one card would become standing consent. For the
+/// folder and for the session's configuration are applied by the harness as one approval
+/// (`PermissionDecision::current`), but they name a wider scope than the one call the card
+/// allows, so they are refused too. Each is `409 permission_once_only`, and the card still
+/// waits.
 pub(super) async fn answer_permission(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -688,8 +691,8 @@ pub(super) async fn answer_permission(
                     path: "/decision".to_owned(),
                     step_id: None,
                     message: format!(
-                        "{tool} can be allowed once only: a lasting rule would let the persona \
-                         write without asking. Answer allow_once or reject."
+                        "{tool} can be allowed once only: this card allows one call, never a rule \
+                         or a wider scope. Answer allow_once or reject."
                     ),
                 }],
             );
@@ -719,8 +722,9 @@ pub(super) async fn answer_permission(
     }
 }
 
-/// Whether `decision` would leave a rule behind: Always, for the folder, for the session's
-/// configuration. (A machine-wide skill approval is refused by `captain_answer` already.)
+/// Whether `decision` names more than this one call: Always (which stores a rule), for the
+/// folder or for the session's configuration (which the harness applies as one approval today).
+/// A machine-wide skill approval is refused by `captain_answer` already.
 fn lasting(decision: DecisionKind) -> bool {
     matches!(
         decision,

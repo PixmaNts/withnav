@@ -37,15 +37,23 @@ pub(crate) fn resolve_target(
 }
 
 /// The ordinary path Windows will open, including aliases of existing ancestors.
+/// A path Windows can name but Unicode text cannot (an unpaired surrogate) has no identity: a
+/// lossy conversion would name another file, so it is refused before any is made.
+fn representable(path: &Path) -> Result<&str, ToolError> {
+    path.to_str()
+        .ok_or_else(|| ToolError::PathTraversal(path.to_path_buf()))
+}
+
 pub(crate) fn path_identity(path: &Path) -> Result<std::path::PathBuf, ToolError> {
     validate_target(path)?;
-    let spelling = path.to_string_lossy().replace('/', "\\");
+    let spelling = representable(path)?.replace('/', "\\");
     let mut ancestor = std::path::PathBuf::from(&spelling);
     let mut suffix = Vec::new();
     loop {
         match ancestor.canonicalize() {
             Ok(canonical) => {
                 validate_target(&canonical)?;
+                representable(&canonical)?;
                 let mut result = canonical;
                 for part in suffix.into_iter().rev() {
                     result.push(part);
@@ -169,6 +177,26 @@ pub(crate) fn validate_target(path: &Path) -> Result<(), ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Given a folder whose name holds an unpaired surrogate, and a path spelled with one
+    // When their identity is asked
+    // Then both are refused: no replacement-character path stands in for them
+    #[test]
+    fn a_name_text_cannot_hold_has_no_identity() {
+        use std::os::windows::ffi::OsStringExt;
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir
+            .path()
+            .join(std::ffi::OsString::from_wide(&[0x61, 0xD800, 0x62]));
+        assert!(path_identity(&odd.join("f.txt")).is_err());
+        if std::fs::create_dir(&odd).is_ok() {
+            std::os::windows::fs::symlink_dir(&odd, dir.path().join("alias")).ok();
+            let through = dir.path().join("alias").join("f.txt");
+            if through.parent().is_some_and(Path::exists) {
+                assert!(path_identity(&through).is_err());
+            }
+        }
+    }
 
     #[test]
     fn short_root_contains_resolved_targets_and_allows_writes() {

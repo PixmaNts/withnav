@@ -349,3 +349,43 @@ async fn store_metrics_cover_transactions() {
         1
     );
 }
+
+/// A process forked by another thread while the writer lock is held shares the lock's open
+/// file description until it execs or exits. Closing the owner must still release the lock,
+/// otherwise the next open fails with `InUse` for as long as that child lives.
+#[cfg(unix)]
+#[test]
+fn closing_releases_the_lock_while_a_forked_child_still_holds_its_descriptor() {
+    use nix::sys::wait::{WaitStatus, waitpid};
+    use nix::unistd::{ForkResult, fork, pipe, read, write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let owner = Store::open(&path).unwrap();
+    let (release_read, release_write) = pipe().unwrap();
+    // SAFETY: the child only blocks on read(2) and leaves with _exit(2), both
+    // async-signal-safe, so it touches no state another thread may have locked.
+    let child = match unsafe { fork() }.unwrap() {
+        ForkResult::Child => {
+            let mut byte = [0u8; 1];
+            let _ = read(&release_read, &mut byte);
+            unsafe { nix::libc::_exit(0) }
+        }
+        ForkResult::Parent { child } => child,
+    };
+    drop(release_read);
+
+    assert!(matches!(Store::open(&path), Err(StoreError::InUse(_))));
+    owner.close();
+    assert_eq!(
+        waitpid(child, Some(nix::sys::wait::WaitPidFlag::WNOHANG)).unwrap(),
+        WaitStatus::StillAlive
+    );
+    let reopened = Store::open(&path);
+    write(&release_write, &[1]).unwrap();
+    assert!(matches!(
+        waitpid(child, None).unwrap(),
+        WaitStatus::Exited(_, 0)
+    ));
+    reopened.unwrap().close();
+}

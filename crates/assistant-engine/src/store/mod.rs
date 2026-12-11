@@ -123,7 +123,7 @@ impl Store {
         path: PathBuf,
         connection: Connection,
         capacity: usize,
-        lock: Option<std::fs::File>,
+        lock: Option<WriterLock>,
     ) -> Result<Self> {
         #[cfg(unix)]
         let disk_identity = disk::real::DatabaseIdentity::capture(&connection, &path)
@@ -135,7 +135,8 @@ impl Store {
         let writer = std::thread::Builder::new()
             .name("assistant-sqlite-writer".into())
             .spawn(move || {
-                // Released only after the connection below is closed.
+                // Declared first so it is dropped, and the lock released, only after the
+                // connection below is closed.
                 let _lock = lock;
                 let mut connection = connection;
                 while let Some(job) = receiver.blocking_recv() {
@@ -245,9 +246,24 @@ fn elapsed_us(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
-/// The exclusive writer lock on `<database>.lock`, refused at once while another holder lives.
-/// The operating system releases it when its holder exits, even when killed.
-fn lock_writer(path: &Path) -> Result<std::fs::File> {
+/// The exclusive writer lock on `<database>.lock`, held from a successful `try_lock` until
+/// dropped. Dropping unlocks explicitly before closing the file: a process forked by another
+/// thread while the lock is held shares its open file description until that child execs or
+/// exits, so closing alone would leave the database `InUse` for as long as the child lives
+/// (the cause of intermittent `InUse` reopen failures in parallel tests, 2026-12).
+/// The operating system still releases it when its holder exits, even when killed.
+struct WriterLock(std::fs::File);
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::error!(%error, "engine database writer lock was not released");
+        }
+    }
+}
+
+/// Takes the writer lock, refused at once while another holder lives.
+fn lock_writer(path: &Path) -> Result<WriterLock> {
     let lock_path = migrations::sidecar(path, ".lock");
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -256,7 +272,7 @@ fn lock_writer(path: &Path) -> Result<std::fs::File> {
         .open(&lock_path)
         .map_err(StoreError::Lock)?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => Ok(WriterLock(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err(StoreError::InUse(path.to_owned())),
         Err(std::fs::TryLockError::Error(error)) => Err(StoreError::Lock(error)),
     }

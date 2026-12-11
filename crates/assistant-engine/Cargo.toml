@@ -27,6 +27,9 @@ tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tracing-subscriber = "0.3"
 
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.31", features = ["fs", "process"] }
+
 [[bin]]
 name = "assistant-crash-fixture"
 path = "src/test_support/crash_fixture_main.rs"

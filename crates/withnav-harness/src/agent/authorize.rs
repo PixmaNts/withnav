@@ -49,6 +49,9 @@ pub(super) enum Authorized {
     Ask(Box<PermissionRequest>),
     /// The session was stopped while the flows were asked.
     Interrupted,
+    /// The host's tool gate refused the call once the decision was made: the model reads the
+    /// reason, and no question or pending decision is recorded.
+    Refused(String),
 }
 
 /// The session's permission flows: the flow runtime's aggregate verdict and its
@@ -535,6 +538,11 @@ pub(super) async fn authorize(
         Verdict::AskCaptain { reason, always } => {
             if let Some(id) = previous {
                 update(actor, id, Outcome::Cancelled, None, None);
+            }
+            // The flows may have taken a while: a grant revoked meanwhile raises no card.
+            if let Some(message) = actor.gate_refusal(super::host::GatePoint::Admission, call, None)
+            {
+                return Authorized::Refused(message);
             }
             let mut request = PermissionRequest::new(call, scope(call, &cx), &agent);
             // The scores behind the question, so that the card explains itself.

@@ -1073,6 +1073,9 @@ async fn a_skill_revoked_during_its_validation_is_neither_validated_nor_loaded()
             .contains(SKILL_BODY)
     );
     assert!(!provider.bodies().join("\n").contains(SKILL_BODY));
+    let resolved = events(&service, id, "permission.resolved").await;
+    assert_eq!(resolved.len(), 1, "{resolved:?}");
+    assert_eq!(resolved[0].payload["always_saved"], false, "{resolved:?}");
     let posts = post_call_texts(&service, id).await;
     assert!(
         posts
@@ -1325,4 +1328,169 @@ async fn a_yield_refusal_settles_the_question_once() {
         }
         svc.close_all().await;
     }
+}
+
+fn validate_skills(env: &TestEnv) {
+    let skills = withnav::agent::skills::Skills::load(
+        &withnav::agent::instructions::RulesRoots {
+            home: Some(env.home.clone()),
+        },
+        &env.ws,
+        &withnav::settings::Settings::default(),
+    );
+    let store = withnav::permission::store::PermissionStore::open(env.root.join("data")).unwrap();
+    for skill in skills.listed() {
+        let snapshot = skills.snapshot(&skill.name).unwrap();
+        store
+            .validate(
+                withnav::permission::validation::ValidationKind::Skill,
+                &snapshot.name,
+                &snapshot.location,
+                &snapshot.hash,
+            )
+            .unwrap();
+    }
+}
+
+fn pending_decisions(env: &TestEnv, id: Ulid) -> usize {
+    use withnav::permission::decisions::{DecisionFilter, Outcome};
+    withnav::permission::store::PermissionStore::open(env.root.join("data"))
+        .unwrap()
+        .list_decisions(
+            &DecisionFilter {
+                session_id: Some(id.to_string()),
+                ..Default::default()
+            },
+            1000,
+        )
+        .unwrap()
+        .iter()
+        .filter(|d| d.outcome == Outcome::Pending)
+        .count()
+}
+
+/// A gate that lets `tool` through its first `admissions` admission checks, then revokes it.
+fn revoking(tool: &str, admissions: usize) -> Arc<Gate> {
+    let gate = Gate::default();
+    *gate.revoke_after_admissions.lock().unwrap() = Some((tool.to_owned(), admissions));
+    Arc::new(gate)
+}
+
+// Given a personal host with permission control on and no rule, whose gate admits a write and
+//      then revokes it while the permission decision is still being made
+// When the decision ends on a question for the Captain
+// Then no card is raised and no pending decision is stored: the model reads the refusal
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_revoked_during_the_decision_raises_no_card() {
+    let env = TestEnv::new();
+    let target = env.ws.join("w.txt");
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+        text("done"),
+    ])
+    .await;
+    let svc = service(
+        asking_config(&env, &provider.url),
+        Some(gated(&["write"], Some(revoking("write", 1)))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    turns_ended(&svc, id, 1).await;
+    assert!(events(&svc, id, "permission.requested").await.is_empty());
+    assert_eq!(pending_decisions(&env, id), 0);
+    let posts = post_call_texts(&svc, id).await;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].1.contains("write is not granted"), "{posts:?}");
+    assert!(!target.exists());
+    svc.close_all().await;
+}
+
+// Given a personal host with a real skill, whose gate admits the model's skill call and then
+//      revokes skill while the skill's validation is read
+// When the skill is not validated yet, and when it is
+// Then no validation card is raised and no skill text reaches the model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_revoked_after_its_admission_is_neither_asked_nor_loaded() {
+    for validated in [false, true] {
+        let env = TestEnv::new();
+        with_skill(&env);
+        if validated {
+            validate_skills(&env);
+        }
+        let provider = spawn_capturing_provider(vec![
+            calls(&[("s1", "skill", json!({"name": "ask-matt"}))]),
+            text("done"),
+        ])
+        .await;
+        let cfg = if validated {
+            controlled_config(&env, &provider.url, &[])
+        } else {
+            asking_config(&env, &provider.url)
+        };
+        let svc = service(cfg, Some(gated(&["skill"], Some(revoking("skill", 1)))));
+        let id = svc.create_session(&env.ws, None, false).await.unwrap();
+        svc.send(captain_command(id, "use ask-matt".into()))
+            .await
+            .unwrap();
+        turns_ended(&svc, id, 1).await;
+        assert!(
+            events(&svc, id, "permission.requested").await.is_empty(),
+            "validated={validated}"
+        );
+        assert_eq!(pending_decisions(&env, id), 0);
+        assert!(!provider.bodies().join("\n").contains(SKILL_BODY));
+        let posts = post_call_texts(&svc, id).await;
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].1.contains("skill is not granted"), "{posts:?}");
+        svc.close_all().await;
+    }
+}
+
+// Given a personal host with a real skill the Captain selected and was asked to validate
+// When the gate revokes skill after the answer was admitted, while the loading is decided
+// Then no validation is saved and no skill text reaches the model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_revoked_while_its_answer_is_decided_is_not_loaded() {
+    let env = TestEnv::new();
+    with_skill(&env);
+    let provider = spawn_capturing_provider(vec![text("done")]).await;
+    // Admitted at the selection, before its validation card and when the answer arrives; the
+    // rules allow it, so only the check after them stands between the answer and the loading.
+    let svc = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(gated(&["skill"], Some(revoking("skill", 3)))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    let request = {
+        let sub = svc.subscribe(id, None).await.unwrap();
+        svc.send(select_skill(id)).await.unwrap();
+        let seen = collect_until(sub, |e| e.kind == "permission.requested").await;
+        seen.iter()
+            .find(|e| e.kind == "permission.requested")
+            .unwrap()
+            .payload["request_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    turns_ended(&svc, id, 1).await;
+    svc.answer_permission(
+        id,
+        request,
+        withnav::agent::permissions::PermissionDecision::AllowOnce,
+    )
+    .await
+    .unwrap();
+    turns_ended(&svc, id, 2).await;
+    let store = withnav::permission::store::PermissionStore::open(env.root.join("data")).unwrap();
+    assert!(store.list_validations().unwrap().is_empty());
+    assert!(!provider.bodies().join("\n").contains(SKILL_BODY));
+    let stored = svc.history().load(id).await.unwrap().unwrap();
+    assert!(
+        !serde_json::to_string(&stored.transcript)
+            .unwrap()
+            .contains(SKILL_BODY)
+    );
+    svc.close_all().await;
 }

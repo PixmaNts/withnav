@@ -578,6 +578,14 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
     let Some(PendingInteraction::Permission { request, call, .. }) = &actor.pending else {
         return None;
     };
+    // A skill validation the host refuses now saves nothing: the event must not say it did.
+    if request.id == request_id
+        && request.tool == "skill"
+        && !request.skill_rule
+        && let Some(message) = actor.gate_refusal(GatePoint::SaveRule, call, None)
+    {
+        return Some(message);
+    }
     if request.id != request_id
         || request.always.is_empty()
         || (request.tool == "skill" && !request.skill_rule)
@@ -850,13 +858,7 @@ async fn resolve_skill(
     }
     // The answer validates nothing and loads nothing for a skill the host refuses now.
     if let Some(message) = actor.gate_refusal(GatePoint::Admission, &call, None) {
-        reject_call(actor, &call, message.clone(), observe);
-        if call.args["captain_selected"] == true {
-            actor.push_user_with_provenance(
-                skill_host_block(&call, &ToolResult::error("skill_not_validated", message)),
-                crate::provider::openai::UserProvenance::Navigator,
-            );
-        }
+        refuse_skill_answer(actor, &call, message, observe);
         return Ok(continue_after(actor, remaining_calls, steps_left, observe).await?);
     }
     let mut gate = None;
@@ -879,6 +881,11 @@ async fn resolve_skill(
             Admission::Done(_) => {
                 return Ok(continue_after(actor, remaining_calls, steps_left, observe).await?);
             }
+        }
+        // Read again after the rules were asked: a grant revoked meanwhile validates nothing.
+        if let Some(message) = actor.gate_refusal(GatePoint::Admission, &call, None) {
+            refuse_skill_answer(actor, &call, message, observe);
+            return Ok(continue_after(actor, remaining_calls, steps_left, observe).await?);
         }
     }
     let result = if matches!(
@@ -947,6 +954,23 @@ async fn resolve_skill(
     Ok(continue_after(actor, remaining_calls, steps_left, observe).await?)
 }
 
+/// Settles a skill validation answer the host's gate refused: nothing is validated or loaded,
+/// and a Captain's selection is told so.
+fn refuse_skill_answer(
+    actor: &mut AgentActor,
+    call: &ToolCall,
+    message: String,
+    observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
+) {
+    reject_call(actor, call, message.clone(), observe);
+    if call.args["captain_selected"] == true {
+        actor.push_user_with_provenance(
+            skill_host_block(call, &ToolResult::error("skill_not_validated", message)),
+            crate::provider::openai::UserProvenance::Navigator,
+        );
+    }
+}
+
 /// Runs the calls still held, then carries the turn on.
 async fn continue_after(
     actor: &mut AgentActor,
@@ -1008,6 +1032,10 @@ async fn skill_admission(
             Admission::Done(One::Ask(request, None))
         }
         Authorized::Interrupted => Admission::Done(One::Interrupted),
+        Authorized::Refused(message) => {
+            reject_call(actor, call, message, observe);
+            Admission::Done(One::Settled)
+        }
     }
 }
 
@@ -1106,6 +1134,12 @@ async fn run_skill(
                     Admission::Done(one) => return one,
                 }
             };
+            // The validation read and the rules may have waited: a grant revoked meanwhile
+            // loads nothing.
+            if let Some(message) = actor.gate_refusal(GatePoint::Admission, call, None) {
+                reject_call(actor, call, message, observe);
+                return One::Settled;
+            }
             if let Err(error) = actor.skills.validation.approve(&snapshot, false) {
                 reject_call(actor, call, error, observe);
                 return One::Settled;
@@ -1137,6 +1171,11 @@ async fn run_skill(
             One::Settled
         }
         Ok(Ok(false)) => {
+            // Read after the validation lookup: a grant revoked meanwhile raises no card.
+            if let Some(message) = actor.gate_refusal(GatePoint::Admission, call, None) {
+                reject_call(actor, call, message, observe);
+                return One::Settled;
+            }
             let mut request = PermissionRequest::new(
                 call,
                 Scope::Folder(PathBuf::from(&snapshot.location)),
@@ -1370,6 +1409,10 @@ async fn run_decided(
             return One::Ask(request, decided_target(actor, call));
         }
         Authorized::Interrupted => return One::Interrupted,
+        Authorized::Refused(message) => {
+            reject_call(actor, call, message, observe);
+            return One::Settled;
+        }
     };
     if actor.cancel.is_cancelled() {
         return One::Interrupted;

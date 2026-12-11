@@ -193,7 +193,7 @@ Every engine tool call passes the permission flow: a read it does not find read-
 (task creation, workflow proposal) it does not find requested, waits on the owner's permission
 card in the conversation. That card allows a write once only (so does a file write's card,
 unless the file is in the persona's root: then Always stores one rule for that exact write of
-that file, scoped to the root, and nothing wider): it offers no Always, and the
+that file, for that persona in that root only, and nothing wider): it offers no Always, and the
 server refuses Always (which would store a rule) as well as the folder and session-configuration
 answers (one approval in the harness, but named for a wider scope), so every later write the
 flow does not allow asks again.

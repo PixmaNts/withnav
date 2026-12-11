@@ -479,8 +479,10 @@ bound target (`Confinement` in `grants.rs`, pure parts in `assistant-core::confi
   a rule: the gate refuses to save a write's rule outside the root, so the harness offers no
   Always on that card, and the persona route refuses Always with `409 permission_once_only`. A
   write inside the root may be allowed Always: its card offers it (the harness asks the gate
-  whether it would save the rules), and the rule saved is the exact tool and file, scoped to the
-  persona's root, never its folder. A read may be allowed Always. In a session
+  whether it would save the rules), and the rule saved is the exact tool and file, for that
+  persona in that root only (an agent scope holding both), never its folder: a root later given
+  to another persona, or the persona moved elsewhere, asks again. A target whose path is not
+  valid UTF-8 is never bound, so it is refused. A read may be allowed Always. In a session
   with no owner (a task, a scheduled run) the call is refused. Owner or no owner is bound when the
   host composes the persona's service (`Presence`), inherited by its children, never read from a
   session or the model.

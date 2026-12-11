@@ -158,8 +158,7 @@ of no persona, an invalid MCP pair, a tool name the harness's sessions are never
 or an engine tool outside `coordinator.md` (the editor's `intent` and `reveal` are such unknown
 names: the harness never offers them to a persona's sessions), a granted tool no persona may hold
 (`bash`, `fetch`, `request_secret`, `project_group_add`, `project_group_remove`,
-`session_attach`, `session_detach`), a granted file tool (`read`, `grep`, `glob`, `write`,
-`edit`: not grantable until they are confined to the root), or a root that equals, contains or is
+`session_attach`, `session_detach`), or a root that equals, contains or is
 inside the assistant's configuration, data or definitions folder, one of WithNav's, another
 persona's root, or whose written or resolved path lies under a folder holding a `.git` entry.
 Mail extraction is not configurable: it is compiled and has no tool.
@@ -175,10 +174,25 @@ revoked). Each persona's skill discovery reads only `config/personas/<persona>/`
 the start is refused if the Coordinator's skill folder holds anything more, if another persona
 would see any skill, if a root holds one, or if `skills.paths` in `config.json` adds one. Budget,
 Ops and Shopper see no skill.
-Shopper can also use the search tool described above; Budget and Ops have no tools. Every
-engine tool call passes the permission flow: a read it does not find read-only, or a write
+Shopper can also use the search tool described above.
+
+Every persona is granted the file tools `read`, `grep`, `glob`, `write` and `edit`, which work in
+its root ("Dossier de travail" in the Tools panel). Each call is bound to the file or folder its
+path resolves to before it is decided, and refused (a tool error, never a card) when that target
+is a credential, lies in the assistant's configuration, definitions or data folders, in one of
+WithNav's, or in a folder of the assistant's earlier names (`withnav-assistant`,
+`withnav-assistant-poc`), when a search would reach one of them, when a glob pattern climbs out
+with `..` or an absolute path, when a write lands in a skill or agent folder (`.agents`,
+`.claude`, `.opencode`, `.skills`), when a link in the path leads nowhere, or when the path
+names another file by the time the call runs. Skills are read through `skill` only. In the
+owner's conversation a file call outside the root goes to the usual decision (rules, permission
+flow, the owner's card); a session the owner takes no part in stays in its root. The persona's
+sessions have no scratch or temporary folder where a write would skip the decision.
+
+Every engine tool call passes the permission flow: a read it does not find read-only, or a write
 (task creation, workflow proposal) it does not find requested, waits on the owner's permission
-card in the conversation. That card allows a write once only: it offers no Always, and the
+card in the conversation. That card, like a file write's, allows a write once only: it offers
+no Always, and the
 server refuses Always (which would store a rule) as well as the folder and session-configuration
 answers (one approval in the harness, but named for a wider scope), so every later write the
 flow does not allow asks again.

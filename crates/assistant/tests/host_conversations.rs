@@ -1366,15 +1366,10 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
     let tools = json_body(host.read("/api/v1/personas/coordinator/tools").await).await;
     assert_eq!(
         tools,
-        json!({"persona": "coordinator", "tools": [
-            {"name": "cards_read", "kind": "native"},
-            {"name": "runs_read", "kind": "native"},
-            {"name": "skill", "kind": "native"},
-            {"name": "task_create", "kind": "native"},
-            {"name": "tasks_read", "kind": "native"},
-            {"name": "workflow_propose", "kind": "native"},
-            {"name": "workflows_read", "kind": "native"}
-        ], "conversation": null})
+        json!({"persona": "coordinator", "tools": COORDINATOR_OFFERED
+            .iter()
+            .map(|name| json!({"name": name, "kind": "native"}))
+            .collect::<Vec<_>>(), "conversation": null})
     );
     let bearer = format!("Bearer {TOKEN}");
     let response = host
@@ -1388,10 +1383,14 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         json_body(response).await,
-        json!({"persona": "shopper", "tools": [{
-            "name": support::SEARCH_WIRE, "kind": "mcp", "server": "searxng",
-            "tool": support::SEARCH, "server_state": "ready"
-        }], "conversation": null})
+        json!({"persona": "shopper", "tools": FILE_TOOLS
+            .iter()
+            .map(|name| json!({"name": name, "kind": "native"}))
+            .chain([json!({
+                "name": support::SEARCH_WIRE, "kind": "mcp", "server": "searxng",
+                "tool": support::SEARCH, "server_state": "ready"
+            })])
+            .collect::<Vec<_>>(), "conversation": null})
     );
     for persona in ["budget", "mail-extraction", "assistant", "Shopper", "%20"] {
         for path in ["tools", "models", "conversations"] {
@@ -1601,10 +1600,10 @@ async fn only_the_shopper_runs_its_granted_search() {
     for request in &requests {
         let offered = support::offered(request);
         let system = request["messages"][0]["content"].to_string();
-        let expected: &[&str] = if system.contains("compare shopping") {
-            &[SEARCH_WIRE]
+        let expected: Vec<&str> = if system.contains("compare shopping") {
+            shopper_offered()
         } else {
-            &COORDINATOR_OFFERED
+            COORDINATOR_OFFERED.to_vec()
         };
         assert_eq!(offered, expected, "{system}");
     }
@@ -1665,7 +1664,7 @@ async fn a_missing_or_program_declaration_runs_nothing() {
     std::fs::remove_file(&declarations).unwrap();
     let host = host.restart(&[Persona::Shopper]).await;
     let tools = json_body(host.read("/api/v1/personas/shopper/tools").await).await;
-    assert_eq!(tools["tools"][0]["server_state"], "not_declared", "{tools}");
+    assert_eq!(tools["tools"][5]["server_state"], "not_declared", "{tools}");
     let resumed = host
         .owner(
             "POST",
@@ -1678,14 +1677,14 @@ async fn a_missing_or_program_declaration_runs_nothing() {
         .turn("shopper", &shopper, &format!("call {SEARCH_WIRE} lamp"))
         .await;
     assert_refused(&host, Persona::Shopper, &shopper, &frames, SEARCH_WIRE).await;
-    assert!(
+    assert_eq!(
         support::offered(
             support::model_requests(&host.provider)
                 .await
                 .last()
                 .unwrap()
-        )
-        .is_empty()
+        ),
+        FILE_TOOLS
     );
 
     let program = scratch.path().join("program-ran");
@@ -1793,21 +1792,39 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
         "nothing more reached the server"
     );
     let requests = support::model_requests(&host.provider).await;
-    assert!(support::offered(&requests[requests.len() - 2]).is_empty());
+    assert_eq!(support::offered(&requests[requests.len() - 2]), FILE_TOOLS);
     host.personas.close().await;
 }
 
-/// What the Coordinator's model is offered, in the registry's order: its skill and the engine's
-/// four reads and two writes.
-const COORDINATOR_OFFERED: [&str; 7] = [
+/// What the Coordinator's model is offered, in the registry's order: its skill, the five file
+/// tools and the engine's four reads and two writes.
+const COORDINATOR_OFFERED: [&str; 12] = [
     "cards_read",
+    "edit",
+    "glob",
+    "grep",
+    "read",
     "runs_read",
     "skill",
     "task_create",
     "tasks_read",
     "workflow_propose",
     "workflows_read",
+    "write",
 ];
+
+/// The file tools every conversational persona is granted, in the registry's order.
+const FILE_TOOLS: [&str; 5] = ["edit", "glob", "grep", "read", "write"];
+
+/// The Shopper's offer: the file tools and its search, in the registry's order.
+fn shopper_offered() -> Vec<&'static str> {
+    let mut all: Vec<&str> = FILE_TOOLS
+        .into_iter()
+        .chain([support::SEARCH_WIRE])
+        .collect();
+    all.sort_unstable();
+    all
+}
 
 /// One `task` row of engine.db, read with a connection of its own, apart from the engine.
 #[derive(Debug, PartialEq)]
@@ -2593,10 +2610,49 @@ async fn workflow_propose_reaches_only_the_owners_conversations() {
     host.personas.close().await;
 }
 
+// Given a permission flow whose judge finds no call requested
+// When the Coordinator's model writes a file outside its root and the owner answers the card
+//   Always, for the folder and for the session's configuration, then Once
+// Then each lasting answer is refused with nothing written and no rule stored, and Once writes
+//   the file
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_write_outside_the_root_is_allowed_once_never_always() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let outside = host.dirs.data_dir.parent().unwrap().join("outside.txt");
+    let id = host.create_for("coordinator").await;
+    let call = json!({"path": outside, "content": "once"});
+    let frames = host
+        .turn("coordinator", &id, &format!("call write {call}"))
+        .await;
+    let asked = payloads(&frames, "permission.requested")[0].clone();
+    assert_eq!(asked["tool"], "write");
+    for decision in ["allow_always", "allow_folder", "allow_config_session"] {
+        let response = host.answer(&id, &asked, decision).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{decision}");
+        let body = json_body(response).await;
+        assert_eq!(body["code"], "permission_once_only", "{body}");
+        assert!(!outside.exists(), "{decision}");
+        assert!(rules(&host).is_empty(), "{decision}: {:?}", rules(&host));
+    }
+    let allowed = host.answer(&id, &asked, "allow_once").await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    host.frames(&id, frames.last().unwrap().id, |f| {
+        f.kind() == Some("turn.end") && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+    })
+    .await;
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "once");
+    assert!(rules(&host).is_empty(), "{:?}", rules(&host));
+    host.personas.close().await;
+}
+
 // Given a Coordinator conversation and a Shopper conversation, neither waiting on a card
 // When the owner answers a request id neither is waiting on with a lasting decision
-// Then the Coordinator, granted engine writes, refuses it as once-only, since the tool is
-//   unknown; the Shopper, granted none, passes it on and it is stale
+// Then each refuses it as once-only, since the tool is unknown and both are granted a write:
+//   engine writes for the Coordinator, file writes for both
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lasting_answer_to_an_unknown_request_is_once_only_where_writes_are_granted() {
     let host = engine_host(support::Judge {
@@ -2607,7 +2663,7 @@ async fn a_lasting_answer_to_an_unknown_request_is_once_only_where_writes_are_gr
     let unknown = ulid::Ulid::generate().to_string();
     for (persona, code) in [
         ("coordinator", "permission_once_only"),
-        ("shopper", "permission_stale"),
+        ("shopper", "permission_once_only"),
     ] {
         let id = host.create_for(persona).await;
         let path = format!("/api/v1/personas/{persona}/conversations/{id}/permissions/{unknown}");
@@ -2807,7 +2863,7 @@ async fn the_tools_show_what_a_live_conversation_offers() {
     );
     let (_, body) = tools_of(&host, "shopper", Some(&shopper)).await;
     assert_eq!(body["conversation"]["advertised"], json!(offered), "{body}");
-    assert_eq!(offered, [SEARCH_WIRE], "{offered:?}");
+    assert_eq!(offered, shopper_offered(), "{offered:?}");
 
     // The server drops the search tool after its first call; the refresh applies between turns.
     let frames = host
@@ -2829,7 +2885,11 @@ async fn the_tools_show_what_a_live_conversation_offers() {
     })
     .await;
     let (_, body) = tools_of(&host, "shopper", Some(&shopper)).await;
-    assert_eq!(body["conversation"]["advertised"], json!([]), "{body}");
+    assert_eq!(
+        body["conversation"]["advertised"],
+        json!(FILE_TOOLS),
+        "{body}"
+    );
     assert!(
         granted_names(&body).contains(&SEARCH_WIRE.to_owned()),
         "{body}"

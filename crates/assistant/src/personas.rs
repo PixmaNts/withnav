@@ -584,8 +584,9 @@ mod tests {
             let agents = host.agents.as_ref().unwrap();
             assert!(agents.get(persona.id()).is_some());
             assert_eq!(host.contract.as_ref(), definition.contract);
-            let expected: &[&str] = if persona == Persona::Coordinator {
-                &[
+            let files = ["read", "grep", "glob", "write", "edit"];
+            let expected: Vec<&str> = if persona == Persona::Coordinator {
+                [
                     "skill",
                     "tasks_read",
                     "workflows_read",
@@ -594,8 +595,11 @@ mod tests {
                     "task_create",
                     "workflow_propose",
                 ]
+                .into_iter()
+                .chain(files)
+                .collect()
             } else {
-                &[]
+                files.to_vec()
             };
             let mut sorted = expected.to_vec();
             sorted.sort_unstable();
@@ -613,9 +617,6 @@ mod tests {
                 ToolCeiling::only(expected.iter().chain(search).copied())
             );
             for name in [
-                "write",
-                "edit",
-                "read",
                 "bash",
                 "fetch",
                 "request_secret",

@@ -277,19 +277,24 @@ mod tests {
         })
     }
 
-    // Given the built-in roster's grants
+    // Given the built-in roster's grants, and no working folder
     // When each persona's gate is asked about its granted names and others
-    // Then exactly the exact wire names of its grants run: no prefix, no other persona's tool
+    // Then exactly the exact wire names of its grants run: no prefix, no other persona's tool,
+    //   and no file tool without a folder to confine it to
     #[test]
     fn the_roster_gate_runs_exactly_the_personas_grants() {
         let roster = Arc::new(crate::personas::Roster::builtin());
         for persona in crate::personas::CONVERSATIONAL {
             let gate = GrantGate::persona(persona, roster.clone(), None);
             for name in roster.granted(persona) {
-                assert_eq!(check(&gate, &name), GateVerdict::Run, "{persona:?} {name}");
+                let runs = !FILE_TOOLS.contains(&name.as_str());
+                assert_eq!(
+                    check(&gate, &name) == GateVerdict::Run,
+                    runs,
+                    "{persona:?} {name}"
+                );
             }
             for name in [
-                "write",
                 "bash",
                 "task",
                 "mcp__searxng__",

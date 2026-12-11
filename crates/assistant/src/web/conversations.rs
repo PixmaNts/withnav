@@ -678,7 +678,7 @@ pub(super) async fn select_model(
 
 /// `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}`: the owner's
 /// answer to a `permission.requested`, as `nav`'s, except that a write of the engine
-/// ([`WRITES`]) is allowed once only. Always would store an allow rule, and an allow rule skips
+/// ([`WRITES`]) or a native file write (`write`, `edit`) is allowed once only. Always would store an allow rule, and an allow rule skips
 /// the permission flow for every later call, so one card would become standing consent. For the
 /// folder and for the session's configuration are applied by the harness as one approval
 /// (`PermissionDecision::current`), but they name a wider scope than the one call the card
@@ -711,14 +711,10 @@ pub(super) async fn answer_permission(
             .waiting_request()
             .filter(|waiting| waiting.request_id == request_id);
         let write = match &waiting {
-            Some(waiting) => WRITES.contains(&waiting.tool.as_str()),
+            Some(waiting) => once_only(&waiting.tool),
             // Not this conversation's own waiting request (claimed, or a child's): the tool is
             // unknown, so a persona granted a write gets no lasting answer.
-            None => chat
-                .definition
-                .tools
-                .iter()
-                .any(|tool| WRITES.contains(&tool.as_str())),
+            None => chat.definition.tools.iter().any(|tool| once_only(tool)),
         };
         if write {
             let tool = waiting.map_or_else(|| "a write tool".to_owned(), |w| w.tool);
@@ -764,6 +760,13 @@ pub(super) async fn answer_permission(
 /// Whether `decision` names more than this one call: Always (which stores a rule), for the
 /// folder or for the session's configuration (which the harness applies as one approval today).
 /// A machine-wide skill approval is refused by `captain_answer` already.
+/// A tool whose card allows one call only: an engine write, or a native file write. An Always
+/// for a file write outside the persona's root would store rules for the exact file and its
+/// whole parent folder (ADR 0015), lasting consent the owner gave for one call.
+fn once_only(tool: &str) -> bool {
+    WRITES.contains(&tool) || matches!(tool, "write" | "edit")
+}
+
 fn lasting(decision: DecisionKind) -> bool {
     matches!(
         decision,

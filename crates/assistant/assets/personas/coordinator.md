@@ -2,6 +2,11 @@
 description: Coordinates the owner's requests, the engine's tasks and workflow proposals
 tools:
   skill: true
+  read: true
+  grep: true
+  glob: true
+  write: true
+  edit: true
   tasks_read: true
   workflows_read: true
   runs_read: true

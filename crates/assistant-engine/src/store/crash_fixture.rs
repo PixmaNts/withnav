@@ -229,6 +229,7 @@ pub(crate) fn child(path: &Path, stage: &str, boundary: usize) {
                     next_node: nodes[i + 1].into(),
                     next_iteration: (i + 1) as u64,
                     outputs: vec![],
+                    task: None,
                 },
                 started,
                 clock.clone(),

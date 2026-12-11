@@ -6,6 +6,7 @@ use std::sync::Arc;
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
+use crate::kanban::{CreateResult, CreateTask};
 use crate::{
     ports::clock::Clock,
     run::{ClaimToken, RunError, RunPosition, clock_ms},
@@ -23,6 +24,15 @@ pub(crate) struct Checkpoint {
     pub(crate) duration_ms: Option<i64>,
     /// Workflow outputs the node wrote, committed with its result or not at all.
     pub(crate) outputs: Vec<NodeOutput>,
+    /// The task the node creates, inserted with its result or not at all.
+    pub(crate) task: Option<NodeTask>,
+}
+
+/// A task a node creates. `external_text` marks a title or description taken from the event.
+#[derive(Clone, Debug)]
+pub(crate) struct NodeTask {
+    pub(crate) create: CreateTask,
+    pub(crate) external_text: bool,
 }
 
 /// One declared workflow output a node wrote. The run supplies its workflow, admission sequence
@@ -44,6 +54,8 @@ pub(crate) enum CheckpointOutcome {
     StaleFence,
     IterationMismatch,
     EffectInFlight,
+    /// The node's task was refused; nothing was written and the run did not advance.
+    TaskRefused(CreateResult),
 }
 
 impl CheckpointOutcome {
@@ -53,6 +65,7 @@ impl CheckpointOutcome {
             Self::StaleFence => Err(RunError::StaleClaim),
             Self::IterationMismatch => Err(RunError::IterationMismatch),
             Self::EffectInFlight => Err(RunError::InvalidTransition),
+            Self::TaskRefused(_) => Err(RunError::TaskRefused),
         }
     }
 }
@@ -106,11 +119,35 @@ impl Store {
             .token
             .stored_generation()
             .map_err(CheckpointError::Run)?;
+        let task = match request.task.clone() {
+            None => None,
+            Some(task) => match super::kanban::check_task(task.create, task.external_text) {
+                Ok(checked) => Some(checked),
+                Err(refused) => return Ok(CheckpointOutcome::TaskRefused(refused)),
+            },
+        };
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,
                 Err(error) => return Ok(Err(CheckpointError::Run(error))),
             };
+            // The task first, and only under a live fence: a refused task writes nothing, so the
+            // run keeps its position; a created one commits with the position or not at all.
+            if let Some(task) = &task {
+                let fenced: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM run WHERE id=?1 AND state='running' AND claim_owner=?2
+                       AND claim_generation=?3 AND claim_expiry>?4 AND iteration=?5
+                       AND NOT EXISTS (SELECT 1 FROM effect WHERE run_id=?1 AND state='dispatching'))",
+                    params![request.token.run_id(), request.token.owner(), generation, now, request.iteration],
+                    |row| row.get(0),
+                )?;
+                if fenced {
+                    match super::kanban::insert_task(tx, task)? {
+                        CreateResult::Created => {}
+                        refused => return Ok(Ok(CheckpointOutcome::TaskRefused(refused))),
+                    }
+                }
+            }
             let changed = tx.execute(
                 "UPDATE run SET next_node=?1, remaining_allowance_ms=?2, iteration=?8
                  WHERE id=?3 AND state='running' AND claim_owner=?4

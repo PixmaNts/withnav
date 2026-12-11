@@ -88,6 +88,9 @@ pub enum RunError {
     GenerationExhausted,
     StaleClaim,
     IterationMismatch,
+    /// The task a step creates was refused (already there, or against the task rules): the run
+    /// did not advance.
+    TaskRefused,
     InvalidClock,
     StoreBusy,
     Store,

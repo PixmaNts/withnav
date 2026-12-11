@@ -144,6 +144,7 @@ async fn claim_generation_fences_superseded_worker() {
         remaining_ms: 90,
         duration_ms: None,
         outputs: vec![],
+        task: None,
     };
     assert_eq!(
         store
@@ -287,6 +288,7 @@ async fn generation_limit_is_shared_by_claim_and_checkpoint() {
         remaining_ms: 90,
         duration_ms: None,
         outputs: vec![],
+        task: None,
     };
     assert_eq!(
         store.checkpoint(checkpoint, clock.clone()).await.unwrap(),
@@ -407,3 +409,4 @@ async fn busy_writer_and_invalid_lease_are_reported_without_changing_claim() {
         .unwrap();
     assert_eq!(expiry, 20);
 }
+

@@ -28,7 +28,7 @@ pub(crate) struct CardFilter {
 // The creation sequence is the row id. Tasks and cards are never deleted, and the store never
 // runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
 // may renumber row ids of a table keyed by text; a renumbering would reorder pages.
-const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason";
+const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason,EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id)";
 const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.change_id,card.run_id,card.node_id,card.iteration,card.request,card.options,card.urgent,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,card.replaced_by,w.reason,d.target_kind,d.target_id,d.proposed_version,d.base_version,d.proposed_hash,v.content_hash,v.definition";
 /// A change card's change and the version it proposes, joined on that exact version.
 const CARD_FROM: &str = "card
@@ -203,7 +203,10 @@ fn optional_json(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<serde_
 
 fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
     let creator_kind: String = row.get(9)?;
+    let external: bool = row.get(23)?;
     let provenance = match creator_kind.as_str() {
+        // Text taken from an event is outside text, whoever wrote the task.
+        _ if external => Provenance::External,
         "owner" => Provenance::Owner,
         "persona" => Provenance::Persona,
         // Workflows and the engine's own incident writers.

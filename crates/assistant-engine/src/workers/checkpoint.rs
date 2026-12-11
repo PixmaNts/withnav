@@ -9,7 +9,7 @@ use crate::{
     run::{ClaimToken, Run, RunError, RunPosition},
     store::{
         Store,
-        checkpoint::{Checkpoint, NodeOutput},
+        checkpoint::{Checkpoint, NodeOutput, NodeTask},
     },
 };
 
@@ -21,6 +21,8 @@ pub(crate) struct CompletedNode {
     pub(crate) next_iteration: u64,
     /// Declared workflow outputs this node wrote.
     pub(crate) outputs: Vec<NodeOutput>,
+    /// The task this node creates, if it is a task step.
+    pub(crate) task: Option<NodeTask>,
 }
 
 /// Reconstruct the in-memory run only from a currently fenced stored position.
@@ -72,6 +74,7 @@ pub(crate) async fn checkpoint(
         remaining_ms: position.remaining_ms,
         duration_ms: i64::try_from(elapsed_ms).ok(),
         outputs: completed.outputs,
+        task: completed.task,
     };
     store
         .checkpoint(request, clock)

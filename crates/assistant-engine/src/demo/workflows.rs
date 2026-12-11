@@ -320,6 +320,7 @@ async fn drive(
                 next_node,
                 next_iteration: u64::try_from(position.iteration).unwrap_or_default(),
                 outputs,
+                task: None,
             },
             started,
             clock.clone(),

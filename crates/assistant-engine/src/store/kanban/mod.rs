@@ -25,6 +25,7 @@ pub(super) fn insert_incident(
 }
 
 mod records;
+pub(super) use records::{check_task, insert_task};
 mod waiting;
 
 fn index_waiting(

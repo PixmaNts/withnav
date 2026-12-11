@@ -93,6 +93,7 @@ async fn begin_and_settle_share_fence_and_atomic_checkpoint() {
         remaining_ms: 40,
         duration_ms: None,
         outputs: vec![],
+        task: None,
     };
     assert_eq!(
         store.checkpoint(checkpoint, clock.clone()).await.unwrap(),

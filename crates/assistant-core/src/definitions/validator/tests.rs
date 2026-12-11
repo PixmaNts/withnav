@@ -1,6 +1,6 @@
 use super::*;
 
-fn context(_: &scope::Scope) -> Context<'static> {
+fn context() -> Context<'static> {
     Context {
         reserved_ids: &["event"],
         approved_kinds: &["mail.received@1"],
@@ -18,33 +18,31 @@ fn document(steps: &str, outputs: &str, subscriptions: &str) -> Vec<u8> {
 }
 #[test]
 fn valid_workflow_and_type_counterexample() {
-    let scope = scope::Scope::new();
     let good = document(
         r#"[{"id":"result","output":{"matched":"True"}}]"#,
         r#"{"matched":{"type":"boolean"}}"#,
         "[]",
     );
-    assert!(validate(&good, &context(&scope)).is_empty());
+    assert!(validate(&good, &context()).is_empty());
     let bad = document(
         r#"[{"id":"result","output":{"matched":"42"}}]"#,
         r#"{"matched":{"type":"boolean"}}"#,
         "[]",
     );
     assert!(
-        validate(&bad, &context(&scope))
+        validate(&bad, &context())
             .iter()
             .any(|d| d.code == "output_type_mismatch" && d.path == "/steps/0/output/matched")
     );
 }
 #[test]
 fn validation_counterexamples_have_locations() {
-    let scope = scope::Scope::new();
     let bad = document(
         r#"[{"id":"event","output":{"matched":"True"}},{"id":"event","output":{"other":"1"}}]"#,
         r#"{"matched":{"type":"boolean"}}"#,
         r#"[{"event":"mail.received"}]"#,
     );
-    let errors = validate(&bad, &context(&scope));
+    let errors = validate(&bad, &context());
     for (code, path) in [
         ("reserved_step_id", "/steps/0/id"),
         ("duplicate_step_id", "/steps/1/id"),
@@ -60,18 +58,17 @@ fn validation_counterexamples_have_locations() {
 
 #[test]
 fn unresolved_execution_and_scope_are_refused() {
-    let scope = scope::Scope::new();
     let output = r#"[{"id":"a","output":{"x":"True"}},{"id":"b","output":{"x":"False"}}]"#;
     let errors = validate(
         &document(output, r#"{"x":{"type":"boolean"}}"#, "[]"),
-        &context(&scope),
+        &context(),
     );
     assert!(
         errors
             .iter()
             .any(|e| e.code == "duplicate_output_write" && e.path == "/steps/1/output/x")
     );
-    let mut restricted = context(&scope);
+    let mut restricted = context();
     restricted.supported_kinds = &[];
     assert!(
         validate(
@@ -87,7 +84,7 @@ fn unresolved_execution_and_scope_are_refused() {
     );
     let ask =
         r#"[{"id":"a","ask":{"context":"x","options":["yes"],"on_answer":{},"on_refused":[]}}]"#;
-    let errors = validate(&document(ask, "{}", "[]"), &context(&scope));
+    let errors = validate(&document(ask, "{}", "[]"), &context());
     assert!(errors.iter().any(|e| e.code == "unregistered_executor"));
     assert!(
         errors
@@ -98,8 +95,7 @@ fn unresolved_execution_and_scope_are_refused() {
 
 #[test]
 fn unsupported_steps_cannot_be_enabled_by_caller() {
-    let scope = scope::Scope::new();
-    let mut ctx = context(&scope);
+    let mut ctx = context();
     ctx.supported_kinds = &["ask", "find_tasks", "decide", "output"];
     let ask = r#"[{"id":"a","ask":{"context":"invalid expression ???","options":["yes"],"on_answer":{"yes":[]},"on_refused":[]}}]"#;
     let errors = validate(&document(ask, "{}", "[]"), &ctx);
@@ -112,8 +108,7 @@ fn unsupported_steps_cannot_be_enabled_by_caller() {
 
 #[test]
 fn invalid_documents_are_refused_at_located_boundaries() {
-    let scope = scope::Scope::new();
-    let ctx = context(&scope);
+    let ctx = context();
     let cases = [
         (document("[]", "{}", "[]"), "empty_workflow", "/steps"),
         (
@@ -179,8 +174,7 @@ fn illustrative_specification_workflow_is_not_yet_accepted() {
                 "ignore":[{"id":"out7","output":{"matched":"False"}}]},"on_refused":[{"id":"out2","output":{"matched":"False"}}]}}],
               "none":[{"id":"orphan","task":{"create":{"assignee":"owner","title":"Receipt without invoice","data":"event.payload"}}},{"id":"out3","output":{"matched":"False"}}]}}],
             "no":[{"id":"out4","output":{"matched":"False"}}],"unsure":[{"id":"out5","output":{"matched":"False"}}]}}}]}"#;
-    let scope = scope::Scope::new();
-    let errors = validate(example, &context(&scope));
+    let errors = validate(example, &context());
     assert!(
         errors
             .iter()
@@ -201,7 +195,7 @@ fn invoice_schema() -> serde_json::Value {
 fn the_event_is_typed_only_from_the_one_subscribed_kinds_payload_schema() {
     let schema = invoice_schema();
     let schemas = [("invoice.received@1", &schema)];
-    let mut ctx = context(&scope::Scope::new());
+    let mut ctx = context();
     ctx.approved_kinds = &["invoice.received@1", "mail.received@1", "other.received@1"];
     ctx.event_schemas = &schemas;
     let reads = r#"[{"id":"a","output":{"x":"event.payload.reference"}}]"#;
@@ -252,7 +246,7 @@ fn task_step(title: &str, category: &str, data: &str) -> String {
 }
 
 fn task_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
-    let mut ctx = context(&scope::Scope::new());
+    let mut ctx = context();
     ctx.approved_kinds = &["invoice.received@1"];
     ctx.event_schemas = schemas;
     ctx.supported_kinds = &["output", "task"];

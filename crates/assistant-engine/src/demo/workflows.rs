@@ -225,12 +225,10 @@ mod tests {
         ];
         assert_eq!(first.len(), 2);
         // Only the seeded workflows' persona is recorded; any other comes with its activation.
-        let reader = rusqlite::Connection::open(&path).unwrap();
-        let personas: String = reader
-            .query_row("SELECT group_concat(id) FROM persona", [], |r| r.get(0))
-            .unwrap();
-        drop(reader);
-        assert_eq!(personas, "budget");
+        let store = Store::open(&path).unwrap();
+        let personas = store.text_for_test("SELECT group_concat(id) FROM persona");
+        store.close();
+        assert_eq!(personas.as_deref(), Some("budget"));
         for (run, (workflow, step, output, value)) in first.iter().zip(expected) {
             assert_eq!(run.run_id, format!("event:1:{workflow}"));
             assert_eq!(run.workflow_id, workflow);

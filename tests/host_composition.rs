@@ -1728,3 +1728,75 @@ async fn a_gate_reason_never_leaks_a_secret() {
     assert!(rows.contains("[secret API_KEY]"), "{rows}");
     svc.close_all().await;
 }
+
+// Given a personal host whose gate refuses write only at dispatch, after every decision
+// When the model writes a file
+// Then the file is never written, and the call settles as exactly one error under its own id
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dispatch_refusal_alone_stops_the_effect() {
+    let env = TestEnv::new();
+    let target = env.ws.join("w.txt");
+    let provider = spawn_capturing_provider(vec![
+        calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+        text("done"),
+    ])
+    .await;
+    let gate = Gate::refusing(&["write"]);
+    *gate.only_at.lock().unwrap() = Some(GatePoint::Dispatch);
+    let svc = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(gated(&["write"], Some(gate.clone()))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    turns_ended(&svc, id, 1).await;
+    assert!(!target.exists());
+    assert_eq!(pre_call_ids(&svc, id).await, vec!["w1".to_string()]);
+    let posts = post_call_texts(&svc, id).await;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0].0, "w1");
+    assert!(posts[0].1.contains("write is not granted"), "{posts:?}");
+    assert_eq!(
+        gate.at(GatePoint::Dispatch),
+        vec![("write".to_string(), Some("w1".to_string()))]
+    );
+    svc.close_all().await;
+}
+
+// Given a personal host whose gate refuses request_secret when the turn would yield for it
+// When the model asks for a secret
+// Then the model reads the host's own reason, not the generic text of a disabled tool
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_secret_request_keeps_the_hosts_reason() {
+    let env = TestEnv::new();
+    let provider = spawn_capturing_provider(vec![
+        calls(&[(
+            "s1",
+            "request_secret",
+            json!({"name": "API_KEY", "label": "Deploy key", "reason": "the deploy"}),
+        )]),
+        text("done"),
+    ])
+    .await;
+    let gate = Gate::refusing(&["request_secret"]);
+    *gate.only_at.lock().unwrap() = Some(GatePoint::Yield);
+    let svc = service(
+        controlled_config(&env, &provider.url, &[]),
+        Some(gated(&["request_secret"], Some(gate.clone()))),
+    );
+    let id = svc.create_session(&env.ws, None, false).await.unwrap();
+    svc.send(captain_command(id, "go".into())).await.unwrap();
+    turns_ended(&svc, id, 1).await;
+    assert!(events(&svc, id, "agent.yield").await.is_empty());
+    let posts = post_call_texts(&svc, id).await;
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(
+        posts[0].1.contains("request_secret is not granted"),
+        "{posts:?}"
+    );
+    assert!(
+        !posts[0].1.contains("disabled by this session's policy"),
+        "{posts:?}"
+    );
+    svc.close_all().await;
+}

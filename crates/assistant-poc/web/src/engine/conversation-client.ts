@@ -60,7 +60,7 @@ async function request<T>(onUnauthorized: () => void, method: string, path: stri
  * answers a lasting decision on them `409 permission_once_only`, since an Always rule would let every later write pass
  * without the owner. Their cards therefore do not offer Always.
  */
-export const ONCE_ONLY_TOOLS: readonly string[] = ["task_create"]
+export const ONCE_ONLY_TOOLS: readonly string[] = ["task_create", "workflow_propose"]
 
 /** One SSE line, with Always removed from the card of a once-only tool; any other line as it came. */
 function withoutAlways(line: string): string {

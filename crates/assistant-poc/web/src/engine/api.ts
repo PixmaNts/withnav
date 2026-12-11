@@ -17,6 +17,18 @@ export type EngineTask = {
   provenance: Provenance | string
   revision: number
 }
+/** The structural change a change card binds, rendered by the server from the stored version an approval activates. */
+export type CardChange = {
+  target_kind: string
+  target_id: string
+  version: number
+  base_version?: number
+  proposed_hash: string
+  rights_delta: { added: string[]; removed: string[] }
+  affected_readers: string[]
+  sentence: string
+  definition: string
+}
 export type EngineCard = {
   id: string
   state: string
@@ -24,8 +36,10 @@ export type EngineCard = {
   request: unknown
   options: string[]
   urgent: boolean
+  binding: string
   created_at: string
   expires_at: string
+  change?: CardChange
 }
 export type Page<T> = { items: T[]; next_cursor?: string; watermark: number }
 
@@ -148,13 +162,24 @@ function task(v: unknown): EngineTask | null {
   }
 }
 
+const strings = (v: unknown) => (Array.isArray(v) ? v.filter((o): o is string => typeof o === "string") : [])
+
+function change(v: unknown): CardChange | undefined {
+  if (!isObject(v) || typeof v.target_id !== "string" || typeof v.version !== "number" || typeof v.definition !== "string") return undefined
+  const delta = isObject(v.rights_delta) ? v.rights_delta : {}
+  return {
+    target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
+    proposed_hash: str(v.proposed_hash) ?? "", rights_delta: { added: strings(delta.added), removed: strings(delta.removed) },
+    affected_readers: strings(v.affected_readers), sentence: str(v.sentence) ?? "", definition: v.definition,
+  }
+}
+
 function card(v: unknown): EngineCard | null {
   if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string" || typeof v.expires_at !== "string") return null
   const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as EngineCard["subject"]) : { kind: "inconnu" }
   return {
-    id: v.id, state: v.state, subject, request: v.request,
-    options: Array.isArray(v.options) ? v.options.filter((o): o is string => typeof o === "string") : [],
-    urgent: v.urgent === true, created_at: str(v.created_at) ?? "", expires_at: v.expires_at,
+    id: v.id, state: v.state, subject, request: v.request, options: strings(v.options),
+    urgent: v.urgent === true, binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, change: change(v.change),
   }
 }
 
@@ -176,6 +201,35 @@ export async function finishTask(task: EngineTask): Promise<void> {
   } catch { throw new EngineError(null, null) }
   if (!response.ok) throw new EngineError(response.status, await problemCode(response))
 }
+
+/** The owner's answers to a change card on the wire: its one option, or the reserved refusal. */
+export type CardChoice = "approve" | "refuse"
+
+/**
+ * The owner answers `card` with `choice`, naming the binding the page shows, with the CSRF header; the browser adds the
+ * Origin. Refused with the problem's code (card_changed, card_withdrawn, card_not_pending, stale_base, change_invalid).
+ */
+export async function answerCard(card: EngineCard, choice: CardChoice): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/cards/${encodeURIComponent(card.id)}/answer`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ option: choice, binding: card.binding }),
+    })
+  } catch { throw new EngineError(null, null) }
+  if (!response.ok) throw new EngineError(response.status, await problemCode(response))
+}
+
+/**
+ * Whether the page may offer Activer on `c`: a pending change card for a new workflow, with the server's rendering of
+ * the exact version, a 64-digit binding, the approve option and no rights asked.
+ */
+export const activatable = (c: EngineCard) =>
+  c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
+  && c.change.base_version === undefined && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
+  && c.change.rights_delta.added.length === 0 && c.change.rights_delta.removed.length === 0
 
 /** Whether the owner can finish `t` from this page: a task to do or blocked (the server refuses any other state). */
 export const finishable = (t: EngineTask) => t.state === "todo" || t.state === "blocked"

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { ITEMS, Page, useScreen, type ScreenId } from "../app"
 import { Callout, H1, H2, Loading, Observed, Pill, plural } from "../ui"
-import { EngineError, closed, finishTask, finishable, listCards, listTasks, logout, shown, type EngineCard, type EngineTask } from "./api"
+import { EngineError, activatable, answerCard, closed, finishTask, finishable, listCards, listTasks, logout, shown, type CardChoice, type EngineCard, type EngineTask } from "./api"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 
@@ -71,7 +71,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
           <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
         </header>
         <aside aria-label="Mode" className="shrink-0 border-b bg-tint/60 px-4 py-1.5 text-meta max-[760px]:px-3">
-          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Tâches, cartes et workflows viennent de engine.db. Depuis cette page, vous pouvez terminer une tâche ; les cartes et les workflows sont en lecture seule. Les conversations avec les personas sont actives : choisissez le persona à côté de Nouvelle conversation ; il répond, et ses demandes d’autorisation se règlent ici.</p>
+          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Tâches, cartes et workflows viennent de engine.db. Depuis cette page, vous pouvez terminer une tâche et répondre à une carte de nouveau workflow (Activer ou Refuser) ; les workflows sont en lecture seule. Les conversations avec les personas sont actives : choisissez le persona à côté de Nouvelle conversation ; il répond, et ses demandes d’autorisation se règlent ici.</p>
         </aside>
         <main id="contenu" ref={main} tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 flex-1 flex-col overflow-auto outline-none">
           <Screen screen={screen} load={load} retry={() => void refresh()} onSignedOut={onSignedOut} />
@@ -127,7 +127,7 @@ function Screen({ screen, load, retry, onSignedOut }: { screen: ScreenId; load: 
       </div>
     </Page>
   )
-  return screen === "taches" ? <EngineTasks data={load.data} reread={retry} onSignedOut={onSignedOut} /> : <EngineToday data={load.data} />
+  return screen === "taches" ? <EngineTasks data={load.data} reread={retry} onSignedOut={onSignedOut} /> : <EngineToday data={load.data} reread={retry} onSignedOut={onSignedOut} />
 }
 
 const NOT_WIRED: Record<"mails", string> = {
@@ -198,37 +198,92 @@ function EngineTaskCard({ task, onFinish }: { task: EngineTask; onFinish?: (task
   )
 }
 
-function CardView({ card }: { card: EngineCard }) {
+/** What a refused answer means to the owner, by the problem's code. */
+const ANSWER_REFUSED: Record<string, string> = {
+  card_changed: "la carte a changé depuis la dernière lecture : relisez-la avant de répondre",
+  card_withdrawn: "une proposition plus récente l’a remplacée",
+  card_not_pending: "elle a déjà reçu une réponse ou son échéance est passée",
+  stale_base: "le workflow a changé depuis la proposition ; la carte est retirée et rien n’a été activé",
+  change_invalid: "la version proposée n’est plus valide ; la carte est retirée et rien n’a été activé",
+}
+
+/** The proposed definition, every line an addition: a new workflow has no previous version to compare with. */
+function Additions({ text }: { text: string }) {
+  return (
+    <pre aria-label="Définition proposée (ajouts)" className="m-0 max-h-80 overflow-auto rounded-lg border bg-background p-3 font-mono text-meta leading-snug">
+      {text.split("\n").map((line, i) => <span key={i} className="block text-ok [overflow-wrap:anywhere] whitespace-pre-wrap">+ {line}</span>)}
+    </pre>
+  )
+}
+
+function rightsFr(c: NonNullable<EngineCard["change"]>) {
+  const { added, removed } = c.rights_delta
+  if (added.length === 0 && removed.length === 0) return "aucun"
+  return [added.length > 0 && `ajoute ${added.join(", ")}`, removed.length > 0 && `retire ${removed.join(", ")}`].filter(Boolean).join(" ; ")
+}
+
+function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card: EngineCard, choice: CardChoice) => Promise<void> }) {
   const late = new Date(card.expires_at).getTime() < Date.now()
+  const [sending, setSending] = useState(false)
+  const change = card.change
+  const answer = async (choice: CardChoice) => {
+    setSending(true)
+    try { await onAnswer(card, choice) } finally { setSending(false) }
+  }
   return (
     <article aria-label="Carte à décider" className="flex flex-col gap-2 rounded-xl border border-foreground/15 bg-card p-4 shadow-xs">
       <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
         <Pill tone="accent">{card.subject.kind === "change" ? "Changement à approuver" : "Étape à confirmer"}</Pill>
+        {change && <Pill>nouveau workflow {change.target_id} · version {change.version}</Pill>}
         {card.urgent && <Pill tone="bad">Urgent</Pill>}
-        {isDemo(card) && <Pill tone="warn">démo</Pill>}
       </div>
-      <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{shown(card)}</p>
-      {card.options.length > 0 && <p className="m-0 text-meta text-muted-foreground">Choix proposés : {card.options.join(", ")}, ou refuser.</p>}
-      <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateFr(card.expires_at)}.`} Répondre depuis cette page n’est pas encore branché.</p>
+      {change ? (
+        <>
+          <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{change.sentence}</p>
+          <Additions text={change.definition} />
+          <p className="m-0">Droits demandés : {rightsFr(change)}</p>
+          <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
+          <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
+        </>
+      ) : <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{shown(card)}</p>}
+      <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateFr(card.expires_at)}.`}</p>
+      {activatable(card) ? (
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" disabled={sending} aria-label={`Activer ${change!.target_id} version ${change!.version}`} onClick={() => void answer("approve")}><CheckIcon aria-hidden />Activer</Button>
+          <Button size="sm" variant="outline" disabled={sending} aria-label={`Refuser ${change!.target_id} version ${change!.version}`} onClick={() => void answer("refuse")}>Refuser</Button>
+        </div>
+      ) : <p className="m-0 text-meta text-muted-foreground">Cette carte ne se règle pas encore depuis cette page.</p>}
     </article>
   )
 }
 
-const isDemo = (c: EngineCard) => typeof c.request === "object" && c.request !== null && (c.request as Record<string, unknown>).demo === true
-
-function EngineToday({ data }: { data: Data }) {
+function EngineToday({ data, reread, onSignedOut }: { data: Data; reread: () => void; onSignedOut: () => void }) {
   const pending = data.cards.filter((c) => c.state === "pending")
   const open = data.tasks.filter((t) => !closed(t))
   const needYou = pending.length + open.length
+  const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null)
+  const answer = async (card: EngineCard, choice: CardChoice) => {
+    const name = card.change ? `« ${card.change.target_id} » version ${card.change.version}` : "la carte"
+    try {
+      await answerCard(card, choice)
+      setNotice({ text: choice === "approve" ? `${name} est activé, aucune exécution automatique pour l’instant.` : `${name} est refusé : rien n’a été activé.`, bad: false })
+    } catch (e) {
+      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
+      const why = e instanceof EngineError && e.code ? ANSWER_REFUSED[e.code] : undefined
+      setNotice({ text: `Réponse non prise en compte pour ${name} : ${why ?? describe(e)}.`, bad: true })
+    }
+    reread()
+  }
   return (
     <Page wide>
       <H1 sub={`Lu dans le moteur à ${data.at.toLocaleTimeString("fr-FR")}.`}>
         {needYou === 0 ? "Rien ne vous attend." : `${plural(needYou, "chose")} ${needYou === 1 ? "vous attend" : "vous attendent"}.`}
       </H1>
+      {notice && <p role="status" className={cn("m-0 [overflow-wrap:anywhere]", notice.bad ? "text-destructive" : "text-muted-foreground")}>{notice.text}</p>}
       <section aria-labelledby="e-cards" className="flex flex-col gap-3">
         <H2 id="e-cards" count={pending.length}>À décider</H2>
         {pending.length === 0 ? <p className="m-0 rounded-xl border border-dashed px-4 py-3 text-muted-foreground">Aucune carte en attente.</p>
-          : pending.map((c) => <CardView key={c.id} card={c} />)}
+          : pending.map((c) => <CardView key={c.id} card={c} onAnswer={answer} />)}
       </section>
       <section aria-labelledby="e-open" className="flex flex-col gap-3">
         <H2 id="e-open" count={open.length}>Tâches ouvertes</H2>

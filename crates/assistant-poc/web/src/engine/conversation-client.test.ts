@@ -217,6 +217,14 @@ describe("the event stream", () => {
     expect(text).toBe(frames.replace(`,"always_label":"Always (global): task_create *"`, ""))
   })
 
+  it("removes Always from a workflow proposal's card too", async () => {
+    const frames = `id: 4\ndata: ${JSON.stringify(card("workflow_propose"))}\n\n`
+    serve(() => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }))
+    const text = await (await client.events("c1", null, new AbortController().signal)).text()
+    const data = JSON.parse(text.split("\n").find((l) => l.startsWith("data: "))!.slice(6))
+    expect(data.payload).toEqual({ request_id: "r-workflow_propose", tool: "workflow_propose" })
+  })
+
   it("passes a refused stream through untouched", async () => {
     serve(json({ code: "not_found" }, 404))
     const response = await client.events("c1", null, new AbortController().signal)

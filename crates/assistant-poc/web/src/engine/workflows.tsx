@@ -83,6 +83,7 @@ function WorkflowCard({ workflow, open, toggle }: { workflow: WorkflowDetail; op
         <Pill tone={workflow.state === "enabled" ? "ok" : "warn"}>{WORKFLOW_STATE[workflow.state] ?? workflow.state}</Pill>
         {workflow.active_version !== undefined && <Pill>version {workflow.active_version}</Pill>}
       </div>
+      {workflow.state === "enabled" && <p className="m-0 text-meta text-muted-foreground">Activé, aucune exécution automatique pour l’instant.</p>}
       {workflow.sentence ? <p className="m-0 [overflow-wrap:anywhere]">{workflow.sentence}</p>
         : workflow.active_version === undefined ? <p className="m-0 text-muted-foreground">Aucune version active : rien à lire.</p>
           : <p className="m-0 text-destructive">La définition de la version active est illisible : rien à montrer.</p>}

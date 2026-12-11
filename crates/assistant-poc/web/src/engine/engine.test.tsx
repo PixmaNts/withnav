@@ -46,10 +46,17 @@ const TASKS = [
   { id: "demo-task-edf", title: "Payer la facture EDF de décembre (82,00 €)", description: "Facture reçue par mail.", kind: "task", category: "factures", state: "todo", assignee: { kind: "owner" }, creator: { kind: "workflow", id: "budget" }, due_at: "2026-12-12T09:00:00Z", source_label: "démo", provenance: "workflow", revision: 0 },
   { id: "old", title: "Classer les relevés", description: "", kind: "task", category: "maison", state: "done", assignee: { kind: "owner" }, creator: { kind: "owner" }, provenance: "owner", revision: 2 },
 ]
+const SENTENCE = "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12."
+const BINDING = "416ded6f" + "a".repeat(56)
 const CARDS = [{
-  id: "demo-card-edf", state: "pending", subject: { kind: "change", change_id: "demo-change-edf" },
-  request: { demo: true, shown: "Activer le workflow « Factures EDF » ?" }, options: ["Activer"], urgent: false, binding: "0".repeat(64),
+  id: "card-1", state: "pending", subject: { kind: "change", change_id: "change-1" },
+  request: { target: { kind: "workflow", id: "matin" }, base_hash: null, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] } },
+  options: ["approve"], urgent: false, binding: BINDING,
   created_at: "2026-12-09T09:00:00Z", expires_at: "2099-12-09T10:00:00Z",
+  change: {
+    target_kind: "workflow", target_id: "matin", version: 2, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] },
+    affected_readers: [], sentence: SENTENCE, definition: '{\n  "id": "matin",\n  "kind": "workflow"\n}',
+  },
 }]
 
 const WORKFLOWS = [
@@ -205,7 +212,7 @@ describe("engine host", () => {
   it("exchanges the link's code once, strips it, and shows the engine's tasks and pending card", async () => {
     serve(engineHost({ codes: ["abc123"] }))
     await open("pair=abc123")
-    expect(await screen.findByText("Activer le workflow « Factures EDF » ?")).toBeTruthy()
+    expect(await screen.findByText(SENTENCE, { selector: "article p" })).toBeTruthy()
     expect(location.hash).toBe("")
     expect(screen.getByRole("heading", { name: "3 choses vous attendent." })).toBeTruthy()
     expect(screen.getByText("Payer la facture EDF de décembre (82,00 €)")).toBeTruthy()
@@ -225,7 +232,7 @@ describe("engine host", () => {
     await open("")
     expect(await screen.findByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy()
     await act(async () => { location.hash = "pair=later"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
-    expect(await screen.findByText("Activer le workflow « Factures EDF » ?")).toBeTruthy()
+    expect(await screen.findByText(SENTENCE, { selector: "article p" })).toBeTruthy()
     expect(location.hash).toBe("")
     expect(calls.filter((c) => c.path === "/api/v1/pair/exchange")).toHaveLength(1)
   })
@@ -492,6 +499,7 @@ describe("engine host", () => {
     await open("workflows")
     const matin = await screen.findByRole("article", { name: "demo-releve-matin" })
     expect(within(matin).getByText("Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.")).toBeTruthy()
+    expect(within(matin).getByText("Activé, aucune exécution automatique pour l’instant.")).toBeTruthy()
     const graph = within(matin).getByRole("list", { name: "Graphe de demo-releve-matin" })
     expect(within(graph).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       "Déclencheurdemo.reading@1", "↓ outputmorning_checkmorning = dates.hour(now) < 12",
@@ -559,6 +567,64 @@ describe("engine host", () => {
     expect(within(matin).queryByRole("list", { name: "Graphe de demo-releve-matin" })).toBeNull()
   })
 
+  it("shows a proposal card whole: sentence, definition as additions, no rights, eight binding digits", async () => {
+    serve(engineHost({ paired: true }))
+    await open("aujourdhui")
+    const card = await screen.findByRole("article", { name: "Carte à décider" })
+    expect(within(card).getByText(SENTENCE)).toBeTruthy()
+    expect(within(card).getByText("nouveau workflow matin · version 2")).toBeTruthy()
+    const lines = within(card).getByLabelText("Définition proposée (ajouts)").textContent
+    expect(lines).toBe('+ {+   "id": "matin",+   "kind": "workflow"+ }')
+    expect(within(card).getByText("Droits demandés : aucun")).toBeTruthy()
+    expect(within(card).getByText("416ded6f")).toBeTruthy()
+    expect(within(card).getByRole("button", { name: "Activer matin version 2" })).toBeTruthy()
+    expect(within(card).getByRole("button", { name: "Refuser matin version 2" })).toBeTruthy()
+    expect(within(card).queryByText(/pas encore branché/)).toBeNull()
+  })
+
+  for (const [button, option, notice] of [
+    ["Activer", "approve", "« matin » version 2 est activé, aucune exécution automatique pour l’instant."],
+    ["Refuser", "refuse", "« matin » version 2 est refusé : rien n’a été activé."],
+  ] as const) {
+    it(`answers ${option} with the binding shown and the CSRF header, then reads the cards again`, async () => {
+      const host = engineHost({ paired: true })
+      serve((c) => (c.method === "POST" && c.path === "/api/v1/cards/card-1/answer" ? { status: 200, body: { ...CARDS[0], state: option === "approve" ? "approved" : "refused" } } : host(c)))
+      await open("aujourdhui")
+      const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/cards?")).length
+      const before = reads()
+      fireEvent.click(await screen.findByRole("button", { name: `${button} matin version 2` }))
+      expect(await screen.findByText(notice)).toBeTruthy()
+      const posts = calls.filter((c) => c.method === "POST")
+      expect(posts.map((c) => c.path)).toEqual(["/api/v1/cards/card-1/answer"])
+      expect(JSON.parse(posts[0].body!)).toEqual({ option, binding: BINDING })
+      expect(posts[0].headers["x-assistant-request"]).toBe("1")
+      expect(posts[0].headers["content-type"]).toBe("application/json")
+      expect("authorization" in posts[0].headers).toBe(false)
+      await waitFor(() => expect(reads()).toBeGreaterThan(before))
+    })
+  }
+
+  it("says why an answer was refused and reads the cards again", async () => {
+    const host = engineHost({ paired: true })
+    serve((c) => (c.method === "POST" && c.path.endsWith("/answer") ? { status: 409, problem: "stale_base" } : host(c)))
+    await open("aujourdhui")
+    fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 2" }))
+    expect(await screen.findByText(/le workflow a changé depuis la proposition ; la carte est retirée et rien n’a été activé/)).toBeTruthy()
+  })
+
+  it("offers no Activer on a card the page cannot settle: a step, a change without its rendering, or rights asked", async () => {
+    const host = engineHost({ paired: true })
+    const step = { ...CARDS[0], id: "s", subject: { kind: "step", run_id: "r", node_id: "n", iteration: 0 }, request: { shown: "Payer ?" }, options: ["pay"], change: undefined }
+    const bare = { ...CARDS[0], id: "b", change: undefined }
+    const rights = { ...CARDS[0], id: "r", change: { ...CARDS[0].change, target_id: "lecteur", rights_delta: { added: ["mail"], removed: [] } } }
+    serve((c) => (c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [step, bare, rights], watermark: 0 } } : host(c)))
+    await open("aujourdhui")
+    expect(await screen.findByText("Payer ?")).toBeTruthy()
+    expect(screen.getByText("Droits demandés : ajoute mail")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
+    expect(screen.getAllByText("Cette carte ne se règle pas encore depuis cette page.")).toHaveLength(3)
+  })
+
   it("signs this browser out with the CSRF header, then shows how to pair", async () => {
     serve(engineHost({ paired: true }))
     await open("")
@@ -607,7 +673,7 @@ describe("engine outage", () => {
     expect(screen.queryByRole("heading", { name: "Appairer ce navigateur" })).toBeNull()
     down = false
     fireEvent.click(screen.getByRole("button", { name: "Réessayer" }))
-    expect(await screen.findByText("Activer le workflow « Factures EDF » ?")).toBeTruthy()
+    expect(await screen.findByText(SENTENCE, { selector: "article p" })).toBeTruthy()
     expect(calls.filter((c) => c.path === "/api/v1/session")).toHaveLength(2)
   })
 })

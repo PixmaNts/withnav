@@ -1708,7 +1708,8 @@ async fn a_gate_reason_never_leaks_a_secret() {
             withnav::secrets::SecretScope::Workspace,
         )
         .unwrap();
-    let gate = Gate::refusing(&["write"]);
+    // The save is refused once the card is up, so the card still offers Always.
+    let gate = Arc::new(Gate::default());
     *gate.only_at.lock().unwrap() = Some(GatePoint::SaveRule);
     *gate.reason.lock().unwrap() = Some(format!("the rule store said {SECRET_VALUE}"));
     let svc = service(cfg, Some(gated(&["write"], Some(gate.clone()))));
@@ -1716,6 +1717,7 @@ async fn a_gate_reason_never_leaks_a_secret() {
     svc.send(captain_command(id, "go".into())).await.unwrap();
     let request = first_request(&svc, id).await;
     turns_ended(&svc, id, 1).await;
+    gate.refused.lock().unwrap().insert("write".into());
     svc.answer_permission(
         id,
         request,
@@ -2253,4 +2255,55 @@ async fn an_always_for_a_changed_target_saves_no_rule() {
     assert_eq!(rule_count(&env), rules);
     assert!(!outside.exists());
     svc.close_all().await;
+}
+
+// Given a gated host with no rule whose gate refuses to save a rule for write, and one that
+//      allows it
+// When a write raises the Captain's card
+// Then the refusing host's card offers no Always (and an Always answer is refused as stale,
+//      nothing saved), while the allowing host's card offers it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_offers_always_only_when_the_gate_would_save_its_rule() {
+    for saves in [false, true] {
+        let env = TestEnv::new();
+        let target = env.ws.join("w.txt");
+        let provider = spawn_capturing_provider(vec![
+            calls(&[("w1", "write", json!({"path": target, "content": "w"}))]),
+            text("done"),
+        ])
+        .await;
+        let gate = Gate::refusing(if saves { &[] } else { &["write"] });
+        *gate.only_at.lock().unwrap() = Some(GatePoint::SaveRule);
+        let svc = service(
+            asking_config(&env, &provider.url),
+            Some(gated(&["write"], Some(gate.clone()))),
+        );
+        let id = svc.create_session(&env.ws, None, false).await.unwrap();
+        let rules = rule_count(&env);
+        svc.send(captain_command(id, "go".into())).await.unwrap();
+        let request = first_request(&svc, id).await;
+        turns_ended(&svc, id, 1).await;
+        let asked = events(&svc, id, "permission.requested").await;
+        assert_eq!(
+            asked[0]
+                .payload
+                .get("always_label")
+                .is_some_and(|l| !l.is_null()),
+            saves,
+            "{asked:?}"
+        );
+        if !saves {
+            let answered = svc
+                .answer_permission(
+                    id,
+                    request,
+                    withnav::agent::permissions::PermissionDecision::AllowAlways,
+                )
+                .await;
+            assert!(answered.is_err(), "{answered:?}");
+            assert_eq!(rule_count(&env), rules);
+            assert!(!target.exists());
+        }
+        svc.close_all().await;
+    }
 }

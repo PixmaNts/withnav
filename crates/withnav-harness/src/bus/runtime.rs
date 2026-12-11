@@ -156,6 +156,10 @@ pub struct WaitingRequest {
     pub since: String,
     /// The parallel review's state; `None` when no review shows (off, shadow, not eligible).
     pub review_state: Option<crate::bus::event::PermissionReviewState>,
+    /// Whether the card offers "Always" (the request's reusable approval); not shown on the
+    /// waiting list.
+    #[serde(skip)]
+    pub reusable: bool,
 }
 
 /// The longest waiting-list summary, in characters.
@@ -958,6 +962,7 @@ impl RuntimeStatus {
             summary,
             since: crate::bus::event::now_rfc3339(),
             review_state: None,
+            reusable: request.reusable_approval,
         });
     }
 

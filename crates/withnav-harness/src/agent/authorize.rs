@@ -593,6 +593,17 @@ pub(super) async fn authorize_bound(
                 None => reason,
             };
             request.requires_captain = actor.permission_store.is_none() || !bypassable(&decision);
+            // A host whose gate would refuse to save this call's rules offers no "Always": the
+            // card allows the one call.
+            let always = if !always.is_empty()
+                && actor
+                    .gate_refusal(super::host::GatePoint::SaveRule, call, target)
+                    .is_some()
+            {
+                Vec::new()
+            } else {
+                always
+            };
             request.always_label = always_label(&always);
             request.reusable_approval = !always.is_empty() && actor.permission_store.is_some();
             request.permission_gate = Some(Box::new(evidence(

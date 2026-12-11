@@ -399,9 +399,11 @@ Rules of the seam:
 generation (section 4.1); the point; the tool name; the arguments; and for file tools the
 **bound target**, the absolute path the harness computed exactly as the tool will use it
 (symbolic links and `..` resolved). The harness binds it once, before the decision, when a gate is
-present: the same target is given to the gate at admission, at a saved rule and at dispatch, named
-by the owner's question and used by the approved run; a call whose path resolves to another file
-by then is refused, and a path with no single identity (unresolvable, through a dangling link)
+present: the same target is given to the gate at admission, at a saved rule and at dispatch; the
+rules are looked up, the permission flows asked, the question's scope set and the "Always" rules
+proposed for it (only the fixed floor and the arguments the card shows keep the call's own
+spelling); the approved run uses it. A call whose path resolves to another file by the time its
+card would be published, its rule saved or its run started is refused, with no card and no rule, and a path with no single identity (unresolvable, through a dangling link)
 binds no target (as built 2026-12-11). WithNav, with no gate, keeps resolving its target after the
 decision as before. Concurrent hostile changes between that last check and the write stay out of
 scope, as in ADR 0015. The decision itself is a pure function in `assistant-core`;
@@ -483,7 +485,21 @@ bound target (`Confinement` in `grants.rs`, pure parts in `assistant-core::confi
   resumed or child, its root as only writable root, and removes the harness's scratch and system
   temporary roots, so a write anywhere else passes the full decision.
 - Consequence for zoom 4 (section 4): in an owner conversation a turn may pause on the owner's
-  card; a task session never does, since everything outside its root is refused (section 9).
+  card. A session with no owner is refused everything outside its root, but its calls inside the
+  root still go through the permission flow, which may ask; how an unattended session answers
+  such a question is left to the task sessions' design (section 9).
+- **Owner or not is fixed at the host's start.** Every persona host start names its presence;
+  the web host serving the owner's conversations passes owner. An unattended Coordinator gets
+  no engine write either (`task_create`, `workflow_propose`).
+- **The paths compared are the harness's.** The gate checks the requested spelling (`~`
+  expanded, `..` applied), the directory entry it names (every folder resolved, a link in its
+  last component kept, since a write may replace that entry) and the bound target, all as the
+  harness's comparison keys (on Windows without the verbatim prefix and case folded). A `read`
+  of a folder is refused with a pointer to `glob`.
+- **No other discovery root.** The start is refused when `config.json` sets `skills.paths` to
+  anything but an empty list, even a folder still empty.
+- **A conversation stays in its root.** Continuing a conversation stored under another folder
+  (the persona's root was moved since) is refused before anything is resumed.
 
 ### 5.4 Which harness tools a persona can have
 

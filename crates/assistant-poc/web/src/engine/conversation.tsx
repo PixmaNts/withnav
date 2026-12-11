@@ -8,7 +8,7 @@ import {
 } from "@withnav/chat"
 import chatStyles from "@withnav/chat-styles?inline"
 import bridgeStyles from "./conversation.css?inline"
-import { useHashArg } from "../app"
+import { readArg, useHashArg } from "../app"
 import { assistantSessionClient, listPersonas, personaTools, type GrantedTool } from "./conversation-client"
 
 /**
@@ -137,7 +137,13 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized }:
   const [overlay, setOverlay] = useState<Overlay>(null)
   const [deleting, setDeleting] = useState<SessionListEntry | null>(null)
   const [listOpen, setListOpen] = useState(false)
-  const onCreated = useCallback((created: string) => openConversation(persona, created, true), [persona])
+  // A create answered after the owner picked another persona is stale: this chat is gone, and opening its
+  // conversation would take the owner back to the persona they left.
+  const current = useRef(true)
+  useEffect(() => { current.current = true; return () => { current.current = false } }, [])
+  const onCreated = useCallback((created: string) => {
+    if (current.current && route(readArg()).persona === persona) openConversation(persona, created, true)
+  }, [persona])
   const chat = useSessionChat(client, id, onCreated)
   const list = useSessionsQuery(client)
   const live = !!chat.summary && !chat.stopped

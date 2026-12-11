@@ -12,7 +12,7 @@ let calls: Call[] = []
 /** The abort signal of each event stream the page opened, by path. */
 let streams: { path: string; signal: AbortSignal | null | undefined }[] = []
 
-function serve(handler: (c: Call) => Reply | undefined) {
+function serve(handler: (c: Call) => Reply | undefined | Promise<Reply | undefined>) {
   calls = []
   streams = []
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -22,7 +22,7 @@ function serve(handler: (c: Call) => Reply | undefined) {
     const c: Call = { method: init?.method ?? "GET", path: url.pathname + url.search, headers, body: typeof init?.body === "string" ? init.body : null }
     calls.push(c)
     if (c.path.endsWith("/events")) streams.push({ path: c.path, signal: init?.signal })
-    const r = handler(c) ?? { status: 404 }
+    const r = (await handler(c)) ?? { status: 404 }
     if (r.problem) return new Response(JSON.stringify({ status: r.status, title: "x", code: r.problem }), { status: r.status, headers: { "content-type": "application/problem+json" } })
     if (r.status === 204) return new Response(null, { status: 204 })
     if (r.sse === "hold") {
@@ -383,6 +383,31 @@ describe("engine host", () => {
     expect(calls.slice(before).filter((c) => c.method !== "GET")).toEqual([])
     expect(calls.slice(before).some((c) => c.path.startsWith("/api/v1/personas/coordinator/conversations/c1"))).toBe(false)
     expect(chat().queryByText("Bonjour marker-c1")).toBeNull()
+  })
+
+  it("stays on the persona picked while a new conversation of the previous one was still being created", async () => {
+    let release!: () => void
+    const created = new Promise<void>((resolve) => { release = resolve })
+    const host = conversationHost()
+    serve(async (c) => {
+      if (c.method === "POST" && c.path === "/api/v1/personas/coordinator/conversations") await created
+      return host(c)
+    })
+    await open("conversation/coordinator")
+    const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
+    fireEvent.change(prompt, { target: { value: "Premier message" } })
+    await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
+    await settle()
+    expect(calls.filter((c) => c.method === "POST" && c.path === "/api/v1/personas/coordinator/conversations")).toHaveLength(1)
+    fireEvent.click(within(await chat().findByRole("group", { name: "Persona" })).getByRole("button", { name: "Shopper" }))
+    await settle()
+    expect(location.hash).toBe("#conversation/shopper")
+    await act(async () => { release() })
+    await settle()
+    // The late answer neither takes the owner back to the Coordinator nor opens its conversation under the Shopper.
+    expect(location.hash).toBe("#conversation/shopper")
+    await waitFor(() => expect(within(chat().getByRole("group", { name: "Persona" })).getByRole("button", { name: "Shopper" }).getAttribute("aria-pressed")).toBe("true"))
+    expect(calls.some((c) => c.path.startsWith("/api/v1/personas/shopper/conversations/c3"))).toBe(false)
   })
 
   it("shows a persona's granted tools read-only, without waking a stopped conversation", async () => {

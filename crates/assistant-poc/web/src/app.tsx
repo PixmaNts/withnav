@@ -35,7 +35,8 @@ const readHash = (): ScreenId => {
   const h = part(0)
   return (ITEMS.find((i) => i.id === h)?.id ?? "aujourdhui")
 }
-const readArg = () => part(1)
+/** What follows the screen in the hash now ('' when nothing does). */
+export const readArg = () => part(1)
 /** What follows the screen in the hash ("" when nothing does). */
 export const useHashArg = () => useSyncExternalStore(subscribeHash, readArg, () => "")
 const subscribeHash = (cb: () => void) => { window.addEventListener("hashchange", cb); return () => window.removeEventListener("hashchange", cb) }

@@ -87,21 +87,29 @@ pub(crate) async fn drain(
     {
         let outcome = store
             .reclaim_expired(
-                run_id,
+                run_id.clone(),
                 OWNER.into(),
                 LEASE_MS,
                 clock.clone(),
                 COORDINATOR.into(),
             )
-            .await
-            .map_err(run_error)?;
-        // No step this driver runs starts an effect, so this is a run another path wrote. Its
-        // verification belongs to effect recovery; it must not stop every other run.
-        if let ReclaimOutcome::Verify { hold, .. } = outcome {
-            tracing::warn!(
+            .await;
+        match outcome {
+            // One run that cannot be requeued must not keep every other run from being driven:
+            // it stays as it is, and the next drain tries it again.
+            Err(error) => tracing::error!(
+                run_id = %run_id,
+                error = ?error,
+                "requeuing an expired run failed; the drain goes on without it"
+            ),
+            // No step this driver runs starts an effect, so this is a run another path wrote.
+            // Its verification belongs to effect recovery; it must not stop every other run.
+            Ok(ReclaimOutcome::Verify { hold, .. }) => tracing::warn!(
                 run_id = hold.run_id(),
-                "a driven run has an effect to verify; left to effect recovery"
-            );
+                "the run has an effect to verify; this driver does not verify effects, so the \
+                 run stays held until effect recovery runs"
+            ),
+            Ok(_) => {}
         }
     }
     let mut finished = 0;

@@ -428,3 +428,41 @@ async fn a_run_with_an_effect_to_verify_does_not_stop_the_drain() {
     );
     assert_eq!(invoice_tasks(&home.engine).len(), 1);
 }
+
+// Given two demonstration runs of distinct workflows whose claims expired, the first of which
+//   cannot be requeued (a trigger refuses its reclaim)
+// When the engine drains
+// Then the refused run stays as it was and the other run is still requeued and finished
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_reclaim_does_not_stop_the_drain() {
+    let home = demo_home(invoice_workflow("event.payload.subject")).await;
+    let event = ParsedEvent::parse(&invoice("F-R", "EDF", 100).event().unwrap()).unwrap();
+    home.engine
+        .store
+        .admit_demo_event(event, Arc::new(home.clock.clone()))
+        .await
+        .unwrap();
+    home.engine
+        .store
+        .execute_batch_for_test(
+            "UPDATE run SET state='running', claim_owner='gone', claim_generation=1, claim_expiry=2
+               WHERE workflow_id='tache-par-facture';
+             INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,
+                             claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms)
+               SELECT 'broken', admission_id, 'demo-releve-weekend', 1, 'running', admission_sequence,
+                      'gone', 1, 1, 'weekend_check', 60000
+               FROM event WHERE event_id='demo-invoice:F-R';
+             CREATE TRIGGER refuse_reclaim BEFORE UPDATE OF state ON run
+               WHEN OLD.id='broken' AND NEW.state='queued'
+               BEGIN SELECT RAISE(ABORT, 'reclaim refused'); END;"
+                .into(),
+        )
+        .await;
+    assert_eq!(home.engine.drain_runs().await.unwrap(), 1);
+    let runs = invoice_runs(&home.engine);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "succeeded");
+    assert_eq!(invoice_tasks(&home.engine).len(), 1);
+    let broken = home.engine.run("broken").unwrap().unwrap();
+    assert_eq!(broken.item.state, "running");
+}

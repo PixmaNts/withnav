@@ -397,8 +397,14 @@ Rules of the seam:
 
 **What the gate receives**: the session kind, session id, root session id and lock or claim
 generation (section 4.1); the point; the tool name; the arguments; and for file tools the
-**resolved target**, the absolute path the harness computed exactly as the tool will use it
-(symbolic links and `..` resolved). The decision itself is a pure function in `assistant-core`;
+**bound target**, the absolute path the harness computed exactly as the tool will use it
+(symbolic links and `..` resolved). The harness binds it once, before the decision, when a gate is
+present: the same target is given to the gate at admission, at a saved rule and at dispatch, named
+by the owner's question and used by the approved run; a call whose path resolves to another file
+by then is refused, and a path with no single identity (unresolvable, through a dangling link)
+binds no target (as built 2026-12-11). WithNav, with no gate, keeps resolving its target after the
+decision as before. Concurrent hostile changes between that last check and the write stay out of
+scope, as in ADR 0015. The decision itself is a pure function in `assistant-core`;
 the host implementation reads the session's allowed set and live rights from the engine.
 
 ```mermaid
@@ -445,21 +451,39 @@ tool dispatches, and every new harness tool would need a new wrapper.
 
 ### 5.3 The fixed floor of persona files
 
-Owner decision 2 confines file tools to the persona folder **unconditionally**. The harness's own
-floor and roots were written for a developer's workspace and allow more: a write into a temporary
-directory runs without a rule, and a permission flow may allow a read outside the roots. The gate
-therefore applies its own floor on the resolved target **(default)**:
+Owner decision 2 confines file tools to the persona's root; the owner's decision of 2026-12-10
+lets the **owner's own conversation** reach further with his card ("the coordinator may ask to
+access other paths, the floor is always refused"). The harness's own floor and roots were written
+for a developer's workspace and allow more: a write into a temporary or scratch directory runs
+without a rule, and credentials raise a question. The gate therefore applies its own rule on the
+bound target (`Confinement` in `grants.rs`, pure parts in `assistant-core::confinement`; as built
+2026-12-11):
 
-- `read`, `grep`, `glob`, `write` and `edit` run only when every resolved target is inside the
-  persona folder (skills live in its `skills/` subfolder, read-only by rule). Example: a persona
-  `write` to `/tmp/notes.txt` is refused, though the harness would allow it in WithNav.
-- A harness permission question inside a persona session is refused at the yield point as a tool
-  error. It is **not** turned into an owner card: those questions are about paths and commands the
-  persona may not use anyway, and a card for them would teach the owner to approve noise.
-  Structural changes and run-time authorizations reach the owner only through engine cards
-  (zoom 6, section 4).
-- Consequence for zoom 4 (section 4): "a turn that pauses for a permission question keeps its lock"
-  no longer happens in persona sessions; a turn never pauses for a harness question (section 9).
+- **The floor, refused at admission with no card, no pending decision and nothing created:** a
+  credential (the harness's own classifier: `SENSITIVE_NAMES` and the server owner record), the
+  assistant's configuration directory, its persona definitions directory (skills load through the
+  `skill` tool only), its data directory (`engine.db`, `withnav.db`, persona databases) and
+  workspace, WithNav's configuration and data directories, and the per-user directories of the
+  assistant's earlier names (`withnav-assistant`, `withnav-assistant-poc`). Each directory is
+  protected whole, as written and resolved, and the check covers the requested spelling (`~`
+  expanded, `..` applied) and the resolved target. A `grep` or `glob` whose search root contains
+  or lies in a protected directory is refused, so is a `glob` pattern that is absolute or holds
+  `..`, a write (`write`, `edit`) into a skill or agent folder (`.agents`, `.claude`, `.opencode`,
+  `.skills`), and a path a link leads elsewhere or nowhere.
+- **Inside the persona's root:** the call goes on to the harness's decision (rules, permission
+  flow, the owner's card when the flow asks).
+- **Outside the root, not the floor:** in an owner conversation the call goes on to the harness's
+  usual decision, which may raise the owner's card; such a card allows a write once only, never as
+  a rule (the gate refuses `write` and `edit` at the saved-rule point, and the persona route
+  refuses Always with `409 permission_once_only`); a read may be allowed Always. In a session
+  with no owner (a task, a scheduled run) the call is refused. Owner or no owner is bound when the
+  host composes the persona's service (`Presence`), inherited by its children, never read from a
+  session or the model.
+- **No silent write location:** the persona service's session hook gives every session, fresh,
+  resumed or child, its root as only writable root, and removes the harness's scratch and system
+  temporary roots, so a write anywhere else passes the full decision.
+- Consequence for zoom 4 (section 4): in an owner conversation a turn may pause on the owner's
+  card; a task session never does, since everything outside its root is refused (section 9).
 
 ### 5.4 Which harness tools a persona can have
 
@@ -469,7 +493,7 @@ that fails when the harness registry gains a name not listed here **(default)**:
 
 | Harness tool | In assistant compositions | Why |
 | --- | --- | --- |
-| `read`, `grep`, `glob`, `write`, `edit` | yes, gated to the persona folder | the persona's files (product spec 5.2) |
+| `read`, `grep`, `glob`, `write`, `edit` | yes, gated on their bound target (section 5.3), granted to the four conversational built-in personas | the persona's files (product spec 5.2) |
 | `skill` | yes, gated at the skill-load point | persona skills |
 | `task`, `steer_subagent`, `decide_subagent` | yes, children inherit the root session's allowed set | sub-agents count in the persona's budget (zoom 4, 5.4) |
 | `ask` | owner conversations only | in a task session the persona finishes the task `blocked` with its question (zoom 4) |
@@ -588,7 +612,8 @@ after zoom 8 is reviewed.
    Pull requests still build and test the assistant in CI.
 2. **Persona isolation (decided):** in the first version, persona sessions run in the engine
    process, with **no shell**. Their file tools are confined to the persona folder on the resolved
-   target, unconditionally. No local persona programs in v1; persona MCP is HTTP only even if
+   target; in the owner's own conversation the owner's card may allow a call outside it, never on
+   the fixed floor (owner decision of 2026-12-10, section 5.3). No local persona programs in v1; persona MCP is HTTP only even if
    the launcher probe passes. A separate
    persona-host process under its own system user remains possible later through the
    `PersonaSessions` port, without touching the engine.
@@ -657,9 +682,9 @@ test that must exist.
 
 | # | Contract | Proof | Kind |
 | --- | --- | --- | --- |
-| G1 | File tools reach only the persona folder | `read`, `write`, `edit`, `grep`, `glob` on `engine.db`, the configuration and credentials directories, `/tmp`, and a symlink from the folder into each | test |
-| G2 | A read a permission flow allows outside the folder is still refused | scripted flow answering allow | test |
-| G3 | A harness permission question becomes a tool error, never a card | call that makes the harness ask: no card, no pending question, task lock unchanged | test |
+| G1 | The floor is refused before any card | the five file tools on `config.json`, `models.json`, a definition, `engine.db`, `withnav.db`, a persona database, WithNav's directories, a credential and the root's skill folder, by name, through a link, a dangling link, `..`, a `glob` pattern and a search reaching them, fresh and resumed: host-policy error, no request, no pending decision, tree unchanged (`persona_files_tests.rs`) | test |
+| G2 | Outside the root, the owner decides once; without the owner, refused | owner conversation: card, allow once writes once, reject writes nothing, Always stores no rule; unattended host: refused (`persona_files_tests.rs`, `host_conversations.rs`) | test |
+| G3 | The bound target is the one decided and run | recording gate sees the same target at admission and dispatch, none for other tools; a target changed during the decision or while the card waits is refused (`tests/host_composition.rs`) | test |
 
 ### H. Secrets
 

@@ -351,7 +351,11 @@ write, grep, fetch, edit, MCP servers, workflows), a set of skills, and an envir
 granted case by case, like any right (a structural change with its card); `fetch` or an MCP server
 is not given by default and gets no special treatment beyond that. Its environment:
 
-- a **private folder**: no read or write outside it;
+- a **private folder**: its working root. Outside it, a persona reads or writes only in the
+  owner's own conversation, and only what the owner's permission card (or a rule the owner made)
+  allows; a write is allowed once per card, never as a lasting rule. A session the owner takes no
+  part in (a task) never leaves the folder. The fixed floor (section 7.4) is refused everywhere,
+  without a card;
 - a **private key-value store**;
 - a **long memory** in that space, through a skill or files such as `soul.md` / `memory.md`. The
   coordinator can read it; another persona cannot.
@@ -572,8 +576,9 @@ the second delete reports success ("already deleted"), not an error.
 ### 7.4 Fixed floor
 
 Whatever the rights, no workflow or persona can: use sudo or switch user; read or write outside
-its folder; reach the assistant's database, configuration or secret store except through the
-provided tools; open network from an N2 extension except to its declared domains; modify N3 code.
+its folder, except in the owner's conversation with the owner's per-call approval (section 5.2);
+reach the assistant's database, configuration (persona definitions and skills included), secret
+store or a credential except through the provided tools, whatever path or link names them; open network from an N2 extension except to its declared domains; modify N3 code.
 
 ### 7.5 Secrets
 

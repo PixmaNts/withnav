@@ -2,7 +2,7 @@ import { BrandMark, Crew, crewLabel } from "./components/Crew";
 import { Compass, FlowArrow, GearSix, List, SidebarSimple, WifiSlash } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, permissionAnswerError, type PermissionDecision } from "./api/client";
+import { api } from "./api/client";
 import { onUnauthorized } from "./api/http";
 import { keys, useCommands, useSessions, useSettings, useWaiting, useWorkspaces } from "./api/queries";
 import type { McpAppDescriptor, WaitingEntry } from "./api/types";
@@ -26,6 +26,8 @@ import { sessionTitle, type ClientCommand } from "./lib/compose";
 import { baseName, modKey, shortPath } from "./lib/format";
 import { useRoute, type Route } from "./router";
 import { useChat } from "./session/useChat";
+import { SessionClientContext } from "./session/client";
+import { NavMemoryActions } from "./components/SessionPanelLines";
 import { serverTheme } from "./lib/settings";
 import { SettingsPage } from "./settings/SettingsPage";
 import { MemoryPage } from "./memory/MemoryPage";
@@ -133,20 +135,7 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
   const sessions = useSessions(workspace);
   const commands = useCommands();
   // An answer is bound to the call and turn the card shows; "hold" stops the parallel review.
-  const permissions = chat.view.permissions;
-  const answerCard = useCallback(
-    async (requestId: string, decision: PermissionDecision, message?: string) => {
-      if (!route.session) return;
-      const perm = permissions[requestId];
-      try {
-        await api.answerPermission(route.session, requestId, decision, message, { callDigest: perm?.callDigest, turnId: perm?.turnId });
-      } catch (e) {
-        throw permissionAnswerError(e);
-      }
-    },
-    [route.session, permissions],
-  );
-  const holdCard = useMemo(() => ({ hold: (requestId: string) => answerCard(requestId, "hold") }), [answerCard]);
+  const { answerCard, holdCard } = chat;
   const sessionRow = sessions.data?.find((s) => s.id === route.session);
   const sidebarList = useMemo(() => sidebarWorkspaces(workspaces.data ?? [], workspace), [workspaces.data, workspace]);
   // The open workspace as the server lists it; one opened by path but not listed yet has nothing to remove.
@@ -399,6 +388,8 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
   const shellClass = `shell${tab === "app" && mcpApp ? (appExpanded ? " app-expanded" : " app-open") : ""}`;
 
   return (
+    <SessionClientContext.Provider value={chat.client}>
+    <NavMemoryActions>
     <div className={shellClass}>
       <header className="topbar">
         <DrawerButton target="chat-side" state={side} label="Workspaces and sessions" className="side-toggle">
@@ -531,6 +522,8 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
       {deleting && <DeleteSessionDialog request={deleting} route={route} navigate={navigate} onClose={() => setDeleting(null)} />}
       {removing && <RemoveWorkspaceDialog request={removing} workspaces={sidebarList} route={route} navigate={navigate} onClose={() => setRemoving(null)} />}
     </div>
+    </NavMemoryActions>
+    </SessionClientContext.Provider>
   );
 }
 

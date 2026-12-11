@@ -4,7 +4,7 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState }
 import type { CommandInfo, ContextSnapshot } from "../api/types";
 import { route, type ClientCommand } from "../lib/compose";
 import { tokens } from "../session/reducer";
-import { humanSize } from "./Images";
+import { humanSize } from "./ImageScope";
 
 /** Most images one message carries; the server refuses more. */
 const MAX_IMAGES = 8;

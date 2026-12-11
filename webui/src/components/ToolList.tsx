@@ -5,7 +5,7 @@ import type { McpAppDescriptor, McpMediaItem, McpUiMeta } from "../api/types";
 import type { Child, ToolCall } from "../session/reducer";
 import { toolLine } from "../session/toolText";
 import { Spinner } from "./Spinner";
-import { Thumbnails } from "./Images";
+import { Thumbnails } from "./ImageScope";
 import type { ImageRef } from "../api/types";
 
 /** The images a tool returned, as the server stored them (`metadata.images`). */

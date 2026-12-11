@@ -1,4 +1,4 @@
-import { blob, del, get, HttpError, post, put, q, request } from "./http";
+import { blob, del, get, post, put, q, request } from "./http";
 import type { AskAnswer, SecretScope, SecretTtl } from "../session/reducer";
 import type {
   AgentsBody,
@@ -30,22 +30,11 @@ import type {
   WorkspaceEntry,
 } from "./types";
 
-export type PermissionDecision = "allow_once" | "allow_always" | "reject" | "hold";
-export interface PermissionBinding {
-  callDigest?: string;
-  turnId?: string;
-}
+import type { PermissionBinding, PermissionDecision } from "../session/client";
 
-/**
- * What an answer's refusal tells the Captain. A request answered elsewhere is stale; a call the
- * review already allowed is never described as undone.
- */
-export function permissionAnswerError(error: unknown): Error {
-  if (!(error instanceof HttpError) || error.status !== 409) return error instanceof Error ? error : new Error(String(error));
-  if (error.reason === "permission_stale") return new Error("This request is no longer waiting: it was answered, cancelled or expired.");
-  if (error.reason === "permission_already_started") return new Error("Already started by Metacognition — it ran once.");
-  return error;
-}
+export type { PermissionBinding, PermissionDecision };
+
+export { permissionAnswerError } from "./errors";
 
 export const api = {
   workspaces: () => get<{ workspaces: WorkspaceEntry[] }>("/v1/workspaces").then((b) => b.workspaces ?? []),

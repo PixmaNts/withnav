@@ -9,8 +9,8 @@ import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
 import { SecretCard, type SecretActions } from "./SecretCard";
 import { ToolList } from "./ToolList";
-import { Thumbnails } from "./Images";
-import { GoalNoteBlock, RememberedLine } from "./SessionPanelLines";
+import { Thumbnails } from "./ImageScope";
+import { GoalNoteBlock, RememberedLine } from "./TranscriptLines";
 
 type Answer = (requestId: string, decision: "allow_once" | "allow_always" | "reject", message?: string) => Promise<void>;
 

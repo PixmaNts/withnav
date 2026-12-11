@@ -8,6 +8,9 @@
 // there is no token.
 
 import { migratedValue } from "../lib/storage";
+import { HttpError } from "./errors";
+
+export { HttpError };
 const TOKEN_KEY = "withnav.token";
 
 export async function pairFromHash(): Promise<void> {
@@ -55,19 +58,6 @@ export function authHeaders(extra?: HeadersInit): Headers {
   const t = token();
   if (t) headers.set("authorization", `Bearer ${t}`);
   return headers;
-}
-
-export class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly reason?: string,
-    /** The parsed JSON error body, for routes that answer with more than `error` and `reason`. */
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    readonly body?: any,
-  ) {
-    super(message);
-  }
 }
 
 /** JSON request; a non-2xx answer becomes an HttpError carrying the server's `error`. */

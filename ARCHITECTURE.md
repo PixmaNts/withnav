@@ -843,8 +843,11 @@ the later 0.6 scope, not this contract.
   `store/workflow_views.rs` for workflows and runs) behind an `Engine` method returning an
   `assistant-api` body, then one row in the host's route table (`crates/assistant/src/web/mod.rs`).
   A write is a public `Engine` method too (`Engine::create_task`, `Engine::finish_task_as_owner`
-  in `engine/tasks.rs`), whose caller names the authenticated actor; a model reaches one only
+  in `engine/tasks.rs`; `Engine::propose_workflow`, `Engine::answer_card` in
+  `engine/definitions.rs`, over `store/definitions/`), whose caller names the authenticated actor; a model reaches one only
   through a tool of `crates/assistant/src/engine_tools.rs`, granted by exact name to its persona.
+  A workflow is installed only by the owner's approval of its proposal card, which activates the
+  exact numbered version the card binds in the transaction that records the answer.
   Demo-home data, including the demonstration workflows and the event that runs them, is written
   only by `assistant_engine::demo` (`seed-demo`); it is not the production install path.
 

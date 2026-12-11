@@ -16,11 +16,12 @@ export default defineConfig({
   base: "./",
   plugins: [react(), tailwindcss(), viteSingleFile()],
   resolve: {
-    alias: {
-      "@": fileURLToPath(new URL("./src", import.meta.url)),
-      "@withnav/chat": `${webui}/chat.ts`,
-      "@withnav/chat-styles": `${webui}/styles.css`,
-    },
+    alias: [
+      { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
+      { find: /^@withnav\/chat$/, replacement: `${webui}/chat.ts` },
+      // nav's stylesheet, imported `?inline` into the Conversation tab's shadow root.
+      { find: /^@withnav\/chat-styles(?=\?|$)/, replacement: `${webui}/styles.css` },
+    ],
     dedupe: ["react", "react-dom", "@tanstack/react-query", "@phosphor-icons/react", "react-markdown", "remark-gfm"],
   },
   server: { fs: { allow: [".", webui] } },

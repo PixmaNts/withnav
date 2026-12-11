@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
  * Each request is recorded with its method, path, headers and body, to prove what the page sends.
  */
 type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
-type Reply = { status: number; body?: unknown; problem?: string }
+type Reply = { status: number; body?: unknown; problem?: string; sse?: string }
 let calls: Call[] = []
 
 function serve(handler: (c: Call) => Reply | undefined) {
@@ -21,6 +21,7 @@ function serve(handler: (c: Call) => Reply | undefined) {
     const r = handler(c) ?? { status: 404 }
     if (r.problem) return new Response(JSON.stringify({ status: r.status, title: "x", code: r.problem }), { status: r.status, headers: { "content-type": "application/problem+json" } })
     if (r.status === 204) return new Response(null, { status: 204 })
+    if (r.sse !== undefined) return new Response(r.sse, { status: r.status, headers: { "content-type": "text/event-stream" } })
     return new Response(r.body === undefined ? "" : JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } })
   }))
 }
@@ -92,6 +93,53 @@ function engineHost(opts: { paired?: boolean; codes?: string[] } = {}) {
   }
 }
 
+/** The Coordinator's conversations: c1 live with one exchange, c2 stopped. */
+const CONVERSATIONS = [
+  { id: "c1", title: "Bonjour", created_at: "2026-12-11T08:00:00Z", updated_at: "2026-12-11T08:01:00Z", message_count: 2, agent: "coordinator", model: "mock/mock-model", variant: null, live: true, read_only: false, resume_disabled_reason: null },
+  { id: "c2", title: "Hier", created_at: "2026-12-10T08:00:00Z", updated_at: "2026-12-10T08:01:00Z", message_count: 2, agent: "coordinator", model: "mock/mock-model", variant: null, live: false, read_only: false, resume_disabled_reason: null },
+]
+const summaryOf = (id: string, state: string) => ({ session_id: id, actor_state: state, workspace: "/a/workspace", agent: "coordinator", model: "mock/mock-model", variant: null, source: null, variant_source: null, gateway: "mock", upstream_id: "mock-model", current_seq: 4, read_only: false, resume_disabled_reason: null })
+const MODELS = { default_agent: "coordinator", models: [
+  { name: "mock/mock-model", gateway: "mock", provider_group: "mock", upstream_id: "mock-model", api: "chat", supports_tools: true, supports_parallel_tool_calls: null, context_window: 128000, variants: ["low", "high"] },
+  { name: "mock/other-model", gateway: "mock", provider_group: "mock", upstream_id: "other-model", api: "chat", supports_tools: true, supports_parallel_tool_calls: null, context_window: 64000 },
+] }
+const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-11T08:00:00Z", payload })}\n\n`
+const EVENTS = [
+  frame(0, "session.start", { agent: "coordinator", model: "mock/mock-model" }),
+  frame(1, "message.received", { source: "user:http", content: "Bonjour marker-c1" }),
+  frame(2, "turn.start", { turn_id: "t1" }),
+  frame(3, "llm.response", { turn_id: "t1", step_id: "s1", message: { text: "Réponse du **coordinateur**" } }),
+  frame(4, "turn.end", { turn_id: "t1", outcome: "done" }),
+]
+
+/** The engine host serving the conversations; a stream replays the events after its Last-Event-ID. */
+function conversationHost(host = engineHost({ paired: true })) {
+  return (c: Call): Reply | undefined => {
+    if (c.path === "/api/v1/models") return { status: 200, body: MODELS }
+    if (c.path === "/api/v1/conversations" && c.method === "GET") return { status: 200, body: { sessions: CONVERSATIONS } }
+    if (c.path === "/api/v1/conversations" && c.method === "POST") return { status: 200, body: { session_id: "c3", actor_state: "idle" } }
+    const events = c.path.match(/^\/api\/v1\/conversations\/(c\d)\/events$/)
+    if (events) {
+      const after = c.headers["last-event-id"] === undefined ? -1 : Number(c.headers["last-event-id"])
+      return { status: 200, sse: events[1] === "c1" ? EVENTS.filter((_, seq) => seq > after).join("") : "" }
+    }
+    if (/^\/api\/v1\/conversations\/c\d\/skills$/.test(c.path)) return { status: 200, body: { skills: [{ name: "demo", description: "A demonstration skill." }] } }
+    if (/^\/api\/v1\/conversations\/c\d\/context$/.test(c.path)) return { status: 404, problem: "not_found" }
+    if (/^\/api\/v1\/conversations\/c\d\/messages$/.test(c.path)) return { status: 200, body: { command_id: "x", accepted: true, actor_state: "running" } }
+    const one = c.path.match(/^\/api\/v1\/conversations\/(c\d)$/)
+    if (one && c.method === "GET") return { status: 200, body: summaryOf(one[1], one[1] === "c2" ? "stopped" : "idle") }
+    if (one && c.method === "DELETE") return { status: 204 }
+    return host(c)
+  }
+}
+
+/** The Conversation tab renders nav's chat in its own shadow root, apart from this page's styles. */
+const chat = () => {
+  const root = document.querySelector("[data-chat-host]")?.shadowRoot?.querySelector<HTMLElement>(".wn-chat")
+  if (!root) throw new Error("the conversation is not shown")
+  return within(root)
+}
+
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)) })
 
 /** A fresh module per test: the pairing link is read once per page load. */
@@ -160,12 +208,91 @@ describe("engine host", () => {
     expect(screen.getByText("Terminée")).toBeTruthy()
   })
 
-  it.each(["mails", "conversation"])("shows %s as not wired yet, without data", async (hash) => {
+  it.each(["mails"])("shows %s as not wired yet, without data", async (hash) => {
     serve(engineHost({ paired: true }))
     await open(hash)
     expect(await screen.findByText("Pas encore branché sur le moteur")).toBeTruthy()
     expect(screen.queryByText("Payer la facture EDF de décembre (82,00 €)")).toBeNull()
     expect(calls.some((c) => !c.path.startsWith("/api/v1/"))).toBe(false)
+  })
+
+  it("shows the Coordinator's conversation as nav's chat, with the cookie only", async () => {
+    serve(conversationHost())
+    await open("conversation/c1")
+    expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
+    expect((await chat().findByText("coordinateur")).tagName).toBe("STRONG")
+    // The list, newest first, with the open one marked.
+    const rows = chat().getAllByRole("button", { name: /Bonjour|Hier/ }).filter((b) => b.classList.contains("sess"))
+    expect(rows.map((b) => [b.querySelector(".title")?.textContent, b.getAttribute("aria-current")])).toEqual([["Bonjour", "page"], ["Hier", null]])
+    // Only what the Coordinator's server offers: no image, agent, delegate, bypass or command palette.
+    expect(chat().queryByRole("button", { name: "Attach images" })).toBeNull()
+    expect(chat().queryByRole("button", { name: "Delegate" })).toBeNull()
+    expect(chat().queryByRole("button", { name: /Safe mode|Bypass/ })).toBeNull()
+    expect(chat().queryByRole("button", { name: /command palette/i })).toBeNull()
+    expect(chat().getByRole("button", { name: /mock\/mock-model/ })).toBeTruthy()
+    // Every request is the page's own /api/v1, cookie only; the stream is the conversation's.
+    expect(calls.every((c) => c.path.startsWith("/api/v1/") && !("authorization" in c.headers))).toBe(true)
+    expect(calls.some((c) => c.path === "/api/v1/conversations/c1/events")).toBe(true)
+    expect(screen.queryByText("Pas encore branché sur le moteur")).toBeNull()
+  })
+
+  it("sends a message with a selected skill, CSRF and no target", async () => {
+    serve(conversationHost())
+    await open("conversation/c1")
+    await chat().findByText("Bonjour marker-c1")
+    const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
+    fireEvent.change(prompt, { target: { value: "/skill demo do it" } })
+    await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
+    await settle()
+    const sent = calls.filter((c) => c.method === "POST" && c.path === "/api/v1/conversations/c1/messages")
+    expect(sent).toHaveLength(1)
+    expect(JSON.parse(sent[0].body!)).toEqual({ mode: "next-turn", content: [{ type: "text", text: "do it" }, { type: "skill", name: "demo" }] })
+    expect(sent[0].headers["x-assistant-request"]).toBe("1")
+  })
+
+  it("starts a new conversation with the model chosen in the draft only", async () => {
+    // jsdom has no layout: the model picker scrolls its highlighted row into view.
+    Element.prototype.scrollIntoView ??= () => {}
+    serve(conversationHost())
+    await open("conversation")
+    await waitFor(() => expect(chat().getAllByText("New conversation").length).toBeGreaterThan(0))
+    fireEvent.click(chat().getByRole("button", { name: /no model|mock\/mock-model/ }))
+    fireEvent.click(await chat().findByText("other-model"))
+    await settle()
+    const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
+    fireEvent.change(prompt, { target: { value: "Premier message" } })
+    await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
+    await settle()
+    const created = calls.filter((c) => c.method === "POST" && c.path === "/api/v1/conversations")
+    expect(created.map((c) => JSON.parse(c.body!))).toEqual([{ model: "mock/other-model" }])
+    expect(location.hash).toBe("#conversation/c3")
+    expect(calls.filter((c) => c.path === "/api/v1/conversations/c3/messages")).toHaveLength(1)
+  })
+
+  it("lists skills only for a live conversation and never wakes a stopped one by browsing", async () => {
+    serve(conversationHost())
+    await open("conversation/c2")
+    await settle()
+    const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
+    fireEvent.change(prompt, { target: { value: "/skills" } })
+    await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
+    expect(await chat().findByText(/send a message to resume it/)).toBeTruthy()
+    expect(calls.some((c) => c.path.endsWith("/skills") || (c.method === "POST" && c.path === "/api/v1/conversations"))).toBe(false)
+  })
+
+  it("returns to pairing when the cookie is refused", async () => {
+    let paired = true
+    const host = conversationHost()
+    serve((c) => (paired ? host(c) : { status: 401, problem: "unauthenticated" }))
+    await open("conversation/c1")
+    await chat().findByText("Bonjour marker-c1")
+    paired = false
+    const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
+    fireEvent.change(prompt, { target: { value: "encore" } })
+    await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
+    await settle()
+    expect(await screen.findByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy()
+    expect(document.querySelector("[data-chat-host]")).toBeNull()
   })
 
   it("shows each workflow's sentence and graph, each opening its own history", async () => {

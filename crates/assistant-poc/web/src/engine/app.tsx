@@ -7,6 +7,7 @@ import { ITEMS, Page, useScreen, type ScreenId } from "../app"
 import { Callout, H1, H2, Loading, Observed, Pill, plural } from "../ui"
 import { EngineError, closed, listCards, listTasks, logout, shown, type EngineCard, type EngineTask } from "./api"
 import { EngineWorkflows } from "./workflows"
+import { EngineConversation } from "./conversation"
 
 /** How often the page reads the engine again while it is open: the change stream is not served yet. */
 export const POLL_MS = 30_000
@@ -69,7 +70,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
           <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
         </header>
         <aside aria-label="Mode" className="shrink-0 border-b bg-tint/60 px-4 py-1.5 text-meta max-[760px]:px-3">
-          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Lecture seule : tâches, cartes et workflows viennent de engine.db ; rien ne peut encore y être modifié depuis cette page.</p>
+          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Tâches, cartes et workflows viennent de engine.db, en lecture seule depuis cette page. La conversation avec le coordinateur est active : elle répond, et ses demandes d’autorisation se règlent ici.</p>
         </aside>
         <main id="contenu" ref={main} tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 flex-1 flex-col overflow-auto outline-none">
           <Screen screen={screen} load={load} retry={() => void refresh()} onSignedOut={onSignedOut} />
@@ -110,7 +111,8 @@ function NavList({ screen, open, tabs }: { screen: ScreenId; open: number; tabs?
 }
 
 function Screen({ screen, load, retry, onSignedOut }: { screen: ScreenId; load: Load; retry: () => void; onSignedOut: () => void }) {
-  if (screen === "conversation" || screen === "mails") return <NotWired screen={screen} />
+  if (screen === "conversation") return <EngineConversation onSignedOut={onSignedOut} />
+  if (screen === "mails") return <NotWired screen={screen} />
   if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} />
   if (load.status === "loading") return <Page><Loading rows={4} label="Lecture du moteur" /></Page>
   if (load.status === "error") return (
@@ -127,13 +129,12 @@ function Screen({ screen, load, retry, onSignedOut }: { screen: ScreenId; load: 
   return screen === "taches" ? <EngineTasks data={load.data} /> : <EngineToday data={load.data} />
 }
 
-const NOT_WIRED: Record<"conversation" | "mails", string> = {
-  conversation: "La conversation avec le coordinateur",
+const NOT_WIRED: Record<"mails", string> = {
   mails: "La lecture des mails",
 }
 
 /** An honest empty state: this screen has no engine data yet, so it shows none. */
-function NotWired({ screen }: { screen: "conversation" | "mails" }) {
+function NotWired({ screen }: { screen: "mails" }) {
   return (
     <Page>
       <H1>{ITEMS.find((i) => i.id === screen)!.label}</H1>

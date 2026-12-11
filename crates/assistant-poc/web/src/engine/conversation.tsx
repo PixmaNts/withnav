@@ -2,9 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom"
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query"
 import {
-  CommandPalette, Composer, ConfirmDialog, EmptySession, HttpError, keys, ModelPicker, PermissionHoldContext, SessionClientContext,
+  ChatLabelsContext, CommandPalette, Composer, ConfirmDialog, EmptySession, HttpError, keys, ModelPicker, PermissionHoldContext, SessionClientContext,
   SessionRows, sessionTitle, Transcript, useSessionChat, useSessionsQuery,
-  type ClientCommand, type ComposerHandle, type PalettePage, type SessionClient, type SessionListEntry,
+  type ChatLabels, type ClientCommand, type ComposerHandle, type PalettePage, type SessionClient, type SessionListEntry,
 } from "@withnav/chat"
 import chatStyles from "@withnav/chat-styles?inline"
 import bridgeStyles from "./conversation.css?inline"
@@ -15,7 +15,8 @@ import { assistantSessionClient } from "./conversation-client"
  * The Conversation tab: the owner's conversations with the Coordinator, shown by nav web's own chat (list, new,
  * resume, transcript, composer, model picker, permission and question cards). Only the transport and the available
  * actions differ: the paired cookie instead of nav's bearer, and no agent switch, image, bypass, secret or command.
- * Its strings are nav's English for now.
+ * The words naming the agent, its review and the conversations are the assistant's (French); the rest of the chat
+ * keeps nav's English for now.
  */
 export function EngineConversation({ onSignedOut }: { onSignedOut: () => void }) {
   // One refusal signs the page out once, whichever request saw it first.
@@ -35,7 +36,9 @@ export function EngineConversation({ onSignedOut }: { onSignedOut: () => void })
     <QueryClientProvider client={queries}>
       <SessionClientContext.Provider value={client}>
         <ShadowScope>
-          <ConversationChat client={client} />
+          <ChatLabelsContext.Provider value={LABELS}>
+            <ConversationChat client={client} />
+          </ChatLabelsContext.Provider>
         </ShadowScope>
       </SessionClientContext.Provider>
     </QueryClientProvider>
@@ -69,6 +72,18 @@ const openConversation = (id: string | null, replace = false) => {
   window.dispatchEvent(new HashChangeEvent("hashchange"))
 }
 
+/** The chat's words for the Coordinator and its conversations. */
+const LABELS: ChatLabels = {
+  placeholder: "Votre message au coordinateur…  /skill pour une compétence",
+  queued: "En file : le coordinateur le lira à la fin de ce tour",
+  reviewing: "Relecture automatique en cours…",
+  allowedByReview: "Autorisé une fois par la relecture automatique.",
+  deniedFollowUp: "Le coordinateur proposera une autre voie.",
+  alreadyStarted: "Déjà lancé par la relecture automatique : l’appel a eu lieu une fois.",
+  untitled: "Conversation sans titre",
+  deleteConversation: "Supprimer la conversation",
+}
+
 const TEXT_ONLY = { images: false, agents: false, themes: false, delegate: false, serverCommands: false }
 
 type Overlay = null | "models" | { palette: PalettePage }
@@ -85,7 +100,7 @@ function ConversationChat({ client }: { client: SessionClient }) {
   const list = useSessionsQuery(client)
   const live = !!chat.summary && !chat.stopped
   const rows = list.data ?? []
-  const title = id ? sessionTitle(rows.find((r) => r.id === id)?.title) : "New conversation"
+  const title = id ? sessionTitle(rows.find((r) => r.id === id)?.title, LABELS.untitled) : "Nouvelle conversation"
   useEffect(() => { setListOpen(false); setOverlay(null) }, [id])
 
   const close = useCallback(() => {
@@ -96,16 +111,16 @@ function ConversationChat({ client }: { client: SessionClient }) {
   /** Skills are read from a live conversation only: listing them on a stopped one would need a resume. */
   const { setError } = chat
   const openSkills = useCallback(() => {
-    if (!id) return setError("Skills are listed once the conversation has started.")
-    if (!live) return setError("This conversation is stopped: send a message to resume it, then pick a skill.")
+    if (!id) return setError("Les compétences s’affichent une fois la conversation commencée.")
+    if (!live) return setError("Cette conversation est arrêtée : envoyez un message pour la reprendre, puis choisissez une compétence.")
     void qc
       .fetchQuery({ queryKey: keys.skills(id), queryFn: () => client.skills(id) })
       .then((body) => setOverlay({
         palette: {
-          title: "Skills",
-          placeholder: "Choose a skill…",
-          empty: body.disabled_reason ?? "No skill is available to this conversation.",
-          items: body.disabled_reason ? [] : body.skills.map((s) => ({ id: s.name, group: "Skill", label: s.name, description: s.description, run: () => composer.current?.fill(`/skill ${s.name} `) })),
+          title: "Compétences",
+          placeholder: "Choisir une compétence…",
+          empty: body.disabled_reason ?? "Aucune compétence n’est disponible dans cette conversation.",
+          items: body.disabled_reason ? [] : body.skills.map((s) => ({ id: s.name, group: "Compétence", label: s.name, description: s.description, run: () => composer.current?.fill(`/skill ${s.name} `) })),
         },
       }))
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
@@ -127,14 +142,14 @@ function ConversationChat({ client }: { client: SessionClient }) {
   const offered = chat.variantsOf(chat.selection.model)
   const variantLabel = chat.selection.variant ?? (offered.length ? "off" : "")
   const modelLabel = chat.selection.model ? `${chat.selection.model}${variantLabel ? ` · ${variantLabel}` : ""}` : "no model"
-  const connection = chat.stream.status === "reconnecting" ? "Reconnecting…" : chat.stream.status === "error" ? chat.stream.error ?? "Disconnected" : null
-  const composerDisabled = chat.readOnly ? chat.summary?.resume_disabled_reason ?? "This conversation is read-only." : undefined
+  const connection = chat.stream.status === "reconnecting" ? "Reconnexion…" : chat.stream.status === "error" ? chat.stream.error ?? "Déconnecté" : null
+  const composerDisabled = chat.readOnly ? chat.summary?.resume_disabled_reason ?? "Cette conversation est en lecture seule." : undefined
 
   return (
     <div className={`wn-chat${listOpen ? " list-open" : ""}`}>
       <nav className="sidebar wn-list" aria-label="Conversations">
-        <button type="button" className="new-session" aria-current={!id ? "page" : undefined} onClick={() => openConversation(null)}>+ New conversation</button>
-        {list.isError && <div className="side-note">The conversations could not be loaded.</div>}
+        <button type="button" className="new-session" aria-current={!id ? "page" : undefined} onClick={() => openConversation(null)}>+ Nouvelle conversation</button>
+        {list.isError && <div className="side-note">Les conversations n’ont pas pu être lues.</div>}
         <SessionRows rows={rows.filter((r) => !r.parent_session_id)} selected={id} onOpen={(open) => openConversation(open)} onDelete={setDeleting} />
       </nav>
       <main className="main">
@@ -142,7 +157,7 @@ function ConversationChat({ client }: { client: SessionClient }) {
           <button type="button" className="icon-btn wn-list-toggle" aria-expanded={listOpen} onClick={() => setListOpen((v) => !v)}>Conversations</button>
           <span className="crumb" title={title}>{title}</span>
           {connection && <span className="conn" role="status">{connection}</span>}
-          <button type="button" className="icon-btn" onClick={openSkills} title={live ? "Skills of this conversation" : "Skills are listed while the conversation is live"}>Skills</button>
+          <button type="button" className="icon-btn" onClick={openSkills} title={live ? "Compétences de cette conversation" : "Les compétences s’affichent quand la conversation est active"}>Compétences</button>
         </header>
         <PermissionHoldContext.Provider value={chat.holdCard}>
           <Transcript
@@ -183,10 +198,10 @@ function ConversationChat({ client }: { client: SessionClient }) {
 }
 
 function Empty({ id, loading }: { id: string | null; loading: boolean }) {
-  if (id) return loading ? <div className="muted" style={{ margin: "auto" }}>Loading the conversation…</div> : null
+  if (id) return loading ? <div className="muted" style={{ margin: "auto" }}>Lecture de la conversation…</div> : null
   return (
-    <EmptySession title="New conversation">
-      <div>The first message starts a conversation with the Coordinator. Pick a model below before sending, or keep the configured one.</div>
+    <EmptySession title="Nouvelle conversation">
+      <div>Le premier message ouvre une conversation avec le coordinateur. Choisissez un modèle ci-dessous avant d’envoyer, ou gardez celui configuré.</div>
     </EmptySession>
   )
 }
@@ -206,8 +221,8 @@ function DeleteConversation({ row, onDelete, onClose }: { row: SessionListEntry;
     }
   }
   return (
-    <ConfirmDialog title={`Delete “${sessionTitle(row.title)}”`} icon={null} danger error={error} busy={busy} confirmLabel="Delete conversation" onConfirm={() => void confirm()} onDismiss={onClose}>
-      <div>The conversation and its events are deleted; a running one is stopped first. This cannot be undone.</div>
+    <ConfirmDialog title={`Supprimer « ${sessionTitle(row.title, LABELS.untitled)} »`} icon={null} danger error={error} busy={busy} confirmLabel="Supprimer la conversation" onConfirm={() => void confirm()} onDismiss={onClose}>
+      <div>La conversation et ses événements sont supprimés ; une conversation en cours est d’abord arrêtée. C’est définitif.</div>
     </ConfirmDialog>
   )
 }

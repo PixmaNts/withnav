@@ -9,6 +9,7 @@ import { useCallback, useMemo, useState } from "react";
 import { HttpError, permissionAnswerError } from "../api/errors";
 import { keys } from "../api/keys";
 import type { AgentEntry, ContentBlock, Envelope, ModelEntry } from "../api/types";
+import { useChatLabels } from "./labels";
 import { useAgentsQuery, useContextQuery, useModelsQuery, useSummaryQuery } from "./chatQueries";
 import type { PermissionDecision, SessionClient } from "./client";
 import type { AskAnswer } from "./reducer";
@@ -221,6 +222,7 @@ export function useSessionChat(
 
   // An answer is bound to the call and turn the card shows; "hold" stops the parallel review.
   const permissions = view.permissions;
+  const labels = useChatLabels();
   const answerCard = useCallback(
     async (requestId: string, decision: PermissionDecision, message?: string) => {
       if (!sessionId) return;
@@ -228,10 +230,10 @@ export function useSessionChat(
       try {
         await client.answerPermission(sessionId, requestId, decision, message, { callDigest: perm?.callDigest, turnId: perm?.turnId });
       } catch (e) {
-        throw permissionAnswerError(e);
+        throw permissionAnswerError(e, labels);
       }
     },
-    [sessionId, permissions, client],
+    [sessionId, permissions, client, labels],
   );
   const holdCard = useMemo(() => ({ hold: (requestId: string) => answerCard(requestId, "hold") }), [answerCard]);
 

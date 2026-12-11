@@ -5,6 +5,7 @@ import type { CommandInfo, ContextSnapshot } from "../api/types";
 import { route, type ClientCommand, type Routed } from "../lib/compose";
 import { tokens } from "../session/reducer";
 import { humanSize } from "./ImageScope";
+import { useChatLabels } from "../session/labels";
 
 /** Most images one message carries; the server refuses more. */
 const MAX_IMAGES = 8;
@@ -87,6 +88,7 @@ function gate(routed: Routed, caps: ComposerCapabilities): Routed {
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer(props, ref) {
   const { agent, modelLabel, pickerOpen, running, disabled, context, serverCommands, error } = props;
   const caps = { ...EVERYTHING, ...props.capabilities };
+  const labels = useChatLabels();
   const [text, setText] = useState("");
   const [delegate, setDelegate] = useState(false);
   const [sending, setSending] = useState(false);
@@ -285,7 +287,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           rows={1}
           value={text}
           disabled={!!disabled}
-          placeholder={disabled ?? props.hint ?? "What course would you like to set?  /skill  /command"}
+          placeholder={disabled ?? props.hint ?? labels.placeholder}
           onChange={(e) => {
             setText(e.target.value);
             setSlashDismissed(false);
@@ -361,7 +363,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
               style={running ? { marginLeft: 0 } : undefined}
               onClick={() => void submit()}
               disabled={(!text.trim() && !files.length) || sending || !!disabled}
-              title={running ? "Queued: Nav reads it when this turn ends" : undefined}
+              title={running ? labels.queued : undefined}
             >
               <ArrowUp size={12} aria-hidden /> Send
             </button>

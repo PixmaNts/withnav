@@ -230,6 +230,10 @@ describe("engine host", () => {
     expect(chat().queryByRole("button", { name: /Safe mode|Bypass/ })).toBeNull()
     expect(chat().queryByRole("button", { name: /command palette/i })).toBeNull()
     expect(chat().getByRole("button", { name: /mock\/mock-model/ })).toBeTruthy()
+    // The assistant's words for its agent and conversations, never nav's.
+    expect((chat().getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Votre message au coordinateur…  /skill pour une compétence")
+    expect(chat().getByRole("button", { name: "Supprimer la conversation Bonjour" })).toBeTruthy()
+    expect(chat().queryByText(/Untitled session|Delete session|\/command/)).toBeNull()
     // Every request is the page's own /api/v1, cookie only; the stream is the conversation's.
     expect(calls.every((c) => c.path.startsWith("/api/v1/") && !("authorization" in c.headers))).toBe(true)
     expect(calls.some((c) => c.path === "/api/v1/conversations/c1/events")).toBe(true)
@@ -255,7 +259,7 @@ describe("engine host", () => {
     Element.prototype.scrollIntoView ??= () => {}
     serve(conversationHost())
     await open("conversation")
-    await waitFor(() => expect(chat().getAllByText("New conversation").length).toBeGreaterThan(0))
+    await waitFor(() => expect(chat().getAllByText("Nouvelle conversation").length).toBeGreaterThan(0))
     fireEvent.click(chat().getByRole("button", { name: /no model|mock\/mock-model/ }))
     fireEvent.click(await chat().findByText("other-model"))
     await settle()
@@ -276,7 +280,7 @@ describe("engine host", () => {
     const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
     fireEvent.change(prompt, { target: { value: "/skills" } })
     await act(async () => { fireEvent.keyDown(prompt, { key: "Enter" }) })
-    expect(await chat().findByText(/send a message to resume it/)).toBeTruthy()
+    expect(await chat().findByText(/envoyez un message pour la reprendre/)).toBeTruthy()
     expect(calls.some((c) => c.path.endsWith("/skills") || (c.method === "POST" && c.path === "/api/v1/conversations"))).toBe(false)
   })
 

@@ -18,4 +18,5 @@ export { sessionTitle, type ClientCommand } from "./lib/compose";
 export { useSessionsQuery, useSkillsQuery, useSummaryQuery } from "./session/chatQueries";
 export { SessionClientContext, useSessionClient, type CreateRequest, type PermissionBinding, type PermissionDecision, type SessionClient } from "./session/client";
 export { emptyView, reduce, waitingSecret, type AskAnswer, type SessionView } from "./session/reducer";
+export { ChatLabelsContext, NAV_LABELS, type ChatLabels } from "./session/labels";
 export { useSessionChat, type Draft, type SessionChat, type Selection } from "./session/useSessionChat";

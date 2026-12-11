@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import type { SessionListEntry } from "../api/types";
 import { sessionTitle } from "../lib/compose";
 import { dayLabel, plural } from "../lib/format";
+import { useChatLabels } from "../session/labels";
 import { Crew } from "./Crew";
 
 interface Props {
@@ -37,7 +38,8 @@ export function SessionRows({ rows, childrenOf, selected, selectedChild, onOpen,
 }
 
 function SessionRow({ s, kids, selected, selectedChild, onOpen, onOpenChild, onDelete, marker }: { s: SessionListEntry; kids: SessionListEntry[]; selected: boolean; selectedChild: string | null } & Pick<Props, "onOpen" | "onOpenChild" | "onDelete" | "marker">) {
-  const title = sessionTitle(s.title);
+  const labels = useChatLabels();
+  const title = sessionTitle(s.title, labels.untitled);
   const remove = onDelete && (() => onDelete(s));
   return (
     <>
@@ -66,7 +68,7 @@ function SessionRow({ s, kids, selected, selectedChild, onOpen, onOpenChild, onD
           </span>
         </button>
         {remove && (
-          <button type="button" className="icon-btn sess-del" aria-label={`Delete session ${title}`} title="Delete session (Del)" onClick={remove}>
+          <button type="button" className="icon-btn sess-del" aria-label={`${labels.deleteConversation} ${title}`} title={`${labels.deleteConversation} (Del)`} onClick={remove}>
             <Trash size={14} aria-hidden />
           </button>
         )}

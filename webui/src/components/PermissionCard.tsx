@@ -1,6 +1,7 @@
 import { FilePlus, PencilSimple, ShieldCheck, Terminal } from "@phosphor-icons/react";
 import { createContext, useContext, useState } from "react";
 import type { Permission, PermissionReview } from "../session/reducer";
+import { useChatLabels } from "../session/labels";
 
 type Decision = "allow_once" | "allow_always" | "reject";
 
@@ -162,9 +163,10 @@ function ReviewText({ review }: { review: PermissionReview }) {
 
 /** Where the review of a waiting request stands; the Captain's buttons stay active in every state. */
 function ReviewLine({ review }: { review: PermissionReview }) {
+  const labels = useChatLabels();
   switch (review.state) {
     case "reviewing":
-      return <div className="review muted" role="status"><span className="spin" aria-hidden>⠋</span> Metacognition is reviewing…</div>;
+      return <div className="review muted" role="status"><span className="spin" aria-hidden>⠋</span> {labels.reviewing}</div>;
     case "wait":
       return (
         <div className="review wait" role="status">
@@ -182,9 +184,10 @@ function ReviewLine({ review }: { review: PermissionReview }) {
 }
 
 function Outcome({ perm, site }: { perm: Permission; site: boolean }) {
+  const labels = useChatLabels();
   // Metacognition only ever allows a call once, whatever the resolution word says.
   if (perm.approvedBy === "metacognition" && perm.resolution?.startsWith("allow")) {
-    return <div className="outcome"><span className="ok">✓</span> Allowed once by Metacognition.</div>;
+    return <div className="outcome"><span className="ok">✓</span> {labels.allowedByReview}</div>;
   }
   switch (perm.resolution) {
     case "allow_once":
@@ -200,7 +203,7 @@ function Outcome({ perm, site }: { perm: Permission; site: boolean }) {
       return <div className="outcome"><span className="ok">✓</span> Allowed always.</div>;
     case "reject":
     case "deny":
-      return <div className="outcome"><span className="bad">✕</span> Denied.{perm.message && perm.message !== "the user denied this tool call" ? ` ${perm.message}` : " Nav proposes an alternative."}</div>;
+      return <div className="outcome"><span className="bad">✕</span> Denied.{perm.message && perm.message !== "the user denied this tool call" ? ` ${perm.message}` : ` ${labels.deniedFollowUp}`}</div>;
     case "cancelled":
       return <div className="outcome">Cancelled: the turn stopped before an answer.</div>;
     case "expired":

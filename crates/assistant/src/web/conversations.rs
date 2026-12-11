@@ -33,14 +33,16 @@ use withnav_session_http::request::{
 
 use super::{Caller, HostState, problem};
 use crate::engine_tools::WRITES;
-use crate::persona_host::{OwnerText, PersonaHost};
-use crate::personas::{CONVERSATIONAL, Definition, Persona};
+use crate::persona_editor::PersonaEditor;
+use crate::persona_host::{LiveRoster, OwnerText, PersonaHost};
+use crate::personas::{CONVERSATIONAL, Persona};
 
 /// The personas this host serves, each with its session service and the one workspace its
-/// conversations run in.
+/// conversations run in, and the editor of their definitions.
 #[derive(Clone)]
 pub struct Conversations {
     chats: std::sync::Arc<[Chat]>,
+    editor: PersonaEditor,
 }
 
 /// One persona's conversations.
@@ -49,8 +51,8 @@ struct Chat {
     persona: Persona,
     service: Service,
     workspace: PathBuf,
-    /// The persona's definition as the host started with it.
-    definition: Definition,
+    /// The definitions in effect, the persona's among them.
+    roster: std::sync::Arc<LiveRoster>,
 }
 
 impl Conversations {
@@ -63,11 +65,14 @@ impl Conversations {
                     persona,
                     service: host.service(persona)?.clone(),
                     workspace: host.workspace(persona).to_path_buf(),
-                    definition: host.roster().definition(persona)?.clone(),
+                    roster: host.live_roster(),
                 })
             })
             .collect();
-        Self { chats }
+        Self {
+            chats,
+            editor: host.editor(),
+        }
     }
 
     /// The served persona whose id is `id`; mail extraction, the `assistant` alias and a
@@ -187,15 +192,28 @@ fn body<T: serde::de::DeserializeOwned>(body: Result<Bytes, BytesRejection>) -> 
 }
 
 /// The path's parameters; an unreadable path is `404 not_found`.
-type Params<T> = Result<UrlPath<T>, PathRejection>;
+pub(super) type Params<T> = Result<UrlPath<T>, PathRejection>;
 
-fn params<T>(raw: Params<T>) -> Result<T, Refused> {
+pub(super) fn params<T>(raw: Params<T>) -> Result<T, Refused> {
     raw.map(|UrlPath(params)| params)
         .map_err(|_| Box::new(problem::not_found()))
 }
 
+/// The persona the path names, among those served, and the editor of its definition.
+pub(super) fn served(
+    state: &HostState,
+    persona: &str,
+) -> Result<(Persona, PersonaEditor), Refused> {
+    let found = chat(state, persona)?;
+    Ok((found.persona, conversations(state)?.editor.clone()))
+}
+
 /// The Owner class admits only the paired cookie; kept here too, so the owner's words can only
 /// ever be built behind that guard.
+pub(super) fn owner_only(caller: Caller) -> Result<(), Refused> {
+    owner(caller)
+}
+
 fn owner(caller: Caller) -> Result<(), Refused> {
     match caller {
         Caller::Cookie { .. } => Ok(()),
@@ -285,7 +303,10 @@ pub(super) async fn tools(
             })
         }
     };
-    let definition = &chat.definition;
+    let roster = chat.roster.current();
+    let Some(definition) = roster.definition(chat.persona) else {
+        return problem::not_found();
+    };
     let status = chat.service.mcp_status();
     let native = definition.tools.iter().map(|name| GrantedTool {
         name: name.clone(),

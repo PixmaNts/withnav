@@ -133,7 +133,8 @@ The Coordinator, Budget, Ops and Shopper each run in their own session service, 
 conversation database `data/personas/<persona>.db`, with their own contract and tool ceiling.
 
 Each is an agent, defined by `config/personas/<persona>.md` in nav's agent file format (read by
-the harness's own parser), which the owner edits; an edit applies at the next start:
+the harness's own parser), which the owner edits by hand (applied at the next start) or from the
+web app's editor (see below):
 
 ```markdown
 ---
@@ -141,6 +142,7 @@ description: Compares shopping choices
 model: local/qwen          # optional, as for a nav agent
 tools:
   ask: true                # a nav agent's tools map; only names set to true are granted
+groups: [files]            # optional: native tool groups granted whole
 mcp:
   - server: searxng
     tool: searxng_web_search
@@ -151,7 +153,10 @@ Help compare shopping choices using available information; ...
 
 The body is the persona's contract, its sessions' first system message. `description`, `model`,
 `mode` (primary only) and `access` mean what they mean for a nav agent. `tools` grants the native
-tools set to `true`; `mcp` the MCP tools as server and original tool name pairs; `root` is the
+tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, and for the
+Coordinator alone `tasks` and `workflows`), including tools a later version adds to it, while the
+`tools` map never grows on its own; `web` (`fetch` alone) and `system` are never granted whole;
+`mcp` the MCP tools as server and original tool name pairs; `root` is the
 folder its sessions work in, `<persona_roots>/<persona>` by default. The start is refused, naming
 the file and the field, for an unknown header key, a malformed header, an empty body, a `.md` file
 of no persona, an invalid MCP pair, a tool name the harness's sessions are never offered (a typo)
@@ -165,6 +170,33 @@ Mail extraction is not configurable: it is compiled and has no tool.
 
 A conversation is reached in its persona's root: moving a root leaves the persona's earlier
 conversations in its database, but they are no longer listed or resumable.
+
+### Editing a persona from the web app
+
+`GET /api/v1/personas/<persona>/definition` and `PUT` on the same path (Owner class: the paired
+browser only) read and save the definition file. The view shows the file path, its `revision`
+(the SHA-256 of its bytes), the description, the role (the body: the contract), the model (the
+definition's, `config.json`'s assignment for the agent, which wins and is not edited here, the
+default agent's, and the one a new conversation gets), the access, the root (configured, default,
+running), the native tools by group with each tool's availability and the reason it is
+unavailable, the MCP grants per server with whether `persona-mcp.json` declares the server (its
+URL is never shown), and `pending_restart`, the fields the file holds that the running host does
+not apply yet. The models a definition may name are those of `GET .../models`.
+
+A `PUT` carries every field and the revision it was made on: a file changed since (by another
+save or by hand) answers `409 definition_changed`; an invalid field `422 definition_invalid`
+naming it (`/model`, `/tools/<group>`, `/root`…). Either way the file and the running host are
+unchanged. A saved file is written whole through a private sibling renamed over it; settings the
+editor does not show (a tool set to `false`, a written `mode`) are kept, and a selection stays a
+list of names unless the owner grants the group whole.
+
+The description, role, model, access and native tools apply to the persona's new conversations
+without a restart; a stopped conversation resumed later is rebuilt with the new role and tools but
+keeps its own saved model; a conversation already running keeps everything it started with, and
+its history. A revoked grant reaches every conversation's next action. The MCP
+grants, the root and the Coordinator's access apply at the next start: the answer's `applied`
+lists the saved fields under `new_conversations` or `restart`. An MCP server is granted tool by
+tool; a whole-server grant is not available yet.
 
 The Coordinator can use `skill`, which loads instructions and changes nothing: the
 `workflow-authoring` skill embedded in the binary is written to

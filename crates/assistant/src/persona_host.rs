@@ -77,17 +77,66 @@ pub struct PersonaReply {
     pub tools_started: Vec<String>,
 }
 
+/// The definitions in effect: what the persona services' gates read at each action and what
+/// the next session of each persona is composed from. A saved edit replaces it
+/// ([`crate::persona_editor`]); a revoked grant thus reaches every session's next action, while
+/// a widened one reaches only sessions built after the edit, the others keeping their ceiling.
+#[derive(Debug)]
+pub struct LiveRoster(std::sync::RwLock<Arc<Roster>>);
+
+impl LiveRoster {
+    pub fn new(roster: Arc<Roster>) -> Self {
+        Self(std::sync::RwLock::new(roster))
+    }
+
+    /// The definitions in effect now.
+    pub fn current(&self) -> Arc<Roster> {
+        Arc::clone(&self.0.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    pub(crate) fn set(&self, roster: Arc<Roster>) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = roster;
+    }
+}
+
+impl PersonaGrants for LiveRoster {
+    fn granted(&self, persona: Persona) -> Result<std::collections::BTreeSet<String>, String> {
+        Ok(self.current().granted(persona))
+    }
+}
+
+/// No grants of the caller's: the gates read the definitions in effect ([`LiveRoster`]).
+pub(crate) const LIVE: Option<GrantsOf> = None;
+
+/// Makes a persona service's grants of the roster it starts with.
+type GrantsOf = fn(Arc<Roster>) -> Arc<dyn PersonaGrants>;
+
 /// The four conversational personas, each with its own running session service.
 pub struct PersonaHost {
-    roster: Arc<Roster>,
+    core: Arc<HostCore>,
+}
+
+/// What the host and its definition editor share.
+pub(crate) struct HostCore {
+    pub(crate) dirs: AssistantDirs,
+    /// The definitions in effect for new sessions and for every grant check.
+    pub(crate) live: Arc<LiveRoster>,
+    /// The definitions the host started with: the roots, the MCP servers and the Coordinator's
+    /// engine access are theirs until the next start.
+    pub(crate) started: Arc<Roster>,
     /// Each conversational persona's working folder, whether or not it was started.
-    roots: BTreeMap<Persona, PathBuf>,
-    services: BTreeMap<&'static str, (Persona, Service)>,
-    model: Option<String>,
+    pub(crate) roots: BTreeMap<Persona, PathBuf>,
+    pub(crate) services: BTreeMap<Persona, Service>,
+    pub(crate) model: Option<String>,
     /// Where every persona service's gate reads the persona's grants.
-    grants: Arc<dyn PersonaGrants>,
+    pub(crate) grants: Arc<dyn PersonaGrants>,
     /// Where each conversational persona's file tools may act.
-    files: BTreeMap<Persona, Arc<Confinement>>,
+    pub(crate) files: BTreeMap<Persona, Arc<Confinement>>,
+    /// WithNav's folders and the `.git` search bound the roots were checked against.
+    pub(crate) withnav: Vec<PathBuf>,
+    pub(crate) boundary: Option<PathBuf>,
+    /// Held across an edit's check, write and installation, so two edits never interleave.
+    pub(crate) edits: tokio::sync::Mutex<()>,
 }
 
 impl PersonaHost {
@@ -118,7 +167,7 @@ impl PersonaHost {
         engine: &Engine,
         presence: Presence,
     ) -> Result<Self, HostError> {
-        Self::start_with(dirs, model, personas, engine, presence, |roster| roster)
+        Self::start_below(dirs, model, personas, engine, LIVE, None, presence)
     }
 
     /// [`PersonaHost::start_only`] with the persona grants read at each action from what
@@ -131,22 +180,24 @@ impl PersonaHost {
         presence: Presence,
         grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
     ) -> Result<Self, HostError> {
-        Self::start_below(dirs, model, personas, engine, grants, None, presence)
+        Self::start_below(dirs, model, personas, engine, Some(grants), None, presence)
     }
 
     /// [`PersonaHost::start_with`] with the roots' `.git` search bounded to `boundary`, see
-    /// [`Roster::roots_below`].
-    fn start_below(
+    /// [`Roster::roots_below`]. Without `grants`, the gates read the definitions in effect
+    /// ([`LiveRoster`]).
+    pub(crate) fn start_below(
         dirs: &AssistantDirs,
         model: Option<String>,
         personas: &[Persona],
         engine: &Engine,
-        grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
+        grants: Option<impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>>,
         boundary: Option<&std::path::Path>,
         presence: Presence,
     ) -> Result<Self, HostError> {
         dirs.create()?;
         let roster = Arc::new(Roster::load(&dirs.personas_dir)?);
+        let live = Arc::new(LiveRoster::new(Arc::clone(&roster)));
         let withnav = crate::dirs::withnav_dirs();
         let roots = roster.roots_below(dirs, &withnav, boundary)?;
         let protected = dirs.protected(&withnav);
@@ -160,7 +211,10 @@ impl PersonaHost {
             })?;
             files.insert(persona, Arc::new(confinement));
         }
-        let grants = grants(Arc::clone(&roster));
+        let grants = match grants {
+            Some(grants) => grants(Arc::clone(&roster)),
+            None => Arc::clone(&live) as Arc<dyn PersonaGrants>,
+        };
         // A proposed workflow links to one of the host's conversational personas, whichever of
         // them get a service in this process.
         engine.set_personas(CONVERSATIONAL.iter().map(|p| p.id()));
@@ -208,35 +262,47 @@ impl PersonaHost {
                 Arc::clone(&cache),
                 hooks,
             )?;
-            services.insert(persona.id(), (persona, service));
+            services.insert(persona, service);
         }
         Ok(Self {
-            roster,
-            roots,
-            services,
-            model,
-            grants,
-            files,
+            core: Arc::new(HostCore {
+                dirs: dirs.clone(),
+                live,
+                started: roster,
+                roots,
+                services,
+                model,
+                grants,
+                files,
+                withnav,
+                boundary: boundary.map(std::path::Path::to_path_buf),
+                edits: tokio::sync::Mutex::new(()),
+            }),
         })
     }
 
     pub fn service(&self, persona: Persona) -> Option<&Service> {
-        self.services.get(persona.id()).map(|(_, service)| service)
+        self.core.services.get(&persona)
     }
 
-    /// The definitions this host started with.
-    pub fn roster(&self) -> &Roster {
-        &self.roster
+    /// The definitions in effect: the host's start, then every edit saved since.
+    pub fn roster(&self) -> Arc<Roster> {
+        self.core.live.current()
     }
 
-    /// The composition `persona`'s sessions run with.
+    /// Where the definitions in effect are read.
+    pub fn live_roster(&self) -> Arc<LiveRoster> {
+        Arc::clone(&self.core.live)
+    }
+
+    /// The editor of this host's persona definitions.
+    pub fn editor(&self) -> crate::persona_editor::PersonaEditor {
+        crate::persona_editor::PersonaEditor::new(Arc::clone(&self.core))
+    }
+
+    /// The composition `persona`'s next session runs with.
     pub fn composition(&self, persona: Persona) -> Arc<HostComposition> {
-        service_composition(
-            &self.roster,
-            persona,
-            Arc::clone(&self.grants),
-            self.files.get(&persona).cloned(),
-        )
+        self.core.composition(&self.core.live.current(), persona)
     }
 
     /// Continues `persona`'s conversation `session` (a new one when `None`, or when it is no
@@ -249,7 +315,7 @@ impl PersonaHost {
         timeout: Duration,
     ) -> Result<PersonaReply, HostError> {
         let service = self.service_of(persona)?;
-        let model = self.model.clone();
+        let model = self.core.model.clone();
         let workspace = self.workspace(persona);
         let agent = Some(persona.id());
         // A conversation is continued only in the folder it worked in: one stored under another
@@ -316,9 +382,7 @@ impl PersonaHost {
     }
 
     fn service_of(&self, persona: Persona) -> Result<&Service, HostError> {
-        self.services
-            .get(persona.id())
-            .map(|(_, service)| service)
+        self.service(persona)
             .ok_or_else(|| HostError::NotStarted(Box::new(HostError::StreamEnded)))
     }
 
@@ -327,16 +391,29 @@ impl PersonaHost {
     /// # Panics
     /// For mail extraction, which is never a conversation partner.
     pub fn workspace(&self, persona: Persona) -> &std::path::Path {
-        self.roots
+        self.core
+            .roots
             .get(&persona)
             .expect("every conversational persona has a root")
     }
 
     /// Stops every persona's sessions.
     pub async fn close(&self) {
-        for (_, service) in self.services.values() {
+        for service in self.core.services.values() {
             service.close_all().await;
         }
+    }
+}
+
+impl HostCore {
+    /// `persona`'s composition from `roster`, with the host's grants and file confinement.
+    pub(crate) fn composition(&self, roster: &Roster, persona: Persona) -> Arc<HostComposition> {
+        service_composition(
+            roster,
+            persona,
+            Arc::clone(&self.grants),
+            self.files.get(&persona).cloned(),
+        )
     }
 }
 
@@ -868,7 +945,7 @@ mod tests {
                 None,
                 &CONVERSATIONAL,
                 &engine,
-                |roster| roster,
+                LIVE,
                 Some(root.path()),
                 Presence::Owner,
             );

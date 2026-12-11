@@ -1,0 +1,801 @@
+//! The owner's editor of a conversational persona's definition, `<personas_dir>/<id>.md`.
+//!
+//! The file stays the only source: [`PersonaEditor::view`] reads it, and
+//! [`PersonaEditor::save`] writes an edit there, checked by the same parser as a start
+//! ([`crate::personas::parse_definition`]) and the same root and MCP checks, then installs it.
+//! An edit refused anywhere leaves the file and the running services as they were.
+//!
+//! When a saved edit takes effect:
+//!
+//! - `description`, `role`, `model`, `access` and the native `tools`: at the persona's next
+//!   session (a new conversation, a resumed one, a new child), through
+//!   [`withnav_harness::session::Service::replace_composition`]. A session already running keeps
+//!   the contract, model and tools it was built with, so a running turn never changes under it.
+//!   A revoked grant still reaches every session's next action: the gates read the definitions
+//!   in effect ([`crate::persona_host::LiveRoster`]).
+//! - `mcp`, `root`, and the Coordinator's `access` (its engine tools read it at the start): at
+//!   the next start of the assistant. The persona service's MCP servers, its working folder and
+//!   its engine hook are built once; the view lists such a field in `pending_restart` until then.
+//!
+//! An edit names the revision it was made on (the SHA-256 of the file's bytes): a file changed
+//! since, by another edit or by hand, refuses it rather than overwriting the newer content.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use withnav_harness::agent::definitions::{AgentAccess, AgentDefinition};
+
+use crate::persona_host::HostCore;
+use crate::personas::{
+    Definition, DefinitionError, McpGrant, Persona, TOOL_GROUPS, ToolGroup, definition_file,
+    parse_definition, refusal,
+};
+
+/// What the role is, for the owner: the persona's contract, the first system message of each
+/// of its sessions. The decision protocol the host adds is not part of it.
+const ROLE_NOTE: &str = "The persona's contract: the first system message of its new \
+conversations. The host's own rules (asking the owner before a consequential action) are added \
+apart and are not edited here.";
+
+/// Why `fetch` is shown but cannot be ticked.
+const WEB_NOTE: &str = "fetch reaches any address without the owner's review, so no persona \
+holds it; web search is an MCP server's tool, granted per server below.";
+
+/// The editor of the definitions of one running host.
+#[derive(Clone)]
+pub struct PersonaEditor {
+    core: Arc<HostCore>,
+}
+
+/// A refused read or edit.
+#[derive(Debug, thiserror::Error)]
+pub enum EditError {
+    /// The edit is not valid: `field` names the edit's field (`role`, `tools/files`, `mcp`…).
+    #[error("{field}: {message}")]
+    Invalid { field: String, message: String },
+    /// The file changed since the revision the edit was made on.
+    #[error("the definition changed since it was read; read it again")]
+    Changed,
+    /// The file on disk is not a valid definition; the host keeps running the one it has.
+    #[error("{0}")]
+    OnDisk(DefinitionError),
+    #[error("{0}")]
+    Io(String),
+}
+
+impl EditError {
+    fn invalid(field: &str, message: impl Into<String>) -> Self {
+        Self::Invalid {
+            field: field.to_owned(),
+            message: message.into(),
+        }
+    }
+}
+
+/// `GET /api/v1/personas/{persona}/definition`, and the answer to a saved edit.
+#[derive(Debug, Serialize)]
+pub struct DefinitionView {
+    pub persona: &'static str,
+    /// The definition file.
+    pub file: PathBuf,
+    /// The revision an edit must name: `sha256:<hex>` of the file's bytes.
+    pub revision: String,
+    pub description: String,
+    /// The file's body: the persona's contract, markdown.
+    pub role: String,
+    pub role_note: &'static str,
+    pub model: ModelView,
+    /// `full` or `read-only`.
+    pub access: &'static str,
+    pub root: RootView,
+    /// The native tools, by group, in the order the owner sees them.
+    pub tools: Vec<GroupView>,
+    pub mcp: McpView,
+    /// Fields the file holds but the running host does not apply yet: they need a restart.
+    pub pending_restart: Vec<&'static str>,
+    /// For a saved edit: the changed fields, by when they apply. Absent on a read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied: Option<Applied>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ModelView {
+    /// The definition's `model`, the one this editor changes.
+    pub configured: Option<String>,
+    /// `config.json`'s `agents.<id>.model`: it wins over `configured` and is not changed here.
+    pub assignment: Option<String>,
+    /// The model of `config.json`'s default agent, used when neither of the above is set.
+    pub default_agent: Option<String>,
+    /// The model the assistant was started with for every persona (`--model`), if any.
+    pub host_override: Option<String>,
+    /// What a new conversation starts with, unless it picks a model itself.
+    pub effective: Option<String>,
+    /// Where `effective` comes from: `host`, `assignment`, `definition`, `default_agent`, or
+    /// `unassigned`.
+    pub source: &'static str,
+    /// Where the models a definition may name are listed.
+    pub options: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RootView {
+    /// The definition's `root`; `null` works in `default`.
+    pub configured: Option<PathBuf>,
+    pub default: PathBuf,
+    /// The folder the running host's conversations of this persona work in.
+    pub running: PathBuf,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GroupView {
+    pub id: &'static str,
+    /// Granted whole (`groups:` in the file): every member, later ones included.
+    pub whole: bool,
+    /// Whether this persona may be granted the group whole.
+    pub whole_allowed: bool,
+    pub tools: Vec<ToolView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ToolView {
+    pub name: String,
+    pub granted: bool,
+    /// Whether this persona may be granted it; `reason` says why not.
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpView {
+    /// Every server the persona is granted a tool of or `persona-mcp.json` declares, by id.
+    pub servers: Vec<ServerView>,
+    /// Why the declarations could not be read, when they could not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ServerView {
+    pub id: String,
+    /// Declared in `persona-mcp.json`: without it a granted tool is unavailable.
+    pub declared: bool,
+    /// The server's state in the persona's running service, when it was started there.
+    pub state: Option<String>,
+    /// The tools granted by exact original name.
+    pub granted: Vec<String>,
+}
+
+/// The fields a saved edit changed, by when they apply.
+#[derive(Debug, Default, Serialize)]
+pub struct Applied {
+    pub new_conversations: Vec<&'static str>,
+    pub restart: Vec<&'static str>,
+}
+
+/// `PUT /api/v1/personas/{persona}/definition`: the whole editable definition, every field
+/// required, and the revision it was made on.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefinitionEdit {
+    pub revision: String,
+    pub description: String,
+    pub role: String,
+    /// `null` names no model.
+    #[serde(deserialize_with = "nullable")]
+    pub model: Option<String>,
+    pub access: String,
+    /// `null` works in the default root.
+    #[serde(deserialize_with = "nullable")]
+    pub root: Option<PathBuf>,
+    /// Every group of [`TOOL_GROUPS`], once.
+    pub tools: Vec<GroupEdit>,
+    /// The exact MCP grants, per server.
+    pub mcp: Vec<ServerEdit>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupEdit {
+    pub group: String,
+    /// Grant the group whole; `granted` is then ignored.
+    pub whole: bool,
+    pub granted: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerEdit {
+    pub server: String,
+    pub tools: Vec<String>,
+}
+
+/// A field that must be present, `null` included: an edit that forgets it is malformed rather
+/// than a silent removal.
+fn nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+/// The fields of an edit, in the order they are reported.
+const FIELDS: [&str; 7] = [
+    "description",
+    "role",
+    "model",
+    "access",
+    "tools",
+    "mcp",
+    "root",
+];
+
+impl PersonaEditor {
+    pub(crate) fn new(core: Arc<HostCore>) -> Self {
+        Self { core }
+    }
+
+    /// `persona`'s definition as its file holds it now.
+    ///
+    /// # Errors
+    /// A file that cannot be read or is no longer a valid definition.
+    pub fn view(&self, persona: Persona) -> Result<DefinitionView, EditError> {
+        let (text, revision) = self.read(persona)?;
+        let file = self.file(persona);
+        let definition = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
+        Ok(self.render_view(persona, file, revision, &definition, None))
+    }
+
+    /// Checks `edit` as `persona`'s definition, writes it in place of the file, and installs
+    /// it for the persona's next sessions; see the module documentation for what waits for a
+    /// restart.
+    ///
+    /// # Errors
+    /// An invalid edit, a file changed since `edit.revision`, or a failed write; the file and
+    /// the running services are then unchanged.
+    pub async fn save(
+        &self,
+        persona: Persona,
+        edit: DefinitionEdit,
+    ) -> Result<DefinitionView, EditError> {
+        let _edits = self.core.edits.lock().await;
+        let (text, revision) = self.read(persona)?;
+        if edit.revision != revision {
+            return Err(EditError::Changed);
+        }
+        let file = self.file(persona);
+        let before = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
+        let header_keys = AgentDefinition::header_keys(&text)
+            .map_err(|e| EditError::OnDisk(definition_error(&file, e)))?;
+        let rendered = self.render_edit(persona, &before, &header_keys, &edit)?;
+        let after = parse_definition(persona, &file, &rendered).map_err(field_error)?;
+        faithful(&after, &edit)?;
+        let mut roster = (*self.core.live.current()).clone();
+        roster.replace(persona, after.clone());
+        roster
+            .check_roots_below(
+                &self.core.dirs,
+                &self.core.withnav,
+                self.core.boundary.as_deref(),
+            )
+            .map_err(field_error)?;
+        write_atomically(&file, rendered.as_bytes()).map_err(|e| EditError::Io(e.to_string()))?;
+        let roster = Arc::new(roster);
+        self.core.live.set(Arc::clone(&roster));
+        if let Some(service) = self.core.services.get(&persona) {
+            service.replace_composition(self.core.composition(&roster, persona));
+        }
+        let mut applied = Applied::default();
+        for field in FIELDS {
+            if differs(field, &before, &after) {
+                if self.restart_bound(persona, field) {
+                    applied.restart.push(field);
+                } else {
+                    applied.new_conversations.push(field);
+                }
+            }
+        }
+        Ok(self.render_view(
+            persona,
+            file,
+            digest(rendered.as_bytes()),
+            &after,
+            Some(applied),
+        ))
+    }
+
+    fn file(&self, persona: Persona) -> PathBuf {
+        definition_file(&self.core.dirs.personas_dir, persona)
+    }
+
+    /// The file's text and revision.
+    fn read(&self, persona: Persona) -> Result<(String, String), EditError> {
+        let file = self.file(persona);
+        let limit = withnav_harness::agent::definitions::MAX_FILE_BYTES;
+        let bytes = std::fs::read(&file).map_err(|e| EditError::Io(e.to_string()))?;
+        if bytes.len() > limit {
+            return Err(EditError::OnDisk(definition_error(
+                &file,
+                "the file is too large",
+            )));
+        }
+        let revision = digest(&bytes);
+        let text = String::from_utf8(bytes)
+            .map_err(|e| EditError::OnDisk(definition_error(&file, format!("not UTF-8: {e}"))))?;
+        Ok((text, revision))
+    }
+
+    /// Whether a change of `field` waits for the next start.
+    fn restart_bound(&self, persona: Persona, field: &str) -> bool {
+        matches!(field, "mcp" | "root") || (field == "access" && persona == Persona::Coordinator)
+    }
+
+    /// The file's new text: `before`'s header with the edit applied, every setting the editor
+    /// does not show kept (a tool set to `false`, a written `mode`), then the role.
+    fn render_edit(
+        &self,
+        persona: Persona,
+        before: &Definition,
+        header_keys: &std::collections::BTreeSet<String>,
+        edit: &DefinitionEdit,
+    ) -> Result<String, EditError> {
+        let description = edit.description.trim();
+        if description.contains(['\n', '\r']) {
+            return Err(EditError::invalid("description", "one line only"));
+        }
+        let role = edit.role.trim();
+        if role.is_empty() {
+            return Err(EditError::invalid(
+                "role",
+                "the role, the persona's contract, is empty",
+            ));
+        }
+        let access = match edit.access.as_str() {
+            "full" => AgentAccess::Full,
+            "read-only" => AgentAccess::ReadOnly,
+            other => {
+                return Err(EditError::invalid(
+                    "access",
+                    format!("full or read-only, not {other:?}"),
+                ));
+            }
+        };
+        let model = match edit.model.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(model) => {
+                self.check_model(persona, model)
+                    .map_err(|why| EditError::invalid("model", why))?;
+                Some(model)
+            }
+        };
+        let (tools, groups) = edit_tools(persona, &before.agent.tools, &edit.tools)?;
+        let mcp = edit_mcp(&edit.mcp)?;
+        crate::persona_mcp::scope(&self.core.dirs.config_dir, &mcp)
+            .map_err(|e| EditError::invalid("mcp", e.to_string()))?;
+        let mut header = String::new();
+        let line = |header: &mut String, key: &str, value: &str| {
+            header.push_str(&format!("{key}: {}\n", quoted(value)));
+        };
+        line(&mut header, "description", description);
+        if header_keys.contains("mode") {
+            header.push_str("mode: primary\n");
+        }
+        if let Some(model) = model {
+            line(&mut header, "model", model);
+        }
+        if header_keys.contains("access") || access == AgentAccess::ReadOnly {
+            let access = match access {
+                AgentAccess::Full => "full",
+                AgentAccess::ReadOnly => "read-only",
+            };
+            header.push_str(&format!("access: {access}\n"));
+        }
+        if !tools.is_empty() {
+            header.push_str("tools:\n");
+            for (name, granted) in &tools {
+                header.push_str(&format!("  {}: {granted}\n", quoted(name)));
+            }
+        }
+        if !groups.is_empty() {
+            header.push_str("groups:\n");
+            for group in &groups {
+                header.push_str(&format!("  - {}\n", quoted(group)));
+            }
+        }
+        if !mcp.is_empty() {
+            header.push_str("mcp:\n");
+            for grant in &mcp {
+                header.push_str(&format!(
+                    "  - server: {}\n    tool: {}\n",
+                    quoted(&grant.server),
+                    quoted(&grant.tool)
+                ));
+            }
+        }
+        if let Some(root) = &edit.root {
+            let Some(root) = root.to_str() else {
+                return Err(EditError::invalid("root", "the path is not UTF-8"));
+            };
+            line(&mut header, "root", root);
+        }
+        let text = format!("---\n{header}---\n{role}\n");
+        if text.len() > withnav_harness::agent::definitions::MAX_FILE_BYTES {
+            return Err(EditError::invalid(
+                "role",
+                "the definition would be too large",
+            ));
+        }
+        Ok(text)
+    }
+
+    /// Why `model` cannot be a definition's model: it must name a chat model of the catalogue
+    /// the persona's conversations read.
+    fn check_model(&self, persona: Persona, model: &str) -> Result<(), String> {
+        use withnav_harness::settings::{AssignmentVariant, ModelAssignment};
+        let config = &self.core.dirs.config_dir;
+        let workspace = &self.core.roots[&persona];
+        let models = self.core.dirs.models_path();
+        let (catalog, _) =
+            withnav_harness::provider::config::load_models(Some(&models), workspace, config)
+                .map_err(|e| format!("the model catalogue cannot be read: {e}"))?;
+        let settings = withnav_harness::settings::load(config).map_err(|e| e.to_string())?;
+        withnav_harness::provider::assignments::AssignmentResolver::new(&catalog, &settings)
+            .strict_assignment(
+                &ModelAssignment {
+                    model: model.to_owned(),
+                    variant: AssignmentVariant::Default,
+                },
+                withnav_harness::provider::config::ApiKind::Chat,
+                &[],
+            )
+    }
+
+    fn render_view(
+        &self,
+        persona: Persona,
+        file: PathBuf,
+        revision: String,
+        definition: &Definition,
+        applied: Option<Applied>,
+    ) -> DefinitionView {
+        let live = self.core.live.current();
+        let pending_restart = FIELDS
+            .into_iter()
+            .filter(|field| {
+                // A field a saved edit could not apply yet, or a hand edit of the file.
+                let started = self.core.started.definition(persona);
+                let in_effect = live.definition(persona);
+                (self.restart_bound(persona, field)
+                    && started.is_some_and(|s| differs(field, s, definition)))
+                    || in_effect.is_some_and(|l| differs(field, l, definition))
+            })
+            .collect();
+        DefinitionView {
+            persona: persona.id(),
+            file,
+            revision,
+            description: definition.agent.description.clone(),
+            role: definition.contract.clone(),
+            role_note: ROLE_NOTE,
+            model: self.model_view(persona, definition),
+            access: match definition.agent.access {
+                AgentAccess::Full => "full",
+                AgentAccess::ReadOnly => "read-only",
+            },
+            root: RootView {
+                configured: definition.root.clone(),
+                default: self.core.dirs.persona_roots.join(persona.id()),
+                running: self.core.roots[&persona].clone(),
+            },
+            tools: group_views(persona, definition),
+            mcp: self.mcp_view(persona, definition),
+            pending_restart,
+            applied,
+        }
+    }
+
+    fn model_view(&self, persona: Persona, definition: &Definition) -> ModelView {
+        let settings = withnav_harness::settings::load(&self.core.dirs.config_dir).ok();
+        let assigned = |agent: &str| {
+            settings
+                .as_ref()
+                .and_then(|s| s.agent_assignment(agent).ok().flatten())
+                .map(|a| a.model)
+        };
+        let assignment = assigned(persona.id());
+        let default_agent = settings
+            .as_ref()
+            .and_then(|s| s.default_agent().ok().map(str::to_owned))
+            .and_then(|agent| assigned(&agent));
+        let configured = definition.agent.model.clone();
+        let host_override = self.core.model.clone();
+        let (effective, source) = [
+            (&host_override, "host"),
+            (&assignment, "assignment"),
+            (&configured, "definition"),
+            (&default_agent, "default_agent"),
+        ]
+        .into_iter()
+        .find_map(|(model, source)| model.clone().map(|m| (Some(m), source)))
+        .unwrap_or((None, "unassigned"));
+        ModelView {
+            configured,
+            assignment,
+            default_agent,
+            host_override,
+            effective,
+            source,
+            options: format!("/api/v1/personas/{}/models", persona.id()),
+        }
+    }
+
+    fn mcp_view(&self, persona: Persona, definition: &Definition) -> McpView {
+        let (declared, error) =
+            match crate::persona_mcp::declared_servers(&self.core.dirs.config_dir) {
+                Ok(declared) => (declared, None),
+                Err(error) => (Vec::new(), Some(error.to_string())),
+            };
+        let status = self
+            .core
+            .services
+            .get(&persona)
+            .map(|service| service.mcp_status());
+        let mut servers: BTreeMap<String, ServerView> = BTreeMap::new();
+        let ids = definition
+            .mcp
+            .iter()
+            .map(|grant| grant.server.as_str())
+            .chain(declared.iter().map(String::as_str));
+        for id in ids {
+            servers.entry(id.to_owned()).or_insert_with(|| ServerView {
+                id: id.to_owned(),
+                declared: declared.iter().any(|d| d == id),
+                state: status.as_ref().and_then(|status| {
+                    status
+                        .servers
+                        .iter()
+                        .find(|s| s.server_id == id)
+                        .map(|s| s.state.clone())
+                }),
+                granted: Vec::new(),
+            });
+        }
+        for grant in &definition.mcp {
+            if let Some(server) = servers.get_mut(&grant.server) {
+                server.granted.push(grant.tool.clone());
+            }
+        }
+        McpView {
+            servers: servers.into_values().collect(),
+            error,
+        }
+    }
+}
+
+/// Each group as `definition` grants it to `persona`.
+fn group_views(persona: Persona, definition: &Definition) -> Vec<GroupView> {
+    TOOL_GROUPS
+        .iter()
+        .map(|group| {
+            let whole_allowed =
+                group.whole && (!group.coordinator_only || persona == Persona::Coordinator);
+            GroupView {
+                id: group.id,
+                whole: definition.groups.iter().any(|g| g == group.id),
+                whole_allowed,
+                tools: group
+                    .tools()
+                    .into_iter()
+                    .map(|name| {
+                        let reason = refusal(persona, &name);
+                        ToolView {
+                            granted: definition.tools.contains(&name),
+                            available: reason.is_none(),
+                            reason,
+                            name,
+                        }
+                    })
+                    .collect(),
+                note: (group.id == "web").then_some(WEB_NOTE),
+            }
+        })
+        .collect()
+}
+
+/// The `tools` map and whole groups an edit makes of `before`'s map. A selection sets its
+/// tools `true` and drops the `true` of its other members; a tool set to `false` stays so
+/// unless the edit grants it. A whole group's members leave the map, the group stands for them.
+fn edit_tools(
+    persona: Persona,
+    before: &BTreeMap<String, bool>,
+    edit: &[GroupEdit],
+) -> Result<(BTreeMap<String, bool>, Vec<String>), EditError> {
+    let mut tools = before.clone();
+    let mut groups = Vec::new();
+    for group in &TOOL_GROUPS {
+        let field = format!("tools/{}", group.id);
+        let mut named = edit.iter().filter(|g| g.group == group.id);
+        let (Some(choice), None) = (named.next(), named.next()) else {
+            return Err(EditError::invalid(
+                &field,
+                "every group is given exactly once",
+            ));
+        };
+        let members = group.tools();
+        if choice.whole {
+            if !group.whole {
+                return Err(EditError::invalid(
+                    &field,
+                    format!(
+                        "{} cannot be granted whole; grant its tools by name",
+                        group.id
+                    ),
+                ));
+            }
+            if group.coordinator_only && persona != Persona::Coordinator {
+                return Err(EditError::invalid(
+                    &field,
+                    format!(
+                        "{} holds engine tools, granted to the Coordinator only",
+                        group.id
+                    ),
+                ));
+            }
+            tools.retain(|name, _| !members.contains(name));
+            groups.push(group.id.to_owned());
+            continue;
+        }
+        for name in &choice.granted {
+            if !members.contains(name) {
+                return Err(EditError::invalid(
+                    &field,
+                    format!("{name:?} is not a tool of {}", group.id),
+                ));
+            }
+            if let Some(why) = refusal(persona, name) {
+                return Err(EditError::invalid(&field, why));
+            }
+        }
+        for name in &members {
+            if choice.granted.contains(name) {
+                tools.insert(name.clone(), true);
+            } else if tools.get(name) == Some(&true) {
+                tools.remove(name);
+            }
+        }
+    }
+    if let Some(other) = edit.iter().find(|g| ToolGroup::named(&g.group).is_none()) {
+        return Err(EditError::invalid(
+            "tools",
+            format!(
+                "unknown group {:?}; the groups are {}",
+                other.group,
+                TOOL_GROUPS.map(|g| g.id).join(", ")
+            ),
+        ));
+    }
+    Ok((tools, groups))
+}
+
+/// The exact MCP grants of an edit, checked as a definition's.
+fn edit_mcp(edit: &[ServerEdit]) -> Result<Vec<McpGrant>, EditError> {
+    let mut grants: Vec<McpGrant> = Vec::new();
+    for server in edit {
+        for tool in &server.tools {
+            let grant = McpGrant {
+                server: server.server.clone(),
+                tool: tool.clone(),
+            };
+            if let Some(why) = grant.invalid() {
+                return Err(EditError::invalid("mcp", why));
+            }
+            if grants.iter().any(|g| g.wire() == grant.wire()) {
+                return Err(EditError::invalid(
+                    "mcp",
+                    format!("{} is granted twice", grant.wire()),
+                ));
+            }
+            grants.push(grant);
+        }
+    }
+    Ok(grants)
+}
+
+/// Refuses a written definition that does not read back as the edit asked: the file would say
+/// something else than what the owner saw.
+fn faithful(after: &Definition, edit: &DefinitionEdit) -> Result<(), EditError> {
+    if after.contract != edit.role.trim() {
+        return Err(EditError::invalid(
+            "role",
+            "the role cannot be written as given; check its first and last lines",
+        ));
+    }
+    if after.agent.description != edit.description.trim() {
+        return Err(EditError::invalid(
+            "description",
+            "the description cannot be written as given",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `field` differs between two definitions.
+fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
+    match field {
+        "description" => a.agent.description != b.agent.description,
+        "role" => a.contract != b.contract,
+        "model" => a.agent.model != b.agent.model,
+        "access" => a.agent.access != b.agent.access,
+        "tools" => a.tools != b.tools || a.groups != b.groups || a.agent.tools != b.agent.tools,
+        "mcp" => a.mcp != b.mcp,
+        "root" => a.root != b.root,
+        _ => false,
+    }
+}
+
+/// A parse or root refusal of the edited definition, as the field of the edit it concerns.
+fn field_error(error: DefinitionError) -> EditError {
+    let field = match error.field.as_deref() {
+        Some("body") => "role",
+        Some("groups") => "tools",
+        Some("persona_roots") => "root",
+        Some(field) => field,
+        None => "definition",
+    };
+    EditError::invalid(field, error.reason)
+}
+
+fn definition_error(file: &Path, reason: impl Into<String>) -> DefinitionError {
+    DefinitionError {
+        file: file.to_path_buf(),
+        field: None,
+        reason: reason.into(),
+    }
+}
+
+/// `value` as a YAML double-quoted scalar: a JSON string is one.
+fn quoted(value: &str) -> String {
+    serde_json::to_string(value).expect("a string serializes")
+}
+
+/// The revision of a file's bytes.
+fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
+}
+
+/// Replaces `file` with `bytes` through a private sibling renamed over it: a reader sees the
+/// old file or the new one, never a part, and a failure leaves the old one.
+fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = file
+        .parent()
+        .ok_or_else(|| std::io::Error::other("the definition file has no folder"))?;
+    let name = file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| std::io::Error::other("the definition file has no name"))?;
+    let staged = dir.join(format!(".{name}.{}.new", ulid::Ulid::generate()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let result = (|| {
+        let mut out = options.open(&staged)?;
+        out.write_all(bytes)?;
+        out.sync_all()?;
+        std::fs::rename(&staged, file)?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    result
+}

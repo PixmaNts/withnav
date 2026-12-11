@@ -93,6 +93,25 @@ pub fn scope(config_dir: &Path, grants: &[McpGrant]) -> Result<ToolScope, Config
     ToolScope::parse(&Value::Object(servers), &allowed).map_err(invalid)
 }
 
+/// The server ids `config/persona-mcp.json` declares, in id order; none when it is absent.
+/// Only ids: a declaration's URL is never shown.
+///
+/// # Errors
+/// An unreadable or malformed file, refused as [`scope`] refuses it.
+pub fn declared_servers(config_dir: &Path) -> Result<Vec<String>, ConfigError> {
+    let path = config_dir.join(FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => declarations(&text)
+            .map(|servers| servers.keys().cloned().collect())
+            .map_err(|reason| ConfigError { path, reason }),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(ConfigError {
+            path,
+            reason: error.to_string(),
+        }),
+    }
+}
+
 /// The file's declarations by server id, each checked to be HTTP-only and credential-free.
 fn declarations(text: &str) -> Result<serde_json::Map<String, Value>, String> {
     let Ok(Value::Object(servers)) = serde_json::from_str::<Value>(text) else {

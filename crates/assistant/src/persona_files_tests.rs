@@ -110,7 +110,7 @@ impl Home {
             None,
             &[Persona::Coordinator, Persona::Budget],
             &engine,
-            grants,
+            Some(grants),
             Some(&base),
             presence,
         )
@@ -149,7 +149,7 @@ impl Home {
             None,
             personas,
             &engine,
-            |roster| roster,
+            crate::persona_host::LIVE,
             Some(&base),
             presence,
         )

@@ -846,6 +846,14 @@ the later 0.6 scope, not this contract.
   (`assistant_poc_store::Times`). New prototype capabilities go in their own
   `assistant-poc-*` crate.
 
+- A conversational persona's definition is its `.md` file, read by `personas.rs`
+  (`Roster`, native tool groups); the owner's web editor (`crates/assistant/src/persona_editor.rs`,
+  routes in `web/persona_definition.rs`) writes that file and installs the result through
+  `PersonaHost`'s shared state: `LiveRoster` for the gates and
+  `withnav_harness::session::Service::replace_composition` for the persona's next sessions. A
+  running session keeps the composition it was built with. Anything a persona service builds once
+  (MCP servers, root, engine hook) is reported as waiting for a restart, never swapped live.
+
 - The personal assistant's engine state lives in `assistant-engine` (sole writer of `engine.db`);
   `crates/assistant` composes the web host, pairing and the harness host. See the
   [assistant README](crates/assistant/README.md). SQL stays in `assistant-engine`'s `store/`: a

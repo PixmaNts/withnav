@@ -26,6 +26,7 @@ pub mod host;
 pub mod mail;
 pub mod mailbox;
 pub mod pairing;
+pub mod persona_editor;
 pub mod persona_host;
 pub mod persona_mcp;
 pub mod personas;

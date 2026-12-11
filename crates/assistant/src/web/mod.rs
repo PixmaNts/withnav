@@ -16,6 +16,7 @@ mod conversations;
 mod handlers;
 mod limit;
 mod page;
+mod persona_definition;
 mod problem;
 mod serve;
 
@@ -32,7 +33,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::{MethodRouter, delete, get, post};
+use axum::routing::{MethodRouter, delete, get, post, put};
 use axum::{Router, middleware::from_fn_with_state};
 
 use crate::auth;
@@ -70,6 +71,7 @@ const PERMISSION: &str = "/api/v1/personas/{persona}/conversations/{id}/permissi
 const EVENTS: &str = "/api/v1/personas/{persona}/conversations/{id}/events";
 const SKILLS: &str = "/api/v1/personas/{persona}/conversations/{id}/skills";
 const CONTEXT: &str = "/api/v1/personas/{persona}/conversations/{id}/context";
+const DEFINITION: &str = "/api/v1/personas/{persona}/definition";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -93,6 +95,8 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/personas", Class::Read),
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
     route("GET", "/api/v1/personas/{persona}/models", Class::Read),
+    route("GET", DEFINITION, Class::Owner),
+    route("PUT", DEFINITION, Class::Owner),
     route("GET", CONVERSATIONS, Class::Read),
     route("POST", CONVERSATIONS, Class::Owner),
     route("GET", CONVERSATION, Class::Read),
@@ -222,6 +226,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/personas") => get(conversations::personas),
         ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),
         ("GET", "/api/v1/personas/{persona}/models") => get(conversations::models),
+        ("GET", DEFINITION) => get(persona_definition::get),
+        ("PUT", DEFINITION) => put(persona_definition::put),
         ("GET", CONVERSATIONS) => get(conversations::list),
         ("POST", CONVERSATIONS) => post(conversations::create),
         ("GET", CONVERSATION) => get(conversations::get),

@@ -1,0 +1,11 @@
+{
+  "id": "shopper",
+  "contract": "Help compare shopping choices using available information; do not purchase, order, or claim to contact a seller.",
+  "tools": [],
+  "mcp": [
+    {
+      "server": "searxng",
+      "tool": "searxng_web_search"
+    }
+  ]
+}

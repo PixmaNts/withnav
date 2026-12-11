@@ -34,7 +34,7 @@ use withnav_session_http::request::{
 use super::{Caller, HostState, problem};
 use crate::engine_tools::WRITES;
 use crate::persona_host::{OwnerText, PersonaHost};
-use crate::personas::{CONVERSATIONAL, Persona};
+use crate::personas::{CONVERSATIONAL, Definition, Persona};
 
 /// The personas this host serves, each with its session service and the one workspace its
 /// conversations run in.
@@ -49,6 +49,8 @@ struct Chat {
     persona: Persona,
     service: Service,
     workspace: PathBuf,
+    /// The persona's definition as the host started with it.
+    definition: Definition,
 }
 
 impl Conversations {
@@ -61,6 +63,7 @@ impl Conversations {
                     persona,
                     service: host.service(persona)?.clone(),
                     workspace: host.workspace(persona).to_path_buf(),
+                    definition: host.roster().definition(persona)?.clone(),
                 })
             })
             .collect();
@@ -228,15 +231,15 @@ pub(super) async fn personas(State(state): State<HostState>) -> Response {
 
 /// One tool a persona is granted, as the model calls it.
 #[derive(Serialize)]
-struct GrantedTool {
+struct GrantedTool<'d> {
     name: String,
     /// `native` or `mcp`.
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    server: Option<&'static str>,
+    server: Option<&'d str>,
     /// The tool's original name on its server.
     #[serde(skip_serializing_if = "Option::is_none")]
-    tool: Option<&'static str>,
+    tool: Option<&'d str>,
     /// The server's state in this persona's service (`starting`, `ready`, `failed`,
     /// `disabled`), or `not_declared` when `persona-mcp.json` does not declare it: the tool is
     /// granted but unavailable.
@@ -252,7 +255,7 @@ pub(super) struct ToolsQuery {
 }
 
 /// `GET /api/v1/personas/{persona}/tools[?conversation=<id>]`: the tools the persona is
-/// granted, read from its seeded grants and its service's MCP status, and for one of its
+/// granted, read from its definition and its service's MCP status, and for one of its
 /// conversations what that conversation's model is offered now: `live` with its `advertised`
 /// names while it runs, `advertised: null` once it is stopped. Informational only: neither list
 /// authorizes a call. No conversation is read beyond its summary, woken or resumed; an id of
@@ -282,20 +285,20 @@ pub(super) async fn tools(
             })
         }
     };
-    let policy = chat.persona.policy();
+    let definition = &chat.definition;
     let status = chat.service.mcp_status();
-    let native = policy.tools.iter().map(|name| GrantedTool {
-        name: (*name).to_owned(),
+    let native = definition.tools.iter().map(|name| GrantedTool {
+        name: name.clone(),
         kind: "native",
         server: None,
         tool: None,
         server_state: None,
     });
-    let mcp = policy.mcp.iter().map(|grant| GrantedTool {
+    let mcp = definition.mcp.iter().map(|grant| GrantedTool {
         name: grant.wire(),
         kind: "mcp",
-        server: Some(grant.server),
-        tool: Some(grant.tool),
+        server: Some(&grant.server),
+        tool: Some(&grant.tool),
         server_state: Some(
             status
                 .servers
@@ -712,11 +715,10 @@ pub(super) async fn answer_permission(
             // Not this conversation's own waiting request (claimed, or a child's): the tool is
             // unknown, so a persona granted a write gets no lasting answer.
             None => chat
-                .persona
-                .policy()
+                .definition
                 .tools
                 .iter()
-                .any(|tool| WRITES.contains(tool)),
+                .any(|tool| WRITES.contains(&tool.as_str())),
         };
         if write {
             let tool = waiting.map_or_else(|| "a write tool".to_owned(), |w| w.tool);

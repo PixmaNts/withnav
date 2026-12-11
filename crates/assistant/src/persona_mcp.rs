@@ -1,4 +1,4 @@
-//! The MCP servers of a persona's service: the servers its seeded grants
+//! The MCP servers of a persona's service: the servers its definition's grants
 //! ([`crate::personas::McpGrant`]) name, reached as the owner declares them in
 //! `config/persona-mcp.json`, admitting only the granted tools by their exact original names.
 //!
@@ -20,7 +20,7 @@ use withnav_harness::provider::openai::ClientCache;
 use withnav_harness::session::{Service, SessionConfig, SessionHooks};
 
 use crate::grants::PersonaGrants;
-use crate::personas::{McpGrant, Persona};
+use crate::personas::{McpGrant, Persona, Roster};
 use crate::{HostError, profile};
 
 /// The owner's MCP connection declarations, in the assistant's configuration directory.
@@ -56,6 +56,8 @@ pub fn scope(config_dir: &Path, grants: &[McpGrant]) -> Result<ToolScope, Config
         reason,
     };
     let mut by_wire: BTreeMap<String, &McpGrant> = BTreeMap::new();
+    // The roster already refuses two grants sharing a wire name; checked again here, before
+    // the file is read, since this scope is the one the harness enforces.
     for grant in grants {
         if let Some(other) = by_wire.insert(grant.wire(), grant) {
             return Err(invalid(format!(
@@ -76,9 +78,12 @@ pub fn scope(config_dir: &Path, grants: &[McpGrant]) -> Result<ToolScope, Config
     let mut servers = serde_json::Map::new();
     let mut allowed: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for grant in grants {
-        if let Some(declaration) = declarations.get(grant.server) {
-            servers.insert(grant.server.to_owned(), declaration.clone());
-            allowed.entry(grant.server).or_default().push(grant.tool);
+        if let Some(declaration) = declarations.get(&grant.server) {
+            servers.insert(grant.server.clone(), declaration.clone());
+            allowed
+                .entry(grant.server.as_str())
+                .or_default()
+                .push(grant.tool.as_str());
         }
     }
     let allowed: Vec<(&str, &[&str])> = allowed
@@ -125,6 +130,14 @@ fn declarations(text: &str) -> Result<serde_json::Map<String, Value>, String> {
     Ok(servers)
 }
 
+/// The persona a service runs for: its definition in `roster`, and where its gate reads its
+/// grants.
+pub struct PersonaService<'r> {
+    pub roster: &'r Roster,
+    pub persona: Persona,
+    pub grants: Arc<dyn PersonaGrants>,
+}
+
 /// Starts the service with a fixed persona roster and the tools that persona may use.
 /// The caller supplies the persona's own history database in `config`, and in `hooks` the
 /// native tools its sessions receive (still bounded by the ceiling). `None` is the tool-less
@@ -134,20 +147,27 @@ fn declarations(text: &str) -> Result<serde_json::Map<String, Value>, String> {
 /// Refuses an invalid `persona-mcp.json` or a service that cannot open its history.
 pub fn start_service(
     config: SessionConfig,
-    persona: Option<Persona>,
-    grants: Arc<dyn PersonaGrants>,
+    persona: Option<PersonaService<'_>>,
     cache: Arc<ClientCache>,
     hooks: Arc<dyn SessionHooks>,
 ) -> Result<Service, HostError> {
     // A persona's roster also names the default agent of the shared config.json, which every
     // service checks before starting a session; see `persona_host::service_composition`.
-    let host = match persona {
-        Some(persona) => crate::persona_host::service_composition(persona, grants),
-        None => profile::composition(),
-    };
-    let scope = match persona {
-        Some(persona) => scope(&config.config_dir, persona.policy().mcp)?,
-        None => ToolScope::default(),
+    let (host, scope) = match persona {
+        Some(PersonaService {
+            roster,
+            persona,
+            grants,
+        }) => {
+            let grants_of = roster
+                .definition(persona)
+                .map_or(&[][..], |definition| definition.mcp.as_slice());
+            (
+                crate::persona_host::service_composition(roster, persona, grants),
+                scope(&config.config_dir, grants_of)?,
+            )
+        }
+        None => (profile::composition(), ToolScope::default()),
     };
     Ok(Service::with_composition_and_mcp(
         config, hooks, host, cache, scope,
@@ -158,10 +178,12 @@ pub fn start_service(
 mod tests {
     use super::*;
 
-    const SEARCH: McpGrant = McpGrant {
-        server: "searxng",
-        tool: "searxng_web_search",
-    };
+    fn grant(server: &str, tool: &str) -> McpGrant {
+        McpGrant {
+            server: server.into(),
+            tool: tool.into(),
+        }
+    }
 
     // Given declarations that run a program, carry a credential or are not HTTP
     // When a persona's scope is built from them
@@ -171,7 +193,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
         assert!(
-            scope(dir.path(), &[SEARCH]).is_ok(),
+            scope(dir.path(), &[grant("searxng", "searxng_web_search")]).is_ok(),
             "no file: nothing declared"
         );
         for bad in [
@@ -186,7 +208,7 @@ mod tests {
             "secret",
         ] {
             std::fs::write(&path, bad).unwrap();
-            let Err(error) = scope(dir.path(), &[SEARCH]) else {
+            let Err(error) = scope(dir.path(), &[grant("searxng", "searxng_web_search")]) else {
                 panic!("{bad} was accepted");
             };
             assert!(!error.to_string().contains("secret"), "{error}");
@@ -198,7 +220,7 @@ mod tests {
             r#"{"searxng":{"type":"http","url":"http://127.0.0.1:9/mcp"},"other":{"type":"http","url":"http://127.0.0.1:9/x"}}"#,
         )
         .unwrap();
-        assert!(scope(dir.path(), &[SEARCH]).is_ok());
+        assert!(scope(dir.path(), &[grant("searxng", "searxng_web_search")]).is_ok());
         assert!(scope(dir.path(), &[]).is_ok());
     }
 
@@ -208,16 +230,7 @@ mod tests {
     #[test]
     fn grants_sharing_a_wire_name_are_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let grants = [
-            McpGrant {
-                server: "a",
-                tool: "_b",
-            },
-            McpGrant {
-                server: "a_",
-                tool: "b",
-            },
-        ];
+        let grants = [grant("a", "_b"), grant("a_", "b")];
         let error = scope(dir.path(), &grants).err().unwrap().to_string();
         assert!(error.contains("mcp__a___b"), "{error}");
     }

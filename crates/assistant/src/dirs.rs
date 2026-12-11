@@ -114,7 +114,11 @@ impl AssistantDirs {
         };
         let settings: Settings = serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
         for (field, value, slot) in [
-            ("personas_dir", settings.personas_dir, &mut self.personas_dir),
+            (
+                "personas_dir",
+                settings.personas_dir,
+                &mut self.personas_dir,
+            ),
             (
                 "persona_roots",
                 settings.persona_roots,

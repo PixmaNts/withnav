@@ -2,7 +2,7 @@
 //! `workflow_propose`, each a harness [`Tool`] over an [`Engine`] clone, installed through the
 //! session hook of the Coordinator's service ([`EngineHooks`]).
 //!
-//! A tool reaches a session only when the persona's seeded grants name it (the service's tool
+//! A tool reaches a session only when the persona's definition grants it (the service's tool
 //! ceiling, [`crate::personas`]); the hook decides which of them a session receives. Reads go to
 //! every Coordinator session. The writes go only to a session that is not an editor
 //! session and runs in the Coordinator's own workspace ([`EngineHooks::granted`]): the hook

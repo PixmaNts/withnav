@@ -21,6 +21,8 @@ pub enum HostError {
     #[error(transparent)]
     Dirs(#[from] crate::dirs::DirsError),
     #[error(transparent)]
+    Definition(#[from] crate::personas::DefinitionError),
+    #[error(transparent)]
     PersonaMcp(#[from] crate::persona_mcp::ConfigError),
     #[error(transparent)]
     Service(#[from] withnav_harness::error::ServerError),
@@ -253,7 +255,6 @@ impl Assistant {
         let service = crate::persona_mcp::start_service(
             dirs.session_config(),
             None,
-            Arc::new(crate::grants::SeededGrants),
             Arc::new(ClientCache::new()),
             Arc::new(withnav_harness::session::NoHooks),
         )?;
@@ -266,6 +267,25 @@ impl Assistant {
 
     pub fn service(&self) -> &Service {
         &self.service
+    }
+
+    /// Each conversational persona's definition file and working root, its definitions read
+    /// (the built-ins written where absent) and its root checked and created as a persona host's
+    /// start does.
+    pub fn personas(&self) -> Result<Value, HostError> {
+        let roster = crate::personas::Roster::load(&self.dirs.personas_dir)?;
+        let roots = roster.roots(&self.dirs, &crate::dirs::withnav_dirs())?;
+        Ok(roots
+            .into_iter()
+            .map(|(persona, root)| {
+                let definition = crate::personas::definition_file(&self.dirs.personas_dir, persona);
+                (
+                    persona.id().to_owned(),
+                    json!({"definition": definition, "root": root}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into())
     }
 
     /// What is running and where it keeps its data.

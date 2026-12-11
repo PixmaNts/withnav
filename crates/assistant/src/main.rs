@@ -46,7 +46,8 @@ enum Commands {
     /// a home that already holds other data and is not marked as a demo home, and while `serve`
     /// runs on that home.
     SeedDemo,
-    /// Start the session service, print where it keeps its data, and stop.
+    /// Start the session service, check the persona definitions and roots, print where it keeps
+    /// its data, and stop.
     Health,
     /// Ask one question in a new session and print the answer.
     Ask {
@@ -104,8 +105,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Commands::Health => {
             let assistant = Assistant::start(dirs(cli.home)?)?;
-            println!("{}", serde_json::to_string_pretty(&assistant.health())?);
+            let personas = assistant.personas();
+            let mut report = assistant.health();
             assistant.close().await;
+            report["personas"] = personas?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(ExitCode::SUCCESS)
         }
         Commands::Ask {

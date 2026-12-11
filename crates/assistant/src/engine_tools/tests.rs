@@ -1,5 +1,5 @@
 use super::*;
-use crate::personas::PERSONAS;
+use crate::personas::{CONVERSATIONAL, Roster};
 use std::sync::Arc;
 use withnav_harness::agent::host::ToolCeiling;
 
@@ -34,26 +34,24 @@ fn writes_reach_only_the_owners_conversations() {
     assert_eq!(hooks.granted(&session(&other, false)), READS);
 }
 
-// Given the seeded personas
+// Given the built-in personas
 // Then the Coordinator alone is granted the engine tools, by their exact names, and it cannot
 //   start a child session that could carry them elsewhere
 #[test]
 fn only_the_coordinator_is_granted_the_engine_tools() {
-    for policy in PERSONAS {
-        let host = policy
-            .persona
-            .composition(Arc::new(crate::grants::SeededGrants));
+    let roster = Arc::new(Roster::builtin());
+    for persona in CONVERSATIONAL.into_iter().chain([Persona::Extraction]) {
+        let host = roster.composition(persona, roster.clone());
         for name in READS.into_iter().chain(WRITES) {
             assert_eq!(
                 host.permits(name),
-                policy.persona == Persona::Coordinator,
-                "{:?} {name}",
-                policy.persona
+                persona == Persona::Coordinator,
+                "{persona:?} {name}"
             );
         }
     }
-    let ToolCeiling::Only(names) = &Persona::Coordinator
-        .composition(Arc::new(crate::grants::SeededGrants))
+    let ToolCeiling::Only(names) = &roster
+        .composition(Persona::Coordinator, roster.clone())
         .tools
     else {
         panic!("the Coordinator has an exact ceiling");

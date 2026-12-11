@@ -21,48 +21,32 @@ pub trait PersonaGrants: Send + Sync + std::fmt::Debug {
     fn granted(&self, persona: Persona) -> Result<BTreeSet<String>, String>;
 }
 
-/// The grants seeded in the persona roster ([`Persona::granted`]). The owner cannot change them
-/// yet, so the gate they back equals each service's tool ceiling: it refuses nothing the ceiling
-/// admits, and it is where a revoked grant will take effect.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SeededGrants;
-
-impl PersonaGrants for SeededGrants {
-    fn granted(&self, persona: Persona) -> Result<BTreeSet<String>, String> {
-        Ok(persona.granted())
-    }
-}
-
-/// The gate of one composition: the persona its sessions act for, or none for the tool-less
-/// profile, whose sessions may take no action at all.
+/// The gate of one composition: the persona its sessions act for and where its grants are read,
+/// or none for the tool-less profile, whose sessions may take no action at all.
 #[derive(Debug)]
 pub(crate) struct GrantGate {
-    persona: Option<Persona>,
-    grants: Arc<dyn PersonaGrants>,
+    persona: Option<(Persona, Arc<dyn PersonaGrants>)>,
 }
 
 impl GrantGate {
     pub(crate) fn persona(persona: Persona, grants: Arc<dyn PersonaGrants>) -> Arc<Self> {
         Arc::new(Self {
-            persona: Some(persona),
-            grants,
+            persona: Some((persona, grants)),
         })
     }
 
     pub(crate) fn tool_less() -> Arc<Self> {
-        Arc::new(Self {
-            persona: None,
-            grants: Arc::new(SeededGrants),
-        })
+        Arc::new(Self { persona: None })
     }
 }
 
 impl ToolGate for GrantGate {
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict {
-        let Some(persona) = self.persona else {
+        let Some((persona, grants)) = &self.persona else {
             return GateVerdict::Refuse("this assistant profile has no tool".into());
         };
-        match self.grants.granted(persona) {
+        let persona = *persona;
+        match grants.granted(persona) {
             Ok(granted) if granted.contains(query.tool) => GateVerdict::Run,
             Ok(_) => GateVerdict::Refuse(format!("not granted to {}", persona.id())),
             Err(error) => {
@@ -93,8 +77,8 @@ mod tests {
                 return Err("engine.db is locked by /secret/path".into());
             }
             let revoked = self.revoked.lock().unwrap();
-            Ok(persona
-                .granted()
+            Ok(crate::personas::Roster::builtin()
+                .granted(persona)
                 .into_iter()
                 .filter(|name| !revoked.contains(name))
                 .collect())
@@ -113,14 +97,15 @@ mod tests {
         })
     }
 
-    // Given the seeded grants
+    // Given the built-in roster's grants
     // When each persona's gate is asked about its granted names and others
     // Then exactly the exact wire names of its grants run: no prefix, no other persona's tool
     #[test]
-    fn the_seeded_gate_runs_exactly_the_personas_grants() {
+    fn the_roster_gate_runs_exactly_the_personas_grants() {
+        let roster = Arc::new(crate::personas::Roster::builtin());
         for persona in crate::personas::CONVERSATIONAL {
-            let gate = GrantGate::persona(persona, Arc::new(SeededGrants));
-            for name in persona.granted() {
+            let gate = GrantGate::persona(persona, roster.clone());
+            for name in roster.granted(persona) {
                 assert_eq!(check(&gate, &name), GateVerdict::Run, "{persona:?} {name}");
             }
             for name in [

@@ -11,6 +11,7 @@ use assistant::grants::PersonaGrants;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
 use assistant::personas::Persona;
+use assistant::personas::Roster;
 use assistant::profile;
 use assistant::web::{Conversations, HostConfig, HostState, router};
 use assistant_engine::{Engine, demo};
@@ -119,7 +120,7 @@ impl Host {
             declarations,
             global_mcp,
             judged,
-            Arc::new(assistant::grants::SeededGrants),
+            |roster| roster,
         )
         .await
     }
@@ -132,7 +133,7 @@ impl Host {
         declarations: Option<Value>,
         global_mcp: Option<Value>,
         judged: bool,
-        grants: Arc<dyn PersonaGrants>,
+        grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
     ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
@@ -153,8 +154,7 @@ impl Host {
         std::fs::write(demo::marker(&engine_db), "demo\n").unwrap();
         demo::seed(&engine_db, SystemTime::now()).await.unwrap();
         let engine = Engine::open(&engine_db).unwrap();
-        let personas =
-            PersonaHost::start_with_grants(&dirs, None, personas, &engine, grants).unwrap();
+        let personas = PersonaHost::start_with(&dirs, None, personas, &engine, grants).unwrap();
         let conversations = Conversations::from_host(&personas);
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
@@ -1350,7 +1350,7 @@ async fn assert_refused_with(
 
 // Given the Coordinator and the Shopper served, the Shopper's search server declared
 // When the personas and their tools are read, with the paired cookie and with the bearer
-// Then the served personas are listed in roster order, each with its seeded grants and the
+// Then the served personas are listed in roster order, each with its definition's grants and the
 //   state of their server, an unserved, internal or alias persona is unknown, and reading
 //   wakes no stopped conversation
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2630,8 +2630,8 @@ struct Revocable(std::sync::Mutex<std::collections::BTreeSet<String>>);
 impl PersonaGrants for Revocable {
     fn granted(&self, persona: Persona) -> Result<std::collections::BTreeSet<String>, String> {
         let revoked = self.0.lock().unwrap();
-        Ok(persona
-            .granted()
+        Ok(Roster::builtin()
+            .granted(persona)
             .into_iter()
             .filter(|name| !revoked.contains(name))
             .collect())
@@ -2651,15 +2651,10 @@ async fn a_grant_revoked_while_its_card_waits_runs_nothing() {
     .await;
     let base = model.uri();
     let grants = Arc::new(Revocable::default());
-    let host = Host::serving_with(
-        model,
-        &base,
-        &[Persona::Coordinator],
-        None,
-        None,
-        true,
-        grants.clone(),
-    )
+    let host = Host::serving_with(model, &base, &[Persona::Coordinator], None, None, true, {
+        let grants = grants.clone();
+        move |_| grants as Arc<dyn PersonaGrants>
+    })
     .await;
     let id = host.create_for("coordinator").await;
     let frames = host.turn("coordinator", &id, &create_edf()).await;

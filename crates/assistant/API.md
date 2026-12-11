@@ -29,7 +29,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/runs?workflow=&state=&cursor=&limit=` | Read | a page of runs |
 | `GET /api/v1/runs/{id}` | Read | one run with its path, outputs and effects |
 | `GET /api/v1/personas` | Read | `{"personas": [{"id"}]}`: the personas served, in roster order (`coordinator`, `budget`, `ops`, `shopper`) |
-| `GET /api/v1/personas/{persona}/tools` | Read | `{persona, tools: [{name, kind, server?, tool?, server_state?}]}`: its seeded grants as the model names them; for an MCP grant, its server and original tool name and the server's state (`ready`, `starting`, `failed`, `disabled`, or `not_declared`: granted but unavailable). Reads no conversation |
+| `GET /api/v1/personas/{persona}/tools` | Read | `{persona, tools: [{name, kind, server?, tool?, server_state?}]}`: the grants of its definition as the model names them; for an MCP grant, its server and original tool name and the server's state (`ready`, `starting`, `failed`, `disabled`, or `not_declared`: granted but unavailable). Reads no conversation |
 | `GET /api/v1/personas/{persona}/models` | Read | the model catalogue, as `nav`'s `GET /v1/models` |
 | `GET /api/v1/personas/{persona}/conversations` | Read | the persona's root conversations, newest activity first, as `nav`'s list rows |
 | `POST /api/v1/personas/{persona}/conversations` | Owner | `{"model"?, "variant"?}` starts one, `{"resume": "<id>"}` resumes a stopped one under its id; `{session_id, root_actor_id, actor_state}` |
@@ -115,8 +115,8 @@ in commit order: `node_id`, `iteration`, `duration_ms`; never a node's input or 
 left the assistant.
 
 **Conversations** are the owner's conversations with a persona, each persona served by its
-own session service (`data/personas/<persona>.db`) in its own workspace (the Coordinator's
-`data/personas/coordinator`, the others the assistant's workspace). They behave as `nav web`'s
+own session service (`data/personas/<persona>.db`) in its own workspace, the persona's root
+(`~/.assistant/<persona>` by default; see the README's Personas). They behave as `nav web`'s
 sessions and use the same code (`withnav-session-http`); only security differs:
 
 - `{persona}` picks one of the personas the host serves; mail extraction, the `assistant`

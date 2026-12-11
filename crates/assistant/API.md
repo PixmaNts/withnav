@@ -79,7 +79,8 @@ A card item: `id`, `state`, `subject` (`{"kind": "change", "change_id"}` or `{"k
 "run_id", "node_id", "iteration"}`), `request` (exactly what it shows), `options`, `urgent`,
 `binding`, `created_at`, `expires_at`, and once answered `answered_at`, `answer`, `surface`. A
 withdrawn card names `replaced_by` when a newer proposal replaced it, and `withdrawal`: `replaced`,
-`stale_base`, `invalidated` or `run_cancelled`.
+`stale_base`, `invalidated` or `run_cancelled`, absent for a card withdrawn before the engine
+recorded why.
 
 A change card's `request` is the change it binds, hashed once into `binding` (SHA-256 of its RFC
 8785 canonical JSON): `{"target": {"kind", "id"}, "base_hash" (null for a new workflow),

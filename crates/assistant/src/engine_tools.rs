@@ -35,6 +35,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
+use withnav_harness::agent::definitions::AgentAccess;
 use withnav_harness::error::ToolError;
 use withnav_harness::session::{SessionHooks, StartedSession};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
@@ -673,6 +674,9 @@ pub struct EngineHooks {
     engine: Engine,
     /// The Coordinator's workspace, where the owner's conversations run.
     owner_workspace: PathBuf,
+    /// The Coordinator's definition's `access`: read-only removes the engine's writes too, as it
+    /// removes the harness's own write tools.
+    access: AgentAccess,
 }
 
 impl std::fmt::Debug for EngineHooks {
@@ -684,17 +688,21 @@ impl std::fmt::Debug for EngineHooks {
 }
 
 impl EngineHooks {
-    pub fn new(engine: Engine, owner_workspace: &Path) -> Self {
+    pub fn new(engine: Engine, owner_workspace: &Path, access: AgentAccess) -> Self {
         Self {
             engine,
             owner_workspace: same_place(owner_workspace),
+            access,
         }
     }
 
     /// The engine tools a session gets: the reads always, the writes only in an owner
-    /// conversation (not an editor session, in the Coordinator's own workspace).
+    /// conversation (not an editor session, in the Coordinator's own workspace) of a Coordinator
+    /// with full access.
     pub fn granted(&self, session: &StartedSession) -> Vec<&'static str> {
-        let owner = !session.editor && same_place(&session.workspace) == self.owner_workspace;
+        let owner = self.access == AgentAccess::Full
+            && !session.editor
+            && same_place(&session.workspace) == self.owner_workspace;
         READS
             .into_iter()
             .chain(WRITES.into_iter().filter(|_| owner))

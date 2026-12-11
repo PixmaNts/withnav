@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use assistant_engine::Engine;
-use withnav_harness::agent::definitions::{AgentDefinition, AgentId, Agents};
+use withnav_harness::agent::definitions::{AgentAccess, AgentDefinition, AgentId, Agents};
 use withnav_harness::agent::host::HostComposition;
 use withnav_harness::agent::instructions::RulesRoots;
 use withnav_harness::error::ServerError;
@@ -148,7 +148,14 @@ impl PersonaHost {
             // Only the Coordinator's sessions receive engine tools; another persona's service
             // has no hook installing any, whatever its grants say.
             let hooks: Arc<dyn SessionHooks> = if persona == Persona::Coordinator {
-                Arc::new(crate::engine_tools::EngineHooks::new(engine.clone(), root))
+                let access = roster
+                    .definition(persona)
+                    .map_or(AgentAccess::ReadOnly, |definition| definition.agent.access);
+                Arc::new(crate::engine_tools::EngineHooks::new(
+                    engine.clone(),
+                    root,
+                    access,
+                ))
             } else {
                 Arc::new(NoHooks)
             };

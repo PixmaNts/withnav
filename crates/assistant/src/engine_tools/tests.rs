@@ -1,6 +1,7 @@
 use super::*;
 use crate::personas::{CONVERSATIONAL, Roster};
 use std::sync::Arc;
+use withnav_harness::agent::definitions::AgentAccess;
 use withnav_harness::agent::host::ToolCeiling;
 
 fn session(workspace: &Path, editor: bool) -> StartedSession {
@@ -24,7 +25,7 @@ fn writes_reach_only_the_owners_conversations() {
     let other = root.path().join("elsewhere");
     std::fs::create_dir_all(&owner).unwrap();
     std::fs::create_dir_all(&other).unwrap();
-    let hooks = EngineHooks::new(engine, &owner);
+    let hooks = EngineHooks::new(engine.clone(), &owner, AgentAccess::Full);
     let all: Vec<&str> = READS.into_iter().chain(WRITES).collect();
     assert_eq!(hooks.granted(&session(&owner, false)), all);
     // The same folder spelled through a `..` is the same place.
@@ -32,6 +33,19 @@ fn writes_reach_only_the_owners_conversations() {
     assert_eq!(hooks.granted(&session(&spelled, false)), all);
     assert_eq!(hooks.granted(&session(&owner, true)), READS);
     assert_eq!(hooks.granted(&session(&other, false)), READS);
+}
+
+// Given the Coordinator's definition with `access: read-only`
+// When the owner's conversation starts in its workspace
+// Then only the engine reads are installed: read-only access removes the engine's writes too
+#[test]
+fn read_only_access_installs_no_engine_write() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    let owner = root.path().join("coordinator");
+    std::fs::create_dir_all(&owner).unwrap();
+    let hooks = EngineHooks::new(engine, &owner, AgentAccess::ReadOnly);
+    assert_eq!(hooks.granted(&session(&owner, false)), READS);
 }
 
 // Given the built-in personas

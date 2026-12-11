@@ -230,6 +230,9 @@ describe("engine host", () => {
     expect(chat().queryByRole("button", { name: /Safe mode|Bypass/ })).toBeNull()
     expect(chat().queryByRole("button", { name: /command palette/i })).toBeNull()
     expect(chat().getByRole("button", { name: /mock\/mock-model/ })).toBeTruthy()
+    // One main landmark: the page's, around the tab.
+    const shadow = document.querySelector("[data-chat-host]")!.shadowRoot!
+    expect(document.querySelectorAll("main").length + shadow.querySelectorAll("main").length).toBe(1)
     // The assistant's words for its agent and conversations, never nav's.
     expect((chat().getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Votre message au coordinateur…  /skill pour une compétence")
     expect(chat().getByRole("button", { name: "Supprimer la conversation Bonjour" })).toBeTruthy()

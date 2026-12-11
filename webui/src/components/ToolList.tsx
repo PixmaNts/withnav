@@ -98,7 +98,7 @@ export function ToolList({
                 className="tool spawn expandable"
                 disabled={!childId || !onOpenChild}
                 onClick={() => childId && onOpenChild?.(childId)}
-                title={childId ? `Open @${agent}` : undefined}
+                title={childId && onOpenChild ? `Open @${agent}` : undefined}
               >
                 <TreeStructure className="pu" size={14} aria-hidden />
                 <span>spawn_agent</span>

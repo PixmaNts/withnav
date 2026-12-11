@@ -1,5 +1,12 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
+/** The focused element, looking into open shadow roots: document.activeElement stops at their host. */
+function focused(): Element | null {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
+}
+
 /**
  * The shell of a confirmation: dim backdrop, a titled alert dialog, Cancel and one action.
  * The destructive variant puts the focus on Cancel, so Enter alone never deletes anything.
@@ -27,7 +34,7 @@ export function ConfirmDialog({
 }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
-  const before = useRef<Element | null>(typeof document === "undefined" ? null : document.activeElement);
+  const before = useRef<Element | null>(typeof document === "undefined" ? null : focused());
   const titleId = useId();
   const bodyId = useId();
 

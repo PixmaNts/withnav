@@ -20,7 +20,8 @@ interface Props {
   agent?: string;
   onAnswer: Answer;
   onAnswerQuestion?: (answer: import("../session/reducer").AskAnswer) => Promise<void>;
-  onOpenChild: (id: string) => void;
+  /** Opens a subagent's transcript; without it, no subagent can be opened from here. */
+  onOpenChild?: (id: string) => void;
   onOpenApp?: (app: McpAppDescriptor) => void;
   readOnly?: boolean;
   empty?: React.ReactNode;
@@ -85,7 +86,7 @@ function ItemView({ item, view, agent, onAnswer, onAnswerQuestion, onOpenChild, 
             <TreeStructure size={13} aria-hidden />
             subagent.done · <Crew id={item.agent ?? (item.source.replace(/^subagent:?/, "") || "subagent")} />
             {item.outcome ? ` · ${item.outcome}` : ""}
-            {item.childId && (
+            {item.childId && onOpenChild && (
               <button type="button" className="link-btn" style={{ marginLeft: "auto" }} onClick={() => onOpenChild(item.childId!)}>
                 Open
               </button>

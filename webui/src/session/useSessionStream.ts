@@ -27,6 +27,8 @@ export function useSessionStream(
 ): SessionStream {
   const provided = useContext(SessionClientContext);
   const client = options.client ?? provided;
+  // Read when a connection opens, not a dependency of it: a product that builds a new client
+  // object on a render (nav's, per workspace) must not reopen the stream and replay its events.
   const clientRef = useRef(client);
   clientRef.current = client;
   const [view, setView] = useState<SessionView>(emptyView);

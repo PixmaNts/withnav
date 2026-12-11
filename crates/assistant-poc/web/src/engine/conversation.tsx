@@ -152,7 +152,8 @@ function ConversationChat({ client }: { client: SessionClient }) {
         {list.isError && <div className="side-note">Les conversations n’ont pas pu être lues.</div>}
         <SessionRows rows={rows.filter((r) => !r.parent_session_id)} selected={id} onOpen={(open) => openConversation(open)} onDelete={setDeleting} />
       </nav>
-      <main className="main">
+      {/* The page's own <main> holds this tab: one main landmark. */}
+      <div className="main">
         <header className="wn-head">
           <button type="button" className="icon-btn wn-list-toggle" aria-expanded={listOpen} onClick={() => setListOpen((v) => !v)}>Conversations</button>
           <span className="crumb" title={title}>{title}</span>
@@ -165,7 +166,6 @@ function ConversationChat({ client }: { client: SessionClient }) {
             agent={chat.summary?.agent}
             onAnswer={chat.answerCard}
             onAnswerQuestion={chat.answerQuestion}
-            onOpenChild={() => {}}
             readOnly={chat.readOnly}
             empty={<Empty id={id} loading={chat.stream.status === "connecting"} />}
           />
@@ -190,7 +190,7 @@ function ConversationChat({ client }: { client: SessionClient }) {
           onError={chat.setError}
         />
         {overlay === "models" && <ModelPicker chat={chat} onClose={close} onSwitchAgent={() => {}} />}
-      </main>
+      </div>
       {overlay && typeof overlay === "object" && <CommandPalette root={overlay.palette} onClose={close} />}
       {deleting && <DeleteConversation row={deleting} onDelete={remove} onClose={() => setDeleting(null)} />}
     </div>

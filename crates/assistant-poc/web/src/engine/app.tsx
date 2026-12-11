@@ -70,7 +70,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
           <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
         </header>
         <aside aria-label="Mode" className="shrink-0 border-b bg-tint/60 px-4 py-1.5 text-meta max-[760px]:px-3">
-          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Tâches, cartes et workflows viennent de engine.db, en lecture seule depuis cette page. La conversation avec le coordinateur est active : elle répond, et ses demandes d’autorisation se règlent ici.</p>
+          <p className="m-0 leading-snug"><PlugsIcon aria-hidden className="mr-1.5 inline size-4 -translate-y-px text-accent-text" /><strong className="text-accent-text">Moteur.</strong> Tâches, cartes et workflows viennent de engine.db, en lecture seule depuis cette page. Les conversations avec les personas sont actives : choisissez le persona à côté de Nouvelle conversation ; il répond, et ses demandes d’autorisation se règlent ici.</p>
         </aside>
         <main id="contenu" ref={main} tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 flex-1 flex-col overflow-auto outline-none">
           <Screen screen={screen} load={load} retry={() => void refresh()} onSignedOut={onSignedOut} />

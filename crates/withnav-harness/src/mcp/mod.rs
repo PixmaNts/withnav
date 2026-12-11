@@ -669,6 +669,28 @@ impl McpManager {
         ui_tool_response(METHOD, &response, &secrets)
     }
 
+    /// The original names of the tools each ready server offers and this manager admits, by
+    /// server id, in name order; a server not ready is absent. For a host's catalogue shown to
+    /// its owner: reading it installs nothing in any session.
+    pub fn offered_tools(&self) -> std::collections::BTreeMap<String, Vec<String>> {
+        self.servers
+            .iter()
+            .filter_map(|s| {
+                let ready = s.ready.lock().unwrap_or_else(|e| e.into_inner());
+                let mut names: Vec<String> = ready
+                    .as_ref()?
+                    .tools
+                    .iter()
+                    .filter(|tool| tool.kind == tool::Kind::Call)
+                    .map(|tool| tool.original.clone())
+                    .collect();
+                names.sort();
+                names.dedup();
+                Some((s.id.clone(), names))
+            })
+            .collect()
+    }
+
     pub async fn shutdown(&self) {
         self.cancel.cancel();
         let tasks = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));

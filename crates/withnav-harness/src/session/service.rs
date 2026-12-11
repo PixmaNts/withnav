@@ -1306,6 +1306,15 @@ impl Service {
         }
     }
 
+    /// The tool names a live session's next request offers its model, in request order:
+    /// `Some(vec![])` when it offers none, `None` when the session is not running (stopped,
+    /// stopping or unknown). Never resumes a session. Informational only: what runs is
+    /// decided at each call.
+    pub fn advertised_tools(&self, id: SessionId) -> Option<Vec<String>> {
+        let handle = self.handle(id)?;
+        (handle.lifecycle == Lifecycle::Active).then(|| handle.status.offer())
+    }
+
     /// A clone of the session's handle, for routing without holding the
     /// lock. `None` for a closed or unknown id.
     pub(crate) fn handle(&self, id: SessionId) -> Option<SessionHandle> {

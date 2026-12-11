@@ -390,6 +390,7 @@ pub(super) async fn run(
 
     actor.reasoning_floor = floor;
     actor.role = destination_role;
+    status.record_offer(actor);
     if let Some(staged) = staged {
         actor.compaction = Some(staged.checkpoint);
     }

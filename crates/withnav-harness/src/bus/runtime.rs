@@ -284,6 +284,10 @@ pub struct RuntimeStatus {
     pub ended: CancellationToken,
     /// Why the runtime returned without a stop request; `None` after a stop.
     exit_cause: Mutex<Option<String>>,
+    /// The tool names the actor's next request offers its model, in request order: recorded
+    /// when the runtime starts and whenever its registry or agent changes. Informational: the
+    /// actor itself decides what runs.
+    offer: Mutex<Vec<String>>,
 }
 
 impl RuntimeStatus {
@@ -296,6 +300,22 @@ impl RuntimeStatus {
             tracing::warn!(%recorded, ignored = %id, "runtime status already belongs to another session");
         }
         recorded == id
+    }
+
+    /// Records what `actor`'s next request offers its model, from the same tool schemas the
+    /// request is built from.
+    pub(crate) fn record_offer(&self, actor: &AgentActor) {
+        let names = actor
+            .effective_tool_schemas()
+            .into_iter()
+            .map(|tool| tool.function.name)
+            .collect();
+        *self.offer.lock().unwrap_or_else(|e| e.into_inner()) = names;
+    }
+
+    /// The tool names last recorded by [`Self::record_offer`].
+    pub fn offer(&self) -> Vec<String> {
+        self.offer.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Why the runtime returned on its own, once [`Self::ended`] fired.
@@ -1538,6 +1558,7 @@ pub fn spawn_with_completion(
     *status.goal.lock().unwrap_or_else(|e| e.into_inner()) = goal;
     actor.goal = status.goal.clone();
     actor.parent_captain = status.parent_captain.clone();
+    status.record_offer(&actor);
     tokio::spawn(runtime_loop(
         session_id,
         actor,
@@ -1683,6 +1704,7 @@ async fn runtime_loop(
             _ = std::future::ready(()), if mcp_waiting.is_some() && !actor.has_pending() && !status.progress_parked() => {
                 if let Some(request) = mcp_waiting.take() {
                     mcp_tools::apply(&mut actor, &sequencer, request);
+                    status.record_offer(&actor);
                 }
                 continue;
             }

@@ -425,12 +425,20 @@ async fn an_mcp_refresh_installs_nothing_outside_the_ceiling() {
         .unwrap();
     turns_ended(&service, id, 1).await;
     assert_eq!(tool_names(&body(&provider, 0)), vec!["ask".to_string()]);
+    assert_eq!(service.advertised_tools(id), Some(vec!["ask".to_string()]));
 
     let sub = service.subscribe(id, None).await.unwrap();
     std::fs::write(&tools_file, json!(["echo", "alpha"]).to_string()).unwrap();
     let seen = collect_until(sub, mcp_note).await;
     let note = &seen.iter().rev().find(|e| mcp_note(e)).unwrap().payload["data"];
     assert!(note.to_string().contains("mcp__fake__alpha"), "{note}");
+    // The applied refresh is what the live session offers now, before any request shows it.
+    let mut live = service.advertised_tools(id).unwrap();
+    live.sort();
+    assert_eq!(
+        live,
+        vec!["ask".to_string(), "mcp__fake__alpha".to_string()]
+    );
 
     service
         .send(captain_command(id, "second".into()))

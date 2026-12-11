@@ -16,6 +16,7 @@ pub(crate) fn seed(writer: &rusqlite::Connection) {
         include_str!("migrations/definition_grant_settings.sql"),
         include_str!("migrations/card.sql"),
         include_str!("migrations/definition_change_version.sql"),
+        include_str!("migrations/card_withdrawal.sql"),
     ] {
         writer.execute_batch(sql).unwrap();
     }

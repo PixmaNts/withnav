@@ -59,8 +59,9 @@ impl Store {
         self.write(move |tx| {
             Ok(tx.execute(
                 "UPDATE card SET state='withdrawn' WHERE id=?1 AND state='pending'",
-                [card_id],
-            )? == 1)
+                [&card_id],
+            )? == 1
+                && record_withdrawal(tx, &card_id, "run_cancelled")?)
         })
         .await
     }
@@ -94,6 +95,19 @@ pub(in crate::store) fn claim_application(
         "UPDATE card SET applied_at=?2 WHERE id=?1 AND state='approved' AND applied_at IS NULL",
         params![card_id, now_ms],
     )? == 1)
+}
+
+/// Say why `card_id`, withdrawn in this transaction, was withdrawn. Returns true.
+pub(in crate::store) fn record_withdrawal(
+    tx: &Transaction<'_>,
+    card_id: &str,
+    reason: &str,
+) -> rusqlite::Result<bool> {
+    tx.execute(
+        "INSERT INTO card_withdrawal (card_id, reason) VALUES (?1, ?2)",
+        params![card_id, reason],
+    )?;
+    Ok(true)
 }
 
 pub(in crate::store) fn create(
@@ -173,6 +187,7 @@ pub(in crate::store) fn create(
             "UPDATE card SET state='withdrawn' WHERE id=?1 AND state='pending'",
             [old],
         )?;
+        record_withdrawal(tx, old, "replaced")?;
     }
     let options = serde_json::to_string(&card.options).expect("strings serialize");
     tx.execute(

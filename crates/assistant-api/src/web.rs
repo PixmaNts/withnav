@@ -125,6 +125,11 @@ pub struct CardItem {
     pub surface: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<String>,
+    /// For a withdrawn card, why: `replaced` (a newer proposal), `stale_base` (the workflow
+    /// appeared since the proposal), `invalidated` (the stored version no longer validates or
+    /// matches) or `run_cancelled`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawal: Option<String>,
     /// For a change card, the change rendered from the stored version an approval activates;
     /// absent for a step card, and for a change whose stored bytes no longer match its digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]

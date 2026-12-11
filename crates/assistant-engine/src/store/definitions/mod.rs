@@ -357,7 +357,8 @@ fn is_change_card(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<bool>
         .unwrap_or(false))
 }
 
-fn withdraw(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<()> {
+/// Withdraw a pending card, saying why: `stale_base` or `invalidated`.
+fn withdraw(tx: &Transaction<'_>, card_id: &str, reason: &str) -> rusqlite::Result<()> {
     let changed = tx.execute(
         "UPDATE card SET state='withdrawn' WHERE id=?1 AND state='pending'",
         [card_id],
@@ -365,6 +366,7 @@ fn withdraw(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<()> {
     if changed != 1 {
         return Err(rusqlite::Error::StatementChangedRows(changed));
     }
+    super::cards::record_withdrawal(tx, card_id, reason)?;
     Ok(())
 }
 
@@ -398,17 +400,17 @@ fn answer(tx: &Transaction<'_>, answering: &Answering, now_ms: i64) -> rusqlite:
         return Ok(Answered::Card(record(tx, answering, now_ms)?));
     }
     let Some(change) = change_row(tx, &answering.card_id)? else {
-        withdraw(tx, &answering.card_id)?;
+        withdraw(tx, &answering.card_id, "invalidated")?;
         return Ok(Answered::Invalidated);
     };
     // A moved base comes first: the validator would otherwise report the new workflow as a
     // conflict, which says less about what happened.
     if change.target_kind == TARGET && workflow_exists(tx, &change.target_id)? {
-        withdraw(tx, &answering.card_id)?;
+        withdraw(tx, &answering.card_id, "stale_base")?;
         return Ok(Answered::StaleBase);
     }
     let Some(definition) = still_valid(tx, &change)? else {
-        withdraw(tx, &answering.card_id)?;
+        withdraw(tx, &answering.card_id, "invalidated")?;
         return Ok(Answered::Invalidated);
     };
     let outcome = record(tx, answering, now_ms)?;

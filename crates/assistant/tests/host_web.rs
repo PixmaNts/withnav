@@ -1000,7 +1000,12 @@ async fn the_owner_activates_a_proposal_from_its_card() {
             "malformed",
         ),
         (owner.clone(), &short, StatusCode::BAD_REQUEST, "malformed"),
-        (owner.clone(), &positional, StatusCode::BAD_REQUEST, "malformed"),
+        (
+            owner.clone(),
+            &positional,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
         (owner.clone(), &upper, StatusCode::BAD_REQUEST, "malformed"),
         (owner.clone(), &huge, StatusCode::BAD_REQUEST, "malformed"),
         (

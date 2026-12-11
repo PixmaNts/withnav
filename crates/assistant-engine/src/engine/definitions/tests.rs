@@ -247,6 +247,7 @@ fn a_changed_proposal_replaces_the_card_and_approval_activates_that_version() {
     let first = home.card(&first.id);
     assert_eq!(first.state, "withdrawn");
     assert_eq!(first.replaced_by.as_deref(), Some(second.id.as_str()));
+    assert_eq!(first.withdrawal.as_deref(), Some("replaced"));
     assert!(matches!(
         home.answer(&first, "approve"),
         CardAnswered::Withdrawn(_)
@@ -314,6 +315,7 @@ fn a_moved_base_withdraws_the_card() {
         panic!("not stale");
     };
     assert_eq!(after.state, "withdrawn");
+    assert_eq!(after.withdrawal.as_deref(), Some("stale_base"));
     assert_eq!(home.card(&card.id).state, "withdrawn");
     assert!(!home.applied(&card.id));
     assert_eq!(
@@ -342,6 +344,7 @@ fn an_altered_version_is_invalidated() {
         panic!("not invalidated");
     };
     assert_eq!(after.state, "withdrawn");
+    assert_eq!(after.withdrawal.as_deref(), Some("invalidated"));
     assert_eq!(home.rows()[3], 0);
 }
 

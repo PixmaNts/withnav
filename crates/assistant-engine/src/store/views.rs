@@ -29,9 +29,10 @@ pub(crate) struct CardFilter {
 // runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
 // may renumber row ids of a table keyed by text; a renumbering would reorder pages.
 const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason";
-const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.change_id,card.run_id,card.node_id,card.iteration,card.request,card.options,card.urgent,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,card.replaced_by,d.target_kind,d.target_id,d.proposed_version,d.base_version,d.proposed_hash,v.content_hash,v.definition";
+const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.change_id,card.run_id,card.node_id,card.iteration,card.request,card.options,card.urgent,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,card.replaced_by,w.reason,d.target_kind,d.target_id,d.proposed_version,d.base_version,d.proposed_hash,v.content_hash,v.definition";
 /// A change card's change and the version it proposes, joined on that exact version.
 const CARD_FROM: &str = "card
+     LEFT JOIN card_withdrawal w ON w.card_id=card.id
      LEFT JOIN definition_change d ON d.id=card.change_id
      LEFT JOIN definition_version v ON v.target_kind=d.target_kind AND v.target_id=d.target_id
           AND v.version=d.proposed_version";
@@ -244,15 +245,15 @@ fn card_item(row: &Row<'_>) -> rusqlite::Result<CardRecord> {
             }
         }
     };
-    let change = match row.get::<_, Option<String>>(17)? {
+    let change = match row.get::<_, Option<String>>(18)? {
         Some(target_kind) => Some(StoredChange {
             target_kind,
-            target_id: row.get(18)?,
-            version: row.get(19)?,
-            base_version: row.get(20)?,
-            proposed_hash: row.get(21)?,
-            stored_hash: row.get(22)?,
-            definition: row.get(23)?,
+            target_id: row.get(19)?,
+            version: row.get(20)?,
+            base_version: row.get(21)?,
+            proposed_hash: row.get(22)?,
+            stored_hash: row.get(23)?,
+            definition: row.get(24)?,
         }),
         None => None,
     };
@@ -270,6 +271,7 @@ fn card_item(row: &Row<'_>) -> rusqlite::Result<CardRecord> {
         answer: row.get(14)?,
         surface: row.get(15)?,
         replaced_by: row.get(16)?,
+        withdrawal: row.get(17)?,
         change: None,
     };
     Ok(CardRecord { item, change })

@@ -1,14 +1,16 @@
-//! The Coordinator's native engine tools: four reads of `engine.db`, `task_create` and
+//! The personas' native engine tools: four reads of `engine.db`, `task_create` and
 //! `workflow_propose`, each a harness [`Tool`] over an [`Engine`] clone, installed through the
-//! session hook of the Coordinator's service ([`EngineHooks`]).
+//! session hook of each persona's service ([`EngineHooks`]). The task board's two tools
+//! ([`BOARD`]: `tasks_read`, `task_create`) may be granted to any persona; the other four are
+//! the Coordinator's alone.
 //!
 //! A tool reaches a session only when the persona's definition grants it (the service's tool
-//! ceiling, [`crate::personas`]); the hook decides which of them a session receives. Reads go to
-//! every Coordinator session. The writes go only to a session that is not an editor
-//! session and runs in the Coordinator's own workspace ([`EngineHooks::granted`]): the hook
-//! sees no parent, so it cannot tell a root from a child. What keeps every such session a root
-//! the owner started is that no Coordinator session can start a child: `task` is outside the
-//! Coordinator's ceiling. Granting `task` would first need this check to refuse children.
+//! ceiling and the persona's gate, [`crate::personas`]); the hook decides which of them a
+//! session receives. Reads go to every session of the persona. The writes go only to a session
+//! that is not an editor session, runs in the persona's own workspace, in a service the owner
+//! takes part in, of a persona whose definition has full access now ([`EngineHooks::granted`]).
+//! A child session never holds an engine tool: the harness builds a child's registry from the
+//! names its own tools admit, which no engine tool is.
 //!
 //! Every call still passes the permission decision: a read the flow does not find read-only,
 //! and a creation it does not find requested, waits on the owner's card. That card permits the
@@ -16,7 +18,7 @@
 //! (`web/conversations.rs`), and it is never consent to a structural change.
 //!
 //! The engine is the only writer: `task_create` calls [`Engine::create_task`] with the creator
-//! fixed here, never taken from the model's arguments. `workflow_propose` only proposes: the
+//! the persona whose service installed it, never taken from the model's arguments. `workflow_propose` only proposes: the
 //! engine stores the version and a card, and nothing is active until the owner answers that card
 //! in Aujourd'hui (`POST /api/v1/cards/{id}/answer`). Allowing the tool call is never approval
 //! of the workflow.
@@ -54,6 +56,8 @@ pub const WORKFLOW_PROPOSE: &str = "workflow_propose";
 pub const READS: [&str; 4] = [TASKS_READ, WORKFLOWS_READ, RUNS_READ, CARDS_READ];
 /// The writes, offered to the owner's conversations only.
 pub const WRITES: [&str; 2] = [TASK_CREATE, WORKFLOW_PROPOSE];
+/// The task board's tools: the engine tools a persona other than the Coordinator may be granted.
+pub const BOARD: [&str; 2] = [TASKS_READ, TASK_CREATE];
 
 /// The most bytes of a result body the model reads; a list is paged to fit ([`read`]). The
 /// rest of the output (today's date) stays well under a kilobyte.
@@ -679,15 +683,17 @@ fn diagnostics(errors: &[Diagnostic]) -> String {
         .join("; ")
 }
 
-/// The Coordinator service's session hook: installs the engine tools a session may receive.
+/// A persona service's session hook: installs the engine tools a session may receive.
 #[derive(Clone)]
 pub struct EngineHooks {
     engine: Engine,
-    /// The Coordinator's workspace, where the owner's conversations run.
+    /// The persona whose service this is: the creator of the tasks its sessions create.
+    persona: Persona,
+    /// The persona's workspace, where the owner's conversations run.
     owner_workspace: PathBuf,
-    /// The Coordinator's definition's `access`: read-only removes the engine's writes too, as it
+    /// The persona's definition's `access` now: read-only removes the engine's writes too, as it
     /// removes the harness's own write tools.
-    access: AgentAccess,
+    access: std::sync::Arc<dyn Fn() -> AgentAccess + Send + Sync>,
     /// Whether the owner takes part in the service's sessions, as the host composed it.
     presence: Presence,
 }
@@ -701,31 +707,53 @@ impl std::fmt::Debug for EngineHooks {
 }
 
 impl EngineHooks {
+    /// The Coordinator's hook with a fixed `access`.
     pub fn new(
         engine: Engine,
         owner_workspace: &Path,
         access: AgentAccess,
         presence: Presence,
     ) -> Self {
+        Self::for_persona(
+            engine,
+            Persona::Coordinator,
+            owner_workspace,
+            std::sync::Arc::new(move || access),
+            presence,
+        )
+    }
+
+    /// `persona`'s hook, reading its access from `access` when each session starts.
+    pub fn for_persona(
+        engine: Engine,
+        persona: Persona,
+        owner_workspace: &Path,
+        access: std::sync::Arc<dyn Fn() -> AgentAccess + Send + Sync>,
+        presence: Presence,
+    ) -> Self {
         Self {
             engine,
+            persona,
             owner_workspace: same_place(owner_workspace),
             access,
             presence,
         }
     }
 
-    /// The engine tools a session gets: the reads always, the writes only in an owner
-    /// conversation (an owner service, not an editor session, in the Coordinator's own
-    /// workspace) of a Coordinator with full access.
+    /// The engine tools a session gets: the persona's reads always, its writes only in an owner
+    /// conversation (an owner service, not an editor session, in the persona's own workspace)
+    /// of a persona with full access. Another persona than the Coordinator gets the board's
+    /// tools only. The persona's grants then decide which of them the model is offered.
     pub fn granted(&self, session: &StartedSession) -> Vec<&'static str> {
         let owner = self.presence == Presence::Owner
-            && self.access == AgentAccess::Full
+            && (self.access)() == AgentAccess::Full
             && !session.editor
             && same_place(&session.workspace) == self.owner_workspace;
+        let coordinator = self.persona == Persona::Coordinator;
         READS
             .into_iter()
             .chain(WRITES.into_iter().filter(|_| owner))
+            .filter(|name| coordinator || BOARD.contains(name))
             .collect()
     }
 }
@@ -745,7 +773,7 @@ impl SessionHooks for EngineHooks {
                 actor.registry.register(Box::new(EngineTool {
                     kind,
                     engine: self.engine.clone(),
-                    creator: Persona::Coordinator.id(),
+                    creator: self.persona.id(),
                 }));
             }
         }

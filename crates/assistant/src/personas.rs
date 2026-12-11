@@ -138,12 +138,12 @@ pub const TOOL_GROUPS: [ToolGroup; 6] = [
         whole: false,
         coordinator_only: false,
     },
-    // The engine's task board.
+    // The engine's task board: any persona may be granted it, none is by default.
     ToolGroup {
         id: "tasks",
         members: &["tasks_read", "task_create"],
         whole: true,
-        coordinator_only: true,
+        coordinator_only: false,
     },
     ToolGroup {
         id: "workflows",
@@ -200,7 +200,8 @@ pub fn refusal(persona: Persona, name: &str) -> Option<String> {
         .chain(crate::engine_tools::WRITES)
         .any(|tool| tool == name);
     if engine {
-        return (persona != Persona::Coordinator)
+        let board = crate::engine_tools::BOARD.contains(&name);
+        return (persona != Persona::Coordinator && !board)
             .then(|| format!("{name} is an engine tool, granted to the Coordinator only"));
     }
     if !withnav_harness::session::native_tool_names()
@@ -953,7 +954,8 @@ mod tests {
             ("---\ndescription: Plans\n---\n \n".to_owned(), "body"),
             (ops("tools:\n  bsh: true"), "unknown tool"),
             (ops("tools:\n  Read: false"), "unknown tool"),
-            (ops("tools:\n  tasks_read: true"), "Coordinator only"),
+            (ops("tools:\n  workflows_read: true"), "Coordinator only"),
+            (ops("tools:\n  workflow_propose: true"), "Coordinator only"),
             (ops("tools:\n  bash: true"), "never granted"),
             (ops("tools:\n  fetch: true"), "never granted"),
             (ops("tools:\n  request_secret: true"), "never granted"),
@@ -975,7 +977,7 @@ mod tests {
             ),
             (ops("groups:\n  - web"), "groups"),
             (ops("groups:\n  - system"), "groups"),
-            (ops("groups:\n  - tasks"), "Coordinator only"),
+            (ops("groups:\n  - workflows"), "Coordinator only"),
             (ops("groups:\n  - nope"), "unknown group"),
             (ops("groups:\n  - files\n  - files"), "named twice"),
             (ops("groups:\n  - files\ntools:\n  write: false"), "groups"),

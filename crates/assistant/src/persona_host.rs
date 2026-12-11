@@ -244,14 +244,23 @@ impl PersonaHost {
                 }
                 .into());
             };
-            // Only the Coordinator's sessions receive engine tools; another persona's service
-            // has no hook installing any, whatever its grants say.
-            let engine_tools = (persona == Persona::Coordinator).then(|| {
-                let access = roster
-                    .definition(persona)
-                    .map_or(AgentAccess::ReadOnly, |definition| definition.agent.access);
-                crate::engine_tools::EngineHooks::new(engine.clone(), root, access, presence)
-            });
+            // Every persona's hook installs its engine tools (the Coordinator's six, the task
+            // board's two for another); its grants, read live, decide what a session is offered,
+            // and its access is read when each session starts.
+            let engine_tools = {
+                let live = Arc::clone(&live);
+                Some(crate::engine_tools::EngineHooks::for_persona(
+                    engine.clone(),
+                    persona,
+                    root,
+                    Arc::new(move || {
+                        live.current()
+                            .definition(persona)
+                            .map_or(AgentAccess::ReadOnly, |definition| definition.agent.access)
+                    }),
+                    presence,
+                ))
+            };
             let hooks: Arc<dyn SessionHooks> = Arc::new(PersonaHooks {
                 root: files[&persona].canonical_root().to_path_buf(),
                 engine: engine_tools,

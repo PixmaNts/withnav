@@ -6,7 +6,7 @@ use assistant_api::web::{
 };
 use assistant_engine::cards::Surface;
 use assistant_engine::demo::invoices::DemoInvoice;
-use assistant_engine::{CardAnswered, Engine, EngineError, Finish, InvoiceSubmitted};
+use assistant_engine::{CardAnswered, Edit, Engine, EngineError, Finish, InvoiceSubmitted};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -157,6 +157,202 @@ pub(super) async fn task(
         }
         Ok(None) => problem::not_found(),
         Err(failure) => failure.0,
+    }
+}
+
+/// `POST /api/v1/tasks` body: an ordinary task the owner creates. The creator is the owner,
+/// set here; any other field (a creator, a state, an id) is malformed.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerTask {
+    title: String,
+    #[serde(default)]
+    description: Option<String>,
+    category: String,
+    #[serde(default)]
+    due_at: Option<String>,
+    /// `owner` (the default) or `persona:<id>` of a persona this host serves.
+    #[serde(default)]
+    assignee: Option<String>,
+}
+
+/// `PATCH /api/v1/tasks/{id}` body: the fields to change, at least one. `due_at: null` removes
+/// the due date; `state` is `todo`, `done` or `cancelled`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerTaskEdit {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "withnav_session_http::request::present_or_null"
+    )]
+    due_at: Option<Option<String>>,
+    #[serde(default)]
+    assignee: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+}
+
+/// The most bytes a task body may take: the longest description is 4000 characters.
+const MAX_TASK_BODY: usize = 64 * 1024;
+
+fn task_body<T: serde::de::DeserializeOwned>(
+    body: Result<Bytes, BytesRejection>,
+) -> Result<T, Box<Response>> {
+    let body = body.map_err(|_| Box::new(problem::malformed()))?;
+    if body.len() > MAX_TASK_BODY {
+        return Err(Box::new(problem::malformed()));
+    }
+    serde_json::from_slice(&body).map_err(|_| Box::new(problem::malformed()))
+}
+
+/// The task with its `ETag`, the revision an edit names.
+fn with_etag(status: StatusCode, task: &assistant_api::web::TaskDetail) -> Response {
+    let etag = HeaderValue::from_str(&format!("\"{}\"", task.item.revision))
+        .expect("a revision is digits");
+    (status, [(header::ETAG, etag)], Json(task)).into_response()
+}
+
+fn invalid_task(errors: Vec<assistant_api::web::Diagnostic>) -> Response {
+    problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
+}
+
+/// Refuses an assignee naming no conversational persona, whatever the engine was told.
+fn known_assignee(assignee: Option<&str>) -> Result<(), Box<Response>> {
+    match assignee.and_then(|a| a.strip_prefix("persona:")) {
+        Some(id) if crate::personas::Persona::conversational(id).is_none() => {
+            Err(Box::new(invalid_task(vec![
+                assistant_api::web::Diagnostic {
+                    code: "invalid_task".into(),
+                    path: "assignee".into(),
+                    step_id: None,
+                    message: format!(
+                        "no persona {id}; expected owner or persona:<id> of {}",
+                        crate::personas::CONVERSATIONAL.map(|p| p.id()).join(", ")
+                    ),
+                },
+            ])))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// `POST /api/v1/tasks`, Owner class: the owner creates an ordinary task, to do, with the owner
+/// as its creator, for itself or a persona. `201` with the task and its `ETag`; `422 invalid`
+/// with one diagnostic per refused field.
+pub(super) async fn create_task(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let task: OwnerTask = match task_body(body) {
+        Ok(task) => task,
+        Err(refused) => return *refused,
+    };
+    if let Err(refused) = known_assignee(task.assignee.as_deref()) {
+        return *refused;
+    }
+    let task = assistant_engine::NewTask {
+        title: task.title,
+        description: task.description.unwrap_or_default(),
+        category: task.category,
+        due_at: task.due_at,
+        assignee: task.assignee.unwrap_or_else(|| "owner".into()),
+    };
+    match state
+        .engine
+        .create_owner_task(task, std::time::SystemTime::now())
+        .await
+    {
+        Ok(task) => with_etag(StatusCode::CREATED, &task),
+        Err(EngineError::Invalid(errors)) => invalid_task(errors),
+        Err(error) => {
+            tracing::error!(%error, "creating a task failed");
+            problem::internal()
+        }
+    }
+}
+
+/// The revision `If-Match` names, or the refusal: `428` without it, `400` unreadable.
+fn if_match(headers: &HeaderMap) -> Result<u64, Box<Response>> {
+    let Some(expected) = headers.get(header::IF_MATCH) else {
+        return Err(Box::new(problem::problem(
+            StatusCode::PRECONDITION_REQUIRED,
+            "precondition_required",
+            vec![],
+        )));
+    };
+    expected
+        .to_str()
+        .ok()
+        .and_then(|tag| tag.strip_prefix('"')?.strip_suffix('"'))
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|digits| digits.parse::<u64>().ok())
+        .ok_or_else(|| Box::new(problem::malformed()))
+}
+
+/// `PATCH /api/v1/tasks/{id}`, Owner class: the owner edits an ordinary task's title,
+/// description, category, due date or assignee, and may cancel, reopen or finish it, at the
+/// revision `If-Match` names. `200` with the task and its new `ETag`; `412 task_changed`,
+/// `409 transition_refused` (a running or waiting task, a suggestion or an incident, or a
+/// move the owner may not make), `422 invalid`, `428 precondition_required`.
+pub(super) async fn edit_task(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    let expected = match if_match(&headers) {
+        Ok(expected) => expected,
+        Err(refused) => return *refused,
+    };
+    let edit: OwnerTaskEdit = match task_body(body) {
+        Ok(edit) => edit,
+        Err(refused) => return *refused,
+    };
+    if let Err(refused) = known_assignee(edit.assignee.as_deref()) {
+        return *refused;
+    }
+    let edit = assistant_engine::TaskEdit {
+        title: edit.title,
+        description: edit.description,
+        category: edit.category,
+        due_at: edit.due_at,
+        assignee: edit.assignee,
+        state: edit.state,
+    };
+    match state
+        .engine
+        .edit_task_as_owner(&id, expected, edit, std::time::SystemTime::now())
+        .await
+    {
+        Ok(Edit::Edited(task)) => with_etag(StatusCode::OK, &task),
+        Ok(Edit::Missing) => problem::not_found(),
+        Ok(Edit::Changed) => {
+            problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![])
+        }
+        Ok(Edit::Refused(reason)) => problem::problem(
+            StatusCode::CONFLICT,
+            "transition_refused",
+            vec![assistant_api::web::Diagnostic {
+                code: "transition_refused".into(),
+                path: String::new(),
+                step_id: None,
+                message: reason,
+            }],
+        ),
+        Err(EngineError::Invalid(errors)) => invalid_task(errors),
+        Err(error) => {
+            tracing::error!(%error, "editing a task failed");
+            problem::internal()
+        }
     }
 }
 

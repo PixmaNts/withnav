@@ -104,8 +104,12 @@ read the engine (`tasks_read`, `workflows_read`, `runs_read`, `cards_read`), cre
 (`workflow_propose`, which only stores a version and a card the owner answers in Aujourd'hui),
 both writes in the owner's conversations only; the
 Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
-Budget, Ops and mail extraction have none. Nothing but a definition can grant a tool, and the
-engine tools reach only the Coordinator's sessions whatever another definition grants.
+Budget, Ops and mail extraction have none. Nothing but a definition can grant a tool. The task
+board's tools, `tasks_read` and `task_create` (the `tasks` group in Personas), may be granted to
+any persona; a task it creates records that persona as creator, and `task_create` is installed
+only in the owner's conversations of a persona with full access. The other engine tools
+(`workflows_read`, `runs_read`, `cards_read`, `workflow_propose`) reach only the Coordinator's
+sessions whatever another definition grants.
 
 `config/persona-mcp.json` only says how to reach the servers those grants name, over HTTP:
 
@@ -197,7 +201,7 @@ The description, role, model, access and native tools apply to the persona's new
 without a restart; a stopped conversation resumed later is rebuilt with the new role and tools but
 keeps its own saved model; a conversation already running keeps everything it started with, and
 its history. A revoked grant reaches every conversation's next action. The MCP
-grants, the root and the Coordinator's access apply at the next start: the answer's `applied`
+grants and the root apply at the next start: the answer's `applied`
 lists the saved fields under `new_conversations` or `restart`.
 
 An MCP server is granted by name or whole. The view's `mcp.servers[]` holds `granted` (the exact

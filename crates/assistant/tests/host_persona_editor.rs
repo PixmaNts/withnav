@@ -536,9 +536,18 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
     assert_eq!(web["tools"][0]["available"], false);
     assert!(web["note"].as_str().unwrap().contains("MCP"));
     let tasks = group("tasks");
-    assert_eq!(tasks["whole_allowed"], false);
+    assert_eq!(tasks["whole_allowed"], true);
     assert!(
-        tasks["tools"][0]["reason"]
+        tasks["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["granted"] == false && t["available"] == true)
+    );
+    let workflows = group("workflows");
+    assert_eq!(workflows["whole_allowed"], false);
+    assert!(
+        workflows["tools"][0]["reason"]
             .as_str()
             .unwrap()
             .contains("Coordinator only")
@@ -682,8 +691,8 @@ async fn an_invalid_edit_changes_nothing() {
             "/tools/system",
         ),
         (
-            Box::new(|e| set_group(e, "tasks", false, &["task_create"])),
-            "/tools/tasks",
+            Box::new(|e| set_group(e, "workflows", false, &["workflow_propose"])),
+            "/tools/workflows",
         ),
         (
             Box::new(|e| set_group(e, "workflows", true, &[])),
@@ -982,5 +991,152 @@ async fn mcp_grants_are_exact_or_whole_down_to_dispatch() {
         host.definition_of("shopper").await["mcp"]["servers"][0]["granted"],
         json!([])
     );
+    host.personas.close().await;
+}
+
+impl Host {
+    /// The owner's task board, as the web app reads it.
+    async fn board(&self) -> Vec<Value> {
+        json_body(self.read("/api/v1/tasks").await).await["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+}
+
+/// The text of the last tool result a request carries back to the model.
+fn tool_result(request: &Value) -> String {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "tool")
+        .map(|m| m["content"].to_string())
+        .unwrap_or_default()
+}
+
+fn board_tools(offered: &[String]) -> Vec<&str> {
+    offered
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            assistant::engine_tools::READS
+                .into_iter()
+                .chain(assistant::engine_tools::WRITES)
+                .any(|tool| tool == *name)
+        })
+        .collect()
+}
+
+// Given Shopper as installed (no task tool) and a scripted model that calls what the owner names
+// When the owner grants Shopper the task board's tools from Personas, asks it to create and read
+//   a task, tries a forged creator, makes Shopper read-only, then revokes the tools
+// Then before the grant nothing is offered and nothing is created; after it, a new conversation
+//   is offered tasks_read and task_create alone, and creates a real task to do for the owner
+//   with Shopper as creator, which tasks_read reads back; a forged creator writes nothing;
+//   read-only removes task_create only; a revocation stops even the earlier conversation's next
+//   call; Budget is offered nothing throughout, and Shopper's file says only what was saved
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_granted_the_task_board_creates_and_reads_real_tasks() {
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    let create = r#"call task_create {"title": "Comparer les aspirateurs", "category": "achats"}"#;
+
+    let view = host.definition_of("shopper").await;
+    let tasks = view["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == "tasks")
+        .unwrap()
+        .clone();
+    assert_eq!(tasks["whole_allowed"], true, "{tasks}");
+    for tool in tasks["tools"].as_array().unwrap() {
+        assert_eq!(
+            (tool["granted"].as_bool(), tool["available"].as_bool()),
+            (Some(false), Some(true)),
+            "{tool}"
+        );
+    }
+    let workflows = view["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == "workflows")
+        .unwrap();
+    assert_eq!(workflows["whole_allowed"], false);
+    let before = host.board().await.len();
+    let id = host.create("shopper").await;
+    let requests = host.turn_all("shopper", &id, create).await;
+    assert!(board_tools(&support::offered(&requests[0])).is_empty());
+    assert_eq!(host.board().await.len(), before);
+
+    let mut edit = edit_of(&view);
+    set_group(&mut edit, "tasks", false, &["tasks_read", "task_create"]);
+    let saved = host.save("shopper", &edit).await;
+    assert_eq!(saved["applied"]["new_conversations"], json!(["tools"]));
+    let file = definition_file(&host.dirs.personas_dir, Persona::Shopper);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("\"task_create\": true") && !text.contains("workflow"),
+        "{text}"
+    );
+
+    let granted = host.create("shopper").await;
+    let requests = host.turn_all("shopper", &granted, create).await;
+    assert_eq!(
+        board_tools(&support::offered(&requests[0])),
+        ["task_create", "tasks_read"]
+    );
+    let board = host.board().await;
+    assert_eq!(board.len(), before + 1);
+    let task = board
+        .iter()
+        .find(|t| t["title"] == "Comparer les aspirateurs")
+        .unwrap();
+    assert_eq!(task["creator"], json!({"kind": "persona", "id": "shopper"}));
+    assert_eq!(task["assignee"], json!({"kind": "owner"}));
+    assert_eq!(task["state"], "todo");
+
+    let forged =
+        r#"call task_create {"title": "Forgé", "category": "achats", "creator": "coordinator"}"#;
+    let requests = host.turn_all("shopper", &granted, forged).await;
+    assert!(
+        tool_result(requests.last().unwrap()).contains("unknown field"),
+        "{}",
+        tool_result(requests.last().unwrap())
+    );
+    assert_eq!(host.board().await.len(), before + 1);
+
+    let read = host
+        .turn_all("shopper", &granted, "call tasks_read {}")
+        .await;
+    let result = tool_result(read.last().unwrap());
+    assert!(result.contains("Comparer les aspirateurs"), "{result}");
+
+    let mut edit = edit_of(&saved);
+    edit["access"] = json!("read-only");
+    let saved = host.save("shopper", &edit).await;
+    let readonly = host.create("shopper").await;
+    let requests = host.turn_all("shopper", &readonly, create).await;
+    assert_eq!(board_tools(&support::offered(&requests[0])), ["tasks_read"]);
+    assert_eq!(host.board().await.len(), before + 1);
+
+    let mut edit = edit_of(&saved);
+    edit["access"] = json!("full");
+    set_group(&mut edit, "tasks", false, &[]);
+    host.save("shopper", &edit).await;
+    let requests = host.turn_all("shopper", &granted, create).await;
+    assert!(!tool_result(requests.last().unwrap()).contains("\"created\""));
+    assert_eq!(host.board().await.len(), before + 1);
+    let revoked = host.create("shopper").await;
+    let requests = host.turn_all("shopper", &revoked, create).await;
+    assert!(board_tools(&support::offered(&requests[0])).is_empty());
+
+    let budget = host.create("budget").await;
+    let requests = host.turn_all("budget", &budget, create).await;
+    assert!(board_tools(&support::offered(&requests[0])).is_empty());
+    assert_eq!(host.board().await.len(), before + 1);
     host.personas.close().await;
 }

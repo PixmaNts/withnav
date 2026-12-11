@@ -49,6 +49,46 @@ fn read_only_access_installs_no_engine_write() {
     assert_eq!(hooks.granted(&session(&owner, false)), READS);
 }
 
+// Given Shopper's hook over its workspace, with full access, read-only, and unattended
+// When sessions start in its workspace and in an editor
+// Then only the task board's tools are ever installed, task_create only in the owner's
+//   conversation of a Shopper with full access; the access is read when each session starts
+#[test]
+fn another_persona_gets_the_task_board_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    let workspace = root.path().join("shopper");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let access = Arc::new(std::sync::Mutex::new(AgentAccess::Full));
+    let read = {
+        let access = access.clone();
+        Arc::new(move || *access.lock().unwrap())
+    };
+    let hooks = EngineHooks::for_persona(
+        engine.clone(),
+        Persona::Shopper,
+        &workspace,
+        read.clone(),
+        Presence::Owner,
+    );
+    assert_eq!(hooks.granted(&session(&workspace, false)), BOARD);
+    assert_eq!(hooks.granted(&session(&workspace, true)), [TASKS_READ]);
+    *access.lock().unwrap() = AgentAccess::ReadOnly;
+    assert_eq!(hooks.granted(&session(&workspace, false)), [TASKS_READ]);
+    *access.lock().unwrap() = AgentAccess::Full;
+    let unattended = EngineHooks::for_persona(
+        engine,
+        Persona::Shopper,
+        &workspace,
+        read,
+        Presence::Unattended,
+    );
+    assert_eq!(
+        unattended.granted(&session(&workspace, false)),
+        [TASKS_READ]
+    );
+}
+
 // Given the built-in personas
 // Then the Coordinator alone is granted the engine tools, by their exact names, and it cannot
 //   start a child session that could carry them elsewhere

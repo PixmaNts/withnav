@@ -164,7 +164,9 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/session", Class::Read),
         ("POST", "/api/v1/logout", Class::Owner),
         ("GET", "/api/v1/tasks", Class::Read),
+        ("POST", "/api/v1/tasks", Class::Owner),
         ("GET", "/api/v1/tasks/{id}", Class::Read),
+        ("PATCH", "/api/v1/tasks/{id}", Class::Owner),
         ("POST", "/api/v1/tasks/{id}/done", Class::Owner),
         ("GET", "/api/v1/cards", Class::Read),
         ("GET", "/api/v1/cards/{id}", Class::Read),
@@ -260,8 +262,6 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("DELETE", "/api/v1/workflows/demo-releve-matin"),
         ("POST", "/api/v1/pair"),
         ("GET", "/api/v1/pair/exchange"),
-        ("POST", "/api/v1/tasks"),
-        ("PATCH", "/api/v1/tasks/demo-task-edf"),
         ("DELETE", "/api/v1/session"),
         ("GET", "/v1/today"),
         ("POST", "/v1/pair/exchange"),
@@ -884,6 +884,210 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
             "/api/v1/tasks/missing/done",
             "",
             &owner(&[("if-match", "\"0\"")]),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+}
+
+// Given a paired browser
+// When the owner creates a task (with a creator, a state or an unknown persona, by bearer and
+//   without CSRF), reads it, edits its fields, cancels it, reopens it, and edits it on an old
+//   revision, to running, and a demo task that is not ordinary-editable
+// Then only the paired owner creates, a task to do with the owner as creator; a forged creator
+//   or state is malformed; each edit bumps the ETag once; a stale edit is 412, running is 422,
+//   and nothing else changes the row
+#[tokio::test]
+async fn the_owner_creates_and_edits_a_task() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = |extra: &[(&'static str, String)]| {
+        let mut headers: Vec<(&str, String)> = vec![
+            ("cookie", cookie.clone()),
+            ("x-assistant-request", "1".into()),
+            ("origin", ORIGIN.into()),
+            ("content-type", "application/json".into()),
+        ];
+        headers.extend_from_slice(extra);
+        headers
+    };
+    let send =
+        |method: &'static str, path: String, body: Value, headers: Vec<(&'static str, String)>| {
+            let host = &host;
+            async move {
+                let headers: Vec<(&str, &str)> =
+                    headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                host.send(method, &path, &body.to_string(), &headers).await
+            }
+        };
+    let new = json!({"title": "Acheter du lait", "category": "courses",
+                     "assignee": "persona:shopper", "due_at": "2099-01-02"});
+    let bearer = format!("Bearer {TOKEN}");
+    assert_problem(
+        send(
+            "POST",
+            "/api/v1/tasks".into(),
+            new.clone(),
+            vec![
+                ("authorization", bearer.clone()),
+                ("x-assistant-request", "1".into()),
+                ("origin", ORIGIN.into()),
+            ],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "owner_only",
+    )
+    .await;
+    assert_problem(
+        send(
+            "POST",
+            "/api/v1/tasks".into(),
+            new.clone(),
+            vec![("cookie", cookie.clone()), ("origin", ORIGIN.into())],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "csrf",
+    )
+    .await;
+    for forged in [
+        json!({"title": "x", "category": "c", "creator": "persona:coordinator"}),
+        json!({"title": "x", "category": "c", "state": "running"}),
+    ] {
+        assert_problem(
+            send("POST", "/api/v1/tasks".into(), forged, owner(&[])).await,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        )
+        .await;
+    }
+    let body = assert_problem(
+        send(
+            "POST",
+            "/api/v1/tasks".into(),
+            json!({"title": "x", "category": "c", "assignee": "persona:nobody"}),
+            owner(&[]),
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid",
+    )
+    .await;
+    assert_eq!(body["errors"][0]["path"], "assignee");
+    let created = send("POST", "/api/v1/tasks".into(), new, owner(&[])).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert_eq!(created.headers()[header::ETAG], "\"0\"");
+    let created = json_body(created).await;
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["creator"], json!({"kind": "owner"}));
+    assert_eq!(
+        created["assignee"],
+        json!({"kind": "persona", "id": "shopper"})
+    );
+    assert_eq!(
+        (created["state"].as_str(), created["provenance"].as_str()),
+        (Some("todo"), Some("owner"))
+    );
+    assert!(
+        created["due_at"]
+            .as_str()
+            .unwrap()
+            .starts_with("2099-01-02")
+    );
+    let read = host
+        .send(
+            "GET",
+            &format!("/api/v1/tasks/{id}"),
+            "",
+            &[("authorization", &bearer)],
+        )
+        .await;
+    assert_eq!(read.status(), StatusCode::OK);
+    assert_eq!(json_body(read).await["title"], "Acheter du lait");
+
+    let path = format!("/api/v1/tasks/{id}");
+    let at = |revision: u64| vec![("if-match", format!("\"{revision}\""))];
+    assert_problem(
+        send("PATCH", path.clone(), json!({"title": "y"}), owner(&[])).await,
+        StatusCode::PRECONDITION_REQUIRED,
+        "precondition_required",
+    )
+    .await;
+    let edited = send(
+        "PATCH",
+        path.clone(),
+        json!({"title": "Acheter du lait bio", "description": "2 L", "category": "maison",
+               "due_at": null, "assignee": "owner"}),
+        owner(&at(0)),
+    )
+    .await;
+    assert_eq!(edited.status(), StatusCode::OK);
+    assert_eq!(edited.headers()[header::ETAG], "\"1\"");
+    let edited = json_body(edited).await;
+    assert_eq!(
+        (
+            edited["title"].as_str(),
+            edited["description"].as_str(),
+            edited["category"].as_str()
+        ),
+        (Some("Acheter du lait bio"), Some("2 L"), Some("maison"))
+    );
+    assert!(edited.get("due_at").is_none(), "{edited}");
+    assert_eq!(edited["assignee"], json!({"kind": "owner"}));
+    assert_eq!(edited["creator"], json!({"kind": "owner"}));
+    for (body, revision, status, code) in [
+        (
+            json!({"title": "z"}),
+            0,
+            StatusCode::PRECONDITION_FAILED,
+            "task_changed",
+        ),
+        (
+            json!({"state": "running"}),
+            1,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+        ),
+        (json!({}), 1, StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
+        (
+            json!({"creator": "owner"}),
+            1,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        ),
+    ] {
+        assert_problem(
+            send("PATCH", path.clone(), body, owner(&at(revision))).await,
+            status,
+            code,
+        )
+        .await;
+    }
+    for (state, revision) in [("cancelled", 1), ("todo", 2), ("done", 3)] {
+        let moved = send(
+            "PATCH",
+            path.clone(),
+            json!({"state": state}),
+            owner(&at(revision)),
+        )
+        .await;
+        assert_eq!(moved.status(), StatusCode::OK, "{state}");
+        let moved = json_body(moved).await;
+        assert_eq!(
+            (moved["state"].as_str(), moved["revision"].as_u64()),
+            (Some(state), Some(revision + 1))
+        );
+    }
+    assert_eq!(task_row(&host, &id), Some(("done".into(), 4)));
+    assert_problem(
+        send(
+            "PATCH",
+            "/api/v1/tasks/missing".into(),
+            json!({"title": "y"}),
+            owner(&at(0)),
         )
         .await,
         StatusCode::NOT_FOUND,

@@ -33,7 +33,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::{MethodRouter, delete, get, post, put};
+use axum::routing::{MethodRouter, delete, get, patch, post, put};
 use axum::{Router, middleware::from_fn_with_state};
 
 use crate::auth;
@@ -82,7 +82,9 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/session", Class::Read),
     route("POST", "/api/v1/logout", Class::Owner),
     route("GET", "/api/v1/tasks", Class::Read),
+    route("POST", "/api/v1/tasks", Class::Owner),
     route("GET", "/api/v1/tasks/{id}", Class::Read),
+    route("PATCH", "/api/v1/tasks/{id}", Class::Owner),
     route("POST", "/api/v1/tasks/{id}/done", Class::Owner),
     route("GET", "/api/v1/cards", Class::Read),
     route("GET", "/api/v1/cards/{id}", Class::Read),
@@ -213,7 +215,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/session") => get(handlers::session),
         ("POST", "/api/v1/logout") => post(handlers::logout),
         ("GET", "/api/v1/tasks") => get(handlers::tasks),
+        ("POST", "/api/v1/tasks") => post(handlers::create_task),
         ("GET", "/api/v1/tasks/{id}") => get(handlers::task),
+        ("PATCH", "/api/v1/tasks/{id}") => patch(handlers::edit_task),
         ("POST", "/api/v1/tasks/{id}/done") => post(handlers::finish_task),
         ("GET", "/api/v1/cards") => get(handlers::cards),
         ("GET", "/api/v1/cards/{id}") => get(handlers::card),

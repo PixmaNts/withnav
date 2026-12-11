@@ -13,9 +13,9 @@
 //!   the contract, model and tools it was built with, so a running turn never changes under it.
 //!   A revoked grant still reaches every session's next action: the gates read the definitions
 //!   in effect ([`crate::persona_host::LiveRoster`]).
-//! - `mcp`, `root`, and the Coordinator's `access` (its engine tools read it at the start): at
-//!   the next start of the assistant. The persona service's MCP servers, its working folder and
-//!   its engine hook are built once; the view lists such a field in `pending_restart` until then.
+//! - `mcp` and `root`: at the next start of the assistant. The persona service's MCP servers
+//!   and its working folder are built once; the view lists such a field in `pending_restart`
+//!   until then. The engine tools read `access` when each session starts.
 //!
 //! An MCP server is granted by exact tool names (`mcp`) or whole (`mcp_servers`): whole admits
 //! every tool it offers, including tools it adds later, through the harness's own admission
@@ -404,8 +404,8 @@ impl PersonaEditor {
     }
 
     /// Whether a change of `field` waits for the next start.
-    fn restart_bound(&self, persona: Persona, field: &str) -> bool {
-        matches!(field, "mcp" | "root") || (field == "access" && persona == Persona::Coordinator)
+    fn restart_bound(&self, _persona: Persona, field: &str) -> bool {
+        matches!(field, "mcp" | "root")
     }
 
     /// The file's new text: `before`'s header with the edit applied, every setting the editor

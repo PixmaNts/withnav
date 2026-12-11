@@ -298,14 +298,27 @@ impl Roster {
         let check = || -> Result<(), DefinitionError> {
             for persona in &order {
                 let root = &roots[*persona];
+                let explicit = self.definitions[*persona].root.is_some();
                 let refused = |reason: String| {
-                    // A default root comes from assistant.json's persona_roots when that file
-                    // exists, otherwise from the definition, which gives none.
-                    let (file, field) = match self.definitions[*persona].root {
-                        None if settings.is_file() => (settings.clone(), "persona_roots"),
-                        _ => (definition_file(&dirs.personas_dir, **persona), "root"),
-                    };
-                    DefinitionError::new(&file, Some(field), reason)
+                    // An explicit root is its definition's; a default one is set, whether or
+                    // not the file exists yet, by assistant.json's persona_roots.
+                    if explicit {
+                        DefinitionError::new(
+                            &definition_file(&dirs.personas_dir, **persona),
+                            Some("root"),
+                            reason,
+                        )
+                    } else {
+                        DefinitionError::new(
+                            &settings,
+                            Some("persona_roots"),
+                            format!(
+                                "{reason}; set persona_roots in this file, or give the persona \
+                                 a \"root\" in {}",
+                                definition_file(&dirs.personas_dir, **persona).display()
+                            ),
+                        )
+                    }
                 };
                 let others: Vec<&Path> = roots
                     .iter()
@@ -755,5 +768,21 @@ mod tests {
             assert_eq!(error.file, budget);
             assert_eq!(error.field.as_deref(), Some("root"));
         }
+        // A refused default root names assistant.json's persona_roots, whether or not the file
+        // exists, with both remedies.
+        let mut inside = dirs.clone();
+        inside.persona_roots = dirs.config_dir.join("work");
+        std::fs::write(&budget, with_root(&elsewhere)).unwrap();
+        let error = Roster::load(&dirs.personas_dir)
+            .unwrap()
+            .roots_below(&inside, &[], Some(&base))
+            .unwrap_err();
+        assert_eq!(error.file, dirs.config_dir.join(crate::dirs::SETTINGS_FILE));
+        assert_eq!(error.field.as_deref(), Some("persona_roots"));
+        assert!(
+            error.reason.contains("persona_roots") && error.reason.contains("\"root\""),
+            "{}",
+            error.reason
+        );
     }
 }

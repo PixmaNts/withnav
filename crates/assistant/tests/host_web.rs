@@ -1162,3 +1162,56 @@ async fn an_activation_survives_a_restart() {
         ("enabled", Some(1))
     );
 }
+
+// Given a run of the demo home waiting on a step card
+// When the owner answers it with one of its options
+// Then the answer is recorded on the web and nothing else happens: no application, the run as it
+//   was; Activer's option is not one of a step card's
+#[tokio::test]
+async fn a_step_card_answer_is_recorded_only() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let binding = "ab".repeat(32);
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    let run: String = db
+        .query_row("SELECT id FROM run ORDER BY id LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let state = |db: &rusqlite::Connection| -> String {
+        db.query_row("SELECT state FROM run WHERE id=?1", [&run], |r| r.get(0))
+            .unwrap()
+    };
+    let before = state(&db);
+    db.execute(
+        "INSERT INTO card (id, request_id, run_id, node_id, iteration, binding, request, options, urgent, state, created_at, expires_at)
+         VALUES ('step', 'step-request', ?1, 'confirm', 0, ?2, '{\"shown\":\"Payer ?\"}', '[\"pay\",\"later\"]', 0, 'pending', 1, 9999999999999)",
+        rusqlite::params![run, binding],
+    )
+    .unwrap();
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let path = "/api/v1/cards/step/answer";
+    let approve = json!({"option": "approve", "binding": binding}).to_string();
+    assert_problem(
+        host.send("POST", path, &approve, &owner).await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid",
+    )
+    .await;
+    assert_eq!(card_row(&host, "step"), pending());
+    let pay = json!({"option": "pay", "binding": binding}).to_string();
+    let answered = host.send("POST", path, &pay, &owner).await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    assert_eq!(
+        card_row(&host, "step"),
+        (
+            "approved".into(),
+            Some("pay".into()),
+            Some("web".into()),
+            false
+        )
+    );
+    assert_eq!(state(&db), before);
+}

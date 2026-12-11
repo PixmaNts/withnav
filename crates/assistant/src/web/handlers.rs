@@ -238,7 +238,8 @@ const MAX_ANSWER_BYTES: usize = 1024;
 /// body is exactly `{"option", "binding"}`: the option chosen (`approve`) or `refuse`, and the
 /// 64 hex digits of the binding the owner was shown. The surface is always the web, set here.
 ///
-/// `200` with the card as answered (an approved change card has activated its version);
+/// `200` with the card as answered (an approved change card has activated its version; a step
+/// card's answer is only recorded, nothing resumes its run yet);
 /// `409` with the card as it is now: `card_changed` (another binding), `card_withdrawn` (with
 /// `replaced_by`), `card_not_pending` (already answered, or expired at processing),
 /// `stale_base` (the target moved since the proposal; the card is withdrawn) or

@@ -578,13 +578,19 @@ pub async fn save_pending_always(actor: &mut AgentActor, request_id: ulid::Ulid)
     let Some(PendingInteraction::Permission { request, call, .. }) = &actor.pending else {
         return None;
     };
-    // A skill validation the host refuses now saves nothing: the event must not say it did.
-    if request.id == request_id
-        && request.tool == "skill"
-        && !request.skill_rule
-        && let Some(message) = actor.gate_refusal(GatePoint::SaveRule, call, None)
-    {
-        return Some(message);
+    // A skill validation the host refuses now, to keep or to load, saves nothing: the event
+    // must not say it did, and the answer then validates this turn only.
+    if request.id == request_id && request.tool == "skill" && !request.skill_rule {
+        let call = call.clone();
+        let refusal = actor
+            .gate_refusal(GatePoint::SaveRule, &call, None)
+            .or_else(|| actor.gate_refusal(GatePoint::Admission, &call, None));
+        if let (Some(message), Some(PendingInteraction::Permission { request, .. })) =
+            (&refusal, &mut actor.pending)
+        {
+            request.always_saved = Some(Err(message.clone()));
+        }
+        return refusal;
     }
     if request.id != request_id
         || request.always.is_empty()
@@ -812,6 +818,7 @@ async fn resolve_skill(
         return Err(PermissionError::Stale.into());
     }
     let Some(PendingInteraction::Permission {
+        request,
         call,
         remaining_calls,
         steps_left,
@@ -895,7 +902,12 @@ async fn resolve_skill(
         match snapshot {
             Some(snapshot) => {
                 let validation = actor.skills.validation.clone();
-                let always = decision == PermissionDecision::AllowAlways;
+                // An Always the host refused to keep validates this turn only.
+                let always = decision == PermissionDecision::AllowAlways
+                    && !matches!(request.always_saved, Some(Err(_)))
+                    && actor
+                        .gate_refusal(GatePoint::SaveRule, &call, None)
+                        .is_none();
                 let approved = tokio::task::spawn_blocking(move || {
                     validation
                         .approve(&snapshot, always)

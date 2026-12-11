@@ -1808,3 +1808,73 @@ async fn a_refused_secret_request_keeps_the_hosts_reason() {
     );
     svc.close_all().await;
 }
+
+/// Selects the skill, answers its validation card `decision` and waits for the answer's turn.
+async fn answer_selected_skill(
+    svc: &Service,
+    id: Ulid,
+    decision: withnav::agent::permissions::PermissionDecision,
+) {
+    let sub = svc.subscribe(id, None).await.unwrap();
+    svc.send(select_skill(id)).await.unwrap();
+    let seen = collect_until(sub, |e| e.kind == "permission.requested").await;
+    let request: Ulid = seen
+        .iter()
+        .find(|e| e.kind == "permission.requested")
+        .unwrap()
+        .payload["request_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    turns_ended(svc, id, 1).await;
+    svc.answer_permission(id, request, decision).await.unwrap();
+    turns_ended(svc, id, 2).await;
+}
+
+// Given a personal host with a real skill the Captain selected, whose gate refuses skill only
+//      when a lasting approval would be saved, or only at admission once the card is answered
+// When the Captain answers the validation card Always
+// Then the resolution says nothing was saved, and no validation is stored
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_always_the_gate_refuses_saves_no_validation() {
+    for point in [GatePoint::SaveRule, GatePoint::Admission] {
+        let env = TestEnv::new();
+        with_skill(&env);
+        let provider = spawn_capturing_provider(vec![text("done")]).await;
+        let gate = Arc::new(Gate::default());
+        *gate.only_at.lock().unwrap() = Some(point);
+        match point {
+            GatePoint::SaveRule => {
+                gate.refused.lock().unwrap().insert("skill".into());
+            }
+            // Admitted at the selection and before its card, refused from the answer on.
+            _ => *gate.revoke_after_admissions.lock().unwrap() = Some(("skill".into(), 2)),
+        }
+        let svc = service(
+            asking_config(&env, &provider.url),
+            Some(gated(&["skill"], Some(gate.clone()))),
+        );
+        let id = svc.create_session(&env.ws, None, false).await.unwrap();
+        answer_selected_skill(
+            &svc,
+            id,
+            withnav::agent::permissions::PermissionDecision::AllowAlways,
+        )
+        .await;
+        let resolved = events(&svc, id, "permission.resolved").await;
+        assert_eq!(resolved.len(), 1, "{point:?}: {resolved:?}");
+        assert_eq!(
+            resolved[0].payload["always_saved"], false,
+            "{point:?}: {resolved:?}"
+        );
+        let store =
+            withnav::permission::store::PermissionStore::open(env.root.join("data")).unwrap();
+        assert!(
+            store.list_validations().unwrap().is_empty(),
+            "{point:?}: {:?}",
+            store.list_validations().unwrap()
+        );
+        svc.close_all().await;
+    }
+}

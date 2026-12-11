@@ -1,5 +1,6 @@
 //! The engine as a host sees it: open `engine.db`, then read tasks, cards, workflows and runs as
-//! the web API's bodies. Nothing here writes, starts an effect or hands out a permit.
+//! the web API's bodies, and create a task for a persona the host authenticated ([`tasks`]).
+//! Nothing here starts an effect or hands out a permit.
 
 use std::path::Path;
 
@@ -17,7 +18,10 @@ use crate::store::{
     workflow_views::{RunFilter, WorkflowFilter, WorkflowRow},
 };
 
+mod tasks;
 mod workflows;
+
+pub use tasks::{NewTask, local_today};
 
 /// The most nodes a run detail lists; a longer path is marked truncated.
 const PATH_LIMIT: usize = 200;

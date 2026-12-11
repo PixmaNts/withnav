@@ -88,3 +88,84 @@ it("applies the byte cap to pasted images and keeps the count cap", () => {
   expect(chips()).toHaveLength(8);
   expect(chips().some((c) => c?.includes("huge.png"))).toBe(false);
 });
+
+// A text-only chat (the assistant's): what its server does not offer is neither shown nor sent.
+const TEXT_ONLY = { images: false, agents: false, themes: false, delegate: false, serverCommands: false };
+
+function key(area: HTMLTextAreaElement, name: string) {
+  const event = new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true });
+  act(() => { area.dispatchEvent(event); });
+  return event;
+}
+
+it("offers no image, agent or delegate control when they are not available", () => {
+  const { host } = mount({ capabilities: TEXT_ONLY });
+  const labels = [...host.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent ?? "");
+  expect(host.querySelector('input[type="file"]')).toBeNull();
+  expect(labels.some((l) => l.includes("Attach images"))).toBe(false);
+  expect(labels.some((l) => l.includes("Delegate"))).toBe(false);
+  expect(labels.some((l) => l.includes("▾") && !l.includes("model"))).toBe(false);
+  expect(labels.filter((l) => l.includes("▾"))).toEqual(["model ▾"]);
+});
+
+it("leaves Tab alone on an empty message when agents cannot be switched", () => {
+  const { area, props } = mount({ capabilities: TEXT_ONLY });
+  const tab = key(area, "Tab");
+  expect(props.onToggleAgent).not.toHaveBeenCalled();
+  expect(tab.defaultPrevented).toBe(false);
+});
+
+it("lets a pasted picture fall through as plain paste and refuses a dropped one", () => {
+  const { host, area, chips, props } = mount({ capabilities: TEXT_ONLY });
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { files: [image("q.png", 10)] } });
+  act(() => { area.dispatchEvent(paste); });
+  expect(paste.defaultPrevented).toBe(false);
+  const drop = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(drop, "dataTransfer", { value: { files: [image("d.png", 10)], types: ["Files"] } });
+  act(() => { host.querySelector(".composer")!.dispatchEvent(drop); });
+  expect(drop.defaultPrevented).toBe(true);
+  expect(props.onError).toHaveBeenLastCalledWith("This conversation takes text only: images are not sent.");
+  expect(chips()).toHaveLength(0);
+});
+
+it("refuses an unknown command locally and sends /model <id> on", async () => {
+  const { area, send, props } = mount({ capabilities: TEXT_ONLY });
+  act(() => type(area, "/compact"));
+  await act(async () => send().click());
+  expect(props.onServerCommand).not.toHaveBeenCalled();
+  expect(props.onError).toHaveBeenLastCalledWith("/compact is not a command here. Start the line with // to send it as text.");
+  expect(area.value).toBe("/compact");
+  act(() => type(area, "/model mock/other"));
+  await act(async () => send().click());
+  expect(props.onServerCommand).toHaveBeenCalledWith("model", "mock/other");
+  expect(area.value).toBe("");
+});
+
+it("refuses /theme and /new <agent> and suggests neither", async () => {
+  const { host, area, send, props } = mount({ capabilities: TEXT_ONLY });
+  act(() => type(area, "/"));
+  const offered = [...host.querySelectorAll(".slash .hint")].map((h) => h.textContent);
+  expect(offered).toEqual(["/new", "/model", "/skill", "/skills"]);
+  act(() => type(area, "/theme"));
+  await act(async () => send().click());
+  expect(props.onClientCommand).not.toHaveBeenCalled();
+  expect(props.onError).toHaveBeenLastCalledWith("/theme is not a command here. Start the line with // to send it as text.");
+  act(() => type(area, "/new build"));
+  await act(async () => send().click());
+  expect(props.onClientCommand).not.toHaveBeenCalled();
+  expect(props.onError).toHaveBeenLastCalledWith("/new takes no arguments");
+  act(() => type(area, "/new"));
+  await act(async () => send().click());
+  expect(props.onClientCommand).toHaveBeenCalledWith("new", "");
+});
+
+it("keeps every control and path by default", () => {
+  const { host, area, props } = mount();
+  expect(host.querySelector('input[type="file"]')).not.toBeNull();
+  const tab = key(area, "Tab");
+  expect(props.onToggleAgent).toHaveBeenCalledTimes(1);
+  expect(tab.defaultPrevented).toBe(true);
+  act(() => type(area, "/"));
+  expect([...host.querySelectorAll(".slash .hint")].map((h) => h.textContent)).toEqual(["/new", "/model", "/skill", "/skills", "/theme"]);
+});

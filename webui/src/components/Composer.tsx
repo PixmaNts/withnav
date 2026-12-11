@@ -2,7 +2,7 @@ import { Crew } from "./Crew";
 import { ArrowUp, Image as ImageIcon, Stop, X } from "@phosphor-icons/react";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { CommandInfo, ContextSnapshot } from "../api/types";
-import { route, type ClientCommand } from "../lib/compose";
+import { route, type ClientCommand, type Routed } from "../lib/compose";
 import { tokens } from "../session/reducer";
 import { humanSize } from "./ImageScope";
 
@@ -15,6 +15,27 @@ const MAX_IMAGE_BYTES = 3_932_160;
 function pictures(files: Iterable<File>): File[] {
   return [...files].filter((f) => f.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg)$/i.test(f.name));
 }
+
+/**
+ * What the chat's server offers besides text, skills and models. Each one off removes its control
+ * and its input path: a chat never sends what its server would refuse.
+ */
+export interface ComposerCapabilities {
+  /** Images attached, pasted or dropped. */
+  images: boolean;
+  /** Switching the agent (the chip, Tab on an empty message, `/new <agent>`). */
+  agents: boolean;
+  /** `/theme`. */
+  themes: boolean;
+  /** The Delegate toggle. */
+  delegate: boolean;
+  /** A command the client does not know goes to the server; off, it is refused here. */
+  serverCommands: boolean;
+}
+
+const EVERYTHING: ComposerCapabilities = { images: true, agents: true, themes: true, delegate: true, serverCommands: true };
+
+const notHere = (name: string) => `/${name} is not a command here. Start the line with // to send it as text.`;
 
 export interface ComposerHandle {
   focus: () => void;
@@ -32,6 +53,8 @@ interface Props {
   hint?: string;
   context: ContextSnapshot | null;
   serverCommands: CommandInfo[];
+  /** Everything when absent (nav web). */
+  capabilities?: Partial<ComposerCapabilities>;
   error: string | null;
   onOpenModels: () => void;
   onToggleAgent: () => void;
@@ -50,8 +73,20 @@ const CLIENT_ROWS: CommandInfo[] = [
   { name: "theme", description: "Choose the colour theme", args_hint: "" },
 ];
 
+/** A routed line, refused when it needs something this chat does not offer. */
+function gate(routed: Routed, caps: ComposerCapabilities): Routed {
+  if (routed.type === "client") {
+    if (routed.name === "theme" && !caps.themes) return { type: "refused", reason: notHere("theme") };
+    if (routed.name === "new" && routed.arguments && !caps.agents) return { type: "refused", reason: "/new takes no arguments" };
+  }
+  // `/model <id>` is a selection every chat makes; any other server command needs a server that runs them.
+  if (routed.type === "server" && routed.name !== "model" && !caps.serverCommands) return { type: "refused", reason: notHere(routed.name) };
+  return routed;
+}
+
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer(props, ref) {
   const { agent, modelLabel, pickerOpen, running, disabled, context, serverCommands, error } = props;
+  const caps = { ...EVERYTHING, ...props.capabilities };
   const [text, setText] = useState("");
   const [delegate, setDelegate] = useState(false);
   const [sending, setSending] = useState(false);
@@ -83,7 +118,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
         area.current?.setSelectionRange(value.length, value.length);
       });
     },
-    toggleDelegate: () => setDelegate((d) => !d),
+    toggleDelegate: () => caps.delegate && setDelegate((d) => !d),
   }));
 
   // Grows with its content up to the CSS max-height.
@@ -97,16 +132,16 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
   const slash = useMemo(() => {
     if (slashDismissed || !/^\/[^\s/]*$/.test(text)) return [];
     const typed = text.slice(1).toLowerCase();
-    const rows = [...CLIENT_ROWS];
+    const rows = CLIENT_ROWS.filter((r) => caps.themes || r.name !== "theme").map((r) => (r.name === "new" && !caps.agents ? { ...r, args_hint: "" } : r));
     for (const c of serverCommands) if (!rows.some((r) => r.name === c.name)) rows.push(c);
     return rows.filter((r) => r.name.startsWith(typed));
-  }, [text, serverCommands, slashDismissed]);
+  }, [text, serverCommands, slashDismissed, caps.themes, caps.agents]);
   useEffect(() => setSlashIndex(0), [slash.length]);
 
   const submit = async (line = text) => {
     if ((!line.trim() && !files.length) || sending || disabled) return;
     props.onError(null);
-    const routed = route(line, delegate);
+    const routed = gate(route(line, delegate && caps.delegate), caps);
     if (routed.type === "refused") {
       props.onError(routed.reason);
       return;
@@ -172,7 +207,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
       }
     }
     // Tab on an empty message switches build / plan, as in the terminal client.
-    if (e.key === "Tab" && !e.shiftKey && !text) {
+    if (caps.agents && e.key === "Tab" && !e.shiftKey && !text) {
       e.preventDefault();
       props.onToggleAgent();
       return;
@@ -214,13 +249,18 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
         onDragOver={(e) => {
           if (disabled || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
-          setDragging(true);
+          if (caps.images) setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => {
           setDragging(false);
           if (disabled || !e.dataTransfer.files.length) return;
+          // Without images the drop is still taken, so the browser does not open the file instead of the page.
           e.preventDefault();
+          if (!caps.images) {
+            props.onError("This conversation takes text only: images are not sent.");
+            return;
+          }
           addFiles(pictures(e.dataTransfer.files));
         }}
       >
@@ -252,13 +292,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           }}
           onKeyDown={onKey}
           onPaste={(e) => {
+            if (!caps.images) return;
             const pasted = pictures(e.clipboardData.files);
             if (!pasted.length) return;
             e.preventDefault();
             addFiles(pasted);
           }}
         />
-        <input
+        {caps.images && <input
           ref={picker}
           type="file"
           accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
@@ -268,14 +309,18 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
             addFiles(pictures(e.target.files ?? []));
             e.target.value = "";
           }}
-        />
+        />}
         <div className="composer-row">
-          <button type="button" className="chip" onClick={() => picker.current?.click()} disabled={!!disabled} title="Attach images (or paste or drop them in the message)" aria-label="Attach images">
-            <ImageIcon size={14} />
-          </button>
-          <button type="button" className="chip" onClick={props.onToggleAgent} disabled={!!disabled} title="Switch Nav between work and route planning (Tab on an empty message)">
-            <Crew id={agent} /> ▾
-          </button>
+          {caps.images && (
+            <button type="button" className="chip" onClick={() => picker.current?.click()} disabled={!!disabled} title="Attach images (or paste or drop them in the message)" aria-label="Attach images">
+              <ImageIcon size={14} />
+            </button>
+          )}
+          {caps.agents && (
+            <button type="button" className="chip" onClick={props.onToggleAgent} disabled={!!disabled} title="Switch Nav between work and route planning (Tab on an empty message)">
+              <Crew id={agent} /> ▾
+            </button>
+          )}
           <button
             type="button"
             className="chip model"
@@ -287,16 +332,18 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer(prop
           >
             {modelLabel} ▾
           </button>
-          <button
-            type="button"
-            className="chip"
-            aria-pressed={delegate}
-            onClick={() => setDelegate(!delegate)}
-            disabled={!!disabled}
-            title="Ask Nav to do this work itself instead of guiding you through it"
-          >
-            Delegate
-          </button>
+          {caps.delegate && (
+            <button
+              type="button"
+              className="chip"
+              aria-pressed={delegate}
+              onClick={() => setDelegate(!delegate)}
+              disabled={!!disabled}
+              title="Ask Nav to do this work itself instead of guiding you through it"
+            >
+              Delegate
+            </button>
+          )}
           {context && (
             <span className={`ctx-meter ${level}`} title={`Estimate of the next request: ${tokens(context.estimate_total)} of a ${tokens(context.window)} window (input budget ${tokens(context.input_budget)}).`}>
               {tokens(context.estimate_total)} / {tokens(context.window)} · {context.percent}%

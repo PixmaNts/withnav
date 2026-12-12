@@ -11,8 +11,10 @@
 //!
 //! The request is the composition's contract, the agent's prompt with the host's `goal`, and
 //! one message carrying `data` as text that is not the Captain's. One model step, never
-//! continued nor retried. Only a finished answer is returned: within the deadline (preparation
-//! included), not truncated, not blank, and within the byte ceiling.
+//! continued nor retried, admitted like any work of the service (a closing service refuses it).
+//! A request over the model's input budget is refused before it is sent. Only a finished
+//! answer is returned: within the deadline (preparation included), not truncated, not blank,
+//! within the byte ceiling and, when the provider reports it, within the output limit.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -50,8 +52,12 @@ pub struct OneShotTurn<'a> {
 /// Why a turn gave no answer. None carries model or provider text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OneShotError {
+    /// The service is closing: no new work is admitted.
+    ShuttingDown,
     /// The agent, its model or its provider could not be prepared.
     Unprepared,
+    /// The request does not fit the model's input budget: nothing was sent.
+    TooLarge,
     TimedOut,
     Cancelled,
     /// The provider failed the request.
@@ -67,7 +73,9 @@ pub enum OneShotError {
 impl std::fmt::Display for OneShotError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::ShuttingDown => "the service is closing",
             Self::Unprepared => "the agent's model could not be prepared",
+            Self::TooLarge => "the request does not fit the model's input budget",
             Self::TimedOut => "the turn did not finish before its deadline",
             Self::Cancelled => "the turn was cancelled",
             Self::Provider => "the model provider failed the request",
@@ -106,6 +114,9 @@ impl Service {
         turn: &OneShotTurn<'_>,
         cancel: &CancellationToken,
     ) -> Result<String, OneShotError> {
+        // Admitted like a session start: a closing service refuses it, and its drain waits for
+        // it to end.
+        let _ticket = self.admit_work().map_err(|_| OneShotError::ShuttingDown)?;
         let prepared = self
             .prepare_session_kind(
                 turn.workspace,
@@ -143,7 +154,9 @@ impl Service {
         actor.compaction_writer = None;
         actor.compaction_decision = None;
         actor.attachment_loader = None;
-        actor.input_budget = None;
+        // The model's input budget as the session would have it: a request over it is refused
+        // before anything is sent, never compacted.
+        actor.input_budget = Some(prepared.limits.budget.input_budget);
         actor.watchdog_steps_left = None;
         actor.max_steps = 1;
         actor.max_tokens = Some(actor.max_tokens.map_or(turn.max_output_tokens, |max| {
@@ -170,6 +183,7 @@ impl Service {
         let message = match outcome {
             Ok(RunOutcome::Done(message)) if !asked_tool => message,
             Ok(RunOutcome::Interrupted) => return Err(OneShotError::Cancelled),
+            Ok(RunOutcome::NeedsCompaction { .. }) => return Err(OneShotError::TooLarge),
             Ok(_) => return Err(OneShotError::ToolCall),
             Err(error) => {
                 tracing::warn!(%error, agent = turn.agent, "a one-shot turn's request failed");
@@ -182,7 +196,14 @@ impl Service {
         if message.text.trim().is_empty() {
             return Err(OneShotError::Blank);
         }
-        if message.text.len() > turn.max_answer_bytes {
+        // Over the byte ceiling, or over the output limit by the provider's own count when it
+        // reports one.
+        if message.text.len() > turn.max_answer_bytes
+            || message
+                .usage
+                .as_ref()
+                .is_some_and(|usage| usage.completion_tokens > turn.max_output_tokens)
+        {
             return Err(OneShotError::TooLong);
         }
         Ok(message.text)

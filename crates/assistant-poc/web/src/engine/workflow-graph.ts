@@ -41,7 +41,13 @@ export const CARD_WIDTH = 220
 const COL_GAP = 64, ROW_GAP = 34, MARGIN = 32
 const CARD_HEIGHT = 112, PORT_HEIGHT = 23, INLET_Y = 14
 
-export function layoutGraph(graph: WorkflowGraph, steps: Map<string, ObjectValue>) {
+export type Point = { x: number; y: number }
+export type Positions = ReadonlyMap<string, Point>
+const LIMIT = 12_000
+const coordinate = (n: number) => Math.round(Math.min(LIMIT, Math.max(8, n)))
+export const cardPosition = ({ x, y }: Point): Point => ({ x: coordinate(x), y: coordinate(y) })
+
+export function layoutGraph(graph: WorkflowGraph, steps: Map<string, ObjectValue>, positions?: Positions) {
   const outgoing = new Map<string, GraphEdge[]>()
   const indegree = new Map(graph.nodes.map((node) => [node.id, 0]))
   const edges = graph.edges.filter(({ from, to }) => indegree.has(from) && indegree.has(to))
@@ -78,10 +84,13 @@ export function layoutGraph(graph: WorkflowGraph, steps: Map<string, ObjectValue
     return column.map((node) => {
       const result = { ...node, x: MARGIN + col * (CARD_WIDTH + COL_GAP), y }
       y += node.height + ROW_GAP
-      return result
+      const moved = positions?.get(node.id)
+      return moved ? { ...result, ...moved } : result
     })
   })
   const byId = new Map(nodes.map((node) => [node.id, node]))
+  const right = Math.max(0, ...nodes.map((node) => node.x + CARD_WIDTH))
+  const bottom = Math.max(MARGIN, ...nodes.map((node) => node.y + node.height))
   let rails = 0
   const wires = nodes.flatMap((node) => node.ports.flatMap((port, i) => {
     const to = port.to === undefined ? undefined : byId.get(port.to)
@@ -90,13 +99,21 @@ export function layoutGraph(graph: WorkflowGraph, steps: Map<string, ObjectValue
     const y1 = node.y + CARD_HEIGHT + PORT_HEIGHT * (i + 0.5), y2 = to.y + INLET_Y
     const half = COL_GAP / 2
     const m = `M ${x1} ${y1}`
-    if (x2 - x1 === COL_GAP) return [{ edge: port.edge, d: `${m} C ${x1 + half} ${y1} ${x2 - half} ${y2} ${x2} ${y2}` }]
+    if (x2 >= x1 && x2 - x1 <= COL_GAP) {
+      const bend = Math.max(12, (x2 - x1) / 2)
+      return [{ edge: port.edge, d: `${m} C ${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}` }]
+    }
     // A short branch can rejoin past an intervening card; route that wire below the cards.
-    const rail = height + MARGIN + 12 + 10 * rails++
-    return [{ edge: port.edge, d: `${m} C ${x1 + half} ${y1} ${x1 + half} ${y1} ${x1 + half} ${y1 + 12} V ${rail - 12} Q ${x1 + half} ${rail} ${x1 + half - 12 * Math.sign(x1 - x2)} ${rail} H ${x2 - half + 12 * Math.sign(x1 - x2)} Q ${x2 - half} ${rail} ${x2 - half} ${rail - 12} V ${y2 + 12} Q ${x2 - half} ${y2} ${x2} ${y2}` }]
+    const rail = bottom + 12 + 10 * rails++
+    const enter = Math.max(2, x2 - half)
+    const exit = x1 + half - 2
+    const corner = Math.sign(enter - exit) * 12
+    return [{ edge: port.edge, d: `${m} Q ${exit} ${y1} ${exit} ${y1 + 12} V ${rail - 12} Q ${exit} ${rail} ${exit + corner} ${rail} H ${enter - corner} Q ${enter} ${rail} ${enter} ${rail - 12} V ${y2 + 12} Q ${enter} ${y2} ${x2} ${y2}` }]
   }))
-  return { nodes, wires, width: Math.max(0, ...nodes.map((node) => node.x + CARD_WIDTH)) + MARGIN, height: height + 2 * MARGIN + 10 * rails }
+  return { nodes, wires, width: right + MARGIN, height: bottom + MARGIN + 10 * rails }
 }
+
+export type CanvasLayout = ReturnType<typeof layoutGraph>
 
 export function runTrace(graph: WorkflowGraph | undefined, workflow: WorkflowDetail, run: RunDetail | undefined) {
   if (!graph || !run || run.workflow_id !== workflow.id || run.definition_version === undefined || run.definition_version !== workflow.active_version) return

@@ -250,7 +250,7 @@ describe("a workflow's « Change it » link", () => {
     await open(`conversation/coordinator?workflow=${encodeURIComponent("factures/cantine")}`)
     const prompt = await waitFor(() => { const el = document.querySelector<HTMLElement>('[data-section="workflow-prompt"]'); expect(el).toBeTruthy(); return el! })
     expect(prompt.textContent).toContain("factures/cantine")
-    await waitFor(() => expect(textarea().value).toBe("Je voudrais modifier le workflow « factures/cantine » : "))
+    await waitFor(() => expect(textarea().value).toBe("À propos du workflow « factures/cantine » : "))
     expect(writes()).toEqual([])
   })
 
@@ -263,7 +263,7 @@ describe("a workflow's « Change it » link", () => {
     const prompt = await waitFor(() => { const el = document.querySelector<HTMLElement>('[data-section="workflow-prompt"]'); expect(el?.textContent).toContain("Votre texte en cours est gardé tel quel."); return el! })
     expect(textarea().value).toBe("Mon brouillon")
     fireEvent.click(within(prompt).getByRole("button", { name: "Ajouter la référence" }))
-    await waitFor(() => expect(textarea().value).toBe("Mon brouillon Je voudrais modifier le workflow « matin » : "))
+    await waitFor(() => expect(textarea().value).toBe("Mon brouillon À propos du workflow « matin » : "))
     expect(writes()).toEqual([])
   })
 })

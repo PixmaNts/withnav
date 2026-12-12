@@ -360,10 +360,10 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
 }
 
 /** The request a « Change it » link prepares: the workflow by its id, for the owner to finish and send. */
-export const workflowDraft = (workflow: string) => `Je voudrais modifier le workflow « ${workflow} » : `
+export const workflowDraft = (workflow: string) => `À propos du workflow « ${workflow} » : `
 
 /**
- * Opened from a workflow's « Change it » link (`#conversation/coordinator?workflow=<id>`): says which workflow the
+ * Opened from a workflow's Coordinator link (`#conversation/coordinator?workflow=<id>`): says which workflow the
  * conversation is about and prepares the message in the composer, once, only while the composer is empty. Text the
  * owner already typed is never replaced: the prepared words can then be inserted after it by hand. Nothing is sent.
  */
@@ -383,7 +383,7 @@ function WorkflowPrompt({ workflow, composer, host }: { workflow: string; compos
       <FlowArrowIcon aria-hidden className="size-4 shrink-0 text-accent-text" />
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
         À propos du workflow <code className="font-mono">{workflow}</code>.{" "}
-        {state === "kept" ? "Votre texte en cours est gardé tel quel." : state === "filled" ? "Le message est préparé ; complétez-le puis envoyez-le vous-même." : "Décrivez le changement souhaité dans votre message."}
+        {state === "kept" ? "Votre texte en cours est gardé tel quel." : state === "filled" ? "Le message est préparé ; complétez-le puis envoyez-le vous-même." : "Ajoutez votre question à votre message."}
       </span>
       {state === "kept" && (
         <Button size="sm" variant="outline" data-action="workflow-insert" onClick={() => { composer.current?.fill(`${typed()}${typed() ? " " : ""}${workflowDraft(workflow)}`); setState("filled") }}>

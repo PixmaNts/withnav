@@ -1,9 +1,9 @@
-import { useMemo } from "react"
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react"
 import { BellIcon, CheckIcon, ClockIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlusIcon, QuestionIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
 import type { GraphNode, RunDetail } from "./api"
-import { CARD_WIDTH, layoutGraph, objectValue, type ObjectValue, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { CARD_WIDTH, cardPosition, layoutGraph, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 
 const KINDS = new Map([
   ["trigger", { label: "Déclencheur", icon: LightningIcon, tone: "text-info", idle: "Démarre l’exécution" }],
@@ -43,11 +43,89 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
   return node.kind === "trigger" ? "Événement reçu" : "Étape enregistrée"
 }
 
-export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, zoom, trace, run }: {
+type Drag = { id: string; pointer: number; start: Point; client: Point; offset: Point; point?: Point }
+const DRAG_THRESHOLD = 5
+const EDGE = 32
+const edgeScroll = (n: number, size: number) => n < EDGE ? -Math.ceil(Math.min(18, (EDGE - n) / 2))
+  : n > size - EDGE ? Math.ceil(Math.min(18, (n - size + EDGE) / 2)) : 0
+const arrowDelta = new Map([["ArrowLeft", [-1, 0]], ["ArrowRight", [1, 0]], ["ArrowUp", [0, -1]], ["ArrowDown", [0, 1]]])
+
+export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, zoom, trace, run, layout, positions, move, viewport, movable }: {
   id: string; graph: WorkflowGraph; steps: Map<string, ObjectValue>; persona?: string; selected: string | null
   onSelect: (node: string) => void; zoom: number; trace: RunTrace; run?: RunDetail
+  layout: CanvasLayout; positions: Positions; move: (id: string, point: Point) => void; viewport: RefObject<HTMLDivElement | null>; movable: boolean
 }) {
-  const { nodes, wires, width, height } = useMemo(() => layoutGraph(graph, steps), [graph, steps])
+  const drag = useRef<Drag | null>(null)
+  const frame = useRef(0)
+  const revealFrame = useRef(0)
+  const suppressClick = useRef(false)
+  const [preview, setPreview] = useState<{ id: string; point: Point }>()
+  useEffect(() => () => { cancelAnimationFrame(frame.current); cancelAnimationFrame(revealFrame.current) }, [])
+  const place = (active: Drag, scroll = false) => {
+    const element = viewport.current
+    if (!element) return
+    const rect = element.getBoundingClientRect()
+    const x = active.client.x - rect.left, y = active.client.y - rect.top
+    if (scroll) {
+      element.scrollLeft += edgeScroll(x, element.clientWidth)
+      element.scrollTop += edgeScroll(y, element.clientHeight)
+    }
+    const point = cardPosition({
+      x: (element.scrollLeft + Math.min(element.clientWidth, Math.max(0, x))) / zoom - active.offset.x,
+      y: (element.scrollTop + Math.min(element.clientHeight, Math.max(0, y))) / zoom - active.offset.y,
+    })
+    if (point.x === active.point?.x && point.y === active.point.y) return
+    active.point = point
+    setPreview({ id: active.id, point })
+  }
+  const loop = () => {
+    if (!drag.current?.point) return
+    place(drag.current, true)
+    frame.current = requestAnimationFrame(loop)
+  }
+  const start = (event: PointerEvent<HTMLButtonElement>, node: Point & { id: string }) => {
+    if (!movable || event.button !== 0 || event.isPrimary === false || drag.current || !viewport.current) return
+    const view = viewport.current
+    const rect = view.getBoundingClientRect()
+    const client = { x: event.clientX, y: event.clientY }
+    suppressClick.current = false
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    drag.current = { id: node.id, pointer: event.pointerId, start: client, client, offset: {
+      x: (client.x - rect.left + view.scrollLeft) / zoom - node.x,
+      y: (client.y - rect.top + view.scrollTop) / zoom - node.y,
+    } }
+  }
+  const track = (event: PointerEvent<HTMLButtonElement>) => {
+    const active = drag.current
+    if (!active || event.pointerId !== active.pointer) return
+    active.client = { x: event.clientX, y: event.clientY }
+    if (!active.point && Math.hypot(active.client.x - active.start.x, active.client.y - active.start.y) < DRAG_THRESHOLD) return
+    const began = !active.point
+    place(active)
+    if (began) frame.current = requestAnimationFrame(loop)
+  }
+  const end = (event: PointerEvent<HTMLButtonElement>, commit: boolean) => {
+    const active = drag.current
+    if (!active || event.pointerId !== active.pointer) return
+    if (commit && active.point) track(event)
+    drag.current = null
+    cancelAnimationFrame(frame.current)
+    suppressClick.current = !!active.point
+    if (active.point && commit) move(active.id, active.point)
+    setPreview(undefined)
+  }
+  const moveWithKeys = (event: KeyboardEvent<HTMLButtonElement>, node: Point & { id: string }) => {
+    const delta = arrowDelta.get(event.key)
+    if (!movable || !delta || drag.current || event.altKey || event.ctrlKey || event.metaKey) return
+    event.preventDefault()
+    event.stopPropagation()
+    const step = event.shiftKey ? 2 : 16
+    move(node.id, cardPosition({ x: node.x + delta[0] * step, y: node.y + delta[1] * step }))
+    const element = event.currentTarget
+    cancelAnimationFrame(revealFrame.current)
+    revealFrame.current = requestAnimationFrame(() => element.scrollIntoView?.({ block: "nearest", inline: "nearest" }))
+  }
+  const { nodes, wires, width, height } = preview ? layoutGraph(graph, steps, new Map(positions).set(preview.id, preview.point)) : layout
   return (
     <div className="wf-plane" data-graph-width={width} data-graph-height={height} style={{ width: Math.ceil(width * zoom), height: Math.ceil(height * zoom) }}>
       <div aria-label={`Graphe de ${id}`} className="wf-world" style={{ width, height, transform: `scale(${zoom})` }}>
@@ -65,7 +143,13 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
           return (
             <button key={node.id} type="button" aria-pressed={selected === node.id} aria-label={`${kind.label} : ${title}${status ? `. ${status}` : ""}`}
               data-node-id={node.id} data-node-kind={node.kind} data-trace={last ? "last" : reached ? "reached" : trace ? "off" : undefined}
-              onClick={() => onSelect(node.id)} className="wf-node" style={{ left: node.x, top: node.y, width: CARD_WIDTH, height: node.height }}>
+              aria-describedby={movable ? "wf-move-help" : undefined}
+              data-movable={movable} data-dragging={preview?.id === node.id}
+              onPointerDown={(event) => start(event, node)} onPointerMove={track}
+              onPointerUp={(event) => end(event, true)} onPointerCancel={(event) => end(event, false)} onLostPointerCapture={(event) => end(event, false)}
+              onKeyDown={(event) => moveWithKeys(event, node)}
+              onClick={(event) => { if (!suppressClick.current || event.detail === 0) onSelect(node.id); suppressClick.current = false }}
+              className="wf-node" style={{ left: node.x, top: node.y, width: CARD_WIDTH, height: node.height }}>
               {node.incoming && <span aria-hidden className="wf-inlet" />}
               <span className="wf-node-header">
                 <span className={cn("wf-kind", kind.tone)}><kind.icon aria-hidden />{kind.label}</span>

@@ -850,7 +850,7 @@ describe("engine host", () => {
     const graph = screen.getByRole("list", { name: "Graphe de demo-releve-matin" })
     expect(within(graph).getByRole("button", { name: "Déclencheur : demo.reading@1" })).toBeTruthy()
     expect(within(graph).getByRole("button", { name: "Sortie : morning_check" })).toBeTruthy()
-    expect(screen.getByRole("link", { name: "Modifier avec le Coordinateur" }).getAttribute("href")).toBe("#conversation/coordinator?workflow=demo-releve-matin")
+    expect(screen.getByRole("link", { name: "En parler au Coordinateur" }).getAttribute("href")).toBe("#conversation/coordinator?workflow=demo-releve-matin")
     expect(calls.every((c) => c.method === "GET" || c.path === "/api/v1/pair/exchange")).toBe(true)
   })
 
@@ -897,6 +897,74 @@ describe("engine host", () => {
     fireEvent.click(await within(history).findByRole("button", { name: "Afficher sur le canevas" }))
     expect(await screen.findByText(/Ce chemin ne peut pas être affiché/)).toBeTruthy()
     expect(document.querySelector('[data-node-id="morning_check"]')?.getAttribute("data-trace")).toBeNull()
+  })
+
+  it("moves only the canvas layout: threshold, fitted zoom, scroll, keyboard, reload and reset", async () => {
+    localStorage.clear()
+    try {
+      serve(engineHost({ paired: true }))
+      await open("workflows/demo-releve-matin")
+      const showCanvas = async () => fireEvent.click(await screen.findByRole("tab", { name: "Canevas" }))
+      await showCanvas()
+      const canvas = screen.getByRole("region", { name: "Canevas du workflow" })
+      const node = () => document.querySelector<HTMLButtonElement>('[data-node-id="morning_check"]')!
+      const wire = canvas.querySelector('[data-edge-to="morning_check"]')!
+      const original = wire.getAttribute("d")
+      const x = () => parseInt(node().style.left, 10)
+      const initial = x()
+      const captured = vi.fn()
+      node().setPointerCapture = captured
+      Object.defineProperties(canvas, { clientWidth: { value: 289 }, clientHeight: { value: 400 } })
+      fireEvent.click(screen.getByRole("button", { name: "Ajuster le canevas au panneau" }))
+      expect(screen.getByLabelText("Niveau de zoom").textContent).toBe("50 %")
+      fireEvent.change(screen.getByLabelText("Afficher une exécution"), { target: { value: "event:1:demo-releve-matin" } })
+      await waitFor(() => expect(wire.getAttribute("data-trace")).toBe("taken"))
+      const pointer = (name: string, clientX: number) => fireEvent(node(), Object.assign(new Event(name, { bubbles: true }), { pointerId: 7, pointerType: "pen", button: 0, isPrimary: true, clientX, clientY: 40 }))
+      pointer("pointerdown", 180)
+      pointer("pointermove", 183)
+      pointer("pointerup", 183)
+      fireEvent.click(node(), { detail: 1 })
+      expect(captured).toHaveBeenCalledWith(7)
+      expect(node().getAttribute("aria-pressed")).toBe("true")
+      expect(x()).toBe(initial)
+
+      pointer("pointerdown", 180)
+      pointer("pointermove", 200)
+      expect(x()).toBe(initial + 40)
+      pointer("pointercancel", 200)
+      expect(x()).toBe(initial)
+      expect(localStorage.length).toBe(0)
+
+      pointer("pointerdown", 180)
+      canvas.scrollLeft = 10
+      pointer("pointermove", 210)
+      expect(x()).toBe(initial + 80)
+      expect(node().dataset.dragging).toBe("true")
+      expect(wire.getAttribute("d")).not.toBe(original)
+      expect(wire.getAttribute("data-trace")).toBe("taken")
+      expect(localStorage.length).toBe(0)
+      pointer("pointerup", 210)
+      fireEvent.click(node(), { detail: 1 })
+      expect(node().getAttribute("aria-pressed")).toBe("true")
+      fireEvent.keyDown(canvas, { key: "ArrowRight" })
+      expect(x()).toBe(initial + 80)
+      fireEvent.keyDown(node(), { key: "ArrowRight", shiftKey: true })
+      expect(x()).toBe(initial + 82)
+      expect(localStorage.length).toBe(1)
+      const saved = localStorage.getItem(localStorage.key(0)!)!
+      expect(JSON.parse(saved)).toEqual([["morning_check", { x: initial + 82, y: parseInt(node().style.top, 10) }]])
+
+      cleanup()
+      await open("workflows/demo-releve-matin")
+      await showCanvas()
+      expect(x()).toBe(initial + 82)
+      const zoom = screen.getByLabelText("Niveau de zoom").textContent
+      fireEvent.click(screen.getByRole("button", { name: "Réinitialiser les positions" }))
+      expect(x()).toBe(initial)
+      expect(screen.getByLabelText("Niveau de zoom").textContent).toBe(zoom)
+      expect(localStorage.length).toBe(0)
+      expect(calls.every((c) => c.method === "GET")).toBe(true)
+    } finally { localStorage.clear() }
   })
 
   it("shows a workflow's own runs, each opening its path, outputs and effects", async () => {

@@ -103,6 +103,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 14,
         sql: include_str!("timer.sql"),
     },
+    Migration {
+        version: 15,
+        sql: include_str!("mission.sql"),
+    },
 ];
 
 pub(super) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), MigrationError> {

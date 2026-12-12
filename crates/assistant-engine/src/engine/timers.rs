@@ -84,6 +84,51 @@ fn minutes(path: &str, value: u64, errors: &mut Vec<Diagnostic>) -> i64 {
     i64::try_from(value * 60_000).unwrap_or(i64::MAX)
 }
 
+/// When something set `in_minutes` from `now` or `at`, then every `every_minutes`, first
+/// comes due, and its interval in milliseconds: the timing rules timers and scheduled missions
+/// share. `every_minutes` alone first comes due one interval from now. A refused field adds its
+/// diagnostic to `errors`.
+pub(super) fn schedule(
+    in_minutes: Option<u64>,
+    at: Option<&str>,
+    every_minutes: Option<u64>,
+    now: i64,
+    errors: &mut Vec<Diagnostic>,
+) -> (i64, Option<i64>) {
+    let interval = every_minutes.map(|every| minutes("every_minutes", every, errors));
+    let first = match (in_minutes, at, interval) {
+        (Some(delay), None, _) => now.saturating_add(minutes("in_minutes", delay, errors)),
+        (None, Some(at), _) => match OffsetDateTime::parse(at, &Rfc3339) {
+            Ok(at) => {
+                let at = i64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(0);
+                if at <= now {
+                    errors.push(invalid("at", "in the past: give a later instant"));
+                } else if at - now > i64::try_from(MAX_MINUTES * 60_000).unwrap_or(i64::MAX) {
+                    errors.push(invalid("at", "more than a year from now"));
+                }
+                at
+            }
+            Err(_) => {
+                errors.push(invalid("at", "expected an RFC 3339 instant"));
+                0
+            }
+        },
+        (None, None, Some(interval)) => now.saturating_add(interval),
+        (None, None, None) => {
+            errors.push(invalid(
+                "in_minutes",
+                "give in_minutes, at, or every_minutes alone",
+            ));
+            0
+        }
+        (Some(_), Some(_), _) => {
+            errors.push(invalid("at", "give in_minutes or at, not both"));
+            0
+        }
+    };
+    (first, interval)
+}
+
 impl Engine {
     /// Sets `timer` for `creator`.
     ///
@@ -104,39 +149,13 @@ impl Engine {
                 &format!("between 1 and {MAX_LABEL} characters"),
             ));
         }
-        let interval = timer
-            .every_minutes
-            .map(|every| minutes("every_minutes", every, &mut errors));
-        let first = match (timer.in_minutes, timer.at.as_deref(), interval) {
-            (Some(delay), None, _) => now.saturating_add(minutes("in_minutes", delay, &mut errors)),
-            (None, Some(at), _) => match OffsetDateTime::parse(at, &Rfc3339) {
-                Ok(at) => {
-                    let at = i64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(0);
-                    if at <= now {
-                        errors.push(invalid("at", "in the past: give a later instant"));
-                    } else if at - now > i64::try_from(MAX_MINUTES * 60_000).unwrap_or(i64::MAX) {
-                        errors.push(invalid("at", "more than a year from now"));
-                    }
-                    at
-                }
-                Err(_) => {
-                    errors.push(invalid("at", "expected an RFC 3339 instant"));
-                    0
-                }
-            },
-            (None, None, Some(interval)) => now.saturating_add(interval),
-            (None, None, None) => {
-                errors.push(invalid(
-                    "in_minutes",
-                    "give in_minutes, at, or every_minutes alone",
-                ));
-                0
-            }
-            (Some(_), Some(_), _) => {
-                errors.push(invalid("at", "give in_minutes or at, not both"));
-                0
-            }
-        };
+        let (first, interval) = schedule(
+            timer.in_minutes,
+            timer.at.as_deref(),
+            timer.every_minutes,
+            now,
+            &mut errors,
+        );
         let (persona, conversation) = match creator {
             TimerCreator::Owner => (None, None),
             TimerCreator::Persona { id, conversation } => {

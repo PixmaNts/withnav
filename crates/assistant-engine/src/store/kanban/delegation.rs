@@ -30,6 +30,48 @@ pub(crate) struct DelegationClose {
     pub block_reason: Option<String>,
 }
 
+/// Starts the `todo` task `task_id`, assigned to a persona, under `session_id`'s lock from
+/// `now` for `lease_ms`, in `tx`: the dispatcher's transition, taken for one turn the host runs
+/// now. Returns the lock's generation, or `None` when the task is not a persona's task to do.
+pub(in crate::store) fn start_locked(
+    tx: &Transaction<'_>,
+    task_id: &str,
+    session_id: &str,
+    now: i64,
+    lease_ms: i64,
+) -> rusqlite::Result<Option<u64>> {
+    let expiry = now
+        .checked_add(lease_ms)
+        .filter(|_| lease_ms > 0 && !session_id.is_empty())
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    if !may_transition(Actor::Dispatcher, TaskState::Todo, TaskState::Running) {
+        return Ok(None);
+    }
+    let row: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT last_lock_generation, revision FROM task WHERE id=?1 AND state='todo' AND kind='task' AND assignee_kind='persona'",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((generation, revision)) = row else {
+        return Ok(None);
+    };
+    let generation = u64::try_from(generation)
+        .ok()
+        .and_then(|g| crate::run::next_generation(g).ok())
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let stored = i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let next = revision
+        .checked_add(1)
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let changed = tx.execute(
+        "UPDATE task SET state='running',lock_owner=?1,lock_expiry=?2,last_lock_generation=?3,revision=?4 WHERE id=?5 AND state='todo' AND revision=?6",
+        params![lock_owner(session_id), expiry, stored, next, task_id, revision],
+    )?;
+    Ok((changed == 1).then_some(generation))
+}
+
 impl Store {
     /// Starts the `todo` task `task_id`, assigned to a persona, under `session_id`'s lock for
     /// `lease_ms`: the dispatcher's transition, taken for one turn the host runs now. Returns
@@ -43,34 +85,7 @@ impl Store {
     ) -> Result<Option<u64>, StoreError> {
         self.write(move |tx| {
             let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let expiry = now
-                .checked_add(lease_ms)
-                .filter(|_| lease_ms > 0 && !session_id.is_empty())
-                .ok_or(rusqlite::Error::InvalidQuery)?;
-            if !may_transition(Actor::Dispatcher, TaskState::Todo, TaskState::Running) {
-                return Ok(None);
-            }
-            let row: Option<(i64, i64)> = tx
-                .query_row(
-                    "SELECT last_lock_generation, revision FROM task WHERE id=?1 AND state='todo' AND kind='task' AND assignee_kind='persona'",
-                    [&task_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((generation, revision)) = row else {
-                return Ok(None);
-            };
-            let generation = u64::try_from(generation)
-                .ok()
-                .and_then(|g| crate::run::next_generation(g).ok())
-                .ok_or(rusqlite::Error::InvalidQuery)?;
-            let stored = i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let next = revision.checked_add(1).ok_or(rusqlite::Error::InvalidQuery)?;
-            let changed = tx.execute(
-                "UPDATE task SET state='running',lock_owner=?1,lock_expiry=?2,last_lock_generation=?3,revision=?4 WHERE id=?5 AND state='todo' AND revision=?6",
-                params![lock_owner(&session_id), expiry, stored, next, task_id, revision],
-            )?;
-            Ok((changed == 1).then_some(generation))
+            start_locked(tx, &task_id, &session_id, now, lease_ms)
         })
         .await
     }

@@ -29,6 +29,7 @@ use crate::store::{
 
 mod definitions;
 mod delegation;
+mod missions;
 mod runs;
 mod tasks;
 mod timers;
@@ -36,6 +37,7 @@ mod workflows;
 
 pub use definitions::{CardAnswered, MAX_DEFINITION_BYTES, Proposal};
 pub use delegation::{DelegatedTask, DelegationEnd};
+pub use missions::{ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use runs::InvoiceSubmitted;
 pub use tasks::{Edit, Finish, NewTask, TaskEdit, local_today};
 pub use timers::{
@@ -110,6 +112,9 @@ pub struct Engine {
     personas: Arc<RwLock<Vec<String>>>,
     /// Woken when a timer is created or cancelled, so the timer worker waits for the right one.
     timers: Arc<tokio::sync::Notify>,
+    /// Woken when a mission is created or stopped, so the host's mission worker waits for the
+    /// right one.
+    missions: Arc<tokio::sync::Notify>,
 }
 
 impl Engine {
@@ -133,6 +138,7 @@ impl Engine {
             },
             personas: Arc::new(RwLock::new(Vec::new())),
             timers: Arc::new(tokio::sync::Notify::new()),
+            missions: Arc::new(tokio::sync::Notify::new()),
         })
     }
 

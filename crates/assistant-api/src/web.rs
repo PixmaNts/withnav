@@ -90,6 +90,42 @@ pub struct TimerItem {
     pub created_at: String,
 }
 
+/// A mission the owner scheduled: at each deadline the host runs one turn of `persona` on
+/// `goal`, unattended, tracked by a task of category `mission` (the owner's, assigned to the
+/// persona). Unlike a timer, each firing spends a model turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionItem {
+    pub id: String,
+    pub persona: String,
+    pub title: String,
+    pub goal: String,
+    /// `once` or `every`.
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub every_minutes: Option<u64>,
+    /// When it fires next; absent once it is done or stopped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_due_at: Option<String>,
+    /// `active`, `done` (a one-shot that fired) or `stopped`.
+    pub state: String,
+    pub created_at: String,
+    /// When it last fired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_fired_at: Option<String>,
+    /// The task of its last firing; its outcome and evidence are the task's
+    /// (`GET /api/v1/tasks/{id}`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_task: Option<MissionTask>,
+}
+
+/// The task of a mission's last firing, as the mission list shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissionTask {
+    pub id: String,
+    /// The task's state: `running`, `done`, `blocked`, `failure` or `cancelled`.
+    pub state: String,
+}
+
 /// A timer's firing the owner reads in Aujourd'hui or in the conversation it came from. A
 /// further firing of the same timer while this one is unread is counted here (`occurrences`)
 /// instead of a second notice.

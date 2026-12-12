@@ -4,8 +4,8 @@ import { DEFAULT_PERSONA } from "./persona"
 /**
  * The conversation the owner is in, apart from the screen shown. On the Conversation screen it is the hash
  * (`#conversation/<persona>[/<id>][?workflow=<id>]`); elsewhere the docked chat keeps showing it, and a thread picked
- * or created in the dock changes it here without touching the hash, so the screen beside never moves. Kept for this
- * tab (sessionStorage), so a reload finds it again.
+ * or created in the dock changes it here without touching the hash, so the screen beside never moves. Only the
+ * persona and thread IDs are copied into the current browser history entry, so a reload finds them again.
  */
 export type Thread = { persona: string; id: string | null }
 /** The Conversation screen's route, with the workflow a « Change it » link names, if any. */
@@ -32,7 +32,7 @@ export const threadHref = (t: Thread) => `#conversation/${encodeURIComponent(t.p
 
 function stored(): Thread {
   try {
-    const v: unknown = JSON.parse(sessionStorage.getItem(KEY) ?? "null")
+    const v: unknown = history.state?.[KEY]
     if (v && typeof v === "object") {
       const { persona, id } = v as Record<string, unknown>
       if (typeof persona === "string" && PERSONA.test(persona) && (id === null || (typeof id === "string" && ID.test(id)))) return { persona, id }
@@ -50,26 +50,23 @@ function current(): Thread {
   return thread
 }
 function remember(next: Thread) {
-  try { sessionStorage.setItem(KEY, JSON.stringify(next)) } catch { /* kept for this page only */ }
+  try { history.replaceState({ ...history.state, [KEY]: next }, "") } catch { /* kept for this page only */ }
 }
 function set(next: Thread) {
   const now = current()
   if (now.persona === next.persona && now.id === next.id) return
   thread = next
-  remember(next)
   listeners.forEach((l) => l())
 }
 
-// The Conversation screen's hash is the thread: following it keeps the dock on the same conversation afterwards.
+// Explicit conversation links win. Other hash routes get a copy of the current selection because the browser may
+// create a fresh history entry for the hash change (with no state to restore on reload).
 export function useFollowConversation() {
   useEffect(() => {
     const follow = () => {
       const r = parseConversation(location.hash)
-      if (r) {
-        const next = { persona: r.persona, id: r.id }
-        set(next)
-        remember(next)
-      }
+      if (r) set({ persona: r.persona, id: r.id })
+      remember(current())
     }
     follow()
     window.addEventListener("hashchange", follow)
@@ -97,7 +94,7 @@ export const threadNow = (docked: boolean): Thread => (docked ? current() : pars
  * does), in the dock in place, the screen beside left as it is.
  */
 export function goThread(t: Thread, { docked, replace = false }: { docked: boolean; replace?: boolean }) {
-  if (docked) { set(t); return }
+  if (docked) { set(t); remember(t); return }
   const hash = threadHref(t)
   if (!replace) { location.hash = hash; return }
   history.replaceState(history.state, "", hash)

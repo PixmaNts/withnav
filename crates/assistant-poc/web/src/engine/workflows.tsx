@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { ArrowClockwiseIcon, ArrowRightIcon, CaretRightIcon, ChatCircleIcon, CloudSlashIcon, FlowArrowIcon, LightningIcon, MinusIcon, PlusIcon } from "@phosphor-icons/react"
+import { ArrowClockwiseIcon, ArrowRightIcon, CaretRightIcon, ChatCircleIcon, ClockIcon, CloudSlashIcon, FlowArrowIcon, LightningIcon, MinusIcon, PlusIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
@@ -13,7 +13,7 @@ import {
   type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
-import { AGENT_LIMITS, AgentAskFacts, McpCallFacts, TOOL_LIMITS } from "./cards"
+import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, McpCallFacts, TOOL_LIMITS } from "./cards"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import "./workflows.css"
@@ -109,7 +109,7 @@ const workflowHref = (id: string) => `#workflows/${encodeURIComponent(id)}`
 const coordinatorHref = (id: string) => `#conversation/coordinator?workflow=${encodeURIComponent(id)}`
 
 /** What starts a workflow, from its subscriptions. */
-const triggerFr = (w: WorkflowItem) => w.subscriptions.length === 0 ? "Aucun événement abonné"
+const triggerFr = (w: WorkflowItem) => w.clock ? `Une fois, à ${w.clock.at}` : w.subscriptions.length === 0 ? "Aucun événement abonné"
   : w.subscriptions.map((s) => `${s.kind}@${s.version}`).join(" · ")
 
 const takesInvoices = (w: WorkflowItem) =>
@@ -164,6 +164,28 @@ const RUN_STATE: Record<string, string> = {
   held: "Retenue", queued: "En file", running: "En cours", waiting: "En attente", succeeded: "Réussie", failed: "Échouée",
   timed_out: "Délai dépassé", stopped: "Arrêtée", cancelled: "Annulée",
 }
+/** A clock workflow is read again at the page's usual pace until its one run has ended (app.tsx POLL_MS). */
+const CLOCK_POLL_MS = 30_000
+const UNFINISHED = ["held", "queued", "running", "waiting"]
+
+/** Where a clock workflow's one start stands, with its run when it exists. */
+export function ClockStatus({ workflow: w, show }: { workflow: WorkflowItem; show: (run: string) => void }) {
+  const clock = w.clock!
+  const at = <time data-clock-at dateTime={clock.at} className="font-mono">{clock.at}</time>
+  return (
+    <p data-clock-state={clock.state} className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-meta [overflow-wrap:anywhere]">
+      <ClockIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      {clock.state === "scheduled" ? <span>Prévu une fois, à {at}.{w.state !== "enabled" && " Tant que le workflow est désactivé, l’instant attend sa réactivation, sans être annulé."}</span>
+        : clock.state === "due" ? <span>Instant passé ({at}), pas encore parti : il partira une seule fois dès que l’assistant tourne, que le workflow est actif et que son persona n’est pas en pause.</span>
+          : clock.state === "started" ? <>
+            <span>Parti une fois, pour l’instant {at}</span>
+            {clock.run_state && <Pill tone={runTone(clock.run_state)}>{RUN_STATE[clock.run_state] ?? clock.run_state}</Pill>}
+            {clock.run_id && <button type="button" data-action="clock-run" data-run-id={clock.run_id} className="text-info underline underline-offset-2" onClick={() => show(clock.run_id!)}>Afficher l’exécution</button>}
+          </> : <span>{clock.state} · {at}</span>}
+    </p>
+  )
+}
+
 const runTone = (s: string) => (s === "succeeded" ? "ok" : s === "failed" || s === "timed_out" ? "bad" : "muted")
 
 const dateFr = (iso: string | undefined) => {
@@ -247,6 +269,14 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
     canvas.current.scrollTo?.({ top: 0, left: 0 })
   }
   const invoices = takesInvoices(w)
+  const showRun = (id: string) => { setRunId(id); setView("canvas") }
+  // A clock workflow changes on its own: read it, its runs and the shown run again until its one run has ended.
+  const live = !!w.clock && (w.clock.state !== "started" || !w.clock.run_state || UNFINISHED.includes(w.clock.run_state))
+  useEffect(() => {
+    if (!live) return
+    const timer = setInterval(() => { refresh(); void readHistory(true); if (runId) void readRun(true) }, CLOCK_POLL_MS)
+    return () => clearInterval(timer)
+  }, [live, refresh, readHistory, readRun, runId])
   return (
     <>
       <article aria-labelledby="wf-title" data-workflow-detail={w.id} className="wf-main">
@@ -259,6 +289,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
               {persona && <span className="inline-flex text-meta text-muted-foreground"><PersonaMark persona={persona} /></span>}
             </div>
             <p className="mt-1 mb-0 flex items-center gap-1.5 text-meta text-muted-foreground [overflow-wrap:anywhere]"><LightningIcon aria-hidden className="size-3.5 shrink-0" />{triggerFr(w)}</p>
+            {w.clock && <ClockStatus workflow={w} show={showRun} />}
             {w.failure_streak > 0 && <p className="m-0 text-meta text-destructive">{w.failure_streak} échec(s) consécutif(s) ; au troisième, le workflow est invalidé.</p>}
           </div>
           <ChangeLink id={w.id} />
@@ -327,7 +358,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
       </article>
       <aside ref={inspector} aria-label="Inspecteur du workflow" tabIndex={-1} className="wf-inspector" data-section="workflow-inspector">
         <Inspector workflow={w} definition={definition} persona={persona} steps={steps} places={places} selected={selected} onSelect={selectNode}
-          clear={clearSelection} trace={trace} run={run} latestRun={latestRun} />
+          clear={clearSelection} trace={trace} run={run} latestRun={latestRun} onShowRun={showRun} />
         {invoices && <div className="wf-invoice"><InvoiceForm workflow={w.id} onSent={() => { refresh(); void readHistory(true); if (runId) void readRun(true) }} onSignedOut={onSignedOut} /></div>}
       </aside>
     </>
@@ -386,9 +417,10 @@ const EFFECT_STATE: Record<string, string> = {
 const effectWords = (kind: string | undefined, effect: RunDetail["effects"][number]) =>
   kind === "tool" ? `${TOOL_EFFECT[effect.state] ?? effect.state}${effect.attempt > 1 ? ` (tentative ${effect.attempt})` : ""}` : `${effect.class} · ${EFFECT_STATE[effect.state] ?? effect.state}`
 
-function Inspector({ workflow: w, definition, steps, places, persona, selected, onSelect, clear, trace, run, latestRun }: {
+function Inspector({ workflow: w, definition, steps, places, persona, selected, onSelect, clear, trace, run, latestRun, onShowRun }: {
   workflow: WorkflowDetail; definition?: ObjectValue; steps: Map<string, ObjectValue>; places: Map<string, Place>; persona?: string; selected: string | null
   onSelect: (id: string, toggle?: boolean) => void; clear: () => void; trace: RunTrace; run?: RunDetail; latestRun?: RunItem
+  onShowRun: (run: string) => void
 }) {
   const node = w.graph?.nodes.find((item) => item.id === selected)
   const step = node && steps.get(node.id)
@@ -419,7 +451,12 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
           <h2 className="m-0 font-heading text-base font-semibold">{nodeTitle(node)}</h2>
           <p className="m-0 text-muted-foreground">{nodeDescription(node, step)}</p>
           <Part title="Réglages">
-            {node.kind === "trigger" ? <Facts rows={[["Événements", triggerFr(w)]]} />
+            {node.kind === "trigger" && w.clock ? <div data-section="clock-settings" className="flex flex-col gap-2">
+                <Facts rows={[["Instant", <time data-clock-at dateTime={w.clock.at} className="font-mono">{w.clock.at}</time>], ["Événement", "clock.once@1"]]} />
+                <ClockStatus workflow={w} show={(id) => onShowRun(id)} />
+                <p className="m-0 text-muted-foreground">{CLOCK_LIMITS}</p>
+              </div>
+              : node.kind === "trigger" ? <Facts rows={[["Événements", triggerFr(w)]]} />
               : ask ? <div data-section="agent-settings" className="flex flex-col gap-2">
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Persona du workflow : <PersonaMark persona={persona} /></p>}
                 <AgentAskFacts ask={ask} />

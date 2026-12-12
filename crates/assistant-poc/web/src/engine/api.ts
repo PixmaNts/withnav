@@ -278,6 +278,20 @@ export type InvoiceProblem = { path: string; message: string }
 export const INVOICE_KIND = { kind: "demo.invoice", version: 1 }
 
 /** Whether the definition text a card shows subscribes to the sample invoices, read from its `subscribe` list. */
+/**
+ * The clock instant of a definition subscribed to `clock.once@1`, as written: undefined when it has no such
+ * subscription, null when it has one without a readable instant.
+ */
+export function clockAt(definition: string): string | null | undefined {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return undefined }
+  const subscribe = isObject(parsed) && Array.isArray(parsed.subscribe) ? parsed.subscribe : []
+  const clocks = subscribe.filter((s) => isObject(s) && s.event === CLOCK_KIND)
+  if (!clocks.length) return undefined
+  const at = isObject(clocks[0]) ? clocks[0].at : undefined
+  return clocks.length === 1 && typeof at === "string" && at.trim() ? at : null
+}
+
 export function subscribesToInvoices(definition: string): boolean {
   let parsed: unknown
   try { parsed = JSON.parse(definition) } catch { return false }
@@ -466,7 +480,7 @@ export function rightsCheck(c: EngineCard): RightsCheck {
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
   && c.change.base_version === undefined && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c)
+  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && clockAt(c.change.definition) !== null
 
 /** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */
 export function agentsReadable(c: EngineCard) {
@@ -496,7 +510,16 @@ export type WorkflowItem = {
   subscriptions: KindRef[]
   sentence?: string
   failure_streak: number
+  /** Its one clock instant, for a workflow subscribed to `clock.once@1`. */
+  clock?: ClockWake
 }
+/**
+ * When a clock workflow runs and where that stands. `at` is the instant as the approved version writes it, offset
+ * included. `due`: the instant has passed and no run exists yet (the host catches up, or the workflow or its persona
+ * is paused or disabled and it waits). `started`: its one run exists.
+ */
+export type ClockWake = { at: string; state: string; run_id?: string; run_state?: string }
+export const CLOCK_KIND = "clock.once@1"
 export type GraphNode = { id: string; kind: string; label: string }
 export type GraphEdge = { from: string; to: string; label?: string }
 export type WorkflowDetail = WorkflowItem & {
@@ -545,6 +568,8 @@ function workflowItem(v: unknown): WorkflowItem | null {
     id: v.id, state: v.state, mode: str(v.mode) ?? "", persona: str(v.persona), active_version: num(v.active_version),
     subscriptions: objects(v.subscriptions).map((s) => ({ kind: str(s.kind) ?? "", version: num(s.version) ?? 0 })),
     sentence: str(v.sentence), failure_streak: num(v.failure_streak) ?? 0,
+    clock: isObject(v.clock) && typeof v.clock.at === "string" && typeof v.clock.state === "string"
+      ? { at: v.clock.at, state: v.clock.state, run_id: str(v.clock.run_id), run_state: str(v.clock.run_state) } : undefined,
   }
 }
 

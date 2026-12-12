@@ -33,7 +33,8 @@ export function nodeTitle(node: GraphNode) {
 }
 
 export function nodeDescription(node: GraphNode, step: ObjectValue | undefined) {
-  if (node.kind === "trigger") return node.label ? "Événement auquel le workflow est abonné" : "Ne démarre pas sur un événement"
+  if (node.kind === "trigger") return node.label.startsWith("clock.once@1") ? "Horloge : une seule exécution à cet instant"
+    : node.label ? "Événement auquel le workflow est abonné" : "Ne démarre pas sur un événement"
   const question = objectValue(step?.[node.kind])?.question
   return typeof question === "string" ? question : node.label
 }
@@ -90,7 +91,8 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
     return taken ? `Branche prise : ${branchWords(node.kind, taken)}` : "Branche non visible dans le chemin enregistré"
   }
   if (node.kind === "agent") return "Réponse enregistrée"
-  return node.kind === "trigger" ? "Événement reçu" : "Étape enregistrée"
+  if (node.kind === "trigger") return node.label.startsWith("clock.once@1") ? "Instant atteint" : "Événement reçu"
+  return "Étape enregistrée"
 }
 
 type Drag = { id: string; pointer: number; start: Point; client: Point; offset: Point; point?: Point }

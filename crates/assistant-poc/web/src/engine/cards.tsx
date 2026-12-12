@@ -3,7 +3,7 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type AgentAsk, type CardChoice, type EngineCard, type McpCall } from "./api"
+import { EngineError, activatable, agentAsks, clockAt, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type AgentAsk, type CardChoice, type EngineCard, type McpCall } from "./api"
 import { PersonaMark } from "./workflow-canvas"
 
 /**
@@ -93,6 +93,23 @@ export function AgentAskFacts({ ask }: { ask: AgentAsk }) {
 /** What a persona step does and does not get, and what it may cost. */
 export const AGENT_LIMITS = "Le persona répond en un seul tour, avec son rôle et le modèle configuré pour lui au moment de l’exécution. Il ne reçoit ni outil, ni historique de vos conversations, ni faits mémorisés : seulement l’objectif et les données ci-dessus. Aucune conversation n’est créée. Les plafonds bornent la longueur de la réponse et la durée, pas le coût total : chaque appel au modèle peut être facturé par le fournisseur, et un appel interrompu avant l’enregistrement de la réponse peut être refait."
 
+/** What a one-time clock start does and does not do; shown before activation and on the workflow. */
+export const CLOCK_LIMITS = "Une seule exécution, à l’instant écrit ci-dessus avec son décalage horaire. Si l’assistant est arrêté à ce moment-là, elle part une seule fois à son retour. Pas de récurrence. Cette planification ne s’annule pas : mettre le persona en pause ou désactiver le workflow la retarde jusqu’au rétablissement, sans l’annuler ; une fois partie, l’exécution peut être annulée. L’instant doit être à moins d’un an."
+
+/** When a clock workflow would start, as its definition writes it, or why the page cannot say. */
+function ClockRequest({ card }: { card: EngineCard }) {
+  const at = card.change && clockAt(card.change.definition)
+  if (at === undefined) return null
+  if (at === null) return <p data-clock-check="unreadable" className="m-0 text-meta text-destructive">Instant de départ illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette carte.</p>
+  return (
+    <section data-section="card-clock" aria-label="Départ à heure fixe" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Départ à heure fixe</p>
+      <p className="m-0">Une fois, à <time data-clock-at dateTime={at} className="font-mono [overflow-wrap:anywhere]">{at}</time></p>
+      <p className="m-0 text-meta text-muted-foreground">{CLOCK_LIMITS}</p>
+    </section>
+  )
+}
+
 /** The persona steps a change card would activate, or why the page cannot show them. */
 function AgentRequest({ card }: { card: EngineCard }) {
   if (!card.change) return null
@@ -153,6 +170,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{change.sentence}</p>
           <Additions text={change.definition} />
           <p className="m-0">Droits demandés : {rightsFr(change)}</p>
+          <ClockRequest card={card} />
           <ToolRequest card={card} />
           <AgentRequest card={card} />
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
@@ -187,7 +205,8 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
   try {
     const answered = await answerCard(card, choice)
     if (answered.state === "approved" && card.change) {
-      return { text: subscribesToInvoices(card.change.definition)
+      const at = clockAt(card.change.definition)
+      return { text: at ? `${name} est activé : il tournera une fois, à ${at}.` : subscribesToInvoices(card.change.definition)
         ? `${name} est activé : il tournera à chaque facture d’exemple envoyée depuis Workflows.`
         : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow: card.change.target_id }
     }

@@ -83,7 +83,7 @@ In a demo home, « Une tâche pour chaque facture »:
 - N0 expressions read `now` (the event's time, for example `dates.hour(now)`) and, in a workflow subscribed to exactly one kind that declares a payload (`owner.note@1`, `demo.invoice@1`), `event.payload.<field>`. N0 has no string concatenation: use `event.payload.subject` for a readable title. `subject` is built by the server for the demonstration kind only; a real event kind will not carry one.
 - Numbers are integers; keys appear once.
 
-Any other step (task update, decide, ask, agent, tool, schedule) is refused: say so plainly, never approximate it with something else.
+An MCP `tool` step is also available (see below). Other steps such as task update, decide, ask, agent, native tool and schedule are refused: say so plainly, never approximate them with another action.
 
 For example, to create a task only when the note text is exactly `urgent`, replace `outputs` and `steps` in the note workflow above with these fields:
 
@@ -105,6 +105,22 @@ For example, to create a task only when the note text is exactly `urgent`, repla
 }
 ```
 
+## Call an MCP tool
+
+Confirm the workflow's persona, the exact server and tool, what arguments the owner wants to send and the expected structured reply. Use the tool's original name on that server, not its `mcp__…` alias. Check availability for that persona; your own catalogue may differ. Never probe a tool by running it to discover its effects.
+
+For example, **only if** server `catalog` offers `lookup` with this contract, one step could be:
+
+```json
+{"id":"query","tool":{"server":"catalog","name":"lookup",
+  "arguments":{"value":"event.payload.reference"},
+  "result":{"matched":{"type":"boolean"}}}}
+```
+
+- Each argument is an N0 expression yielding a scalar. Declare at least one required field from the tool's structured response. Use `boolean`, `integer`, `number` or `string` and field names of up to 32 lowercase letters, digits or underscores, not starting with a digit. Use `query.matched` in a later condition. Text-only replies are not structured results.
+- Keep `inputs` empty. Explain the exact calls and potential effects before proposing. The activation card lists each `mcp:server/tool` right, including tools in branches. Activation does not grant tools to a persona or create permission rules. Unattended calls also require the persona's current grant and a written allow rule. A permission question means refusal, not consent.
+- A refusal sends nothing. A missing or invalid result fails the step even if the server acted. If the outcome is unknown, check what happened with the owner before any new attempt. Never retry with another reference to get past a failure.
+
 ## Pass results to later steps
 
 Use `step_id.field` in an N0 expression in the same run. Give steps descriptive ids that do not shadow N0 keywords or built-ins such as `now`, `len` or `dates`.
@@ -120,7 +136,7 @@ Only earlier steps in the current or enclosing sequence are visible. A step insi
 Call `workflow_propose` with the whole definition as a JSON string in `definition`. The engine validates it and either:
 
 - refuses it with diagnostics (code, path, step id, message): fix them and propose again, or tell the owner what is not possible yet;
-- stores it as a numbered version and puts a card in Aujourd'hui showing the sentence, the whole definition, the rights asked (`Droits demandés : aucun`) and the first eight digits of its binding.
+- stores it as a numbered version and puts a card in Aujourd'hui showing the sentence, the whole definition, the rights requested and the first eight digits of its binding.
 
 Proposing the same definition again returns the same pending card; a changed definition replaces it with the next version.
 

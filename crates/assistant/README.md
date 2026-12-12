@@ -143,6 +143,15 @@ named `created`, a string output can record `created.task_id`. The engine restor
 resume without creating another task. A condition exposes its boolean `condition` and an output
 step exposes the fields it wrote. Steps inside a branch are visible only within that branch.
 
+An MCP `tool` step calls an exact server and tool through the workflow persona's running service,
+without a model turn. The activation card lists the requested calls. At execution, the workflow
+version must hold that right, the persona must still have the tool and a written permission rule
+must allow the call. A rule that asks for confirmation cannot authorize an unattended call.
+Only declared scalar fields of the structured response are available to later steps. A server
+can act even if its response is unusable. If the outcome is uncertain, the engine stops the run
+and opens an incident rather than sending the call again. See the
+[MCP step contract](assets/skills/workflow-authoring/SKILL.md#call-an-mcp-tool).
+
 The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_draft`) may be
 granted to the Coordinator alone, and no built-in definition grants it. `persona_draft`, guided by
 the shipped `persona-authoring` skill, drafts a new persona or a change to one: it applies only the

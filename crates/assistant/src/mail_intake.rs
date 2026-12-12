@@ -51,6 +51,22 @@ struct Config {
     poll_seconds: u64,
     #[serde(default = "default_backfill")]
     backfill_days: u64,
+    /// The mail filter, off when absent.
+    #[serde(default)]
+    filter: Option<FilterConfig>,
+}
+
+/// `"filter": {"model": "<models.json alias, System One API>", "threshold"?: 0.5}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilterConfig {
+    model: String,
+    #[serde(default = "default_threshold")]
+    threshold: f64,
+}
+
+fn default_threshold() -> f64 {
+    0.5
 }
 
 fn default_poll() -> u64 {
@@ -70,11 +86,17 @@ enum SourceConfig {
     Thunderbird(ThunderbirdConfig),
 }
 
-/// A local filter deciding, for one message, whether it goes on or is set aside for the owner.
-/// It runs on the owner's machine and never gives the message to a model with tools.
+/// A filter deciding, for one message, whether it is clean (it then waits for extraction) or
+/// set aside for the owner. It never gives the message to a model with tools.
 pub trait MailFilter: Send + Sync {
-    fn screen<'a>(&'a self, mail: &'a Mail) -> BoxFuture<'a, Screened>;
+    /// The verdict, or why none could be reached: the message then stays awaiting and is
+    /// screened again at the next poll.
+    fn screen<'a>(&'a self, mail: &'a Mail) -> BoxFuture<'a, Result<Screened, FilterFailure>>;
 }
+
+/// Why a filter reached no verdict: a fixed text, never mail content or an endpoint's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilterFailure(pub &'static str);
 
 /// What one poll did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -90,6 +112,9 @@ pub struct PollReport {
     pub screened: usize,
     /// Messages awaiting the filter after this poll.
     pub awaiting: usize,
+    /// The filter reached no verdict for a message: it and the ones after it stay awaiting, and
+    /// the source's health says so.
+    pub filter_failed: bool,
 }
 
 /// The configured intake.
@@ -108,6 +133,8 @@ pub struct MailIntake {
 pub struct IntakeInfo {
     pub source_id: String,
     pub kind: &'static str,
+    /// Whether a mail filter screens what is read.
+    pub filter: bool,
 }
 
 impl MailIntake {
@@ -137,6 +164,22 @@ impl MailIntake {
         if config.backfill_days > MAX_BACKFILL_DAYS {
             return Err(invalid("backfill_days is at most 90"));
         }
+        let filter = match &config.filter {
+            None => None,
+            Some(filter) => {
+                if !(filter.threshold > 0.0 && filter.threshold <= 1.0) {
+                    return Err(invalid("the filter's threshold is above 0 and at most 1"));
+                }
+                Some(Arc::new(
+                    crate::mail_filter::DecisionFilter::from_alias(
+                        config_dir,
+                        &filter.model,
+                        filter.threshold,
+                    )
+                    .map_err(|rule| invalid(&rule))?,
+                ) as Arc<dyn MailFilter>)
+            }
+        };
         let (source, kind, scope): (Box<dyn MailSource>, &'static str, String) = match config.source
         {
             SourceConfig::Fixture { dir } => {
@@ -153,14 +196,16 @@ impl MailIntake {
                 (Box::new(source), "mail_thunderbird", scope)
             }
         };
-        Ok(Some(Self::new(
+        let mut intake = Self::new(
             engine,
             source,
             kind,
             &scope,
             Duration::from_secs(config.poll_seconds),
             Duration::from_secs(config.backfill_days * 86_400),
-        )))
+        );
+        intake.filter = filter;
+        Ok(Some(intake))
     }
 
     /// An intake over `source` (tests use a scripted reader).
@@ -196,6 +241,7 @@ impl MailIntake {
         IntakeInfo {
             source_id: self.source_id.clone(),
             kind: self.kind,
+            filter: self.filter.is_some(),
         }
     }
 
@@ -230,12 +276,7 @@ impl MailIntake {
                 .filter_map(|ms| instant(*ms))
                 .collect(),
             floor: instant(state.floor_ms),
-            pending_since: state
-                .awaiting
-                .iter()
-                .map(|a| a.received_at_ms)
-                .min()
-                .and_then(instant),
+            pending_since: state.unfinished_since_ms.and_then(instant),
         };
         let now = OffsetDateTime::from(self.engine.now());
         let batch = match self
@@ -292,6 +333,7 @@ impl MailIntake {
             )
             .await?;
         let mut screened = 0;
+        let mut filter_failed = false;
         if let Some(filter) = &self.filter {
             let awaiting = self
                 .engine
@@ -302,19 +344,35 @@ impl MailIntake {
             // Only a message read with the content it was recorded with: one whose content
             // changed under its id stays awaiting (a conflict the owner sees), and so does the
             // cursor before it.
+            let mut failure = None;
             for mail in &mails {
                 let digest = digest(mail);
-                if awaiting
+                if !awaiting
                     .iter()
                     .any(|a| a.message_id == mail.message_id && a.digest == digest)
                 {
-                    verdicts.push((mail.message_id.clone(), filter.screen(mail).await));
+                    continue;
+                }
+                match filter.screen(mail).await {
+                    Ok(verdict) => verdicts.push((mail.message_id.clone(), verdict)),
+                    Err(why) => {
+                        // No verdict is ever guessed: this message and the rest wait for the
+                        // next poll, which screens them again.
+                        failure = Some(why);
+                        break;
+                    }
                 }
             }
             screened = verdicts.len();
             self.engine
                 .mail_intake_screened(&self.source_id, verdicts)
                 .await?;
+            if let Some(FilterFailure(why)) = failure {
+                filter_failed = true;
+                self.engine
+                    .mail_intake_failed(&self.source_id, &format!("mail filter: {why}"))
+                    .await?;
+            }
         }
         let awaiting = self
             .engine
@@ -329,6 +387,7 @@ impl MailIntake {
             conflicts: recorded.conflicts,
             screened,
             awaiting,
+            filter_failed,
         })
     }
 }

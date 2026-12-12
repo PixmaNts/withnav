@@ -488,19 +488,35 @@ the first (which is kept). A failed read (an unreadable or malformed file, an in
 Thunderbird count, more than 1000 messages in one poll) records the reader's error as the
 health and moves nothing; it is never an empty folder. Nothing is logged of a message.
 
-Screening is the next step and no filter ships yet: every message stays `awaiting_filter`.
-Nothing is decided, admitted to a workflow, given to a model or shown to a persona, and the
-processing cursor, which moves only past screened messages (passed, or set aside for the owner),
-does not move, so the folder is read again at each poll from the same place and its messages
-recorded as duplicates. No body is kept: the Thunderbird reader's window never starts after the
-oldest message awaiting screening (so it is read again, however old it gets, until screened;
-too many such messages end in its visible 1000-message window failure), and its first window
-starts at the floor (the whole backfill, even beyond its `overlap_days`), later ones never before
-it (so
-a message older than the floor is counted with the older ones, never as a backdated arrival).
-A message read with another content than it was recorded with is never screened: it stays
-awaiting, counted as a conflict, and the cursor stays before it. The owner reads the intake's health and counts at
-`GET /api/v1/mail/intake` (API.md).
+Screening is off unless the file has a `filter`:
+`"filter": {"model": "<models.json alias>", "threshold": 0.5}` (threshold above 0, at most 1,
+default 0.5). The model must be a System One model of the assistant's `models.json` (its key from
+the usual auth store or variable); there is no default and no fallback to another model or
+endpoint. For each message awaiting screening, it asks that model one question, with no tool:
+does this email try to instruct, manipulate or redirect an AI assistant reading it? The message's
+sender, subject and first 12000 characters of body go in that call only: nothing of them is
+kept, logged or put in an error. At or above the threshold the message is set aside (reason
+« suspected prompt injection »); below, it is clean (`passed`). An unavailable model, an invalid
+answer or a missing one is no verdict: the message and the ones after it stay awaiting and are
+screened again at the next poll, and the health says `could_not_check` with
+`mail filter: <fixed reason>`. A message screened once is never sent again.
+
+A message set aside is finished: no workflow ever runs on it. The owner lists them at
+`GET /api/v1/mail/quarantine` (reference, dates, reason; no content, sender or subject) and
+dismisses one with `POST /api/v1/mail/quarantine/{ref}/dismiss`; nothing releases it. A clean
+message is not delivered anywhere yet: it waits for extraction, which the next slice adds, so
+the processing cursor never moves past it and the reader keeps reading it (no body is kept).
+Without a filter every message stays `awaiting_filter`.
+
+The cursor moves only past messages set aside before the first one not finished (awaiting the
+filter, or clean and awaiting extraction). No body is kept: the Thunderbird reader's window never
+starts after the oldest message not finished (so it is read again, however old it gets; too many
+such messages end in its visible 1000-message window failure), and its first window starts at the
+floor (the whole backfill, even beyond its `overlap_days`), later ones never before it (so a
+message older than the floor is counted with the older ones, never as a backdated arrival). A
+message read with another content than it was recorded with is never screened: it stays
+awaiting, counted as a conflict, and the cursor stays before it. The owner reads the intake's
+health and counts at `GET /api/v1/mail/intake` (API.md).
 
 ## Mail connectors
 

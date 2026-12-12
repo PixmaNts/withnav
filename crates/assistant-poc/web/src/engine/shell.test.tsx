@@ -1,0 +1,245 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+
+/**
+ * The engine page's v4 shell (docs/design/v4): the nav on top by default and movable, the setting kept in the browser,
+ * the conversation docked beside the other screens on the thread the owner is in, the mail intake's honest summary,
+ * and a workflow's « Change it » link preparing, never sending, a message. A fake host serves synthetic data only.
+ */
+type Call = { method: string; path: string; body: string | null }
+let calls: Call[] = []
+let intake: { status: number; body?: unknown } = { status: 200, body: { configured: false } }
+
+const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-12T08:00:00Z", payload })}\n\n`
+const EVENTS = (marker: string) => [
+  frame(0, "session.start", { agent: "coordinator", model: "mock/mock-model" }),
+  frame(1, "message.received", { source: "user:http", content: `Bonjour ${marker}` }),
+  frame(2, "turn.start", { turn_id: "t1" }),
+  frame(3, "turn.end", { turn_id: "t1", outcome: "done" }),
+].join("")
+const SESSIONS: Record<string, { id: string; title: string }[]> = {
+  coordinator: [{ id: "c1", title: "Bonjour" }, { id: "c2", title: "Hier" }],
+  budget: [{ id: "b1", title: "Factures" }],
+}
+
+function host() {
+  calls = []
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://127.0.0.1:8711")
+    const c: Call = { method: init?.method ?? "GET", path: url.pathname + url.search, body: typeof init?.body === "string" ? init.body : null }
+    calls.push(c)
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": status >= 400 ? "application/problem+json" : "application/json" } })
+    const p = url.pathname
+    if (p === "/api/v1/session") return json(200, { via: "cookie" })
+    if (p === "/api/v1/mail/intake") return json(intake.status, intake.body ?? { code: "not_found" })
+    if (p === "/api/v1/tasks" || p === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
+    if (p === "/api/v1/timers") return json(200, { timers: [] })
+    if (p === "/api/v1/notices") return json(200, { notices: [] })
+    if (p === "/api/v1/missions") return json(200, { missions: [] })
+    if (p === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }, { id: "budget" }] })
+    const m = p.match(/^\/api\/v1\/personas\/([^/]+)\/(.*)$/)
+    if (!m) return json(404, { code: "not_found" })
+    const [, persona, rest] = m
+    if (rest === "conversations" && c.method === "POST") return json(201, { session_id: "c3", actor_state: "idle" })
+    if (rest === "conversations/c3/messages" && c.method === "POST") return json(202, { command_id: "mock-command", actor_state: "running" })
+    if (rest === "conversations" && c.method === "GET") return json(200, { sessions: (SESSIONS[persona] ?? []).map((s) => ({ ...s, live: false, agent: persona, created_at: "2026-12-11T07:00:00Z", updated_at: "2026-12-11T07:01:00Z", message_count: 2, model: "mock/mock-model", variant: null, read_only: false, resume_disabled_reason: null })) })
+    const events = rest.match(/^conversations\/(\w+)\/events$/)
+    if (events) return new Response(EVENTS(`marker-${events[1]}`), { status: 200, headers: { "content-type": "text/event-stream" } })
+    const one = rest.match(/^conversations\/(\w+)$/)
+    if (one) return json(200, { session_id: one[1], actor_state: "stopped", agent: persona, model: "mock/mock-model", current_seq: 3, read_only: false })
+    if (rest.startsWith("tools")) return json(200, { persona, root: `/r/${persona}`, tools: [], conversation: null })
+    if (rest === "models") return json(200, { models: [] })
+    if (rest.startsWith("memory")) return json(200, { persona, enabled: false, facts: [] })
+    return json(404, { code: "not_found" })
+  }))
+}
+
+/** A wide screen unless `narrow`: the dock is available from 1024 px. */
+function media(narrow = false) {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("min-width") ? !narrow : false, media: query,
+    addEventListener: () => {}, removeEventListener: () => {},
+  }))
+}
+
+const settle = () => act(async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0)) })
+async function open(hash: string) {
+  location.hash = hash
+  vi.resetModules()
+  const { App } = await import("../app")
+  render(<App />)
+  await settle()
+}
+const go = async (hash: string) => { await act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")) }); await settle() }
+const shell = () => document.querySelector<HTMLElement>('[data-section="shell"]')!
+const dock = () => document.querySelector<HTMLElement>('[data-section="chat-dock"]')
+const hosts = () => document.querySelectorAll("[data-chat-host]")
+const chatText = (root: ParentNode = document) => [...root.querySelectorAll("[data-chat-host]")].map((h) => h.shadowRoot?.textContent ?? "").join("|")
+const writes = () => calls.filter((c) => c.method !== "GET")
+
+beforeEach(() => {
+  location.hash = ""
+  localStorage.clear()
+  sessionStorage.clear()
+  intake = { status: 200, body: { configured: false } }
+  Element.prototype.getAnimations ??= () => []
+  media()
+})
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+describe("the v4 shell", () => {
+  it("puts the nav on top by default, with the five screens, and keeps a moved nav for the next load", async () => {
+    host()
+    await open("taches")
+    expect(shell().getAttribute("data-nav")).toBe("top")
+    const nav = screen.getByRole("navigation", { name: "Écrans" })
+    expect(nav.getAttribute("data-section")).toBe("nav-bar")
+    expect(within(nav).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas"])
+    expect(within(nav).getByRole("link", { name: /Travail/ }).getAttribute("aria-current")).toBe("page")
+    fireEvent.click(within(nav).getByRole("button", { name: /^Thème/ }))
+    const left = await waitFor(() => { const r = [...document.querySelectorAll<HTMLElement>('[data-section="layout-nav"] [role="radio"]')].find((x) => x.tagName !== "INPUT" && x.textContent === "Gauche"); expect(r).toBeTruthy(); return r! })
+    fireEvent.click(left)
+    expect(shell().getAttribute("data-nav")).toBe("left")
+    expect(screen.getByRole("navigation", { name: "Écrans" }).getAttribute("data-section")).toBe("nav-side")
+    expect(JSON.parse(localStorage.getItem("assistant.layout")!)).toEqual({ nav: "left", dock: false })
+    cleanup()
+    await open("taches")
+    expect(shell().getAttribute("data-nav")).toBe("left")
+    expect(writes()).toEqual([])
+  })
+
+  it("falls back to the defaults for an unreadable or invalid kept layout", async () => {
+    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "diagonal", dock: "yes" }))
+    host()
+    await open("taches")
+    expect([shell().getAttribute("data-nav"), shell().getAttribute("data-dock")]).toEqual(["top", "off"])
+  })
+
+  it("docks the conversation the owner was in beside another screen, never twice, and picks threads there in place", async () => {
+    host()
+    await open("conversation/coordinator/c1")
+    await waitFor(() => expect(chatText()).toContain("Bonjour marker-c1"))
+    const original = hosts()[0]
+    // On the Conversation screen there is no dock, even switched on.
+    fireEvent.click(screen.getAllByRole("button", { name: /Chat à côté/ })[0])
+    expect(dock()).toBeNull()
+    expect(hosts()).toHaveLength(1)
+    await go("taches")
+    expect(shell().getAttribute("data-dock")).toBe("on")
+    const d = dock()!
+    expect(d.getAttribute("aria-label")).toBe("Conversation à côté")
+    expect(d.textContent).toContain("à côté de Travail")
+    await waitFor(() => expect(chatText(d)).toContain("Bonjour marker-c1"))
+    expect(hosts()).toHaveLength(1)
+    expect(hosts()[0]).toBe(original)
+    // The Conversation link leads back to the same thread.
+    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/coordinator/c1")
+    // A thread picked or a persona switched in the dock never moves the screen beside.
+    const row = await waitFor(() => within(d).getAllByRole("link", { name: /Hier/ })[0])
+    fireEvent.click(row)
+    await settle()
+    expect(location.hash).toBe("#taches")
+    await waitFor(() => expect(chatText(d)).toContain("Bonjour marker-c2"))
+    const draft = hosts()[0].shadowRoot!.querySelector("textarea")!
+    fireEvent.change(draft, { target: { value: "Un message en cours" } })
+    // Full screen opens the Conversation screen on that thread and hides the dock.
+    fireEvent.click(within(d).getByRole("button", { name: "Plein écran" }))
+    await settle()
+    expect(location.hash).toBe("#conversation/coordinator/c2")
+    expect(dock()).toBeNull()
+    expect(hosts()[0]).toBe(original)
+    expect(draft.value).toBe("Un message en cours")
+    expect(JSON.parse(localStorage.getItem("assistant.layout")!).dock).toBe(false)
+    history.back()
+    await waitFor(() => expect(location.hash).toBe("#taches"))
+    expect(dock()).toBeNull()
+    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/coordinator/c2")
+    expect(writes()).toEqual([])
+  })
+
+  it("creates a thread only on explicit send, without leaving the adjacent screen", async () => {
+    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "right", dock: true }))
+    host()
+    await open("taches")
+    const input = await waitFor(() => {
+      const textarea = dock()?.querySelector("[data-chat-host]")?.shadowRoot?.querySelector("textarea")
+      expect(textarea).toBeTruthy()
+      return textarea!
+    })
+    expect(writes()).toEqual([])
+    fireEvent.change(input, { target: { value: "Bonjour depuis le dock" } })
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }) })
+    await waitFor(() => expect(writes().map((c) => c.path)).toEqual([
+      "/api/v1/personas/coordinator/conversations", "/api/v1/personas/coordinator/conversations/c3/messages",
+    ]))
+    expect(location.hash).toBe("#taches")
+    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/coordinator/c3")
+  })
+
+  it("hides the dock with its close button, and never mounts it on a phone", async () => {
+    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true }))
+    host()
+    await open("taches")
+    expect(dock()).toBeTruthy()
+    fireEvent.click(within(dock()!).getByRole("button", { name: "Masquer le chat" }))
+    expect(dock()).toBeNull()
+    cleanup()
+    media(true)
+    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true }))
+    await open("taches")
+    expect(dock()).toBeNull()
+    expect(hosts()).toHaveLength(0)
+    expect(screen.getByRole("navigation", { name: "Onglets" })).toBeTruthy()
+  })
+})
+
+describe("the sources summary", () => {
+  it.each([
+    [{ status: 200, body: { configured: false } }, "Courrier entrant : non configuré", "idle"],
+    [{ status: 200, body: { configured: true, health: "checked", last_success_at: "2026-12-12T08:12:00Z", consecutive_failures: 0 } }, "Courrier entrant : relevé à 09:12", "ok"],
+    [{ status: 200, body: { configured: true, health: "could_not_check", consecutive_failures: 3, last_error: "mail filter: timeout" } }, "1 source n’a pas pu être relevée", "bad"],
+    [{ status: 200, body: { configured: true, health: "not_polled_yet", consecutive_failures: 0 } }, "Courrier entrant : pas encore relevé", "idle"],
+  ])("says what the mail intake reports (%j)", async (reply, text, tone) => {
+    intake = reply
+    host()
+    await open("taches")
+    const s = await waitFor(() => { const el = document.querySelector<HTMLElement>('[data-section="sources-summary"]'); expect(el).toBeTruthy(); return el! })
+    expect(s.textContent).toBe(text)
+    expect(s.getAttribute("data-tone")).toBe(tone)
+  })
+
+  it("shows no summary where the host has no intake route or keeps it from this browser", async () => {
+    intake = { status: 404 }
+    host()
+    await open("taches")
+    expect(calls.some((c) => c.path === "/api/v1/mail/intake")).toBe(true)
+    expect(document.querySelector('[data-section="sources-summary"]')).toBeNull()
+  })
+})
+
+describe("a workflow's « Change it » link", () => {
+  const textarea = () => document.querySelector("[data-chat-host]")!.shadowRoot!.querySelector("textarea")!
+
+  it("opens the Coordinator with the message prepared, naming the workflow, and sends nothing", async () => {
+    host()
+    await open(`conversation/coordinator?workflow=${encodeURIComponent("factures/cantine")}`)
+    const prompt = await waitFor(() => { const el = document.querySelector<HTMLElement>('[data-section="workflow-prompt"]'); expect(el).toBeTruthy(); return el! })
+    expect(prompt.textContent).toContain("factures/cantine")
+    await waitFor(() => expect(textarea().value).toBe("Je voudrais modifier le workflow « factures/cantine » : "))
+    expect(writes()).toEqual([])
+  })
+
+  it("keeps what the owner already typed, and adds the reference only on request", async () => {
+    host()
+    await open("conversation/coordinator")
+    await waitFor(() => expect(textarea()).toBeTruthy())
+    fireEvent.change(textarea(), { target: { value: "Mon brouillon" } })
+    await go("conversation/coordinator?workflow=matin")
+    const prompt = await waitFor(() => { const el = document.querySelector<HTMLElement>('[data-section="workflow-prompt"]'); expect(el?.textContent).toContain("Votre texte en cours est gardé tel quel."); return el! })
+    expect(textarea().value).toBe("Mon brouillon")
+    fireEvent.click(within(prompt).getByRole("button", { name: "Ajouter la référence" }))
+    await waitFor(() => expect(textarea().value).toBe("Mon brouillon Je voudrais modifier le workflow « matin » : "))
+    expect(writes()).toEqual([])
+  })
+})

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react"
 import { createPortal } from "react-dom"
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query"
-import { ArrowRightIcon, ListIcon, PlusIcon, ShieldWarningIcon, SidebarSimpleIcon, SparkleIcon, TrashIcon, XIcon } from "@phosphor-icons/react"
+import { ArrowRightIcon, FlowArrowIcon, ListIcon, PlusIcon, ShieldWarningIcon, SidebarSimpleIcon, SparkleIcon, TrashIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import {
   ChatLabelsContext, CommandPalette, Composer, ConfirmDialog, EmptySession, HttpError, keys, ModelPicker, PermissionHoldContext, SessionClientContext,
@@ -13,7 +13,7 @@ import bridgeStyles from "./conversation.css?inline"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { readArg, useHashArg } from "../app"
+import { goThread, threadNow, useThread } from "./chat-route"
 import { assistantSessionClient, getDefinition, getMemory, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
 import type { EngineCard, EngineTask } from "./api"
 import { createdIn, delegationsIn, linkedWork, type CardsById, type Delegation, type Linked } from "./linked-work"
@@ -21,7 +21,7 @@ import { getCard, type CardChoice } from "./api"
 import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import { MissionDraftItem, MissionDraftSheet, isOpenDraft, missionDraftsIn, missionOutcomeOf, useMissionDraftOutcomes, type ChatMissionDraft, type MissionDraftOutcome, type OfferedDraft } from "./mission-drafts"
 import { DraftItem, DraftSheet, draftsIn, outcomeOf, useDraftOutcomes, type DraftOutcome, type PersonaDraft } from "./persona-drafts"
-import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf, openConversation } from "./persona"
+import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { taskHref } from "./task-words"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
@@ -29,7 +29,7 @@ import { NoticeCard, TimerLine } from "./reminder-views"
 /** What the last engine read holds, to show the state of the work a conversation created. */
 export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[] } | null
 
-type Props = { onSignedOut: () => void; work: EngineWork; reread: () => void }
+type Props = { onSignedOut: () => void; work: EngineWork; reread: () => void; docked?: boolean; onWaitingChange?: (count: number) => void }
 
 /**
  * The Conversation tab, laid out as the design reference's conversation screen: the personas and their conversations
@@ -38,8 +38,12 @@ type Props = { onSignedOut: () => void; work: EngineWork; reread: () => void }
  * root with nav's stylesheet; everything around them is this page's. A conversation keeps its persona: picking another
  * one switches the list and never changes an open transcript. What nav offers beyond text, skills, models and answers
  * (agent switch, images, bypass, secrets, commands) is absent here.
+ *
+ * `docked`: the same screen beside another one (design v4, « Chat beside »). It shows the thread the owner is in
+ * (chat-route.ts) rather than the hash's, and picking, starting or deleting a thread there never changes the hash, so
+ * the screen beside stays where it is.
  */
-export function EngineConversation({ onSignedOut, work, reread }: Props) {
+export function EngineConversation({ onSignedOut, work, reread, docked = false, onWaitingChange }: Props) {
   // One refusal signs the page out once, whichever request saw it first.
   const signedOut = useRef(false)
   const notify = useRef(onSignedOut)
@@ -49,22 +53,22 @@ export function EngineConversation({ onSignedOut, work, reread }: Props) {
     signedOut.current = true
     notify.current()
   }, [])
-  const { persona } = route(useHashArg())
+  const { persona, workflow } = useThread(docked)
   const [personas, setPersonas] = useState<string[]>([])
   useEffect(() => {
     // Without the list the picker shows the current persona alone; the conversations still work.
     listPersonas(onUnauthorized).then((list) => setPersonas(list.map((p) => p.id)), () => {})
   }, [onUnauthorized])
-  return <PersonaChat key={persona} persona={persona} personas={personas.length ? personas : [persona]} onUnauthorized={onUnauthorized} work={work} reread={reread} />
+  return <PersonaChat key={persona} persona={persona} personas={personas.length ? personas : [persona]} onUnauthorized={onUnauthorized} work={work} reread={reread} docked={docked} workflow={workflow} onWaitingChange={onWaitingChange} />
 }
 
-type ChatProps = { client: SessionClient; persona: string; personas: string[]; labels: ChatLabels; onUnauthorized: () => void; work: EngineWork; reread: () => void }
+type ChatProps = { client: SessionClient; persona: string; personas: string[]; labels: ChatLabels; onUnauthorized: () => void; work: EngineWork; reread: () => void; docked: boolean; workflow: string | null; onWaitingChange?: Props["onWaitingChange"] }
 
 /**
  * One persona's conversations: its own transport and its own query cache, both dropped with their streams when another
  * persona is picked, so nothing of one persona's lists, transcripts or events reaches another's.
  */
-function PersonaChat({ persona, personas, onUnauthorized, work, reread }: Omit<ChatProps, "client" | "labels">) {
+function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "client" | "labels">) {
   const client = useMemo(() => assistantSessionClient(persona, onUnauthorized), [persona, onUnauthorized])
   // A refusal will not get better by asking again; the cache goes with the persona.
   const [queries] = useState(() => new QueryClient({
@@ -75,7 +79,7 @@ function PersonaChat({ persona, personas, onUnauthorized, work, reread }: Omit<C
     <QueryClientProvider client={queries}>
       <SessionClientContext.Provider value={client}>
         <ChatLabelsContext.Provider value={labels}>
-          <ConversationChat client={client} persona={persona} personas={personas} labels={labels} onUnauthorized={onUnauthorized} work={work} reread={reread} />
+          <ConversationChat client={client} persona={persona} labels={labels} onUnauthorized={onUnauthorized} {...rest} />
         </ChatLabelsContext.Provider>
       </SessionClientContext.Provider>
     </QueryClientProvider>
@@ -86,8 +90,7 @@ function PersonaChat({ persona, personas, onUnauthorized, work, reread }: Omit<C
  * Renders its children in a shadow root holding nav's stylesheet and the token bridge, so nav's rules and this page's
  * Tailwind base never meet. React context crosses the portal: the chat's hooks still find this persona's client.
  */
-function ShadowScope({ children, style }: { children: ReactNode; style?: CSSProperties }) {
-  const host = useRef<HTMLDivElement>(null)
+function ShadowScope({ children, style, host }: { children: ReactNode; style?: CSSProperties; host: RefObject<HTMLDivElement | null> }) {
   const [root, setRoot] = useState<ShadowRoot | null>(null)
   useLayoutEffect(() => {
     const element = host.current!
@@ -100,14 +103,6 @@ function ShadowScope({ children, style }: { children: ReactNode; style?: CSSProp
     setRoot(shadow)
   }, [])
   return <div ref={host} data-chat-host="" style={style} className="flex min-h-0 flex-1 flex-col">{root && createPortal(children, root)}</div>
-}
-
-/** The tab's route: `#conversation/<persona>/<id>`, `#conversation/<persona>` for a new one, `#conversation` for the Coordinator. */
-function route(arg: string): { persona: string; id: string | null } {
-  const cut = arg.indexOf("/")
-  const persona = (cut < 0 ? arg : arg.slice(0, cut)) || DEFAULT_PERSONA
-  const id = cut < 0 ? "" : arg.slice(cut + 1)
-  return { persona, id: id || null }
 }
 
 /** The chat's words for a persona and its conversations. */
@@ -136,9 +131,11 @@ type SheetSide = null | "threads" | "context"
 /** The events after which the open conversation's offer may differ (besides an `mcp_tools` command result). */
 const OFFER_KINDS = new Set(["session.start", "session.end", "model.changed", "session.agent_changed"])
 
-function ConversationChat({ client, persona, personas, labels, onUnauthorized, work, reread }: ChatProps) {
+function ConversationChat({ client, persona, personas, labels, onUnauthorized, work, reread, docked, workflow, onWaitingChange }: ChatProps) {
   const qc = useQueryClient()
-  const { id } = route(useHashArg())
+  const { id } = useThread(docked)
+  const go = useCallback((p: string, to: string | null, replace = false) => goThread({ persona: p, id: to }, { docked, replace }), [docked])
+  const host = useRef<HTMLDivElement>(null)
   const composer = useRef<ComposerHandle>(null)
   const [overlay, setOverlay] = useState<Overlay>(null)
   const [deleting, setDeleting] = useState<SessionListEntry | null>(null)
@@ -152,8 +149,13 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   // conversation would take the owner back to the persona they left.
   const current = useRef(true)
   useEffect(() => { current.current = true; return () => { current.current = false } }, [])
+  const inDock = useRef(docked)
+  inDock.current = docked
   const onCreated = useCallback((created: string) => {
-    if (current.current && route(readArg()).persona === persona) openConversation(persona, created, true)
+    if (!current.current) return
+    const docked = inDock.current
+    const thread = threadNow(docked)
+    if (thread.persona === persona && thread.id === null) goThread({ persona, id: created }, { docked, replace: true })
   }, [persona])
   // What the open conversation offers its model changes with an applied MCP refresh, an agent or model switch, a start
   // or a stop: each bumps the revision the context panel reads the tools again on.
@@ -168,7 +170,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const rows = (list.data ?? []).filter((r) => !r.parent_session_id)
   const title = id ? sessionTitle(rows.find((r) => r.id === id)?.title, labels.untitled) : "Nouvelle conversation"
   const tools = usePersonaTools(persona, id, `${toolsRevision}:${live}`, onUnauthorized)
-  useEffect(() => { setSheet(null); setOverlay(null) }, [id])
+  useEffect(() => { setSheet(null); setOverlay(null) }, [id, docked])
 
   const close = useCallback(() => {
     setOverlay(null)
@@ -196,14 +198,14 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const clientCommand = (name: ClientCommand) => {
     if (name === "model") setOverlay("models")
     else if (name === "skills") openSkills()
-    else if (name === "new") openConversation(persona, null)
+    else if (name === "new") go(persona, null)
   }
 
   const remove = async (row: SessionListEntry) => {
     await client.remove(row.id)
     qc.removeQueries({ queryKey: keys.session(row.id), exact: true })
     await qc.invalidateQueries({ queryKey: keys.sessions(client.scope) })
-    if (row.id === id) openConversation(persona, null, true)
+    if (row.id === id) go(persona, null, true)
   }
 
   // The work this conversation created, as its own tool results name it; a new id the last engine read does not hold
@@ -247,7 +249,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const composerDisabled = chat.readOnly ? chat.summary?.resume_disabled_reason ?? "Cette conversation est en lecture seule." : undefined
   const waiting = pendingPermissions(chat.view)
 
-  const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} />
+  const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} go={go} docked={docked} />
   // Persona drafts come only from this conversation's successful persona_draft results.
   const drafts = useMemo(() => draftsIn(chat.view), [chat.view])
   const draftOutcomes = useDraftOutcomes()
@@ -260,12 +262,14 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const reminders = useReminders()
   const waitingCount = waiting.length + openDrafts.length + missionDrafts.filter((d) => isOpenDraft(d, missionOutcome(d))).length + linked.filter((l) => l.kind === "card" && l.now?.state === "pending").length
     + fromHere(reminders.notices, persona, id).length
+  useEffect(() => { onWaitingChange?.(waitingCount) }, [waitingCount, onWaitingChange])
+  useEffect(() => () => onWaitingChange?.(0), [onWaitingChange])
   const context = <Context missionDrafts={missionDrafts} missionOutcome={missionOutcome} onOpenMissionDraft={(call) => { setSheet(null); setMissionDraftOpen(call) }} delegations={delegations} tasks={work?.tasks ?? null} drafts={id ? drafts : []} draftOutcome={(d) => (id ? outcomeOf(draftOutcomes, id, d.call) : undefined)} onOpenDraft={(call) => { setSheet(null); setDraftOpen(call) }} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
   const identity = { "--persona-col": colorOf(persona), "--persona-initial": JSON.stringify(nameOf(persona).charAt(0).toUpperCase()), "--persona-name": JSON.stringify(nameOf(persona)) } as CSSProperties
 
   return (
-    <div className="@container flex min-h-0 min-w-0 flex-1">
-      <div className="hidden w-60 shrink-0 flex-col border-r bg-sidebar/60 @min-[40rem]:flex">{threads}</div>
+    <div className="@container flex min-h-0 min-w-0 flex-1" data-chat-mode={docked ? "dock" : "full"}>
+      <div className={cn("hidden shrink-0 flex-col border-r bg-sidebar/60 @min-[40rem]:flex", docked ? "w-52" : "w-60")}>{threads}</div>
       <section aria-label={`Conversation avec ${nameOf(persona)}`} className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="flex min-h-14 shrink-0 items-center gap-2.5 border-b px-4 py-2 @max-[40rem]:px-2">
           <Button variant="ghost" size="icon" className="@min-[40rem]:hidden" aria-label="Conversations" aria-expanded={sheet === "threads"} onClick={() => setSheet("threads")}>
@@ -273,7 +277,10 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
           </Button>
           <PersonaAvatar persona={persona} />
           <div className="min-w-0 flex-1">
-            <h1 className="m-0 truncate font-heading text-lead font-semibold leading-tight">{nameOf(persona)}</h1>
+            {/* Docked, the screen beside holds the page's heading: the persona's name is a level below. */}
+            {docked
+              ? <h2 className="m-0 truncate font-heading text-lead font-semibold leading-tight">{nameOf(persona)}</h2>
+              : <h1 className="m-0 truncate font-heading text-lead font-semibold leading-tight">{nameOf(persona)}</h1>}
             <p className="m-0 truncate text-meta text-muted-foreground" title={title}>
               {title}<span className="@max-[40rem]:hidden">{chat.selection.model && <> · <span className="font-mono">{modelLabel}</span></>}</span>
             </p>
@@ -287,7 +294,8 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
             {waitingCount > 0 && <Badge className="num" data-section="context-count"><span aria-hidden>{waitingCount}</span><span className="sr-only">, {waitingCount} en attente de vous</span></Badge>}
           </Button>
         </header>
-        <ShadowScope style={identity}>
+        {workflow && <WorkflowPrompt key={`${workflow}:${id ?? ""}`} workflow={workflow} composer={composer} host={host} />}
+        <ShadowScope style={identity} host={host}>
           <div className="wn-chat">
             {/* The page's own <main> holds this tab: one main landmark. */}
             <div className="main">
@@ -341,9 +349,48 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
             <SheetTitle className="font-semibold">{sheet === "threads" ? "Conversations" : "Contexte"}</SheetTitle>
             <SheetClose render={<Button variant="ghost" size="icon" aria-label="Fermer" />}><XIcon aria-hidden /></SheetClose>
           </SheetHeader>
-          <div className="flex min-h-0 flex-1 flex-col overflow-auto">{sheet === "threads" ? threads : context}</div>
+          <div className="flex min-h-0 flex-1 flex-col overflow-auto" onClick={(e) => {
+            // The dock can survive a link to another screen, so close its context explicitly.
+            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0 && e.target instanceof Element && e.target.closest('a[href^="#"]')) setSheet(null)
+          }}>{sheet === "threads" ? threads : context}</div>
         </SheetContent>
       </Sheet>
+    </div>
+  )
+}
+
+/** The request a « Change it » link prepares: the workflow by its id, for the owner to finish and send. */
+export const workflowDraft = (workflow: string) => `Je voudrais modifier le workflow « ${workflow} » : `
+
+/**
+ * Opened from a workflow's « Change it » link (`#conversation/coordinator?workflow=<id>`): says which workflow the
+ * conversation is about and prepares the message in the composer, once, only while the composer is empty. Text the
+ * owner already typed is never replaced: the prepared words can then be inserted after it by hand. Nothing is sent.
+ */
+function WorkflowPrompt({ workflow, composer, host }: { workflow: string; composer: RefObject<ComposerHandle | null>; host: RefObject<HTMLDivElement | null> }) {
+  const [state, setState] = useState<"pending" | "filled" | "kept" | "dismissed">("pending")
+  const typed = () => host.current?.shadowRoot?.querySelector("textarea")?.value ?? ""
+  // The composer mounts inside the shadow root a render later: this runs after each render until it is there, once.
+  useEffect(() => {
+    if (state !== "pending" || !composer.current || !host.current?.shadowRoot?.querySelector("textarea")) return
+    if (typed()) { setState("kept"); return }
+    composer.current.fill(workflowDraft(workflow))
+    setState("filled")
+  })
+  if (state === "dismissed") return null
+  return (
+    <div role="status" data-section="workflow-prompt" className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b bg-tint/60 px-4 py-2 text-meta @max-[40rem]:px-2">
+      <FlowArrowIcon aria-hidden className="size-4 shrink-0 text-accent-text" />
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+        À propos du workflow <code className="font-mono">{workflow}</code>.{" "}
+        {state === "kept" ? "Votre texte en cours est gardé tel quel." : state === "filled" ? "Le message est préparé ; complétez-le puis envoyez-le vous-même." : "Décrivez le changement souhaité dans votre message."}
+      </span>
+      {state === "kept" && (
+        <Button size="sm" variant="outline" data-action="workflow-insert" onClick={() => { composer.current?.fill(`${typed()}${typed() ? " " : ""}${workflowDraft(workflow)}`); setState("filled") }}>
+          Ajouter la référence
+        </Button>
+      )}
+      <Button size="icon-sm" variant="ghost" aria-label="Masquer" data-action="workflow-prompt-dismiss" onClick={() => setState("dismissed")}><XIcon aria-hidden /></Button>
     </div>
   )
 }
@@ -367,13 +414,13 @@ function Caption({ children }: { children: ReactNode }) {
 }
 
 /** The personas, then the conversations of the one picked: each persona keeps as many conversations as the owner opens. */
-function Threads({ persona, personas, rows, selected, listFailed, onDelete }: { persona: string; personas: string[]; rows: SessionListEntry[]; selected: string | null; listFailed: boolean; onDelete: (row: SessionListEntry) => void }) {
+function Threads({ persona, personas, rows, selected, listFailed, onDelete, go, docked }: { persona: string; personas: string[]; rows: SessionListEntry[]; selected: string | null; listFailed: boolean; onDelete: (row: SessionListEntry) => void; go: (persona: string, id: string | null) => void; docked: boolean }) {
   return (
     <nav aria-label="Conversations" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto p-2">
       <Caption>Personas</Caption>
       <div role="group" aria-label="Persona" className="flex flex-col gap-0.5">
         {personas.map((p) => (
-          <button key={p} type="button" aria-pressed={p === persona} onClick={() => p !== persona && openConversation(p, null)}
+          <button key={p} type="button" aria-pressed={p === persona} onClick={() => p !== persona && go(p, null)}
             title={p === persona ? `Les conversations avec ${nameOf(p)}` : `Afficher les conversations avec ${nameOf(p)}`}
             className={cn("flex min-h-10 items-center gap-2.5 rounded-lg border border-transparent px-2 py-1.5 text-left transition-colors hover:bg-foreground/5",
               p === persona && "border-border bg-card shadow-xs hover:bg-card")}>
@@ -383,7 +430,7 @@ function Threads({ persona, personas, rows, selected, listFailed, onDelete }: { 
         ))}
       </div>
       <Caption>Avec {nameOf(persona)}</Caption>
-      <Button variant={selected ? "outline" : "secondary"} size="sm" className="justify-start" aria-current={!selected ? "page" : undefined} onClick={() => openConversation(persona, null)}>
+      <Button variant={selected ? "outline" : "secondary"} size="sm" className="justify-start" aria-current={!selected ? "page" : undefined} onClick={() => go(persona, null)}>
         <PlusIcon aria-hidden />Nouvelle conversation
       </Button>
       {listFailed && <p className="m-0 px-2 py-1 text-meta text-destructive">Les conversations n’ont pas pu être lues.</p>}
@@ -393,6 +440,8 @@ function Threads({ persona, personas, rows, selected, listFailed, onDelete }: { 
           return (
             <li key={r.id} className="group/row relative">
               <a href={`#conversation/${encodeURIComponent(persona)}/${encodeURIComponent(r.id)}`} aria-current={r.id === selected ? "page" : undefined}
+                // Docked, the thread opens in place; a modified click still opens the Conversation screen.
+                onClick={(e) => { if (docked && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(persona, r.id) } }}
                 className={cn("flex min-h-10 flex-col justify-center rounded-lg py-1.5 pr-9 pl-2.5 text-foreground no-underline hover:bg-foreground/5",
                   r.id === selected && "bg-tint hover:bg-tint")}>
                 <span className="truncate font-medium">{name}</span>

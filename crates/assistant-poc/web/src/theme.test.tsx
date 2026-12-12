@@ -133,7 +133,10 @@ describe("the picker in the engine's page", () => {
     fireEvent.click(triggers[0])
     await waitFor(() => expect(panel()).toBeTruthy())
     const p = within(panel()!)
-    expect(p.getAllByRole("radio", { hidden: true }).filter((r) => r.tagName !== "INPUT").map((r) => r.textContent)).toEqual(["Moss", "Tide", "Ayu", "Nord", "Système", "Clair", "Sombre"])
+    const radios = (section: string) => [...panel()!.querySelectorAll<HTMLElement>(`[data-section="${section}"] [role="radio"]`)].filter((r) => r.tagName !== "INPUT").map((r) => r.textContent)
+    expect([...radios("theme-family"), ...radios("theme-mode")]).toEqual(["Moss", "Tide", "Ayu", "Nord", "Système", "Clair", "Sombre"])
+    // On a wide screen the same panel places the nav and the docked chat.
+    expect([...radios("layout-nav"), ...radios("layout-dock")]).toEqual(["Haut", "Gauche", "Droite", "Bas", "Affiché", "Masqué"])
     fireEvent.click(p.getByRole("radio", { name: "Tide", hidden: true }))
     expect(html().dataset.theme).toBe("tide-light")
     fireEvent.click(p.getByRole("radio", { name: "Sombre", hidden: true }))

@@ -177,7 +177,7 @@ struct OwnerTask {
 }
 
 /// `PATCH /api/v1/tasks/{id}` body: the fields to change, at least one. `due_at: null` removes
-/// the due date; `state` is `todo`, `done` or `cancelled`.
+/// the due date; `state` is `todo`, `waiting`, `done` or `cancelled`.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OwnerTaskEdit {
@@ -196,6 +196,11 @@ struct OwnerTaskEdit {
     assignee: Option<String>,
     #[serde(default)]
     state: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "withnav_session_http::request::present_or_null"
+    )]
+    waiting_for: Option<Option<String>>,
 }
 
 /// The most bytes a task body may take: the longest description is 4000 characters.
@@ -273,9 +278,9 @@ fn if_match(headers: &HeaderMap) -> Result<u64, Box<Response>> {
 }
 
 /// `PATCH /api/v1/tasks/{id}`, Owner class: the owner edits an ordinary task's title,
-/// description, category, due date or assignee, and may cancel, reopen or finish it, at the
+/// description, category, due date or assignee, and may wait, cancel, reopen or finish it, at the
 /// revision `If-Match` names. `200` with the task and its new `ETag`; `412 task_changed`,
-/// `409 transition_refused` (a running or waiting task, a suggestion or an incident, or a
+/// `409 transition_refused` (a running or automatically waiting task, a suggestion or an incident, or a
 /// move the owner may not make), `422 invalid`, `428 precondition_required`.
 pub(super) async fn edit_task(
     State(state): State<HostState>,
@@ -301,6 +306,7 @@ pub(super) async fn edit_task(
         due_at: edit.due_at,
         assignee: edit.assignee,
         state: edit.state,
+        waiting_for: edit.waiting_for.map(Option::unwrap_or_default),
     };
     match state
         .engine
@@ -333,7 +339,7 @@ pub(super) async fn edit_task(
 /// `POST /api/v1/tasks/{id}/done`, Owner class: the owner marks the task done. `If-Match`
 /// carries the revision the owner saw (the detail's `ETag`); the body is empty. `200` with the
 /// task and its new `ETag`; `412 task_changed` when it moved since, `409 transition_refused`
-/// when it is not to do or blocked (closed, running or waiting), `428 precondition_required`
+/// when it is not to do, blocked or manually waiting, `428 precondition_required`
 /// without `If-Match`.
 pub(super) async fn finish_task(
     State(state): State<HostState>,

@@ -37,8 +37,17 @@ pub struct IntakeState {
     pub baseline: Option<String>,
     /// When each recorded message was received, oldest first.
     pub received_ms: Vec<i64>,
-    /// The messages not screened yet, by id.
-    pub awaiting: Vec<String>,
+    /// The messages not screened yet, oldest position first.
+    pub awaiting: Vec<Awaiting>,
+}
+
+/// A recorded message not screened yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Awaiting {
+    pub message_id: String,
+    /// The digest of the content it was first recorded with.
+    pub digest: String,
+    pub received_at_ms: i64,
 }
 
 /// Where screening left one message.
@@ -95,9 +104,15 @@ impl Store {
                 .query_map([&source_id], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<i64>>>()?;
             let awaiting = tx
-                .prepare("SELECT message_id FROM mail_intake_message WHERE source_id=?1 AND state='awaiting_filter' ORDER BY position")?
-                .query_map([&source_id], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<String>>>()?;
+                .prepare("SELECT message_id, digest, received_at FROM mail_intake_message WHERE source_id=?1 AND state='awaiting_filter' ORDER BY position")?
+                .query_map([&source_id], |r| {
+                    Ok(Awaiting {
+                        message_id: r.get(0)?,
+                        digest: r.get(1)?,
+                        received_at_ms: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<Awaiting>>>()?;
             Ok(IntakeState {
                 cursor,
                 floor_ms,

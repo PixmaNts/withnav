@@ -6,7 +6,9 @@
 use std::time::SystemTime;
 
 use super::{Engine, EngineError};
-pub use crate::store::mail_intake::{IntakeCounts, IntakeEntry, IntakeState, Recorded, Screened};
+pub use crate::store::mail_intake::{
+    Awaiting, IntakeCounts, IntakeEntry, IntakeState, Recorded, Screened,
+};
 
 fn millis(at: SystemTime) -> i64 {
     at.duration_since(SystemTime::UNIX_EPOCH)

@@ -701,24 +701,35 @@ impl ThunderbirdSource {
         })
     }
 
+    /// Where this pass's window starts: `overlap_days` before the last committed check, but no
+    /// later than the oldest message still awaiting screening, never before the previous
+    /// window's start, and never before the floor.
     fn reconciliation_start(
         &self,
         now: OffsetDateTime,
         history: &History,
     ) -> Option<OffsetDateTime> {
-        let start = history
+        let millis = |at: OffsetDateTime| {
+            let at = at.to_offset(UtcOffset::UTC);
+            at.replace_nanosecond((at.nanosecond() / 1_000_000) * 1_000_000)
+                .ok()
+        };
+        let rolling = history
             .baseline
             .map_or(now, |baseline| baseline.checked_at)
             .to_offset(UtcOffset::UTC)
             .checked_sub(Duration::days(self.config.overlap_days.into()))?;
-        let start = start
-            .replace_nanosecond((start.nanosecond() / 1_000_000) * 1_000_000)
-            .ok()?;
-        Some(
-            history
-                .baseline
-                .map_or(start, |baseline| start.max(baseline.start)),
-        )
+        let mut start = millis(rolling)?;
+        if let Some(pending) = history.pending_since {
+            start = start.min(millis(pending)?);
+        }
+        if let Some(baseline) = history.baseline {
+            start = start.max(baseline.start);
+        }
+        if let Some(floor) = history.floor {
+            start = start.max(millis(floor)?);
+        }
+        Some(start)
     }
 }
 

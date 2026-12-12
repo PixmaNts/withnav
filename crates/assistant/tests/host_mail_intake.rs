@@ -205,8 +205,9 @@ impl MailFilter for Screen {
 // Then the old message is never taken in and the two recent ones wait for the filter, the
 //   cursor unmoved and nothing else in the engine; the second poll records duplicates; the
 //   changed one is a conflict; the malformed file fails the poll visibly and moves nothing, the
-//   next poll recovering; the restart keeps everything; with a filter both are screened, the
-//   cursor moves past them, and they are neither read nor screened again
+//   next poll recovering; the restart keeps everything; with a filter the unchanged one is
+//   screened and the changed one is not, holding the cursor before it, until its recorded
+//   content comes back; then the cursor moves past both and nothing is read or screened again
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_intake_records_each_message_once_and_moves_only_past_screened_mail() {
     let dir = tempfile::tempdir().unwrap();
@@ -299,13 +300,23 @@ async fn the_intake_records_each_message_once_and_moves_only_past_screened_mail(
         (screened.new, screened.duplicates, screened.conflicts),
         (0, 1, 1)
     );
-    assert_eq!((screened.screened, screened.awaiting), (2, 0));
+    // m-2, read with another content than it was recorded with, is never screened.
+    assert_eq!((screened.screened, screened.awaiting), (1, 1));
     let shown = status(&engine, dir.path(), Some(&intake)).await;
-    assert_eq!(shown["cursor_set"], true);
+    assert_eq!(shown["cursor_set"], true, "past m-1, before m-2");
     assert_eq!(
         shown["counts"],
-        json!({"awaiting_filter": 0, "passed": 1, "set_aside": 1, "conflicts": 1})
+        json!({"awaiting_filter": 1, "passed": 1, "set_aside": 0, "conflicts": 1})
     );
+    let after = intake.poll_once().await.unwrap();
+    assert_eq!(
+        (after.read, after.screened),
+        (1, 0),
+        "only m-2 is read again"
+    );
+    write_mail(&mail, "m-2", &at(Duration::from_secs(1800), true), "deux");
+    let restored = intake.poll_once().await.unwrap();
+    assert_eq!((restored.screened, restored.awaiting), (1, 0));
     let after = intake.poll_once().await.unwrap();
     assert_eq!((after.read, after.screened), (0, 0), "nothing read again");
     assert_eq!(screen.calls.load(Ordering::SeqCst), 2);
@@ -427,4 +438,164 @@ async fn a_readers_baseline_survives_failures_and_oversized_batches() {
         status(&engine, dir.path(), Some(&intake)).await["counts"]["awaiting_filter"],
         2
     );
+}
+
+#[path = "../../../tests/common/python.rs"]
+mod python;
+
+/// One message of the synthetic Thunderbird folder, received `hours` after the test's morning.
+fn tb(id: &str, hours: i64, body: &str) -> Value {
+    let instant = OffsetDateTime::from(morning()) + time::Duration::hours(hours);
+    json!({"id": format!("{id}@example.test"), "date": instant.format(&time::format_description::well_known::Rfc3339).unwrap(),
+           "author": "sender@example.test", "subject": PRIVATE, "body": body})
+}
+
+fn tb_state(path: &Path, messages: &[Value]) {
+    std::fs::write(path, json!({ "messages": messages }).to_string()).unwrap();
+}
+
+/// The intake reading the synthetic Thunderbird folder of `state` through the production
+/// reader, 3 days of overlap and 1 day of backfill.
+fn thunderbird_intake(engine: &Engine, config_dir: &Path, state: &Path) -> MailIntake {
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/thunderbird_mcp.py"
+    );
+    std::fs::write(
+        config_dir.join("mail-intake.json"),
+        json!({"source": {"thunderbird": {
+                   "mcp": {"command": [python::python(), script], "env": {"TB_STATE": state}},
+                   "account_id": "acct", "folder_path": "/INBOX", "overlap_days": 3}},
+               "poll_seconds": 60, "backfill_days": 1})
+        .to_string(),
+    )
+    .unwrap();
+    MailIntake::from_config(config_dir, engine)
+        .unwrap()
+        .expect("configured")
+}
+
+/// Screens every message passed.
+struct PassAll;
+
+impl MailFilter for PassAll {
+    fn screen<'a>(&'a self, _mail: &'a Mail) -> BoxFuture<'a, Screened> {
+        Box::pin(async { Screened::Passed })
+    }
+}
+
+// Given the production Thunderbird reader over a synthetic folder: a message two days old
+//   (inside the 3-day overlap, before the 1-day floor) and two recent ones, no filter
+// When the intake polls, then again 5 and 10 days later with a new message in between; one
+//   message's content changes and the engine restarts with a filter; time passes; the content
+//   comes back; time passes again
+// Then the floor bounds the window, so the two-day-old message is never taken in nor counted
+//   as a backdated arrival; while messages await the filter the window stays at the oldest of
+//   them, so they are read again however much time passes; the changed message is never
+//   screened and holds the cursor, the others are; once it is screened the cursor moves and the
+//   window rolls on, every poll's health checked
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_thunderbird_window_waits_for_unscreened_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("tb.json");
+    let (a, b, c) = (tb("a", -48, "a"), tb("b", -2, "b"), tb("c", -1, "c"));
+    tb_state(&state, &[a.clone(), b.clone(), c.clone()]);
+    let clock = Arc::new(HandClock::new(morning()));
+    let path = dir.path().join("engine.db");
+    let engine = open(&path, &clock);
+    let intake = thunderbird_intake(&engine, dir.path(), &state);
+    let checked = |report: &PollReport| assert!(!report.failed, "{report:?}");
+
+    let first = intake.poll_once().await.unwrap();
+    checked(&first);
+    assert_eq!(
+        (first.read, first.new),
+        (2, 2),
+        "the floor bounds the first window"
+    );
+    let d = tb("d", 4 * 24, "d");
+    tb_state(&state, &[a.clone(), b.clone(), c.clone(), d.clone()]);
+    clock.advance(Duration::from_secs(5 * 86_400));
+    let second = intake.poll_once().await.unwrap();
+    checked(&second);
+    assert_eq!((second.new, second.duplicates), (1, 2));
+    clock.advance(Duration::from_secs(5 * 86_400));
+    let third = intake.poll_once().await.unwrap();
+    checked(&third);
+    assert_eq!(
+        (third.read, third.duplicates, third.awaiting),
+        (3, 3, 3),
+        "messages awaiting the filter are read again"
+    );
+    let shown = status(&engine, dir.path(), Some(&intake)).await;
+    assert_eq!(shown["health"], "checked", "{shown}");
+
+    let changed = tb("b", -2, "b changed");
+    tb_state(&state, &[a.clone(), changed, c.clone(), d.clone()]);
+    drop(intake);
+    engine.close();
+    let engine = open(&path, &clock);
+    let intake = thunderbird_intake(&engine, dir.path(), &state).with_filter(Arc::new(PassAll));
+    let fourth = intake.poll_once().await.unwrap();
+    checked(&fourth);
+    assert_eq!(
+        (fourth.conflicts, fourth.screened, fourth.awaiting),
+        (1, 2, 1)
+    );
+    let shown = status(&engine, dir.path(), Some(&intake)).await;
+    assert_eq!(
+        shown["cursor_set"], false,
+        "the changed message holds the cursor"
+    );
+    assert_eq!(
+        shown["counts"],
+        json!({"awaiting_filter": 1, "passed": 2, "set_aside": 0, "conflicts": 1})
+    );
+    clock.advance(Duration::from_secs(5 * 86_400));
+    let fifth = intake.poll_once().await.unwrap();
+    checked(&fifth);
+    assert_eq!(
+        (fifth.read, fifth.screened),
+        (3, 0),
+        "still read, never screened"
+    );
+
+    tb_state(&state, &[a.clone(), b.clone(), c.clone(), d.clone()]);
+    let sixth = intake.poll_once().await.unwrap();
+    checked(&sixth);
+    assert_eq!((sixth.screened, sixth.awaiting), (1, 0));
+    assert_eq!(
+        status(&engine, dir.path(), Some(&intake)).await["cursor_set"],
+        true
+    );
+    clock.advance(Duration::from_secs(5 * 86_400));
+    let seventh = intake.poll_once().await.unwrap();
+    checked(&seventh);
+    assert_eq!(seventh.read, 0, "the window rolls on once nothing awaits");
+    assert_eq!(
+        status(&engine, dir.path(), Some(&intake)).await["health"],
+        "checked"
+    );
+}
+
+// Given the production Thunderbird reader over a synthetic folder of 1001 recent messages
+// When the intake polls
+// Then the poll fails visibly with the reader's window limit and records nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thunderbird_window_over_its_limit_fails_visibly() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("tb.json");
+    let many: Vec<Value> = (0..1001).map(|n| tb(&format!("m{n}"), -1, "x")).collect();
+    tb_state(&state, &many);
+    let clock = Arc::new(HandClock::new(morning()));
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let intake = thunderbird_intake(&engine, dir.path(), &state);
+    assert!(intake.poll_once().await.unwrap().failed);
+    let shown = status(&engine, dir.path(), Some(&intake)).await;
+    assert_eq!(shown["health"], "could_not_check");
+    assert_eq!(
+        shown["last_error"],
+        "Thunderbird polling window exceeds 1000 messages"
+    );
+    assert_eq!(shown["counts"]["awaiting_filter"], 0);
 }

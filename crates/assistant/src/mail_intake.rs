@@ -13,8 +13,11 @@
 //! Then screening: the seam where a local filter ([`MailFilter`]) will decide whether a message
 //! goes on (passed) or is set aside for the owner. None ships yet, so every message stays
 //! `awaiting_filter`: nothing is decided, admitted to a workflow or shown to a model, and the
-//! processing cursor, which moves only past screened messages, stays where it is, so the reader
-//! reads them again until a filter screens them. The owner reads the intake's health and counts
+//! processing cursor, which moves only past screened messages, stays where it is. No body is
+//! kept, so the reader reads them again until a filter screens them: its window never starts
+//! after the oldest message awaiting screening, nor before the floor. A message read with
+//! another content than it was recorded with is never screened: it stays awaiting, a conflict
+//! the owner sees, and the cursor stays before it. The owner reads the intake's health and counts
 //! at `GET /api/v1/mail/intake`; no message's sender, subject or body is ever logged or shown.
 
 use std::path::Path;
@@ -217,15 +220,22 @@ impl MailIntake {
             .engine
             .mail_intake_begin(&self.source_id, self.kind, self.backfill)
             .await?;
+        let instant =
+            |ms: i64| OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok();
         let history = History {
             baseline: state.baseline.as_deref().and_then(baseline_from),
             admitted_dates: state
                 .received_ms
                 .iter()
-                .filter_map(|ms| {
-                    OffsetDateTime::from_unix_timestamp_nanos(i128::from(*ms) * 1_000_000).ok()
-                })
+                .filter_map(|ms| instant(*ms))
                 .collect(),
+            floor: instant(state.floor_ms),
+            pending_since: state
+                .awaiting
+                .iter()
+                .map(|a| a.received_at_ms)
+                .min()
+                .and_then(instant),
         };
         let now = OffsetDateTime::from(self.engine.now());
         let batch = match self
@@ -289,8 +299,17 @@ impl MailIntake {
                 .await?
                 .awaiting;
             let mut verdicts = Vec::new();
-            for mail in mails.iter().filter(|m| awaiting.contains(&m.message_id)) {
-                verdicts.push((mail.message_id.clone(), filter.screen(mail).await));
+            // Only a message read with the content it was recorded with: one whose content
+            // changed under its id stays awaiting (a conflict the owner sees), and so does the
+            // cursor before it.
+            for mail in &mails {
+                let digest = digest(mail);
+                if awaiting
+                    .iter()
+                    .any(|a| a.message_id == mail.message_id && a.digest == digest)
+                {
+                    verdicts.push((mail.message_id.clone(), filter.screen(mail).await));
+                }
             }
             screened = verdicts.len();
             self.engine

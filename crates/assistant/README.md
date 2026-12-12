@@ -492,7 +492,12 @@ Screening is the next step and no filter ships yet: every message stays `awaitin
 Nothing is decided, admitted to a workflow, given to a model or shown to a persona, and the
 processing cursor, which moves only past screened messages (passed, or set aside for the owner),
 does not move, so the folder is read again at each poll from the same place and its messages
-recorded as duplicates. The owner reads the intake's health and counts at
+recorded as duplicates. No body is kept: the Thunderbird reader's window never starts after the
+oldest message awaiting screening (so it is read again, however old it gets, until screened;
+too many such messages end in its visible 1000-message window failure), nor before the floor (so
+a message older than the floor is counted with the older ones, never as a backdated arrival).
+A message read with another content than it was recorded with is never screened: it stays
+awaiting, counted as a conflict, and the cursor stays before it. The owner reads the intake's health and counts at
 `GET /api/v1/mail/intake` (API.md).
 
 ## Mail connectors

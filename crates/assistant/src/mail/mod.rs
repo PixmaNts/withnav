@@ -77,10 +77,18 @@ pub struct Baseline {
     pub older_count: usize,
 }
 
+/// What a reader knows of the folder from earlier polls.
 #[derive(Default)]
 pub struct History {
     pub baseline: Option<Baseline>,
+    /// When each recorded message was received.
     pub admitted_dates: Vec<OffsetDateTime>,
+    /// Mail received before this instant is never taken in: a window never starts earlier, so
+    /// a message it skips is counted among the older ones, never as an unexplained arrival.
+    pub floor: Option<OffsetDateTime>,
+    /// When the oldest recorded message still awaiting screening was received: a window never
+    /// starts later, so that message is read again until it is screened (no body is kept).
+    pub pending_since: Option<OffsetDateTime>,
 }
 
 pub struct FixtureSource {

@@ -38,7 +38,7 @@ mod workflows;
 
 pub use definitions::{CardAnswered, MAX_DEFINITION_BYTES, Proposal};
 pub use delegation::{DelegatedTask, DelegationEnd};
-pub use mail_intake::{IntakeCounts, IntakeEntry, IntakeState, Recorded, Screened};
+pub use mail_intake::{Awaiting, IntakeCounts, IntakeEntry, IntakeState, Recorded, Screened};
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};
 pub use tasks::{Edit, Finish, NewTask, TaskEdit, local_today};

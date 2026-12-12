@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
-import { ArrowClockwiseIcon, ChatsCircleIcon, CloudSlashIcon, FlowArrowIcon, KanbanIcon, LinkSimpleIcon, SignOutIcon, SunHorizonIcon, UsersThreeIcon } from "@phosphor-icons/react"
+import { useCallback, useEffect, useState, type ComponentProps, type ReactNode } from "react"
+import { ArrowClockwiseIcon, ArrowsOutSimpleIcon, ChatsCircleIcon, CloudSlashIcon, FlowArrowIcon, KanbanIcon, LinkSimpleIcon, SignOutIcon, SunHorizonIcon, UsersThreeIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Page, useHashHead } from "../app"
@@ -12,6 +12,10 @@ import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 import { EnginePersonas } from "./personas"
 import { ThemePicker } from "../theme-picker"
+import { setLayout, useLayout, useMedia } from "./layout"
+import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
+import { summaryFr, useSources, type SourceStatus, type SourceTone } from "./sources"
+import "./shell.css"
 
 /**
  * The engine host's screens, in the design reference's order. Mail reading is not served by the engine, so it has no
@@ -39,12 +43,18 @@ type Load = { status: "loading" } | { status: "ready"; data: Data; error: string
 
 const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
 
-/** The page on the engine host, for a paired browser: Today, Tasks and Workflows from engine data, the rest not wired yet. */
+/**
+ * The page on the engine host, for a paired browser, laid out after design v4: the nav on top by default (or left,
+ * right, bottom, as the owner places it), the conversation docked opposite it beside every other screen when the owner
+ * keeps it on, and on a phone a header and bottom tabs. The dock is the Conversation screen itself, never a second one:
+ * on the Conversation screen there is no dock.
+ */
 export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const screen = useEngineScreen()
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const [busy, setBusy] = useState(false)
-  const main = useRef<HTMLElement>(null)
+  const [reads, setReads] = useState(0)
+  const [chatWaiting, setChatWaiting] = useState(0)
   const refresh = useCallback(async () => {
     setBusy(true)
     try {
@@ -73,63 +83,140 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   useRemindersPolling(onSignedOut)
   const reminders = useReminders()
   const open = (load.status === "ready" ? needsYou(load.data).length : 0) + reminders.notices.length
+  const layout = useLayout()
+  const canDock = useMedia("(min-width: 1024px)")
+  const dockOn = canDock && layout.dock && screen !== "conversation"
+  const fullChat = screen === "conversation"
+  const chatVisible = dockOn || fullChat
+  const badges = { open, chatWaiting: chatVisible ? chatWaiting : 0 }
+  const sources = useSources(reads, onSignedOut)
+  useFollowConversation()
+  const chatHref = threadHref(useCurrentThread())
+  const work = load.status === "ready" ? load.data : null
+  const reload = () => { setReads((n) => n + 1); void refresh() }
+  const tools: Tools = { busy, refresh: reload, signOut: () => void signOut(), error: load.status === "ready" ? load.error : null }
+  const side = layout.nav === "left" || layout.nav === "right"
   return (
-    <div className="relative flex h-dvh overflow-hidden bg-background text-foreground">
-      <nav aria-label="Écrans" className="flex w-56 shrink-0 flex-col gap-3 overflow-auto border-r bg-sidebar p-2.5 max-[760px]:hidden">
-        <div className="px-2 pt-1"><Brand /></div>
-        <NavList screen={screen} open={open} />
-        <div className="mt-auto flex flex-col gap-1 border-t pt-2 text-meta text-muted-foreground">
-          <ThemePicker />
-          <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => void refresh()} disabled={busy}>
-            <ArrowClockwiseIcon aria-hidden className={cn(busy && "animate-spin motion-reduce:animate-none")} />{busy ? "Actualisation…" : "Actualiser"}
-          </Button>
-          <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => void signOut()}><SignOutIcon aria-hidden />Déconnecter ce navigateur</Button>
-          {load.status === "ready" && load.error && <p role="status" className="m-0 px-2 text-destructive [overflow-wrap:anywhere]">Dernière lecture échouée : {load.error}. L’écran montre l’état lu avant.</p>}
-        </div>
+    <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell">
+      {side
+        ? <SideNav at={layout.nav as "left" | "right"} screen={screen} {...badges} chatHref={chatHref} sources={sources} dock={layout.dock} tools={tools} />
+        : <BarNav at={layout.nav as "top" | "bottom"} screen={screen} {...badges} chatHref={chatHref} sources={sources} dock={layout.dock} tools={tools} />}
+      {/* Below 761 px the nav is hidden: its refresh and sign-out live here instead. */}
+      <header aria-label="En-tête de l’écran étroit" className="wn-narrow flex h-12 shrink-0 items-center gap-1 border-b bg-sidebar px-3 pt-[env(safe-area-inset-top)]">
+        <Brand />
+        <span className="ml-auto" />
+        <ThemePicker compact side="bottom" />
+        <Button variant="ghost" size="sm" onClick={reload} disabled={busy} aria-label="Actualiser">
+          <ArrowClockwiseIcon aria-hidden className={cn(busy && "animate-spin motion-reduce:animate-none")} />
+        </Button>
+        <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
+      </header>
+      {!fullChat && <main id="contenu" tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 min-w-0 flex-col overflow-auto outline-none">
+        <Screen screen={screen} load={load} retry={refresh} onSignedOut={onSignedOut} />
+      </main>}
+      {chatVisible && <ChatPane docked={dockOn} beside={label} work={work} reread={refresh} onSignedOut={onSignedOut} onWaitingChange={setChatWaiting} />}
+      <nav aria-label="Onglets" className="wn-tabs shrink-0 border-t bg-sidebar pb-[env(safe-area-inset-bottom)]">
+        <NavList screen={screen} {...badges} chatHref={chatHref} variant="tabs" />
       </nav>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Below 760 px the sidebar is hidden: its refresh and sign-out live here instead. */}
-        <header aria-label="En-tête de l’écran étroit" className="hidden h-12 shrink-0 items-center gap-1 border-b bg-sidebar px-3 pt-[env(safe-area-inset-top)] max-[760px]:flex">
-          <Brand />
-          <span className="ml-auto" />
-          <ThemePicker compact side="bottom" />
-          <Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={busy} aria-label="Actualiser">
-            <ArrowClockwiseIcon aria-hidden className={cn(busy && "animate-spin motion-reduce:animate-none")} />
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
-        </header>
-        <main id="contenu" ref={main} tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 flex-1 flex-col overflow-auto outline-none">
-          <Screen screen={screen} load={load} retry={() => void refresh()} onSignedOut={onSignedOut} />
-        </main>
-        <nav aria-label="Onglets" className="hidden shrink-0 border-t bg-sidebar pb-[env(safe-area-inset-bottom)] max-[760px]:block">
-          <NavList screen={screen} open={open} tabs />
-        </nav>
-      </div>
     </div>
   )
 }
+
+type Tools = { busy: boolean; refresh: () => void; signOut: () => void; error: string | null }
+type NavProps = { screen: EngineScreen; open: number; chatWaiting: number; chatHref: string; sources: SourceStatus[] | null; dock: boolean; tools: Tools }
 
 function Brand() {
   return <span className="flex items-center gap-2"><span className="size-2.5 rounded-full bg-nav" aria-hidden /><span className="font-heading font-semibold">Assistant</span></span>
 }
 
-function NavList({ screen, open, tabs }: { screen: EngineScreen; open: number; tabs?: boolean }) {
+const DOT: Record<SourceTone, string> = { ok: "bg-ok", bad: "bg-warn", idle: "bg-muted-foreground/50" }
+
+/** The docked chat's switch: on, the conversation stays beside every other screen. */
+function DockToggle({ on, className }: { on: boolean; className?: string }) {
   return (
-    <ul className={cn("m-0 list-none p-0", tabs ? "flex" : "flex flex-col gap-0.5")}>
+    <Button variant="outline" size="sm" aria-pressed={on} data-action="dock-toggle" onClick={() => setLayout({ dock: !on })}
+      className={cn("wn-dock-toggle", on && "border-primary/45 bg-tint text-accent-text hover:bg-tint", className)}>
+      <ChatsCircleIcon aria-hidden /><span>Chat à côté : {on ? "affiché" : "masqué"}</span>
+    </Button>
+  )
+}
+
+/** The nav as a bar, on top (the default) or at the bottom: brand, screens and badges, sources, chat beside, settings. */
+function BarNav({ at, screen, open, chatWaiting, chatHref, sources, dock, tools }: NavProps & { at: "top" | "bottom" }) {
+  return (
+    <nav aria-label="Écrans" data-section="nav-bar" className={cn("wn-nav items-center gap-1 bg-sidebar px-3", at === "top" ? "border-b" : "border-t")}>
+      <span className="shrink-0 pr-3 pl-1"><Brand /></span>
+      <NavList screen={screen} open={open} chatWaiting={chatWaiting} chatHref={chatHref} variant="bar" />
+      <span className="ml-auto" />
+      {sources?.map((s) => (
+        <span key={s.name} data-section="sources-summary" data-tone={s.tone} title={`${s.name} : ${s.detail}`}
+          className="inline-flex min-w-0 items-center gap-1.5 truncate px-2 text-meta whitespace-nowrap text-muted-foreground max-[1180px]:sr-only">
+          <span aria-hidden className={cn("size-2 shrink-0 rounded-full", DOT[s.tone])} />{summaryFr(s)}
+        </span>
+      ))}
+      {tools.error && <span role="status" title={`Dernière lecture échouée : ${tools.error}. L’écran montre l’état lu avant.`} className="max-w-48 truncate px-2 text-meta text-destructive">Lecture échouée</span>}
+      <DockToggle on={dock} />
+      <ThemePicker compact layout side={at === "top" ? "bottom" : "top"} />
+      <Button variant="ghost" size="sm" onClick={tools.refresh} disabled={tools.busy} aria-label={tools.busy ? "Actualisation…" : "Actualiser"}>
+        <ArrowClockwiseIcon aria-hidden className={cn(tools.busy && "animate-spin motion-reduce:animate-none")} />
+      </Button>
+      <Button variant="ghost" size="sm" onClick={tools.signOut} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
+    </nav>
+  )
+}
+
+/** The nav as a column, left or right: brand, screens, sources, chat beside and settings at the foot. */
+function SideNav({ at, screen, open, chatWaiting, chatHref, sources, dock, tools }: NavProps & { at: "left" | "right" }) {
+  return (
+    <nav aria-label="Écrans" data-section="nav-side" className={cn("wn-nav flex-col gap-3 overflow-auto bg-sidebar p-2.5", at === "left" ? "border-r" : "border-l")}>
+      <div className="px-2 pt-1"><Brand /></div>
+      <NavList screen={screen} open={open} chatWaiting={chatWaiting} chatHref={chatHref} variant="side" />
+      {sources && sources.length > 0 && (
+        <section aria-label="Sources" data-section="sources-summary" className="flex flex-col gap-1">
+          <h2 className="m-0 px-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Sources</h2>
+          {sources.map((s) => (
+            <div key={s.name} data-tone={s.tone} title={s.detail} className="flex items-start gap-2 px-2 py-1 text-meta">
+              <span aria-hidden className={cn("mt-1.5 size-2 shrink-0 rounded-full", DOT[s.tone])} />
+              <span className="min-w-0"><span className="block [overflow-wrap:anywhere]">{s.name}</span><span className={cn("block", s.tone === "bad" ? "text-warn" : "text-muted-foreground")}>{s.short}</span></span>
+            </div>
+          ))}
+        </section>
+      )}
+      <div className="mt-auto flex flex-col gap-1 border-t pt-2 text-meta text-muted-foreground">
+        <DockToggle on={dock} className="mb-1 w-full justify-start" />
+        <ThemePicker layout side={at === "left" ? "right" : "left"} />
+        <Button variant="ghost" size="sm" className="w-full justify-start" onClick={tools.refresh} disabled={tools.busy}>
+          <ArrowClockwiseIcon aria-hidden className={cn(tools.busy && "animate-spin motion-reduce:animate-none")} />{tools.busy ? "Actualisation…" : "Actualiser"}
+        </Button>
+        <Button variant="ghost" size="sm" className="w-full justify-start" onClick={tools.signOut}><SignOutIcon aria-hidden />Déconnecter ce navigateur</Button>
+        {tools.error && <p role="status" className="m-0 px-2 text-destructive [overflow-wrap:anywhere]">Dernière lecture échouée : {tools.error}. L’écran montre l’état lu avant.</p>}
+      </div>
+    </nav>
+  )
+}
+
+function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps, "screen" | "open" | "chatWaiting" | "chatHref"> & { variant: "side" | "bar" | "tabs" }) {
+  const tabs = variant === "tabs"
+  return (
+    <ul className={cn("m-0 list-none p-0", tabs ? "flex" : variant === "bar" ? "flex min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]" : "flex flex-col gap-0.5")}>
       {ENGINE_ITEMS.map((it) => {
         const on = screen === it.id
-        const badge = it.id === "aujourdhui" ? open : 0
+        const badge = it.id === "aujourdhui" ? open : it.id === "conversation" ? chatWaiting : 0
+        // The Conversation screen opens on the conversation the owner is in, the one the dock shows.
+        const href = it.id === "conversation" ? chatHref : `#${it.id}`
         return (
-          <li key={it.id} className={cn(tabs && "flex-1")}>
-            <a href={`#${it.id}`} aria-current={on ? "page" : undefined}
+          <li key={it.id} className={cn(tabs && "flex-1", variant === "bar" && "shrink-0")}>
+            <a href={href} aria-current={on ? "page" : undefined}
               className={cn(tabs
                 ? cn("flex min-h-14 flex-col items-center justify-center gap-0.5 px-0.5 text-center text-meta leading-tight no-underline", on ? "font-medium text-accent-text" : "text-muted-foreground")
-                : cn("flex min-h-9 items-center gap-2.5 rounded-md px-2 text-muted-foreground no-underline hover:bg-muted hover:text-foreground", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text"))}>
+                : variant === "bar"
+                  ? cn("flex min-h-9 items-center gap-2 rounded-md px-2.5 text-muted-foreground no-underline hover:bg-muted hover:text-foreground", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text")
+                  : cn("flex min-h-9 items-center gap-2.5 rounded-md px-2 text-muted-foreground no-underline hover:bg-muted hover:text-foreground", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text"))}>
               <it.icon aria-hidden weight={on ? "fill" : "regular"} className={tabs ? "size-5" : "size-4 shrink-0"} />
               {tabs ? (
                 <span className="relative">{it.tab}{badge > 0 && <span className="num absolute -top-6 left-[calc(50%+0.4rem)] rounded-full bg-primary px-1.5 text-[10px] leading-4 text-primary-foreground"><span aria-hidden>{badge}</span><span className="sr-only">, {badge} pour vous</span></span>}</span>
-              ) : <span className="flex-1">{it.label}</span>}
-              {!tabs && badge > 0 && <span className="num rounded-full bg-tint px-1.5 text-meta text-accent-text"><span aria-hidden>{badge}</span><span className="sr-only">, {badge} pour vous</span></span>}
+              ) : <span className={cn(variant === "side" && "flex-1")}>{it.label}</span>}
+              {!tabs && badge > 0 && <span className={cn("num rounded-full px-1.5 text-meta", variant === "bar" ? "bg-primary text-[10.5px] leading-4 text-primary-foreground" : "bg-tint text-accent-text")}><span aria-hidden>{badge}</span><span className="sr-only">, {badge} pour vous</span></span>}
             </a>
           </li>
         )
@@ -138,8 +225,38 @@ function NavList({ screen, open, tabs }: { screen: EngineScreen; open: number; t
   )
 }
 
+/**
+ * The conversation docked beside the screen shown (design v4, « Chat beside »): the Conversation screen itself, on the
+ * thread the owner is in. Picking or starting a thread here never moves the screen beside; « Plein écran » opens the
+ * Conversation screen on the same thread and hides the dock, so the chat is never on screen twice.
+ */
+function ChatPane({ docked, beside, work, reread, onSignedOut, onWaitingChange }: { docked: boolean; beside: string; work: Data | null; reread: () => void; onSignedOut: () => void; onWaitingChange: (count: number) => void }) {
+  const thread = useCurrentThread()
+  return (
+    <ChatContainer docked={docked}
+      aria-label={docked ? "Conversation à côté" : "Conversation"} data-section={docked ? "chat-dock" : "chat-full"}
+      className={cn("min-h-0 min-w-0 flex-col overflow-hidden bg-background", docked ? "wn-dock border-l [[data-nav=right]>&]:border-r [[data-nav=right]>&]:border-l-0" : "wn-chat-full flex flex-1 outline-none")}>
+      {docked && <div className="flex shrink-0 items-center gap-1.5 border-b bg-sidebar py-1.5 pr-2 pl-3.5 text-meta">
+        <ChatsCircleIcon aria-hidden className="size-4" />
+        <span className="font-semibold">Chat</span>
+        <span className="truncate text-muted-foreground">à côté de {beside}</span>
+        <Button variant="ghost" size="sm" className="ml-auto" data-action="dock-full"
+          onClick={() => { const href = threadHref(thread); location.hash = href; setLayout({ dock: false }) }}>
+          <ArrowsOutSimpleIcon aria-hidden />Plein écran
+        </Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Masquer le chat" data-action="dock-hide" onClick={() => setLayout({ dock: false })}><XIcon aria-hidden /></Button>
+      </div>}
+      <EngineConversation docked={docked} onSignedOut={onSignedOut} work={work} reread={reread} onWaitingChange={onWaitingChange} />
+    </ChatContainer>
+  )
+}
+
+// Keep the chat subtree intact when it moves between the workspace and the dock.
+function ChatContainer({ docked, ...props }: ComponentProps<"main"> & { docked: boolean }) {
+  return <main {...props} id={docked ? undefined : "contenu"} role={docked ? "complementary" : undefined} tabIndex={docked ? undefined : -1} />
+}
+
 function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; load: Load; retry: () => void; onSignedOut: () => void }) {
-  if (screen === "conversation") return <EngineConversation onSignedOut={onSignedOut} work={load.status === "ready" ? load.data : null} reread={retry} />
   if (screen === "personas") return <EnginePersonas onUnauthorized={onSignedOut} />
   if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} cards={load.status === "ready" ? load.data.cards : []} />
   if (load.status === "loading") return <Page><Loading rows={4} label="Lecture du moteur" /></Page>

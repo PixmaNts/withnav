@@ -36,7 +36,9 @@ use withnav_harness::agent::host::HostComposition;
 use withnav_harness::agent::instructions::RulesRoots;
 use withnav_harness::error::ServerError;
 use withnav_harness::provider::openai::ClientCache;
-use withnav_harness::session::{Service, SessionConfig, SessionHooks, SessionId, StartedSession};
+use withnav_harness::session::{
+    OneShotError, OneShotTurn, Service, SessionConfig, SessionHooks, SessionId, StartedSession,
+};
 
 use crate::dirs::AssistantDirs;
 use crate::grants::{Confinement, PersonaGrants, Presence};
@@ -126,6 +128,15 @@ pub struct GrantedMcpTool<'a> {
     pub server: &'a str,
     pub tool: &'a str,
     pub wire: &'a str,
+}
+
+/// The bounds of a persona's one-shot turn ([`PersonaHost::one_shot`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OneShotLimits {
+    pub max_output_tokens: u64,
+    pub max_answer_bytes: usize,
+    /// For the whole turn, its preparation included.
+    pub deadline: Duration,
 }
 
 /// The four conversational personas, each with its own running session service.
@@ -539,6 +550,45 @@ impl PersonaHost {
             arguments,
         };
         service.call_mcp_unattended(call, cancel).await
+    }
+
+    /// One turn of `persona` outside any conversation: its own service, agent, model and
+    /// contract, the approved `goal`, and `data` (values the caller projected) sent as data,
+    /// not as the owner's words. The turn holds no tool, reads no remembered fact, history,
+    /// local instructions or skill, is never stored, and returns only a finished answer within
+    /// `limits` ([`Service::one_shot_turn`]). A persona this host does not serve is
+    /// [`OneShotError::Unprepared`].
+    pub async fn one_shot(
+        &self,
+        persona: &Persona,
+        goal: &str,
+        data: &str,
+        limits: OneShotLimits,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<String, OneShotError> {
+        let (Some(service), Some(root)) = (self.service(persona), self.core.roots.get(persona))
+        else {
+            return Err(OneShotError::Unprepared);
+        };
+        // The persona's own composition, without the remembered facts its conversations read.
+        let host = service_composition(
+            &self.core.live.current(),
+            persona,
+            Arc::clone(&self.core.grants),
+            self.core.files.get(persona).cloned(),
+        );
+        let turn = OneShotTurn {
+            workspace: root,
+            agent: persona.id(),
+            model: self.core.model.as_deref(),
+            host,
+            goal,
+            data,
+            max_output_tokens: limits.max_output_tokens,
+            max_answer_bytes: limits.max_answer_bytes,
+            deadline: limits.deadline,
+        };
+        service.one_shot_turn(turn, cancel).await
     }
 
     fn service_of(&self, persona: &Persona) -> Result<&Service, HostError> {

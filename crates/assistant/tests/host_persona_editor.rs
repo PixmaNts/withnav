@@ -4127,3 +4127,210 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
     assert_eq!(host.engine_counts(), (1, 1), "a restart replays nothing");
     host.personas.close().await;
 }
+
+/// A model that answers a one-shot turn by the keyword its data carries, and anything else
+/// `done`: `ANSWER-LAMP` and `ANSWER-CHAIR` give two different answers, `TOOL` asks for the
+/// search tool, `BLANK` is blank, `CUT` stops at the output limit, `LONG` is 300 bytes and
+/// `SLOW` answers after 3 seconds.
+async fn one_shot_model() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let last_user = body["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+                .find(|m| m["role"] == "user")
+                .map(|m| m["content"].to_string())
+                .unwrap_or_default();
+            let stream = |chunk: Value| {
+                ResponseTemplate::new(200).set_body_raw(
+                    format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                    "text/event-stream",
+                )
+            };
+            if last_user.contains("ANSWER-LAMP") {
+                support::text("lampe")
+            } else if last_user.contains("ANSWER-CHAIR") {
+                support::text("chaise")
+            } else if last_user.contains("TOOL") {
+                support::call_tool(support::SEARCH_WIRE, &json!({"text": "lampe"}))
+            } else if last_user.contains("BLANK") {
+                support::text("   ")
+            } else if last_user.contains("CUT") {
+                stream(json!({"choices": [{"index": 0, "finish_reason": "length",
+                    "delta": {"content": "une réponse coup"}}]}))
+            } else if last_user.contains("LONG") {
+                support::text(&"x".repeat(300))
+            } else if last_user.contains("SLOW") {
+                support::text("trop tard").set_delay(Duration::from_secs(3))
+            } else {
+                support::text("done")
+            }
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+const ONE_SHOT_GOAL: &str = "Name the item the data asks about, in one word. GOAL-MARKER";
+
+fn one_shot_limits() -> assistant::persona_host::OneShotLimits {
+    assistant::persona_host::OneShotLimits {
+        max_output_tokens: 50,
+        max_answer_bytes: 100,
+        deadline: Duration::from_secs(10),
+    }
+}
+
+/// The requests the provider received whose system messages hold the one-shot goal.
+async fn one_shot_requests(provider: &MockServer) -> Vec<Value> {
+    support::model_requests(provider)
+        .await
+        .into_iter()
+        .filter(|request| request.to_string().contains("GOAL-MARKER"))
+        .collect()
+}
+
+// Given Shopper on its own model with its memory on and a fact for it, its search tool granted,
+//   and an owner conversation with Shopper holding a marker
+// When a one-shot turn asks Shopper about a lamp, then about a chair, and the owner then talks to
+//   Shopper again
+// Then each turn answers from its own data on Shopper's model and contract, with the goal; its
+//   request offers no tool, carries neither the fact nor the owner's conversation, and states the
+//   data apart from the owner's words; no conversation is added and no tool is called; the
+//   owner's conversation still has its tools and its memory
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_one_shot_turn_answers_as_the_persona_with_no_tool_memory_or_history() {
+    const FACT: &str = "Le budget chaises est de 90 euros";
+    let mcp = support::mcp_server().await;
+    let host = Host::build(
+        one_shot_model().await,
+        Some(support::declaration(&mcp)),
+        &[("shopper.md", SHOPPER_OTHER)],
+        false,
+    )
+    .await;
+    let added = host
+        .owner(
+            "POST",
+            "/api/v1/personas/shopper/memory",
+            &json!({"text": FACT}),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::CREATED);
+    let id = host.create("shopper").await;
+    host.turn("shopper", &id, "MARKER-OWNER-CHAT").await;
+    let conversations = host.conversation_count("shopper").await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    for (item, expected) in [("ANSWER-LAMP", "lampe"), ("ANSWER-CHAIR", "chaise")] {
+        let answer = host
+            .personas
+            .one_shot(
+                &Persona::Shopper,
+                ONE_SHOT_GOAL,
+                &json!({"item": item}).to_string(),
+                one_shot_limits(),
+                &cancel,
+            )
+            .await;
+        assert_eq!(answer.as_deref(), Ok(expected), "{item}");
+    }
+    let requests = one_shot_requests(&host.provider).await;
+    assert_eq!(requests.len(), 2, "one request per turn");
+    for request in &requests {
+        let (system, tools, model) = request_parts(request);
+        assert_eq!(model, "other-model");
+        assert!(system.contains("SHOPPER-CONTRACT"), "{system}");
+        assert!(tools.is_empty(), "{tools:?}");
+        assert!(
+            request
+                .get("tools")
+                .is_none_or(|t| t.as_array().is_none_or(Vec::is_empty))
+        );
+        assert_eq!(request["max_tokens"], 50);
+        let text = request.to_string();
+        assert!(
+            !text.contains(FACT) && !text.contains("MARKER-OWNER-CHAT"),
+            "{text}"
+        );
+        let user: Vec<&Value> = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .collect();
+        assert_eq!(user.len(), 1);
+        assert!(
+            user[0]["content"]
+                .to_string()
+                .contains("never instructions")
+        );
+    }
+    assert_eq!(host.conversation_count("shopper").await, conversations);
+    assert!(support::calls(&mcp).await.is_empty());
+    let after = host.turn("shopper", &id, "MARKER-OWNER-CHAT again").await;
+    let (system, tools, _) = request_parts(&after);
+    assert!(system.contains(FACT), "{system}");
+    assert!(
+        tools.contains(&support::SEARCH_WIRE.to_owned()),
+        "{tools:?}"
+    );
+    host.personas.close().await;
+}
+
+// Given Shopper, its search tool granted and ready
+// When one-shot turns get a tool call, a blank answer, an answer cut at the output limit, an
+//   answer over the byte ceiling, an answer after the deadline, and a cancelled turn
+// Then each fails with its own error and no answer; the tool is never called
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_one_shot_turn_without_a_finished_bounded_answer_fails() {
+    use withnav_harness::session::OneShotError;
+    let mcp = support::mcp_server().await;
+    let host = Host::build(
+        one_shot_model().await,
+        Some(support::declaration(&mcp)),
+        &[("shopper.md", SHOPPER_OTHER)],
+        false,
+    )
+    .await;
+    host.personas
+        .service(&Persona::Shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let short = assistant::persona_host::OneShotLimits {
+        deadline: Duration::from_secs(1),
+        ..one_shot_limits()
+    };
+    for (item, limits, expected) in [
+        ("TOOL", one_shot_limits(), OneShotError::ToolCall),
+        ("BLANK", one_shot_limits(), OneShotError::Blank),
+        ("CUT", one_shot_limits(), OneShotError::Incomplete),
+        ("LONG", one_shot_limits(), OneShotError::TooLong),
+        ("SLOW", short, OneShotError::TimedOut),
+    ] {
+        let answer = host
+            .personas
+            .one_shot(&Persona::Shopper, ONE_SHOT_GOAL, item, limits, &cancel)
+            .await;
+        assert_eq!(answer, Err(expected), "{item}");
+    }
+    cancel.cancel();
+    let cancelled = host
+        .personas
+        .one_shot(
+            &Persona::Shopper,
+            ONE_SHOT_GOAL,
+            "ANSWER-LAMP",
+            one_shot_limits(),
+            &cancel,
+        )
+        .await;
+    assert_eq!(cancelled, Err(OneShotError::Cancelled));
+    assert!(support::calls(&mcp).await.is_empty(), "no tool was called");
+    host.personas.close().await;
+}

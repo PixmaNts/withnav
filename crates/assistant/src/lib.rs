@@ -34,6 +34,7 @@ pub mod mission_tools;
 pub mod missions;
 pub mod note_runs;
 pub mod pairing;
+pub(crate) mod persona_agents;
 pub mod persona_editor;
 pub mod persona_host;
 pub mod persona_mcp;

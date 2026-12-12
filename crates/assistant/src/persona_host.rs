@@ -362,9 +362,10 @@ impl PersonaHost {
             facts: std::sync::RwLock::new(facts),
         });
         let _ = introspected.set(Arc::downgrade(&core));
-        // The engine's tool steps call through these services from now on; the port holds the
-        // host weakly, so the engine never keeps it alive.
+        // The engine's tool and agent steps run through these services from now on; the ports
+        // hold the host weakly, so the engine never keeps it alive.
         engine.set_tools(crate::persona_tools::HostTools::new(&core));
+        engine.set_agents(crate::persona_agents::HostAgents::new(&core));
         // No session runs yet: each service starts with its persona's remembered facts.
         let live = core.live.current();
         for (persona, service) in &core.services {

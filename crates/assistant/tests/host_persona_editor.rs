@@ -4130,8 +4130,8 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
 
 /// A model that answers a one-shot turn by the keyword its data carries, and anything else
 /// `done`: `ANSWER-LAMP` and `ANSWER-CHAIR` give two different answers, `TOOL` asks for the
-/// search tool, `BLANK` is blank, `CUT` stops at the output limit, `LONG` is 300 bytes and
-/// `SLOW` answers after 3 seconds.
+/// search tool, `BLANK` is blank, `CUT` stops at the output limit, `LONG` is 300 bytes, `OVER`
+/// reports 500 output tokens and `SLOW` answers after 3 seconds.
 async fn one_shot_model() -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -4162,6 +4162,10 @@ async fn one_shot_model() -> MockServer {
             } else if last_user.contains("CUT") {
                 stream(json!({"choices": [{"index": 0, "finish_reason": "length",
                     "delta": {"content": "une réponse coup"}}]}))
+            } else if last_user.contains("OVER") {
+                stream(json!({"choices": [{"index": 0, "finish_reason": "stop",
+                    "delta": {"content": "court"}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 500, "total_tokens": 510}}))
             } else if last_user.contains("LONG") {
                 support::text(&"x".repeat(300))
             } else if last_user.contains("SLOW") {
@@ -4311,6 +4315,7 @@ async fn a_one_shot_turn_without_a_finished_bounded_answer_fails() {
         ("BLANK", one_shot_limits(), OneShotError::Blank),
         ("CUT", one_shot_limits(), OneShotError::Incomplete),
         ("LONG", one_shot_limits(), OneShotError::TooLong),
+        ("OVER", one_shot_limits(), OneShotError::TooLong),
         ("SLOW", short, OneShotError::TimedOut),
     ] {
         let answer = host
@@ -4332,5 +4337,149 @@ async fn a_one_shot_turn_without_a_finished_bounded_answer_fails() {
         .await;
     assert_eq!(cancelled, Err(OneShotError::Cancelled));
     assert!(support::calls(&mcp).await.is_empty(), "no tool was called");
+    host.personas.close().await;
+}
+
+/// A Shopper workflow on the owner's notes whose agent step asks Shopper which item the note is
+/// about, branches on the answer and writes it out.
+fn shopper_agent_workflow() -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": "quel-objet", "persona": "shopper",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"lamp": {"type": "boolean"}, "item": {"type": "string"}},
+        "steps": [
+            {"id": "classify", "agent": {
+                "goal": ONE_SHOT_GOAL, "arguments": {"text": "event.payload.text"},
+                "tools": [], "max_turns": 1, "max_output_tokens": 64, "timeout_s": 15}},
+            {"id": "route", "if": "classify.answer == 'lampe'",
+             "then": [{"id": "yes", "output": {"lamp": "True"}}],
+             "else": [{"id": "no", "output": {"lamp": "False"}}]},
+            {"id": "keep", "output": {"item": "classify.answer"}}
+        ]
+    })
+}
+
+// Given Shopper on its own model with its memory on and a fact, its search granted, an owner
+//   conversation holding a marker, and Shopper's agent workflow proposed and approved
+// When the owner sends two notes whose texts make the model answer differently
+// Then each run asks Shopper once on its own model and contract, with the note's text alone as
+//   data, no tool, no fact and no owner chat; the answers pick different branches and outputs;
+//   no conversation is added, no tool is called, and the owner's conversation keeps its tools
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approved_agent_step_asks_the_persona_once_per_note() {
+    use assistant_engine::{NoteSubmitted, Proposal};
+    const FACT: &str = "Le budget chaises est de 90 euros";
+    let mcp = support::mcp_server().await;
+    let host = Host::build(
+        one_shot_model().await,
+        Some(support::declaration(&mcp)),
+        &[("shopper.md", SHOPPER_OTHER)],
+        false,
+    )
+    .await;
+    let added = host
+        .owner(
+            "POST",
+            "/api/v1/personas/shopper/memory",
+            &json!({"text": FACT}),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::CREATED);
+    let id = host.create("shopper").await;
+    host.turn("shopper", &id, "MARKER-OWNER-CHAT").await;
+    let conversations = host.conversation_count("shopper").await;
+    let Proposal::Proposed { card, .. } = host
+        .engine
+        .propose_workflow(serde_json::to_vec(&shopper_agent_workflow()).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the agent workflow is refused");
+    };
+    assert!(
+        card.change
+            .as_ref()
+            .unwrap()
+            .sentence
+            .contains("persona shopper"),
+        "{:?}",
+        card.change
+    );
+    host.engine
+        .answer_card(
+            &card.id,
+            &card.binding,
+            "approve",
+            assistant_engine::cards::Surface::Web,
+        )
+        .await
+        .unwrap();
+    for (reference, note, lamp, item) in [
+        ("O-1", "ANSWER-LAMP sur le bureau", true, "lampe"),
+        ("O-2", "ANSWER-CHAIR au salon", false, "chaise"),
+    ] {
+        let NoteSubmitted::Started(run) = host
+            .engine
+            .run_owner_note("quel-objet", reference, note)
+            .await
+            .unwrap()
+        else {
+            panic!("the note was not started");
+        };
+        assert_eq!(run.state.as_deref(), Some("succeeded"), "{note}");
+        let detail = host.engine.run(&run.run_id).unwrap().unwrap();
+        let outputs: Vec<_> = detail
+            .outputs
+            .iter()
+            .map(|o| (o.name.as_str(), o.value.clone()))
+            .collect();
+        assert_eq!(outputs, [("lamp", json!(lamp)), ("item", json!(item))]);
+    }
+    let requests = one_shot_requests(&host.provider).await;
+    assert_eq!(requests.len(), 2, "one model request per note");
+    for (request, note) in requests
+        .iter()
+        .zip(["ANSWER-LAMP sur le bureau", "ANSWER-CHAIR au salon"])
+    {
+        let (system, tools, model) = request_parts(request);
+        assert_eq!(model, "other-model");
+        assert!(system.contains("SHOPPER-CONTRACT"), "{system}");
+        assert!(tools.is_empty(), "{tools:?}");
+        assert_eq!(request["max_tokens"], 64);
+        let text = request.to_string();
+        assert!(
+            !text.contains(FACT) && !text.contains("MARKER-OWNER-CHAT"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("O-1") && !text.contains("O-2"),
+            "the reference is not projected"
+        );
+        let user: Vec<&Value> = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .collect();
+        assert_eq!(user.len(), 1);
+        assert!(
+            user[0]["content"]
+                .as_str()
+                .unwrap()
+                .ends_with(&json!({"text": note}).to_string()),
+            "{}",
+            user[0]["content"]
+        );
+    }
+    assert_eq!(host.conversation_count("shopper").await, conversations);
+    assert!(support::calls(&mcp).await.is_empty());
+    let after = host.turn("shopper", &id, "MARKER-OWNER-CHAT again").await;
+    let (system, tools, _) = request_parts(&after);
+    assert!(system.contains(FACT), "{system}");
+    assert!(
+        tools.contains(&support::SEARCH_WIRE.to_owned()),
+        "{tools:?}"
+    );
     host.personas.close().await;
 }

@@ -45,6 +45,33 @@ pub struct NewTask {
 }
 
 impl Engine {
+    /// Read the bounded set of live choices for an owner-authenticated receipt review.
+    pub fn receipt_choices(
+        &self,
+        id: &str,
+    ) -> Result<crate::ReceiptReview<assistant_api::web::ReceiptChoices>, EngineError> {
+        Ok(self.store.receipt_choices(id.to_owned())?)
+    }
+
+    /// Resolve an ambiguous receipt by an explicit owner choice of one current invoice.
+    pub async fn choose_receipt(
+        &self,
+        id: &str,
+        revision: u64,
+        invoice: &str,
+        invoice_revision: u64,
+    ) -> Result<crate::ReceiptReview<()>, EngineError> {
+        Ok(self
+            .store
+            .choose_receipt(
+                id.to_owned(),
+                revision,
+                invoice.to_owned(),
+                invoice_revision,
+            )
+            .await?)
+    }
+
     /// Create `task` as persona `creator`, in state `todo`, and return it as the API shows it.
     /// The caller authenticated `creator`; nothing in `task` can change who created it.
     ///

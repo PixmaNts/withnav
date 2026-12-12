@@ -168,6 +168,22 @@ pub struct TaskDetail {
     pub wake_reason: Option<String>,
 }
 
+/// Current choices for a receipt review; a choice is never applied automatically.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ReceiptChoices {
+    pub review_revision: u64,
+    pub candidates: Vec<ReceiptCandidate>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ReceiptCandidate {
+    pub id: String,
+    pub revision: u64,
+    pub title: String,
+    pub received_at: Option<String>,
+}
+
 /// What a card asks about.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

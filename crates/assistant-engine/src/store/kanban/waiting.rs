@@ -14,13 +14,6 @@ pub(in crate::store) fn match_receipt(
     category: &str,
     fields: &serde_json::Value,
 ) -> rusqlite::Result<Result<String, &'static str>> {
-    use assistant_core::n0::{schema, syntax};
-    use serde_json::json;
-    let invalid = |_| rusqlite::Error::InvalidQuery;
-    let shape = schema::from_schema(&json!({"type":"object", "additionalProperties":false,
-        "required":["receipt_reference","issuer","amount_cents"], "properties": {
-            "receipt_reference":{"type":"string"}, "issuer":{"type":"string"}, "amount_cents":{"type":"string"}
-        }})).map_err(invalid)?;
     let key = fields["reference"]
         .as_str()
         .ok_or(rusqlite::Error::InvalidQuery)?;
@@ -42,11 +35,7 @@ pub(in crate::store) fn match_receipt(
         // close a second task. The next receipt message has its own evidence reference.
         return Ok(Ok(id));
     }
-    let match_fields = json!({"receipt_reference":key,"issuer":fields["issuer"],"amount_cents":fields["amount_cents"].to_string()});
-    let expression = syntax::parse("waiting_for.receipt_reference == fields.receipt_reference and waiting_for.issuer == fields.issuer and waiting_for.amount_cents == fields.amount_cents", &syntax::Limits::default())
-        .map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let validated = ValidatedMatch::new(expression, shape.clone(), shape, &match_fields)
-        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let validated = receipt_match(fields)?;
     let (id, revision) = match find_waiting(
         tx,
         category,
@@ -58,20 +47,46 @@ pub(in crate::store) fn match_receipt(
         Matches::Several => return Ok(Err("ambiguous_match")),
         Matches::One { id, revision } => (id, revision),
     };
+    if !close_receipt(tx, &id, revision, fields, &evidence)? {
+        return Ok(Err("task_changed"));
+    }
+    Ok(Ok(id))
+}
+
+pub(super) fn receipt_match(fields: &serde_json::Value) -> rusqlite::Result<ValidatedMatch> {
+    use assistant_core::n0::{schema, syntax};
+    use serde_json::json;
+    let shape = schema::from_schema(&json!({"type":"object", "additionalProperties":false,
+        "required":["receipt_reference","issuer","amount_cents"], "properties": {
+            "receipt_reference":{"type":"string"}, "issuer":{"type":"string"}, "amount_cents":{"type":"string"}
+        }})).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let match_fields = json!({"receipt_reference":fields["reference"],"issuer":fields["issuer"],"amount_cents":fields["amount_cents"].to_string()});
+    let expression = syntax::parse("waiting_for.receipt_reference == fields.receipt_reference and waiting_for.issuer == fields.issuer and waiting_for.amount_cents == fields.amount_cents", &syntax::Limits::default())
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    ValidatedMatch::new(expression, shape.clone(), shape, &match_fields)
+        .map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+pub(super) fn close_receipt(
+    tx: &Transaction<'_>,
+    id: &str,
+    revision: u64,
+    fields: &serde_json::Value,
+    evidence: &str,
+) -> rusqlite::Result<bool> {
     let status = apply_state_update(
         tx,
         StateUpdate {
-            task_id: id.clone(),
+            task_id: id.to_owned(),
             expected_revision: revision,
             target: TaskState::Done,
             actor: Actor::Workflow,
         },
     )?;
     if !matches!(status, UpdateResult::Applied { .. }) {
-        return Ok(Err("task_changed"));
+        return Ok(false);
     }
-    let receipt =
-        json!({"reference":key,"paid_on":fields["paid_on"],"message_ref":fields["message_ref"]});
+    let receipt = serde_json::json!({"reference":fields["reference"],"paid_on":fields["paid_on"],"message_ref":fields["message_ref"]});
     tx.execute(
         "INSERT INTO task_receipt(task_id,evidence) VALUES (?1,?2)",
         params![id, evidence],
@@ -83,7 +98,7 @@ pub(in crate::store) fn match_receipt(
                  ELSE json_object('previous',json(result),'receipt',json(?3)) END WHERE id=?1",
         params![id, evidence, receipt.to_string()],
     )?;
-    Ok(Ok(id))
+    Ok(true)
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -101,18 +116,36 @@ pub(crate) fn find_waiting(
     validated: &ValidatedMatch,
     now: OffsetDateTime,
 ) -> rusqlite::Result<Matches> {
+    let (matches, truncated) = waiting_matches(tx, category, key_value, validated, now, 1)?;
+    Ok(if truncated {
+        Matches::Several
+    } else if let Some((id, revision)) = matches.into_iter().next() {
+        Matches::One { id, revision }
+    } else {
+        Matches::None
+    })
+}
+
+pub(super) fn waiting_matches(
+    tx: &Transaction<'_>,
+    category: &str,
+    key_value: (&str, &str),
+    validated: &ValidatedMatch,
+    now: OffsetDateTime,
+    limit: usize,
+) -> rusqlite::Result<(Vec<(String, u64)>, bool)> {
     let (expression, waiting_type, fields) = validated.parts();
     // Pilot default, reversible: bound candidate scans until paging is specified.
     const MAX_CANDIDATES: usize = 1000;
     let mut query = tx.prepare("SELECT t.id,t.revision,t.waiting_for FROM waiting_task_key k JOIN task t ON t.id=k.task_id WHERE k.key=?1 AND k.value=?2 AND t.state='waiting' AND t.category=?3 ORDER BY t.id LIMIT 1001")?;
     let mut rows = query.query(params![key_value.0, key_value.1, category])?;
-    let mut matched = None;
+    let mut matched = Vec::new();
     let mut seen = 0;
     while let Some(row) = rows.next()? {
         seen += 1;
         if seen > MAX_CANDIDATES {
             // Cannot prove uniqueness without reading the rest of this bucket.
-            return Ok(Matches::Several);
+            return Ok((matched, true));
         }
         let waiting: String = row.get(2)?;
         let waiting: serde_json::Value = serde_json::from_str(&waiting).map_err(|e| {
@@ -132,11 +165,11 @@ pub(crate) fn find_waiting(
         {
             Value::Bool(false) => {}
             Value::Bool(true) => {
-                if matched.is_some() {
-                    return Ok(Matches::Several);
+                if matched.len() == limit {
+                    return Ok((matched, true));
                 }
                 let revision: i64 = row.get(1)?;
-                matched = Some((
+                matched.push((
                     row.get(0)?,
                     u64::try_from(revision).map_err(|_| rusqlite::Error::InvalidQuery)?,
                 ));
@@ -144,10 +177,7 @@ pub(crate) fn find_waiting(
             _ => return Err(rusqlite::Error::InvalidQuery),
         }
     }
-    Ok(match matched {
-        Some((id, revision)) => Matches::One { id, revision },
-        None => Matches::None,
-    })
+    Ok((matched, false))
 }
 
 #[cfg(test)]

@@ -29,9 +29,11 @@ pub(super) fn insert_incident(
 mod records;
 pub(super) use records::{check_task, insert_task};
 mod delegation;
+mod receipt_review;
 mod waiting;
 pub(in crate::store) use delegation::start_locked;
 pub(crate) use delegation::{DelegationClose, OWNER_TASK_LOCK};
+pub use receipt_review::ReceiptReview;
 pub(super) use waiting::match_receipt;
 
 fn index_waiting(

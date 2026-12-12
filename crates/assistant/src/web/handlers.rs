@@ -160,6 +160,77 @@ pub(super) async fn task(
     }
 }
 
+pub(super) async fn receipt_choices(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    // Wrap the read so the HTTP outcome does not need a serializable engine status.
+    match tokio::task::spawn_blocking(move || state.engine.receipt_choices(&id)).await {
+        Ok(Ok(receipt)) => receipt_response(receipt, |choices| Json(choices).into_response()),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "reading receipt choices failed");
+            problem::internal()
+        }
+        Err(_) => problem::internal(),
+    }
+}
+
+pub(super) async fn choose_receipt(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Choice {
+        invoice_id: String,
+        invoice_revision: u64,
+    }
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    let revision = match if_match(&headers) {
+        Ok(revision) => revision,
+        Err(response) => return *response,
+    };
+    let choice: Choice = match task_body(body) {
+        Ok(choice) => choice,
+        Err(response) => return *response,
+    };
+    match state
+        .engine
+        .choose_receipt(&id, revision, &choice.invoice_id, choice.invoice_revision)
+        .await
+    {
+        Ok(receipt) => receipt_response(receipt, |()| StatusCode::NO_CONTENT.into_response()),
+        Err(error) => {
+            tracing::error!(%error, "resolving receipt failed");
+            problem::internal()
+        }
+    }
+}
+
+fn receipt_response<T>(
+    outcome: assistant_engine::ReceiptReview<T>,
+    found: impl FnOnce(T) -> Response,
+) -> Response {
+    use assistant_engine::ReceiptReview;
+    match outcome {
+        ReceiptReview::Found(value) => found(value),
+        ReceiptReview::Missing => problem::not_found(),
+        ReceiptReview::Changed => {
+            problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![])
+        }
+        ReceiptReview::Refused => {
+            problem::problem(StatusCode::CONFLICT, "receipt_choice_refused", vec![])
+        }
+    }
+}
+
 type TurnKey = (String, u64);
 type TurnHandles = HashMap<TurnKey, CancellationToken>;
 

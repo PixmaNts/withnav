@@ -30,6 +30,7 @@ pub use engine::{
     Quarantined, Recorded, Screened, StopMission, TaskEdit, TimerCreator, local_today,
 };
 pub use guard::Permit;
+pub use store::kanban::ReceiptReview;
 
 // Cargo's dev-derived profiles are not necessarily tests or non-production.
 // Production builds must not enable test-support, regardless of profile.

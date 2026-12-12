@@ -750,6 +750,18 @@ async fn owner_call(
     path: &str,
     bearer: bool,
 ) -> (StatusCode, Value) {
+    owner_request(engine, dir, intake, method, path, bearer, None).await
+}
+
+async fn owner_request(
+    engine: &Engine,
+    dir: &Path,
+    intake: &MailIntake,
+    method: &str,
+    path: &str,
+    bearer: bool,
+    choice: Option<(u64, Value)>,
+) -> (StatusCode, Value) {
     let config = HostConfig {
         listen: "127.0.0.1:8711".parse().unwrap(),
         public_origin: None,
@@ -796,10 +808,13 @@ async fn owner_call(
             .header("x-assistant-request", "1")
             .header("origin", ORIGIN)
     };
-    let response = app
-        .oneshot(request.body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let body = if let Some((revision, body)) = choice {
+        request = request.header(header::IF_MATCH, format!("\"{revision}\""));
+        Body::from(body.to_string())
+    } else {
+        Body::empty()
+    };
+    let response = app.oneshot(request.body(body).unwrap()).await.unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
@@ -1412,6 +1427,137 @@ async fn approved_receipt_workflows_match_exactly_or_create_one_review() {
     assert!(pending.extract_failed);
     assert_eq!(pending.receipts, 0);
     assert_eq!(list(&engine), tasks);
+
+    let review_path = |reason: &str| {
+        let id = tasks
+            .iter()
+            .find(|t| {
+                t.source_label.as_deref() == Some("reçu de paiement à vérifier")
+                    && engine.task(&t.id).unwrap().unwrap().data.unwrap()["reason"] == reason
+            })
+            .unwrap()
+            .id
+            .as_str();
+        format!("/api/v1/tasks/{id}/receipt-choices")
+    };
+    let review = review_path("ambiguous_match");
+    assert_eq!(
+        owner_call(&engine, dir.path(), &intake, "GET", &review, true)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        owner_call(
+            &engine,
+            dir.path(),
+            &intake,
+            "GET",
+            &review_path("no_exact_match"),
+            false
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (status, choices) = owner_call(&engine, dir.path(), &intake, "GET", &review, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(choices["truncated"], false);
+    let candidates = choices["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates[1]["received_at"].is_string());
+    let selection =
+        json!({"invoice_id":candidates[1]["id"],"invoice_revision":candidates[1]["revision"]});
+    let manual_choice =
+        json!({"invoice_id":manual.item.id,"invoice_revision":manual.item.revision});
+    assert_eq!(
+        owner_request(
+            &engine,
+            dir.path(),
+            &intake,
+            "POST",
+            &review,
+            false,
+            Some((0, manual_choice))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let stale = json!({"invoice_id":candidates[1]["id"],"invoice_revision":9});
+    for (bearer, input, expected) in [
+        (true, selection.clone(), StatusCode::FORBIDDEN),
+        (false, stale, StatusCode::PRECONDITION_FAILED),
+    ] {
+        assert_eq!(
+            owner_request(
+                &engine,
+                dir.path(),
+                &intake,
+                "POST",
+                &review,
+                bearer,
+                Some((0, input))
+            )
+            .await
+            .0,
+            expected
+        );
+    }
+    assert_eq!(
+        owner_request(
+            &engine,
+            dir.path(),
+            &intake,
+            "POST",
+            &review,
+            false,
+            Some((0, selection.clone()))
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        owner_request(
+            &engine,
+            dir.path(),
+            &intake,
+            "POST",
+            &review,
+            false,
+            Some((0, selection))
+        )
+        .await
+        .0,
+        StatusCode::PRECONDITION_FAILED
+    );
+    drop(intake);
+    engine.close();
+    let engine = open(&path, &clock);
+    let candidate = |position: usize| {
+        engine
+            .task(candidates[position]["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(candidate(0).item.state, "waiting");
+    let done = candidate(1);
+    assert_eq!(done.item.state, "done");
+    assert_eq!(done.result.unwrap()["receipt"]["reference"], "F-1");
+    assert!(done.waiting_for.is_none());
+    assert_eq!(done.evidence.len(), 2);
+    let review_id = review
+        .strip_prefix("/api/v1/tasks/")
+        .unwrap()
+        .strip_suffix("/receipt-choices")
+        .unwrap();
+    let resolved = engine.task(review_id).unwrap().unwrap();
+    assert_eq!(resolved.item.state, "done");
+    assert_eq!(
+        resolved.result.unwrap()["matched_task_id"],
+        candidates[1]["id"]
+    );
 }
 
 // Given an approved workflow subscribed to mail.invoice@1 and another to owner.note@1, a

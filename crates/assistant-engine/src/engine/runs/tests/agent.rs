@@ -9,7 +9,7 @@ use crate::ports::agents::{AgentFailure, AgentFuture, AgentRequest, PersonaAgent
 
 /// A host serving Budget, whose answer depends on the note text it is given: `fuite` is
 /// urgent, `cassé` reaches no model, `outil` asks for a tool, `stop` is cut off the first time,
-/// anything else is ordinary. Every request is recorded.
+/// `lent` answers after 3 seconds, anything else is ordinary. Every request is recorded.
 #[derive(Default)]
 struct Agents {
     requests: Mutex<Vec<AgentRequest>>,
@@ -25,6 +25,10 @@ impl PersonaAgents for Agents {
         Box::pin(async move {
             let data = request.data.clone();
             self.requests.lock().unwrap().push(request);
+            if data.contains("lent") {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                return Ok("urgent".into());
+            }
             if data.contains("cassé") {
                 Err(AgentFailure::Unavailable)
             } else if data.contains("outil") {
@@ -355,4 +359,74 @@ async fn a_cut_off_turn_is_asked_again_by_the_next_claim() {
         ("label".to_owned(), json!("urgent"))
     );
     assert_eq!(agents.texts(), ["stop puis fuite", "stop puis fuite"]);
+}
+
+// Given the approved classification workflow and a note admitted to it
+// When its persona is paused, or the owner asks to cancel the run, before the drain reaches
+//   the agent step
+// Then the persona is never asked: the paused persona's run ends revoked, the cancelled one
+//   cancelled, and nothing is stored for the step
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_persona_or_a_cancelled_run_is_never_asked() {
+    for (reference, change, state, cause) in [
+        (
+            "P-1",
+            "UPDATE persona SET state='paused' WHERE id='budget';",
+            "failed",
+            Some("revoked"),
+        ),
+        (
+            "P-2",
+            "UPDATE run SET cancel_requested=1;",
+            "cancelled",
+            None,
+        ),
+    ] {
+        let (_dir, clock, engine) = fresh();
+        let agents = with_agents(&engine);
+        propose(&engine, &classify_workflow("tri"), true).await;
+        admit(&engine, &clock, "tri", reference, "Une fuite").await;
+        engine.store.execute_batch_for_test(change.into()).await;
+        engine.drain_runs().await.unwrap();
+        let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
+        assert_eq!(run.state, state, "{change}");
+        assert_eq!(run.failure_cause.as_deref(), cause, "{change}");
+        assert!(agents.texts().is_empty(), "{change}: the persona was asked");
+        assert_eq!(
+            text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM node_result"),
+            "0"
+        );
+    }
+}
+
+// Given the classification workflow with a one-second timeout
+// When the persona answers only after three seconds
+// Then the run times out at the step and the late answer is never taken
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_answer_times_the_run_out() {
+    let (_dir, _clock, engine) = fresh();
+    with_agents(&engine);
+    let mut workflow = classify_workflow("tri");
+    workflow["steps"][0]["agent"]["timeout_s"] = json!(1);
+    propose(&engine, &workflow, true).await;
+    let started_at = std::time::Instant::now();
+    let run = started(
+        engine
+            .run_owner_note("tri", "T-1", "Un message lent")
+            .await
+            .unwrap(),
+    );
+    assert!(
+        started_at.elapsed() < Duration::from_millis(2_500),
+        "no grace beyond the deadline"
+    );
+    let detail = engine.run(&run.run_id).unwrap().unwrap();
+    assert_eq!(
+        (
+            detail.item.state.as_str(),
+            detail.item.failure_cause.as_deref()
+        ),
+        ("timed_out", Some("timeout"))
+    );
+    assert!(detail.path.is_empty() && detail.outputs.is_empty());
 }

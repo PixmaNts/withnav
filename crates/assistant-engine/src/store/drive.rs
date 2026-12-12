@@ -74,11 +74,24 @@ impl Store {
     }
 }
 
+/// Whether a claimed run may go on at its step, read just before a step reaches outside.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Pinned {
+    /// The claim or the position no longer holds: the run is another's now.
+    Stale,
+    /// Its workflow is no longer enabled at the run's version.
+    Withdrawn,
+    /// The persona its workflow runs as is paused.
+    PersonaPaused,
+    /// The owner asked to cancel the run.
+    CancelRequested,
+    Ready,
+}
+
 impl Store {
     /// Whether `run_id`, claimed by `owner` at `generation` until after `now` and standing at
-    /// `node`/`iteration`, may still run under its pinned version: `None` when that claim or
-    /// position no longer holds, `Some(false)` when its workflow is no longer enabled at the
-    /// run's version.
+    /// `node`/`iteration`, may go on now; see [`Pinned`]. A cancellation asked for comes first,
+    /// then a withdrawn version, then a paused persona.
     pub(crate) fn pinned_at(
         &self,
         run_id: String,
@@ -87,17 +100,28 @@ impl Store {
         node: String,
         iteration: i64,
         now: i64,
-    ) -> Result<Option<bool>, StoreError> {
+    ) -> Result<Pinned, StoreError> {
         self.read(move |tx| {
-            tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM workflow w WHERE w.id=r.workflow_id AND w.state='enabled'
-                   AND w.active_version=r.definition_version)
-                 FROM run r WHERE r.id=?1 AND r.state='running' AND r.claim_owner=?2
-                   AND r.claim_generation=?3 AND r.claim_expiry>?4 AND r.next_node=?5 AND r.iteration=?6",
-                rusqlite::params![run_id, owner, generation, now, node, iteration],
-                |r| r.get(0),
-            )
-            .optional()
+            let row: Option<(bool, bool, bool)> = tx
+                .query_row(
+                    "SELECT r.cancel_requested=1,
+                       EXISTS(SELECT 1 FROM workflow w WHERE w.id=r.workflow_id AND w.state='enabled'
+                         AND w.active_version=r.definition_version),
+                       EXISTS(SELECT 1 FROM workflow w JOIN persona p ON p.id=w.persona_id
+                         WHERE w.id=r.workflow_id AND p.state='paused')
+                     FROM run r WHERE r.id=?1 AND r.state='running' AND r.claim_owner=?2
+                       AND r.claim_generation=?3 AND r.claim_expiry>?4 AND r.next_node=?5 AND r.iteration=?6",
+                    rusqlite::params![run_id, owner, generation, now, node, iteration],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            Ok(match row {
+                None => Pinned::Stale,
+                Some((true, _, _)) => Pinned::CancelRequested,
+                Some((_, false, _)) => Pinned::Withdrawn,
+                Some((_, _, true)) => Pinned::PersonaPaused,
+                Some(_) => Pinned::Ready,
+            })
         })
     }
 }

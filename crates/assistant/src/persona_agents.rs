@@ -34,7 +34,10 @@ fn failure(error: OneShotError) -> AgentFailure {
         OneShotError::TooLarge => {
             AgentFailure::Rejected("the request does not fit the model's input budget")
         }
-        OneShotError::TimedOut => AgentFailure::Rejected("the turn did not finish in time"),
+        OneShotError::TimedOut => AgentFailure::TimedOut,
+        OneShotError::NoStep => {
+            AgentFailure::Rejected("the configured step limit allows no model step")
+        }
         OneShotError::ToolCall => {
             AgentFailure::Rejected("the persona asked for a tool; the step holds none")
         }

@@ -28,8 +28,10 @@ pub enum AgentFailure {
     Unavailable,
     /// The turn was cut off: no answer, and nothing done.
     Cancelled,
+    /// The turn did not finish before its deadline.
+    TimedOut,
     /// The turn ran and gave no usable answer: a tool call, an unfinished, blank or over-long
-    /// answer, a request over the model's input budget, or the deadline.
+    /// answer, or a request over the model's input budget.
     Rejected(&'static str),
 }
 

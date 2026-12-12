@@ -37,6 +37,7 @@ use crate::ports::agents::{AgentFailure, AgentRequest, PersonaAgents};
 use crate::ports::clock::Clock;
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolFailure, ToolRequest};
 use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
+use crate::store::drive::Pinned;
 use crate::store::effects::tool::{DispatchRefusal, ToolDispatch, ToolSettlement};
 use crate::store::{
     Store,
@@ -820,9 +821,10 @@ struct AgentTurn<'a> {
 enum AgentStep {
     /// The persona's finished answer, to commit with the run's next position.
     Answered(String),
-    /// No answer: the run fails at the step, as `OutsideServiceUnavailable` when the persona
-    /// cannot be reached, `Revoked` when the workflow no longer runs at this version, `Failed`
-    /// otherwise.
+    /// No answer: the run ends at the step, as `OutsideServiceUnavailable` when the persona
+    /// cannot be reached, `Revoked` when the workflow no longer runs at this version or its
+    /// persona is paused, `Cancelled` when the owner cancelled the run, `TimedOut` when the
+    /// step's deadline passed, `Failed` otherwise.
     Failed(FinishOutcome),
     /// The claim was lost, or the turn was cut off: the run is left to its next claim, and its
     /// turn, which did nothing, runs again then.
@@ -895,10 +897,13 @@ async fn ask_agent(
     );
     let Some(budget) = u64::try_from(budget).ok().filter(|ms| *ms > 0) else {
         return fail(
-            FinishOutcome::Failed,
+            FinishOutcome::TimedOut,
             "no time is left in the run's allowance or the claim's lease",
         );
     };
+    // One deadline for everything from here: the checks below, the host's preparation and the
+    // model's answer. An answer after it is never taken.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(budget);
     let generation = token.stored_generation().map_err(run_error)?;
     match store.pinned_at(
         token.run_id().to_owned(),
@@ -908,16 +913,25 @@ async fn ask_agent(
         at.iteration,
         now,
     )? {
-        None => return Ok(AgentStep::Lost),
-        Some(false) => {
+        Pinned::Stale => return Ok(AgentStep::Lost),
+        Pinned::CancelRequested => {
+            return fail(FinishOutcome::Cancelled, "the owner cancelled the run");
+        }
+        Pinned::Withdrawn => {
             return fail(
                 FinishOutcome::Revoked,
                 "the workflow is no longer enabled at this run's version",
             );
         }
-        Some(true) => {}
+        Pinned::PersonaPaused => {
+            return fail(FinishOutcome::Revoked, "the workflow's persona is paused");
+        }
+        Pinned::Ready => {}
     }
-    let timeout = std::time::Duration::from_millis(budget);
+    let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if timeout.is_zero() {
+        return fail(FinishOutcome::TimedOut, "the step's deadline passed");
+    }
     let request = AgentRequest {
         persona: turn.persona.to_owned(),
         goal: turn.agent["goal"].as_str().unwrap_or_default().to_owned(),
@@ -926,13 +940,10 @@ async fn ask_agent(
         max_answer_bytes: MAX_AGENT_ANSWER_BYTES,
         timeout,
     };
-    // The host gives up at `timeout`; this bound only covers a host that does not.
-    let answer = tokio::time::timeout(
-        timeout + std::time::Duration::from_millis(1_000),
-        agents.run(request),
-    )
-    .await
-    .unwrap_or(Err(AgentFailure::Rejected("the deadline passed")));
+    // The host gives up at the same deadline; this bound holds a host that does not to it.
+    let answer = tokio::time::timeout_at(deadline, agents.run(request))
+        .await
+        .unwrap_or(Err(AgentFailure::TimedOut));
     match answer {
         Ok(answer) if !answer.trim().is_empty() && answer.len() <= MAX_AGENT_ANSWER_BYTES => {
             Ok(AgentStep::Answered(answer))
@@ -943,6 +954,7 @@ async fn ask_agent(
             "the persona cannot be reached",
         ),
         Err(AgentFailure::Cancelled) => Ok(AgentStep::Lost),
+        Err(AgentFailure::TimedOut) => fail(FinishOutcome::TimedOut, "the step's deadline passed"),
         Err(AgentFailure::Rejected(reason)) => fail(FinishOutcome::Failed, reason),
     }
 }

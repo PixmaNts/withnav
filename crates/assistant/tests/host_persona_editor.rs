@@ -4130,8 +4130,9 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
 
 /// A model that answers a one-shot turn by the keyword its data carries, and anything else
 /// `done`: `ANSWER-LAMP` and `ANSWER-CHAIR` give two different answers, `TOOL` asks for the
-/// search tool, `BLANK` is blank, `CUT` stops at the output limit, `LONG` is 300 bytes, `OVER`
-/// reports 500 output tokens and `SLOW` answers after 3 seconds.
+/// search tool, `READ-FILE` asks to read a file, `ASK-OWNER` asks the owner a question, `BLANK`
+/// is blank, `CUT` stops at the output limit, `LONG` is 300 bytes, `OVER` reports 500 output
+/// tokens, `THIRTY` reports 30, and `SLOW` answers after 3 seconds.
 async fn one_shot_model() -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -4162,6 +4163,14 @@ async fn one_shot_model() -> MockServer {
             } else if last_user.contains("CUT") {
                 stream(json!({"choices": [{"index": 0, "finish_reason": "length",
                     "delta": {"content": "une réponse coup"}}]}))
+            } else if last_user.contains("THIRTY") {
+                stream(json!({"choices": [{"index": 0, "finish_reason": "stop",
+                    "delta": {"content": "court"}}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 30, "total_tokens": 40}}))
+            } else if last_user.contains("READ-FILE") {
+                support::call_tool("read", &json!({"path": "/etc/hostname"}))
+            } else if last_user.contains("ASK-OWNER") {
+                support::call_tool("ask", &json!({"question": "Quelle lampe ?"}))
             } else if last_user.contains("OVER") {
                 stream(json!({"choices": [{"index": 0, "finish_reason": "stop",
                     "delta": {"content": "court"}}],
@@ -4312,6 +4321,8 @@ async fn a_one_shot_turn_without_a_finished_bounded_answer_fails() {
     };
     for (item, limits, expected) in [
         ("TOOL", one_shot_limits(), OneShotError::ToolCall),
+        ("READ-FILE", one_shot_limits(), OneShotError::ToolCall),
+        ("ASK-OWNER", one_shot_limits(), OneShotError::ToolCall),
         ("BLANK", one_shot_limits(), OneShotError::Blank),
         ("CUT", one_shot_limits(), OneShotError::Incomplete),
         ("LONG", one_shot_limits(), OneShotError::TooLong),
@@ -4480,6 +4491,53 @@ async fn an_approved_agent_step_asks_the_persona_once_per_note() {
     assert!(
         tools.contains(&support::SEARCH_WIRE.to_owned()),
         "{tools:?}"
+    );
+    host.personas.close().await;
+}
+
+// Given Shopper's model configured with an output limit of 20 tokens
+// When a one-shot turn asks for 64 tokens, then gets an answer whose reported output is 30
+// Then the request asks the model for 20 tokens, and the answer over 20 is refused
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_one_shot_turn_is_held_to_the_models_own_output_limit() {
+    use withnav_harness::session::OneShotError;
+    let host = Host::build(
+        one_shot_model().await,
+        None,
+        &[("shopper.md", SHOPPER_OTHER)],
+        false,
+    )
+    .await;
+    let mut models: Value =
+        serde_json::from_str(&std::fs::read_to_string(host.dirs.models_path()).unwrap()).unwrap();
+    models["models"]["mock/other-model"]["max_output_tokens"] = json!(20);
+    std::fs::write(host.dirs.models_path(), models.to_string()).unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let limits = assistant::persona_host::OneShotLimits {
+        max_output_tokens: 64,
+        ..one_shot_limits()
+    };
+    let answer = host
+        .personas
+        .one_shot(
+            &Persona::Shopper,
+            ONE_SHOT_GOAL,
+            "ANSWER-LAMP",
+            limits,
+            &cancel,
+        )
+        .await;
+    assert_eq!(answer.as_deref(), Ok("lampe"));
+    let over = host
+        .personas
+        .one_shot(&Persona::Shopper, ONE_SHOT_GOAL, "THIRTY", limits, &cancel)
+        .await;
+    assert_eq!(over, Err(OneShotError::TooLong));
+    let requests = one_shot_requests(&host.provider).await;
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests.iter().all(|r| r["max_tokens"] == 20),
+        "{requests:?}"
     );
     host.personas.close().await;
 }

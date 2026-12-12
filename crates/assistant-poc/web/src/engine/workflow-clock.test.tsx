@@ -43,7 +43,8 @@ describe("a workflow started once by the clock, before activation", () => {
     expect(section.querySelector("[data-clock-at]")!.textContent).toBe(AT)
     expect(section.querySelector("[data-clock-at]")!.getAttribute("datetime")).toBe(AT)
     for (const words of ["Une seule exécution", "une seule fois à son retour", "Pas de récurrence", "ne s’annule pas",
-      "la retarde jusqu’au rétablissement, sans l’annuler", "l’exécution peut être annulée", "moins d’un an"]) expect(section.textContent).toContain(words)
+      "reporte le départ sans l’annuler", "366 prochains jours"]) expect(section.textContent).toContain(words)
+    expect(section.textContent).not.toContain("l’exécution peut être annulée")
     fireEvent.click(screen.getByRole("button", { name: "Activer clock-out version 1" }))
     expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-clock" }), "approve")
   })

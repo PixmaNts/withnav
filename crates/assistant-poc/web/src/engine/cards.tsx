@@ -94,7 +94,7 @@ export function AgentAskFacts({ ask }: { ask: AgentAsk }) {
 export const AGENT_LIMITS = "Le persona répond en un seul tour, avec son rôle et le modèle configuré pour lui au moment de l’exécution. Il ne reçoit ni outil, ni historique de vos conversations, ni faits mémorisés : seulement l’objectif et les données ci-dessus. Aucune conversation n’est créée. Les plafonds bornent la longueur de la réponse et la durée, pas le coût total : chaque appel au modèle peut être facturé par le fournisseur, et un appel interrompu avant l’enregistrement de la réponse peut être refait."
 
 /** What a one-time clock start does and does not do; shown before activation and on the workflow. */
-export const CLOCK_LIMITS = "Une seule exécution, à l’instant écrit ci-dessus avec son décalage horaire. Si l’assistant est arrêté à ce moment-là, elle part une seule fois à son retour. Pas de récurrence. Cette planification ne s’annule pas : mettre le persona en pause ou désactiver le workflow la retarde jusqu’au rétablissement, sans l’annuler ; une fois partie, l’exécution peut être annulée. L’instant doit être à moins d’un an."
+export const CLOCK_LIMITS = "Une seule exécution à l’heure indiquée. Si l’assistant est arrêté à cette heure, le workflow démarre une seule fois à son retour. Pas de récurrence. Une fois activée, cette planification ne s’annule pas. Une pause du persona ou une désactivation du workflow reporte le départ sans l’annuler. L’échéance doit être fixée dans les 366 prochains jours."
 
 /** When a clock workflow would start, as its definition writes it, or why the page cannot say. */
 function ClockRequest({ card }: { card: EngineCard }) {

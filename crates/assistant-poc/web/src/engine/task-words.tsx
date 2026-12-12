@@ -1,6 +1,6 @@
 import { cn } from "cn"
 import { Badge } from "@/components/ui/badge"
-import type { EngineTask, Party } from "./api"
+import type { EngineTask, EngineTaskDetail, Party } from "./api"
 import { PersonaAvatar, nameOf } from "./persona"
 
 /**
@@ -72,6 +72,13 @@ export const ownerTodo = (t: EngineTask) => t.kind === "task" && t.state === "to
 
 export const canStartWait = (t: EngineTask) => t.kind === "task" && t.state === "todo"
 export const manualWait = (t: EngineTask) => t.kind === "task" && t.state === "waiting" && !!t.wait_reason
+
+export const ownerPersonaTask = (t: EngineTask) => t.kind === "task" && t.creator.kind === "owner"
+  && t.assignee.kind === "persona" && !!t.assignee.id
+export const startCandidate = (t: EngineTask, personas: string[]) => ownerPersonaTask(t) && t.state === "todo"
+  && personas.includes(t.assignee.id ?? "")
+export const canLaunch = (t: EngineTaskDetail, personas: string[]) => startCandidate(t, personas) && t.required_rights.length === 0
+  && !(t.data && typeof t.data === "object" && "mission_id" in t.data && typeof t.data.mission_id === "string")
 
 /**
  * Who the task waits on, in the order the owner reads the board: the owner first, then what is stuck, then the team,

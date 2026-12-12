@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type DragEvent } from "react"
-import { ArrowsLeftRightIcon, CaretDownIcon, LockSimpleIcon, QuotesIcon } from "@phosphor-icons/react"
+import { ArrowsLeftRightIcon, CaretDownIcon, LockSimpleIcon, PlayIcon, QuotesIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
-import { EngineError, editTask, editable, getTask, type EngineTask, type TaskPatch } from "./api"
+import { EngineError, editTask, editable, getTask, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
 import { colorOf, nameOf } from "./persona"
+import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskWaitDialog } from "./task-wait"
-import { KIND_FR, StateBadge, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, partyFr, partyInline, stateFr, taskHref } from "./task-words"
+import { KIND_FR, StateBadge, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, ownerPersonaTask, partyFr, partyInline, startCandidate, stateFr, taskHref } from "./task-words"
 
 /**
  * Travail as a board, after the v4 design (docs/design/v4/Main.dc.html): four columns read from the engine's seven
@@ -119,10 +120,12 @@ export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
   const [verify, setVerify] = useState(() => new Map<string, number>())
   const [notice, setNotice] = useState<Notice | null>(null)
   const [wait, setWait] = useState<EngineTask | null>(null)
+  const [start, setStart] = useState<EngineTask | null>(null)
   const [focus, setFocus] = useState<{ id: string; target: ColumnId; reread?: boolean } | null>(null)
   // A move or reread the server confirmed, shown until the board's next read carries that revision or a later one.
-  const [saved, setSaved] = useState(() => new Map<string, EngineTask | null>())
-  const shown = tasks.flatMap((t) => {
+  const [saved, setSaved] = useState(() => new Map<string, EngineTaskDetail | null>())
+  const [following, setFollowing] = useState(() => new Set<string>())
+  const shown = tasks.flatMap<EngineTask | EngineTaskDetail>((t) => {
     const newest = saved.get(t.id)
     if (newest === null) return []
     return [newest && newest.revision >= t.revision ? newest : t]
@@ -248,7 +251,9 @@ export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
                           setDrag(t)
                         }}
                         onDragEnd={() => { setDrag(null); setOver(null) }}
-                         onReread={() => void reload(t.id)} onMove={(m) => void move(t, m, true)} onEditWait={() => { setNotice(null); setWait(t) }} />
+                         onReread={() => void reload(t.id)} onMove={(m) => void move(t, m, true)} onEditWait={() => { setNotice(null); setWait(t) }}
+                         onStart={("required_rights" in t ? canLaunch(t, personas) : startCandidate(t, personas))
+                           ? () => { if (!inFlight.current && !needsRead(t)) { setNotice(null); setStart(t) } } : undefined} />
                     </li>
                   ))}
                 </ul>
@@ -283,6 +288,36 @@ export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
         setFocus({ id: savedTask.id, target: "waiting" })
         reread()
       }} />}
+      {start && <TaskStartDialog task={start} personas={personas} onSignedOut={onSignedOut} onClose={(latest, verifyStart) => {
+        setStart(null)
+        if (latest !== undefined) setSaved((s) => new Map(s).set(start.id, latest))
+        if (verifyStart) {
+          setVerify((s) => new Map(s).set(start.id, latest?.revision ?? start.revision))
+          setNotice({ tone: "bad", text: "Relisez la tâche avant une nouvelle action.", reread: start.id })
+        }
+        if (verifyStart || latest === null || (latest && latest.revision !== start.revision)) {
+          setFocus({ id: start.id, target: columnOf(latest ?? start), reread: verifyStart })
+        }
+      }} onStarted={(running) => {
+        setStart(null)
+        setSaved((s) => new Map(s).set(running.id, running))
+        setFollowing((s) => new Set(s).add(running.id))
+        setNotice({ tone: "ok", text: `« ${running.title} » : lancement accepté.` })
+        setFocus({ id: running.id, target: "running" })
+        reread()
+      }} />}
+      {shown.flatMap((t) => {
+        if (t.state !== "running" || (!following.has(t.id) && (!ownerPersonaTask(t) || !visible.includes(t)))) return []
+        return [<TaskTurnWatch key={t.id} task={t} onSignedOut={onSignedOut} onRead={(fresh) => {
+          setSaved((s) => new Map(s).set(t.id, fresh))
+          if (fresh?.state !== "running") {
+            if (following.has(t.id)) setNotice((previous) => previous?.tone === "bad" ? previous
+              : { tone: "ok", text: fresh ? `« ${fresh.title} » : ${stateFr(fresh.state).toLowerCase()}.` : "Cette tâche n’existe plus." })
+            setFollowing((s) => { const next = new Set(s); next.delete(t.id); return next })
+            reread()
+          }
+        }} />]
+      })}
     </div>
   )
 }
@@ -306,9 +341,10 @@ function Chip({ on, onClick, label, n, color, filter }: { on: boolean; onClick: 
   )
 }
 
-function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDragEnd, onReread, onMove, onEditWait }: {
+function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDragEnd, onReread, onMove, onEditWait, onStart }: {
   task: EngineTask; busy: boolean; unavailable: boolean; needsRead: boolean; dragging: boolean
   onDragStart: (e: DragEvent) => void; onDragEnd: () => void; onReread: () => void; onMove: (m: Move) => void; onEditWait: () => void
+  onStart?: () => void
 }) {
   const [menu, setMenu] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -351,6 +387,9 @@ function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDra
       {locked && <p className="m-0 text-xs leading-snug text-muted-foreground">{locked}</p>}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
         <span className="min-w-0 flex-[1_1_5rem] [overflow-wrap:anywhere]">{[task.kind !== "task" && KIND_FR[task.kind], task.category, task.creator.kind === "workflow" && partyFr(task.creator), task.source_label].filter(Boolean).join(" · ") || "Sans catégorie"}</span>
+        {onStart && !needsRead && <button type="button" disabled={unavailable} data-action="board-start" aria-label={`Lancer « ${task.title} »`}
+          className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-[5px] border bg-tint px-1.5 font-medium text-accent-text hover:border-input disabled:opacity-60 @max-[40rem]:min-h-11 @max-[40rem]:px-2.5 [@media(pointer:coarse)]:min-h-11"
+          onClick={(e) => { e.currentTarget.focus(); setMenu(false); onStart() }}><PlayIcon aria-hidden className="size-3" />Lancer</button>}
         {needsRead ? <button type="button" data-action="board-card-reread" aria-disabled={unavailable} onClick={onReread} className="min-h-8 underline underline-offset-4">Relire</button> : moves.length > 0 && (
           <button ref={toggle} type="button" aria-expanded={menu} aria-controls={menuId} aria-disabled={unavailable} data-action="board-move" onClick={() => { if (!unavailable) setMenu((v) => !v) }}
             aria-label={`Déplacer… « ${task.title} »`}

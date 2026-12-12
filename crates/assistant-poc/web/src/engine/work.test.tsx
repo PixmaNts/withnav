@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
  * (412 task_changed, 409 transition_refused, 422 invalid), POST .../done. Every request is recorded.
  */
 type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
-type Reply = { status: number; body?: unknown }
+type Reply = { status: number; body?: unknown; etag?: string }
 let calls: Call[] = []
 
 type Task = Record<string, unknown> & { id: string; title: string; state: string; kind: string; revision: number; assignee: { kind: string; id?: string } }
@@ -30,7 +30,7 @@ function board(): Task[] {
     t("t-ext", { title: "Facture EDF", provenance: "external", source_label: "boîte familiale", state: "todo", assignee: { kind: "persona", id: "budget" } }),
   ]
 }
-const detailOf = (x: Task) => ({ ...x, required_rights: [], evidence: x.id === "t-blocked" ? ["mail:abc"] : [],
+const detailOf = (x: Task) => ({ required_rights: [], evidence: x.id === "t-blocked" ? ["mail:abc"] : [], ...x,
   ...(x.id === "t-blocked" ? { block_reason: "Il faut une photo d’identité récente." } : {}),
   ...(x.wait_reason ? { waiting_for: { kind: "owner", reason: x.wait_reason } } : x.state === "waiting" ? { waiting_for: { kind: "receipt" } } : {}),
 })
@@ -46,12 +46,12 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined) {
     const c: Call = { method: init?.method ?? "GET", path: url.pathname + url.search, headers, body: typeof init?.body === "string" ? init.body : null }
     calls.push(c)
     const json = (r: Reply) => new Response(r.body === undefined ? null : JSON.stringify(r.body), {
-      status: r.status, headers: { "content-type": r.status >= 400 ? "application/problem+json" : "application/json" },
+      status: r.status, headers: { "content-type": r.status >= 400 ? "application/problem+json" : "application/json", ...(r.etag ? { etag: r.etag } : {}) },
     })
     const o = override?.(c, tasks)
     if (o) return json(o)
     if (c.path === "/api/v1/session") return json({ status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } })
-    if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks, watermark: 0 } })
+    if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks.map(({ required_rights, evidence, result, block_reason, ...item }) => item), watermark: 0 } })
     if (c.path.startsWith("/api/v1/cards?")) return json({ status: 200, body: { items: [], watermark: 0 } })
     if (c.path === "/api/v1/personas") return json({ status: 200, body: { personas: ["coordinator", "budget", "ops", "shopper"].map((id) => ({ id })) } })
     if (c.path === "/api/v1/tasks" && c.method === "POST") {
@@ -60,12 +60,17 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined) {
       tasks.unshift(created)
       return json({ status: 201, body: detailOf(created) })
     }
-    const one = c.path.match(/^\/api\/v1\/tasks\/([^/]+)(\/done)?$/)
+    const one = c.path.match(/^\/api\/v1\/tasks\/([^/]+)(\/(?:done|start))?$/)
     const found = one && tasks.find((x) => x.id === decodeURIComponent(one[1]))
     if (one && !found) return json({ status: 404, body: { code: "not_found" } })
     if (found && c.method === "GET") return json({ status: 200, body: detailOf(found) })
     if (found && (c.method === "PATCH" || c.method === "POST")) {
       if (c.headers["if-match"] !== `"${found.revision}"`) return json({ status: 412, body: { code: "task_changed", errors: [] } })
+      if (one[2] === "/start") {
+        if (c.body !== null) return json({ status: 400, body: { code: "malformed" } })
+        Object.assign(found, { state: "running", revision: found.revision + 1 })
+        return json({ status: 202, body: detailOf(found), etag: `"${found.revision}"` })
+      }
       const b = c.method === "POST" ? { state: "done" } : JSON.parse(c.body!)
       if (b.state === "waiting") {
         found.wait_reason = b.waiting_for
@@ -117,7 +122,7 @@ const dialogInvoker = new WeakMap<HTMLDialogElement, HTMLElement | null>()
 HTMLDialogElement.prototype.showModal ??= function () {
   dialogInvoker.set(this, document.activeElement as HTMLElement | null)
   this.open = true
-  this.querySelector("textarea")?.focus()
+  this.querySelector<HTMLElement>("textarea, [data-action='start-cancel']")?.focus()
 }
 HTMLDialogElement.prototype.close ??= function () {
   this.open = false
@@ -529,6 +534,115 @@ describe("Manual task waits", () => {
     expect(await screen.findByText("kind : receipt")).toBeTruthy()
     expect(screen.getByText(/Attente automatique/)).toBeTruthy()
     expect(screen.queryByRole("button", { name: /Mettre en attente|Modifier le motif|Remettre à faire|Terminer|Annuler la tâche/ })).toBeNull()
+  })
+})
+
+describe("Explicit task launch", () => {
+  const assigned = { kind: "persona", id: "budget" }
+  const startCalls = () => writes().filter((c) => c.path.endsWith("/start"))
+  const launchBox = () => within(screen.getByRole("dialog", { name: /Lancer avec/ }))
+  const confirm = () => launchBox().getByRole<HTMLButtonElement>("button", { name: "Lancer" })
+  const detailStart = () => screen.findByRole("button", { name: "Lancer" })
+
+  it("offers launch only for owner-authored assigned work, checks detail rights on board, and cancels without writing", async () => {
+    const tasks = host()
+    tasks.push(t("startable", { title: "Expliquer le devis", description: "Relire les frais récurrents", assignee: assigned }),
+      t("rights", { assignee: assigned, required_rights: ["send_mail"] }), t("unserved", { assignee: { kind: "persona", id: "away" } }),
+      t("automatic", { assignee: assigned, creator: { kind: "workflow" } }), t("incident", { assignee: assigned, kind: "incident" }))
+    await open("taches")
+    for (const id of ["t-mine", "t-team", "t-sugg", "t-running", "t-waiting", "unserved", "automatic", "incident"]) {
+      expect(within(card(id)).queryByRole("button", { name: /^Lancer/ })).toBeNull()
+    }
+    fireEvent.click(within(card("rights")).getByRole("button", { name: /^Lancer/ }))
+    expect(await launchBox().findByRole("alert")).toHaveProperty("textContent", "Cette tâche exige des droits et ne peut pas être lancée en arrière-plan.")
+    expect(confirm().disabled).toBe(true)
+    fireEvent.click(launchBox().getByRole("button", { name: "Fermer" }))
+    expect(within(card("rights")).queryByRole("button", { name: /^Lancer/ })).toBeNull()
+    fireEvent.click(within(card("startable")).getByRole("button", { name: /^Lancer/ }))
+    await waitFor(() => expect(confirm().disabled).toBe(false))
+    expect(launchBox().getByText("Relire les frais récurrents")).toBeTruthy()
+    expect(launchBox().getByText(/modèle de ce persona en arrière-plan/)).toBeTruthy()
+    expect(document.activeElement).toBe(launchBox().getByRole("button", { name: "Annuler" }))
+    fireEvent.click(launchBox().getByRole("button", { name: "Annuler" }))
+    expect(screen.queryByRole("dialog")).toBeNull()
+    expect(writes()).toEqual([])
+    await go("taches/rights")
+    expect(await screen.findByText("send_mail")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Lancer" })).toBeNull()
+  })
+
+  it("starts once on the board with the exact empty-body request and follows the same card to blocked", async () => {
+    const tasks = host()
+    const task = t("startable", { title: "Vérifier les frais", assignee: assigned, revision: 7 })
+    tasks.push(task)
+    await open("taches")
+    fireEvent.click(within(card(task.id)).getByRole("button", { name: /^Lancer/ }))
+    await waitFor(() => expect(confirm().disabled).toBe(false))
+    const button = confirm()
+    act(() => { fireEvent.click(button); fireEvent.click(button) })
+    await settle()
+    expect(startCalls()).toHaveLength(1)
+    expect(startCalls()[0]).toMatchObject({ method: "POST", path: "/api/v1/tasks/startable/start", body: null, headers: { "if-match": '"7"', "x-assistant-request": "1" } })
+    expect(columnCards("running")).toContain(task.id)
+    expect(within(card(task.id)).queryByRole("button", { name: /^Lancer|^Déplacer/ })).toBeNull()
+    Object.assign(task, { revision: 9, state: "blocked", block_reason: "Une autorisation est nécessaire.", evidence: ["conversation:budget/01ARZ3NDEKTSV4RRFFQ69G5FAV"] })
+    await waitFor(() => expect(columnCards("todo")).toContain(task.id), { timeout: 2500 })
+    expect(within(card(task.id)).getByText("Bloquée")).toBeTruthy()
+    await go(`taches/${task.id}`)
+    expect(await screen.findByText("Une autorisation est nécessaire.")).toBeTruthy()
+    expect(screen.getByRole("link", { name: "Conversation de Budget" }).getAttribute("href")).toBe("#conversation/budget/01ARZ3NDEKTSV4RRFFQ69G5FAV")
+    expect(startCalls()).toHaveLength(1)
+  })
+
+  it("follows launch in detail and shows the server answer and conversation evidence", async () => {
+    const task = host().find((x) => x.id === "t-mine")!
+    task.assignee = assigned
+    await open("taches/t-mine")
+    fireEvent.click(await detailStart())
+    fireEvent.click(confirm())
+    await settle()
+    expect(screen.getByText(/Budget travaille en arrière-plan/)).toBeTruthy()
+    Object.assign(task, { state: "done", revision: 5, result: { answer: "Les frais sont corrects." }, evidence: ["conversation:budget/01ARZ3NDEKTSV4RRFFQ69G5FAW"] })
+    expect(await screen.findByText("Les frais sont corrects.", {}, { timeout: 2500 })).toBeTruthy()
+    expect(screen.getByRole("link", { name: "Conversation de Budget" }).getAttribute("href")).toBe("#conversation/budget/01ARZ3NDEKTSV4RRFFQ69G5FAW")
+    expect(startCalls()).toHaveLength(1)
+  })
+
+  it("shows a real turn failure and does not retry the dispatch", async () => {
+    const task = host().find((x) => x.id === "t-mine")!
+    task.assignee = assigned
+    await open("taches/t-mine")
+    fireEvent.click(await detailStart())
+    fireEvent.click(confirm())
+    await settle()
+    Object.assign(task, { state: "failure", revision: 5, result: { error: "Modèle inaccessible." } })
+    expect(await screen.findByText("Modèle inaccessible.", {}, { timeout: 2500 })).toBeTruthy()
+    expect(screen.queryByRole("link", { name: "Conversation de Budget" })).toBeNull()
+    expect(screen.getByRole("button", { name: "Rouvrir" })).toBeTruthy()
+    expect(startCalls()).toHaveLength(1)
+  })
+
+  it.each([
+    [412, "task_changed", /La tâche a changé/, true],
+    [503, "conversations_unavailable", /Les conversations sont indisponibles/, false],
+    [409, "persona_unavailable", /persona n’est pas disponible/, false],
+    [409, "transition_refused", /persona est en pause/, true],
+    [202, null, /Résultat inconnu/, true],
+  ] as const)("does not retry a %s launch response (%s)", async (status, code, text, verify) => {
+    const task = host((c) => c.path.endsWith("/start") ? { status, body: code ? { code } : { accepted: true } } : undefined).find((x) => x.id === "t-mine")!
+    task.assignee = assigned
+    await open("taches/t-mine")
+    fireEvent.click(await detailStart())
+    fireEvent.click(confirm())
+    expect((await launchBox().findByRole("alert")).textContent).toMatch(text)
+    expect(confirm().disabled).toBe(true)
+    fireEvent.click(launchBox().getByRole("button", { name: "Fermer" }))
+    if (verify) {
+      expect((await detailStart() as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.click(screen.getByRole("button", { name: "Relire la tâche" }))
+      await waitFor(async () => expect((await detailStart() as HTMLButtonElement).disabled).toBe(false))
+    }
+    expect(startCalls()).toHaveLength(1)
   })
 })
 

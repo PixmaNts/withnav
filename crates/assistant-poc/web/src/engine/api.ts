@@ -381,10 +381,11 @@ export type RunDetail = RunItem & {
 }
 
 /** One resource, or null for 404 not_found. */
-async function getOne(path: string): Promise<Record<string, unknown> | null> {
+async function getOne(path: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
   let response: Response
   try {
-    response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" } })
+    response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" }, signal,
+      ...(signal ? { cache: "no-store" as const } : {}) })
   } catch { throw new EngineError(null, null) }
   if (response.status === 404) return null
   if (!response.ok) throw new EngineError(response.status, await problemCode(response))
@@ -468,8 +469,8 @@ function taskDetail(v: unknown): EngineTaskDetail | null {
 }
 
 /** Task `id` with its detail, or null for 404. Its `revision` is the one an edit names (the ETag says the same). */
-export async function getTask(id: string): Promise<EngineTaskDetail | null> {
-  const body = await getOne(`/api/v1/tasks/${encodeURIComponent(id)}`)
+export async function getTask(id: string, signal?: AbortSignal): Promise<EngineTaskDetail | null> {
+  const body = await getOne(`/api/v1/tasks/${encodeURIComponent(id)}`, signal)
   if (!body) return null
   const detail = taskDetail(body)
   if (!detail) throw new EngineError(200, "réponse illisible")
@@ -484,12 +485,14 @@ export type TaskPatch = { title?: string; description?: string; category?: strin
 )
 
 /** A write's answer: the task, or the refusal with its code and each refused field (422 `invalid`). */
-async function taskWrite(path: string, method: string, body: unknown, revision?: number): Promise<EngineTaskDetail> {
-  const headers: Record<string, string> = { "content-type": "application/json", "x-assistant-request": "1" }
+async function taskWrite(path: string, method: string, body: unknown, revision?: number, startedId?: string): Promise<EngineTaskDetail> {
+  const headers: Record<string, string> = { "x-assistant-request": "1" }
+  if (body !== undefined) headers["content-type"] = "application/json"
   if (revision !== undefined) headers["if-match"] = `"${revision}"`
   let response: Response
   try {
-    response = await fetch(path, { method, credentials: "same-origin", headers, body: JSON.stringify(body) })
+    response = await fetch(path, { method, credentials: "same-origin", headers, body: JSON.stringify(body),
+      ...(startedId !== undefined ? { signal: AbortSignal.timeout(15_000), redirect: "error" as const } : {}) })
   } catch {
     const lost = new EngineError(null, null)
     lost.unknown = true
@@ -498,7 +501,8 @@ async function taskWrite(path: string, method: string, body: unknown, revision?:
   const parsed: unknown = await response.json().catch(() => null)
   if (response.ok) {
     const detail = taskDetail(parsed)
-    if (detail) return detail
+    if (detail && (startedId === undefined || (response.status === 202 && detail.id === startedId && detail.state === "running"
+      && detail.revision > (revision ?? -1) && response.headers.get("etag") === `"${detail.revision}"`))) return detail
     const unreadable = new EngineError(response.status, "réponse illisible")
     unreadable.unknown = true
     throw unreadable
@@ -508,7 +512,8 @@ async function taskWrite(path: string, method: string, body: unknown, revision?:
   error.fields = problem && Array.isArray(problem.errors)
     ? problem.errors.filter(isObject).map((e) => ({ path: str(e.path) ?? "", message: str(e.message) ?? "" }))
     : []
-  error.unknown = problem === null && [502, 503, 504].includes(response.status)
+  error.unknown = startedId !== undefined ? response.status >= 500 && error.code !== "conversations_unavailable"
+    : problem === null && [502, 503, 504].includes(response.status)
   throw error
 }
 
@@ -521,6 +526,9 @@ export const createTask = (task: NewTask) => taskWrite("/api/v1/tasks", "POST", 
  */
 export const editTask = (task: { id: string; revision: number }, patch: TaskPatch) =>
   taskWrite(`/api/v1/tasks/${encodeURIComponent(task.id)}`, "PATCH", patch, task.revision)
+
+export const startTask = (task: EngineTaskDetail) =>
+  taskWrite(`/api/v1/tasks/${encodeURIComponent(task.id)}/start`, "POST", undefined, task.revision, task.id)
 
 /** Whether the owner may edit `t` here: an ordinary task that is neither running nor waiting. */
 export const editable = (t: EngineTask) => t.kind === "task" && t.state !== "running" && t.state !== "waiting"

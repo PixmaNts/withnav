@@ -78,7 +78,9 @@ pub async fn mcp_server_listing(
                     let text = body["params"]["arguments"]["text"].as_str().unwrap_or("");
                     json!({
                         "content": [{"type": "text", "text": format!("{RESULT} {text}")}],
-                        "structuredContent": {"tool": body["params"]["name"], "text": text}
+                        "structuredContent": {
+                            "tool": body["params"]["name"], "text": text, "found": text == "lamp"
+                        }
                     })
                 }
                 _ => {

@@ -3572,7 +3572,7 @@ async fn an_unattended_mcp_call_runs_only_on_a_written_allow_rule() {
     assert_eq!(
         answered,
         Ok(DirectOutcome::Answered {
-            structured: Some(json!({"tool": support::SEARCH, "text": "lamp"})),
+            structured: Some(json!({"tool": support::SEARCH, "text": "lamp", "found": true})),
             is_error: false,
             omitted: None,
         })
@@ -3638,5 +3638,125 @@ async fn an_unattended_mcp_call_outside_the_personas_grants_sends_nothing() {
         "{revoked:?}"
     );
     assert!(support::calls(&mcp).await.is_empty());
+    host.personas.close().await;
+}
+
+/// A workflow of the Shopper's on the owner's notes: it searches the note's text with its
+/// granted tool, branches on whether the server found it and writes the server's tool name.
+fn search_workflow() -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": "recherche", "persona": "shopper",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"found": {"type": "boolean"}, "by": {"type": "string"}},
+        "steps": [
+            {"id": "search", "tool": {"server": "searxng", "name": support::SEARCH,
+                "arguments": {"text": "event.payload.text"},
+                "result": {"found": {"type": "boolean"}, "tool": {"type": "string"}}}},
+            {"id": "check", "if": "search.found",
+             "then": [{"id": "yes", "output": {"found": "True"}}],
+             "else": [{"id": "no", "output": {"found": "False"}}]},
+            {"id": "say", "output": {"by": "search.tool"}}
+        ]
+    })
+}
+
+// Given the Shopper granted the search tool of its ready server, a written allow rule for it,
+//   and the Shopper's search workflow proposed
+// When the card is read and approved, notes about a lamp and a chair are sent, then the allow
+//   rule is revoked and a third note is sent
+// Then the card's rights name the tool; each of the first two notes makes one real call with
+//   the note's text, and the server's answer picks the branch and the output; the third run
+//   fails at the tool step with its refusal recorded and no request to the server
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approved_workflow_calls_its_personas_mcp_tool() {
+    use assistant_api::web::RunQuery;
+    use assistant_engine::{NoteSubmitted, Proposal};
+    use withnav_harness::permission::rules::Effect;
+    let mcp = support::mcp_server().await;
+    let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
+    let allow = host.shopper_rule(support::SEARCH_WIRE, Effect::Allow);
+    let Proposal::Proposed { card, .. } = host
+        .engine
+        .propose_workflow(serde_json::to_vec(&search_workflow()).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the search workflow is refused");
+    };
+    assert_eq!(
+        card.change.as_ref().unwrap().rights_delta,
+        json!({"added": [], "removed": [], "tools": [format!("searxng/{}", support::SEARCH)]})
+    );
+    host.engine
+        .answer_card(
+            &card.id,
+            &card.binding,
+            "approve",
+            assistant_engine::cards::Surface::Web,
+        )
+        .await
+        .unwrap();
+    let run_of = |submitted: NoteSubmitted| match submitted {
+        NoteSubmitted::Started(run) => run,
+        other => panic!("not started: {other:?}"),
+    };
+    for (reference, text, found) in [("N-1", "lamp", true), ("N-2", "chair", false)] {
+        let run = run_of(
+            host.engine
+                .run_owner_note("recherche", reference, text)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(run.state.as_deref(), Some("succeeded"), "{text}");
+        let detail = host.engine.run(&run.run_id).unwrap().unwrap();
+        let outputs: Vec<_> = detail
+            .outputs
+            .iter()
+            .map(|o| (o.name.as_str(), o.value.clone()))
+            .collect();
+        assert_eq!(
+            outputs,
+            [("found", json!(found)), ("by", json!(support::SEARCH))],
+            "{text}"
+        );
+    }
+    assert_eq!(
+        support::calls_with_arguments(&mcp).await,
+        [
+            (support::SEARCH.to_owned(), json!({"text": "lamp"})),
+            (support::SEARCH.to_owned(), json!({"text": "chair"}))
+        ]
+    );
+    host.revoke_rule(allow);
+    let refused = run_of(
+        host.engine
+            .run_owner_note("recherche", "N-3", "desk")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(refused.state.as_deref(), Some("failed"));
+    let effects = host.engine.run(&refused.run_id).unwrap().unwrap().effects;
+    assert_eq!(
+        effects
+            .iter()
+            .map(|e| (e.state.as_str(), e.class.as_str()))
+            .collect::<Vec<_>>(),
+        [("refused", "non_idempotent")]
+    );
+    assert_eq!(
+        support::calls(&mcp).await.len(),
+        2,
+        "no request after the revocation"
+    );
+    let runs = host
+        .engine
+        .runs(&RunQuery {
+            workflow: Some("recherche".into()),
+            ..RunQuery::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(runs.len(), 3);
     host.personas.close().await;
 }

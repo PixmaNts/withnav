@@ -39,10 +39,14 @@ pub async fn serve(
             tracing::error!(%error, "failing interrupted delegations at start failed; serving anyway");
         }
     }
+    // Each persona with its own conversation database, composition and granted MCP servers;
+    // the model `config.json` assigns to its agent unless a conversation picks one. This host
+    // serves the owner's own conversations.
+    let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
     // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
-    // run now. Only demonstration runs are driven, so a home without them does nothing here.
-    // A run that cannot be driven is left queued for the next drain: it never keeps the owner
-    // from the web app.
+    // run now, after the personas start, so a tool step finds the host's tools. Only the runs
+    // of demonstration events and owner's notes are driven. A run that cannot be driven is left
+    // queued for the next drain: it never keeps the owner from the web app.
     match engine.drain_runs().await {
         Ok(0) => {}
         Ok(finished) => eprintln!("finished {finished} queued workflow runs"),
@@ -51,10 +55,6 @@ pub async fn serve(
             eprintln!("queued workflow runs could not be drained ({error}); serving anyway");
         }
     }
-    // Each persona with its own conversation database, composition and granted MCP servers;
-    // the model `config.json` assigns to its agent unless a conversation picks one. This host
-    // serves the owner's own conversations.
-    let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
     // The owner's Telegram chat, only when config/telegram.json opts in; the bot token comes
     // from the environment and is never printed. Checked now, polled only once the listener is
     // bound, so a host that fails to start never reads or answers a Telegram message.

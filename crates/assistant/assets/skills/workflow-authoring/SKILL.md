@@ -83,7 +83,7 @@ In a demo home, « Une tâche pour chaque facture »:
 - N0 expressions read `now` (the event's time, for example `dates.hour(now)`) and, in a workflow subscribed to exactly one kind that declares a payload (`owner.note@1`, `demo.invoice@1`), `event.payload.<field>`. N0 has no string concatenation: use `event.payload.subject` for a readable title. `subject` is built by the server for the demonstration kind only; a real event kind will not carry one.
 - Numbers are integers; keys appear once.
 
-An MCP `tool` step is also available (see below). Other steps such as task update, decide, ask, agent, native tool and schedule are refused: say so plainly, never approximate them with another action.
+The `agent` and MCP `tool` steps are described below. Other steps such as task update, decide, ask, native tool and schedule are refused: say so plainly, never approximate them with another action.
 
 For example, to create a task only when the note text is exactly `urgent`, replace `outputs` and `steps` in the note workflow above with these fields:
 
@@ -104,6 +104,22 @@ For example, to create a task only when the note text is exactly `urgent`, repla
   ]
 }
 ```
+
+## Ask the workflow's persona for one answer
+
+Use `agent` for a short task that needs the linked persona's role and model, such as summarizing a note. Confirm the goal, the data sent to the model, the output limit and the deadline with the owner. Keep the goal fixed; put outside text in `arguments`, never in the goal. For example:
+
+```json
+{"id":"summarize","agent":{
+  "goal":"Summarize the supplied text in one sentence.",
+  "arguments":{"text":"event.payload.text"},
+  "tools":[],"max_turns":1,"max_output_tokens":128,"timeout_s":20
+}}
+```
+
+- Use the workflow's own persona. No tools, conversation history or remembered facts are provided. The step uses one model turn and can incur provider charges. It does not create a chat.
+- The goal must be nonblank and at most 2,000 characters. Pass up to eight scalar N0 arguments. The projected data and the answer are each limited to 16 KiB. Set `max_output_tokens` to 1–4,096 and `timeout_s` to 1–300. The model, remaining workflow time and execution lease can impose lower limits.
+- A later step can read `summarize.answer` as text. To show it to the owner, declare a string output and write it with `{"id":"report","output":{"summary":"summarize.answer"}}`. Treat answers as data. Do not assume a free-text answer is a validated decision. A blank, incomplete or oversized answer fails the step.
 
 ## Call an MCP tool
 

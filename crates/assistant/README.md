@@ -152,6 +152,14 @@ can act even if its response is unusable. If the outcome is uncertain, the engin
 and opens an incident rather than sending the call again. See the
 [MCP step contract](assets/skills/workflow-authoring/SKILL.md#call-an-mcp-tool).
 
+An `agent` step asks the workflow's own persona for one bounded text answer. It uses that
+persona's role and model, but no tools, remembered facts or existing conversation. The model
+receives the approved goal and the values selected by the step's argument expressions. No new
+chat appears in the persona's history. The answer is saved as `<step_id>.answer` in the run.
+If interrupted before that save, the turn may be repeated and billed again. A saved answer is
+reused on restart. The output token limit is not a cap on total cost. See the
+[persona step example](assets/skills/workflow-authoring/SKILL.md#ask-the-workflows-persona-for-one-answer).
+
 The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_draft`) may be
 granted to the Coordinator alone, and no built-in definition grants it. `persona_draft`, guided by
 the shipped `persona-authoring` skill, drafts a new persona or a change to one: it applies only the

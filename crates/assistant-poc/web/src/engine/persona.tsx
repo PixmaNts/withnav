@@ -6,7 +6,7 @@ export const DEFAULT_PERSONA = "coordinator"
 
 /** How the page names each persona the host serves today; an unknown one by its id. */
 const NAMES: Record<string, string> = { coordinator: "Coordinateur", budget: "Budget", ops: "Ops", shopper: "Shopper" }
-export const nameOf = (persona: string) => NAMES[persona] ?? persona
+export const nameOf = (persona: string) => NAMES[persona] ?? (persona.charAt(0).toUpperCase() + persona.slice(1))
 
 // Each persona keeps the WithNav crew colour it has in the design reference, so the same face marks it in the
 // conversation list, the thread and Personas. A persona added later gets a neutral one rather than a borrowed face.

@@ -358,12 +358,13 @@ describe("Personas", () => {
     expect(lastEdit().tools.find((g: { group: string }) => g.group === "reminders")).toEqual({ group: "reminders", whole: false, granted: ["timers_read", "timer_create"] })
   })
 
-  it("lets the Coordinator be granted Introspection, read-only, and keeps it from every other persona", async () => {
+  it("lets the Coordinator be granted Introspection, saving nothing itself, and keeps it from every other persona", async () => {
     host()
     await open("personas/coordinator")
     const intro = await screen.findByRole("group", { name: "Introspection" })
-    expect(within(intro).getByText("Lire qui peut faire quoi, avec quel modèle")).toBeTruthy()
-    expect(within(intro).getByText(/En lecture seule .*ce que le service peut vraiment appeler.*ni autre conversation/)).toBeTruthy()
+    expect(within(intro).getByText("Lire qui peut faire quoi, avec quel modèle, et rédiger des brouillons de persona")).toBeTruthy()
+    expect(within(intro).getByText(/^N’enregistre rien : .*ce que le service peut vraiment appeler.*rédige un brouillon .*que vous seul enregistrez/)).toBeTruthy()
+    expect(within(intro).queryByText(/lecture seule/i)).toBeNull()
     fireEvent.click(box(intro, "models_list"))
     expect(within(intro).getByText("Sélection · 1 sur 3")).toBeTruthy()
     fireEvent.click(box(intro, /Introspection/))

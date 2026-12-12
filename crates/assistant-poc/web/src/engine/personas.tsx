@@ -19,6 +19,7 @@ import {
   type DefinitionField, type DefinitionGroup, type DefinitionServer, type DefinitionView,
 } from "./conversation-client"
 import { DEFAULT_PERSONA, PersonaAvatar, nameOf, openConversation } from "./persona"
+import { DEFINITION_SAVED } from "./persona-drafts"
 import { MemorySection, discardMemory, memoryDirty, saveMemory, useMemoryVersion } from "./persona-memory"
 import {
   changed, draftOf, editOf, fieldsFr, groupState, mcpAdds, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
@@ -81,6 +82,13 @@ async function load(id: string, onUnauthorized: () => void) {
     if (entries.get(id)?.status !== "ready") store.set(id, { status: "error", error: readError(e) })
   }
 }
+
+// A draft saved from a conversation changed a persona's file: an editor already read is read again, which keeps an
+// unsaved draft of the owner's as it is (see `load`).
+if (typeof window !== "undefined") window.addEventListener(DEFINITION_SAVED, (e) => {
+  const id = (e as CustomEvent<string>).detail
+  if (typeof id === "string" && entries.has(id)) void load(id, () => {})
+})
 
 type Roster = { status: "loading" } | { status: "ready"; ids: string[] } | { status: "error"; error: string }
 
@@ -507,7 +515,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   web: ["Web", "Accès direct au réseau"],
   tasks: ["Tâches", "Le tableau des tâches du moteur"],
   reminders: ["Rappels", "Lire, poser et arrêter des rappels pour vous"],
-  introspection: ["Introspection", "Lire qui peut faire quoi, avec quel modèle"],
+  introspection: ["Introspection", "Lire qui peut faire quoi, avec quel modèle, et rédiger des brouillons de persona"],
   workflows: ["Workflows", "Lire les workflows et exécutions, proposer un changement"],
   system: ["Système", "Les autres outils de l’assistant"],
 }
@@ -573,7 +581,7 @@ function GroupCard({ persona, group, value, invalid, onChange }: { persona: stri
       {group.id === "introspection" && (
         <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">
           {total > 0
-            ? "En lecture seule : la description, l’accès, les droits en vigueur et le modèle de chaque persona, les modèles du catalogue, et pour chaque serveur MCP ce qui est accordé à côté de ce que le service peut vraiment appeler (un outil accordé peut être injoignable). Ni rôle, ni chemin, ni adresse, ni autre conversation ; aucun outil MCP n’est appelé."
+            ? "N’enregistre rien : lit la description, l’accès, les droits en vigueur et le modèle de chaque persona, les modèles du catalogue, et pour chaque serveur MCP ce qui est accordé à côté de ce que le service peut vraiment appeler (un outil accordé peut être injoignable). Avec persona_draft, rédige un brouillon de création ou de modification de persona, que vous relisez dans sa conversation et que vous seul enregistrez. Ni chemin, ni adresse, ni autre conversation ; aucun outil MCP n’est appelé."
             : "Réservé au Coordinateur : ces lectures de la configuration de l’assistant ne s’accordent qu’à lui."}
         </p>
       )}

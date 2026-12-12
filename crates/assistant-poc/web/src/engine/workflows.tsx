@@ -9,10 +9,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
 import {
-  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, listWorkflows, recentRuns, submitDemoInvoice,
+  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, listWorkflows, recentRuns, submitDemoInvoice, toolCall,
   type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
-import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, WorkflowCanvas } from "./workflow-canvas"
+import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
+import { McpCallFacts, TOOL_LIMITS } from "./cards"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import "./workflows.css"
@@ -381,6 +382,9 @@ function Steps({ id, graph, steps, places, selected, onSelect }: { id: string; g
 const EFFECT_STATE: Record<string, string> = {
   intent: "prévu", dispatching: "en cours d’envoi", sent: "parti", failed: "échoué", refused: "refusé", unknown: "issue inconnue",
 }
+/** An effect in words; an MCP call's says what its state does and does not prove. */
+const effectWords = (kind: string | undefined, effect: RunDetail["effects"][number]) =>
+  kind === "tool" ? `${TOOL_EFFECT[effect.state] ?? effect.state}${effect.attempt > 1 ? ` (tentative ${effect.attempt})` : ""}` : `${effect.class} · ${EFFECT_STATE[effect.state] ?? effect.state}`
 
 function Inspector({ workflow: w, definition, steps, places, persona, selected, onSelect, clear, trace, run, latestRun }: {
   workflow: WorkflowDetail; definition?: ObjectValue; steps: Map<string, ObjectValue>; places: Map<string, Place>; persona?: string; selected: string | null
@@ -400,6 +404,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
   const names = writes ? Object.keys(writes) : []
   const values = node && trace && run ? run.outputs.filter((output) => names.includes(output.name)) : []
   const taken = node && takenBranch(trace, node.id)
+  const call = node?.kind === "tool" ? toolCall(step) : null
   const where = node && placeWords(places.get(node.id), new Map(w.graph?.nodes.map((item) => [item.id, item.kind])))
   return (
     <>
@@ -414,6 +419,11 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
           <p className="m-0 text-muted-foreground">{nodeDescription(node, step)}</p>
           <Part title="Réglages">
             {node.kind === "trigger" ? <Facts rows={[["Événements", triggerFr(w)]]} />
+              : call ? <div data-section="tool-settings" className="flex flex-col gap-2">
+                {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Au nom de <PersonaMark persona={persona} /></p>}
+                <McpCallFacts call={call} />
+                <p className="m-0 text-muted-foreground">{TOOL_LIMITS}</p>
+              </div>
               : node.kind === "if" && typeof step?.if === "string" ? <>
                 <Facts rows={[["Condition", <code className="font-mono">{step.if}</code>]]} />
                 <p className="m-0 text-muted-foreground">Vraie : la branche « si vrai » s’exécute. Fausse : la branche « sinon ». Si la condition ne peut pas être évaluée, l’exécution échoue ; elle ne compte pas comme fausse.</p>
@@ -448,7 +458,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
               {checkpoint.iteration > 0 ? `Tour ${checkpoint.iteration}` : "Passage enregistré"}{checkpoint.duration_ms !== undefined && ` · ${checkpoint.duration_ms} ms`}
             </p>)}
             {values.length > 0 && <p className="m-0 text-muted-foreground">Sorties de l’exécution : {values.map((value) => value.name).join(", ")}</p>}
-            {effects.map((effect, i) => <p key={i} className="m-0 text-muted-foreground">{effect.class} · {EFFECT_STATE[effect.state] ?? effect.state}</p>)}
+            {effects.map((effect, i) => <p key={i} data-effect-state={effect.state} className={cn("m-0", ["failed", "refused", "unknown"].includes(effect.state) ? "text-destructive" : "text-muted-foreground")}>{effectWords(node.kind, effect)}</p>)}
           </Part>}
         </> : <>
           <h2 className="m-0 font-heading text-base font-semibold">{w.id}</h2>
@@ -558,7 +568,7 @@ function Run({ run, workflow }: { run: RunDetail; workflow: WorkflowDetail }) {
       {run.outputs.length > 0 && <Part title="Sorties">{external ? <Observed label="Valeurs calculées à partir d’un événement externe" compact>{outputs}</Observed> : outputs}</Part>}
       <Part title="Effets">
         {run.effects.length === 0 ? <p className="m-0">Aucun effet : rien n’est sorti de l’assistant.</p>
-          : <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{run.effects.map((e) => <li key={`${e.node_id}-${e.iteration}-${e.attempt}`}><code className="font-mono">{e.node_id}</code> · {e.class} · {EFFECT_STATE[e.state] ?? e.state}</li>)}</ul>}
+          : <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{run.effects.map((e) => <li key={`${e.node_id}-${e.iteration}-${e.attempt}`} data-effect-state={e.state}><code className="font-mono">{e.node_id}</code> · {effectWords(kinds.get(e.node_id), e)}</li>)}</ul>}
       </Part>
     </article>
   )

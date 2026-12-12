@@ -324,14 +324,99 @@ export async function getCard(id: string): Promise<EngineCard | null> {
   return body && cardOf(body)
 }
 
+/** One MCP call a workflow's `tool` step makes: the exact server and tool, what it sends, the fields it keeps. */
+export type McpCall = { step: string; server: string; name: string; arguments: [string, string][]; result: [string, string][] }
+
+/** A server id never holds `/` (assistant-core definitions::rights), so the first `/` after `mcp:` ends it. */
+const MCP_RIGHT = /^mcp:([a-z0-9_-]+)\/(.+)$/s
+const SERVER_ID = /^[a-z0-9_-]+$/
+
+/** A `tool` step as the call it makes, or null when it is not in the shape the engine validates. */
+export function toolCall(step: unknown): McpCall | null {
+  if (!isObject(step) || typeof step.id !== "string") return null
+  const tool = step.tool
+  if (!isObject(tool) || typeof tool.server !== "string" || !SERVER_ID.test(tool.server) || typeof tool.name !== "string" || !tool.name) return null
+  const args = tool.arguments ?? {}
+  const result = tool.result
+  if (!isObject(args) || !isObject(result) || Object.values(args).some((v) => typeof v !== "string")
+    || Object.values(result).some((v) => !isObject(v) || typeof v.type !== "string")) return null
+  return { step: step.id, server: tool.server, name: tool.name,
+    arguments: Object.entries(args).map(([k, v]) => [k, v as string]),
+    result: Object.entries(result).map(([k, v]) => [k, (v as { type: string }).type]) }
+}
+
+/**
+ * The persona and MCP calls of a workflow definition's `tool` steps, at any depth (condition branches included, and
+ * any other branch, so a call the page would not list is never activated); null when the text is not a definition
+ * object or a tool step is not in the shape the engine validates.
+ */
+export function mcpCalls(definition: string): { persona?: string; calls: McpCall[] } | null {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return null }
+  if (!isObject(parsed)) return null
+  const calls: McpCall[] = []
+  let malformed = false
+  const block = (steps: unknown) => {
+    if (steps === undefined) return
+    if (!Array.isArray(steps)) { malformed = true; return }
+    for (const step of steps) {
+      if (!isObject(step)) { malformed = true; continue }
+      if ("tool" in step) {
+        const call = toolCall(step)
+        if (!call) { malformed = true; continue }
+        calls.push(call)
+      }
+      const decide = isObject(step.decide) ? step.decide : undefined
+      const ask = isObject(step.ask) ? step.ask : undefined
+      const find = isObject(step.find_tasks) ? step.find_tasks : undefined
+      for (const arm of [step.then, step.else, ...Object.values(isObject(decide?.answers) ? decide.answers : {}),
+        ...Object.values(isObject(ask?.on_answer) ? ask.on_answer : {}), ask?.on_refused, find?.none, find?.one, find?.several]) block(arm)
+    }
+  }
+  block(parsed.steps)
+  return malformed ? null : { persona: str(parsed.persona), calls }
+}
+
+/** The right one MCP call asks for, as the card's `rights_delta` writes it. */
+export const mcpRight = (call: Pick<McpCall, "server" | "name">) => `mcp:${call.server}/${call.name}`
+
+/**
+ * What the rights a change card asks for are, checked against the definition it shows: `none`, exactly the MCP calls
+ * of its tool steps (`tools`), or `mismatch` with the reason. Anything but these exact `mcp:<server>/<tool>` rights,
+ * in the engine's sorted and distinct form, the same in the bound request, is a mismatch the page cannot approve.
+ */
+export type RightsCheck = { kind: "none" } | { kind: "tools"; persona: string; calls: McpCall[] } | { kind: "mismatch"; why: string }
+export function rightsCheck(c: EngineCard): RightsCheck {
+  const delta = c.change?.rights_delta
+  if (!c.change || !delta) return { kind: "mismatch", why: "droits demandés inconnus" }
+  const read = mcpCalls(c.change.definition)
+  if (!read) return { kind: "mismatch", why: "la définition affichée est illisible ou un appel d’outil est mal formé" }
+  if (delta.removed.length) return { kind: "mismatch", why: `retire des droits (${delta.removed.join(", ")})` }
+  const strange = delta.added.filter((right) => !MCP_RIGHT.test(right))
+  if (strange.length) return { kind: "mismatch", why: `droit non reconnu : ${strange.join(", ")}` }
+  const expected = [...new Set(read.calls.map(mcpRight))].sort()
+  if (expected.length !== delta.added.length || expected.some((right, i) => right !== delta.added[i])) {
+    return { kind: "mismatch", why: `les droits (${delta.added.join(", ") || "aucun"}) ne correspondent pas aux appels de la définition (${expected.join(", ") || "aucun"})` }
+  }
+  if (!expected.length) return { kind: "none" }
+  // The binding hashes the request: it must ask for exactly what the card shows.
+  const bound = isObject(c.request) && isObject(c.request.rights_delta) ? c.request.rights_delta : undefined
+  if (!bound || JSON.stringify(bound.added) !== JSON.stringify(delta.added) || JSON.stringify(bound.removed) !== JSON.stringify(delta.removed)) {
+    return { kind: "mismatch", why: "la demande liée à la carte ne porte pas les mêmes droits" }
+  }
+  if (!read.persona) return { kind: "mismatch", why: "le persona du workflow n’est pas indiqué" }
+  return { kind: "tools", persona: read.persona, calls: read.calls }
+}
+
 /**
  * Whether the page may offer Activer on `c`: a pending change card for a new workflow, with the server's rendering of
- * the exact version, a 64-digit binding, the approve option and no rights asked.
+ * the exact version, a 64-digit binding, the approve option, and either no rights asked or exactly the MCP calls its
+ * tool steps declare ([rightsCheck]).
  */
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
   && c.change.base_version === undefined && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && c.change.rights_delta !== undefined && c.change.rights_delta.added.length === 0 && c.change.rights_delta.removed.length === 0
+  && ["none", "tools"].includes(rightsCheck(c).kind)
 
 /** Whether the owner can finish `t` from this page: a task to do or blocked (the server refuses any other state). */
 export const finishable = (t: EngineTask) => t.state === "todo" || t.state === "blocked"

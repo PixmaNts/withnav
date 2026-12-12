@@ -1,0 +1,159 @@
+// @vitest-environment jsdom
+import { createRef } from "react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { activatable, rightsCheck, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { answerAndDescribe, CardView } from "./cards"
+import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
+import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
+
+// The workflow night-runs/workflow-mcp.py proposes: one MCP call, then a condition on its result,
+// here with a second call nested in the condition's then branch and the first repeated in else.
+const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "event.payload.reference" }, result: { matched: { type: "boolean" }, value: { type: "string" } } } }
+const definition = {
+  lang: 1, kind: "workflow", id: "fixture-note", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],
+  subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 60 },
+  outputs: { matched: { type: "boolean" }, reference: { type: "string" } },
+  steps: [
+    lookup,
+    { id: "match", if: "lookup.matched", then: [
+      { id: "notify", tool: { server: "fixture", name: "notify", arguments: { text: "lookup.value" }, result: { ok: { type: "boolean" } } } },
+      { id: "yes", output: { matched: "True" } },
+    ], else: [{ ...lookup, id: "again" }, { id: "no", output: { matched: "False" } }] },
+    { id: "reference", output: { reference: "event.payload.reference" } },
+  ],
+}
+const RIGHTS = ["mcp:fixture/lookup", "mcp:fixture/notify"]
+const cardWith = (added: string[], extra: { removed?: string[]; request?: string[]; definition?: unknown } = {}): EngineCard => {
+  const delta = { added, removed: extra.removed ?? [] }
+  return {
+    id: "card-mcp", state: "pending", subject: { kind: "change", change_id: "change-mcp" },
+    request: { target: { kind: "workflow", id: "fixture-note" }, base_hash: null, proposed_hash: "c".repeat(64), rights_delta: { ...delta, added: extra.request ?? added } },
+    options: ["approve"], urgent: false, binding: "d".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
+    change: { target_kind: "workflow", target_id: "fixture-note", version: 1, proposed_hash: "c".repeat(64), rights_delta: delta,
+      affected_readers: [], sentence: "Quand une note arrive : appelle l’outil fixture/lookup…", definition: JSON.stringify(extra.definition ?? definition, null, 2) },
+  }
+}
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+describe("a change card asking for MCP calls", () => {
+  it("is approvable only with exactly the distinct calls of its tool steps, nested ones included", () => {
+    const card = cardWith(RIGHTS)
+    const check = rightsCheck(card)
+    expect(check.kind).toBe("tools")
+    expect(check.kind === "tools" && [check.persona, check.calls.map((call) => `${call.step}:${call.server}/${call.name}`)])
+      .toEqual(["coordinator", ["lookup:fixture/lookup", "notify:fixture/notify", "again:fixture/lookup"]])
+    expect(activatable(card)).toBe(true)
+    expect(activatable(cardWith([], { definition: { ...definition, steps: [definition.steps[2]] } }))).toBe(true)
+  })
+
+  it.each([
+    ["an unknown right", cardWith([...RIGHTS, "mail"]), "droit non reconnu : mail"],
+    ["a malformed right", cardWith(["mcp:/lookup", "mcp:fixture/notify"]), "droit non reconnu"],
+    ["a missing nested call", cardWith(["mcp:fixture/lookup"]), "ne correspondent pas"],
+    ["an extra call", cardWith([...RIGHTS, "mcp:fixture/zap"]), "ne correspondent pas"],
+    ["unsorted rights", cardWith([...RIGHTS].reverse()), "ne correspondent pas"],
+    ["a duplicate right", cardWith([RIGHTS[0], ...RIGHTS]), "ne correspondent pas"],
+    ["a removed right", cardWith(RIGHTS, { removed: ["mcp:fixture/old"] }), "retire des droits"],
+    ["a bound request asking otherwise", cardWith(RIGHTS, { request: ["mcp:fixture/lookup"] }), "demande liée"],
+    ["a malformed tool step", cardWith(RIGHTS, { definition: { ...definition, steps: [{ id: "x", tool: { server: "Bad/Server", name: "lookup", result: {} } }] } }), "mal formé"],
+    ["rights without a tool step", cardWith(["mcp:fixture/lookup"], { definition: { ...definition, steps: [] } }), "ne correspondent pas"],
+    ["tool steps without rights", cardWith([]), "ne correspondent pas"],
+  ])("refuses %s", (_, card, why) => {
+    const check = rightsCheck(card)
+    expect(check.kind).toBe("mismatch")
+    expect(check.kind === "mismatch" && check.why).toContain(why)
+    expect(activatable(card)).toBe(false)
+  })
+
+  it("never activates an existing workflow's change or one without a full binding", () => {
+    const card = cardWith(RIGHTS)
+    expect(activatable({ ...card, change: { ...card.change!, base_version: 1 } })).toBe(false)
+    expect(activatable({ ...card, binding: "short" })).toBe(false)
+  })
+
+  it("shows the persona, each call, what it sends and keeps, and what activation does not grant", () => {
+    const answer = vi.fn(async () => {})
+    render(<CardView card={cardWith(RIGHTS)} onAnswer={answer} />)
+    const calls = screen.getByRole("region", { name: "Appels d’outils MCP demandés" })
+    expect(calls.dataset.rightsCheck).toBe("tools")
+    expect(within(calls).getByTitle("Coordinateur")).toBeTruthy()
+    expect([...calls.querySelectorAll("[data-mcp-call]")].map((li) => li.getAttribute("data-mcp-call"))).toEqual(["mcp:fixture/lookup", "mcp:fixture/notify", "mcp:fixture/lookup"])
+    const first = calls.querySelector<HTMLElement>('[data-mcp-call="mcp:fixture/lookup"]')!
+    expect(first.textContent).toContain("value = event.payload.reference")
+    expect(first.textContent).toContain("lookup.matched (boolean)")
+    expect(calls.textContent).toContain("ne donne pas l’outil au persona et ne crée aucune règle")
+    expect(screen.getByText("Droits demandés : ajoute mcp:fixture/lookup, mcp:fixture/notify")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Activer fixture-note version 1" }))
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-mcp" }), "approve")
+  })
+
+  it("says why a mismatched card cannot be approved and offers no Activer", () => {
+    render(<CardView card={cardWith(["mcp:fixture/lookup"])} onAnswer={async () => {}} />)
+    expect(document.querySelector('[data-rights-check="mismatch"]')?.textContent).toContain("ne correspondent pas")
+    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
+    expect(screen.getByText("Cette carte ne se règle pas encore depuis cette page.")).toBeTruthy()
+  })
+
+  it("reports the engine's refusal at approval without calling it activated", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "change_invalid" }), { status: 409, headers: { "content-type": "application/problem+json" } })))
+    const outcome = await answerAndDescribe(cardWith(RIGHTS), "approve", () => {})
+    expect(outcome).toEqual({ text: "Réponse non prise en compte pour « fixture-note » version 1 : la version proposée n’est plus valide ; la carte est retirée et rien n’a été activé.", bad: true })
+  })
+})
+
+// GET /api/v1/workflows/fixture-note draws the workflow-mcp.py definition this way.
+const graph: WorkflowGraph = {
+  nodes: [
+    { id: "event", kind: "trigger", label: "owner.note@1" },
+    { id: "lookup", kind: "tool", label: "outil fixture/lookup" },
+    { id: "match", kind: "if", label: "si lookup.matched" },
+    { id: "yes", kind: "output", label: "matched = True" },
+    { id: "no", kind: "output", label: "matched = False" },
+    { id: "reference", kind: "output", label: "reference = event.payload.reference" },
+  ],
+  edges: [
+    { from: "event", to: "lookup" }, { from: "lookup", to: "match" },
+    { from: "match", to: "yes", label: "then" }, { from: "match", to: "no", label: "else" },
+    { from: "yes", to: "reference" }, { from: "no", to: "reference" },
+  ],
+}
+const workflow: WorkflowDetail = { id: "fixture-note", state: "enabled", mode: "parallel", active_version: 1, subscriptions: [{ kind: "owner.note", version: 1 }], failure_streak: 0, outputs: [], graph }
+const steps = definitionSteps({ steps: [lookup, { id: "match", if: "lookup.matched", then: [{ id: "yes", output: {} }], else: [{ id: "no", output: {} }] }, { id: "reference", output: {} }] })
+const runOf = (state: string, path: string[], effect?: string): RunDetail => ({
+  id: "run", workflow_id: "fixture-note", definition_version: 1, state, event_kind: "owner.note@1",
+  path: path.map((node_id) => ({ node_id, iteration: 0 })), truncated: false, outputs: [],
+  effects: effect ? [{ node_id: "lookup", iteration: 0, attempt: 1, class: "non_idempotent", state: effect }] : [],
+})
+const status = (run: RunDetail) => nodeRunStatus(graph.nodes[1], runTrace(graph, workflow, run), run)
+
+describe("an MCP tool step on the canvas and in a run", () => {
+  it("draws the call as an Outil MCP card naming its server and tool", () => {
+    render(<WorkflowCanvas id="fixture-note" graph={graph} steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={undefined}
+      layout={layoutGraph(graph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
+    const card = document.querySelector<HTMLElement>('[data-node-id="lookup"]')!
+    expect(card.dataset.nodeKind).toBe("tool")
+    expect(card.textContent).toContain("Outil MCP")
+    expect(card.textContent).toContain("outil fixture/lookup")
+  })
+
+  it("reads each effect state without calling a sent call a success", () => {
+    expect(status(runOf("succeeded", ["lookup", "match", "yes", "reference"], "sent"))).toBe("Appel envoyé, résultat enregistré")
+    expect(status(runOf("failed", [], "sent"))).toBe("Appel envoyé, réponse inutilisable : l’étape a échoué")
+    expect(status(runOf("failed", [], "refused"))).toBe("Appel refusé avant l’envoi : rien n’est parti")
+    expect(status(runOf("failed", [], "failed"))).toBe("Appel échoué : le serveur l’a rejeté ou a répondu en erreur")
+    expect(status(runOf("stopped", [], "unknown"))).toContain("Issue inconnue : l’appel a pu agir")
+    expect(status(runOf("failed", []))).toBe("Échec à cette étape")
+  })
+
+  it("marks a refused call on its card and leaves the rest of the path untaken", () => {
+    const run = runOf("failed", [], "refused")
+    render(<WorkflowCanvas id="fixture-note" graph={graph} steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={runTrace(graph, workflow, run)} run={run}
+      layout={layoutGraph(graph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
+    const card = document.querySelector<HTMLElement>('[data-node-id="lookup"]')!
+    expect([card.dataset.effect, card.dataset.trace]).toEqual(["refused", "stopped"])
+    expect(card.getAttribute("aria-label")).toBe("Outil MCP : lookup. Appel refusé avant l’envoi : rien n’est parti")
+    expect(["match", "yes", "no", "reference"].map((id) => document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!.dataset.trace)).toEqual(["off", "off", "off", "off"])
+  })
+})

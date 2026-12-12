@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react"
-import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlusIcon, QuestionIcon, WarningCircleIcon } from "@phosphor-icons/react"
+import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, WarningCircleIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
 import type { GraphNode, RunDetail } from "./api"
@@ -9,6 +9,7 @@ const KINDS = new Map([
   ["trigger", { label: "Déclencheur", icon: LightningIcon, tone: "text-info", idle: "Démarre l’exécution" }],
   ["task", { label: "Créer", icon: PlusIcon, tone: "text-ok", idle: "Crée une tâche" }],
   ["output", { label: "Sortie", icon: ListBulletsIcon, tone: "text-accent-text", idle: "Écrit des valeurs" }],
+  ["tool", { label: "Outil MCP", icon: PlugsConnectedIcon, tone: "text-info", idle: "Appelle un outil MCP" }],
   ["if", { label: "Condition", icon: ArrowsSplitIcon, tone: "text-accent-text", idle: "Choisit une suite" }],
   ["decide", { label: "Décider", icon: DiamondIcon, tone: "text-accent-text", idle: "Choisit une branche" }],
   ["ask", { label: "Vous demander", icon: QuestionIcon, tone: "text-warn", idle: "Attend votre réponse" }],
@@ -36,8 +37,34 @@ export function nodeDescription(node: GraphNode, step: ObjectValue | undefined) 
   return typeof question === "string" ? question : node.label
 }
 
+/**
+ * What an MCP call's effect means, by its state. `sent` is only that an answer came back: the step succeeded only if
+ * the run then went past it with the declared result.
+ */
+export const TOOL_EFFECT: Record<string, string> = {
+  intent: "appel prévu, pas encore envoyé",
+  dispatching: "appel en cours d’envoi",
+  sent: "appel envoyé, une réponse est revenue",
+  failed: "appel échoué : le serveur l’a rejeté ou a répondu en erreur",
+  refused: "appel refusé avant l’envoi : rien n’est parti",
+  unknown: "issue inconnue : l’appel a pu agir ; l’exécution est arrêtée et l’appel ne sera jamais renvoyé",
+}
+
+/** The latest effect a run recorded at `node`, for a tool step. */
+export const toolEffect = (node: GraphNode, trace: RunTrace, run: RunDetail | undefined) =>
+  node.kind === "tool" && trace && run ? run.effects.findLast((effect) => effect.node_id === node.id) : undefined
+
 export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail | undefined) {
   if (!trace || !run) return null
+  const effect = toolEffect(node, trace, run)
+  if (effect) {
+    if (effect.state === "sent") {
+      if (trace.reached.has(node.id)) return "Appel envoyé, résultat enregistré"
+      if (["failed", "timed_out", "stopped"].includes(run.state)) return "Appel envoyé, réponse inutilisable : l’étape a échoué"
+    }
+    const words = TOOL_EFFECT[effect.state] ?? `appel : ${effect.state}`
+    return words[0].toUpperCase() + words.slice(1)
+  }
   if (trace.stopped === node.id) {
     const where = run.state === "timed_out" ? "Délai dépassé à cette étape" : "Échec à cette étape"
     return node.kind === "if" ? `${where} : aucune branche prise` : where
@@ -147,6 +174,7 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
           const status = nodeRunStatus(node, trace, run)
           const reached = trace?.reached.has(node.id)
           const stopped = trace?.stopped === node.id
+          const effect = toolEffect(node, trace, run)
           const taken = takenBranch(trace, node.id)
           const last = reached && run?.path.at(-1)?.node_id === node.id && ["waiting", "running"].includes(run.state)
           const duration = run?.path.findLast((step) => step.node_id === node.id)?.duration_ms
@@ -155,6 +183,7 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
             <button key={node.id} type="button" aria-pressed={selected === node.id} aria-label={`${kind.label} : ${title}${status ? `. ${status}` : ""}`}
               data-node-id={node.id} data-node-kind={node.kind} data-trace={stopped ? "stopped" : last ? "last" : reached ? "reached" : trace ? "off" : undefined}
               aria-describedby={movable ? "wf-move-help" : undefined}
+              data-effect={effect?.state}
               data-movable={movable} data-dragging={preview?.id === node.id}
               onPointerDown={(event) => start(event, node)} onPointerMove={track}
               onPointerUp={(event) => end(event, true)} onPointerCancel={(event) => end(event, false)} onLostPointerCapture={(event) => end(event, false)}
@@ -171,7 +200,7 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
                 <span className="line-clamp-2 text-[11.5px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">{nodeDescription(node, steps.get(node.id))}</span>
               </span>
               <span className="wf-node-strip">
-                {stopped ? <WarningCircleIcon aria-hidden className="size-3 shrink-0" /> : reached && <CheckIcon aria-hidden className="size-3 shrink-0" />}
+                {stopped || ["failed", "refused", "unknown"].includes(effect?.state ?? "") ? <WarningCircleIcon aria-hidden className="size-3 shrink-0" /> : reached && <CheckIcon aria-hidden className="size-3 shrink-0" />}
                 <span title={status ?? kind.idle} className="truncate">{status ?? kind.idle}</span>
                 {reached && duration !== undefined && <span className="ml-auto shrink-0 font-mono">{duration} ms</span>}
               </span>

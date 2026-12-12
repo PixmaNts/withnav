@@ -3,7 +3,8 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, answerCard, getCard, shown, subscribesToInvoices, type CardChoice, type EngineCard } from "./api"
+import { EngineError, activatable, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type CardChoice, type EngineCard, type McpCall } from "./api"
+import { PersonaMark } from "./workflow-canvas"
 
 /**
  * The owner's cards, as Aujourd'hui and a conversation's card sheet both show and answer them: one view, one answer
@@ -56,6 +57,44 @@ function rightsFr(c: NonNullable<EngineCard["change"]>) {
   return [added.length > 0 && `ajoute ${added.join(", ")}`, removed.length > 0 && `retire ${removed.join(", ")}`].filter(Boolean).join(" ; ")
 }
 
+/** One MCP call as the card asks for it: the server and tool, what it sends and the fields the run keeps. */
+export function McpCallFacts({ call }: { call: McpCall }) {
+  return (
+    <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
+      <dt className="text-muted-foreground">Serveur</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.server}</dd>
+      <dt className="text-muted-foreground">Outil</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.name}</dd>
+      <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{call.step}</dd>
+      <dt className="text-muted-foreground">Envoie</dt>
+      <dd className="m-0 [overflow-wrap:anywhere]">{call.arguments.length ? call.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucun argument"}</dd>
+      <dt className="text-muted-foreground">Garde</dt>
+      <dd className="m-0 [overflow-wrap:anywhere]">{call.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{call.step}.{name}</code> ({type})</span>)}</dd>
+    </dl>
+  )
+}
+
+/** What activating a workflow that calls MCP tools does and does not allow. */
+export const TOOL_LIMITS = "Activer autorise cette version à demander ces appels, rien d’autre. Cela ne donne pas l’outil au persona et ne crée aucune règle : à chaque exécution, le persona doit encore avoir l’outil et une règle écrite doit autoriser l’appel, sinon il est refusé et rien n’est envoyé. Si l’issue d’un appel est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé."
+
+/** The MCP calls a change card asks for, or why the page cannot approve its rights. */
+function ToolRequest({ card }: { card: EngineCard }) {
+  if (!card.change?.rights_delta) return null
+  const check = rightsCheck(card)
+  if (check.kind === "none") return null
+  if (check.kind === "mismatch") {
+    return <p data-rights-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Droits non vérifiés : {check.why}. Cette page ne peut pas activer cette carte.</p>
+  }
+  return (
+    <section data-rights-check="tools" data-section="card-mcp-calls" aria-label="Appels d’outils MCP demandés" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Appels d’outils MCP demandés</p>
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={check.persona} /></p>
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {check.calls.map((call) => <li key={call.step} data-mcp-call={mcpRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><McpCallFacts call={call} /></li>)}
+      </ul>
+      <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>
+    </section>
+  )
+}
+
 export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card: EngineCard, choice: CardChoice) => Promise<void> }) {
   const late = new Date(card.expires_at).getTime() < Date.now()
   const [sending, setSending] = useState(false)
@@ -76,6 +115,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{change.sentence}</p>
           <Additions text={change.definition} />
           <p className="m-0">Droits demandés : {rightsFr(change)}</p>
+          <ToolRequest card={card} />
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
           <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
         </>

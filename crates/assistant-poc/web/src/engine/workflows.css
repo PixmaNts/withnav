@@ -190,8 +190,8 @@
 .wf-port[data-route='taken'] { font-weight: 600; }
 .wf-port[data-route='skipped'] { opacity: .55; text-decoration: line-through; }
 .wf-node[data-node-kind='if'] .wf-node-body > :last-child { font-family: var(--font-mono); font-size: 11px; }
-.wf-node[data-trace='stopped'] { outline-color: var(--destructive); }
-.wf-node[data-trace='stopped'] .wf-node-strip { background: color-mix(in srgb, var(--destructive) 10%, transparent); color: var(--destructive); font-weight: 600; }
+.wf-node[data-trace='stopped'], .wf-node[data-effect='failed'], .wf-node[data-effect='refused'], .wf-node[data-effect='unknown'] { outline-color: var(--destructive); }
+.wf-node[data-trace='stopped'] .wf-node-strip, .wf-node[data-effect='failed'] .wf-node-strip, .wf-node[data-effect='refused'] .wf-node-strip, .wf-node[data-effect='unknown'] .wf-node-strip { background: color-mix(in srgb, var(--destructive) 10%, transparent); color: var(--destructive); font-weight: 600; }
 
 .wf-runbar, .wf-inspector-head {
   display: flex;

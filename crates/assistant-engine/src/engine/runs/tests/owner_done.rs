@@ -401,22 +401,25 @@ async fn one_completion_wakes_every_eligible_workflow_and_no_other() {
     assert_eq!(wake_of(&engine, "elsewhere").state, "pending");
 }
 
-// Given a task with an approved workflow bound to it, and a store that fails storing that
-//   workflow's run
+// Given a task with two approved workflows bound to it, and a store that refuses the second run
+//   of any one event, so the event and the first run are already written when it fails
 // When the owner finishes the task, by either path
 // Then the request fails and nothing of it is kept: the task is still to do at revision 0, no
-//   event; once the failure is gone, the same request finishes it and wakes the workflow once.
-//   A task no workflow is bound to finishes as before, whatever the failure
+//   event, no run of either workflow; once the failure is gone, the same request finishes it
+//   and wakes both once. A task no workflow is bound to finishes as before, whatever the failure
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_wake_rolls_the_whole_task_write_back() {
     let (_dir, clock, engine) = fresh();
     let task = owner_task(&engine, &clock).await;
     let plain = owner_task(&engine, &clock).await;
-    propose(&engine, &done_workflow("suite", &task, 0), true).await;
+    propose(&engine, &done_workflow("first", &task, 0), true).await;
+    propose(&engine, &done_workflow("second", &task, 0), true).await;
     engine
         .store
         .execute_batch_for_test(
-            "CREATE TRIGGER refuse_run BEFORE INSERT ON run BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+            "CREATE TRIGGER refuse_second_run BEFORE INSERT ON run
+             WHEN EXISTS (SELECT 1 FROM run WHERE event_admission_id=NEW.event_admission_id)
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
                 .into(),
         )
         .await;
@@ -430,19 +433,109 @@ async fn a_failed_wake_rolls_the_whole_task_write_back() {
     let kept = engine.task(&task).unwrap().unwrap();
     assert_eq!((kept.item.state.as_str(), kept.item.revision), ("todo", 0));
     assert_eq!(kanban_events(&engine), 0);
-    assert_eq!(wake_of(&engine, "suite").state, "pending");
+    assert_eq!(count(&engine, "SELECT COUNT(*) FROM run"), 0);
+    for id in ["first", "second"] {
+        assert_eq!(wake_of(&engine, id).state, "pending", "{id}");
+    }
     assert!(matches!(finish(&engine, &plain, 0).await, Finish::Done(_)));
 
     engine
         .store
-        .execute_batch_for_test("DROP TRIGGER refuse_run;".into())
+        .execute_batch_for_test("DROP TRIGGER refuse_second_run;".into())
         .await;
     assert!(matches!(
         edit(&engine, &task, 0, to("done")).await,
         Edit::Edited(_)
     ));
+    assert_eq!(kanban_events(&engine), 1);
+    assert_eq!(engine.drive_owner_done().await.unwrap(), 2);
+    for id in ["first", "second"] {
+        let runs = runs_of(&engine, id);
+        assert_eq!(runs.len(), 1, "{id}");
+        assert_eq!(runs[0].1, "succeeded", "{id}");
+    }
+}
+
+// Given a legacy workflow whose stored definition is not JSON, subscribed to owner completions,
+//   beside an approved workflow bound to a task
+// When the owner lists and reads workflows, then finishes the task
+// Then the list and the legacy workflow read as before (no binding shown), and the valid
+//   workflow is woken once: the legacy row neither fails the read nor the task write
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_definition_that_is_not_json_breaks_neither_reads_nor_wakes() {
+    let (_dir, clock, engine) = fresh();
+    let task = owner_task(&engine, &clock).await;
+    propose(&engine, &done_workflow("suite", &task, 0), true).await;
+    engine
+        .store
+        .execute_batch_for_test(
+            "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
+               VALUES ('workflow','legacy',1,'fixture','{\"subscribe\": [');
+             INSERT INTO workflow(id,mode,state,active_version) VALUES ('legacy','parallel','enabled',1);
+             INSERT INTO subscription(workflow_id,kind,kind_version) VALUES ('legacy','kanban.owner_done',1);"
+                .into(),
+        )
+        .await;
+    let page = engine
+        .workflows(&assistant_api::web::WorkflowQuery::default())
+        .unwrap();
+    let legacy = page.items.iter().find(|w| w.id == "legacy").unwrap();
+    assert!(legacy.owner_done.is_none() && legacy.sentence.is_none());
+    assert_eq!(
+        page.items
+            .iter()
+            .find(|w| w.id == "suite")
+            .unwrap()
+            .owner_done
+            .as_ref()
+            .unwrap()
+            .state,
+        "pending"
+    );
+    assert!(
+        engine
+            .workflow("legacy")
+            .unwrap()
+            .unwrap()
+            .item
+            .owner_done
+            .is_none()
+    );
+    assert!(matches!(finish(&engine, &task, 0).await, Finish::Done(_)));
     assert_eq!(engine.drive_owner_done().await.unwrap(), 1);
     assert_eq!(runs_of(&engine, "suite").len(), 1);
+    assert!(runs_of(&engine, "legacy").is_empty());
+}
+
+// Given a task a workflow step created, whose id (named after its run, workflow and step) is far
+//   longer than an owner's task id
+// When a workflow bound to it is proposed and approved, and the owner finishes the task
+// Then the binding is accepted and the workflow is woken once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_created_by_a_workflow_with_a_long_id_can_be_bound() {
+    let (_dir, _clock, engine) = fresh();
+    let creator = "c".repeat(150);
+    let step = format!("s{}", "t".repeat(60));
+    let mut notes = note_workflow(&creator);
+    notes["steps"][0]["id"] = json!(step);
+    propose(&engine, &notes, true).await;
+    assert!(matches!(
+        engine
+            .run_owner_note(&creator, "R-1", "Relancer")
+            .await
+            .unwrap(),
+        crate::engine::NoteSubmitted::Started(_)
+    ));
+    let task = engine
+        .store
+        .text_for_test("SELECT id FROM task WHERE creator_kind='workflow'")
+        .unwrap();
+    assert!(task.len() > 200, "{task}");
+    propose(&engine, &done_workflow("suite", &task, 0), true).await;
+    assert_eq!(wake_of(&engine, "suite").task_id, task);
+    assert!(matches!(finish(&engine, &task, 0).await, Finish::Done(_)));
+    assert_eq!(engine.drive_owner_done().await.unwrap(), 1);
+    assert_eq!(runs_of(&engine, "suite")[0].1, "succeeded");
 }
 
 // Given a task with an approved workflow bound to it
@@ -602,8 +695,9 @@ async fn a_binding_is_checked_at_proposal_and_again_at_approval() {
         ),
         (done_workflow("finished", &done, 1), "task_not_todo"),
         (done_workflow("stale", &task, 0), "task_revision_changed"),
+        // No length cap (a workflow's task ids are long), but no control character either.
         (
-            done_workflow("long", &"x".repeat(129), 0),
+            done_workflow("control", "task\u{7}", 0),
             "invalid_task_binding",
         ),
         (creates, "unsupported_task_source"),

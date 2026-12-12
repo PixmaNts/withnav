@@ -23,6 +23,7 @@ pub mod dirs;
 pub mod engine_tools;
 pub mod grants;
 pub mod host;
+pub mod introspection;
 pub mod mail;
 pub mod mailbox;
 pub mod pairing;

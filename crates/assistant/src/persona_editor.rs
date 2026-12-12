@@ -291,7 +291,7 @@ impl PersonaEditor {
     /// What each declared MCP server offers now, by server id; a server that cannot be reached
     /// is absent. The first call starts the catalogue and waits for it a moment; a changed
     /// `persona-mcp.json`, or a failed server after a while, starts it again.
-    async fn offers(&self) -> BTreeMap<String, Vec<String>> {
+    pub(crate) async fn offers(&self) -> BTreeMap<String, Vec<String>> {
         let mut catalog = self.core.catalog.lock().await;
         let config = &self.core.dirs.config_dir;
         let current = std::fs::read_to_string(config.join(crate::persona_mcp::FILE)).ok();
@@ -546,18 +546,7 @@ impl PersonaEditor {
         offers: &BTreeMap<String, Vec<String>>,
         applied: Option<Applied>,
     ) -> DefinitionView {
-        let live = self.core.live.current();
-        let pending_restart = FIELDS
-            .into_iter()
-            .filter(|field| {
-                // A field a saved edit could not apply yet, or a hand edit of the file.
-                let started = self.core.started.definition(persona);
-                let in_effect = live.definition(persona);
-                (self.restart_bound(persona, field)
-                    && started.is_some_and(|s| differs(field, s, definition)))
-                    || in_effect.is_some_and(|l| differs(field, l, definition))
-            })
-            .collect();
+        let pending_restart = self.pending_restart(persona, definition);
         DefinitionView {
             persona: persona.id(),
             file,
@@ -582,7 +571,33 @@ impl PersonaEditor {
         }
     }
 
-    fn model_view(&self, persona: Persona, definition: &Definition) -> ModelView {
+    /// The fields of `definition` (the file) the running host does not apply yet: a field a
+    /// saved edit could not apply before a restart, or a hand edit of the file.
+    pub(crate) fn pending_restart(
+        &self,
+        persona: Persona,
+        definition: &Definition,
+    ) -> Vec<&'static str> {
+        let live = self.core.live.current();
+        FIELDS
+            .into_iter()
+            .filter(|field| {
+                let started = self.core.started.definition(persona);
+                let in_effect = live.definition(persona);
+                (self.restart_bound(persona, field)
+                    && started.is_some_and(|s| differs(field, s, definition)))
+                    || in_effect.is_some_and(|l| differs(field, l, definition))
+            })
+            .collect()
+    }
+
+    /// `persona`'s definition as its file holds it now, without its view.
+    pub(crate) fn on_disk(&self, persona: Persona) -> Result<Definition, EditError> {
+        let (text, _) = self.read(persona)?;
+        parse_definition(persona, &self.file(persona), &text).map_err(EditError::OnDisk)
+    }
+
+    pub(crate) fn model_view(&self, persona: Persona, definition: &Definition) -> ModelView {
         let settings = withnav_harness::settings::load(&self.core.dirs.config_dir).ok();
         let assigned = |agent: &str| {
             settings

@@ -540,6 +540,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "web",
             "tasks",
             "reminders",
+            "introspection",
             "workflows",
             "system"
         ]
@@ -1258,5 +1259,238 @@ async fn a_persona_sets_a_reminder_tied_to_its_conversation() {
         1
     );
     worker.abort();
+    host.personas.close().await;
+}
+
+/// The last tool result a request carries back, as JSON.
+fn tool_json(request: &Value) -> Value {
+    let message = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|m| m["role"] == "tool")
+        .expect("a tool result");
+    let text = match &message["content"] {
+        Value::String(text) => text.clone(),
+        parts => parts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p["text"].as_str())
+            .collect(),
+    };
+    serde_json::from_str(&text).unwrap_or_else(|_| panic!("not JSON: {text}"))
+}
+
+// Given the search server declared and Shopper granted its search tool, Budget then granted the
+//   same tool (connected only after a restart), and a scripted model
+// When the owner grants the Coordinator the introspection group, switches this conversation to
+//   another model, and asks it who can search the web, with which tool and which model
+// Then before the grant no introspection tool is offered; after it the Coordinator reads each
+//   persona's grants and default model, this conversation's model apart from its default, and
+//   the search server's exact tools with who may call them, Shopper connected and Budget waiting
+//   for a restart; nothing is called on the server, no definition changes, no role text is
+//   returned, and no other persona is offered the tools
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_introspects_who_can_search_with_what() {
+    let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, Some(support::declaration(&mcp))).await;
+    host.personas
+        .service(Persona::Shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    let ask = "call personas_list {}";
+
+    let group = |view: &Value| {
+        view["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == "introspection")
+            .unwrap()
+            .clone()
+    };
+    let shopper = host.definition_of("shopper").await;
+    assert_eq!(group(&shopper)["whole_allowed"], false);
+    let coordinator = host.definition_of("coordinator").await;
+    let introspection = group(&coordinator);
+    assert_eq!(introspection["whole_allowed"], true);
+    assert!(
+        introspection["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["granted"] == false && t["available"] == true),
+        "{introspection}"
+    );
+    let before = host.create("coordinator").await;
+    let requests = host.turn_all("coordinator", &before, ask).await;
+    assert!(
+        !support::offered(&requests[0])
+            .iter()
+            .any(|n| n == "personas_list")
+    );
+
+    let mut edit = edit_of(&coordinator);
+    set_group(&mut edit, "introspection", true, &[]);
+    host.save("coordinator", &edit).await;
+    let budget = host.definition().await;
+    host.save(
+        "budget",
+        &with_mcp(
+            &budget,
+            json!([{"server": "searxng", "tools": [support::SEARCH]}]),
+        ),
+    )
+    .await;
+    let revisions: Vec<Value> = futures_util::future::join_all(
+        ["coordinator", "budget", "ops", "shopper"].map(|p| host.definition_of(p)),
+    )
+    .await
+    .iter()
+    .map(|v| v["revision"].clone())
+    .collect();
+
+    let id = host.create("coordinator").await;
+    let switched = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/coordinator/conversations/{id}/model"),
+            &json!({"model": "mock/other-model"}),
+        )
+        .await;
+    assert_eq!(switched.status(), StatusCode::OK);
+
+    let requests = host.turn_all("coordinator", &id, ask).await;
+    let offered = support::offered(&requests[0]);
+    for tool in ["personas_list", "models_list", "mcp_servers"] {
+        assert!(offered.iter().any(|n| n == tool), "{offered:?}");
+    }
+    let personas = tool_json(requests.last().unwrap());
+    let shopper = personas["personas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "shopper")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        shopper["grants"]["mcp"]["searxng"],
+        json!([support::SEARCH])
+    );
+    assert_eq!(
+        shopper["default_model"],
+        json!({"model": "mock/mock-model", "source": "default_agent"})
+    );
+    let budget = personas["personas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "budget")
+        .unwrap()
+        .clone();
+    assert_eq!(budget["pending_restart"], json!(["mcp"]));
+    let text = personas.to_string();
+    assert!(
+        !text.contains("reason about budgets") && !text.contains("role"),
+        "{text}"
+    );
+
+    let models = tool_json(
+        host.turn_all("coordinator", &id, "call models_list {}")
+            .await
+            .last()
+            .unwrap(),
+    );
+    assert_eq!(
+        models["this_conversation"]["model"], "mock/other-model",
+        "{models}"
+    );
+    let coordinator_default = models["persona_defaults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["persona"] == "coordinator")
+        .unwrap()["model"]
+        .clone();
+    assert_eq!(coordinator_default, "mock/mock-model");
+    let names: Vec<&str> = models["available"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"mock/other-model"), "{names:?}");
+    assert!(!models.to_string().contains("http"), "{models}");
+
+    let servers = tool_json(
+        host.turn_all("coordinator", &id, "call mcp_servers {}")
+            .await
+            .last()
+            .unwrap(),
+    );
+    let searxng = &servers["servers"][0];
+    assert_eq!(
+        (
+            searxng["id"].as_str(),
+            searxng["declared"].as_bool(),
+            searxng["reachable"].as_bool()
+        ),
+        (Some("searxng"), Some(true), Some(true)),
+        "{servers}"
+    );
+    let search = searxng["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == support::SEARCH)
+        .unwrap();
+    assert_eq!(search["call_as"], support::SEARCH_WIRE);
+    assert_eq!(search["usable_by"], json!(["budget", "shopper"]));
+    let sibling = searxng["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == support::SIBLING)
+        .unwrap();
+    assert_eq!(sibling["usable_by"], json!([]));
+    let connection = |persona: &str| {
+        searxng["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["persona"] == persona)
+            .unwrap()["connection"]
+            .clone()
+    };
+    assert_eq!(connection("shopper"), "ready");
+    assert_eq!(connection("budget"), "not_connected_until_restart");
+    assert!(!servers.to_string().contains("http"), "{servers}");
+
+    assert!(
+        support::calls(&mcp).await.is_empty(),
+        "discovery called a tool"
+    );
+    let after: Vec<Value> = futures_util::future::join_all(
+        ["coordinator", "budget", "ops", "shopper"].map(|p| host.definition_of(p)),
+    )
+    .await
+    .iter()
+    .map(|v| v["revision"].clone())
+    .collect();
+    assert_eq!(after, revisions);
+    for persona in ["budget", "shopper", "ops"] {
+        let other = host.create(persona).await;
+        let requests = host.turn_all(persona, &other, ask).await;
+        assert!(
+            !support::offered(&requests[0])
+                .iter()
+                .any(|n| n.ends_with("_list") || n == "mcp_servers"),
+            "{persona}"
+        );
+    }
     host.personas.close().await;
 }

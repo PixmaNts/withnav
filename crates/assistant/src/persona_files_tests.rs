@@ -762,6 +762,7 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
         Arc::new(PersonaHooks {
             root: files.canonical_root().to_path_buf(),
             engine: None,
+            introspection: None,
         }),
         Arc::new(host),
         Arc::new(ClientCache::new()),

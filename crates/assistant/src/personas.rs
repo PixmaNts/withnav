@@ -117,7 +117,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 7] = [
+pub const TOOL_GROUPS: [ToolGroup; 8] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -151,6 +151,13 @@ pub const TOOL_GROUPS: [ToolGroup; 7] = [
         members: &["timers_read", "timer_create", "timer_cancel"],
         whole: true,
         coordinator_only: false,
+    },
+    // What the host itself is made of: personas, models, MCP servers. Read-only.
+    ToolGroup {
+        id: "introspection",
+        members: &crate::introspection::TOOLS,
+        whole: true,
+        coordinator_only: true,
     },
     ToolGroup {
         id: "workflows",
@@ -206,6 +213,10 @@ pub fn refusal(persona: Persona, name: &str) -> Option<String> {
         .into_iter()
         .chain(crate::engine_tools::WRITES)
         .any(|tool| tool == name);
+    if crate::introspection::TOOLS.contains(&name) {
+        return (persona != Persona::Coordinator)
+            .then(|| format!("{name} reads the host, granted to the Coordinator only"));
+    }
     if engine {
         let board = crate::engine_tools::shared(name);
         return (persona != Persona::Coordinator && !board)
@@ -1106,6 +1117,7 @@ mod tests {
                 let engine_tool = crate::engine_tools::READS
                     .into_iter()
                     .chain(crate::engine_tools::WRITES)
+                    .chain(crate::introspection::TOOLS)
                     .any(|t| t == tool);
                 assert!(
                     native.contains(&tool) || engine_tool,

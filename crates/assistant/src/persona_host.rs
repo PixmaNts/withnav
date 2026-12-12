@@ -232,6 +232,9 @@ impl PersonaHost {
         install_skills(dirs, &roots)?;
         let cache = Arc::new(ClientCache::new());
         let mut services = BTreeMap::new();
+        // Filled once the host exists: the Coordinator's introspection tools read it through a
+        // weak reference, so its services (which hold the hooks) never keep the host alive.
+        let introspected: crate::introspection::HostCell = Arc::default();
         for &persona in personas {
             let Some(root) = roots.get(&persona) else {
                 return Err(crate::personas::DefinitionError {
@@ -264,6 +267,7 @@ impl PersonaHost {
             let hooks: Arc<dyn SessionHooks> = Arc::new(PersonaHooks {
                 root: files[&persona].canonical_root().to_path_buf(),
                 engine: engine_tools,
+                introspection: (persona == Persona::Coordinator).then(|| Arc::clone(&introspected)),
             });
             let config = SessionConfig {
                 history_db: history.join(format!("{}.db", persona.id())),
@@ -282,22 +286,22 @@ impl PersonaHost {
             )?;
             services.insert(persona, service);
         }
-        Ok(Self {
-            core: Arc::new(HostCore {
-                dirs: dirs.clone(),
-                live,
-                started: roster,
-                roots,
-                services,
-                model,
-                grants,
-                files,
-                withnav,
-                boundary: boundary.map(std::path::Path::to_path_buf),
-                edits: tokio::sync::Mutex::new(()),
-                catalog: tokio::sync::Mutex::new(None),
-            }),
-        })
+        let core = Arc::new(HostCore {
+            dirs: dirs.clone(),
+            live,
+            started: roster,
+            roots,
+            services,
+            model,
+            grants,
+            files,
+            withnav,
+            boundary: boundary.map(std::path::Path::to_path_buf),
+            edits: tokio::sync::Mutex::new(()),
+            catalog: tokio::sync::Mutex::new(None),
+        });
+        let _ = introspected.set(Arc::downgrade(&core));
+        Ok(Self { core })
     }
 
     pub fn service(&self, persona: Persona) -> Option<&Service> {
@@ -471,6 +475,8 @@ struct PersonaHooks {
     /// The persona's root, resolved.
     root: PathBuf,
     engine: Option<crate::engine_tools::EngineHooks>,
+    /// The Coordinator's: where its introspection tools read the host.
+    introspection: Option<crate::introspection::HostCell>,
 }
 
 impl SessionHooks for PersonaHooks {
@@ -482,6 +488,9 @@ impl SessionHooks for PersonaHooks {
         actor.permission_dirs.temp.clear();
         if let Some(engine) = &self.engine {
             engine.configure_session_actor(session, actor);
+        }
+        if let Some(host) = &self.introspection {
+            crate::introspection::install(host, session, actor);
         }
     }
 }

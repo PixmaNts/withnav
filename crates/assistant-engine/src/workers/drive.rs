@@ -1,6 +1,6 @@
 //! Drive queued runs of supported work to their end: the runs of events admitted from the
 //! demonstration source and from the owner's notes ([`crate::notes`]), whose pinned definitions
-//! use only `output`, `task` and `if` steps.
+//! use only `output`, `task`, `if` and `tool` steps.
 //!
 //! Each run goes through the store's real operations: a claim fences it (and binds its entry
 //! step), each step's result, declared outputs and task commit with the next position in one
@@ -32,8 +32,11 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::engine::EngineError;
 use crate::kanban::CreateTask;
+use crate::ports::actuator::EffectOutcome;
 use crate::ports::clock::Clock;
+use crate::ports::tools::{PersonaTools, ToolAnswer, ToolFailure, ToolRequest};
 use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
+use crate::store::effects::tool::{ToolDispatch, ToolSettlement};
 use crate::store::{
     Store,
     checkpoint::{NodeOutput, NodeTask},
@@ -92,6 +95,7 @@ fn run_error(error: RunError) -> EngineError {
 pub(crate) async fn drain(
     store: &Store,
     clock: Arc<dyn Clock>,
+    tools: Option<Arc<dyn PersonaTools>>,
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<u64, EngineError> {
@@ -139,7 +143,16 @@ pub(crate) async fn drain(
         .await
         .map_err(run_error)?
     {
-        match drive(store, claimed, clock.clone(), before_finish, before_step).await? {
+        let driven = drive(
+            store,
+            claimed,
+            clock.clone(),
+            tools.as_deref(),
+            before_finish,
+            before_step,
+        )
+        .await?;
+        match driven {
             Driven::Finished => finished += 1,
             Driven::Lost => {}
             Driven::Stopped => break,
@@ -365,6 +378,7 @@ async fn drive(
     store: &Store,
     claimed: ClaimedRun,
     clock: Arc<dyn Clock>,
+    tools: Option<&dyn PersonaTools>,
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<Driven, EngineError> {
@@ -419,6 +433,33 @@ async fn drive(
             && !hook(token.run_id(), &at.next_node)
         {
             return Ok(Driven::Stopped);
+        }
+        if let Some(tool) = located.step.get("tool") {
+            let call = ToolCall {
+                tool,
+                next_node: located.then.unwrap_or(END_NODE).to_owned(),
+                persona: origin.persona,
+                expires_at: claimed.expires_at,
+            };
+            match call_tool(store, &token, &at, call, &reading, tools, clock.clone()).await? {
+                ToolStep::Committed(result) => {
+                    reading.record(&definition, &at.next_node, &result);
+                    run = match checkpoint::resume(store, &token, claimed.expires_at, clock.clone())
+                        .await
+                    {
+                        Ok(run) => run,
+                        Err(RunError::StaleClaim) => return Ok(Driven::Lost),
+                        Err(error) => return Err(run_error(error)),
+                    };
+                    continue;
+                }
+                ToolStep::Failed => {
+                    return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+                }
+                // The run is stopped with an incident: it has ended for this drain.
+                ToolStep::Stopped => return Ok(Driven::Finished),
+                ToolStep::Lost => return Ok(Driven::Lost),
+            }
         }
         let started = clock.monotonic_now();
         let mut next = located.then;
@@ -520,4 +561,184 @@ async fn finish(
         Err(RunError::StaleClaim) => Ok(Driven::Lost),
         Err(error) => Err(run_error(error)),
     }
+}
+
+/// What a tool step needs besides the run: the step's `tool` object, where the run goes after
+/// it, the workflow's persona and when the claim expires.
+struct ToolCall<'a> {
+    tool: &'a Value,
+    next_node: String,
+    persona: &'a str,
+    expires_at: i64,
+}
+
+/// How a tool step ended.
+enum ToolStep {
+    /// The answer's declared fields, committed with the run's next position.
+    Committed(Value),
+    /// Nothing usable: the run fails at the step (no call made, a refusal, an error answer, an
+    /// answer without the declared result).
+    Failed,
+    /// The outcome is unknown: the run was stopped with an incident; the call is never resent.
+    Stopped,
+    /// The claim was lost under the driver.
+    Lost,
+}
+
+/// Time kept between a call's deadline and the claim's expiry, so the second commit lands
+/// while the claim still holds.
+const LEASE_MARGIN_MS: i64 = 5_000;
+
+/// The most a step's stored result takes, serialised.
+const MAX_TOOL_RESULT_BYTES: usize = 64 * 1024;
+
+/// The declared fields of `structured`, each of its declared type, and nothing else; `None`
+/// when one is missing or of another type, or when they take too much room.
+fn declared_result(structured: &Value, declared: &Value) -> Option<Value> {
+    let fields = declared.as_object()?;
+    let mut kept = Map::new();
+    for (name, field) in fields {
+        let value = structured.get(name)?;
+        let ty = schema::from_schema(field).ok()?;
+        value::Value::from_json(value, &ty).ok()?;
+        kept.insert(name.clone(), value.clone());
+    }
+    let kept = Value::Object(kept);
+    (kept.to_string().len() <= MAX_TOOL_RESULT_BYTES).then_some(kept)
+}
+
+/// Run one tool step: evaluate its arguments, record the call as dispatching under the run's
+/// claim and the version's right (the permit), call the host outside any transaction within
+/// the run's allowance and the claim's lease, then record what it came to, once.
+async fn call_tool(
+    store: &Store,
+    token: &ClaimToken,
+    at: &RunPosition,
+    call: ToolCall<'_>,
+    reading: &Reading,
+    tools: Option<&dyn PersonaTools>,
+    clock: Arc<dyn Clock>,
+) -> Result<ToolStep, EngineError> {
+    let refuse = |reason: &str| {
+        tracing::warn!(
+            run_id = token.run_id(),
+            step = %at.next_node,
+            reason,
+            "the tool step fails before any call"
+        );
+        Ok(ToolStep::Failed)
+    };
+    let Some(tools) = tools else {
+        return refuse("the host gave no MCP tools");
+    };
+    let env = reading.env();
+    let arguments = call.tool["arguments"].as_object().and_then(|arguments| {
+        arguments
+            .iter()
+            .map(|(name, expression)| Some((name.clone(), evaluate(expression, &env)?)))
+            .collect::<Option<Map<String, Value>>>()
+    });
+    let Some(arguments) = arguments else {
+        return refuse("an argument does not evaluate");
+    };
+    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+    let budget = at.remaining_ms.min(
+        call.expires_at
+            .saturating_sub(now)
+            .saturating_sub(LEASE_MARGIN_MS),
+    );
+    let Some(budget) = u64::try_from(budget).ok().filter(|ms| *ms > 0) else {
+        return refuse("no time is left in the run's allowance or the claim's lease");
+    };
+    let server = call.tool["server"].as_str().unwrap_or_default();
+    let name = call.tool["name"].as_str().unwrap_or_default();
+    let effect_id = format!("tool:{}:{}:{}", token.run_id(), at.next_node, at.iteration);
+    let dispatch = ToolDispatch {
+        token: token.clone(),
+        effect_id: effect_id.clone(),
+        node_id: at.next_node.clone(),
+        iteration: at.iteration,
+        tool: format!("{server}/{name}"),
+    };
+    let permit = match store.begin_tool_effect(dispatch, clock.clone()).await {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(reason)) => return refuse(reason),
+        Err(RunError::StaleClaim) => return Ok(ToolStep::Lost),
+        Err(error) => return Err(run_error(error)),
+    };
+    let timeout = std::time::Duration::from_millis(budget);
+    let request = ToolRequest {
+        persona: call.persona.to_owned(),
+        requester: token.run_id().to_owned(),
+        server: server.to_owned(),
+        name: name.to_owned(),
+        arguments,
+        timeout,
+    };
+    let started = clock.monotonic_now();
+    // The host gives up at `timeout`; this bound only covers a host that does not.
+    let outcome = tokio::time::timeout(
+        timeout + std::time::Duration::from_millis(1_000),
+        crate::steps::actions::execute_tool(tools, permit, request),
+    )
+    .await
+    .unwrap_or(EffectOutcome::InDoubt);
+    let elapsed = clock
+        .monotonic_now()
+        .checked_duration_since(started)
+        .unwrap_or_default();
+    let mut committed = None;
+    let settlement = match outcome {
+        EffectOutcome::Succeeded(ToolAnswer {
+            structured: Some(structured),
+            is_error: false,
+        }) => match declared_result(&structured, &call.tool["result"]) {
+            Some(result) => {
+                let settlement = ToolSettlement::Sent {
+                    result: result.to_string(),
+                    next_node: call.next_node,
+                    next_iteration: at.iteration,
+                    elapsed,
+                };
+                committed = Some(result);
+                settlement
+            }
+            None => ToolSettlement::Unusable("the answer does not hold the declared result".into()),
+        },
+        EffectOutcome::Succeeded(ToolAnswer { is_error: true, .. }) => {
+            ToolSettlement::Unusable("the tool answered with an error".into())
+        }
+        EffectOutcome::Succeeded(_) => {
+            ToolSettlement::Unusable("the answer holds no structured content".into())
+        }
+        EffectOutcome::Failed(ToolFailure::Refused(reason)) => ToolSettlement::Refused(reason),
+        EffectOutcome::Failed(ToolFailure::Rejected(code)) => {
+            ToolSettlement::Failed(format!("the server rejected the call (JSON-RPC {code})"))
+        }
+        EffectOutcome::InDoubt => ToolSettlement::Unknown {
+            reason: "MCP tool call outcome unknown; it is never sent again".into(),
+            coordinator: COORDINATOR.into(),
+        },
+    };
+    let stopped = matches!(settlement, ToolSettlement::Unknown { .. });
+    match store
+        .settle_tool(token.clone(), effect_id, settlement, clock)
+        .await
+    {
+        Ok(()) => {}
+        Err(RunError::StaleClaim) => return Ok(ToolStep::Lost),
+        Err(error) => return Err(run_error(error)),
+    }
+    Ok(match committed {
+        Some(result) => ToolStep::Committed(result),
+        None if stopped => ToolStep::Stopped,
+        None => {
+            tracing::warn!(
+                run_id = token.run_id(),
+                step = %at.next_node,
+                "the tool call did not give a usable answer; the run fails at its step"
+            );
+            ToolStep::Failed
+        }
+    })
 }

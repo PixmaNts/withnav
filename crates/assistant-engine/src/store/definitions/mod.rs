@@ -4,7 +4,9 @@
 //!
 //! Only new workflows are supported: a change to an existing workflow, a change that asks for
 //! rights (non-empty `inputs`), a persona the host does not know, and any step other than
-//! `output`, `task` and `if` are refused with a diagnostic, and nothing is stored. A workflow
+//! `output`, `task`, `if` and `tool` are refused with a diagnostic, and nothing is stored. A
+//! `tool` step names an MCP tool its persona may call now, as the host describes it; the card
+//! lists those tools, and approving it grants exactly those calls to that version. A workflow
 //! reads the event only from an approved synthetic kind's payload schema, and a `task` step, at
 //! any depth in an `if` step's arms, is accepted only in a workflow subscribed to exactly one such
 //! kind: empty `inputs` never means "read any event".
@@ -24,9 +26,10 @@ use crate::cards::{
     self, APPROVE, Answer, AnswerOutcome, Answering, CardRules, CreateOutcome, NewCard, Subject,
 };
 use crate::ports::clock::Clock;
+use crate::ports::tools::PersonaTools;
 
 /// The step executors a proposed workflow may use: those the engine runs today.
-const SUPPORTED_STEPS: &[&str] = &["output", "task", "if"];
+const SUPPORTED_STEPS: &[&str] = &["output", "task", "if", "tool"];
 const TARGET: &str = "workflow";
 
 /// The ids a new proposal takes if it records anything.
@@ -83,6 +86,43 @@ fn diagnostic(code: &str, path: &str, message: &str) -> Diagnostic {
     }
 }
 
+/// What the engine knows of its host when it checks a definition: the personas it runs, and
+/// its MCP tools as each persona may call them now (none when the host gave no port).
+#[derive(Clone)]
+pub(crate) struct Host {
+    pub(crate) personas: Vec<String>,
+    pub(crate) tools: Option<Arc<dyn PersonaTools>>,
+}
+
+/// A tool a definition's steps name, as the host describes it to the workflow's persona now.
+struct DescribedTool {
+    server: String,
+    name: String,
+    input_schema: Option<Value>,
+}
+
+/// The tools `definition`'s steps call that its persona may call now; a step naming any other
+/// tool is refused by the validator.
+fn described_tools(definition: &Value, host: &Host) -> Vec<DescribedTool> {
+    let Some(tools) = host.tools.as_deref() else {
+        return Vec::new();
+    };
+    let persona = definition["persona"].as_str().unwrap_or_default();
+    blocks::all(&definition["steps"])
+        .into_iter()
+        .filter_map(|step| {
+            let server = step.pointer("/tool/server")?.as_str()?;
+            let name = step.pointer("/tool/name")?.as_str()?;
+            let described = tools.describe(persona, server, name)?;
+            Some(DescribedTool {
+                server: server.to_owned(),
+                name: name.to_owned(),
+                input_schema: described.input_schema,
+            })
+        })
+        .collect()
+}
+
 /// What a proposal is checked against: approved event kinds as `kind@version`, the payload
 /// schema of each approved synthetic kind, and every workflow as `(id, queued)`.
 struct Catalogue {
@@ -128,7 +168,7 @@ fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
 
 /// The validator's diagnostics for `bytes` against the current catalogue. `event` is typed only
 /// from an approved synthetic kind's payload schema, never from a caller's claim.
-fn validate(bytes: &[u8], catalogue: &Catalogue) -> Vec<Diagnostic> {
+fn validate(bytes: &[u8], catalogue: &Catalogue, tools: &[DescribedTool]) -> Vec<Diagnostic> {
     let kinds: Vec<&str> = catalogue.kinds.iter().map(String::as_str).collect();
     let event_schemas: Vec<(&str, &Value)> = catalogue
         .event_schemas
@@ -154,6 +194,14 @@ fn validate(bytes: &[u8], catalogue: &Catalogue) -> Vec<Diagnostic> {
         event_schemas: &event_schemas,
         other_workflows: &workflows,
         supported_kinds: SUPPORTED_STEPS,
+        tools: &tools
+            .iter()
+            .map(|t| validator::Tool {
+                server: &t.server,
+                name: &t.name,
+                input_schema: t.input_schema.as_ref(),
+            })
+            .collect::<Vec<_>>(),
     };
     validator::validate(bytes, &context)
         .into_iter()
@@ -215,7 +263,7 @@ fn workflow_exists(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
 fn checked(
     tx: &Transaction<'_>,
     bytes: &[u8],
-    personas: &[String],
+    host: &Host,
 ) -> rusqlite::Result<Result<(Value, assistant_core::canonical::Canonical), Vec<Diagnostic>>> {
     let (value, canonical) = match definitions::parse(bytes) {
         Ok(parsed) => parsed,
@@ -243,7 +291,8 @@ fn checked(
             "a workflow with this id exists; changing an existing workflow is not supported yet",
         )]));
     }
-    if !rights::delta(None, &value).is_empty() {
+    let asked = rights::delta(None, &value);
+    if !asked.added.is_empty() || !asked.removed.is_empty() {
         return Ok(Err(vec![diagnostic(
             "unsupported_rights_delta",
             "/inputs",
@@ -251,9 +300,10 @@ fn checked(
         )]));
     }
     let catalogue = catalogue(tx)?;
-    let mut errors = validate(bytes, &catalogue);
+    let tools = described_tools(&value, host);
+    let mut errors = validate(bytes, &catalogue, &tools);
     if errors.is_empty() {
-        errors = engine_checks(&value, &catalogue, personas);
+        errors = engine_checks(&value, &catalogue, &host.personas);
     }
     if !errors.is_empty() {
         return Ok(Err(errors));
@@ -261,14 +311,15 @@ fn checked(
     Ok(Ok((value, canonical)))
 }
 
-/// A card's request for a new workflow at `proposed_hash`: no base, no rights.
-fn new_workflow_request(id: &str, proposed_hash: &str) -> Value {
+/// A card's request for new workflow `definition` at `proposed_hash`: no base, no inputs, and
+/// the MCP tools its steps call, which approving it grants to that version.
+fn new_workflow_request(id: &str, proposed_hash: &str, definition: &Value) -> Value {
     cards::change_request(
         TARGET,
         id,
         None,
         proposed_hash,
-        &rights::RightsDelta::default().to_value(),
+        &rights::delta(None, definition).to_value(),
     )
 }
 
@@ -285,9 +336,9 @@ impl Store {
         ids: ProposalIds,
         clock: Arc<dyn Clock>,
         rules: CardRules,
-        personas: Vec<String>,
+        host: Host,
     ) -> Result<Proposed, StoreError> {
-        self.write(move |tx| propose(tx, &bytes, &ids, clock.as_ref(), &rules, &personas))
+        self.write(move |tx| propose(tx, &bytes, &ids, clock.as_ref(), &rules, &host))
             .await
     }
 
@@ -297,11 +348,11 @@ impl Store {
         &self,
         answering: Answering,
         clock: Arc<dyn Clock>,
-        personas: Vec<String>,
+        host: Host,
     ) -> Result<AnswerResult, StoreError> {
         self.write(move |tx| {
             let answered = match cards::now_ms(clock.as_ref()) {
-                Some(now_ms) => answer(tx, &answering, now_ms, &personas)?,
+                Some(now_ms) => answer(tx, &answering, now_ms, &host)?,
                 None => Answered::Card(AnswerOutcome::InvalidClock),
             };
             let card = card_record(tx, &answering.card_id)?;
@@ -317,9 +368,9 @@ fn propose(
     ids: &ProposalIds,
     clock: &dyn Clock,
     rules: &CardRules,
-    personas: &[String],
+    host: &Host,
 ) -> rusqlite::Result<Proposed> {
-    let (value, canonical) = match checked(tx, bytes, personas)? {
+    let (value, canonical) = match checked(tx, bytes, host)? {
         Ok(parsed) => parsed,
         Err(errors) => return Ok(Proposed::Invalid(errors)),
     };
@@ -378,7 +429,7 @@ fn propose(
         subject: Subject::Change {
             change_id: ids.change_id.clone(),
         },
-        request: new_workflow_request(&id, &hash),
+        request: new_workflow_request(&id, &hash, &value),
         options: vec![APPROVE.into()],
         urgent: false,
     };
@@ -465,7 +516,7 @@ fn withdraw(tx: &Transaction<'_>, card_id: &str, reason: &str) -> rusqlite::Resu
 fn still_valid(
     tx: &Transaction<'_>,
     change: &ChangeRow,
-    personas: &[String],
+    host: &Host,
 ) -> rusqlite::Result<Option<Value>> {
     if change.target_kind != TARGET
         || change.base_version.is_some()
@@ -473,10 +524,10 @@ fn still_valid(
     {
         return Ok(None);
     }
-    let Ok((value, canonical)) = checked(tx, change.definition.as_bytes(), personas)? else {
+    let Ok((value, canonical)) = checked(tx, change.definition.as_bytes(), host)? else {
         return Ok(None);
     };
-    let request = new_workflow_request(&change.target_id, &change.proposed_hash);
+    let request = new_workflow_request(&change.target_id, &change.proposed_hash, &value);
     let stored_request: Option<Value> = serde_json::from_str(&change.request).ok();
     let intact = hex(&canonical.sha256) == change.proposed_hash
         && canonical.bytes == change.definition.as_bytes()
@@ -490,7 +541,7 @@ fn answer(
     tx: &Transaction<'_>,
     answering: &Answering,
     now_ms: i64,
-    personas: &[String],
+    host: &Host,
 ) -> rusqlite::Result<Answered> {
     if let Some(outcome) = check(tx, answering, now_ms)? {
         return Ok(Answered::Card(outcome));
@@ -509,7 +560,7 @@ fn answer(
         withdraw(tx, &answering.card_id, "stale_base")?;
         return Ok(Answered::StaleBase);
     }
-    let Some(definition) = still_valid(tx, &change, personas)? else {
+    let Some(definition) = still_valid(tx, &change, host)? else {
         withdraw(tx, &answering.card_id, "invalidated")?;
         return Ok(Answered::Invalidated);
     };
@@ -537,6 +588,22 @@ fn activate(tx: &Transaction<'_>, change: &ChangeRow, definition: &Value) -> rus
         "INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES (?1,?2,?3,'enabled',?4)",
         params![change.target_id, persona, mode, change.proposed_version],
     )?;
+    // The version's right to call each MCP tool its steps name: what the dispatch of every call
+    // checks, so a later version, or a revocation, never inherits it.
+    for tool in rights::tools(definition) {
+        tx.execute(
+            "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,provenance,definition_kind,definition_id,definition_version)
+             VALUES (?1,'workflow',?2,?3,?4,?5,'definition','workflow',?2,?6)",
+            params![
+                format!("workflow:{}@{}:{}:{tool}", change.target_id, change.proposed_version, crate::store::effects::tool::TOOL_TARGET),
+                change.target_id,
+                crate::store::effects::tool::TOOL_TARGET,
+                tool,
+                crate::store::effects::tool::CALL,
+                change.proposed_version
+            ],
+        )?;
+    }
     for subscription in definition["subscribe"].as_array().into_iter().flatten() {
         let event = subscription["event"].as_str().unwrap_or_default();
         let (kind, version) = event

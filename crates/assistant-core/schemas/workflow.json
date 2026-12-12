@@ -65,7 +65,22 @@
     "transformStep": { "$comment": "N1 transform: syntax unsettled.", "not": {} },
     "llmStep": { "$comment": "LLM step: syntax unsettled.", "not": {} },
     "agentStep": { "$comment": "Agent step: syntax unsettled.", "not": {} },
-    "toolStep": { "$comment": "Actuator or extension: syntax unsettled.", "not": {} },
+    "toolStep": {
+      "$comment": "One call of an MCP tool granted to the workflow's persona: the exact server id and the tool's own name there, never a wire name. Each argument is an N0 expression; `result` declares the closed set of primitive fields later steps read from the tool's structured content.",
+      "type": "object", "additionalProperties": false, "required": ["id", "tool"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "tool": {
+          "type": "object", "additionalProperties": false, "required": ["server", "name", "arguments", "result"],
+          "properties": {
+            "server": { "type": "string", "minLength": 1 },
+            "name": { "type": "string", "minLength": 1 },
+            "arguments": { "type": "object", "additionalProperties": { "type": "string" } },
+            "result": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/outputSchema" } }
+          }
+        }
+      }
+    },
     "callWorkflowStep": { "$comment": "Workflow call: syntax unsettled.", "not": {} },
     "taskStep": {
       "$comment": "Only creation of an owner task is settled: the title is an N0 expression, the category a literal, and data maps each field name to an N0 expression over projected scalar values. Updates remain unsettled.",

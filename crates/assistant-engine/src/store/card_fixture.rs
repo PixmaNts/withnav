@@ -181,7 +181,10 @@ pub(crate) fn seed_proposal(path: &Path) {
                 },
                 clock,
                 rules(),
-                vec!["budget".into()],
+                super::definitions::Host {
+                    personas: vec!["budget".into()],
+                    tools: None,
+                },
             )
             .await
             .unwrap();
@@ -224,7 +227,14 @@ pub(crate) fn proposal_child(path: &Path, stage: &str) {
             surface: Surface::Web,
         };
         let outcome = store
-            .answer_activating(answering, clock, vec!["budget".into()])
+            .answer_activating(
+                answering,
+                clock,
+                super::definitions::Host {
+                    personas: vec!["budget".into()],
+                    tools: None,
+                },
+            )
             .await
             .unwrap()
             .answered;

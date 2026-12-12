@@ -34,7 +34,7 @@ impl Engine {
     /// end; returns how many runs finished. Called at `assistant serve` start and after each
     /// sample invoice: there is no background scheduler.
     pub async fn drain_runs(&self) -> Result<u64, EngineError> {
-        drive::drain(&self.store, self.clock.clone(), None, None).await
+        drive::drain(&self.store, self.clock.clone(), self.tools(), None, None).await
     }
 
     /// [`Engine::drain_runs`] after an admission: the event is stored whatever the drain does, so
@@ -52,7 +52,14 @@ impl Engine {
         &self,
         before_finish: &drive::BeforeFinish,
     ) -> Result<u64, EngineError> {
-        drive::drain(&self.store, self.clock.clone(), Some(before_finish), None).await
+        drive::drain(
+            &self.store,
+            self.clock.clone(),
+            self.tools(),
+            Some(before_finish),
+            None,
+        )
+        .await
     }
 
     /// [`Engine::drain_runs`], calling `before_step` before each step is run (tests).
@@ -61,7 +68,14 @@ impl Engine {
         &self,
         before_step: &drive::BeforeStep,
     ) -> Result<u64, EngineError> {
-        drive::drain(&self.store, self.clock.clone(), None, Some(before_step)).await
+        drive::drain(
+            &self.store,
+            self.clock.clone(),
+            self.tools(),
+            None,
+            Some(before_step),
+        )
+        .await
     }
 
     /// Admit `invoice` as a `demo.invoice@1` event from the demonstration source, then drain.

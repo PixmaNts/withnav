@@ -11,6 +11,7 @@ fn context() -> Context<'static> {
         event_schemas: &[],
         other_workflows: &[],
         supported_kinds: &["output"],
+        tools: &[],
     }
 }
 fn document(steps: &str, outputs: &str, subscriptions: &str) -> Vec<u8> {
@@ -661,4 +662,102 @@ fn a_step_named_like_a_built_in_leaves_the_built_in_alone() {
     for name in ["now", "len", "dates", "True", "if", "event2x", ""] {
         assert_eq!(super::blocks::readable(name), name == "event2x", "{name}");
     }
+}
+
+fn tool_document(arguments: &str, result: &str, after: &str) -> Vec<u8> {
+    document(
+        &format!(
+            r#"[{{"id":"lookup","tool":{{"server":"shop","name":"stock","arguments":{arguments},"result":{result}}}}},{after}]"#
+        ),
+        r#"{"found":{"type":"boolean"}}"#,
+        INVOICE,
+    )
+}
+
+// Given an engine that runs `tool` steps and a persona that may call `shop/stock`, whose input
+//   schema takes one string `item`
+// When a workflow calls it with the event's reference and a later output reads its result
+// Then it validates; each mismatch is refused at its path: an unavailable tool, an argument of
+//   the wrong type, an unknown or missing argument, a result field the step did not declare
+//   or of the wrong type, an invalid result field name
+#[test]
+fn a_tool_step_is_checked_against_the_tool_its_persona_may_call() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let input = serde_json::json!({"type": "object", "properties": {"item": {"type": "string"}},
+        "required": ["item"], "additionalProperties": false});
+    let tools = [Tool {
+        server: "shop",
+        name: "stock",
+        input_schema: Some(&input),
+    }];
+    let mut ctx = task_context(&schemas);
+    ctx.supported_kinds = &["output", "tool"];
+    ctx.tools = &tools;
+    let good = r#"{"item":"event.payload.reference"}"#;
+    let result = r#"{"in_stock":{"type":"boolean"},"label":{"type":"string"}}"#;
+    let read = r#"{"id":"out","output":{"found":"lookup.in_stock and lookup.label != ''"}}"#;
+    assert_eq!(validate(&tool_document(good, result, read), &ctx), vec![]);
+    let cases = [
+        (good, result, read, "unavailable_tool", "/steps/0/tool"),
+        (
+            r#"{"item":"len(event.payload.reference)"}"#,
+            result,
+            read,
+            "tool_argument_type",
+            "/steps/0/tool/arguments/item",
+        ),
+        (
+            r#"{"item":"event.payload.reference","colour":"'red'"}"#,
+            result,
+            read,
+            "unknown_tool_argument",
+            "/steps/0/tool/arguments/colour",
+        ),
+        (
+            "{}",
+            result,
+            read,
+            "missing_tool_argument",
+            "/steps/0/tool/arguments",
+        ),
+        (
+            good,
+            result,
+            r#"{"id":"out","output":{"found":"lookup.price > 0"}}"#,
+            "n0.unknown_field",
+            "/steps/1/output/found",
+        ),
+        (
+            good,
+            result,
+            r#"{"id":"out","output":{"found":"lookup.label"}}"#,
+            "output_type_mismatch",
+            "/steps/1/output/found",
+        ),
+        (
+            good,
+            r#"{"In Stock":{"type":"boolean"}}"#,
+            r#"{"id":"out","output":{"found":"True"}}"#,
+            "invalid_tool_result",
+            "/steps/0/tool/result/In Stock",
+        ),
+    ];
+    for (index, (arguments, result, after, code, path)) in cases.into_iter().enumerate() {
+        let mut ctx = task_context(&schemas);
+        ctx.supported_kinds = &["output", "tool"];
+        ctx.tools = if index == 0 { &[] } else { &tools };
+        let errors = validate(&tool_document(arguments, result, after), &ctx);
+        assert!(
+            errors.iter().any(|e| e.code == code && e.path == path),
+            "{code} at {path}: {errors:?}"
+        );
+    }
+    let mut unsupported = task_context(&schemas);
+    unsupported.tools = &tools;
+    assert!(
+        validate(&tool_document(good, result, read), &unsupported)
+            .iter()
+            .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/tool")
+    );
 }

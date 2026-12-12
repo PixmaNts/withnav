@@ -20,10 +20,21 @@ pub struct Context<'a> {
     pub event_schemas: &'a [(&'a str, &'a Value)],
     pub other_workflows: &'a [references::Workflow<'a>],
     pub supported_kinds: &'a [&'a str],
+    /// The MCP tools the workflow's persona may call now, as its host describes them.
+    pub tools: &'a [Tool<'a>],
+}
+
+/// An MCP tool a workflow's persona may call: its server id, its own name there, and the
+/// input schema the server advertises for it, when it does.
+#[derive(Clone, Copy, Debug)]
+pub struct Tool<'a> {
+    pub server: &'a str,
+    pub name: &'a str,
+    pub input_schema: Option<&'a Value>,
 }
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 3] = ["output", "task", "if"];
+const CHECKED_EXECUTORS: [&str; 4] = ["output", "task", "if", "tool"];
 
 /// The most fields a task step projects into its task's data.
 pub const MAX_TASK_DATA_FIELDS: usize = 8;
@@ -287,7 +298,15 @@ fn walk(
         };
         let location = ptr(path, &index.to_string());
         let id = step["id"].as_str().unwrap_or_default();
-        for kind in ["output", "decide", "ask", "find_tasks", "task", "if"] {
+        for kind in [
+            "output",
+            "decide",
+            "ask",
+            "find_tasks",
+            "task",
+            "if",
+            "tool",
+        ] {
             if step.get(kind).is_some()
                 && (!CHECKED_EXECUTORS.contains(&kind) || !context.supported_kinds.contains(&kind))
             {
@@ -373,6 +392,9 @@ fn walk(
                     ));
                 }
             }
+        }
+        if let Some(tool) = step.get("tool").and_then(Value::as_object) {
+            tool_call(walker, tool, &ptr(&location, "tool"), id, errors);
         }
         if let Some(create) = step.pointer("/task/create").and_then(Value::as_object) {
             task_create(
@@ -613,6 +635,123 @@ fn task_create(
                 Some(id),
                 "a task field holds one projected value (text, number, truth value), never a whole object or list",
             )),
+        }
+    }
+}
+
+/// Check a `tool` step the schema shaped: a tool the persona may call now, scalar arguments
+/// compatible with its advertised input schema, and a result of named primitive fields.
+fn tool_call(
+    walker: &Walker<'_>,
+    tool: &serde_json::Map<String, Value>,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    let server = tool["server"].as_str().unwrap_or_default();
+    let name = tool["name"].as_str().unwrap_or_default();
+    let known = walker
+        .context
+        .tools
+        .iter()
+        .find(|t| t.server == server && t.name == name);
+    if known.is_none() {
+        errors.push(diag(
+            "unavailable_tool",
+            path,
+            Some(id),
+            "the workflow's persona has no such tool now: name its exact server id and the tool's own name on that server",
+        ));
+    }
+    let input = known.and_then(|t| t.input_schema);
+    let properties = input.and_then(|schema| schema.get("properties")?.as_object());
+    let closed =
+        input.and_then(|schema| schema.get("additionalProperties")) == Some(&Value::Bool(false));
+    let arguments_path = ptr(path, "arguments");
+    let arguments = tool["arguments"].as_object().expect("schema checked");
+    for (argument, expression) in arguments {
+        let argument_path = ptr(&arguments_path, argument);
+        let checked_value = checked(
+            walker,
+            &scope::Expression {
+                text: expression.as_str().unwrap_or_default(),
+                path: &argument_path,
+                step_id: id,
+                kind: scope::ExpressionKind::Value,
+            },
+        );
+        let actual = match checked_value {
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
+            Ok(Some(value)) if scalar(&value) => value,
+            Ok(_) => {
+                errors.push(diag(
+                    "tool_argument_type",
+                    &argument_path,
+                    Some(id),
+                    "a tool argument is one value (text, number, truth value), never a date, object or list",
+                ));
+                continue;
+            }
+        };
+        match properties.and_then(|p| p.get(argument)) {
+            None if closed => errors.push(diag(
+                "unknown_tool_argument",
+                &argument_path,
+                Some(id),
+                "the tool's input schema has no such argument",
+            )),
+            None => {}
+            Some(expected) => {
+                // Only a primitive property is compared; anything richer is left to the server.
+                if let Ok(expected) = schema::from_schema(expected)
+                    && scalar(&expected)
+                    && !(actual == expected
+                        || (actual == schema::Type::Int && expected == schema::Type::Number)
+                        || matches!(&expected, schema::Type::Optional(inner) if **inner == actual))
+                {
+                    errors.push(diag(
+                        "tool_argument_type",
+                        &argument_path,
+                        Some(id),
+                        "the argument's type does not match the tool's input schema",
+                    ));
+                }
+            }
+        }
+    }
+    for required in input
+        .and_then(|schema| schema.get("required")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !arguments.contains_key(required) {
+            errors.push(diag(
+                "missing_tool_argument",
+                &arguments_path,
+                Some(id),
+                &format!("the tool requires the argument {required:?}"),
+            ));
+        }
+    }
+    let result_path = ptr(path, "result");
+    for (field, declared) in tool["result"].as_object().expect("schema checked") {
+        let valid_name = field.len() <= MAX_TASK_DATA_NAME
+            && field
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b.is_ascii_lowercase() || b == b'_' || (i > 0 && b.is_ascii_digit()))
+            && !field.is_empty();
+        if !valid_name || schema::from_schema(declared).is_err() {
+            errors.push(diag(
+                "invalid_tool_result",
+                &ptr(&result_path, field),
+                Some(id),
+                "a result field is lowercase letters, digits and _, at most 32 characters, with a primitive type",
+            ));
         }
     }
 }

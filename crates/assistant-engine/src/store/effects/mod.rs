@@ -204,6 +204,8 @@ impl Store {
     }
 }
 
+pub(crate) mod tool;
+
 #[cfg(test)]
 mod tests;
 

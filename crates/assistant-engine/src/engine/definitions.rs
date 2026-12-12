@@ -80,7 +80,7 @@ impl Engine {
                 ids,
                 self.clock.clone(),
                 self.rules.clone(),
-                self.personas(),
+                self.host(),
             )
             .await?;
         match proposed {
@@ -120,7 +120,7 @@ impl Engine {
         };
         let AnswerResult { answered, card } = self
             .store
-            .answer_activating(answering, self.clock.clone(), self.personas())
+            .answer_activating(answering, self.clock.clone(), self.host())
             .await?;
         // The card as the answer's own transaction left it: no later read on this thread.
         let card = || {

@@ -119,6 +119,8 @@ pub struct Engine {
     /// Woken when a mission is created or stopped, so the host's mission worker waits for the
     /// right one.
     missions: Arc<tokio::sync::Notify>,
+    /// The host's MCP tools ([`Engine::set_tools`]); none until the host gives them.
+    tools: Arc<RwLock<Option<Arc<dyn crate::ports::tools::PersonaTools>>>>,
 }
 
 impl Engine {
@@ -143,6 +145,7 @@ impl Engine {
             personas: Arc::new(RwLock::new(Vec::new())),
             timers: Arc::new(tokio::sync::Notify::new()),
             missions: Arc::new(tokio::sync::Notify::new()),
+            tools: Arc::new(RwLock::new(None)),
         })
     }
 
@@ -155,6 +158,26 @@ impl Engine {
     {
         let roster = ids.into_iter().map(Into::into).collect();
         *self.personas.write().unwrap_or_else(|e| e.into_inner()) = roster;
+    }
+
+    /// Give the host's MCP tools: what a `tool` step is checked against when a workflow is
+    /// proposed and approved, and what it calls. Set before the first drain: until then a
+    /// workflow naming a tool is refused and a run reaching a tool step fails without a call.
+    /// Every clone of this handle sees them.
+    pub fn set_tools(&self, tools: Arc<dyn crate::ports::tools::PersonaTools>) {
+        *self.tools.write().unwrap_or_else(|e| e.into_inner()) = Some(tools);
+    }
+
+    pub(crate) fn tools(&self) -> Option<Arc<dyn crate::ports::tools::PersonaTools>> {
+        self.tools.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// What a definition is checked against of the host now.
+    pub(crate) fn host(&self) -> crate::store::definitions::Host {
+        crate::store::definitions::Host {
+            personas: self.personas(),
+            tools: self.tools(),
+        }
     }
 
     pub(crate) fn personas(&self) -> Vec<String> {

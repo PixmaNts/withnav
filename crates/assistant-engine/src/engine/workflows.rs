@@ -9,7 +9,15 @@ use serde_json::Value;
 const TRIGGER: &str = "event";
 
 /// The step executors the workflow schema defines a shape for; any other step is `unknown`.
-const EXECUTORS: [&str; 6] = ["output", "task", "if", "decide", "ask", "find_tasks"];
+const EXECUTORS: [&str; 7] = [
+    "output",
+    "task",
+    "if",
+    "tool",
+    "decide",
+    "ask",
+    "find_tasks",
+];
 
 /// What a step does: the key naming its executor, never another field of the step.
 fn executor(step: &Value) -> &'static str {
@@ -26,6 +34,13 @@ fn id(step: &Value) -> String {
 /// A step in a few words: an output step names each value it writes and its expression.
 /// A task step names its category and the expression of its title.
 fn label(step: &Value) -> String {
+    if let Some(tool) = step.get("tool") {
+        return format!(
+            "outil {}/{}",
+            tool["server"].as_str().unwrap_or("?"),
+            tool["name"].as_str().unwrap_or("?")
+        );
+    }
     if let Some(condition) = step.get("if") {
         return format!("si {}", condition.as_str().unwrap_or("?"));
     }
@@ -144,6 +159,7 @@ fn steps_sentence(block: &Value) -> String {
         .map(|step| match executor(step) {
             "output" => format!("écrit {}", label(step)),
             "task" => format!("vous crée une {}", label(step)),
+            "tool" => format!("appelle l’{}", label(step)),
             "if" => {
                 let arm = |name: &str| match steps_sentence(&step[name]) {
                     text if text.is_empty() => "rien".to_owned(),

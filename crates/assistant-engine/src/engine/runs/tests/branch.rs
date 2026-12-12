@@ -26,14 +26,14 @@ fn triage_workflow(id: &str, condition: &str) -> Value {
 
 const URGENT: &str = "'urgent' in event.payload.text.lower()";
 
-fn fresh() -> (tempfile::TempDir, ControlledClock, Engine) {
+pub(super) fn fresh() -> (tempfile::TempDir, ControlledClock, Engine) {
     let dir = tempfile::tempdir().unwrap();
     let clock = ControlledClock::new(morning());
     let engine = open(&dir.path().join("engine.db"), &clock);
     (dir, clock, engine)
 }
 
-fn started(submitted: NoteSubmitted) -> NoteRun {
+pub(super) fn started(submitted: NoteSubmitted) -> NoteRun {
     match submitted {
         NoteSubmitted::Started(run) => run,
         other => panic!("not started: {other:?}"),
@@ -41,7 +41,7 @@ fn started(submitted: NoteSubmitted) -> NoteRun {
 }
 
 /// The run's committed path and its outputs, by name.
-fn route(engine: &Engine, run_id: &str) -> (Vec<String>, Vec<(String, Value)>) {
+pub(super) fn route(engine: &Engine, run_id: &str) -> (Vec<String>, Vec<(String, Value)>) {
     let detail = engine.run(run_id).unwrap().unwrap();
     (
         detail.path.into_iter().map(|s| s.node_id).collect(),
@@ -179,7 +179,7 @@ async fn admit(engine: &Engine, clock: &ControlledClock, workflow: &str, referen
 }
 
 /// Reopen the engine at `path` once the previous one has released it.
-async fn reopen(path: &Path, clock: &ControlledClock) -> Engine {
+pub(super) async fn reopen(path: &Path, clock: &ControlledClock) -> Engine {
     let mut reopened = Engine::open_with_clock(path, Arc::new(clock.clone()));
     for _ in 0..100 {
         if !matches!(reopened, Err(EngineError::InUse(_))) {

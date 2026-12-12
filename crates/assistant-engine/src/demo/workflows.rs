@@ -94,6 +94,7 @@ fn stored(value: &Value) -> Result<StoredDefinition, EngineError> {
         event_schemas: &[],
         other_workflows: &[],
         supported_kinds: &["output"],
+        tools: &[],
     };
     let id = value["id"].as_str().unwrap_or_default().to_owned();
     let diagnostics = validator::validate(&bytes, &context);
@@ -178,7 +179,7 @@ pub(crate) async fn seed(
         assistant_api::input::Admission::Duplicate { .. } => {}
         other => return Err(store_error(format!("demonstration event: {other:?}"))),
     }
-    report.runs_finished = drive::drain(store, clock, before_finish, None).await?;
+    report.runs_finished = drive::drain(store, clock, None, before_finish, None).await?;
     Ok(report)
 }
 

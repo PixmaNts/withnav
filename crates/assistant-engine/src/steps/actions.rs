@@ -31,7 +31,7 @@ pub enum LocalAction {
 /// together with the node result and checkpoint, including failed or doubtful
 /// outcomes and successful effects whose result fails schema validation.
 /// A guard refusal happens before this function and is a separate outcome.
-pub async fn execute_tool<A: Actuator>(
+pub async fn execute_tool<A: Actuator + ?Sized>(
     actuator: &A,
     permit: Permit,
     request: A::Request,

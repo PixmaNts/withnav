@@ -3,9 +3,8 @@ mod grants;
 
 /// Proof that the guard committed an effect's dispatch record.
 ///
-/// The guard transaction is not implemented yet. Its constructor requires a
-/// commit witness that cannot be created outside tests until the transaction exists.
-/// The permit is bound to one effect key and is consumed by an actuator call.
+/// Its constructor requires a commit witness, which only the store's dispatch transaction
+/// creates. The permit is bound to one effect key and is consumed by an actuator call.
 ///
 /// It cannot be constructed by a caller:
 ///
@@ -40,7 +39,6 @@ impl Permit {
     }
 
     /// Convert a committed dispatch witness into its single-use permit.
-    #[allow(dead_code)] // The dispatch transaction is not implemented yet.
     pub(crate) fn issue(committed: Dispatching) -> Self {
         Self {
             effect_key: committed.effect_key,
@@ -49,10 +47,19 @@ impl Permit {
 }
 
 /// Witness that a dispatch transaction committed `dispatching` for this effect.
-/// It has no production constructor. Only the transaction's owning module may
-/// create it after commit; a snapshot decision cannot authorize dispatch.
+/// Only the transaction that commits it creates it, after commit; a snapshot decision
+/// cannot authorize dispatch.
 pub(crate) struct Dispatching {
     effect_key: String,
+}
+
+impl Dispatching {
+    /// Called by the store's effect transaction alone, once it has committed `dispatching` for
+    /// `effect_key` under the run's fence and the workflow's approved right
+    /// (`Store::begin_tool_effect`).
+    pub(crate) fn committed(effect_key: String) -> Self {
+        Self { effect_key }
+    }
 }
 
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]

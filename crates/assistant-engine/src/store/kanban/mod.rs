@@ -26,7 +26,9 @@ pub(super) fn insert_incident(
 
 mod records;
 pub(super) use records::{check_task, insert_task};
+mod delegation;
 mod waiting;
+pub(crate) use delegation::DelegationClose;
 
 fn index_waiting(
     tx: &Transaction<'_>,

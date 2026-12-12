@@ -1,0 +1,138 @@
+//! A task the Coordinator delegates to another persona's live turn: started under that turn's
+//! session as its lock, then closed by the host with the turn's outcome. Every transition is
+//! the kanban's own ([`may_transition`]), fenced by the lock the start took.
+
+use super::*;
+use crate::ports::clock::Clock;
+use crate::run::clock_ms;
+use std::sync::Arc;
+
+/// How a delegated turn ended, as the task records it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DelegationClose {
+    pub task_id: String,
+    /// The session that holds the task's lock, and the lock's generation.
+    pub session_id: String,
+    pub generation: u64,
+    pub target: TaskState,
+    pub actor: Actor,
+    pub result: Option<serde_json::Value>,
+    pub evidence: Vec<String>,
+    pub block_reason: Option<String>,
+}
+
+impl Store {
+    /// Starts the `todo` task `task_id`, assigned to a persona, under `session_id`'s lock for
+    /// `lease_ms`: the dispatcher's transition, taken for one turn the host runs now. Returns
+    /// the lock's generation, or `None` when the task is not a persona's task to do.
+    pub(crate) async fn start_delegation(
+        &self,
+        task_id: String,
+        session_id: String,
+        lease_ms: i64,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Option<u64>, StoreError> {
+        self.write(move |tx| {
+            let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let expiry = now
+                .checked_add(lease_ms)
+                .filter(|_| lease_ms > 0 && !session_id.is_empty())
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            if !may_transition(Actor::Dispatcher, TaskState::Todo, TaskState::Running) {
+                return Ok(None);
+            }
+            let row: Option<(i64, i64)> = tx
+                .query_row(
+                    "SELECT last_lock_generation, revision FROM task WHERE id=?1 AND state='todo' AND kind='task' AND assignee_kind='persona'",
+                    [&task_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((generation, revision)) = row else {
+                return Ok(None);
+            };
+            let generation = u64::try_from(generation)
+                .ok()
+                .and_then(|g| crate::run::next_generation(g).ok())
+                .ok_or(rusqlite::Error::InvalidQuery)?;
+            let stored = i64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let next = revision.checked_add(1).ok_or(rusqlite::Error::InvalidQuery)?;
+            let changed = tx.execute(
+                "UPDATE task SET state='running',lock_owner=?1,lock_expiry=?2,last_lock_generation=?3,revision=?4 WHERE id=?5 AND state='todo' AND revision=?6",
+                params![session_id, expiry, stored, next, task_id, revision],
+            )?;
+            Ok((changed == 1).then_some(generation))
+        })
+        .await
+    }
+
+    /// Closes a delegated task as `close` says, if `close.session_id` still holds its lock at
+    /// `close.generation` and `close.actor` may move a running task to `close.target`.
+    pub(crate) async fn close_delegation(
+        &self,
+        close: DelegationClose,
+    ) -> Result<UpdateResult, StoreError> {
+        self.write(move |tx| {
+            let generation =
+                i64::try_from(close.generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let revision: Option<i64> = tx
+                .query_row(
+                    "SELECT revision FROM task WHERE id=?1 AND state='running' AND lock_owner=?2 AND last_lock_generation=?3",
+                    params![close.task_id, close.session_id, generation],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(revision) = revision else {
+                return Ok(UpdateResult::Stale);
+            };
+            if !may_transition(close.actor, TaskState::Running, close.target) {
+                return Ok(UpdateResult::Refused);
+            }
+            let next = revision.checked_add(1).ok_or(rusqlite::Error::InvalidQuery)?;
+            let terminal = matches!(
+                close.target,
+                TaskState::Done | TaskState::Failure | TaskState::Cancelled
+            );
+            let evidence = serde_json::Value::from(close.evidence).to_string();
+            tx.execute(
+                "UPDATE task SET state=?1,lock_owner=NULL,lock_expiry=NULL,result=?2,evidence=?3,block_reason=?4,ever_terminal=CASE WHEN ?5 THEN 1 ELSE ever_terminal END,revision=?6 WHERE id=?7 AND revision=?8",
+                params![
+                    state_name(close.target),
+                    close.result.map(|r| r.to_string()),
+                    evidence,
+                    close.block_reason,
+                    terminal,
+                    next,
+                    close.task_id,
+                    revision
+                ],
+            )?;
+            Ok(UpdateResult::Applied {
+                revision: u64::try_from(next).map_err(|_| rusqlite::Error::InvalidQuery)?,
+            })
+        })
+        .await
+    }
+
+    /// Fails every delegated task whose lock expired without being closed (the host stopped
+    /// during its turn), as the system: a running task nobody holds would stay running for
+    /// ever, since neither the owner nor the dispatcher moves one. A dispatcher reservation's
+    /// task is the dispatcher's recovery's, never touched here.
+    pub(crate) async fn fail_expired_delegations(
+        &self,
+        reason: String,
+        clock: Arc<dyn Clock>,
+    ) -> Result<usize, StoreError> {
+        self.write(move |tx| {
+            let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            if !may_transition(Actor::System, TaskState::Running, TaskState::Failure) {
+                return Ok(0);
+            }
+            tx.execute(
+                "UPDATE task SET state='failure',lock_owner=NULL,lock_expiry=NULL,result=?1,ever_terminal=1,revision=revision+1 WHERE state='running' AND kind='task' AND lock_expiry<?2 AND NOT EXISTS(SELECT 1 FROM dispatcher_reservation r WHERE r.task_id=task.id)",
+                params![serde_json::json!({"error": reason}).to_string(), now],
+            )
+        })
+        .await
+    }
+}

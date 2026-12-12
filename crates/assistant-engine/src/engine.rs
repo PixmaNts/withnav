@@ -28,12 +28,14 @@ use crate::store::{
 };
 
 mod definitions;
+mod delegation;
 mod runs;
 mod tasks;
 mod timers;
 mod workflows;
 
 pub use definitions::{CardAnswered, MAX_DEFINITION_BYTES, Proposal};
+pub use delegation::{DelegatedTask, DelegationEnd};
 pub use runs::InvoiceSubmitted;
 pub use tasks::{Edit, Finish, NewTask, TaskEdit, local_today};
 pub use timers::{

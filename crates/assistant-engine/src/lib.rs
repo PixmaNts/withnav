@@ -21,9 +21,9 @@ mod store;
 pub mod workers;
 
 pub use engine::{
-    CancelTimer, CardAnswered, Edit, Engine, EngineError, Finish, InvoiceSubmitted,
-    MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES, MAX_TIMER_MINUTES, NewTask, NewTimer, Proposal,
-    TaskEdit, TimerCreator, local_today,
+    CancelTimer, CardAnswered, DelegatedTask, DelegationEnd, Edit, Engine, EngineError, Finish,
+    InvoiceSubmitted, MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES, MAX_TIMER_MINUTES, NewTask,
+    NewTimer, Proposal, TaskEdit, TimerCreator, local_today,
 };
 pub use guard::Permit;
 

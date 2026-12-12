@@ -435,7 +435,7 @@ pub fn local_today(now: SystemTime) -> Result<String, EngineError> {
     Ok(format!("{} ({})", local.date(), local.weekday()))
 }
 
-fn invalid(path: &str, message: &str) -> Diagnostic {
+pub(super) fn invalid(path: &str, message: &str) -> Diagnostic {
     Diagnostic {
         code: "invalid_task".into(),
         path: path.into(),

@@ -272,11 +272,15 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
   const showRun = (id: string) => { setRunId(id); setView("canvas") }
   // A clock workflow changes on its own: read it, its runs and the shown run again until its one run has ended.
   const live = !!w.clock && (w.clock.state !== "started" || !w.clock.run_state || UNFINISHED.includes(w.clock.run_state))
+  // The tick reads the latest callbacks through a ref: the parent re-renders this page with new closures on its own
+  // 30 s poll, and an interval restarted on each of those renders never fired (seen live on 2026-12-12).
+  const reread = useRef(() => {})
+  reread.current = () => { refresh(); void readHistory(true); if (runId) void readRun(true) }
   useEffect(() => {
     if (!live) return
-    const timer = setInterval(() => { refresh(); void readHistory(true); if (runId) void readRun(true) }, CLOCK_POLL_MS)
+    const timer = setInterval(() => reread.current(), CLOCK_POLL_MS)
     return () => clearInterval(timer)
-  }, [live, refresh, readHistory, readRun, runId])
+  }, [live])
   return (
     <>
       <article aria-labelledby="wf-title" data-workflow-detail={w.id} className="wf-main">

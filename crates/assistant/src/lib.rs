@@ -27,6 +27,7 @@ pub mod host;
 pub mod introspection;
 pub mod mail;
 pub mod mailbox;
+pub mod memory_tool;
 pub mod mission_tools;
 pub mod missions;
 pub mod pairing;

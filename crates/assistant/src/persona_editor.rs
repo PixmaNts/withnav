@@ -58,6 +58,9 @@ sandbox. It runs in the owner's conversations only, through the same permission 
 may run, or ask the owner on a card, which allows that one call); the assistant's own \
 credentials are not passed to it. The python skill comes with bash for a persona also granted \
 skill (in Agentic).";
+const MEMORY_NOTE: &str = "memory_remember lets the persona write down a fact the owner asks it \
+to remember in the owner's conversation, for its next conversations, only while its memory is \
+on. Its facts show as written by the persona; the owner removes them in Memory.";
 const MISSIONS_NOTE: &str = "mission_draft prepares a scheduled mission (a persona, a goal, \
 once or repeated) checked as the owner's save checks it, for the owner to review and save; it \
 schedules nothing. missions_read lists the owner's missions and their last task. Only the \
@@ -971,6 +974,7 @@ fn group_views(persona: &Persona, definition: &Definition) -> Vec<GroupView> {
                     "shell" => Some(SHELL_NOTE),
                     "delegation" => Some(DELEGATION_NOTE),
                     "missions" => Some(MISSIONS_NOTE),
+                    "memory" => Some(MEMORY_NOTE),
                     _ => None,
                 },
             }

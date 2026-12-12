@@ -1,6 +1,9 @@
 //! The facts the owner asks a persona to remember, kept in WithNav's memory register
-//! (`withnav_harness::memory`, in `data/withnav.db`). Only the owner writes them, one by one:
-//! nothing is gathered from conversations or inferred.
+//! (`withnav_harness::memory`, in `data/withnav.db`), one by one: nothing is gathered from
+//! conversations in the background or inferred. The owner adds them from the web app; a persona
+//! granted `memory_remember` ([`TOOL`]) adds one when the owner asks it to in the owner's own
+//! conversation, with its memory on. Its provenance then says so: drafted by the agent, no one
+//! having confirmed the wording ([`Source::Persona`]), never the owner's own entry.
 //!
 //! Each persona's facts live in a scope of their own, keyed by the persona's id and never by a
 //! folder: a session scope whose reference, `assistant-persona:<id>`, no real session has (a
@@ -18,11 +21,19 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use withnav_harness::memory::{
-    ItemFilter, ItemStatus, Kind, MemoryItem, MemoryStore, NewItem, Provenance, Scope, ScopeKind,
+    Actor, ItemFilter, ItemStatus, Kind, MemoryItem, MemoryStore, NewItem, Provenance, Scope,
+    ScopeKind,
 };
 
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
+
+/// The native tool a persona remembers a fact with, granted by name (`memory` group).
+pub const TOOL: &str = "memory_remember";
+
+/// Serializes the checks for an identical fact with the write that follows them, so two
+/// requests to remember the same text never store it twice.
+static WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The most facts a session reads, newest first.
 pub const MAX_FACTS: usize = 50;
@@ -96,20 +107,45 @@ pub(crate) fn block(persona: &Persona, facts: &[String]) -> Option<String> {
     ))
 }
 
+/// Who wrote a fact down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// The owner, from the web app.
+    Owner,
+    /// The persona, when the owner asked it to in a conversation; the owner did not confirm the
+    /// wording.
+    Persona,
+}
+
 /// One remembered fact as the owner's web app shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Fact {
     pub id: String,
     pub text: String,
     pub created_at: String,
+    pub source: Source,
 }
 
 fn fact(item: MemoryItem) -> Fact {
+    let source = match item.current.drafted_by {
+        Actor::Captain => Source::Owner,
+        _ => Source::Persona,
+    };
     Fact {
         id: item.id,
         text: item.current.body,
         created_at: item.created_at,
+        source,
     }
+}
+
+/// What remembering a fact did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remembered {
+    pub fact: Fact,
+    /// `false` when the same active fact was already remembered: that one is returned.
+    pub created: bool,
 }
 
 /// A refused memory operation.
@@ -164,12 +200,7 @@ impl PersonaMemory {
 
     /// Remembers `text` for `persona`, from the owner.
     pub async fn add(&self, persona: &Persona, text: String) -> Result<Fact, MemoryError> {
-        let text = text.trim().to_owned();
-        if text.is_empty() || text.chars().count() > MAX_FACT_CHARS {
-            return Err(MemoryError::Invalid(format!(
-                "a fact holds between 1 and {MAX_FACT_CHARS} characters"
-            )));
-        }
+        let text = checked(text)?;
         let store = self.store()?;
         let owner = persona.clone();
         let item = store
@@ -188,6 +219,59 @@ impl PersonaMemory {
             .map_err(|e| MemoryError::Store(e.to_string()))?;
         self.refresh(persona).await;
         Ok(fact(item))
+    }
+
+    /// Remembers `text` for `persona` as the persona wrote it down in its conversation
+    /// `session` at the owner's request: drafted by the agent, unconfirmed. An active fact of
+    /// the persona with exactly this text is returned instead of a second one.
+    pub(crate) async fn remember_from_chat(
+        &self,
+        persona: &Persona,
+        session: String,
+        text: String,
+    ) -> Result<Remembered, MemoryError> {
+        let text = checked(text)?;
+        let store = self.store()?;
+        let owner = persona.clone();
+        let _write = WRITES.lock().await;
+        let (item, created) = store
+            .run(move |store| {
+                let same = store
+                    .list(&ItemFilter {
+                        text: Some(text.clone()),
+                        ..filter(&owner)
+                    })?
+                    .into_iter()
+                    .find(|item| item.current.body == text);
+                if let Some(item) = same {
+                    return Ok((item, false));
+                }
+                let item = store.remember(NewItem {
+                    kind: Kind::Preference,
+                    scope: scope(&owner),
+                    title: None,
+                    body: text,
+                    why: None,
+                    quote: None,
+                    by: Provenance {
+                        source_actor: Actor::Agent,
+                        drafted_by: Actor::Agent,
+                        confirmed_by: None,
+                        session_id: Some(session),
+                        event_seq: None,
+                    },
+                })?;
+                Ok((item, true))
+            })
+            .await
+            .map_err(|e| MemoryError::Store(e.to_string()))?;
+        if created {
+            self.refresh(persona).await;
+        }
+        Ok(Remembered {
+            fact: fact(item),
+            created,
+        })
     }
 
     /// Removes `persona`'s active fact `id`: invalidated in the register, its versions kept.
@@ -247,6 +331,17 @@ impl PersonaMemory {
             .definition(persona)
             .is_some_and(|d| d.memory)
     }
+}
+
+/// `text` trimmed, if it fits a fact.
+fn checked(text: String) -> Result<String, MemoryError> {
+    let text = text.trim().to_owned();
+    if text.is_empty() || text.chars().count() > MAX_FACT_CHARS {
+        return Err(MemoryError::Invalid(format!(
+            "a fact holds between 1 and {MAX_FACT_CHARS} characters"
+        )));
+    }
+    Ok(text)
 }
 
 #[cfg(test)]

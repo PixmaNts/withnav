@@ -182,7 +182,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 11] = [
+pub const TOOL_GROUPS: [ToolGroup; 12] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -208,6 +208,13 @@ pub const TOOL_GROUPS: [ToolGroup; 11] = [
     ToolGroup {
         id: "shell",
         members: &["bash"],
+        whole: false,
+        coordinator_only: false,
+    },
+    // Facts the owner asks a persona to remember in conversation: granted by name only.
+    ToolGroup {
+        id: "memory",
+        members: &crate::memory_tool::TOOLS,
         whole: false,
         coordinator_only: false,
     },
@@ -304,6 +311,9 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
     if crate::introspection::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
             .then(|| format!("{name} reads the host, granted to the Coordinator only"));
+    }
+    if crate::memory_tool::TOOLS.contains(&name) {
+        return None;
     }
     if crate::mission_tools::TOOLS.contains(&name) {
         return (!persona.is_coordinator()).then(|| {
@@ -1331,6 +1341,7 @@ mod tests {
                     .chain(crate::introspection::TOOLS)
                     .chain(crate::delegation::TOOLS)
                     .chain(crate::mission_tools::TOOLS)
+                    .chain(crate::memory_tool::TOOLS)
                     .any(|t| t == tool);
                 assert!(
                     native.contains(&tool) || engine_tool,

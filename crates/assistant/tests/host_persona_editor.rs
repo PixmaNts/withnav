@@ -587,6 +587,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "agentic",
             "web",
             "shell",
+            "memory",
             "tasks",
             "reminders",
             "introspection",
@@ -3395,6 +3396,13 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
     assert!(offered("camofox").contains(&json!(support::SEARCH)));
     // A server a persona was not granted before is connected from the next start.
     let host = host.restart().await;
+    // Its stdio process may still be starting: wait until every server settled.
+    let shopper = host.personas.roster().persona("shopper").cloned().unwrap();
+    host.personas
+        .service(&shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
 
     let id = host.create("shopper").await;
     let requests = host
@@ -3461,5 +3469,162 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
             .any(|t| t.starts_with("mcp__")),
         "Budget's grants are unchanged"
     );
+    host.personas.close().await;
+}
+
+/// The result of `persona`'s `memory_remember` call of `text` in conversation `id`, and the
+/// first request of the turn.
+async fn remember(host: &Host, persona: &str, id: &str, text: &str) -> (Value, Value) {
+    let call = format!("call memory_remember {}", json!({ "text": text }));
+    let requests = host.turn_all(persona, id, &call).await;
+    let result = tool_json(requests.last().unwrap());
+    (result, requests[0].clone())
+}
+
+/// The persona-written facts of `persona`'s memory, as `(id, text)`.
+async fn persona_facts(host: &Host, persona: &str) -> Vec<(String, String)> {
+    host.facts(persona, "").await["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["source"] == "persona")
+        .map(|f| {
+            (
+                f["id"].as_str().unwrap().to_owned(),
+                f["text"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+// Given Budget and Shopper as installed and a scripted model
+// When Budget is asked to remember a fact before the grant; granted with its memory off; with
+//   its memory on, twice the same fact; the owner adds a fact of their own; Shopper and a new
+//   Budget conversation start; the host restarts; the owner removes the fact and Budget is asked
+//   again; the memory is turned off in a running conversation; and a scheduled mission asks
+//   Budget to remember
+// Then nothing is written before the grant nor with the memory off; with it on, one fact is
+//   written, marked as the persona's beside the owner's own, and asking again returns the same
+//   id; Budget's next conversations read it, Shopper's never; it survives the restart; once
+//   removed it can be remembered anew; turned off it is refused at the call; and the unattended
+//   turn writes nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_remembers_what_the_owner_asks_in_its_conversation() {
+    const FACT: &str = "Le loyer est payé le 5 du mois";
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    let id = host.create("budget").await;
+    let (result, request) = remember(&host, "budget", &id, FACT).await;
+    assert!(!support::offered(&request).contains(&"memory_remember".to_owned()));
+    assert_eq!(result["status"], "error", "{result}");
+    assert!(persona_facts(&host, "budget").await.is_empty());
+
+    let mut edit = edit_of(&host.definition().await);
+    set_group(&mut edit, "memory", false, &["memory_remember"]);
+    host.save("budget", &edit).await;
+    let id = host.create("budget").await;
+    let (result, request) = remember(&host, "budget", &id, FACT).await;
+    assert!(support::offered(&request).contains(&"memory_remember".to_owned()));
+    assert_eq!(result["error"]["code"], "memory_off", "{result}");
+    assert!(persona_facts(&host, "budget").await.is_empty());
+
+    host.set_memory("budget", true).await;
+    let id = host.create("budget").await;
+    let (first, _) = remember(&host, "budget", &id, FACT).await;
+    assert_eq!(first["created"], true, "{first}");
+    let (again, _) = remember(&host, "budget", &id, &format!("  {FACT} ")).await;
+    assert_eq!(
+        (again["created"].as_bool(), &again["id"]),
+        (Some(false), &first["id"])
+    );
+    let added = host
+        .owner(
+            "POST",
+            "/api/v1/personas/budget/memory",
+            &json!({"text": "Compte joint à la banque B"}),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::CREATED);
+    let listed = host.facts("budget", "").await;
+    let sources: Vec<(&str, &str)> = listed["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["text"].as_str().unwrap(), f["source"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        sources,
+        [("Compte joint à la banque B", "owner"), (FACT, "persona")],
+        "{listed}"
+    );
+    assert!(
+        !listed.to_string().contains(&id),
+        "no conversation id is listed"
+    );
+    assert!(host.system_of_new("budget").await.contains(FACT));
+    let shopper = host.create("shopper").await;
+    let (shopper_result, shopper_request) = remember(&host, "shopper", &shopper, FACT).await;
+    assert!(!request_parts(&shopper_request).0.contains(FACT));
+    assert!(!support::offered(&shopper_request).contains(&"memory_remember".to_owned()));
+    assert_eq!(shopper_result["status"], "error");
+    assert!(persona_facts(&host, "shopper").await.is_empty());
+
+    let host = host.restart().await;
+    assert_eq!(
+        persona_facts(&host, "budget").await,
+        [(first["id"].as_str().unwrap().to_owned(), FACT.to_owned())]
+    );
+    assert!(host.system_of_new("budget").await.contains(FACT));
+    let removed = host
+        .owner(
+            "DELETE",
+            &format!(
+                "/api/v1/personas/budget/memory/{}",
+                first["id"].as_str().unwrap()
+            ),
+            &json!({}),
+        )
+        .await;
+    assert!(removed.status().is_success(), "{}", removed.status());
+    assert!(!host.system_of_new("budget").await.contains(FACT));
+    let id = host.create("budget").await;
+    let (anew, _) = remember(&host, "budget", &id, FACT).await;
+    assert_eq!(anew["created"], true);
+    assert_ne!(anew["id"], first["id"]);
+
+    host.set_memory("budget", false).await;
+    let (off, _) = remember(&host, "budget", &id, "Autre fait").await;
+    assert_eq!(off["error"]["code"], "memory_off", "{off}");
+    host.set_memory("budget", true).await;
+
+    let goal = format!(
+        "call memory_remember {}",
+        json!({"text": "Fait non surveillé"})
+    );
+    let (status, _) = host
+        .schedule(&json!({"persona": "budget", "goal": goal, "in_minutes": 1}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    host.clock.advance(Duration::from_secs(60));
+    for turn in host.personas.fire_due_missions(&host.engine).await {
+        turn.await.unwrap();
+    }
+    let texts: Vec<String> = persona_facts(&host, "budget")
+        .await
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(texts, [FACT], "an unattended turn remembers nothing");
+    let refused = support::model_requests(&host.provider)
+        .await
+        .iter()
+        .flat_map(|r| r["messages"].as_array().unwrap().clone())
+        .filter(|m| m["role"] == "tool")
+        .any(|m| {
+            m["content"]
+                .to_string()
+                .contains("only in the owner's own conversations")
+        });
+    assert!(refused);
     host.personas.close().await;
 }

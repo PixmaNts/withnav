@@ -333,7 +333,10 @@ impl ToolGate for GrantGate {
                 ));
             }
         }
-        if OUTSIDE_TOOLS.contains(&query.tool) || crate::delegation::TOOLS.contains(&query.tool) {
+        if OUTSIDE_TOOLS.contains(&query.tool)
+            || crate::delegation::TOOLS.contains(&query.tool)
+            || crate::memory_tool::TOOLS.contains(&query.tool)
+        {
             // A shell or a fetch reaches past the persona's files, a delegation starts another
             // persona's turn: only in the owner's own conversation. There the harness's
             // permission flow decides as it does in nav.

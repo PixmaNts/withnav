@@ -287,6 +287,8 @@ impl PersonaHost {
                 engine: engine_tools,
                 introspection: (persona.is_coordinator()).then(|| Arc::clone(&introspected)),
                 delegation: persona.is_coordinator().then(|| engine.clone()),
+                persona: persona.clone(),
+                memory: Arc::clone(&introspected),
             });
             let config = SessionConfig {
                 history_db: history.join(format!("{}.db", persona.id())),
@@ -557,6 +559,9 @@ struct PersonaHooks {
     introspection: Option<crate::introspection::HostCell>,
     /// The Coordinator's: the engine its delegations' tasks are kept in.
     delegation: Option<Engine>,
+    /// The persona and where its `memory_remember` finds the host.
+    persona: Persona,
+    memory: crate::introspection::HostCell,
 }
 
 impl std::fmt::Debug for PersonaHooks {
@@ -579,6 +584,7 @@ impl SessionHooks for PersonaHooks {
         if let Some(engine) = &self.engine {
             engine.configure_session_actor(session, actor);
         }
+        crate::memory_tool::install(&self.memory, &self.persona, session, actor);
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
             if let Some(engine) = &self.delegation {

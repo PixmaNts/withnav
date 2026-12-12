@@ -326,7 +326,18 @@ an `<owner_memory>` block of at most 50 facts and 8000 characters marked as the 
 information; a conversation already running keeps what it started with. Off, the facts stay and
 nothing reads them. Facts are kept in WithNav's memory register (`data/withnav.db`) under a scope
 of the persona's own, keyed by its id, never by its folder; nothing is gathered from
-conversations, and no other persona or nav session reads them.
+conversations in the background, and no other persona or nav session reads them.
+
+A persona granted `memory_remember {text}` (the `memory` group, by name only; no persona holds it
+by default) writes one fact itself when the owner asks it to remember something in the owner's
+own conversation. The call is refused in a conversation the owner does not attend (a delegated
+turn, a scheduled mission) and, with `memory_off`, while the persona's memory switch is off at
+the moment of the call. The fact goes to the calling persona's own scope (never one the model
+names), with the register's provenance of an agent's draft nobody confirmed (`drafted_by` and
+`source_actor` agent, the conversation's id as its session, never shown). An active fact of that
+persona with exactly the same text is returned (`{"id", "text", "created": false, ...}`) instead
+of a second one; once the owner removes it, it can be remembered again. Its next conversations
+read it with the owner's facts.
 
 An MCP server is granted by name or whole. The view's `mcp.servers[]` holds `granted` (the exact
 names), `whole`, and `offered`: every tool the server offers now, granted or not, or `null` when

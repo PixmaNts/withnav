@@ -13,7 +13,7 @@ import {
   type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, WorkflowCanvas } from "./workflow-canvas"
-import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, portsOf, runTrace, takenFrom, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import "./workflows.css"
 
@@ -349,7 +349,9 @@ function Steps({ id, graph, steps, places, selected, onSelect }: { id: string; g
   return (
     <ol aria-label={`Graphe de ${id}`} className="m-0 flex list-none flex-col p-0">
       {graph.nodes.map((node, i) => {
-        const branches = graph.edges.filter((e) => e.to === node.id && e.label)
+        // Without the definition, an edge's label is all there is; with it, a common step after an
+        // empty branch is not that branch's step.
+        const branches = graph.edges.filter((e) => e.to === node.id && e.label && (!places.size || branchInto(places, e.from, e.to, e.label)))
           .map((e) => kinds.get(e.from) === "if" ? branchWords("if", e.label!) : `si ${e.label}`)
         const last = i === graph.nodes.length - 1
         const kind = kindOf(node.kind)
@@ -397,7 +399,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
   const effects = node && trace && run ? run.effects.filter((effect) => effect.node_id === node.id) : []
   const names = writes ? Object.keys(writes) : []
   const values = node && trace && run ? run.outputs.filter((output) => names.includes(output.name)) : []
-  const taken = node && takenFrom(trace, node.id)
+  const taken = node && takenBranch(trace, node.id)
   const where = node && placeWords(places.get(node.id), new Map(w.graph?.nodes.map((item) => [item.id, item.kind])))
   return (
     <>
@@ -431,7 +433,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
           <Part title="Mène à">
             {ports.length ? <ul className="m-0 list-none space-y-1 p-0">{ports.map((port, i) => {
               const words = branchWords(node.kind, port.label)
-              const route = !taken ? undefined : port.edge === taken ? "taken" : "skipped"
+              const route = !taken ? undefined : port.label === taken ? "taken" : "skipped"
               return <li key={i} data-port-label={port.label} data-route={route} className="flex flex-wrap items-baseline gap-x-2">
                 {words !== port.label && <span>{words}</span>}
                 <code className="font-mono text-muted-foreground">{port.label}</code><span aria-hidden>→</span>
@@ -544,9 +546,9 @@ function Run({ run, workflow }: { run: RunDetail; workflow: WorkflowDetail }) {
       <Part title="Chemin">
         <ol className="m-0 flex list-none flex-col gap-0.5 p-0">
           {run.path.map((s) => {
-            const taken = kinds.get(s.node_id) === "if" ? takenFrom(trace, s.node_id) : undefined
+            const taken = kinds.get(s.node_id) === "if" ? takenBranch(trace, s.node_id) : undefined
             return <li key={`${s.node_id}-${s.iteration}`}><code className="font-mono">{s.node_id}</code>{s.iteration > 0 && <> (tour {s.iteration})</>}
-              {taken?.label && <span data-branch-taken={taken.label}> · {branchWords("if", taken.label)}</span>}
+              {taken && <span data-branch-taken={taken}> · {branchWords("if", taken)}</span>}
               {s.duration_ms !== undefined && <span className="text-muted-foreground"> · {s.duration_ms} ms</span>}</li>
           })}
           {run.truncated && <li className="text-muted-foreground">… chemin tronqué</li>}

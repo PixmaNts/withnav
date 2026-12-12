@@ -4,7 +4,7 @@ import { cleanup, render } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 import type { RunDetail, WorkflowDetail } from "./api"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
-import { CARD_WIDTH, definitionPlaces, definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
+import { branchInto, CARD_WIDTH, definitionPlaces, definitionSteps, layoutGraph, runTrace, takenBranch, type WorkflowGraph } from "./workflow-graph"
 
 // The owner-note triage the Coordinator proposes: an `if` with a task then an output on `then`,
 // an output on `else`, and a common output after both.
@@ -112,5 +112,64 @@ describe("a condition step on the workflow canvas", () => {
     const trace = runTrace(graph, workflow, run)!
     expect(trace.stopped).toBeUndefined()
     expect(nodeRunStatus(graph.nodes[1], trace, run)).toBe("Branche non visible dans le chemin enregistré")
+  })
+
+  it("does not guess where a run failed after the condition chose a branch it did not record (unchanged)", () => {
+    expect(takenBranch(runTrace(graph, workflow, runOf("failed", ["triage"])), "triage")).toBeUndefined()
+  })
+})
+
+// The same condition with an empty `else`, as condition-check.py proposes it: alone (the branch is
+// the last step) or followed by the common step `done`.
+const triage = { ...definition.steps[0], then: definition.steps[0].then!.slice(0, 1), else: [] }
+const endGraph: WorkflowGraph = { nodes: graph.nodes.slice(0, 3), edges: graph.edges.slice(0, 2) }
+const endWorkflow: WorkflowDetail = { ...workflow, id: "empty-end", graph: endGraph }
+const endSteps = definitionSteps({ steps: [triage] })
+const endRun = (state: string, extra: Partial<RunDetail> = {}): RunDetail => ({ ...runOf(state, ["triage"]), workflow_id: "empty-end", ...extra })
+const joinDefinition = { steps: [triage, definition.steps[1]] }
+const joinGraph: WorkflowGraph = {
+  nodes: [...graph.nodes.slice(0, 3), graph.nodes[5]],
+  edges: [graph.edges[0], graph.edges[1], { from: "urgent_task", to: "done" }, { from: "triage", to: "done", label: "else" }],
+}
+
+describe("a condition with an empty else branch", () => {
+  it("reads a succeeded run that ends at a last-step condition as having taken else", () => {
+    const run = endRun("succeeded")
+    const trace = runTrace(endGraph, endWorkflow, run)!
+    expect(takenBranch(trace, "triage")).toBe("else")
+    expect([...trace.wires].map((edge) => edge.to)).toEqual(["triage"])
+    expect(nodeRunStatus(endGraph.nodes[1], trace, run)).toBe("Branche prise : sinon")
+    render(<WorkflowCanvas id="empty-end" graph={endGraph} steps={endSteps} selected={null} onSelect={() => {}} zoom={1} trace={trace} run={run}
+      layout={layoutGraph(endGraph, endSteps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
+    expect(ports("triage")).toEqual([["then", "si vrai", "skipped"], ["else", "sinon", "taken"]])
+    expect(card("urgent_task").dataset.trace).toBe("off")
+    expect(document.querySelectorAll('path[data-trace="taken"]')).toHaveLength(1)
+  })
+
+  it("does not read else from a run that failed, is unfinished, truncated or of another version", () => {
+    for (const run of [endRun("failed"), endRun("running"), endRun("waiting"), endRun("succeeded", { truncated: true })]) {
+      expect(takenBranch(runTrace(endGraph, endWorkflow, run), "triage"), run.state).toBeUndefined()
+    }
+    expect(runTrace(endGraph, endWorkflow, endRun("succeeded", { definition_version: 2 }))).toBeUndefined()
+    // With a step after the condition, a run that stopped right after it has not shown its branch.
+    expect(takenBranch(runTrace(joinGraph, { ...workflow, graph: joinGraph }, runOf("succeeded", ["triage"])), "triage")).toBeUndefined()
+  })
+
+  it("keeps the common step after an empty else out of that branch, also when nested", () => {
+    const places = definitionPlaces(joinDefinition)
+    expect(branchInto(places, "triage", "urgent_task", "then")).toBe(true)
+    expect(branchInto(places, "triage", "done", "else")).toBe(false)
+    const run = runOf("succeeded", ["triage", "done"])
+    expect(takenBranch(runTrace(joinGraph, { ...workflow, graph: joinGraph }, run), "triage")).toBe("else")
+    // outer › then holds an inner condition with an empty else, followed by `after_inner`.
+    const nested = definitionPlaces({ steps: [{ id: "outer", if: "True", then: [
+      { id: "inner", if: "False", then: [{ id: "a", output: { x: "True" } }], else: [] },
+      { id: "after_inner", output: { y: "True" } },
+    ], else: [] }, { id: "last", output: { z: "True" } }] })
+    expect(branchInto(nested, "outer", "inner", "then")).toBe(true)
+    expect(branchInto(nested, "inner", "a", "then")).toBe(true)
+    expect(branchInto(nested, "inner", "after_inner", "else")).toBe(false)
+    expect(branchInto(nested, "outer", "last", "else")).toBe(false)
+    expect(nested.get("after_inner")).toEqual({ within: [{ step: "outer", branch: "then" }], after: "inner" })
   })
 })

@@ -3,7 +3,7 @@ import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, DiamondIcon, FlowArrow
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
 import type { GraphNode, RunDetail } from "./api"
-import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenFrom, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenBranch, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 
 const KINDS = new Map([
   ["trigger", { label: "Déclencheur", icon: LightningIcon, tone: "text-info", idle: "Démarre l’exécution" }],
@@ -46,8 +46,8 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
   const last = run.path.at(-1)
   if (last?.node_id === node.id && ["running", "waiting"].includes(run.state)) return "Dernière étape enregistrée"
   if (node.kind === "if") {
-    const taken = takenFrom(trace, node.id)
-    return taken?.label ? `Branche prise : ${branchWords(node.kind, taken.label)}` : "Branche non visible dans le chemin enregistré"
+    const taken = takenBranch(trace, node.id)
+    return taken ? `Branche prise : ${branchWords(node.kind, taken)}` : "Branche non visible dans le chemin enregistré"
   }
   return node.kind === "trigger" ? "Événement reçu" : "Étape enregistrée"
 }
@@ -147,7 +147,7 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
           const status = nodeRunStatus(node, trace, run)
           const reached = trace?.reached.has(node.id)
           const stopped = trace?.stopped === node.id
-          const taken = takenFrom(trace, node.id)
+          const taken = takenBranch(trace, node.id)
           const last = reached && run?.path.at(-1)?.node_id === node.id && ["waiting", "running"].includes(run.state)
           const duration = run?.path.findLast((step) => step.node_id === node.id)?.duration_ms
           const title = nodeTitle(node)
@@ -177,8 +177,8 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
               </span>
               {node.ports.map((port, i) => {
                 const words = branchWords(node.kind, port.label)
-                const route = !taken ? undefined : port.edge === taken ? "taken" : "skipped"
-                return <span key={i} className="wf-port" data-port-label={port.label} data-route={route} data-taken={!!port.edge && trace?.wires.has(port.edge)}>
+                const route = !taken ? undefined : port.label === taken ? "taken" : "skipped"
+                return <span key={i} className="wf-port" data-port-label={port.label} data-route={route} data-taken={route === "taken" || (!!port.edge && trace?.wires.has(port.edge))}>
                   {route === "taken" && <CheckIcon aria-hidden className="size-3 shrink-0" />}
                   <span className="truncate" title={words === port.label ? port.label : `${words} (${port.label})`}>{words}</span>{port.to !== undefined && <i aria-hidden />}
                 </span>

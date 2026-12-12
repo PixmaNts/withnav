@@ -174,10 +174,30 @@ export function runTrace(graph: WorkflowGraph | undefined, workflow: WorkflowDet
     const next = graph.edges.filter((edge) => edge.from === last)
     if (next.length === 1 && !reached.has(next[0].to)) stopped = next[0].to
   }
-  return { reached, wires, stopped }
+  // The branch each step took, from the edge between two checkpoints.
+  const branches = new Map<string, string>()
+  for (const edge of wires) if (edge.label) branches.set(edge.from, edge.label)
+  // An `if` with an empty `else` as the workflow's last step has no `else` edge: the engine leads
+  // that branch straight to the end. A finished run whose last checkpoint is that `if` cannot have
+  // taken `then`, whose first step would have been checkpointed, so it took `else`. Only a
+  // succeeded, complete path of this version says so; any other run stays unread.
+  const final = run.path.at(-1)?.node_id
+  const out = graph.edges.filter((edge) => edge.from === final)
+  if (run.state === "succeeded" && !run.truncated && final && graph.nodes.find((node) => node.id === final)?.kind === "if"
+    && out.some((edge) => edge.label === "then") && !out.some((edge) => edge.label === "else")) branches.set(final, "else")
+  return { reached, wires, stopped, branches }
 }
 
-/** The edge a run took out of `node`, when its checkpoints show it. */
-export const takenFrom = (trace: RunTrace, node: string) => trace && [...trace.wires].find((edge) => edge.from === node)
+/** The branch a run took out of `node`, when its checkpoints show it. */
+export const takenBranch = (trace: RunTrace, node: string) => trace?.branches.get(node)
+
+/**
+ * The branch of `from` that `to` is the first step of, from the definition. An empty branch's
+ * edge leads to the step after the branching one; that common step belongs to no branch.
+ */
+export function branchInto(places: Map<string, Place>, from: string, to: string, label: string) {
+  const inner = places.get(to)?.within.at(-1)
+  return inner?.step === from && inner.branch === label
+}
 
 export type RunTrace = ReturnType<typeof runTrace>

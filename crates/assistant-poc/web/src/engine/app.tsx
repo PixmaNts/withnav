@@ -138,7 +138,7 @@ function NavList({ screen, open, tabs }: { screen: EngineScreen; open: number; t
 function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; load: Load; retry: () => void; onSignedOut: () => void }) {
   if (screen === "conversation") return <EngineConversation onSignedOut={onSignedOut} work={load.status === "ready" ? load.data : null} reread={retry} />
   if (screen === "personas") return <EnginePersonas onUnauthorized={onSignedOut} />
-  if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} />
+  if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} cards={load.status === "ready" ? load.data.cards : []} />
   if (load.status === "loading") return <Page><Loading rows={4} label="Lecture du moteur" /></Page>
   if (load.status === "error") return (
     <Page>

@@ -213,7 +213,8 @@ async function open(hash: string) {
   await settle()
 }
 
-beforeEach(() => { location.hash = "" })
+// jsdom has no Web Animations: the tabs and sheets wait for their transitions through it.
+beforeEach(() => { location.hash = ""; Element.prototype.getAnimations ??= () => [] })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("engine host", () => {
@@ -548,7 +549,7 @@ describe("engine host", () => {
     await open("conversation/coordinator/c1")
     const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
     const work = await within(context).findByRole("list", { name: "Travail créé dans cette conversation" })
-    await waitFor(() => expect(within(work).getByRole("link").textContent).toBe(`Le workflow du matin${words}`))
+    await waitFor(() => expect(within(work).getByRole("button").textContent).toBe(`Le workflow du matin${words}`))
     expect(context.textContent).not.toMatch(/plus en attente/)
     // Read by its id only, the other pending card untouched, and nothing written.
     expect(calls.filter((c) => c.path.startsWith("/api/v1/cards/")).map((c) => c.path).every((p) => p === "/api/v1/cards/card-9")).toBe(true)
@@ -578,6 +579,101 @@ describe("engine host", () => {
     expect(within(context).queryByText("Payer la facture EDF de décembre (82,00 €)")).toBeNull()
   })
 
+  describe("a proposal opened from its conversation", () => {
+    /** The Coordinator's c1 proposed card-1; the engine answers its card by id and records answers. */
+    function proposalHost(answer: (c: Call) => Reply | undefined = () => undefined, read?: () => Reply) {
+      let state = "pending"
+      const host = conversationHost(engineHost({ paired: true }))
+      return (c: Call): Reply | undefined => {
+        if (c.path === "/api/v1/personas/coordinator/conversations/c1/events") return { status: 200, sse: [
+          ...EVENTS,
+          frame(5, "turn.start", { turn_id: "t2" }),
+          frame(6, "tool.pre_call", { turn_id: "t2", tool_call_id: "k1", name: "workflow_propose", args: {} }),
+          frame(7, "tool.post_call", { turn_id: "t2", tool_call_id: "k1", name: "workflow_propose", status: "ok", output: JSON.stringify({ result: { card_id: "card-1", version: 2, sentence: SENTENCE } }) }),
+          frame(8, "turn.end", { turn_id: "t2", outcome: "done" }),
+        ].join("") }
+        if (c.method === "POST" && c.path === "/api/v1/cards/card-1/answer") {
+          const r = answer(c)
+          if (r) return r
+          state = JSON.parse(c.body!).option === "approve" ? "approved" : "refused"
+          return { status: 200, body: { ...CARDS[0], state, answer: JSON.parse(c.body!).option, surface: "web" } }
+        }
+        if (c.path === "/api/v1/cards/card-1") return read ? read() : { status: 200, body: { ...CARDS[0], state, ...(state !== "pending" ? { answer: state === "approved" ? "approve" : "refuse", surface: "web" } : {}) } }
+        if (c.path.startsWith("/api/v1/cards?")) return { status: 200, body: { items: state === "pending" ? CARDS : [], watermark: 0 } }
+        return host(c)
+      }
+    }
+    const sheet = () => document.querySelector<HTMLElement>('[data-section="card-sheet"]')
+    async function openCard() {
+      await open("conversation/coordinator/c1")
+      const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
+      const opener = await waitFor(() => { const b = context.querySelector<HTMLElement>('[data-action="card-open"][data-card-id="card-1"]'); expect(b).toBeTruthy(); return b! })
+      // Opening reads the card and answers nothing.
+      const before = calls.length
+      fireEvent.click(opener)
+      await waitFor(() => expect(sheet()?.querySelector('[data-card-id="card-1"]')).toBeTruthy())
+      expect(calls.slice(before).filter((c) => c.method !== "GET")).toEqual([])
+      expect(calls.slice(before).some((c) => c.path === "/api/v1/cards/card-1")).toBe(true)
+      return within(sheet()!)
+    }
+
+    it("shows the real card and activates it, refreshing Aujourd’hui and linking the workflow", async () => {
+      serve(proposalHost())
+      const card = await openCard()
+      expect(card.getByText(SENTENCE)).toBeTruthy()
+      const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/cards?")).length
+      const before = reads()
+      fireEvent.click(card.getByRole("button", { name: "Activer matin version 2", hidden: true }))
+      await settle()
+      const posts = calls.filter((c) => c.method === "POST")
+      expect(posts.map((c) => [c.path, JSON.parse(c.body!)])).toEqual([["/api/v1/cards/card-1/answer", { option: "approve", binding: BINDING }]])
+      expect(card.getByRole("status", { hidden: true }).textContent).toBe("« matin » version 2 est activé, aucune exécution automatique pour l’instant. Ouvrir le workflow")
+      expect(card.getByRole("link", { name: "Ouvrir le workflow", hidden: true }).getAttribute("href")).toBe("#workflows/matin")
+      // Read again: the card says what it is now, with no button left.
+      await waitFor(() => expect(sheet()!.querySelector('[data-card-state="approved"]')?.textContent).toBe("État : approuvée (approve, depuis le web)."))
+      expect(card.queryByRole("button", { name: /Activer|Refuser/, hidden: true })).toBeNull()
+      await waitFor(() => expect(reads()).toBeGreaterThan(before))
+      expect(posts).toHaveLength(1)
+    })
+
+    it("refuses it and says nothing was activated", async () => {
+      serve(proposalHost())
+      const card = await openCard()
+      fireEvent.click(card.getByRole("button", { name: "Refuser matin version 2", hidden: true }))
+      await settle()
+      expect(card.getByRole("status", { hidden: true }).textContent).toBe("« matin » version 2 est refusé : rien n’a été activé.")
+      expect(card.queryByRole("link", { name: "Ouvrir le workflow", hidden: true })).toBeNull()
+    })
+
+    it("says who answered first when the card was no longer pending", async () => {
+      serve(proposalHost(() => ({ status: 409, problem: "card_not_pending", card: { ...CARDS[0], state: "approved", answer: "approve", surface: "telegram" } })))
+      const card = await openCard()
+      fireEvent.click(card.getByRole("button", { name: "Activer matin version 2", hidden: true }))
+      await settle()
+      expect(card.getByRole("status", { hidden: true }).textContent).toBe("Réponse non prise en compte pour « matin » version 2 : elle a déjà reçu une réponse ou son échéance est passée. La carte est maintenant approuvée (approve, depuis Telegram).")
+    })
+
+    it("says a lost answer's result is unknown and reads the card again by its id", async () => {
+      const host = proposalHost(() => ({ status: 504, raw: "" }))
+      serve(host)
+      const card = await openCard()
+      fireEvent.click(card.getByRole("button", { name: "Activer matin version 2", hidden: true }))
+      await settle()
+      expect(card.getByRole("status", { hidden: true }).textContent).toMatch(/^Résultat inconnu pour « matin » version 2 : réponse envoyée, retour illisible \(HTTP 504\) ; relue : en attente\.$/)
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1)
+    })
+
+    it("says a card the engine no longer has cannot be read or answered", async () => {
+      serve(proposalHost(undefined, () => ({ status: 404, problem: "not_found" })))
+      await open("conversation/coordinator/c1")
+      const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
+      const opener = await waitFor(() => { const b = context.querySelector<HTMLElement>('[data-action="card-open"]'); expect(b).toBeTruthy(); return b! })
+      fireEvent.click(opener)
+      await waitFor(() => expect(sheet()?.textContent).toMatch(/Le moteur n’a plus cette carte : elle ne peut être ni lue ni réglée\./))
+      expect(calls.filter((c) => c.method === "POST")).toEqual([])
+    })
+  })
+
   describe("a workflow subscribed to the sample invoices", () => {
     const INVOICES = { id: "tache-par-facture", state: "enabled", mode: "parallel", active_version: 1, subscriptions: [{ kind: "demo.invoice", version: 1 }], sentence: "Quand un événement demo.invoice@1 arrive : vous crée une tâche « event.payload.subject » (factures).", failure_streak: 0 }
     const detail = { ...INVOICES, definition_hash: "c".repeat(64), outputs: [], graph: { nodes: [{ id: "event", kind: "trigger", label: "demo.invoice@1" }, { id: "invoice_task", kind: "task", label: "tâche « event.payload.subject » (factures)" }], edges: [{ from: "event", to: "invoice_task" }] } }
@@ -587,71 +683,74 @@ describe("engine host", () => {
         if (c.method === "POST" && c.path === "/api/v1/demo/invoices") return reply(c)
         if (c.path.startsWith("/api/v1/workflows?")) return { status: 200, body: { items: [INVOICES, ...WORKFLOWS], watermark: 0 } }
         if (c.path === "/api/v1/workflows/tache-par-facture") return { status: 200, body: detail }
+        if (c.path.startsWith("/api/v1/runs?workflow=tache-par-facture")) return { status: 200, body: { items: [], watermark: 0 } }
         return host(c)
       }
     }
+    const form = () => document.querySelector<HTMLElement>('[data-section="invoice"]')!
     const fill = async () => {
-      const card = await screen.findByRole("article", { name: "tache-par-facture" })
-      const form = within(card).getByRole("form", { name: "Facture d’exemple pour tache-par-facture" })
-      fireEvent.change(within(form).getByLabelText("Référence"), { target: { value: "F-2026-001" } })
-      fireEvent.change(within(form).getByLabelText("Fournisseur"), { target: { value: "EDF" } })
-      fireEvent.change(within(form).getByLabelText("Montant (€)"), { target: { value: "82,5" } })
-      fireEvent.change(within(form).getByLabelText("Date d’émission"), { target: { value: "2026-12-01" } })
-      fireEvent.click(within(form).getByRole("button", { name: "Envoyer une facture d’exemple (synthétique)" }))
-      return card
+      await waitFor(() => expect(form()).toBeTruthy())
+      const f = within(form())
+      fireEvent.change(f.getByLabelText("Référence"), { target: { value: "F-2026-001" } })
+      fireEvent.change(f.getByLabelText("Fournisseur"), { target: { value: "EDF" } })
+      fireEvent.change(f.getByLabelText("Montant (€)"), { target: { value: "82,5" } })
+      fireEvent.change(f.getByLabelText("Date d’émission"), { target: { value: "2026-12-01" } })
+      fireEvent.click(f.getByRole("button", { name: "Envoyer une facture d’exemple (synthétique)" }))
+      await settle()
+      return form()
     }
+    const said = () => within(form()).getByRole("status").textContent
 
-    it("sends the four fields with the CSRF header, says the run finished, and reads the workflows again", async () => {
+    it("sends the four fields with the CSRF header, keeps what it said, and reads the runs again", async () => {
       serve(invoiceHost(() => ({ status: 201, body: { outcome: "admitted", admission_id: 3, runs_finished: 1 } })))
-      await open("workflows")
-      const reads = () => calls.filter((c) => c.path === "/api/v1/workflows/tache-par-facture").length
-      await screen.findByRole("article", { name: "tache-par-facture" })
-      const before = reads()
-      const card = await fill()
-      expect(await within(card).findByText("Facture admise : 1 exécution terminée. Sa tâche est dans Tâches.")).toBeTruthy()
+      await open("workflows/tache-par-facture")
+      const runs = () => calls.filter((c) => c.path.startsWith("/api/v1/runs?workflow=tache-par-facture")).length
+      await fill()
+      expect(said()).toBe("Facture admise : 1 exécution terminée. Sa tâche est dans Travail. Ouvrir Travail")
+      expect(within(form()).getByRole("link", { name: "Ouvrir Travail" }).getAttribute("href")).toBe("#taches")
       const post = calls.find((c) => c.method === "POST")!
       expect(JSON.parse(post.body!)).toEqual({ reference: "F-2026-001", supplier: "EDF", amount_cents: 8250, issued_on: "2026-12-01" })
       expect(post.headers["x-assistant-request"]).toBe("1")
-      await waitFor(() => expect(reads()).toBeGreaterThan(before))
+      // Switching to its runs and back keeps the form and what it said.
+      fireEvent.click(screen.getByRole("tab", { name: "Exécutions" }))
       await settle()
-      // Reading the workflows again keeps the card, its form and what the form said.
-      const after = screen.getByRole("article", { name: "tache-par-facture" })
-      expect(within(after).getByText("Facture admise : 1 exécution terminée. Sa tâche est dans Tâches.")).toBeTruthy()
-      expect(within(after).getByText("Activé : il tourne à chaque facture d’exemple envoyée ci-dessous.")).toBeTruthy()
-      expect(screen.getByRole("article", { name: "demo-releve-matin" }).querySelector("form")).toBeNull()
+      expect(runs()).toBeGreaterThan(0)
+      fireEvent.click(screen.getByRole("tab", { name: "Workflow" }))
+      expect(said()).toMatch(/^Facture admise : 1 exécution terminée/)
+      expect(screen.getByText("Activé : il tourne à chaque facture d’exemple envoyée ci-dessous.")).toBeTruthy()
     })
 
     it.each([
-      ["admitted", 2, "Facture admise : 2 exécutions terminées. Leurs tâches sont dans Tâches."],
+      ["admitted", 2, "Facture admise : 2 exécutions terminées. Leurs tâches sont dans Travail. Ouvrir Travail"],
       ["admitted", 0, "Facture admise, mais son exécution n’a pas pu tourner : renvoyez la même facture pour la relancer."],
       ["duplicate", 0, "Cette facture a déjà été envoyée : rien de nouveau."],
-      ["duplicate", 1, "Cette facture a déjà été envoyée ; 1 exécution restée en attente est maintenant terminée. Les tâches créées sont dans Tâches."],
+      ["duplicate", 1, "Cette facture a déjà été envoyée ; 1 exécution restée en attente est maintenant terminée. Les tâches créées sont dans Travail. Ouvrir Travail"],
     ])("says what a %s invoice with %i finished run(s) did", async (outcome, runs, text) => {
       serve(invoiceHost(() => ({ status: outcome === "admitted" ? 201 : 200, body: { outcome, admission_id: 3, runs_finished: runs } })))
-      await open("workflows")
-      const card = await fill()
-      expect(await within(card).findByText(text)).toBeTruthy()
+      await open("workflows/tache-par-facture")
+      await fill()
+      await waitFor(() => expect(said()).toBe(text))
     })
 
     it("does not read an answer without its count of finished runs", async () => {
       serve(invoiceHost(() => ({ status: 201, body: { outcome: "admitted", admission_id: 3 } })))
-      await open("workflows")
-      const card = await fill()
-      expect(await within(card).findByText(/résultat inconnu/)).toBeTruthy()
+      await open("workflows/tache-par-facture")
+      await fill()
+      expect(said()).toMatch(/résultat inconnu/)
     })
 
     it("names each field the server refused", async () => {
       serve(invoiceHost(() => ({ status: 422, problem: "invalid", errors: [{ code: "invalid_invoice", path: "amount_cents", message: "between 1 and 100000000 cents" }] })))
-      await open("workflows")
-      const card = await fill()
-      expect(await within(card).findByText(/un champ est hors limites \(Montant : between 1 and 100000000 cents\)/)).toBeTruthy()
+      await open("workflows/tache-par-facture")
+      await fill()
+      expect(said()).toMatch(/un champ est hors limites \(Montant : between 1 and 100000000 cents\)/)
     })
 
     it("says a lost answer is unknown and that sending it again does not count it twice", async () => {
       serve(invoiceHost(() => ({ status: 504, raw: "" })))
-      await open("workflows")
-      const card = await fill()
-      expect(await within(card).findByText(/résultat inconnu ; renvoyer la même facture ne la compte pas deux fois/)).toBeTruthy()
+      await open("workflows/tache-par-facture")
+      await fill()
+      expect(said()).toMatch(/résultat inconnu ; renvoyer la même facture ne la compte pas deux fois/)
       expect(calls.filter((c) => c.method === "POST").length).toBe(1)
     })
 
@@ -662,53 +761,64 @@ describe("engine host", () => {
         first = false
         return reply
       }))
-      await open("workflows")
-      const card = await fill()
-      expect(await within(card).findByText("Cette facture a déjà été envoyée : rien de nouveau.")).toBeTruthy()
-      fireEvent.click(within(card).getByRole("button", { name: "Envoyer une facture d’exemple (synthétique)" }))
-      expect(await within(card).findByText(/cette référence a déjà été envoyée avec d’autres valeurs/)).toBeTruthy()
+      await open("workflows/tache-par-facture")
+      await fill()
+      expect(said()).toBe("Cette facture a déjà été envoyée : rien de nouveau.")
+      fireEvent.click(within(form()).getByRole("button", { name: "Envoyer une facture d’exemple (synthétique)" }))
+      await settle()
+      expect(said()).toMatch(/cette référence a déjà été envoyée avec d’autres valeurs/)
+    })
+
+    it("offers the form only on a workflow that takes sample invoices", async () => {
+      serve(invoiceHost(() => ({ status: 500 })))
+      await open("workflows/demo-releve-matin")
+      expect(await screen.findByRole("heading", { level: 1, name: "demo-releve-matin" })).toBeTruthy()
+      expect(form()).toBeNull()
     })
   })
 
-  it("shows each workflow's sentence and graph, each opening its own history", async () => {
+  it("lists the workflows as an overview, each opening its own page with its graph, and back", async () => {
     serve(engineHost({ paired: true }))
     await open("workflows")
-    const matin = await screen.findByRole("article", { name: "demo-releve-matin" })
-    expect(within(matin).getByText("Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.")).toBeTruthy()
-    expect(within(matin).getByText("Activé, aucune exécution automatique pour l’instant.")).toBeTruthy()
-    const graph = within(matin).getByRole("list", { name: "Graphe de demo-releve-matin" })
-    expect(within(graph).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      "Déclencheurdemo.reading@1", "↓ outputmorning_checkmorning = dates.hour(now) < 12",
+    const list = await screen.findByRole("list", { name: "Workflows actifs" })
+    const rows = within(list).getAllByRole("link")
+    expect(rows.map((a) => [a.getAttribute("data-workflow-id"), a.getAttribute("href")])).toEqual([
+      ["demo-releve-weekend", "#workflows/demo-releve-weekend"], ["demo-releve-matin", "#workflows/demo-releve-matin"],
     ])
-    const weekend = screen.getByRole("article", { name: "demo-releve-weekend" })
-    expect(within(weekend).getByText(/weekend = dates.weekday\(now\) >= 5/, { selector: "p" })).toBeTruthy()
-    expect(screen.queryByText("Pas encore branché sur le moteur")).toBeNull()
+    expect(within(rows[1]).getByText("Quand demo.reading@1 arrive")).toBeTruthy()
+    expect(within(rows[1]).getByText("Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.")).toBeTruthy()
+    // The last run of each, one page of one run, no graph and no history spread over the overview.
+    await waitFor(() => expect(within(rows[1]).getByText("Réussie")).toBeTruthy())
+    expect(screen.queryByRole("list", { name: /Graphe de/ })).toBeNull()
+    expect(calls.filter((c) => c.path.startsWith("/api/v1/workflows/"))).toEqual([])
+    await act(async () => { location.hash = "workflows/demo-releve-matin"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
+    await settle()
+    expect(screen.getByRole("heading", { level: 1, name: "demo-releve-matin" })).toBeTruthy()
+    expect(screen.getByText("Activé, aucune exécution automatique pour l’instant.")).toBeTruthy()
+    const graph = screen.getByRole("list", { name: "Graphe de demo-releve-matin" })
+    expect(within(graph).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "1Déclencheurdemo.reading@1", "2Sortiemorning = dates.hour(now) < 12morning_check",
+    ])
+    const back = document.querySelector('[data-action="workflow-back"]')!
+    expect([back.textContent, back.getAttribute("href")]).toEqual(["Workflows", "#workflows"])
+    expect(calls.every((c) => c.method === "GET" || c.path === "/api/v1/pair/exchange")).toBe(true)
+  })
 
-    fireEvent.click(within(matin).getByRole("button", { name: "Historique de demo-releve-matin" }))
+  it("shows a workflow's own runs, each opening its path, outputs and effects", async () => {
+    serve(engineHost({ paired: true }))
+    await open("workflows/demo-releve-matin")
+    fireEvent.click(await screen.findByRole("tab", { name: "Exécutions" }))
     const history = await screen.findByRole("region", { name: "Historique de demo-releve-matin" })
+    const open1 = await within(history).findByRole("button", { name: /Réussie/ })
+    expect(open1.getAttribute("aria-expanded")).toBe("false")
+    fireEvent.click(open1)
     const entry = await within(history).findByRole("article", { name: "Exécution event:1:demo-releve-matin" })
-    expect(within(entry).getByText("Réussie")).toBeTruthy()
     expect(within(entry).getByText("morning_check")).toBeTruthy()
-    expect(within(entry).getByText("morning")).toBeTruthy()
     expect(within(entry).getByText("true")).toBeTruthy()
     expect(within(entry).getByText("Aucun effet : rien n’est sorti de l’assistant.")).toBeTruthy()
-    expect(within(history).queryByText(/envoy/i)).toBeNull()
     expect(within(history).queryByText("weekend_check")).toBeNull()
-
-    fireEvent.click(within(weekend).getByRole("button", { name: "Historique de demo-releve-weekend" }))
-    const other = await screen.findByRole("region", { name: "Historique de demo-releve-weekend" })
-    expect(await within(other).findByText("weekend_check")).toBeTruthy()
-    expect(within(other).getByText("false")).toBeTruthy()
-    expect(within(other).queryByText("morning_check")).toBeNull()
-    expect(screen.queryByRole("region", { name: "Historique de demo-releve-matin" })).toBeNull()
-    // Read with the cookie only, the run id escaped in its path.
-    expect(calls.every((c) => c.method === "GET" || c.path === "/api/v1/pair/exchange")).toBe(true)
-    expect(calls.every((c) => !("authorization" in c.headers))).toBe(true)
     expect(calls.some((c) => c.path === "/api/v1/runs/event%3A1%3Ademo-releve-matin")).toBe(true)
-    // One page of the 20 newest runs, and no note when there are no more.
-    expect(calls.filter((c) => c.path.startsWith("/api/v1/runs?")).map((c) => c.path)).toEqual([
-      "/api/v1/runs?workflow=demo-releve-matin&limit=20", "/api/v1/runs?workflow=demo-releve-weekend&limit=20",
-    ])
+    expect(calls.filter((c) => c.path.startsWith("/api/v1/runs?")).map((c) => c.path)).toEqual(["/api/v1/runs?workflow=demo-releve-matin&limit=20"])
     expect(screen.queryByText(/d’autres existent/)).toBeNull()
   })
 
@@ -719,28 +829,26 @@ describe("engine host", () => {
       if (c.path.startsWith("/api/v1/runs?workflow=")) return { ...r!, body: { ...(r!.body as object), next_cursor: "7" } }
       return r
     })
-    await open("workflows")
-    const matin = await screen.findByRole("article", { name: "demo-releve-matin" })
-    fireEvent.click(within(matin).getByRole("button", { name: "Historique de demo-releve-matin" }))
-    const history = await screen.findByRole("region", { name: "Historique de demo-releve-matin" })
-    expect(await within(history).findByText("Les 20 dernières exécutions, d’autres existent.")).toBeTruthy()
-    expect(calls.filter((c) => c.path.startsWith("/api/v1/runs?")).map((c) => c.path)).toEqual(["/api/v1/runs?workflow=demo-releve-matin&limit=20"])
+    await open("workflows/demo-releve-matin")
+    fireEvent.click(await screen.findByRole("tab", { name: "Exécutions" }))
+    expect(await screen.findByText("Les 20 dernières exécutions, d’autres existent.")).toBeTruthy()
   })
 
-  it("says an active version's definition is unreadable rather than that there is none", async () => {
+  it("says an active version's definition is unreadable rather than that there is none, and a missing workflow as such", async () => {
     const host = engineHost({ paired: true })
     serve((c) => {
       const r = host(c)
       const strip = (w: Record<string, unknown>) => { const { sentence: _, graph: __, ...rest } = w; return rest }
-      if (c.path.startsWith("/api/v1/workflows?")) return { status: 200, body: { items: WORKFLOWS.map(strip), watermark: 0 } }
-      if (c.path.startsWith("/api/v1/workflows/")) return { ...r!, body: strip(r!.body as Record<string, unknown>) }
+      if (c.path.startsWith("/api/v1/workflows/")) return r && r.status === 200 ? { ...r, body: strip(r.body as Record<string, unknown>) } : r
       return r
     })
-    await open("workflows")
-    const matin = await screen.findByRole("article", { name: "demo-releve-matin" })
-    expect(within(matin).getByText("La définition de la version active est illisible : rien à montrer.")).toBeTruthy()
+    await open("workflows/demo-releve-matin")
+    expect(await screen.findByText("La définition de la version active est illisible : rien à montrer.")).toBeTruthy()
     expect(screen.queryByText(/Aucune version active/)).toBeNull()
-    expect(within(matin).queryByRole("list", { name: "Graphe de demo-releve-matin" })).toBeNull()
+    expect(screen.queryByRole("list", { name: "Graphe de demo-releve-matin" })).toBeNull()
+    await act(async () => { location.hash = "workflows/inconnu"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
+    await settle()
+    expect(screen.getByRole("alert").textContent).toBe("Le moteur n’a pas de workflow « inconnu ».")
   })
 
   it("shows a proposal card whole: sentence, definition as additions, no rights, eight binding digits", async () => {
@@ -777,6 +885,9 @@ describe("engine host", () => {
       expect(posts[0].headers["content-type"]).toBe("application/json")
       expect("authorization" in posts[0].headers).toBe(false)
       await waitFor(() => expect(reads()).toBeGreaterThan(before))
+      // Only an activation links the workflow it activated.
+      const link = screen.queryByRole("link", { name: "Ouvrir le workflow" })
+      expect(link?.getAttribute("href") ?? null).toBe(option === "approve" ? "#workflows/matin" : null)
     })
   }
 

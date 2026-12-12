@@ -8,11 +8,15 @@
 //! - **Owner**: the paired browser cookie only (a bearer gets `403 owner_only`); every non-`GET`
 //!   also needs `X-Assistant-Request: 1` (`403 csrf`) and an `Origin` equal to an allowed origin
 //!   (`403 origin`), a missing `Origin` included.
+//! - **Source**: the home's webhook source token alone (never the bearer or the cookie), its own
+//!   request budget per client address; served only on a loopback listener without a public
+//!   origin ([`events`]).
 //!
 //! Pairing codes are minted only by the local `assistant pair` command; no route mints one.
 
 mod browser;
 mod conversations;
+mod events;
 mod handlers;
 mod limit;
 mod mail_intake;
@@ -48,6 +52,7 @@ pub enum Class {
     Public,
     Read,
     Owner,
+    Source,
 }
 
 /// One mounted route: method, axum path and class.
@@ -118,6 +123,9 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
+    route("POST", "/api/v1/events", Class::Source),
+    route("GET", "/api/v1/sources/webhook", Class::Read),
+    route("POST", "/api/v1/sources/webhook/stop", Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
     route("GET", "/api/v1/personas/{persona}/models", Class::Read),
@@ -190,6 +198,10 @@ pub struct HostState {
     owner_turns: handlers::OwnerTurns,
     /// The inbound mail intake `serve` runs, when configured.
     mail_intake: Option<crate::mail_intake::IntakeInfo>,
+    /// `POST /api/v1/events` is served: a loopback listener and no public origin.
+    events_eligible: bool,
+    /// The webhook source's request budget per client address, apart from the public routes'.
+    events_limit: Arc<limit::RateLimit>,
 }
 
 impl HostState {
@@ -216,6 +228,8 @@ impl HostState {
             conversations: None,
             owner_turns: Default::default(),
             mail_intake: None,
+            events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
+            events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
         })
     }
 
@@ -234,6 +248,7 @@ impl HostState {
     /// Replace the public request budget (tests).
     pub fn with_public_budget(mut self, budget: u32, window: Duration) -> Self {
         self.public_limit = Arc::new(limit::RateLimit::new(budget, window));
+        self.events_limit = Arc::new(limit::RateLimit::new(budget, window));
         self
     }
 }
@@ -280,6 +295,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/workflows/{id}/definition") => get(handlers::workflow_definition),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
+        ("POST", "/api/v1/events") => post(events::submit),
+        ("GET", "/api/v1/sources/webhook") => get(events::status),
+        ("POST", "/api/v1/sources/webhook/stop") => post(events::stop),
         ("GET", "/api/v1/personas") => get(conversations::personas),
         ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),
         ("GET", "/api/v1/personas/{persona}/models") => get(conversations::models),
@@ -314,6 +332,7 @@ pub fn router(state: HostState) -> Router {
             Class::Public => handler.route_layer(from_fn_with_state(state.clone(), public)),
             Class::Read => handler.route_layer(from_fn_with_state(state.clone(), read)),
             Class::Owner => handler.route_layer(from_fn_with_state(state.clone(), owner)),
+            Class::Source => handler.route_layer(from_fn_with_state(state.clone(), source)),
         };
         let declared = Method::from_bytes(route.method.as_bytes()).expect("a valid method");
         match paths.iter_mut().find(|(path, ..)| *path == route.path) {
@@ -376,6 +395,14 @@ fn client(request: &Request) -> Option<IpAddr> {
 
 async fn public(State(state): State<HostState>, request: Request, next: Next) -> Response {
     match state.public_limit.admit(client(&request), Instant::now()) {
+        Ok(()) => next.run(request).await,
+        Err(retry_after) => problem::rate_limited(retry_after),
+    }
+}
+
+/// The webhook source's budget; its credential is the handler's to check, against the engine.
+async fn source(State(state): State<HostState>, request: Request, next: Next) -> Response {
+    match state.events_limit.admit(client(&request), Instant::now()) {
         Ok(()) => next.run(request).await,
         Err(retry_after) => problem::rate_limited(retry_after),
     }

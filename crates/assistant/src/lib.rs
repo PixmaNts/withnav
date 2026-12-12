@@ -44,6 +44,7 @@ pub mod personas;
 pub mod profile;
 pub mod telegram;
 pub mod web;
+pub mod webhook;
 
 pub use dirs::AssistantDirs;
 pub use host::{Assistant, HostError, ObservationKind, Reply};

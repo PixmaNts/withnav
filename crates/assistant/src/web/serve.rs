@@ -94,6 +94,9 @@ pub async fn serve(
     // driven after each such write commits and at start, in a task of their own, so a task write
     // never waits on a step.
     let owner_done = tokio::spawn(engine.clone().run_owner_done());
+    // The runs the webhook source's events started, stored by their admission: driven after each
+    // admission commits and at start, never inside the request that sent the event.
+    let webhook = tokio::spawn(engine.clone().run_webhook());
     let missions = tokio::spawn(personas.run_missions(engine));
     let intake = intake.map(|intake| {
         eprintln!("mail intake: polling the configured folder (read only)");
@@ -106,6 +109,7 @@ pub async fn serve(
     let stop_drain = startup_drain.abort_handle();
     let stop_clock = clock.abort_handle();
     let stop_owner_done = owner_done.abort_handle();
+    let stop_webhook = webhook.abort_handle();
     let url = config
         .public_origin
         .clone()
@@ -123,6 +127,7 @@ pub async fn serve(
         stop_drain.abort();
         stop_clock.abort();
         stop_owner_done.abort();
+        stop_webhook.abort();
         // An open event stream ends only with its session: closing them first lets the
         // listener drain instead of waiting on the browsers.
         personas.close().await;

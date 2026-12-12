@@ -46,6 +46,11 @@ enum Commands {
     /// a home that already holds other data and is not marked as a demo home, and while `serve`
     /// runs on that home.
     SeedDemo,
+    /// The home's webhook source. Offline only: refused while `serve` holds the home.
+    Webhook {
+        #[command(subcommand)]
+        command: WebhookCommand,
+    },
     /// Start the session service, check the persona definitions and roots, print where it keeps
     /// its data, and stop.
     Health,
@@ -59,6 +64,27 @@ enum Commands {
         /// Give up after this many seconds.
         #[arg(long, default_value_t = 600)]
         timeout_secs: u64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum WebhookCommand {
+    /// Provision the home's one webhook source for a new workflow: a 256-bit token is written to
+    /// a new private file, never printed; engine.db keeps only its SHA-256, the generation and
+    /// the target. No event is admitted until the owner approves that workflow, subscribed to
+    /// `webhook.wake@1` at this source and generation. Prints the source, never the token.
+    Provision {
+        /// The id of the new workflow the source wakes; it must not exist yet.
+        #[arg(long)]
+        workflow: String,
+        /// The new file the token is written to, readable by the user alone; outside the
+        /// assistant's folders, the personas' roots and any Git checkout.
+        #[arg(long)]
+        token_file: PathBuf,
+        /// Replace the provisioned source: a new generation and token; the old token and any
+        /// approval of the old generation admit nothing more.
+        #[arg(long)]
+        replace: bool,
     },
 }
 
@@ -100,6 +126,20 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 .home
                 .ok_or_else(|| anyhow::anyhow!("seed-demo requires an explicit --home"))?;
             let report = assistant::demo_home::seed(dirs(Some(home))?).await?;
+            println!("{}", serde_json::to_string(&report)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Webhook {
+            command:
+                WebhookCommand::Provision {
+                    workflow,
+                    token_file,
+                    replace,
+                },
+        } => {
+            let report =
+                assistant::webhook::provision(dirs(cli.home)?, &workflow, &token_file, replace)
+                    .await?;
             println!("{}", serde_json::to_string(&report)?);
             Ok(ExitCode::SUCCESS)
         }

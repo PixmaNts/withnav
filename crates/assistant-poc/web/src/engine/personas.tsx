@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
 import { ArrowCounterClockwiseIcon, ChatsCircleIcon, CheckCircleIcon, ClockCountdownIcon, FileTextIcon, InfoIcon, LockSimpleIcon, PlugsConnectedIcon, WarningIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { HttpError, type SessionListEntry } from "@withnav/chat"
@@ -126,7 +126,9 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
     <div className="p-6"><Callout tone="bad" title="Personas illisibles"><p className="m-0 [overflow-wrap:anywhere]">{roster.error}</p></Callout></div>
   )
   const ids = roster.ids
-  const picked = ids.includes(arg) ? arg : ids.includes(DEFAULT_PERSONA) ? DEFAULT_PERSONA : ids[0]
+  // « #personas/<id> », or « #personas/<id>/outils » to open that persona at its rights, as the conversation's tool count links.
+  const [wanted, place] = arg.split("/")
+  const picked = ids.includes(wanted) ? wanted : ids.includes(DEFAULT_PERSONA) ? DEFAULT_PERSONA : ids[0]
   return (
     <div className="@container flex min-h-full flex-[1_0_auto]">
       <div className="flex min-w-0 flex-1 @max-[40rem]:flex-col">
@@ -137,7 +139,7 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
           {ids.map((id) => <RosterItem key={id} id={id} current={id === picked} />)}
           <p className="m-0 px-2 pt-3 text-meta text-muted-foreground @max-[40rem]:hidden">Chaque persona est un fichier de définition. Cette version ne crée ni ne supprime de persona.</p>
         </nav>
-        {picked ? <Editor key={picked} persona={picked} onUnauthorized={onUnauthorized} /> : (
+        {picked ? <Editor key={picked} persona={picked} atRights={wanted === picked && place === "outils"} onUnauthorized={onUnauthorized} /> : (
           <div className="p-6 text-muted-foreground">Aucun persona servi par l’assistant.</div>
         )}
       </div>
@@ -195,10 +197,23 @@ const ROLE_HINT = "Le contrat du persona : le premier message système de ses no
 /** Which section a refused field belongs to: `/tools/files` to the rights, `/role` to the identity… */
 const sectionOf = (field: string) => field.split("/").filter(Boolean)[0] ?? ""
 
-function Editor({ persona, onUnauthorized }: { persona: string; onUnauthorized: () => void }) {
+function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRights?: boolean; onUnauthorized: () => void }) {
   useStoreVersion()
   useMemoryVersion()
   const e = store.get(persona)
+  // Opened at its rights: once the definition is shown, scroll to « Droits (outils) » and give it the keyboard focus,
+  // once per arrival; a plain visit to the persona moves nothing.
+  const ready = e?.status === "ready"
+  const brought = useRef(false)
+  useEffect(() => {
+    if (!atRights) { brought.current = false; return }
+    if (!ready || brought.current) return
+    const heading = document.getElementById("pz-h-rights")
+    if (!heading) return
+    brought.current = true
+    heading.scrollIntoView?.({ block: "start" })
+    heading.focus({ preventScroll: true })
+  }, [atRights, ready])
   const [models, setModels] = useState<{ name: string; gateway?: string; provider_group?: string }[] | null>(null)
   const [conversations, setConversations] = useState<SessionListEntry[] | null>(null)
   useEffect(() => {
@@ -306,7 +321,7 @@ function Editor({ persona, onUnauthorized }: { persona: string; onUnauthorized: 
         <ModelField view={view} value={draft.model} models={models} invalid={invalid === "model"} onChange={(model) => edit((d) => ({ ...d, model }))} />
       </Section>
 
-      <Section id="pz-h-rights" title="Droits (outils)" invalid={invalid === "tools" || invalid === "access" || invalid === "mcp"}
+      <Section id="pz-h-rights" focusable title="Droits (outils)" invalid={invalid === "tools" || invalid === "access" || invalid === "mcp"}
         aside={<RightsCount view={view} draft={draft} />}>
         <p className="m-0 text-meta text-muted-foreground">Une case cochée veut dire que <strong className="font-medium text-foreground">le persona peut utiliser l’outil</strong>. Un outil qui agit peut encore vous demander votre accord, par une carte dans la conversation.</p>
         <div className="flex flex-wrap gap-x-4.5 gap-y-2 text-meta text-muted-foreground">
@@ -410,11 +425,11 @@ function NoticeView({ notice, file, onReread }: { notice: Notice | null; file: s
   )
 }
 
-function Section({ id, title, aside, invalid, children }: { id: string; title: string; aside?: ReactNode; invalid?: boolean; children: ReactNode }) {
+function Section({ id, title, aside, invalid, focusable, children }: { id: string; title: string; aside?: ReactNode; invalid?: boolean; focusable?: boolean; children: ReactNode }) {
   return (
     <section aria-labelledby={id} data-invalid={invalid || undefined} className="flex flex-col gap-3 border-t py-5.5">
       <div className="flex flex-wrap items-baseline gap-2.5">
-        <h2 id={id} className={cn("m-0 text-lead font-semibold", invalid && "text-destructive")}>{title}</h2>
+        <h2 id={id} tabIndex={focusable ? -1 : undefined} className={cn("m-0 text-lead font-semibold", invalid && "text-destructive")}>{title}</h2>
         {aside && <span className="ml-auto text-meta text-muted-foreground">{aside}</span>}
       </div>
       {children}

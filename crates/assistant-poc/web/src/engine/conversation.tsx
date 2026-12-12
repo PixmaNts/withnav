@@ -14,7 +14,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { readArg, useHashArg } from "../app"
-import { assistantSessionClient, getMemory, listPersonas, personaTools, type GrantedTool, type PersonaTools } from "./conversation-client"
+import { assistantSessionClient, getDefinition, getMemory, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
 import type { EngineCard, EngineTask } from "./api"
 import { createdIn, delegationsIn, linkedWork, type CardsById, type Delegation, type Linked } from "./linked-work"
 import { getCard, type CardChoice } from "./api"
@@ -541,27 +541,39 @@ function usePersonaTools(persona: string, conversation: string | null, revision:
   return read
 }
 
-const STATE_FR: Record<string, string> = { ready: "prêt", starting: "démarrage", failed: "en échec", disabled: "désactivé", not_declared: "non déclaré" }
-
 /**
- * One grant's line: for an MCP grant its server, the tool there (« Tout le serveur » for a whole server) and the
- * server's state. A field the host left out is left out of the line, never written as "undefined".
+ * How many tools `persona` is granted, as Personas counts them: one per native or MCP tool, and for a server granted
+ * whole the tools it has. Those come from the open conversation's live offer (the names under `mcp__<server>__`) or,
+ * with no live session, from one read of the definition, which lists what each server offers; a server whose tools
+ * cannot be read counts as one and makes the count a lower bound.
  */
-export function toolDetail(t: GrantedTool): string {
-  if (t.kind === "native") return "outil natif"
-  if (t.kind !== "mcp" && t.kind !== "mcp_server") return t.kind ? `autre (${t.kind})` : "autre"
-  const state = t.server_state ? STATE_FR[t.server_state] ?? t.server_state : null
-  const what = t.kind === "mcp_server" ? "Tout le serveur" : t.tool
-  return [t.server, what, state].filter((x): x is string => !!x).join(" · ")
+export function countTools(body: PersonaTools, servers: DefinitionServer[] | null): { n: number; atLeast: boolean } {
+  const live = body.conversation?.live ? body.conversation.advertised : null
+  let n = 0, atLeast = false
+  for (const t of body.tools) {
+    if (t.kind !== "mcp_server") { n++; continue }
+    const offered = live ? live.filter((a) => a.startsWith(`${t.name}__`)).length
+      : servers?.find((x) => x.id === t.server)?.offered?.length ?? null
+    if (offered === null) { n++; atLeast = true } else n += offered
+  }
+  return { n, atLeast }
 }
 
-/** What the panel says of the open conversation's offer, when it has no list to show. */
-function offerNote(body: PersonaTools): string | null {
-  const offer = body.conversation
-  if (!offer) return "Aucune conversation ouverte : ouvrez-en une pour voir les outils offerts à son modèle."
-  if (!offer.live || !offer.advertised) return "Conversation arrêtée : son modèle ne se voit offrir aucun outil tant qu’elle ne reprend pas."
-  if (offer.advertised.length === 0) return "Cette conversation n’offre aucun outil à son modèle."
-  return null
+/** The definition's MCP servers, read once per grants read, only when a server is granted whole and no live offer names its tools. */
+function useWholeServers(persona: string, body: PersonaTools | null, onUnauthorized: () => void): DefinitionServer[] | null | "reading" {
+  const needed = !!body && !body.conversation?.live && body.tools.some((t) => t.kind === "mcp_server")
+  const [servers, setServers] = useState<{ for: PersonaTools; list: DefinitionServer[] | null } | null>(null)
+  useEffect(() => {
+    if (!needed || !body) return
+    let live = true
+    getDefinition(persona, onUnauthorized).then(
+      (v) => { if (live) setServers({ for: body, list: v.mcp?.servers ?? null }) },
+      () => { if (live) setServers({ for: body, list: null }) },
+    )
+    return () => { live = false }
+  }, [needed, body, persona, onUnauthorized])
+  if (!needed) return null
+  return servers?.for === body ? servers.list : "reading"
 }
 
 /** The persona of the thread: model, folder and tools, read-only; nothing here grants or removes a tool. */
@@ -593,44 +605,36 @@ function useMemorySummary(persona: string, conversation: string | null, onUnauth
 function PersonaSection({ persona, conversation, model, tools, onUnauthorized }: { persona: string; conversation: string | null; model: string | null; tools: ToolsRead; onUnauthorized: () => void }) {
   const { body, error } = tools
   const memory = useMemorySummary(persona, conversation, onUnauthorized)
-  const granted = `Outils accordés à ${nameOf(persona)}`
-  const offered = "Offerts par cette conversation"
-  const note = body && offerNote(body)
+  const servers = useWholeServers(persona, body, onUnauthorized)
+  const count = body && servers !== "reading" ? countTools(body, servers) : null
   return (
-    <section aria-label={`Outils de ${nameOf(persona)}`} className="flex flex-col gap-2">
+    <section aria-label={`Persona ${nameOf(persona)}`} className="flex flex-col gap-2">
       <h2 className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Persona</h2>
       <dl className="m-0 flex flex-col gap-1">
         <dt className="text-muted-foreground">Modèle</dt><dd className="m-0 mb-1 font-mono [overflow-wrap:anywhere]">{model ?? "choisi à l’envoi"}</dd>
         <dt className="text-muted-foreground">Dossier de travail</dt><dd className="m-0 mb-1 font-mono [overflow-wrap:anywhere]">{body?.root ?? "…"}</dd>
+        <dt className="text-muted-foreground">Outils</dt>
+        <dd className="m-0 mb-1" data-section="tools-summary">
+          {count ? (
+            <a href={`#personas/${encodeURIComponent(persona)}/outils`} data-action="persona-tools" className="text-info no-underline hover:underline"
+              aria-label={`${toolsFr(count)} : voir les droits de ${nameOf(persona)} dans Personas`}>
+              {toolsFr(count)}
+            </a>
+          ) : error ? <span className="text-destructive">illisibles</span> : <span className="text-muted-foreground">…</span>}
+        </dd>
         {memory && <><dt className="text-muted-foreground">Mémoire</dt><dd className="m-0" data-section="memory-summary">{memory}</dd></>}
       </dl>
       {memory?.startsWith("activée ·") && <p className="m-0 text-muted-foreground">Cette conversation garde la mémoire qu’elle avait à sa construction.</p>}
-      {error && <p className="m-0 text-destructive">Les outils n’ont pas pu être lus : {error}</p>}
-      <h3 className="m-0 font-medium">{granted}</h3>
-      {!error && !body && <p className="m-0 text-muted-foreground">Lecture…</p>}
-      {body && body.tools.length === 0 && <p className="m-0 text-muted-foreground">Aucun outil : {nameOf(persona)} répond en texte seulement.</p>}
-      {body && body.tools.length > 0 && (
-        <ul aria-label={granted} className="m-0 flex list-none flex-col gap-1 p-0">
-          {body.tools.map((t) => <li key={t.name} className="flex flex-col"><code className="font-mono [overflow-wrap:anywhere]">{t.name}</code><span className="text-muted-foreground">{toolDetail(t)}</span></li>)}
-        </ul>
-      )}
-      {body && (
-        <>
-          <h3 className="m-0 font-medium">{offered}</h3>
-          {note ? <p className="m-0 text-muted-foreground">{note}</p> : (
-            <ul aria-label={offered} className="m-0 flex list-none flex-col gap-1 p-0">
-              {body.conversation?.advertised?.map((name) => <li key={name}><code className="font-mono">{name}</code></li>)}
-            </ul>
-          )}
-        </>
-      )}
-      <p className="m-0 text-muted-foreground">En lecture seule : chaque appel reste vérifié quand il s’exécute.</p>
       <a href={`#personas/${encodeURIComponent(persona)}`} className="inline-flex items-center gap-1 self-start text-info no-underline hover:underline">
         Modifier {nameOf(persona)} dans Personas<ArrowRightIcon aria-hidden className="size-3.5" />
       </a>
     </section>
   )
 }
+
+/** « aucun outil », « 1 outil », « 17 outils », « au moins 3 outils ». */
+const toolsFr = ({ n, atLeast }: { n: number; atLeast: boolean }) =>
+  `${atLeast ? "au moins " : ""}${n === 0 ? "aucun outil" : `${n} outil${n > 1 ? "s" : ""}`}`
 
 function Empty({ id, persona, loading }: { id: string | null; persona: string; loading: boolean }) {
   if (id) return loading ? <div className="muted" style={{ margin: "auto" }}>Lecture de la conversation…</div> : null

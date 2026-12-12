@@ -150,6 +150,10 @@ const TOOLS: Record<string, { persona: string; root: string; tools: unknown[] }>
     // A whole server with no state reported.
     { name: "mcp__wiki", kind: "mcp_server", server: "wiki" }] },
 }
+/** What each server offers, as the Shopper's definition reads it: `null` for one that cannot be reached. */
+const SERVERS = [{ id: "searxng", declared: true, state: "ready", granted: ["searxng_web_search"], whole: false, offered: ["searxng_web_search", "searxng_news"] },
+  { id: "docs", declared: true, state: "failed", granted: [], whole: true, offered: null },
+  { id: "wiki", declared: true, state: null, granted: [], whole: true, offered: ["page", "search", "recent"] }]
 /** What each conversation's model is offered now, as the host serves it: `null` for a stopped one. */
 const OFFERS: Record<string, string[] | null> = { c1: ["skill"], c2: null, s1: null, s3: [] }
 
@@ -171,6 +175,7 @@ function conversationHost(host = engineHost({ paired: true }), opts: { hold?: bo
       if (!(id in OFFERS) || !lists[persona].some((r) => (r as { id: string }).id === id) && !/^[cs]3$/.test(id)) return { status: 404, problem: "not_found" }
       return { status: 200, body: { ...TOOLS[persona], conversation: { id, live: OFFERS[id] !== null, advertised: OFFERS[id] } } }
     }
+    if (rest === "/definition") return { status: 200, body: { mcp: { servers: persona === "shopper" ? SERVERS : [] } } }
     if (rest === "/models") return { status: 200, body: MODELS }
     if (rest === "/conversations" && c.method === "GET") return { status: 200, body: { sessions: lists[persona] } }
     if (rest === "/conversations" && c.method === "POST") return { status: 200, body: { session_id: persona === "shopper" ? "s3" : "c3", actor_state: "idle" } }
@@ -434,71 +439,105 @@ describe("engine host", () => {
     expect(calls.some((c) => c.path.startsWith("/api/v1/personas/shopper/conversations/c3"))).toBe(false)
   })
 
+  const summary = (panel: HTMLElement) => panel.querySelector<HTMLElement>('[data-section="tools-summary"]')!
+  const countLink = (panel: HTMLElement) => panel.querySelector<HTMLAnchorElement>('[data-action="persona-tools"]')
+
   it.each([
-    ["a stopped", "conversation/shopper/s1", "/api/v1/personas/shopper/tools?conversation=s1", "Conversation arrêtée : son modèle ne se voit offrir aucun outil tant qu’elle ne reprend pas."],
-    ["no", "conversation/shopper", "/api/v1/personas/shopper/tools", "Aucune conversation ouverte : ouvrez-en une pour voir les outils offerts à son modèle."],
-  ])("shows a persona's granted tools read-only with %s conversation, and no live offer, with no session call", async (_, hash, path, note) => {
+    ["a stopped", "conversation/shopper/s1", "/api/v1/personas/shopper/tools?conversation=s1"],
+    ["no", "conversation/shopper", "/api/v1/personas/shopper/tools"],
+  ])("counts a persona's tools in one row linking to its rights, with %s conversation, whole servers by what they offer", async (_, hash, path) => {
     serve(conversationHost())
     await open(hash)
-    await settle()
-    // The context beside the thread shows them without a click.
-    const panel = await screen.findByRole("region", { name: "Outils de Shopper" })
-    expect(await within(panel).findByText("mcp__searxng__searxng_web_search")).toBeTruthy()
-    expect(within(panel).getByText("searxng · searxng_web_search · prêt")).toBeTruthy()
-    // Whole servers read « Tout le serveur », and a field the host left out is never written "undefined".
-    expect(within(panel).getByText("mcp__docs")).toBeTruthy()
-    expect(within(panel).getByText("docs · Tout le serveur · en échec")).toBeTruthy()
-    expect(within(panel).getByText("wiki · Tout le serveur")).toBeTruthy()
-    expect(panel.textContent).not.toMatch(/undefined|null/)
-    expect(within(panel).queryAllByRole("button")).toEqual([])
-    expect(within(panel).getByRole("link", { name: "Modifier Shopper dans Personas" }).getAttribute("href")).toBe("#personas/shopper")
-    expect(within(panel).getByRole("heading", { name: "Outils accordés à Shopper" })).toBeTruthy()
-    expect(within(panel).getByText("Dossier de travail")).toBeTruthy()
+    const panel = await screen.findByRole("region", { name: "Persona Shopper" })
+    // One MCP tool, docs whole but unreachable (one, a lower bound), wiki whole with its three tools.
+    await waitFor(() => expect(countLink(panel)?.textContent).toBe("au moins 5 outils"))
+    expect(countLink(panel)!.getAttribute("href")).toBe("#personas/shopper/outils")
+    expect(summary(panel).previousElementSibling?.textContent).toBe("Outils")
+    // No list of tool names, no per-tool details, a single link to the editor besides the count.
+    expect(panel.textContent).not.toMatch(/mcp__|outil natif|Tout le serveur|Offerts par|undefined|null/)
+    expect(panel.querySelectorAll("ul")).toHaveLength(0)
+    expect(within(panel).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["#personas/shopper/outils", "#personas/shopper"])
     expect(within(panel).getByText("/home/o/.assistant/shopper")).toBeTruthy()
-    expect(within(panel).getByRole("heading", { name: "Offerts par cette conversation" })).toBeTruthy()
-    expect(await within(panel).findByText(note)).toBeTruthy()
-    expect(within(panel).queryByText(/pas encore disponible/)).toBeNull()
-    // Reading them is a GET of the persona's tools: nothing is resumed or changed.
-    expect(calls.some((c) => c.method === "GET" && c.path === path)).toBe(true)
+    // Reads only: the grants, and the definition once for the whole servers.
+    expect(calls.some((c) => c.path === path)).toBe(true)
+    expect(calls.filter((c) => c.path === "/api/v1/personas/shopper/definition")).toHaveLength(1)
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
-  it("refreshes an open Tools panel when the conversation's tools change and when it stops", async () => {
+  it("counts a live conversation's whole servers from its own offer, without reading the definition", async () => {
+    const before = OFFERS.s1
+    OFFERS.s1 = ["mcp__searxng__searxng_web_search", "mcp__wiki__page", "mcp__wiki__search", "mcp__docs__read"]
+    try {
+      serve(conversationHost())
+      await open("conversation/shopper/s1")
+      const panel = await screen.findByRole("region", { name: "Persona Shopper" })
+      await waitFor(() => expect(countLink(panel)?.textContent).toBe("4 outils"))
+      expect(calls.some((c) => c.path.endsWith("/definition"))).toBe(false)
+    } finally { OFFERS.s1 = before }
+  })
+
+  it("counts natives one by one, singular and none, and says when the grants cannot be read", async () => {
+    const before = TOOLS.coordinator.tools
+    try {
+      serve(conversationHost())
+      await open("conversation/coordinator/c1")
+      const panel = await screen.findByRole("region", { name: "Persona Coordinateur" })
+      // The grants, not the narrower live offer (skill only).
+      await waitFor(() => expect(countLink(panel)?.textContent).toBe("2 outils"))
+      expect(calls.some((c) => c.path.endsWith("/definition"))).toBe(false)
+      cleanup()
+      TOOLS.coordinator.tools = [before[0]]
+      await open("conversation/coordinator/c1")
+      await waitFor(() => expect(countLink(screen.getByRole("region", { name: "Persona Coordinateur" }))?.textContent).toBe("1 outil"))
+      cleanup()
+      TOOLS.coordinator.tools = []
+      await open("conversation/coordinator/c1")
+      await waitFor(() => expect(countLink(screen.getByRole("region", { name: "Persona Coordinateur" }))?.textContent).toBe("aucun outil"))
+      cleanup()
+      const host = conversationHost()
+      serve((c) => (c.path.startsWith("/api/v1/personas/coordinator/tools") ? { status: 500, problem: "internal" } : host(c)))
+      await open("conversation/coordinator/c1")
+      const broken = screen.getByRole("region", { name: "Persona Coordinateur" })
+      await waitFor(() => expect(summary(broken).textContent).toBe("illisibles"))
+      expect(countLink(broken)).toBeNull()
+    } finally { TOOLS.coordinator.tools = before }
+  })
+
+  it("updates the count when the conversation's tools change, and keeps it when it stops", async () => {
+    const before = TOOLS.coordinator.tools
     serve(conversationHost(engineHost({ paired: true }), { hold: true }))
     await open("conversation/coordinator/c1")
     expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
-    const panel = await screen.findByRole("region", { name: "Outils de Coordinateur" })
-    const offered = await within(panel).findByRole("list", { name: "Offerts par cette conversation" })
-    expect(within(offered).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["skill"])
-    const tools = () => calls.filter((c) => c.path === "/api/v1/personas/coordinator/tools?conversation=c1").length
-    const read = tools()
+    const panel = await screen.findByRole("region", { name: "Persona Coordinateur" })
+    await waitFor(() => expect(countLink(panel)?.textContent).toBe("2 outils"))
     try {
-      OFFERS.c1 = []
-      await act(async () => { pushHeld!(frame(5, "command.result", { operation_id: "o1", name: "mcp_tools", ok: true, data: { removed: ["skill"] } })) })
-      expect(await within(panel).findByText("Cette conversation n’offre aucun outil à son modèle.")).toBeTruthy()
+      TOOLS.coordinator.tools = [...before, { name: "tasks_read", kind: "native" }]
+      await act(async () => { pushHeld!(frame(5, "command.result", { operation_id: "o1", name: "mcp_tools", ok: true, data: { added: ["tasks_read"] } })) })
+      await waitFor(() => expect(countLink(panel)?.textContent).toBe("3 outils"))
       OFFERS.c1 = null
       await act(async () => { pushHeld!(frame(6, "session.end", { reason: "stopped" })) })
-      expect(await within(panel).findByText("Conversation arrêtée : son modèle ne se voit offrir aucun outil tant qu’elle ne reprend pas.")).toBeTruthy()
+      await settle()
+      expect(countLink(panel)?.textContent).toBe("3 outils")
     } finally {
       OFFERS.c1 = ["skill"]
+      TOOLS.coordinator.tools = before
     }
-    expect(tools()).toBeGreaterThanOrEqual(read + 2)
-    // The panel stayed open, and only reads were made.
-    expect(screen.getByRole("region", { name: "Outils de Coordinateur" })).toBeTruthy()
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
-  it("shows what a live conversation offers its model, apart from the grants", async () => {
-    serve(conversationHost())
-    await open("conversation/coordinator/c1")
+  it("follows the count to the persona's rights in Personas, keeping the conversation in the history", async () => {
+    // Personas' editor is tested on its own: here its definition read is refused, once the count is shown.
+    let left = false
+    const host = conversationHost()
+    serve((c) => (left && c.path.endsWith("/definition") ? { status: 404, problem: "not_found" } : host(c)))
+    await open("conversation/shopper/s1")
+    const panel = await screen.findByRole("region", { name: "Persona Shopper" })
+    const link = await waitFor(() => { const a = countLink(panel); expect(a?.textContent).toBe("au moins 5 outils"); return a! })
+    left = true
+    await act(async () => { location.hash = link.getAttribute("href")!.slice(1); window.dispatchEvent(new HashChangeEvent("hashchange")) })
     await settle()
-    const panel = await screen.findByRole("region", { name: "Outils de Coordinateur" })
-    const offered = await within(panel).findByRole("list", { name: "Offerts par cette conversation" })
-    expect(within(offered).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["skill"])
-    const granted = within(panel).getByRole("list", { name: "Outils accordés à Coordinateur" })
-    expect(within(granted).getAllByRole("listitem").map((li) => li.querySelector("code")?.textContent)).toEqual(["skill", "task_create"])
-    expect(calls.some((c) => c.path === "/api/v1/personas/coordinator/tools?conversation=c1")).toBe(true)
-    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+    expect(location.hash).toBe("#personas/shopper/outils")
+    expect(within(screen.getByRole("navigation", { name: "Personas" })).getByRole("link", { name: /Shopper/ }).getAttribute("aria-current")).toBe("page")
   })
 
   it("links the work a conversation created through its own tool results, with its state read from the engine", async () => {

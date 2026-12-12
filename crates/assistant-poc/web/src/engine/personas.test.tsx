@@ -558,6 +558,41 @@ describe("Personas", () => {
   })
 })
 
+describe("Personas opened at a persona's rights", () => {
+  const rights = () => document.getElementById("pz-h-rights")
+  const original = Element.prototype.scrollIntoView
+  afterEach(() => { Element.prototype.scrollIntoView = original })
+
+  it("scrolls to and focuses « Droits (outils) » once the definition is read, on a cold load of #personas/<id>/outils", async () => {
+    const scrolled: Element[] = []
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    host()
+    await open("personas/shopper/outils")
+    await waitFor(() => expect(document.activeElement).toBe(rights()))
+    expect(rights()!.textContent).toBe("Droits (outils)")
+    expect(scrolled.filter((el) => el === rights())).toHaveLength(1)
+    expect(within(screen.getByRole("navigation", { name: "Personas" })).getByRole("link", { name: /Shopper/ }).getAttribute("aria-current")).toBe("page")
+    // Later edits never pull the focus back.
+    fireEvent.change(screen.getByLabelText("Description courte"), { target: { value: "Autre" } })
+    ;(document.querySelector<HTMLElement>("#pz-model") ?? document.body).focus()
+    await settle()
+    expect(document.activeElement).not.toBe(rights())
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+  })
+
+  it("moves nothing on a plain visit, and brings the rights of the persona the link names", async () => {
+    Element.prototype.scrollIntoView = () => {}
+    host()
+    await open("personas/shopper")
+    await waitFor(() => expect(rights()).toBeTruthy())
+    expect(document.activeElement).not.toBe(rights())
+    await act(async () => { location.hash = "personas/coordinator/outils"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
+    await settle()
+    await waitFor(() => expect(document.activeElement).toBe(rights()))
+    expect(within(screen.getByRole("navigation", { name: "Personas" })).getByRole("link", { name: /Coordinateur/ }).getAttribute("aria-current")).toBe("page")
+  })
+})
+
 describe("Personas memory", () => {
   const memory = () => document.querySelector<HTMLElement>('[data-section="memory"]')!
   const listed = () => [...memory().querySelectorAll("[data-fact-id]")].map((li) => li.getAttribute("data-fact-id"))

@@ -3447,3 +3447,196 @@ async fn the_tools_show_what_a_live_conversation_offers() {
     assert_problem(refused, StatusCode::BAD_REQUEST, "malformed").await;
     host.personas.close().await;
 }
+
+/// A host serving the Coordinator and the Shopper, the Shopper's search server declared and
+/// ready, whose services read their grants from `grants`.
+async fn unattended_host(mcp: &MockServer, grants: Arc<Revocable>) -> Host {
+    let model = support::scripted_model().await;
+    let base = model.uri();
+    let host = Host::serving_with(
+        model,
+        &base,
+        &[Persona::Coordinator, Persona::Shopper],
+        Some(support::declaration(mcp)),
+        None,
+        false,
+        move |_| grants as Arc<dyn PersonaGrants>,
+    )
+    .await;
+    host.personas
+        .service(Persona::Shopper)
+        .unwrap()
+        .wait_for_mcp()
+        .await;
+    host
+}
+
+impl Host {
+    /// A workflow run's call of `tool` for `persona`, with `text` as its argument.
+    async fn call_unattended(
+        &self,
+        persona: Persona,
+        tool: assistant::persona_host::GrantedMcpTool<'_>,
+        text: &str,
+    ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
+    {
+        let arguments = json!({"text": text}).as_object().unwrap().clone();
+        self.personas
+            .call_mcp_tool(
+                &persona,
+                "run:test",
+                tool,
+                arguments,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+    }
+
+    /// Saves a rule with `effect` on `wire` for the Shopper's root; returns its id.
+    fn shopper_rule(&self, wire: &str, effect: withnav_harness::permission::rules::Effect) -> i64 {
+        use withnav_harness::permission::rules::{RuleOrigin, RuleScope};
+        withnav_harness::permission::store::PermissionStore::open(&self.dirs.data_dir)
+            .unwrap()
+            .add(
+                wire,
+                "*",
+                effect,
+                RuleScope::Project(self.personas.workspace(Persona::Shopper).to_path_buf()),
+                RuleOrigin::Manual,
+            )
+            .unwrap()
+            .id
+    }
+
+    fn revoke_rule(&self, id: i64) {
+        assert!(
+            withnav_harness::permission::store::PermissionStore::open(&self.dirs.data_dir)
+                .unwrap()
+                .revoke(id)
+                .unwrap()
+        );
+    }
+}
+
+const SEARCH_TOOL: assistant::persona_host::GrantedMcpTool<'static> =
+    assistant::persona_host::GrantedMcpTool {
+        server: "searxng",
+        tool: support::SEARCH,
+        wire: support::SEARCH_WIRE,
+    };
+
+// Given the Shopper granted the search tool of its ready server, and no conversation
+// When a workflow run calls it with no permission rule, under an `ask` rule, under a `deny`
+//   rule, then under a written `allow` rule
+// Then only the last call reaches the server, once, with the exact arguments, and returns the
+//   server's structured content; each other is refused before any request: as needing someone
+//   to allow it, or as denied
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_mcp_call_runs_only_on_a_written_allow_rule() {
+    use withnav_harness::mcp::DirectOutcome;
+    use withnav_harness::permission::rules::Effect;
+    use withnav_harness::session::UnattendedRefusal;
+    let mcp = support::mcp_server().await;
+    let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
+    let none = host
+        .call_unattended(Persona::Shopper, SEARCH_TOOL, "lamp")
+        .await;
+    assert!(
+        matches!(none, Err(UnattendedRefusal::NotAllowed(_))),
+        "{none:?}"
+    );
+    let ask = host.shopper_rule(support::SEARCH_WIRE, Effect::Ask);
+    let asked = host
+        .call_unattended(Persona::Shopper, SEARCH_TOOL, "lamp")
+        .await;
+    assert!(
+        matches!(asked, Err(UnattendedRefusal::NotAllowed(_))),
+        "{asked:?}"
+    );
+    host.revoke_rule(ask);
+    let deny = host.shopper_rule(support::SEARCH_WIRE, Effect::Deny);
+    let denied = host
+        .call_unattended(Persona::Shopper, SEARCH_TOOL, "lamp")
+        .await;
+    assert!(
+        matches!(denied, Err(UnattendedRefusal::Denied(_))),
+        "{denied:?}"
+    );
+    host.revoke_rule(deny);
+    assert!(support::calls(&mcp).await.is_empty());
+
+    host.shopper_rule(support::SEARCH_WIRE, Effect::Allow);
+    let answered = host
+        .call_unattended(Persona::Shopper, SEARCH_TOOL, "lamp")
+        .await;
+    assert_eq!(
+        answered,
+        Ok(DirectOutcome::Answered {
+            structured: Some(json!({"tool": support::SEARCH, "text": "lamp"})),
+            is_error: false,
+            omitted: None,
+        })
+    );
+    assert_eq!(
+        support::calls_with_arguments(&mcp).await,
+        [(support::SEARCH.to_owned(), json!({"text": "lamp"}))]
+    );
+    host.personas.close().await;
+}
+
+// Given the Shopper's search tool allowed by a written rule
+// When a workflow run names a tool of its server nobody is granted (allowed by a rule too), a
+//   wire name that is not the tool's, another server, a persona without that server, and then
+//   the search tool once its grant is revoked
+// Then each is refused before any request, and the server never receives a call
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_mcp_call_outside_the_personas_grants_sends_nothing() {
+    use assistant::persona_host::GrantedMcpTool;
+    use withnav_harness::permission::rules::Effect;
+    use withnav_harness::session::UnattendedRefusal;
+    let mcp = support::mcp_server().await;
+    let grants = Arc::new(Revocable::default());
+    let host = unattended_host(&mcp, grants.clone()).await;
+    host.shopper_rule(support::SEARCH_WIRE, Effect::Allow);
+    host.shopper_rule(support::SIBLING_WIRE, Effect::Allow);
+    let sibling = GrantedMcpTool {
+        server: "searxng",
+        tool: support::SIBLING,
+        wire: support::SIBLING_WIRE,
+    };
+    let misnamed = GrantedMcpTool {
+        wire: support::SIBLING_WIRE,
+        ..SEARCH_TOOL
+    };
+    let elsewhere = GrantedMcpTool {
+        server: "other",
+        ..SEARCH_TOOL
+    };
+    for (persona, tool) in [
+        (Persona::Shopper, sibling),
+        (Persona::Shopper, misnamed),
+        (Persona::Shopper, elsewhere),
+        (Persona::Coordinator, SEARCH_TOOL),
+    ] {
+        let refused = host.call_unattended(persona.clone(), tool, "lamp").await;
+        assert!(
+            matches!(
+                refused,
+                Err(UnattendedRefusal::NotAdmitted
+                    | UnattendedRefusal::OutsideCeiling
+                    | UnattendedRefusal::Gated(_))
+            ),
+            "{persona:?} {tool:?}: {refused:?}"
+        );
+    }
+    grants.0.lock().unwrap().insert(support::SEARCH_WIRE.into());
+    let revoked = host
+        .call_unattended(Persona::Shopper, SEARCH_TOOL, "lamp")
+        .await;
+    assert!(
+        matches!(revoked, Err(UnattendedRefusal::Gated(_))),
+        "{revoked:?}"
+    );
+    assert!(support::calls(&mcp).await.is_empty());
+    host.personas.close().await;
+}

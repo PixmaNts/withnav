@@ -76,7 +76,10 @@ pub async fn mcp_server_listing(
                         changed = true;
                     }
                     let text = body["params"]["arguments"]["text"].as_str().unwrap_or("");
-                    json!({"content": [{"type": "text", "text": format!("{RESULT} {text}")}]})
+                    json!({
+                        "content": [{"type": "text", "text": format!("{RESULT} {text}")}],
+                        "structuredContent": {"tool": body["params"]["name"], "text": text}
+                    })
                 }
                 _ => {
                     return ResponseTemplate::new(200).set_body_json(json!({
@@ -104,6 +107,22 @@ pub async fn mcp_server_listing(
 /// The `persona-mcp.json` declaring `server` as the `searxng` server.
 pub fn declaration(server: &MockServer) -> Value {
     json!({"searxng": {"type": "http", "url": format!("{}/mcp", server.uri())}})
+}
+
+/// The `tools/call` requests the server received, as `(tool name, arguments)`.
+pub async fn calls_with_arguments(server: &MockServer) -> Vec<(String, Value)> {
+    server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| serde_json::from_slice::<Value>(&r.body).ok())
+        .filter(|body| body["method"] == "tools/call")
+        .map(|body| {
+            let name = body["params"]["name"].as_str().unwrap_or("").to_owned();
+            (name, body["params"]["arguments"].clone())
+        })
+        .collect()
 }
 
 /// The `tools/call` requests the server received, by tool name.

@@ -119,6 +119,15 @@ pub(crate) const LIVE: Option<GrantsOf> = None;
 /// Makes a persona service's grants of the roster it starts with.
 type GrantsOf = fn(Arc<Roster>) -> Arc<dyn PersonaGrants>;
 
+/// An MCP tool as a persona is granted it: its server, its name on that server and its wire
+/// name (`mcp__<server>__<tool>`). All three must name the same admitted tool.
+#[derive(Debug, Clone, Copy)]
+pub struct GrantedMcpTool<'a> {
+    pub server: &'a str,
+    pub tool: &'a str,
+    pub wire: &'a str,
+}
+
 /// The four conversational personas, each with its own running session service.
 pub struct PersonaHost {
     core: Arc<HostCore>,
@@ -479,6 +488,38 @@ impl PersonaHost {
             permission: end.permission,
             tools_started: end.tools_started,
         })
+    }
+
+    /// Calls `tool`, granted to `persona`, once with `arguments`, outside any conversation, for
+    /// `requester` (a workflow run): through
+    /// `persona`'s own service, its admitted servers, its current tool ceiling and live grants,
+    /// and the permission rules of its root and agent, approved only by a written `allow` rule
+    /// ([`Service::call_mcp_unattended`]). `Err` means nothing was sent; a persona this host
+    /// does not serve has no tool to call.
+    pub async fn call_mcp_tool(
+        &self,
+        persona: &Persona,
+        requester: &str,
+        tool: GrantedMcpTool<'_>,
+        arguments: serde_json::Map<String, serde_json::Value>,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
+    {
+        use withnav_harness::session::{UnattendedCall, UnattendedRefusal};
+        let (Some(service), Some(root)) = (self.service(persona), self.core.roots.get(persona))
+        else {
+            return Err(UnattendedRefusal::NotAdmitted);
+        };
+        let call = UnattendedCall {
+            workspace: root,
+            agent: persona.id(),
+            requester,
+            server: tool.server,
+            tool: tool.tool,
+            wire: tool.wire,
+            arguments,
+        };
+        service.call_mcp_unattended(call, cancel).await
     }
 
     fn service_of(&self, persona: &Persona) -> Result<&Service, HostError> {

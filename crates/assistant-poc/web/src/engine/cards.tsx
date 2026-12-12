@@ -3,8 +3,9 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, clockAt, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type AgentAsk, type CardChoice, type EngineCard, type McpCall } from "./api"
+import { EngineError, activatable, agentAsks, clockAt, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type AgentAsk, type CardChoice, type EngineCard, type McpCall } from "./api"
 import { PersonaMark } from "./workflow-canvas"
+import { taskHref } from "./task-words"
 
 /**
  * The owner's cards, as Aujourd'hui and a conversation's card sheet both show and answer them: one view, one answer
@@ -110,6 +111,31 @@ function ClockRequest({ card }: { card: EngineCard }) {
   )
 }
 
+/** What a start on the owner's completion of one task does and does not do; shown before activation and on the workflow. */
+export const OWNER_DONE_LIMITS = "Une seule exécution, quand vous faites passer cette tâche de « À faire » à « Fait », par le bouton Terminer ou en déplaçant sa carte, depuis cette révision. Toute modification de la tâche avant cela rend la règle caduque, et la rouvrir ne la réarme pas. Si le workflow est désactivé ou son persona en pause au moment où vous la terminez, l’occasion est perdue : elle n’est pas rattrapée. Il n’y a pas de commande pour annuler cette attente. Ce déclencheur ne transmet pas le contenu de la tâche et ne donne aucun droit de la lire."
+
+/** The task link of a workflow started on its completion: its exact id, opening the task where the owner reads it. */
+export function OwnerDoneTask({ task, revision }: { task: string; revision: number }) {
+  return <>
+    la tâche <a data-owner-done-task={task} href={taskHref(task)} className="font-mono text-info underline underline-offset-2 [overflow-wrap:anywhere]">{task}</a>{" "}
+    (révision <span data-owner-done-revision className="font-mono">{revision}</span>)
+  </>
+}
+
+/** Which task a workflow would wait for, as its definition writes it, or why the page cannot say. */
+function OwnerDoneRequest({ card }: { card: EngineCard }) {
+  const binding = card.change && ownerDoneBinding(card.change.definition)
+  if (binding === undefined) return null
+  if (binding === null) return <p data-owner-done-check="unreadable" className="m-0 text-meta text-destructive">Tâche attendue illisible : cette page ne peut pas dire quelle tâche lancerait ce workflow, ni activer cette carte.</p>
+  return (
+    <section data-section="card-owner-done" aria-label="Départ quand vous terminez une tâche" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Départ quand vous terminez une tâche</p>
+      <p className="m-0">Une fois, quand vous terminez <OwnerDoneTask task={binding.task_id} revision={binding.revision} />.</p>
+      <p className="m-0 text-meta text-muted-foreground">{OWNER_DONE_LIMITS}</p>
+    </section>
+  )
+}
+
 /** The persona steps a change card would activate, or why the page cannot show them. */
 function AgentRequest({ card }: { card: EngineCard }) {
   if (!card.change) return null
@@ -171,6 +197,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <Additions text={change.definition} />
           <p className="m-0">Droits demandés : {rightsFr(change)}</p>
           <ClockRequest card={card} />
+          <OwnerDoneRequest card={card} />
           <ToolRequest card={card} />
           <AgentRequest card={card} />
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
@@ -206,7 +233,9 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
     const answered = await answerCard(card, choice)
     if (answered.state === "approved" && card.change) {
       const at = clockAt(card.change.definition)
-      return { text: at ? `${name} est activé : il tournera une fois, à ${at}.` : subscribesToInvoices(card.change.definition)
+      const done = ownerDoneBinding(card.change.definition)
+      return { text: at ? `${name} est activé : il tournera une fois, à ${at}.`
+        : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : subscribesToInvoices(card.change.definition)
         ? `${name} est activé : il tournera à chaque facture d’exemple envoyée depuis Workflows.`
         : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow: card.change.target_id }
     }

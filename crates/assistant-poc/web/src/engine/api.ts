@@ -292,6 +292,21 @@ export function clockAt(definition: string): string | null | undefined {
   return clocks.length === 1 && typeof at === "string" && at.trim() ? at : null
 }
 
+/**
+ * The task and revision of a definition subscribed to `kanban.owner_done@1`: undefined without such a subscription,
+ * null when it has one the page cannot read (no exact task id, no whole revision, or more than one).
+ */
+export function ownerDoneBinding(definition: string): { task_id: string; revision: number } | null | undefined {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return undefined }
+  const subscribe = isObject(parsed) && Array.isArray(parsed.subscribe) ? parsed.subscribe : []
+  const found = subscribe.filter((s) => isObject(s) && s.event === OWNER_DONE_KIND)
+  if (!found.length) return undefined
+  const one = found[0]
+  return found.length === 1 && isObject(one) && typeof one.task_id === "string" && one.task_id.trim() && Number.isSafeInteger(one.revision) && (one.revision as number) >= 0
+    ? { task_id: one.task_id, revision: one.revision as number } : null
+}
+
 export function subscribesToInvoices(definition: string): boolean {
   let parsed: unknown
   try { parsed = JSON.parse(definition) } catch { return false }
@@ -480,7 +495,7 @@ export function rightsCheck(c: EngineCard): RightsCheck {
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
   && c.change.base_version === undefined && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && clockAt(c.change.definition) !== null
+  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && clockAt(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
 
 /** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */
 export function agentsReadable(c: EngineCard) {
@@ -512,7 +527,16 @@ export type WorkflowItem = {
   failure_streak: number
   /** Its one clock instant, for a workflow subscribed to `clock.once@1`. */
   clock?: ClockWake
+  /** Its one task, for a workflow subscribed to `kanban.owner_done@1`. */
+  owner_done?: OwnerDoneWake
 }
+/**
+ * The task whose completion by the owner starts a workflow once, at the revision it had before. `pending`: still an
+ * ordinary task to do at that revision. `stale`: it changed without starting the workflow, which never will.
+ * `started`: its one run exists.
+ */
+export type OwnerDoneWake = { task_id: string; revision: number; state: string; run_id?: string; run_state?: string }
+export const OWNER_DONE_KIND = "kanban.owner_done@1"
 /**
  * When a clock workflow runs and where that stands. `at` is the instant as the approved version writes it, offset
  * included. `due`: the instant has passed and no run exists yet (the host catches up, or the workflow or its persona
@@ -570,6 +594,8 @@ function workflowItem(v: unknown): WorkflowItem | null {
     sentence: str(v.sentence), failure_streak: num(v.failure_streak) ?? 0,
     clock: isObject(v.clock) && typeof v.clock.at === "string" && typeof v.clock.state === "string"
       ? { at: v.clock.at, state: v.clock.state, run_id: str(v.clock.run_id), run_state: str(v.clock.run_state) } : undefined,
+    owner_done: isObject(v.owner_done) && typeof v.owner_done.task_id === "string" && Number.isSafeInteger(v.owner_done.revision) && typeof v.owner_done.state === "string"
+      ? { task_id: v.owner_done.task_id, revision: v.owner_done.revision as number, state: v.owner_done.state, run_id: str(v.owner_done.run_id), run_state: str(v.owner_done.run_state) } : undefined,
   }
 }
 

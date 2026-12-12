@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
-import { ArrowClockwiseIcon, ArrowRightIcon, CaretRightIcon, ChatCircleIcon, ClockIcon, CloudSlashIcon, FlowArrowIcon, LightningIcon, MinusIcon, PlusIcon } from "@phosphor-icons/react"
+import { ArrowClockwiseIcon, ArrowRightIcon, CaretRightIcon, ChatCircleIcon, CheckSquareIcon, ClockIcon, CloudSlashIcon, FlowArrowIcon, LightningIcon, MinusIcon, PlusIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
@@ -13,7 +13,7 @@ import {
   type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
-import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, McpCallFacts, TOOL_LIMITS } from "./cards"
+import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS } from "./cards"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import "./workflows.css"
@@ -109,7 +109,8 @@ const workflowHref = (id: string) => `#workflows/${encodeURIComponent(id)}`
 const coordinatorHref = (id: string) => `#conversation/coordinator?workflow=${encodeURIComponent(id)}`
 
 /** What starts a workflow, from its subscriptions. */
-const triggerFr = (w: WorkflowItem) => w.clock ? `Une fois, à ${w.clock.at}` : w.subscriptions.length === 0 ? "Aucun événement abonné"
+const triggerFr = (w: WorkflowItem) => w.clock ? `Une fois, à ${w.clock.at}`
+  : w.owner_done ? `Une fois, quand vous terminez la tâche ${w.owner_done.task_id} (révision ${w.owner_done.revision})` : w.subscriptions.length === 0 ? "Aucun événement abonné"
   : w.subscriptions.map((s) => `${s.kind}@${s.version}`).join(" · ")
 
 const takesInvoices = (w: WorkflowItem) =>
@@ -182,6 +183,24 @@ export function ClockStatus({ workflow: w, show }: { workflow: WorkflowItem; sho
             {clock.run_state && <Pill tone={runTone(clock.run_state)}>{RUN_STATE[clock.run_state] ?? clock.run_state}</Pill>}
             {clock.run_id && <button type="button" data-action="clock-run" data-run-id={clock.run_id} className="text-info underline underline-offset-2" onClick={() => show(clock.run_id!)}>Afficher l’exécution</button>}
           </> : <span>{clock.state} · {at}</span>}
+    </p>
+  )
+}
+
+/** Where a workflow waiting for the owner to finish one task stands, with its run when it exists. */
+export function OwnerDoneStatus({ workflow: w, show }: { workflow: WorkflowItem; show: (run: string) => void }) {
+  const done = w.owner_done!
+  const task = <OwnerDoneTask task={done.task_id} revision={done.revision} />
+  return (
+    <p data-owner-done-state={done.state} className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-meta [overflow-wrap:anywhere]">
+      <CheckSquareIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      {done.state === "pending" ? <span>En attente : partira une fois quand vous terminerez {task}.{w.state !== "enabled" && " Le workflow est désactivé : si vous la terminez maintenant, l’occasion sera perdue."}</span>
+        : done.state === "stale" ? <span>Caduc : {task} a changé sans lancer ce workflow. Il ne partira plus, même si vous la rouvrez.</span>
+          : done.state === "started" ? <>
+            <span>Parti une fois, quand vous avez terminé {task}</span>
+            {done.run_state && <Pill tone={runTone(done.run_state)}>{RUN_STATE[done.run_state] ?? done.run_state}</Pill>}
+            {done.run_id && <button type="button" data-action="owner-done-run" data-run-id={done.run_id} className="text-info underline underline-offset-2" onClick={() => show(done.run_id!)}>Afficher l’exécution</button>}
+          </> : <span>{done.state} · {task}</span>}
     </p>
   )
 }
@@ -271,7 +290,9 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
   const invoices = takesInvoices(w)
   const showRun = (id: string) => { setRunId(id); setView("canvas") }
   // A clock workflow changes on its own: read it, its runs and the shown run again until its one run has ended.
-  const live = !!w.clock && (w.clock.state !== "started" || !w.clock.run_state || UNFINISHED.includes(w.clock.run_state))
+  // A workflow waiting for the owner to finish a task changes the same way, until it is stale or its run has ended.
+  const wake = w.clock ?? (w.owner_done?.state === "stale" ? undefined : w.owner_done)
+  const live = !!wake && (wake.state !== "started" || !wake.run_state || UNFINISHED.includes(wake.run_state))
   // The tick reads the latest callbacks through a ref: the parent re-renders this page with new closures on its own
   // 30 s poll, and an interval restarted on each of those renders never fired (seen live on 2026-12-12).
   const reread = useRef(() => {})
@@ -294,6 +315,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
             </div>
             <p className="mt-1 mb-0 flex items-center gap-1.5 text-meta text-muted-foreground [overflow-wrap:anywhere]"><LightningIcon aria-hidden className="size-3.5 shrink-0" />{triggerFr(w)}</p>
             {w.clock && <ClockStatus workflow={w} show={showRun} />}
+            {w.owner_done && <OwnerDoneStatus workflow={w} show={showRun} />}
             {w.failure_streak > 0 && <p className="m-0 text-meta text-destructive">{w.failure_streak} échec(s) consécutif(s) ; au troisième, le workflow est invalidé.</p>}
           </div>
           <ChangeLink id={w.id} />
@@ -459,6 +481,11 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
                 <Facts rows={[["Instant", <time data-clock-at dateTime={w.clock.at} className="font-mono">{w.clock.at}</time>], ["Événement", "clock.once@1"]]} />
                 <ClockStatus workflow={w} show={(id) => onShowRun(id)} />
                 <p className="m-0 text-muted-foreground">{CLOCK_LIMITS}</p>
+              </div>
+              : node.kind === "trigger" && w.owner_done ? <div data-section="owner-done-settings" className="flex flex-col gap-2">
+                <Facts rows={[["Tâche", <OwnerDoneTask task={w.owner_done.task_id} revision={w.owner_done.revision} />], ["Événement", "kanban.owner_done@1"]]} />
+                <OwnerDoneStatus workflow={w} show={(id) => onShowRun(id)} />
+                <p className="m-0 text-muted-foreground">{OWNER_DONE_LIMITS}</p>
               </div>
               : node.kind === "trigger" ? <Facts rows={[["Événements", triggerFr(w)]]} />
               : ask ? <div data-section="agent-settings" className="flex flex-col gap-2">

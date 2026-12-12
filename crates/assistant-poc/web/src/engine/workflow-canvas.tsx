@@ -33,6 +33,7 @@ export function nodeTitle(node: GraphNode) {
 }
 
 export function nodeDescription(node: GraphNode, step: ObjectValue | undefined) {
+  if (node.kind === "trigger" && node.label.startsWith("kanban.owner_done@1")) return "Tâche : une seule exécution quand vous la terminez"
   if (node.kind === "trigger") return node.label.startsWith("clock.once@1") ? "Horloge : une seule exécution à cet instant"
     : node.label ? "Événement auquel le workflow est abonné" : "Ne démarre pas sur un événement"
   const question = objectValue(step?.[node.kind])?.question
@@ -91,7 +92,8 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
     return taken ? `Branche prise : ${branchWords(node.kind, taken)}` : "Branche non visible dans le chemin enregistré"
   }
   if (node.kind === "agent") return "Réponse enregistrée"
-  if (node.kind === "trigger") return node.label.startsWith("clock.once@1") ? "Instant atteint" : "Événement reçu"
+  if (node.kind === "trigger") return node.label.startsWith("clock.once@1") ? "Instant atteint"
+    : node.label.startsWith("kanban.owner_done@1") ? "Tâche terminée par vous" : "Événement reçu"
   return "Étape enregistrée"
 }
 

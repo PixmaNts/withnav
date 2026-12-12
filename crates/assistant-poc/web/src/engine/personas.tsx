@@ -488,6 +488,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   agentic: ["Agentique", "Questions, compétences, sous-agents"],
   web: ["Web", "Accès direct au réseau"],
   tasks: ["Tâches", "Le tableau des tâches du moteur"],
+  reminders: ["Rappels", "Lire, poser et arrêter des rappels pour vous"],
   workflows: ["Workflows", "Lire les workflows et exécutions, proposer un changement"],
   system: ["Système", "Les autres outils de l’assistant"],
 }
@@ -549,6 +550,7 @@ function GroupCard({ persona, group, value, invalid, onChange }: { persona: stri
         </ul>
       )}
       {group.id === "tasks" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Une tâche que {nameOf(persona)} crée porte son nom comme auteur. <code className="font-mono">task_create</code> ne lui est offert que dans vos conversations, et seulement avec l’accès Complet.</p>}
+      {group.id === "reminders" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Un rappel posé par {nameOf(persona)} vous prévient dans Aujourd’hui et dans sa conversation ; il ne réveille pas {nameOf(persona)} et ne lance rien. Il ne pose ou n’arrête un rappel que dans vos conversations, avec l’accès Complet, et seulement les siens ; quand une carte vous le demande, elle ne propose jamais « Toujours ».</p>}
       {state === "some" && group.whole_allowed && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Sélection : un outil ajouté plus tard à {name} ne sera pas accordé tant que vous ne le cochez pas. Cocher tous ses outils accorde le groupe entier.</p>}
       {value.whole && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Groupe entier : un outil ajouté plus tard à {name} sera accordé aussi. Décocher un outil passe le groupe en sélection.</p>}
       {group.tools.some((t) => !t.available) && group.id !== "web" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Les outils barrés ne s’accordent pas : {[...new Set(group.tools.filter((t) => !t.available).map((t) => reasonFr(t.reason)))].join(" ; ")}.</p>}

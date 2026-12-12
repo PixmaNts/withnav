@@ -31,6 +31,8 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
       { id: "web", whole: false, whole_allowed: false, tools: [tool("fetch", false, false, "fetch is never granted to a persona")], note: "fetch reaches any address… MCP" },
       // The task board may be granted to any persona, by command or whole; none holds it by default but the Coordinator.
       { id: "tasks", whole: coordinator, whole_allowed: true, tools: [tool("tasks_read", coordinator), tool("task_create", coordinator)] },
+      // Reminders: grantable to any persona, held by none until the owner ticks them.
+      { id: "reminders", whole: false, whole_allowed: true, tools: [tool("timers_read", false), tool("timer_create", false), tool("timer_cancel", false)] },
       { id: "workflows", whole: false, whole_allowed: coordinator, tools: coordinator ? [tool("workflows_read", true), tool("workflow_propose", false)] : [engineOnly("workflows_read")] },
       { id: "system", whole: false, whole_allowed: false, tools: [tool("todo", false), tool("bash", false, false, "bash is never granted to a persona")] },
     ],
@@ -186,6 +188,7 @@ describe("Personas", () => {
         { group: "agentic", whole: false, granted: [] },
         { group: "web", whole: false, granted: [] },
         { group: "tasks", whole: false, granted: [] },
+        { group: "reminders", whole: false, granted: [] },
         { group: "workflows", whole: false, granted: [] },
         { group: "system", whole: false, granted: [] },
       ],
@@ -302,6 +305,22 @@ describe("Personas", () => {
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
     expect(lastEdit().tools.find((g: { group: string }) => g.group === "tasks")).toEqual({ group: "tasks", whole: true, granted: [] })
+  })
+
+  it("lets the owner grant Rappels command by command, nothing granted by reading it", async () => {
+    host()
+    await open("personas/shopper")
+    const reminders = await screen.findByRole("group", { name: "Rappels" })
+    expect(within(reminders).getByText("Lire, poser et arrêter des rappels pour vous")).toBeTruthy()
+    expect(within(reminders).getByText(/il ne réveille pas Shopper et ne lance rien/)).toBeTruthy()
+    expect(within(reminders).getAllByRole("checkbox").map((b) => b.getAttribute("aria-checked"))).toEqual(["false", "false", "false", "false"])
+    expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
+    fireEvent.click(box(reminders, "timers_read"))
+    fireEvent.click(box(reminders, "timer_create"))
+    expect(within(reminders).getByText("Sélection · 2 sur 3")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(lastEdit().tools.find((g: { group: string }) => g.group === "reminders")).toEqual({ group: "reminders", whole: false, granted: ["timers_read", "timer_create"] })
   })
 
   it("promotes a native group to whole when its last missing tool is ticked, where the persona may hold it whole", async () => {

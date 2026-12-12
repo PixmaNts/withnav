@@ -227,6 +227,15 @@ describe("the event stream", () => {
     expect(data.payload).toEqual({ request_id: "r-workflow_propose", tool: "workflow_propose" })
   })
 
+  it.each(["timer_create", "timer_cancel"])("removes Always from a reminder write's card (%s), and keeps it on timers_read", async (tool) => {
+    const frames = [card(tool), { ...card("timers_read"), seq: 5 }].map((e) => `id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`).join("")
+    serve(() => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }))
+    const text = await (await client.events("c1", null, new AbortController().signal)).text()
+    const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)))
+    expect(data[0].payload).toEqual({ request_id: `r-${tool}`, tool })
+    expect(data[1].payload.always_label).toBe("Always (global): timers_read *")
+  })
+
   it("shows a file write's card as the server sent it: Always only where the server offered it", async () => {
     const offered = { ...card("write"), seq: 4 }
     const once = { seq: 5, kind: "permission.requested", payload: { request_id: "r-edit", tool: "edit" } }

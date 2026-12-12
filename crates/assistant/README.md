@@ -166,9 +166,7 @@ nav reserves or maps to another agent (`explore`, `librarian`, `review`, `oracle
 `vigie`, `lux`, `mousse`); the file must be a regular file, not a link. At most 16 personas run.
 An added persona gets its own root, conversations, memory and task assignment
 (`persona:<id>`), and is edited like the others. It may hold any tool a non-Coordinator persona
-may hold: never the workflow tools nor the introspection group. The host's
-`PersonaEditor::validate_new` and `PersonaEditor::create` check and write such a definition
-(never over an existing file) for an owner-approved proposal; no route creates one.
+may hold: never the workflow tools nor the introspection group.
 
 Each is an agent, defined by `config/personas/<persona>.md` in nav's agent file format (read by
 the harness's own parser), which the owner edits by hand (applied at the next start) or from the

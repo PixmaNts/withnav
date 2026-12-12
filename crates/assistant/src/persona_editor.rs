@@ -329,72 +329,6 @@ impl PersonaEditor {
             .unwrap_or_default()
     }
 
-    /// Checks `text` as the definition of a new persona `id`, as the host's start would read it:
-    /// the id ([`Persona::custom`]: valid, not built-in, not reserved, not taken), the file's
-    /// parse, the host's limit on personas, its root against every other persona's and the
-    /// assistant's folders, and its MCP grants against `persona-mcp.json`. Nothing is written.
-    /// The seam an owner-approved proposal goes through before [`Self::create`].
-    ///
-    /// # Errors
-    /// [`EditError::Invalid`] naming the field (`id`, `role`, `tools`, `root`, `mcp`…).
-    pub fn validate_new(&self, id: &str, text: &str) -> Result<(Persona, Definition), EditError> {
-        let persona = Persona::custom(id).map_err(|why| EditError::invalid("id", why))?;
-        let live = self.core.live.current();
-        let file = definition_file(&self.core.dirs.personas_dir, &persona);
-        if live.persona(id).is_some() || std::fs::symlink_metadata(&file).is_ok() {
-            return Err(EditError::invalid(
-                "id",
-                format!("a persona {id} already exists"),
-            ));
-        }
-        if live.personas().count() + 1 > crate::personas::MAX_PERSONAS {
-            return Err(EditError::invalid(
-                "id",
-                format!(
-                    "the assistant runs at most {} personas",
-                    crate::personas::MAX_PERSONAS
-                ),
-            ));
-        }
-        let definition = parse_definition(&persona, &file, text).map_err(field_error)?;
-        let mut roster = (*live).clone();
-        roster.replace(&persona, definition.clone());
-        roster
-            .check_roots_below(
-                &self.core.dirs,
-                &self.core.withnav,
-                self.core.boundary.as_deref(),
-            )
-            .map_err(field_error)?;
-        crate::persona_mcp::scope(
-            &self.core.dirs.config_dir,
-            &definition.mcp,
-            &definition.mcp_servers,
-        )
-        .map_err(|e| EditError::invalid("mcp", e.to_string()))?;
-        Ok((persona, definition))
-    }
-
-    /// Writes the definition of a new persona `id` once [`Self::validate_new`] accepts it,
-    /// never over an existing file. The persona runs, with its own service, conversations and
-    /// memory, from the host's next start; until then nothing of it is served. Only an owner's
-    /// approval may call this: no route creates a persona.
-    ///
-    /// # Errors
-    /// As [`Self::validate_new`], or a failed write (nothing is left behind).
-    pub async fn create(&self, id: &str, text: &str) -> Result<Persona, EditError> {
-        let _edits = self.core.edits.lock().await;
-        let (persona, _) = self.validate_new(id, text)?;
-        let file = definition_file(&self.core.dirs.personas_dir, &persona);
-        write_staged(&file, text.as_bytes(), true).map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => {
-                EditError::invalid("id", format!("a persona {id} already exists"))
-            }
-            _ => EditError::Io(e.to_string()),
-        })?;
-        Ok(persona)
-    }
-
     /// Checks `edit` as `persona`'s definition, writes it in place of the file, and installs
     /// it for the persona's next sessions; see the module documentation for what waits for a
     /// restart.
@@ -1005,12 +939,6 @@ fn digest(bytes: &[u8]) -> String {
 /// Replaces `file` with `bytes` through a private sibling renamed over it: a reader sees the
 /// old file or the new one, never a part, and a failure leaves the old one.
 fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_staged(file, bytes, false)
-}
-
-/// Writes `bytes` as `file` through a private sibling: renamed over an existing file, or, with
-/// `new`, linked in place so an existing file is never replaced (`AlreadyExists`).
-fn write_staged(file: &Path, bytes: &[u8], new: bool) -> std::io::Result<()> {
     use std::io::Write;
     let dir = file
         .parent()
@@ -1028,12 +956,7 @@ fn write_staged(file: &Path, bytes: &[u8], new: bool) -> std::io::Result<()> {
         let mut out = options.open(&staged)?;
         out.write_all(bytes)?;
         out.sync_all()?;
-        if new {
-            std::fs::hard_link(&staged, file)?;
-            std::fs::remove_file(&staged)?;
-        } else {
-            std::fs::rename(&staged, file)?;
-        }
+        std::fs::rename(&staged, file)?;
         #[cfg(unix)]
         std::fs::File::open(dir)?.sync_all()?;
         Ok(())

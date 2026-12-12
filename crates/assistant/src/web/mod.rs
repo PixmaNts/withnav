@@ -15,6 +15,7 @@ mod browser;
 mod conversations;
 mod handlers;
 mod limit;
+mod mail_intake;
 mod missions;
 mod page;
 mod persona_definition;
@@ -100,6 +101,7 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
     route("GET", "/api/v1/notices", Class::Read),
     route("POST", "/api/v1/notices/{id}/ack", Class::Owner),
+    route("GET", "/api/v1/mail/intake", Class::Owner),
     route("GET", "/api/v1/missions", Class::Read),
     route("POST", "/api/v1/missions", Class::Owner),
     route("POST", "/api/v1/missions/{id}/stop", Class::Owner),
@@ -175,6 +177,8 @@ pub struct HostState {
     /// The owner's conversations with the personas; `None` answers their routes
     /// `503 conversations_unavailable`.
     conversations: Option<Conversations>,
+    /// The inbound mail intake `serve` runs, when configured.
+    mail_intake: Option<crate::mail_intake::IntakeInfo>,
 }
 
 impl HostState {
@@ -199,12 +203,19 @@ impl HostState {
             secure_cookies: config.secure_cookies(),
             public_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             conversations: None,
+            mail_intake: None,
         })
     }
 
     /// Serve the owner's persona conversations from `conversations`.
     pub fn with_conversations(mut self, conversations: Conversations) -> Self {
         self.conversations = Some(conversations);
+        self
+    }
+
+    /// Report the inbound mail intake `info` at `GET /api/v1/mail/intake`.
+    pub fn with_mail_intake(mut self, info: crate::mail_intake::IntakeInfo) -> Self {
+        self.mail_intake = Some(info);
         self
     }
 
@@ -244,6 +255,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/timers/{id}/cancel") => post(timers::cancel),
         ("GET", "/api/v1/notices") => get(timers::notices),
         ("POST", "/api/v1/notices/{id}/ack") => post(timers::acknowledge),
+        ("GET", "/api/v1/mail/intake") => get(mail_intake::status),
         ("GET", "/api/v1/missions") => get(missions::list),
         ("POST", "/api/v1/missions") => post(missions::create),
         ("POST", "/api/v1/missions/{id}/stop") => post(missions::stop),

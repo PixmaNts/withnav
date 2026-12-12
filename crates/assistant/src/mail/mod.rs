@@ -1,4 +1,5 @@
-//! Read-only mail ingress. Polling has no durable side effects; the work store owns the cursor.
+//! Read-only mail ingress. Polling has no durable side effects; the engine's intake ledger
+//! (`crate::mail_intake`) owns the cursor, the dedup and the health.
 
 mod thunderbird;
 
@@ -44,9 +45,9 @@ pub enum MailError {
     Incomplete,
 }
 
-/// A batch can include already admitted messages. Deduplicate durably by source and message ID.
-/// Pass the entire batch to `WorkStore::admit`, which commits messages, their highest position,
-/// and checked health atomically. On a read error, call `WorkStore::source_failed` instead.
+/// A batch can include already recorded messages: the intake deduplicates durably by source and
+/// message id, and records a read error as the source's health instead of a batch
+/// (`crate::mail_intake::MailIntake::poll_once`).
 pub trait MailSource: Send + Sync {
     fn reconciliation_scope(&self) -> Option<String> {
         None

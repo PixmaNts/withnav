@@ -61,6 +61,10 @@ pub async fn serve(
     let telegram = personas
         .telegram(std::env::var(crate::telegram::TOKEN_ENV).ok())
         .map_err(anyhow::Error::msg)?;
+    // The inbound mail poller, only when config/mail-intake.json opts in; its reader starts
+    // now, its first poll once the listener is bound.
+    let intake = crate::mail_intake::MailIntake::from_config(&dirs.config_dir, &engine)
+        .map_err(anyhow::Error::msg)?;
     let conversations = Conversations::from_host(&personas);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
@@ -68,12 +72,19 @@ pub async fn serve(
         listen: listener.local_addr()?,
         public_origin,
     };
-    let state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
+    let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations);
+    if let Some(intake) = &intake {
+        state = state.with_mail_intake(intake.info());
+    }
     // A failed startup must not consume an update or start a billable persona turn.
     let timers = tokio::spawn(engine.clone().run_timers());
     let missions = tokio::spawn(personas.run_missions(engine));
+    let intake = intake.map(|intake| {
+        eprintln!("mail intake: polling the configured folder (read only)");
+        tokio::spawn(intake.run())
+    });
     let telegram = telegram.map(|channel| {
         eprintln!("Telegram: answering the owner's private chat");
         tokio::spawn(channel.run())
@@ -99,6 +110,9 @@ pub async fn serve(
     missions.abort();
     if let Some(telegram) = telegram {
         telegram.abort();
+    }
+    if let Some(intake) = intake {
+        intake.abort();
     }
     Ok(())
 }

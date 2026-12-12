@@ -1,0 +1,430 @@
+//! The inbound mail intake over synthetic mail only: the synthetic mailbox folder and a
+//! scripted reader, an engine on a clock the test moves, the owner's status route through the
+//! web host's router. Every directory is temporary; no mailbox, network or port is used.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use assistant::mail::{Baseline, Batch, History, Mail, MailError, MailSource};
+use assistant::mail_intake::{MailFilter, MailIntake, PollReport};
+use assistant::pairing::PairingStore;
+use assistant::web::{HostConfig, HostState, router};
+use assistant_engine::{Engine, Screened};
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use futures_util::future::BoxFuture;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use tower::ServiceExt;
+
+#[path = "support/clock.rs"]
+mod clock;
+use clock::HandClock;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const ORIGIN: &str = "http://127.0.0.1:8711";
+/// Text that must never leave the intake: in a subject and a body.
+const PRIVATE: &str = "PRIVATE-MAIL-CONTENT-7731";
+
+/// 2026-12-09 10:00 in Paris.
+fn morning() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_796_806_800)
+}
+
+fn at(offset: Duration, before: bool) -> String {
+    let instant = if before {
+        morning() - offset
+    } else {
+        morning() + offset
+    };
+    OffsetDateTime::from(instant)
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap()
+}
+
+fn write_mail(dir: &Path, id: &str, received_at: &str, body: &str) {
+    std::fs::write(
+        dir.join(format!("{id}.json")),
+        json!({"id": id, "received_at": received_at, "from": "sender@example.test",
+               "subject": format!("Sujet {PRIVATE}"), "body": body})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn open(path: &Path, clock: &Arc<HandClock>) -> Engine {
+    let mut engine = Engine::open_with_clock(path, clock.clone());
+    for _ in 0..100 {
+        if !matches!(engine, Err(assistant_engine::EngineError::InUse(_))) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        engine = Engine::open_with_clock(path, clock.clone());
+    }
+    engine.unwrap()
+}
+
+fn fixture_intake(engine: &Engine, config_dir: &Path, mail: &Path) -> MailIntake {
+    std::fs::write(
+        config_dir.join("mail-intake.json"),
+        json!({"source": {"fixture": {"dir": mail}}, "poll_seconds": 60, "backfill_days": 1})
+            .to_string(),
+    )
+    .unwrap();
+    MailIntake::from_config(config_dir, engine)
+        .unwrap()
+        .expect("configured")
+}
+
+/// A paired router over `engine`, reporting `intake` when given.
+async fn status(engine: &Engine, dir: &Path, intake: Option<&MailIntake>) -> Value {
+    let config = HostConfig {
+        listen: "127.0.0.1:8711".parse().unwrap(),
+        public_origin: None,
+    };
+    let mut state = HostState::new(
+        engine.clone(),
+        dir.join("browser.db"),
+        TOKEN.into(),
+        &config,
+    )
+    .unwrap();
+    if let Some(intake) = intake {
+        state = state.with_mail_intake(intake.info());
+    }
+    let app = router(state);
+    let now =
+        i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap();
+    let code = PairingStore::open(&dir.join("browser.db"))
+        .unwrap()
+        .mint_code(now)
+        .unwrap();
+    let paired = app
+        .clone()
+        .oneshot(
+            Request::post("/api/v1/pair/exchange")
+                .header("origin", ORIGIN)
+                .body(Body::from(json!({ "code": code }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookie = paired.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split_once("; ")
+        .unwrap()
+        .0
+        .to_owned();
+    let bearer = app
+        .clone()
+        .oneshot(
+            Request::get("/api/v1/mail/intake")
+                .header("authorization", format!("Bearer {TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bearer.status(), StatusCode::FORBIDDEN, "owner only");
+    let response = app
+        .oneshot(
+            Request::get("/api/v1/mail/intake")
+                .header("cookie", cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(
+        !text.contains(PRIVATE) && !text.contains("sender@example"),
+        "{text}"
+    );
+    serde_json::from_str(&text).unwrap()
+}
+
+// Given no mail-intake.json
+// When the host would build its intake, and the owner reads the status
+// Then there is none, nothing is recorded, and the status says it is not configured
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_its_file_the_intake_reads_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(HandClock::new(morning()));
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    assert!(
+        MailIntake::from_config(dir.path(), &engine)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        status(&engine, dir.path(), None).await,
+        json!({"configured": false})
+    );
+    for bad in [
+        json!({"source": {"fixture": {"dir": "relative/secret"}}}),
+        json!({"source": {"fixture": {"dir": "/tmp/x"}}, "secret": 1}),
+        json!({"source": {"fixture": {"dir": "/tmp/x"}}, "poll_seconds": 1}),
+        json!({"source": {"thunderbird": {"mcp": {"command": ["/bin/secret"]}, "account_id": "",
+                                          "folder_path": "secret"}}}),
+    ] {
+        std::fs::write(dir.path().join("mail-intake.json"), bad.to_string()).unwrap();
+        let error = MailIntake::from_config(dir.path(), &engine).err().unwrap();
+        assert!(!error.contains("secret"), "{error}");
+    }
+}
+
+/// Screens the first message passed, every other set aside, and counts its calls.
+#[derive(Default)]
+struct Screen {
+    calls: AtomicUsize,
+}
+
+impl MailFilter for Screen {
+    fn screen<'a>(&'a self, _mail: &'a Mail) -> BoxFuture<'a, Screened> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if call == 0 {
+                Screened::Passed
+            } else {
+                Screened::SetAside
+            }
+        })
+    }
+}
+
+// Given the synthetic folder with a message older than the backfill and two recent ones, no
+//   filter, and an engine on a hand clock
+// When the intake polls; polls again; one message changes content under its id; a malformed file
+//   appears then goes; the engine restarts; and the same folder is then polled with a filter
+// Then the old message is never taken in and the two recent ones wait for the filter, the
+//   cursor unmoved and nothing else in the engine; the second poll records duplicates; the
+//   changed one is a conflict; the malformed file fails the poll visibly and moves nothing, the
+//   next poll recovering; the restart keeps everything; with a filter both are screened, the
+//   cursor moves past them, and they are neither read nor screened again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_intake_records_each_message_once_and_moves_only_past_screened_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let mail = dir.path().join("mailbox");
+    std::fs::create_dir(&mail).unwrap();
+    write_mail(
+        &mail,
+        "m-old",
+        &at(Duration::from_secs(3 * 86_400), true),
+        PRIVATE,
+    );
+    write_mail(&mail, "m-1", &at(Duration::from_secs(3600), true), PRIVATE);
+    write_mail(&mail, "m-2", &at(Duration::from_secs(1800), true), "deux");
+    let clock = Arc::new(HandClock::new(morning()));
+    let path = dir.path().join("engine.db");
+    let engine = open(&path, &clock);
+    let intake = fixture_intake(&engine, dir.path(), &mail);
+
+    let first = intake.poll_once().await.unwrap();
+    assert_eq!(
+        first,
+        PollReport {
+            read: 3,
+            before_floor: 1,
+            new: 2,
+            awaiting: 2,
+            ..PollReport::default()
+        }
+    );
+    let shown = status(&engine, dir.path(), Some(&intake)).await;
+    assert_eq!(shown["health"], "checked", "{shown}");
+    assert_eq!(shown["filter"], "not_configured");
+    assert_eq!(shown["cursor_set"], false);
+    assert_eq!(
+        shown["counts"],
+        json!({"awaiting_filter": 2, "passed": 0, "set_aside": 0, "conflicts": 0})
+    );
+
+    clock.advance(Duration::from_secs(60));
+    let again = intake.poll_once().await.unwrap();
+    assert_eq!((again.new, again.duplicates, again.awaiting), (0, 2, 2));
+    write_mail(
+        &mail,
+        "m-2",
+        &at(Duration::from_secs(1800), true),
+        "autre contenu",
+    );
+    let changed = intake.poll_once().await.unwrap();
+    assert_eq!((changed.duplicates, changed.conflicts), (1, 1));
+
+    std::fs::write(mail.join("broken.json"), "{not json").unwrap();
+    let broken = intake.poll_once().await.unwrap();
+    assert!(broken.failed);
+    let shown = status(&engine, dir.path(), Some(&intake)).await;
+    assert_eq!(shown["health"], "could_not_check");
+    assert_eq!(shown["consecutive_failures"], 1);
+    assert!(
+        shown["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("broken.json")
+    );
+    assert_eq!(shown["counts"]["awaiting_filter"], 2);
+    std::fs::remove_file(mail.join("broken.json")).unwrap();
+    assert!(!intake.poll_once().await.unwrap().failed);
+    assert_eq!(
+        status(&engine, dir.path(), Some(&intake)).await["consecutive_failures"],
+        0
+    );
+    let none = assistant_api::web::TaskQuery::default();
+    assert!(
+        engine.tasks(&none).unwrap().items.is_empty(),
+        "no side effect"
+    );
+    assert!(
+        engine
+            .runs(&assistant_api::web::RunQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
+
+    drop(intake);
+    engine.close();
+    let engine = open(&path, &clock);
+    let screen = Arc::new(Screen::default());
+    let intake = fixture_intake(&engine, dir.path(), &mail).with_filter(screen.clone());
+    let screened = intake.poll_once().await.unwrap();
+    assert_eq!(
+        (screened.new, screened.duplicates, screened.conflicts),
+        (0, 1, 1)
+    );
+    assert_eq!((screened.screened, screened.awaiting), (2, 0));
+    let shown = status(&engine, dir.path(), Some(&intake)).await;
+    assert_eq!(shown["cursor_set"], true);
+    assert_eq!(
+        shown["counts"],
+        json!({"awaiting_filter": 0, "passed": 1, "set_aside": 1, "conflicts": 1})
+    );
+    let after = intake.poll_once().await.unwrap();
+    assert_eq!((after.read, after.screened), (0, 0), "nothing read again");
+    assert_eq!(screen.calls.load(Ordering::SeqCst), 2);
+}
+
+/// What one read was given: the cursor, the baseline and how many dates.
+type Seen = (Option<String>, Option<Baseline>, usize);
+
+/// A reader that answers the batches it is given in turn and keeps what each read was given.
+struct Scripted {
+    batches: Mutex<Vec<Result<Batch, MailError>>>,
+    seen: Mutex<Vec<Seen>>,
+}
+
+impl MailSource for Scripted {
+    fn read<'a>(
+        &'a self,
+        cursor: Option<&'a str>,
+        _now: OffsetDateTime,
+        history: &'a History,
+    ) -> BoxFuture<'a, Result<Batch, MailError>> {
+        self.seen.lock().unwrap().push((
+            cursor.map(str::to_owned),
+            history.baseline,
+            history.admitted_dates.len(),
+        ));
+        let next = self.batches.lock().unwrap().remove(0);
+        Box::pin(async move { next })
+    }
+}
+
+fn mail(id: &str, minutes_ago: u64) -> Mail {
+    Mail {
+        message_id: id.into(),
+        received_at: OffsetDateTime::from(morning() - Duration::from_secs(minutes_ago * 60)),
+        sender: "s@example.test".into(),
+        subject: PRIVATE.into(),
+        body: PRIVATE.into(),
+    }
+}
+
+// Given a scripted reader standing for Thunderbird: a batch with its enumeration baseline, a
+//   failed read, a batch over the poll limit, then a batch again
+// When the intake polls four times
+// Then the baseline and the recorded dates come back to the reader on its next read, a failure
+//   and an oversized batch each move nothing and show in the health, and the last read still
+//   gets the first baseline
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_readers_baseline_survives_failures_and_oversized_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(HandClock::new(morning()));
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let baseline = Baseline {
+        start: OffsetDateTime::from(morning() - Duration::from_secs(3 * 86_400)),
+        checked_at: OffsetDateTime::from(morning()),
+        older_count: 7,
+    };
+    let oversized = Batch {
+        mails: (0..1001).map(|n| mail(&format!("x-{n}"), 5)).collect(),
+        baseline: None,
+    };
+    let reader = Scripted {
+        batches: Mutex::new(vec![
+            Ok(Batch {
+                mails: vec![mail("tb-1", 10), mail("tb-2", 5)],
+                baseline: Some(baseline),
+            }),
+            Err(MailError::Incomplete),
+            Ok(oversized),
+            Ok(Batch {
+                mails: vec![mail("tb-1", 10)],
+                baseline: None,
+            }),
+        ]),
+        seen: Mutex::new(Vec::new()),
+    };
+    let reader = Arc::new(reader);
+    struct Shared(Arc<Scripted>);
+    impl MailSource for Shared {
+        fn read<'a>(
+            &'a self,
+            cursor: Option<&'a str>,
+            now: OffsetDateTime,
+            history: &'a History,
+        ) -> BoxFuture<'a, Result<Batch, MailError>> {
+            self.0.read(cursor, now, history)
+        }
+    }
+    let intake = MailIntake::new(
+        &engine,
+        Box::new(Shared(reader.clone())),
+        "mail_thunderbird",
+        "acct/INBOX",
+        Duration::from_secs(60),
+        Duration::from_secs(86_400),
+    );
+    assert_eq!(intake.poll_once().await.unwrap().new, 2);
+    let failed = intake.poll_once().await.unwrap();
+    assert!(failed.failed);
+    let shown = status(&engine, dir.path(), Some(&intake)).await;
+    assert_eq!(
+        shown["last_error"],
+        "Thunderbird enumeration incomplete or unstable"
+    );
+    let over = intake.poll_once().await.unwrap();
+    assert!(over.failed);
+    assert_eq!(
+        status(&engine, dir.path(), Some(&intake)).await["consecutive_failures"],
+        2
+    );
+    let last = intake.poll_once().await.unwrap();
+    assert_eq!((last.new, last.duplicates), (0, 1));
+    let seen = reader.seen.lock().unwrap().clone();
+    assert_eq!(seen[0], (None, None, 0));
+    for later in &seen[1..] {
+        assert_eq!(later, &(None, Some(baseline), 2));
+    }
+    assert_eq!(
+        status(&engine, dir.path(), Some(&intake)).await["counts"]["awaiting_filter"],
+        2
+    );
+}

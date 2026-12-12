@@ -177,6 +177,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
         ("GET", "/api/v1/notices", Class::Read),
         ("POST", "/api/v1/notices/{id}/ack", Class::Owner),
+        ("GET", "/api/v1/mail/intake", Class::Owner),
         ("GET", "/api/v1/missions", Class::Read),
         ("POST", "/api/v1/missions", Class::Owner),
         ("POST", "/api/v1/missions/{id}/stop", Class::Owner),

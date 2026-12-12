@@ -464,11 +464,42 @@ so whatever was sent to the bot before is dropped, never replayed. The channel p
 `serve`'s listener is bound. The token is never written, logged or put in an
 error message. No voice, attachment, notification or inline button yet.
 
+## Inbound mail
+
+Off by default: without `config/mail-intake.json`, `serve` reads no mailbox. With it, `serve`
+polls one folder, read only, once its listener is bound:
+
+```json
+{"source": {"fixture": {"dir": "/absolute/path/to/messages"}}, "poll_seconds": 300, "backfill_days": 1}
+{"source": {"thunderbird": {"mcp": {"type": "stdio", "command": ["/usr/bin/node", "/path/to/bridge.cjs"]},
+                            "account_id": "account1", "folder_path": "/INBOX", "overlap_days": 3}}}
+```
+
+(one of the two). `poll_seconds` is 30 to 86400 (default 300), `backfill_days` 0 to 90 (default 1):
+mail received before the first poll's time minus `backfill_days` is never taken in. The
+Thunderbird reader starts its own MCP server from that declaration (never a persona's) and uses
+only its read tools (Mail connectors, below). A malformed file, a relative fixture folder or a
+refused Thunderbird declaration stops `serve` with an error naming the rule, never a value.
+
+Each poll records the messages it read in the engine's intake ledger (`engine.db`, migration
+16): by id, position, time and a digest of their content, never the content, sender or subject.
+The same id with the same content is a duplicate; with another content, a conflict counted on
+the first (which is kept). A failed read (an unreadable or malformed file, an inconsistent
+Thunderbird count, more than 1000 messages in one poll) records the reader's error as the
+health and moves nothing; it is never an empty folder. Nothing is logged of a message.
+
+Screening is the next step and no filter ships yet: every message stays `awaiting_filter`.
+Nothing is decided, admitted to a workflow, given to a model or shown to a persona, and the
+processing cursor, which moves only past screened messages (passed, or set aside for the owner),
+does not move, so the folder is read again at each poll from the same place and its messages
+recorded as duplicates. The owner reads the intake's health and counts at
+`GET /api/v1/mail/intake` (API.md).
+
 ## Mail connectors
 
 `mail` reads one Thunderbird account and folder over its MCP server (or a fixture folder of
-`*.json` messages), never changing the mailbox. Only the prototype server uses it today; the engine's mail input
-will. Its limits:
+`*.json` messages), never changing the mailbox. `serve`'s inbound mail intake uses it (below).
+Its limits:
 
 One account and folder are supported per configuration. `overlap_days` is optional (default 3,
 range 1–90): the first scan begins that many days before now; subsequent scans begin that many

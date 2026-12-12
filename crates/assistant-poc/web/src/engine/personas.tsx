@@ -160,6 +160,15 @@ function grantedCount(view: DefinitionView, d: Draft) {
   return { native, mcp }
 }
 
+/** Scrolls `el`'s roster horizontally just enough to show it; nothing else moves. */
+function revealSideways(el: HTMLElement) {
+  const roster = el.closest("nav")
+  if (!roster) return
+  const r = el.getBoundingClientRect(), n = roster.getBoundingClientRect()
+  const delta = r.right > n.right ? r.right - n.right : r.left < n.left ? r.left - n.left : 0
+  if (delta !== 0) roster.scrollTo?.({ left: roster.scrollLeft + delta })
+}
+
 function RosterItem({ id, current }: { id: string; current: boolean }) {
   useMemoryVersion()
   const e = store.get(id)
@@ -167,10 +176,13 @@ function RosterItem({ id, current }: { id: string; current: boolean }) {
   const view = e?.status === "ready" ? e.view : null
   const forced = !!view && (view.model.assignment !== null || view.model.host_override !== null)
   const counts = e?.status === "ready" ? grantedCount(e.view, e.draft) : null
+  // On a phone the roster is one row: the persona shown is brought into it sideways, once each time it becomes the one
+  // shown. Only the roster scrolls, never the page: an inline ref's scrollIntoView ran on every render and pulled the
+  // page back up from « Droits (outils) » the conversation's tool count had opened (Chromium, 1440×920, 2026-12).
+  const ref = useRef<HTMLAnchorElement>(null)
+  useEffect(() => { if (current && ref.current) revealSideways(ref.current) }, [current])
   return (
-    <a href={`#personas/${encodeURIComponent(id)}`} aria-current={current ? "page" : undefined}
-      // On a phone the roster is one row: the persona shown stays in view.
-      ref={current ? (el) => el?.scrollIntoView?.({ block: "nearest", inline: "nearest" }) : undefined}
+    <a ref={ref} href={`#personas/${encodeURIComponent(id)}`} aria-current={current ? "page" : undefined}
       className={cn("flex min-h-11 shrink-0 items-start gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-foreground no-underline hover:bg-foreground/5 @max-[40rem]:w-52 @max-[40rem]:border-border @max-[40rem]:bg-card",
         current && "border-border bg-card shadow-xs hover:bg-card")}>
       <PersonaAvatar persona={id} size="sm" />

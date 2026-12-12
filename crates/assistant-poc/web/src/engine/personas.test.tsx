@@ -570,14 +570,46 @@ describe("Personas opened at a persona's rights", () => {
     await open("personas/shopper/outils")
     await waitFor(() => expect(document.activeElement).toBe(rights()))
     expect(rights()!.textContent).toBe("Droits (outils)")
-    expect(scrolled.filter((el) => el === rights())).toHaveLength(1)
+    // Only the heading scrolls the page; the roster never pulls it back.
+    expect(scrolled).toEqual([rights()])
     expect(within(screen.getByRole("navigation", { name: "Personas" })).getByRole("link", { name: /Shopper/ }).getAttribute("aria-current")).toBe("page")
     // Later edits never pull the focus back.
     fireEvent.change(screen.getByLabelText("Description courte"), { target: { value: "Autre" } })
     ;(document.querySelector<HTMLElement>("#pz-model") ?? document.body).focus()
     await settle()
     expect(document.activeElement).not.toBe(rights())
+    // Re-renders (an edit, the dirty mark in the roster) scroll nothing.
+    expect(scrolled).toEqual([rights()])
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+  })
+
+  it("brings the persona shown into the one-row roster sideways only, once, never scrolling the page", async () => {
+    const scrolled: Element[] = []
+    const sideways: { el: Element; left: number }[] = []
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    const rect = Element.prototype.getBoundingClientRect
+    const scrollTo = Element.prototype.scrollTo
+    // A phone: the roster is 360 px wide and Shopper's card sits past its right edge.
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const at = (l: number, r: number) => ({ left: l, right: r, top: 0, bottom: 60, width: r - l, height: 60, x: l, y: 0, toJSON() {} }) as DOMRect
+      if (this.tagName === "NAV") return at(0, 360)
+      if (this.getAttribute("aria-current") === "page") return at(430, 638)
+      return at(0, 0)
+    }
+    Element.prototype.scrollTo = function (this: Element, o?: ScrollToOptions | number) { sideways.push({ el: this, left: typeof o === "object" ? o.left ?? 0 : 0 }) } as typeof Element.prototype.scrollTo
+    try {
+      host()
+      await open("personas/shopper/outils")
+      await waitFor(() => expect(document.activeElement).toBe(rights()))
+      expect(sideways).toEqual([{ el: screen.getByRole("navigation", { name: "Personas" }), left: 278 }])
+      fireEvent.change(screen.getByLabelText("Description courte"), { target: { value: "Autre" } })
+      await settle()
+      expect(sideways).toHaveLength(1)
+      expect(scrolled).toEqual([rights()])
+    } finally {
+      Element.prototype.getBoundingClientRect = rect
+      Element.prototype.scrollTo = scrollTo
+    }
   })
 
   it("moves nothing on a plain visit, and brings the rights of the persona the link names", async () => {

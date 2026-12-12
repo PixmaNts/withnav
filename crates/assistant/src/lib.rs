@@ -18,6 +18,7 @@
 pub mod assets;
 pub mod auth;
 pub mod decision_flows;
+pub mod delegation;
 pub mod demo_home;
 pub mod dirs;
 pub mod engine_tools;

@@ -763,6 +763,7 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
             root: files.canonical_root().to_path_buf(),
             engine: None,
             introspection: None,
+            delegation: None,
         }),
         Arc::new(host),
         Arc::new(ClientCache::new()),

@@ -286,6 +286,7 @@ impl PersonaHost {
                 root: files[persona].canonical_root().to_path_buf(),
                 engine: engine_tools,
                 introspection: (persona.is_coordinator()).then(|| Arc::clone(&introspected)),
+                delegation: persona.is_coordinator().then(|| engine.clone()),
             });
             let config = SessionConfig {
                 history_db: history.join(format!("{}.db", persona.id())),
@@ -534,13 +535,24 @@ fn check_continuation(
 /// where a native write would run without the permission flow, are taken away, so a write
 /// anywhere else goes through the full decision. The Coordinator's hook also installs its
 /// engine tools.
-#[derive(Debug)]
 struct PersonaHooks {
     /// The persona's root, resolved.
     root: PathBuf,
     engine: Option<crate::engine_tools::EngineHooks>,
     /// The Coordinator's: where its introspection tools read the host.
     introspection: Option<crate::introspection::HostCell>,
+    /// The Coordinator's: the engine its delegations' tasks are kept in.
+    delegation: Option<Engine>,
+}
+
+impl std::fmt::Debug for PersonaHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PersonaHooks")
+            .field("root", &self.root)
+            .field("engine", &self.engine)
+            .field("delegation", &self.delegation.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl SessionHooks for PersonaHooks {
@@ -555,6 +567,9 @@ impl SessionHooks for PersonaHooks {
         }
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
+            if let Some(engine) = &self.delegation {
+                crate::delegation::install(host, engine, session, actor);
+            }
         }
         // A command the persona runs gets the host's path, home, temporary folder and locale,
         // never the rest of its environment, where the assistant's own credentials are. Only a

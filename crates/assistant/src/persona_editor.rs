@@ -58,6 +58,11 @@ sandbox. It runs in the owner's conversations only, through the same permission 
 may run, or ask the owner on a card, which allows that one call); the assistant's own \
 credentials are not passed to it. The python skill comes with bash for a persona also granted \
 skill (in Agentic).";
+const DELEGATION_NOTE: &str = "persona_delegate hands one goal to another persona from the \
+owner's conversations with the Coordinator: that persona's turn runs now, as itself (its model, \
+tools, memory and folder), and its answer comes back. The owner is not in that conversation: it \
+gets no shell, fetch, engine write or question to the owner, and a call needing the owner's \
+approval stops it, reported blocked. Each delegation is a task on the board.";
 
 /// The editor of the definitions of one running host.
 #[derive(Clone)]
@@ -960,6 +965,7 @@ fn group_views(persona: &Persona, definition: &Definition) -> Vec<GroupView> {
                 note: match group.id {
                     "web" => Some(WEB_NOTE),
                     "shell" => Some(SHELL_NOTE),
+                    "delegation" => Some(DELEGATION_NOTE),
                     _ => None,
                 },
             }

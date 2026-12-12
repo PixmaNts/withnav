@@ -128,6 +128,27 @@ which, and whether that persona's service is connected to it (`ready`, `failed`,
 `not_connected_until_restart`, `not_declared`). It never returns a role, path, URL or another
 conversation, and it lists MCP tools without calling one.
 
+The `delegation` group holds `persona_delegate {persona, goal, title?}`, granted to the
+Coordinator alone and by name only; no built-in definition grants it. Called from the owner's
+conversation with the Coordinator (and through its permission flow, like any tool), it runs one
+turn of another conversational persona now, built-in or added, in a new conversation of that
+persona: its own model, definition, grants read live, memory, skills and working folder. The goal
+reaches it as the Coordinator's message (`parent:agent`), never as the owner's, and its
+conversation is checked as unattended: file tools inside its root only, no `bash`, `fetch`,
+engine write, question to the owner or further delegation. A call there that would wait on the
+owner's card is not answered: the conversation is stopped and the delegation reported blocked,
+with the tool to allow. The turn may run 10 minutes; cancelling the Coordinator's turn stops it.
+Each delegation is a task (category `delegation`) created by the Coordinator and assigned to the
+target, running under the target conversation while the turn runs, then `done` with
+`result: {"answer"}`, `blocked` with `block_reason`, `failure` or `cancelled` with
+`result: {"error"}`; its `evidence` is `conversation:<persona>/<id>` and `tool:<name>` per tool the
+turn started. A task already on the board is never started by it; a delegation left running by a
+stopped assistant is failed at the next delegation. The tool's result is
+`{"task_id", "state", "persona", "conversation_id", "model", "tools_used", "delegated_from",
+"answer"|"reason"}`, an error (`delegation_blocked`, `delegation_failed`) unless done; a missing,
+not running or self target is refused (`unknown_persona`, `not_served`, `self_delegation`) before
+anything starts.
+
 The reminders' tools, `timers_read`, `timer_create` and `timer_cancel` (the `reminders` group in
 Personas), may be granted to any persona; none holds them by default. `timer_create` sets a
 passive timer, once or repeating, recorded as set by the persona in the conversation it was

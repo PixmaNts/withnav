@@ -182,7 +182,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 9] = [
+pub const TOOL_GROUPS: [ToolGroup; 10] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -230,6 +230,13 @@ pub const TOOL_GROUPS: [ToolGroup; 9] = [
         id: "introspection",
         members: &crate::introspection::TOOLS,
         whole: true,
+        coordinator_only: true,
+    },
+    // Another persona's turn, run now for the Coordinator: granted by name only.
+    ToolGroup {
+        id: "delegation",
+        members: &crate::delegation::TOOLS,
+        whole: false,
         coordinator_only: true,
     },
     ToolGroup {
@@ -289,6 +296,10 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
     if crate::introspection::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
             .then(|| format!("{name} reads the host, granted to the Coordinator only"));
+    }
+    if crate::delegation::TOOLS.contains(&name) {
+        return (!persona.is_coordinator())
+            .then(|| format!("{name} delegates to a persona, granted to the Coordinator only"));
     }
     if engine {
         let board = crate::engine_tools::shared(name);
@@ -1305,6 +1316,7 @@ mod tests {
                     .into_iter()
                     .chain(crate::engine_tools::WRITES)
                     .chain(crate::introspection::TOOLS)
+                    .chain(crate::delegation::TOOLS)
                     .any(|t| t == tool);
                 assert!(
                     native.contains(&tool) || engine_tool,

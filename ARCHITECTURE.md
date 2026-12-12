@@ -908,6 +908,16 @@ the later 0.6 scope, not this contract.
   `withnav_session_http::catalog::list_models`. A new question about the host is a field there,
   never a second store.
 
+- `persona_delegate` (`crates/assistant/src/delegation.rs`, group `delegation`) is installed next
+  to them. It starts a session in the target persona's own service (`create_session_as`, as a
+  conversation the owner opens), marks it unattended in that persona's `grants::Confinement`
+  before the first turn (the gate then refuses the outside tools, engine writes, questions to
+  the owner and delegation there), sends the goal with nav's `parent:agent` source and waits with
+  `host::send_and_wait`. A turn that yields on a card is stopped (`close_session`), never
+  answered. The task is the engine's: `Engine::start_delegated_task` and `close_delegated_task`
+  (`assistant-engine/src/engine/delegation.rs`, store in `store/kanban/delegation.rs`) take the
+  kanban's own transitions, fenced by the target session's lock.
+
 - Passive timers live in `assistant-engine`: `store/timers.rs` (one transaction per creation,
   cancellation, firing and acknowledgement; migration 14 `timer.sql`), `engine/timers.rs`
   (`Engine::create_timer`, `fire_due_timers`, and `run_timers`, the worker `web/serve.rs` spawns

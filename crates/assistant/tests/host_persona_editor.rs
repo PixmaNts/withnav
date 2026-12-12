@@ -590,6 +590,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "tasks",
             "reminders",
             "introspection",
+            "delegation",
             "workflows",
             "system"
         ]
@@ -2500,6 +2501,347 @@ async fn a_shell_command_never_sees_the_hosts_credentials() {
     assert!(
         all.iter()
             .all(|r| !String::from_utf8_lossy(&r.body).contains("sentinel"))
+    );
+    host.personas.close().await;
+}
+
+/// Shopper as installed, but on the second model and with its memory on.
+const SHOPPER_OTHER: &str = "---\ndescription: Compares shopping choices\nmodel: mock/other-model\nmemory: true\nmcp:\n  - server: searxng\n    tool: searxng_web_search\ntools:\n  read: true\n  grep: true\n  glob: true\n  write: true\n  edit: true\n  bash: true\n  task_create: true\n---\nHelp compare shopping choices using available information. SHOPPER-CONTRACT\n";
+
+impl Host {
+    /// Grants the Coordinator `persona_delegate` from Personas.
+    async fn grant_delegation(&self) {
+        let mut edit = edit_of(&self.definition_of("coordinator").await);
+        set_group(&mut edit, "delegation", false, &["persona_delegate"]);
+        self.save("coordinator", &edit).await;
+    }
+
+    /// The Coordinator's call delegating `goal` to `persona`, as its scripted model reads it.
+    fn delegating(persona: &str, goal: &str) -> String {
+        format!(
+            "call persona_delegate {}",
+            json!({"persona": persona, "goal": goal, "title": "Compare chairs"})
+        )
+    }
+
+    async fn task_detail(&self, id: &str) -> Value {
+        json_body(self.read(&format!("/api/v1/tasks/{id}")).await).await
+    }
+
+    async fn conversation_count(&self, persona: &str) -> usize {
+        json_body(
+            self.read(&format!("/api/v1/personas/{persona}/conversations"))
+                .await,
+        )
+        .await["sessions"]
+            .as_array()
+            .unwrap()
+            .len()
+    }
+}
+
+/// The requests among `requests` made with model `model`.
+fn of_model<'a>(requests: &'a [Value], model: &str) -> Vec<&'a Value> {
+    requests.iter().filter(|r| r["model"] == model).collect()
+}
+
+// Given the search server, Shopper on the second model with its memory on, a fact for it, its
+//   search, bash and task_create granted, an owner-authored bibliothecaire, a task the owner had
+//   assigned to Shopper, the Coordinator granted persona_delegate, and an Instinct layer that
+//   finds every call requested and read-only
+// When the owner asks the Coordinator to delegate a web comparison to Shopper, then a shell
+//   command and a task creation to Shopper, then a summary to bibliothecaire
+// Then Shopper's turn runs in its own new conversation, in its own folder, on its own model,
+//   role and memory, with its own tools (no delegation of its own), calls the granted search,
+//   and its answer comes back as the Coordinator's tool result with the task's id; the task is
+//   the Coordinator's, assigned to Shopper, done, with the conversation and the search as its
+//   evidence; the shell and the task creation are refused in the delegated turn; the owner's
+//   earlier task is untouched; bibliothecaire is delegated to the same way
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
+    const FACT: &str = "Le budget chaises est de 90 euros";
+    let mcp = support::mcp_server().await;
+    let judge = support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    };
+    let model = support::scripted_model_judging(Some(judge)).await;
+    let host = Host::build(
+        model,
+        Some(support::declaration(&mcp)),
+        &[
+            ("shopper.md", SHOPPER_OTHER),
+            ("bibliothecaire.md", LIBRARIAN),
+        ],
+        true,
+    )
+    .await;
+    let added = host
+        .owner(
+            "POST",
+            "/api/v1/personas/shopper/memory",
+            &json!({"text": FACT}),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::CREATED);
+    let earlier = host
+        .engine
+        .create_owner_task(
+            assistant_engine::NewTask {
+                title: "Find a lamp".into(),
+                description: "Already assigned".into(),
+                category: "home".into(),
+                due_at: None,
+                assignee: "persona:shopper".into(),
+            },
+            std::time::SystemTime::now(),
+        )
+        .await
+        .unwrap();
+    host.grant_delegation().await;
+    let root = host.dirs.persona_roots.join("shopper");
+    let before = host.conversation_count("shopper").await;
+
+    let id = host.create("coordinator").await;
+    let goal = format!("call {} chaises de bureau", support::SEARCH_WIRE);
+    let requests = host
+        .turn_all("coordinator", &id, &Host::delegating("shopper", &goal))
+        .await;
+    assert!(
+        support::offered(of_model(&requests, "mock-model")[0])
+            .contains(&"persona_delegate".to_owned())
+    );
+    let shopper = of_model(&requests, "other-model");
+    assert!(!shopper.is_empty(), "Shopper's turn ran on its own model");
+    let (system, tools, _) = request_parts(shopper[0]);
+    assert!(
+        system.contains("SHOPPER-CONTRACT") && system.contains(FACT),
+        "{system}"
+    );
+    assert!(
+        tools.contains(&support::SEARCH_WIRE.to_owned()),
+        "{tools:?}"
+    );
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t == "persona_delegate" || t.starts_with("personas_"))
+    );
+    assert_eq!(support::calls(&mcp).await, [support::SEARCH]);
+
+    let result = tool_json(requests.last().unwrap());
+    assert_eq!(result["persona"], "shopper", "{result}");
+    assert_eq!(result["state"], "done", "{result}");
+    assert_eq!(result["answer"], "done");
+    assert_eq!(result["tools_used"], json!([support::SEARCH_WIRE]));
+    assert!(
+        result["model"].as_str().unwrap().contains("other-model"),
+        "{result}"
+    );
+    let conversation = result["conversation_id"].as_str().unwrap();
+    assert_eq!(host.conversation_count("shopper").await, before + 1);
+    let found = host.personas.roster().persona("shopper").cloned().unwrap();
+    let summary = host
+        .personas
+        .service(&found)
+        .unwrap()
+        .session_summary(conversation.parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::canonicalize(&summary.workspace).unwrap(),
+        std::fs::canonicalize(&root).unwrap()
+    );
+    let task = host.task_detail(result["task_id"].as_str().unwrap()).await;
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(
+        task["creator"],
+        json!({"kind": "persona", "id": "coordinator"})
+    );
+    assert_eq!(
+        task["assignee"],
+        json!({"kind": "persona", "id": "shopper"})
+    );
+    assert_eq!(task["title"], "Compare chairs");
+    assert_eq!(task["result"], json!({"answer": "done"}));
+    assert_eq!(
+        task["evidence"],
+        json!([
+            format!("conversation:shopper/{conversation}"),
+            format!("tool:{}", support::SEARCH_WIRE)
+        ])
+    );
+
+    // Granted to Shopper, refused in a delegated turn all the same.
+    let marker = root.join("delegated.txt");
+    let requests = host
+        .turn_all(
+            "coordinator",
+            &id,
+            &Host::delegating("shopper", &format!("call bash touch {}", marker.display())),
+        )
+        .await;
+    let shell = tool_result(of_model(&requests, "other-model").last().unwrap());
+    assert!(
+        shell.contains("only in the owner's own conversations"),
+        "{shell}"
+    );
+    assert!(!marker.exists());
+    let creation = r#"call task_create {"title": "x", "description": "", "category": "c", "assignee": "owner"}"#;
+    let requests = host
+        .turn_all("coordinator", &id, &Host::delegating("shopper", creation))
+        .await;
+    let refused = tool_result(of_model(&requests, "other-model").last().unwrap());
+    assert!(
+        refused.contains("only in the owner's own conversations"),
+        "{refused}"
+    );
+    let all = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery::default())
+        .unwrap();
+    assert_eq!(all.items.len(), 4, "the earlier task and three delegations");
+    assert!(
+        all.items
+            .iter()
+            .all(|t| t.creator.kind != "persona" || t.creator.id.as_deref() == Some("coordinator"))
+    );
+    assert_eq!(
+        host.engine.task(&earlier.item.id).unwrap().unwrap(),
+        earlier
+    );
+
+    let requests = host
+        .turn_all(
+            "coordinator",
+            &id,
+            &Host::delegating("bibliothecaire", "Résume mes notes"),
+        )
+        .await;
+    let result = tool_json(requests.last().unwrap());
+    assert_eq!(
+        (result["persona"].as_str(), result["state"].as_str()),
+        (Some("bibliothecaire"), Some("done")),
+        "{result}"
+    );
+    let (system, _, _) = request_parts(&requests[requests.len() - 2]);
+    assert!(system.contains("LIBRARIAN-CONTRACT"), "{system}");
+    host.personas.close().await;
+}
+
+// Given the Coordinator, and no Instinct layer, so every call asks the owner
+// When it calls persona_delegate before the grant; then granted, the owner rejects its card;
+//   names a missing persona; itself; Budget for a goal whose granted search needs the owner's
+//   approval
+// Then ungranted it is neither offered nor run; a rejected call starts nothing; a missing or
+//   self target is refused before anything starts; Budget's card is never answered: its
+//   conversation is stopped, the call reported blocked with the tool to allow, and the task
+//   blocked with that reason; the search never ran
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delegation_fails_cleanly() {
+    let mcp = support::mcp_server().await;
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, Some(support::declaration(&mcp))).await;
+    let id = host.create("coordinator").await;
+    let call = Host::delegating("shopper", "Compare");
+    let requests = host.turn_all("coordinator", &id, &call).await;
+    assert!(!support::offered(&requests[0]).contains(&"persona_delegate".to_owned()));
+    let unoffered = tool_result(requests.last().unwrap());
+    assert!(
+        unoffered.contains("disabled by this session's policy"),
+        "{unoffered}"
+    );
+    assert_eq!(host.conversation_count("shopper").await, 0);
+    let budget = host.definition().await;
+    let delegation = budget["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == "delegation")
+        .unwrap();
+    assert_eq!(delegation["tools"][0]["available"], false, "{delegation}");
+
+    host.grant_delegation().await;
+    // The grant reaches the Coordinator's next conversations.
+    let id = host.create("coordinator").await;
+    let found = host
+        .personas
+        .roster()
+        .persona("coordinator")
+        .cloned()
+        .unwrap();
+    let service = host.personas.service(&found).unwrap();
+    let cursor = service
+        .session_summary(id.parse().unwrap())
+        .await
+        .unwrap()
+        .current_seq;
+    let sent = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/coordinator/conversations/{id}/messages"),
+            &json!({"content": [{"type": "text", "text": call}]}),
+        )
+        .await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    let events = host.until_turn_end("coordinator", &id, cursor).await;
+    assert!(
+        events.iter().any(|e| e["kind"] == "permission.requested"),
+        "without an Instinct layer the flow asks the owner"
+    );
+    host.answer_cards("coordinator", &id, events, "reject")
+        .await;
+    assert_eq!(host.conversation_count("shopper").await, 0);
+    let none = assistant_api::web::TaskQuery::default();
+    assert!(host.engine.tasks(&none).unwrap().items.is_empty());
+
+    for (target, code) in [
+        ("nobody", "unknown_persona"),
+        ("coordinator", "self_delegation"),
+    ] {
+        let requests = host
+            .turn_all("coordinator", &id, &Host::delegating(target, "Compare"))
+            .await;
+        let result = tool_result(requests.last().unwrap());
+        assert!(result.contains(code), "{result}");
+    }
+    assert!(host.engine.tasks(&none).unwrap().items.is_empty());
+
+    let goal = format!("call {} lampes", support::SEARCH_WIRE);
+    let requests = host
+        .turn_all("coordinator", &id, &Host::delegating("shopper", &goal))
+        .await;
+    let result = tool_result(requests.last().unwrap());
+    assert!(
+        result.contains("delegation_blocked") && result.contains(support::SEARCH_WIRE),
+        "{result}"
+    );
+    assert!(support::calls(&mcp).await.is_empty());
+    let tasks = host.engine.tasks(&none).unwrap().items;
+    assert_eq!(tasks.len(), 1);
+    let task = host.task_detail(&tasks[0].id).await;
+    assert_eq!(task["state"], "blocked", "{task}");
+    assert!(
+        task["block_reason"]
+            .as_str()
+            .unwrap()
+            .contains(support::SEARCH_WIRE)
+    );
+    let shopper = host.personas.roster().persona("shopper").cloned().unwrap();
+    let conversation = task["evidence"][0]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(
+        !host
+            .personas
+            .service(&shopper)
+            .unwrap()
+            .session_has_runtime(conversation.parse().unwrap()),
+        "the blocked conversation is stopped, not left on its card"
     );
     host.personas.close().await;
 }

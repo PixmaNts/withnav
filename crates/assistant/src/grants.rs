@@ -62,6 +62,10 @@ pub struct Confinement {
     /// Every protected folder as written and as resolved, as comparison keys.
     protected: Vec<PathBuf>,
     presence: Presence,
+    /// The sessions of an owner's service that run unattended all the same: a turn another
+    /// persona delegated ([`crate::delegation`]). Kept for the process's life, so a delegated
+    /// conversation never gains the owner's presence later.
+    unattended: std::sync::RwLock<BTreeSet<String>>,
 }
 
 impl Confinement {
@@ -93,12 +97,36 @@ impl Confinement {
             canonical_root,
             protected: spellings,
             presence,
+            unattended: std::sync::RwLock::default(),
         })
     }
 
     /// Whether the owner takes part in the sessions this confinement is for.
     pub fn presence(&self) -> Presence {
         self.presence
+    }
+
+    /// Whether the owner takes part in session `session`: never in one marked unattended.
+    pub fn presence_in(&self, session: &str) -> Presence {
+        let marked = self
+            .unattended
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(session);
+        if marked {
+            Presence::Unattended
+        } else {
+            self.presence
+        }
+    }
+
+    /// Marks `session` unattended before its first turn: its calls are then checked as in a
+    /// service nobody attends.
+    pub(crate) fn mark_unattended(&self, session: &str) {
+        self.unattended
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session.to_owned());
     }
 
     /// The root the persona works in, resolved.
@@ -208,7 +236,7 @@ impl Confinement {
         if confined {
             return None;
         }
-        match self.presence {
+        match self.presence_in(query.session) {
             Presence::Owner => None,
             Presence::Unattended => Some(format!(
                 "{} is outside the persona's working folder and the owner is not here to allow it",
@@ -284,13 +312,32 @@ impl ToolGate for GrantGate {
                 ));
             }
         }
-        if OUTSIDE_TOOLS.contains(&query.tool) {
-            // A shell or a fetch reaches past the persona's files: only in the owner's own
-            // conversation. There the harness's permission flow decides as it does in nav.
-            if files
-                .as_ref()
-                .is_none_or(|f| f.presence() != Presence::Owner)
-            {
+        let presence = files
+            .as_ref()
+            .map_or(Presence::Unattended, |f| f.presence_in(query.session));
+        let delegated = files.as_ref().is_some_and(|f| presence != f.presence());
+        if delegated {
+            // A turn delegated in the owner's service: nobody is there to answer a question,
+            // and no engine write is made for the owner.
+            if query.point == GatePoint::Yield {
+                return GateVerdict::Refuse(
+                    "the owner is not in this conversation and cannot answer; say what you need \
+                     in your answer instead"
+                        .into(),
+                );
+            }
+            if crate::engine_tools::WRITES.contains(&query.tool) {
+                return GateVerdict::Refuse(format!(
+                    "{} is made only in the owner's own conversations",
+                    query.tool
+                ));
+            }
+        }
+        if OUTSIDE_TOOLS.contains(&query.tool) || crate::delegation::TOOLS.contains(&query.tool) {
+            // A shell or a fetch reaches past the persona's files, a delegation starts another
+            // persona's turn: only in the owner's own conversation. There the harness's
+            // permission flow decides as it does in nav.
+            if presence != Presence::Owner {
                 return GateVerdict::Refuse(format!(
                     "{} runs only in the owner's own conversations",
                     query.tool

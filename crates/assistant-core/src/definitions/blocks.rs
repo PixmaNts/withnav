@@ -56,7 +56,8 @@ pub fn readable(id: &str) -> bool {
 /// - a `task` step: `task_id`, the id of the task it created;
 /// - an `if` step: `condition`, the value it took;
 /// - an `output` step: each output it wrote, typed from the declared output schema;
-/// - a `tool` step: each field its `result` declares, as the step stored it.
+/// - a `tool` step: each field its `result` declares, as the step stored it;
+/// - an `agent` step: `answer`, the persona's finished text.
 pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema::Type> {
     if !readable(step.get("id")?.as_str()?) {
         return None;
@@ -65,6 +66,8 @@ pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema:
         BTreeMap::from([("task_id".to_owned(), schema::Type::Str)])
     } else if step.get("if").is_some() {
         BTreeMap::from([("condition".to_owned(), schema::Type::Bool)])
+    } else if step.get("agent").is_some() {
+        BTreeMap::from([("answer".to_owned(), schema::Type::Str)])
     } else if let Some(result) = step.pointer("/tool/result") {
         result
             .as_object()?

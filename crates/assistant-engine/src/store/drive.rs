@@ -73,3 +73,31 @@ impl Store {
         })
     }
 }
+
+impl Store {
+    /// Whether `run_id`, claimed by `owner` at `generation` until after `now` and standing at
+    /// `node`/`iteration`, may still run under its pinned version: `None` when that claim or
+    /// position no longer holds, `Some(false)` when its workflow is no longer enabled at the
+    /// run's version.
+    pub(crate) fn pinned_at(
+        &self,
+        run_id: String,
+        owner: String,
+        generation: i64,
+        node: String,
+        iteration: i64,
+        now: i64,
+    ) -> Result<Option<bool>, StoreError> {
+        self.read(move |tx| {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflow w WHERE w.id=r.workflow_id AND w.state='enabled'
+                   AND w.active_version=r.definition_version)
+                 FROM run r WHERE r.id=?1 AND r.state='running' AND r.claim_owner=?2
+                   AND r.claim_generation=?3 AND r.claim_expiry>?4 AND r.next_node=?5 AND r.iteration=?6",
+                rusqlite::params![run_id, owner, generation, now, node, iteration],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+    }
+}

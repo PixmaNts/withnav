@@ -34,7 +34,7 @@ impl Engine {
     /// end; returns how many runs finished. Called at `assistant serve` start and after each
     /// sample invoice: there is no background scheduler.
     pub async fn drain_runs(&self) -> Result<u64, EngineError> {
-        drive::drain(&self.store, self.clock.clone(), self.tools(), None, None).await
+        drive::drain(&self.store, self.clock.clone(), self.ports(), None, None).await
     }
 
     /// [`Engine::drain_runs`] for a host that has just started, then once more as soon as the
@@ -78,7 +78,7 @@ impl Engine {
         drive::drain(
             &self.store,
             self.clock.clone(),
-            self.tools(),
+            self.ports(),
             Some(before_finish),
             None,
         )
@@ -94,7 +94,7 @@ impl Engine {
         drive::drain(
             &self.store,
             self.clock.clone(),
-            self.tools(),
+            self.ports(),
             None,
             Some(before_step),
         )

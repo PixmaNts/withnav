@@ -184,6 +184,7 @@ pub(crate) fn seed_proposal(path: &Path) {
                 super::definitions::Host {
                     personas: vec!["budget".into()],
                     tools: None,
+                    agents: None,
                 },
             )
             .await
@@ -233,6 +234,7 @@ pub(crate) fn proposal_child(path: &Path, stage: &str) {
                 super::definitions::Host {
                     personas: vec!["budget".into()],
                     tools: None,
+                    agents: None,
                 },
             )
             .await

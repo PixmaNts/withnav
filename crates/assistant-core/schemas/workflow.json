@@ -64,7 +64,25 @@
     "loopStep": { "$comment": "Bounded loop: syntax unsettled.", "not": {} },
     "transformStep": { "$comment": "N1 transform: syntax unsettled.", "not": {} },
     "llmStep": { "$comment": "LLM step: syntax unsettled.", "not": {} },
-    "agentStep": { "$comment": "Agent step: syntax unsettled.", "not": {} },
+    "agentStep": {
+      "$comment": "One tool-free turn of the workflow's own persona: a fixed goal, N0 arguments projected as its only data, no tool, one turn, an output limit in tokens and a timeout in seconds. Later steps read its `answer`.",
+      "type": "object", "additionalProperties": false, "required": ["id", "agent"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "agent": {
+          "type": "object", "additionalProperties": false,
+          "required": ["goal", "arguments", "tools", "max_turns", "max_output_tokens", "timeout_s"],
+          "properties": {
+            "goal": { "type": "string", "minLength": 1 },
+            "arguments": { "type": "object", "additionalProperties": { "type": "string" } },
+            "tools": { "type": "array", "maxItems": 0 },
+            "max_turns": { "const": 1 },
+            "max_output_tokens": { "type": "integer", "minimum": 1 },
+            "timeout_s": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    },
     "toolStep": {
       "$comment": "One call of an MCP tool granted to the workflow's persona: the exact server id and the tool's own name there, never a wire name. Each argument is an N0 expression; `result` declares the closed set of primitive fields later steps read from the tool's structured content.",
       "type": "object", "additionalProperties": false, "required": ["id", "tool"],

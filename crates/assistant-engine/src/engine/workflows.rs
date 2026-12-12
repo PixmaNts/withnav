@@ -9,11 +9,12 @@ use serde_json::Value;
 const TRIGGER: &str = "event";
 
 /// The step executors the workflow schema defines a shape for; any other step is `unknown`.
-const EXECUTORS: [&str; 7] = [
+const EXECUTORS: [&str; 8] = [
     "output",
     "task",
     "if",
     "tool",
+    "agent",
     "decide",
     "ask",
     "find_tasks",
@@ -33,7 +34,15 @@ fn id(step: &Value) -> String {
 
 /// A step in a few words: an output step names each value it writes and its expression.
 /// A task step names its category and the expression of its title.
-fn label(step: &Value) -> String {
+fn label(step: &Value, persona: &str) -> String {
+    if let Some(agent) = step.get("agent") {
+        return format!(
+            "persona {persona} : « {} » ({} jetons max, {} s, sans outil)",
+            agent["goal"].as_str().unwrap_or("?"),
+            agent["max_output_tokens"],
+            agent["timeout_s"]
+        );
+    }
     if let Some(tool) = step.get("tool") {
         return format!(
             "outil {}/{}",
@@ -95,6 +104,7 @@ fn arms(step: &Value) -> Vec<(String, &Value)> {
 /// ends that lead out of it.
 fn block(
     steps: &Value,
+    persona: &str,
     mut ends: Vec<(String, Option<String>)>,
     graph: &mut Graph,
 ) -> Vec<(String, Option<String>)> {
@@ -103,7 +113,7 @@ fn block(
         graph.nodes.push(GraphNode {
             id: node.clone(),
             kind: executor(step).to_owned(),
-            label: label(step),
+            label: label(step, persona),
         });
         for (from, label) in ends.drain(..) {
             graph.edges.push(GraphEdge {
@@ -117,7 +127,12 @@ fn block(
             ends.push((node.clone(), None));
         }
         for (name, body) in arms {
-            ends.extend(block(body, vec![(node.clone(), Some(name))], graph));
+            ends.extend(block(
+                body,
+                persona,
+                vec![(node.clone(), Some(name))],
+                graph,
+            ));
         }
     }
     ends
@@ -144,6 +159,7 @@ pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
     };
     block(
         &definition["steps"],
+        definition["persona"].as_str().unwrap_or("?"),
         vec![(TRIGGER.into(), None)],
         &mut graph,
     );
@@ -151,23 +167,24 @@ pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
 }
 
 /// A block's steps in order, a branch with what each of its arms does.
-fn steps_sentence(block: &Value) -> String {
+fn steps_sentence(block: &Value, persona: &str) -> String {
     let steps: Vec<String> = block
         .as_array()
         .into_iter()
         .flatten()
         .map(|step| match executor(step) {
-            "output" => format!("écrit {}", label(step)),
-            "task" => format!("vous crée une {}", label(step)),
-            "tool" => format!("appelle l’{}", label(step)),
+            "output" => format!("écrit {}", label(step, persona)),
+            "task" => format!("vous crée une {}", label(step, persona)),
+            "tool" => format!("appelle l’{}", label(step, persona)),
+            "agent" => format!("demande au {}", label(step, persona)),
             "if" => {
-                let arm = |name: &str| match steps_sentence(&step[name]) {
+                let arm = |name: &str| match steps_sentence(&step[name], persona) {
                     text if text.is_empty() => "rien".to_owned(),
                     text => text,
                 };
                 format!(
                     "{} : {} ; sinon : {}",
-                    label(step),
+                    label(step, persona),
                     arm("then"),
                     arm("else")
                 )
@@ -186,7 +203,13 @@ pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String 
     } else {
         format!("Quand un événement {} arrive", kinds(subscriptions, " ou "))
     };
-    format!("{trigger} : {}.", steps_sentence(&definition["steps"]))
+    format!(
+        "{trigger} : {}.",
+        steps_sentence(
+            &definition["steps"],
+            definition["persona"].as_str().unwrap_or("?")
+        )
+    )
 }
 
 /// The outputs the definition declares, by name.

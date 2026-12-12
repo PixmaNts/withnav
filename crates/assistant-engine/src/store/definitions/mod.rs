@@ -4,7 +4,7 @@
 //!
 //! Only new workflows are supported: a change to an existing workflow, a change that asks for
 //! rights (non-empty `inputs`), a persona the host does not know, and any step other than
-//! `output`, `task`, `if` and `tool` are refused with a diagnostic, and nothing is stored. A
+//! `output`, `task`, `if`, `tool` and `agent` are refused with a diagnostic, and nothing is stored. A
 //! `tool` step names an MCP tool its persona may call now, as the host describes it; the card
 //! lists each as an added right `mcp:<server>/<tool>`, and approving it grants exactly those
 //! calls to that version. A workflow
@@ -26,11 +26,12 @@ use super::{Store, StoreError};
 use crate::cards::{
     self, APPROVE, Answer, AnswerOutcome, Answering, CardRules, CreateOutcome, NewCard, Subject,
 };
+use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
 
 /// The step executors a proposed workflow may use: those the engine runs today.
-const SUPPORTED_STEPS: &[&str] = &["output", "task", "if", "tool"];
+const SUPPORTED_STEPS: &[&str] = &["output", "task", "if", "tool", "agent"];
 const TARGET: &str = "workflow";
 
 /// The ids a new proposal takes if it records anything.
@@ -93,6 +94,8 @@ fn diagnostic(code: &str, path: &str, message: &str) -> Diagnostic {
 pub(crate) struct Host {
     pub(crate) personas: Vec<String>,
     pub(crate) tools: Option<Arc<dyn PersonaTools>>,
+    /// The personas it serves now, for `agent` steps (none when the host gave no port).
+    pub(crate) agents: Option<Arc<dyn PersonaAgents>>,
 }
 
 /// A tool a definition's steps name, as the host describes it to the workflow's persona now.
@@ -217,7 +220,8 @@ fn validate(bytes: &[u8], catalogue: &Catalogue, tools: &[DescribedTool]) -> Vec
 
 /// The checks the validator cannot make: the linked persona is one the host runs, and a
 /// workflow that creates tasks is subscribed to exactly one approved synthetic kind.
-fn engine_checks(value: &Value, catalogue: &Catalogue, personas: &[String]) -> Vec<Diagnostic> {
+fn engine_checks(value: &Value, catalogue: &Catalogue, host: &Host) -> Vec<Diagnostic> {
+    let personas = &host.personas;
     let mut errors = Vec::new();
     let persona = value["persona"].as_str().unwrap_or_default();
     if !personas.iter().any(|known| known == persona) {
@@ -247,6 +251,22 @@ fn engine_checks(value: &Value, catalogue: &Catalogue, personas: &[String]) -> V
             "unsupported_task_source",
             "/subscribe",
             "a workflow with a task step subscribes to exactly one approved server-built kind (owner.note@1, or demo.invoice@1 in a demo home)",
+        ));
+    }
+    // An agent step runs the workflow's own persona: one this host serves now.
+    let runs_agent = blocks::all(&value["steps"])
+        .into_iter()
+        .any(|step| step.get("agent").is_some());
+    if runs_agent
+        && !host
+            .agents
+            .as_ref()
+            .is_some_and(|agents| agents.serves(persona))
+    {
+        errors.push(diagnostic(
+            "unavailable_persona",
+            "/persona",
+            &format!("an agent step runs {persona:?}, which this host does not serve now"),
         ));
     }
     errors
@@ -304,7 +324,7 @@ fn checked(
     let tools = described_tools(&value, host);
     let mut errors = validate(bytes, &catalogue, &tools);
     if errors.is_empty() {
-        errors = engine_checks(&value, &catalogue, &host.personas);
+        errors = engine_checks(&value, &catalogue, host);
     }
     if !errors.is_empty() {
         return Ok(Err(errors));

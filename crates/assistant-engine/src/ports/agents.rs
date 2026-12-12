@@ -1,0 +1,45 @@
+//! The host's personas as a workflow's `agent` step uses them: whether one is served now, and
+//! one tool-free turn of it outside any conversation.
+//!
+//! The turn holds no tool and reads nothing but its goal and the data the step projected: it
+//! has no effect outside the model call, so a turn cut off before its answer is committed is
+//! simply run again; a committed answer is never asked for again.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+/// One turn of `persona`: its approved `goal` and the step's projected `data` (a JSON object).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentRequest {
+    pub persona: String,
+    pub goal: String,
+    pub data: String,
+    pub max_output_tokens: u64,
+    pub max_answer_bytes: usize,
+    /// For the whole turn, its preparation included.
+    pub timeout: Duration,
+}
+
+/// Why a turn gave no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentFailure {
+    /// The persona, its model or its provider cannot be reached now.
+    Unavailable,
+    /// The turn was cut off: no answer, and nothing done.
+    Cancelled,
+    /// The turn ran and gave no usable answer: a tool call, an unfinished, blank or over-long
+    /// answer, a request over the model's input budget, or the deadline.
+    Rejected(&'static str),
+}
+
+pub type AgentFuture<'a> = Pin<Box<dyn Future<Output = Result<String, AgentFailure>> + Send + 'a>>;
+
+/// The host's personas.
+pub trait PersonaAgents: Send + Sync {
+    /// Whether the host serves `persona` now.
+    fn serves(&self, persona: &str) -> bool;
+
+    /// Runs one turn; the answer is finished, not blank and within the request's bounds.
+    fn run(&self, request: AgentRequest) -> AgentFuture<'_>;
+}

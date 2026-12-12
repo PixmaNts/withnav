@@ -33,6 +33,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::engine::EngineError;
 use crate::kanban::CreateTask;
 use crate::ports::actuator::EffectOutcome;
+use crate::ports::agents::{AgentFailure, AgentRequest, PersonaAgents};
 use crate::ports::clock::Clock;
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolFailure, ToolRequest};
 use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
@@ -92,10 +93,17 @@ fn run_error(error: RunError) -> EngineError {
 
 /// Requeue the expired claims of supported runs, then drive every queued supported run to its
 /// end; returns how many runs it finished. The hooks stop the drain at a chosen point (tests).
+/// What the host gave the engine to run steps with: its MCP tools and its personas.
+#[derive(Clone, Default)]
+pub(crate) struct HostPorts {
+    pub(crate) tools: Option<Arc<dyn PersonaTools>>,
+    pub(crate) agents: Option<Arc<dyn PersonaAgents>>,
+}
+
 pub(crate) async fn drain(
     store: &Store,
     clock: Arc<dyn Clock>,
-    tools: Option<Arc<dyn PersonaTools>>,
+    ports: HostPorts,
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<u64, EngineError> {
@@ -147,7 +155,7 @@ pub(crate) async fn drain(
             store,
             claimed,
             clock.clone(),
-            tools.as_deref(),
+            &ports,
             before_finish,
             before_step,
         )
@@ -389,7 +397,7 @@ async fn drive(
     store: &Store,
     claimed: ClaimedRun,
     clock: Arc<dyn Clock>,
-    tools: Option<&dyn PersonaTools>,
+    ports: &HostPorts,
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<Driven, EngineError> {
@@ -452,6 +460,7 @@ async fn drive(
                 persona: origin.persona,
                 expires_at: claimed.expires_at,
             };
+            let tools = ports.tools.as_deref();
             match call_tool(store, &token, &at, call, &reading, tools, clock.clone()).await? {
                 ToolStep::Committed(result) => {
                     reading.record(&definition, &at.next_node, &result);
@@ -473,8 +482,27 @@ async fn drive(
             }
         }
         let started = clock.monotonic_now();
+        let mut answered = None;
+        if let Some(agent) = located.step.get("agent") {
+            let turn = AgentTurn {
+                agent,
+                persona: origin.persona,
+                expires_at: claimed.expires_at,
+            };
+            let agents = ports.agents.as_deref();
+            match ask_agent(store, &token, &at, turn, &reading, agents, clock.clone()).await? {
+                AgentStep::Answered(answer) => answered = Some(answer),
+                AgentStep::Failed(outcome) => {
+                    return finish(store, &token, outcome, &at, clock, None).await;
+                }
+                AgentStep::Lost => return Ok(Driven::Lost),
+            }
+        }
         let mut next = located.then;
         let done = match located.step.get("if") {
+            _ if answered.is_some() => answered
+                .take()
+                .map(|answer| (json!({"answer": answer}), vec![], None)),
             Some(expression) => match condition(expression, &reading.env()) {
                 Ok(value) => {
                     let taken = blocks::branch(value);
@@ -778,4 +806,143 @@ async fn call_tool(
             ToolStep::Failed(failed)
         }
     })
+}
+
+/// What an agent step needs besides the run: the step's `agent` object, the workflow's persona
+/// and when the claim expires.
+struct AgentTurn<'a> {
+    agent: &'a Value,
+    persona: &'a str,
+    expires_at: i64,
+}
+
+/// How an agent step ended.
+enum AgentStep {
+    /// The persona's finished answer, to commit with the run's next position.
+    Answered(String),
+    /// No answer: the run fails at the step, as `OutsideServiceUnavailable` when the persona
+    /// cannot be reached, `Revoked` when the workflow no longer runs at this version, `Failed`
+    /// otherwise.
+    Failed(FinishOutcome),
+    /// The claim was lost, or the turn was cut off: the run is left to its next claim, and its
+    /// turn, which did nothing, runs again then.
+    Lost,
+}
+
+/// The most bytes an agent step's projected data may take, serialised.
+const MAX_AGENT_DATA_BYTES: usize = 16 * 1024;
+
+/// The most bytes an agent's answer may take.
+const MAX_AGENT_ANSWER_BYTES: usize = 16 * 1024;
+
+/// Run one agent step: project its arguments, check that the persona is served and that the
+/// run still holds its claim at its pinned version, then ask the persona once, within the
+/// step's timeout, the run's allowance and the claim's lease. Nothing is stored here: the
+/// answer is committed by the run's ordinary checkpoint.
+async fn ask_agent(
+    store: &Store,
+    token: &ClaimToken,
+    at: &RunPosition,
+    turn: AgentTurn<'_>,
+    reading: &Reading,
+    agents: Option<&dyn PersonaAgents>,
+    clock: Arc<dyn Clock>,
+) -> Result<AgentStep, EngineError> {
+    let fail = |outcome: FinishOutcome, reason: &str| {
+        tracing::warn!(
+            run_id = token.run_id(),
+            step = %at.next_node,
+            reason,
+            "the agent step gives no answer"
+        );
+        Ok(AgentStep::Failed(outcome))
+    };
+    let Some(agents) = agents else {
+        return fail(
+            FinishOutcome::OutsideServiceUnavailable,
+            "the host gave no personas",
+        );
+    };
+    if !agents.serves(turn.persona) {
+        return fail(
+            FinishOutcome::OutsideServiceUnavailable,
+            "the workflow's persona is not served now",
+        );
+    }
+    let env = reading.env();
+    let arguments = turn.agent["arguments"].as_object().and_then(|arguments| {
+        arguments
+            .iter()
+            .map(|(name, expression)| Some((name.clone(), evaluate(expression, &env)?)))
+            .collect::<Option<Map<String, Value>>>()
+    });
+    let Some(arguments) = arguments else {
+        return fail(FinishOutcome::Failed, "an argument does not evaluate");
+    };
+    let data = Value::Object(arguments).to_string();
+    if data.len() > MAX_AGENT_DATA_BYTES {
+        return fail(FinishOutcome::Failed, "the projected data is too large");
+    }
+    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+    let step_ms = turn.agent["timeout_s"]
+        .as_i64()
+        .unwrap_or(0)
+        .saturating_mul(1_000);
+    let budget = step_ms.min(at.remaining_ms).min(
+        turn.expires_at
+            .saturating_sub(now)
+            .saturating_sub(LEASE_MARGIN_MS),
+    );
+    let Some(budget) = u64::try_from(budget).ok().filter(|ms| *ms > 0) else {
+        return fail(
+            FinishOutcome::Failed,
+            "no time is left in the run's allowance or the claim's lease",
+        );
+    };
+    let generation = token.stored_generation().map_err(run_error)?;
+    match store.pinned_at(
+        token.run_id().to_owned(),
+        token.owner().to_owned(),
+        generation,
+        at.next_node.clone(),
+        at.iteration,
+        now,
+    )? {
+        None => return Ok(AgentStep::Lost),
+        Some(false) => {
+            return fail(
+                FinishOutcome::Revoked,
+                "the workflow is no longer enabled at this run's version",
+            );
+        }
+        Some(true) => {}
+    }
+    let timeout = std::time::Duration::from_millis(budget);
+    let request = AgentRequest {
+        persona: turn.persona.to_owned(),
+        goal: turn.agent["goal"].as_str().unwrap_or_default().to_owned(),
+        data,
+        max_output_tokens: turn.agent["max_output_tokens"].as_u64().unwrap_or(1),
+        max_answer_bytes: MAX_AGENT_ANSWER_BYTES,
+        timeout,
+    };
+    // The host gives up at `timeout`; this bound only covers a host that does not.
+    let answer = tokio::time::timeout(
+        timeout + std::time::Duration::from_millis(1_000),
+        agents.run(request),
+    )
+    .await
+    .unwrap_or(Err(AgentFailure::Rejected("the deadline passed")));
+    match answer {
+        Ok(answer) if !answer.trim().is_empty() && answer.len() <= MAX_AGENT_ANSWER_BYTES => {
+            Ok(AgentStep::Answered(answer))
+        }
+        Ok(_) => fail(FinishOutcome::Failed, "the answer is blank or too long"),
+        Err(AgentFailure::Unavailable) => fail(
+            FinishOutcome::OutsideServiceUnavailable,
+            "the persona cannot be reached",
+        ),
+        Err(AgentFailure::Cancelled) => Ok(AgentStep::Lost),
+        Err(AgentFailure::Rejected(reason)) => fail(FinishOutcome::Failed, reason),
+    }
 }

@@ -121,6 +121,8 @@ pub struct Engine {
     missions: Arc<tokio::sync::Notify>,
     /// The host's MCP tools ([`Engine::set_tools`]); none until the host gives them.
     tools: Arc<RwLock<Option<Arc<dyn crate::ports::tools::PersonaTools>>>>,
+    /// The host's personas for `agent` steps ([`Engine::set_agents`]); none until it gives them.
+    agents: Arc<RwLock<Option<Arc<dyn crate::ports::agents::PersonaAgents>>>>,
 }
 
 impl Engine {
@@ -146,6 +148,7 @@ impl Engine {
             timers: Arc::new(tokio::sync::Notify::new()),
             missions: Arc::new(tokio::sync::Notify::new()),
             tools: Arc::new(RwLock::new(None)),
+            agents: Arc::new(RwLock::new(None)),
         })
     }
 
@@ -172,11 +175,34 @@ impl Engine {
         self.tools.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Give the host's personas: what an `agent` step is checked against when a workflow is
+    /// proposed and approved, and what it runs. Until then a workflow with an agent step is
+    /// refused and a run reaching one fails before any model call. Every clone sees them.
+    pub fn set_agents(&self, agents: Arc<dyn crate::ports::agents::PersonaAgents>) {
+        *self.agents.write().unwrap_or_else(|e| e.into_inner()) = Some(agents);
+    }
+
+    pub(crate) fn agents(&self) -> Option<Arc<dyn crate::ports::agents::PersonaAgents>> {
+        self.agents
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// What the host gave the engine to run steps with now.
+    pub(crate) fn ports(&self) -> crate::workers::drive::HostPorts {
+        crate::workers::drive::HostPorts {
+            tools: self.tools(),
+            agents: self.agents(),
+        }
+    }
+
     /// What a definition is checked against of the host now.
     pub(crate) fn host(&self) -> crate::store::definitions::Host {
         crate::store::definitions::Host {
             personas: self.personas(),
             tools: self.tools(),
+            agents: self.agents(),
         }
     }
 

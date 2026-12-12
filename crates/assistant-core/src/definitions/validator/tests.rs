@@ -761,3 +761,83 @@ fn a_tool_step_is_checked_against_the_tool_its_persona_may_call() {
             .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/tool")
     );
 }
+
+fn agent_document(agent: serde_json::Value, after: &str) -> Vec<u8> {
+    document(
+        &format!(r#"[{{"id":"classify","agent":{agent}}},{after}]"#),
+        r#"{"urgent":{"type":"boolean"}}"#,
+        INVOICE,
+    )
+}
+
+fn agent() -> serde_json::Value {
+    serde_json::json!({"goal": "Classify this invoice. Answer urgent or ordinary.",
+        "arguments": {"reference": "event.payload.reference"}, "tools": [], "max_turns": 1,
+        "max_output_tokens": 64, "timeout_s": 15})
+}
+
+// Given an engine that runs `agent` and `output` steps
+// When a workflow asks its persona once with a projected scalar and reads `classify.answer`
+// Then it validates; a step with a tool, more than one turn, an unknown field, a blank goal, a
+//   limit out of bounds, a non-scalar argument or a read of another field is refused at its path
+#[test]
+fn an_agent_step_is_one_bounded_tool_free_turn_whose_answer_later_steps_read() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let mut ctx = task_context(&schemas);
+    ctx.supported_kinds = &["output", "agent"];
+    let read = r#"{"id":"out","output":{"urgent":"classify.answer == 'urgent'"}}"#;
+    assert_eq!(validate(&agent_document(agent(), read), &ctx), vec![]);
+    let edit = |pointer: &str, value: serde_json::Value| {
+        let mut agent = agent();
+        *agent.pointer_mut(pointer).unwrap() = value;
+        agent
+    };
+    let mut extra = agent();
+    extra["persona"] = serde_json::json!("ops");
+    for (agent, after, code, path) in [
+        (
+            edit("/tools", serde_json::json!(["x"])),
+            read,
+            "schema",
+            "/steps/0",
+        ),
+        (
+            edit("/max_turns", serde_json::json!(2)),
+            read,
+            "schema",
+            "/steps/0",
+        ),
+        (extra, read, "schema", "/steps/0"),
+        (
+            edit("/goal", serde_json::json!(" ")),
+            read,
+            "agent_goal_bounds",
+            "/steps/0/agent/goal",
+        ),
+        (
+            edit("/timeout_s", serde_json::json!(301)),
+            read,
+            "agent_limit_bounds",
+            "/steps/0/agent/timeout_s",
+        ),
+        (
+            edit("/arguments/reference", serde_json::json!("event.payload")),
+            read,
+            "agent_argument_type",
+            "/steps/0/agent/arguments/reference",
+        ),
+        (
+            agent(),
+            r#"{"id":"out","output":{"urgent":"classify.text == ''"}}"#,
+            "n0.unknown_field",
+            "/steps/1/output/urgent",
+        ),
+    ] {
+        let errors = validate(&agent_document(agent, after), &ctx);
+        assert!(
+            errors.iter().any(|e| e.code == code && e.path == path),
+            "{code} at {path}: {errors:?}"
+        );
+    }
+}

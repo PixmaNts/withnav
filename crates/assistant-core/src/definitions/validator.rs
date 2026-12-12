@@ -34,7 +34,16 @@ pub struct Tool<'a> {
 }
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 4] = ["output", "task", "if", "tool"];
+const CHECKED_EXECUTORS: [&str; 5] = ["output", "task", "if", "tool", "agent"];
+
+/// The longest goal an `agent` step gives its persona, in characters.
+pub const MAX_AGENT_GOAL: usize = 2_000;
+/// The most arguments an `agent` step projects.
+pub const MAX_AGENT_ARGUMENTS: usize = 8;
+/// The highest output limit an `agent` step may set, in tokens.
+pub const MAX_AGENT_OUTPUT_TOKENS: i64 = 4_096;
+/// The longest timeout an `agent` step may set, in seconds.
+pub const MAX_AGENT_TIMEOUT_S: i64 = 300;
 
 /// The most fields a task step projects into its task's data.
 pub const MAX_TASK_DATA_FIELDS: usize = 8;
@@ -306,6 +315,7 @@ fn walk(
             "task",
             "if",
             "tool",
+            "agent",
         ] {
             if step.get(kind).is_some()
                 && (!CHECKED_EXECUTORS.contains(&kind) || !context.supported_kinds.contains(&kind))
@@ -395,6 +405,9 @@ fn walk(
         }
         if let Some(tool) = step.get("tool").and_then(Value::as_object) {
             tool_call(walker, tool, &ptr(&location, "tool"), id, errors);
+        }
+        if let Some(agent) = step.get("agent").and_then(Value::as_object) {
+            agent_turn(walker, agent, &ptr(&location, "agent"), id, errors);
         }
         if let Some(create) = step.pointer("/task/create").and_then(Value::as_object) {
             task_create(
@@ -753,5 +766,88 @@ fn tool_call(
                 "a result field is lowercase letters, digits and _, at most 32 characters, with a primitive type",
             ));
         }
+    }
+}
+
+/// Check an `agent` step the schema shaped: a bounded goal that says something, at most a few
+/// named scalar arguments, and an output limit and timeout within the engine's bounds.
+fn agent_turn(
+    walker: &Walker<'_>,
+    agent: &serde_json::Map<String, Value>,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    let goal = agent["goal"].as_str().unwrap_or_default();
+    if goal.trim().is_empty() || goal.chars().count() > MAX_AGENT_GOAL {
+        errors.push(diag(
+            "agent_goal_bounds",
+            &ptr(path, "goal"),
+            Some(id),
+            &format!("a goal says something, in at most {MAX_AGENT_GOAL} characters"),
+        ));
+    }
+    let arguments_path = ptr(path, "arguments");
+    let arguments = agent["arguments"].as_object().expect("schema checked");
+    if arguments.len() > MAX_AGENT_ARGUMENTS {
+        errors.push(diag(
+            "agent_arguments_too_many",
+            &arguments_path,
+            Some(id),
+            &format!("an agent step projects at most {MAX_AGENT_ARGUMENTS} arguments"),
+        ));
+    }
+    for (name, expression) in arguments {
+        let argument_path = ptr(&arguments_path, name);
+        let valid_name = name.len() <= MAX_TASK_DATA_NAME
+            && !name.is_empty()
+            && name
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b.is_ascii_lowercase() || b == b'_' || (i > 0 && b.is_ascii_digit()));
+        if !valid_name {
+            errors.push(diag(
+                "invalid_agent_argument_name",
+                &argument_path,
+                Some(id),
+                "an argument name is lowercase letters, digits and _, at most 32 characters",
+            ));
+        }
+        let checked_value = checked(
+            walker,
+            &scope::Expression {
+                text: expression.as_str().unwrap_or_default(),
+                path: &argument_path,
+                step_id: id,
+                kind: scope::ExpressionKind::Value,
+            },
+        );
+        match checked_value {
+            Err(error) => errors.push(error),
+            Ok(Some(value)) if scalar(&value) => {}
+            Ok(_) => errors.push(diag(
+                "agent_argument_type",
+                &argument_path,
+                Some(id),
+                "an agent argument is one value (text, number, truth value), never a date, object or list",
+            )),
+        }
+    }
+    let within = |key: &str, max: i64| agent[key].as_i64().is_some_and(|n| (1..=max).contains(&n));
+    if !within("max_output_tokens", MAX_AGENT_OUTPUT_TOKENS) {
+        errors.push(diag(
+            "agent_limit_bounds",
+            &ptr(path, "max_output_tokens"),
+            Some(id),
+            &format!("an output limit is 1 to {MAX_AGENT_OUTPUT_TOKENS} tokens"),
+        ));
+    }
+    if !within("timeout_s", MAX_AGENT_TIMEOUT_S) {
+        errors.push(diag(
+            "agent_limit_bounds",
+            &ptr(path, "timeout_s"),
+            Some(id),
+            &format!("a timeout is 1 to {MAX_AGENT_TIMEOUT_S} seconds"),
+        ));
     }
 }

@@ -10,7 +10,7 @@ pub use prompt::{
     BLOCK_CLOSE as PROMPT_BLOCK_CLOSE, BLOCK_OPEN as PROMPT_BLOCK_OPEN, Fetched, PromptCommand,
     PromptRun, captain_prose, carries_prompt,
 };
-pub use tool::McpTool;
+pub use tool::{DirectOutcome, McpTool, UnknownOutcome};
 pub use ui_error::{McpUiError, UI_ERROR_DETAIL_CHARS};
 
 use crate::tools::Tool;
@@ -691,6 +691,28 @@ impl McpManager {
             .collect()
     }
 
+    /// The one admitted server tool named exactly `original` on `server` whose wire name is
+    /// `wire`, among the tools a session of this service is given: `None` when the server is not
+    /// ready or does not admit that tool, and when another admitted tool takes the same wire
+    /// name, so that an ambiguous name is never resolved by guessing.
+    pub(crate) fn admitted_call(
+        &self,
+        server: &str,
+        original: &str,
+        wire: &str,
+    ) -> Option<McpTool> {
+        let inventory = self.inventory();
+        if inventory.iter().filter(|tool| tool.wire == wire).count() != 1 {
+            return None;
+        }
+        inventory.into_iter().find(|tool| {
+            tool.kind == tool::Kind::Call
+                && tool.server_id() == server
+                && tool.original == original
+                && tool.wire == wire
+        })
+    }
+
     /// The tools of every ready server this manager admits, as `(server id, original name, wire
     /// name)`, in server then wire order: what a session of its service can be given now.
     /// Reading it installs nothing and wakes no session.
@@ -737,6 +759,18 @@ const MAX_UI_ARGUMENT_DEPTH: usize = 64;
 
 /// Largest MCP App tool response returned to a client, serialised, before and after redaction.
 const MAX_UI_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Whether `arguments` stay within the bounds an MCP App's call is held to: nesting depth and
+/// serialised size. The reason is a static message naming the limit.
+pub(crate) fn check_arguments(
+    arguments: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), &'static str> {
+    match check_ui_arguments(arguments) {
+        Ok(()) => Ok(()),
+        Err(McpUiError::InvalidRequest(reason)) => Err(reason),
+        Err(_) => Err("invalid MCP tool arguments"),
+    }
+}
 
 fn check_ui_arguments(
     arguments: &serde_json::Map<String, serde_json::Value>,

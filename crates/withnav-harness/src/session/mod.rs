@@ -20,6 +20,7 @@ mod instance;
 pub mod ledger;
 mod lifecycle;
 mod mcp;
+mod mcp_dispatch;
 pub mod memory;
 mod message;
 mod metacognition_client;
@@ -44,6 +45,7 @@ pub use catalog::SessionListing;
 pub use commands::{COMMANDS, CommandOutcome, CommandSpec, Routed, route_line};
 pub use config::SessionConfig;
 pub use hooks::{NoHooks, SessionHooks, StartedSession};
+pub use mcp_dispatch::{UnattendedCall, UnattendedRefusal};
 pub use message::MessageAccepted;
 pub use sender::SessionSender;
 pub use service::{

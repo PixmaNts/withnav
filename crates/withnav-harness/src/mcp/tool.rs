@@ -931,6 +931,92 @@ impl McpTool {
     }
 }
 
+/// What one direct call of an admitted tool came to ([`McpTool::call_direct`]). Only
+/// [`DirectOutcome::NotSent`] proves the server received nothing; the variants say what is
+/// known, never whether the tool changed anything: that is the caller's to classify.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DirectOutcome {
+    /// The server is not connected now, or its connection no longer advertises this tool:
+    /// no request was sent.
+    NotSent,
+    /// The server answered the call. `structured` is its `structuredContent`, redacted and
+    /// bounded as a session's result is; `None` when it sent none, or when it was dropped, and
+    /// then `omitted` says why. `is_error` is the server's own `isError`.
+    Answered {
+        structured: Option<Value>,
+        is_error: bool,
+        omitted: Option<String>,
+    },
+    /// The server refused the request with a JSON-RPC error: its code, never its message.
+    Rejected(i32),
+    /// The request may have reached the server and no usable answer came back.
+    Unknown(UnknownOutcome),
+}
+
+/// Why a sent call has no known outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownOutcome {
+    Timeout,
+    Disconnected,
+    Interrupted,
+    /// An answer arrived that is not a tool result.
+    InvalidResponse,
+}
+
+impl McpTool {
+    /// Calls this server tool once with `arguments`, outside any conversation, under the
+    /// server's call timeout and `cancel`: the same request, deadline and cancellation a
+    /// session's call sends. Deciding whether the call may run is the caller's.
+    pub(crate) async fn call_direct(
+        &self,
+        arguments: serde_json::Map<String, Value>,
+        cancel: &CancellationToken,
+    ) -> DirectOutcome {
+        if self.kind != Kind::Call {
+            return DirectOutcome::NotSent;
+        }
+        let Some((peer, disconnected)) = self.connection() else {
+            return DirectOutcome::NotSent;
+        };
+        let params = rmcp::model::CallToolRequestParams::new(self.original.clone())
+            .with_arguments(arguments);
+        let call =
+            rmcp::model::ClientRequest::CallToolRequest(rmcp::model::CallToolRequest::new(params));
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_millis(self.server.config.call_timeout_ms);
+        let response = match request(&peer, &disconnected, call, cancel, deadline).await {
+            Ok(response) => response,
+            Err(RequestError::Rejected(code)) => return DirectOutcome::Rejected(code),
+            Err(RequestError::Timeout) => return DirectOutcome::Unknown(UnknownOutcome::Timeout),
+            Err(RequestError::Disconnected) => {
+                return DirectOutcome::Unknown(UnknownOutcome::Disconnected);
+            }
+            Err(RequestError::Interrupted) => {
+                return DirectOutcome::Unknown(UnknownOutcome::Interrupted);
+            }
+        };
+        let Ok(value) = serde_json::to_value(response) else {
+            return DirectOutcome::Unknown(UnknownOutcome::InvalidResponse);
+        };
+        if !value.get("content").is_some_and(Value::is_array) {
+            return DirectOutcome::Unknown(UnknownOutcome::InvalidResponse);
+        }
+        let is_error = value.get("isError") == Some(&Value::Bool(true));
+        let (structured, omitted) = match value.get("structuredContent").filter(|v| !v.is_null()) {
+            None => (None, None),
+            Some(structured) => match bounded_structured(structured, &self.server.secrets()) {
+                Ok((redacted, _)) => (Some(redacted), None),
+                Err(note) => (None, Some(note)),
+            },
+        };
+        DirectOutcome::Answered {
+            structured,
+            is_error,
+            omitted,
+        }
+    }
+}
+
 impl Tool for McpTool {
     fn name(&self) -> &str {
         &self.wire

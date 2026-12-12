@@ -111,6 +111,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 16,
         sql: include_str!("mail_intake.sql"),
     },
+    Migration {
+        version: 17,
+        sql: include_str!("mail_screening.sql"),
+    },
 ];
 
 pub(super) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), MigrationError> {

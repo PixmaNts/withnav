@@ -39,6 +39,9 @@ pub struct IntakeState {
     pub received_ms: Vec<i64>,
     /// The messages not screened yet, oldest position first.
     pub awaiting: Vec<Awaiting>,
+    /// When the oldest message not finished with was received: awaiting the filter, or passed
+    /// and awaiting extraction. A reader keeps it inside its window.
+    pub unfinished_since_ms: Option<i64>,
 }
 
 /// A recorded message not screened yet.
@@ -51,10 +54,24 @@ pub struct Awaiting {
 }
 
 /// Where screening left one message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Screened {
+    /// Clean: it waits for extraction, which alone finishes it.
     Passed,
-    SetAside,
+    /// Suspected: set aside for the owner's review, with the filter's safe `reason` (a fixed
+    /// text, never mail content). Finished: no workflow ever runs on it.
+    SetAside { reason: String },
+}
+
+/// A message set aside, as the owner's review lists it: no content, no sender, no subject.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quarantined {
+    /// The opaque reference the review names it by.
+    pub review_ref: String,
+    pub received_at_ms: i64,
+    pub screened_at_ms: i64,
+    pub reason: String,
+    pub dismissed_at_ms: Option<i64>,
 }
 
 /// The intake's state as the owner's status shows it: counts and health, no message.
@@ -70,6 +87,8 @@ pub struct IntakeCounts {
     pub awaiting_filter: i64,
     pub passed: i64,
     pub set_aside: i64,
+    /// Messages set aside the owner dismissed.
+    pub dismissed: i64,
     /// Messages read at least once with another content under their id.
     pub conflicts: i64,
 }
@@ -113,12 +132,18 @@ impl Store {
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<Awaiting>>>()?;
+            let unfinished_since_ms: Option<i64> = tx.query_row(
+                "SELECT min(received_at) FROM mail_intake_message WHERE source_id=?1 AND state IN ('awaiting_filter','passed')",
+                [&source_id],
+                |r| r.get(0),
+            )?;
             Ok(IntakeState {
                 cursor,
                 floor_ms,
                 baseline,
                 received_ms,
                 awaiting,
+                unfinished_since_ms,
             })
         })
         .await
@@ -197,44 +222,100 @@ impl Store {
         .await
     }
 
-    /// Records where screening left each message still awaiting it, then moves the processing
-    /// cursor to the last position before the first message still awaiting, never back.
-    /// Returns the cursor.
+    /// Records where screening left each message still awaiting it at `now_ms`, then moves
+    /// the processing cursor to the last message set aside before the first one not finished
+    /// with (awaiting the filter, or passed and awaiting extraction), never back. Returns the
+    /// cursor.
     pub(crate) async fn mail_intake_screened(
         &self,
         source_id: String,
         verdicts: Vec<(String, Screened)>,
+        now_ms: i64,
     ) -> Result<Option<String>, StoreError> {
         self.write(move |tx| {
             for (message_id, verdict) in &verdicts {
-                let state = match verdict {
-                    Screened::Passed => "passed",
-                    Screened::SetAside => "set_aside",
+                let (state, reason, reference) = match verdict {
+                    Screened::Passed => ("passed", None, None),
+                    Screened::SetAside { reason } => (
+                        "set_aside",
+                        Some(reason.as_str()),
+                        Some(review_ref(&source_id, message_id)),
+                    ),
                 };
-                tx.execute(
+                let changed = tx.execute(
                     "UPDATE mail_intake_message SET state=?3 WHERE source_id=?1 AND message_id=?2 AND state='awaiting_filter'",
                     params![source_id, message_id, state],
                 )?;
+                if changed == 1 {
+                    tx.execute(
+                        "INSERT INTO mail_screening(source_id,message_id,screened_at,reason,review_ref) VALUES (?1,?2,?3,?4,?5)",
+                        params![source_id, message_id, now_ms, reason, reference],
+                    )?;
+                }
             }
-            let first_awaiting: Option<String> = tx
-                .query_row(
-                    "SELECT min(position) FROM mail_intake_message WHERE source_id=?1 AND state='awaiting_filter'",
-                    [&source_id],
-                    |r| r.get(0),
-                )?;
-            let screened: Option<String> = tx.query_row(
-                "SELECT max(position) FROM mail_intake_message WHERE source_id=?1 AND state<>'awaiting_filter'
-                 AND (?2 IS NULL OR position < ?2)",
-                params![source_id, first_awaiting],
+            let first_unfinished: Option<String> = tx.query_row(
+                "SELECT min(position) FROM mail_intake_message WHERE source_id=?1 AND state IN ('awaiting_filter','passed')",
+                [&source_id],
                 |r| r.get(0),
             )?;
-            if let Some(position) = &screened {
+            let finished: Option<String> = tx.query_row(
+                "SELECT max(position) FROM mail_intake_message WHERE source_id=?1 AND state='set_aside'
+                 AND (?2 IS NULL OR position < ?2)",
+                params![source_id, first_unfinished],
+                |r| r.get(0),
+            )?;
+            if let Some(position) = &finished {
                 tx.execute(
                     "UPDATE source SET cursor=?2 WHERE id=?1 AND (cursor IS NULL OR cursor < ?2)",
                     params![source_id, position],
                 )?;
             }
             tx.query_row("SELECT cursor FROM source WHERE id=?1", [&source_id], |r| r.get(0))
+        })
+        .await
+    }
+
+    /// The messages of `source_id` set aside, newest screened first (at most 200): the open
+    /// ones (not dismissed), or all.
+    pub(crate) fn mail_quarantine(
+        &self,
+        source_id: String,
+        open_only: bool,
+    ) -> Result<Vec<Quarantined>, StoreError> {
+        self.read(move |tx| {
+            tx.prepare(
+                "SELECT s.review_ref, m.received_at, s.screened_at, s.reason, s.dismissed_at
+                 FROM mail_screening s JOIN mail_intake_message m USING (source_id, message_id)
+                 WHERE s.source_id=?1 AND m.state='set_aside' AND (?2 = 0 OR s.dismissed_at IS NULL)
+                 ORDER BY s.screened_at DESC, s.review_ref LIMIT 200",
+            )?
+            .query_map(params![source_id, i64::from(open_only)], quarantined)?
+            .collect()
+        })
+    }
+
+    /// Dismisses the message set aside under `review_ref` at `now_ms`; dismissing it again
+    /// keeps the first time. `None` when no such message is set aside.
+    pub(crate) async fn mail_dismiss(
+        &self,
+        source_id: String,
+        review_ref: String,
+        now_ms: i64,
+    ) -> Result<Option<Quarantined>, StoreError> {
+        self.write(move |tx| {
+            tx.execute(
+                "UPDATE mail_screening SET dismissed_at=?3
+                 WHERE source_id=?1 AND review_ref=?2 AND dismissed_at IS NULL",
+                params![source_id, review_ref, now_ms],
+            )?;
+            tx.query_row(
+                "SELECT s.review_ref, m.received_at, s.screened_at, s.reason, s.dismissed_at
+                 FROM mail_screening s JOIN mail_intake_message m USING (source_id, message_id)
+                 WHERE s.source_id=?1 AND s.review_ref=?2 AND m.state='set_aside'",
+                params![source_id, review_ref],
+                quarantined,
+            )
+            .optional()
         })
         .await
     }
@@ -267,18 +348,42 @@ impl Store {
             else {
                 return Ok(None);
             };
-            let (awaiting, passed, set_aside, conflicts): (i64, i64, i64, i64) = tx.query_row(
+            let (awaiting, passed, set_aside, conflicts, dismissed): (i64, i64, i64, i64, i64) = tx.query_row(
                 "SELECT coalesce(sum(state='awaiting_filter'),0), coalesce(sum(state='passed'),0),
-                        coalesce(sum(state='set_aside'),0), coalesce(sum(conflicts>0),0)
+                        coalesce(sum(state='set_aside'),0), coalesce(sum(conflicts>0),0),
+                        (SELECT count(*) FROM mail_screening s WHERE s.source_id=?1 AND s.dismissed_at IS NOT NULL)
                  FROM mail_intake_message WHERE source_id=?1",
                 [&source_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
             counts.awaiting_filter = awaiting;
             counts.passed = passed;
             counts.set_aside = set_aside;
             counts.conflicts = conflicts;
+            counts.dismissed = dismissed;
             Ok(Some(counts))
         })
     }
+}
+
+fn quarantined(row: &rusqlite::Row<'_>) -> rusqlite::Result<Quarantined> {
+    Ok(Quarantined {
+        review_ref: row.get(0)?,
+        received_at_ms: row.get(1)?,
+        screened_at_ms: row.get(2)?,
+        reason: row.get(3)?,
+        dismissed_at_ms: row.get(4)?,
+    })
+}
+
+/// The opaque reference of a message set aside: no part of its id shows through.
+fn review_ref(source_id: &str, message_id: &str) -> String {
+    let canonical = assistant_core::canonical::encode(&serde_json::json!([source_id, message_id]))
+        .map(|c| c.sha256)
+        .unwrap_or_default();
+    canonical
+        .iter()
+        .take(12)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }

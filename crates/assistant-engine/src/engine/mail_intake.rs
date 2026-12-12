@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use super::{Engine, EngineError};
 pub use crate::store::mail_intake::{
-    Awaiting, IntakeCounts, IntakeEntry, IntakeState, Recorded, Screened,
+    Awaiting, IntakeCounts, IntakeEntry, IntakeState, Quarantined, Recorded, Screened,
 };
 
 fn millis(at: SystemTime) -> i64 {
@@ -92,7 +92,34 @@ impl Engine {
     ) -> Result<Option<String>, EngineError> {
         Ok(self
             .store
-            .mail_intake_screened(source_id.to_owned(), verdicts)
+            .mail_intake_screened(source_id.to_owned(), verdicts, millis(self.clock.now()))
+            .await?)
+    }
+
+    /// `source_id`'s messages set aside, newest first (at most 200): open ones, or all.
+    pub fn mail_quarantine(
+        &self,
+        source_id: &str,
+        open_only: bool,
+    ) -> Result<Vec<Quarantined>, EngineError> {
+        Ok(self
+            .store
+            .mail_quarantine(source_id.to_owned(), open_only)?)
+    }
+
+    /// The owner dismisses the message set aside under `review_ref`; `None` when there is none.
+    pub async fn mail_dismiss(
+        &self,
+        source_id: &str,
+        review_ref: &str,
+    ) -> Result<Option<Quarantined>, EngineError> {
+        Ok(self
+            .store
+            .mail_dismiss(
+                source_id.to_owned(),
+                review_ref.to_owned(),
+                millis(self.clock.now()),
+            )
             .await?)
     }
 

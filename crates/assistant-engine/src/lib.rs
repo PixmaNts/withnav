@@ -25,8 +25,8 @@ pub use engine::{
     Awaiting, CancelTimer, CardAnswered, CheckedMission, ClaimedMission, DelegatedTask,
     DelegationEnd, Edit, Engine, EngineError, Finish, IntakeCounts, IntakeEntry, IntakeState,
     InvoiceSubmitted, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES,
-    MAX_TIMER_MINUTES, NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted, Proposal, Recorded,
-    Screened, StopMission, TaskEdit, TimerCreator, local_today,
+    MAX_TIMER_MINUTES, NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted, Proposal,
+    Quarantined, Recorded, Screened, StopMission, TaskEdit, TimerCreator, local_today,
 };
 pub use guard::Permit;
 

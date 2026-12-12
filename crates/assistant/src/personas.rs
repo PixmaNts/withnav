@@ -451,6 +451,19 @@ pub struct Definition {
     pub memory: bool,
 }
 
+impl Definition {
+    /// Whether this definition grants exactly `tool` of `server`: by that pair, or by the whole
+    /// server. Two grants can share a wire name (`a`/`_b` and `a_`/`b` are both `mcp__a___b`),
+    /// so a call outside a conversation is matched on the pair, never on the wire name alone.
+    pub fn grants_mcp(&self, server: &str, tool: &str) -> bool {
+        self.mcp_servers.iter().any(|whole| whole == server)
+            || self
+                .mcp
+                .iter()
+                .any(|grant| grant.server == server && grant.tool == tool)
+    }
+}
+
 /// A definition, or a persona's root, the start refuses.
 #[derive(Debug, thiserror::Error)]
 #[error("{}: {}{reason}", file.display(), field.as_deref().map(|f| format!("{f}: ")).unwrap_or_default())]

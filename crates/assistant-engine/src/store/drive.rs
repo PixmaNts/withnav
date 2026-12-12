@@ -58,3 +58,18 @@ impl Store {
         })
     }
 }
+
+impl Store {
+    /// When the last live claim on a run started by an event from `source` expires (Unix
+    /// milliseconds), if any run of it is claimed.
+    pub(crate) fn latest_claim_expiry(&self, source: String) -> Result<Option<i64>, StoreError> {
+        self.read(move |tx| {
+            tx.query_row(
+                "SELECT MAX(r.claim_expiry) FROM run r JOIN event e ON e.admission_id=r.event_admission_id
+                 WHERE r.state='running' AND r.claim_expiry IS NOT NULL AND e.source_id=?1",
+                [source],
+                |r| r.get(0),
+            )
+        })
+    }
+}

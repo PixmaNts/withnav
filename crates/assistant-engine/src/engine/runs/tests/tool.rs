@@ -9,8 +9,9 @@ use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcom
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
 
 /// A host offering the Budget persona one tool, `catalogue/stock`, whose answer depends on the
-/// `item` it is asked about: `lampe` is in stock, `table` is not, `refuse` is refused by the
-/// host before any call, `doubt` leaves the outcome unknown. Every request is recorded; only
+/// `item` it is asked about: `lampe` is in stock, `table` is not, `refuse` is withheld by the
+/// host before any call (no allow rule), `outage` finds the server unreachable, `doubt` leaves
+/// the outcome unknown. Every request is recorded; only
 /// the ones a server would have received count as sent.
 #[derive(Default)]
 struct Catalogue {
@@ -37,6 +38,11 @@ impl Actuator for Catalogue {
             self.requests.lock().unwrap().push(request);
             if item == "refuse" {
                 return EffectOutcome::Failed(ToolFailure::Refused("no allow rule".into()));
+            }
+            if item == "outage" {
+                return EffectOutcome::Failed(ToolFailure::Unavailable(
+                    "the MCP server is not connected".into(),
+                ));
             }
             *self.sent.lock().unwrap() += 1;
             let structured = match item.as_str() {
@@ -407,4 +413,120 @@ async fn an_uncertain_call_is_never_sent_again() {
         "2"
     );
     assert_eq!(tools.items(), ["doubt"], "no call was sent again");
+}
+
+// Given the approved catalogue workflow
+// When three notes are withheld by the host (no allow rule), three find the server unreachable,
+//   and three more run after the version's right to call the tool is revoked
+// Then every run fails at the tool step with its cause, revoked or outside service unavailable,
+//   each refusal recorded and no call sent for it, and the workflow stays enabled: a withdrawn
+//   permission or an outage is not the workflow's failure
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn withheld_or_unreachable_calls_never_invalidate_the_workflow() {
+    let (_dir, _clock, engine) = fresh();
+    let tools = with_tools(&engine);
+    propose(&engine, &stock_workflow("stock"), true).await;
+    let cause = |run: &NoteRun| engine.run(&run.run_id).unwrap().unwrap().item.failure_cause;
+    for (index, item, expected) in [
+        (0, "refuse", "revoked"),
+        (1, "refuse", "revoked"),
+        (2, "refuse", "revoked"),
+        (3, "outage", "outside_service_unavailable"),
+        (4, "outage", "outside_service_unavailable"),
+        (5, "outage", "outside_service_unavailable"),
+    ] {
+        let run = started(
+            engine
+                .run_owner_note("stock", &format!("W-{index}"), item)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(run.state.as_deref(), Some("failed"), "{item}");
+        assert_eq!(cause(&run).as_deref(), Some(expected), "{item}");
+    }
+    assert_eq!(tools.sent(), 0, "no call reached a server");
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT group_concat(state || ':' || outcome, ' | ') FROM (SELECT * FROM effect ORDER BY rowid LIMIT 4)"
+        ),
+        "refused:no allow rule | refused:no allow rule | refused:no allow rule | refused:the MCP server is not connected"
+    );
+    engine
+        .store
+        .execute_batch_for_test(
+            "UPDATE grant_right SET revoked_at=1 WHERE holder_id='stock';".into(),
+        )
+        .await;
+    for index in 6..9 {
+        let run = started(
+            engine
+                .run_owner_note("stock", &format!("W-{index}"), "lampe")
+                .await
+                .unwrap(),
+        );
+        assert_eq!(cause(&run).as_deref(), Some("revoked"));
+    }
+    assert_eq!(
+        tools.items().len(),
+        6,
+        "the revoked right stopped the run before the host"
+    );
+    assert_eq!(
+        text(&engine, "SELECT state FROM workflow WHERE id='stock'"),
+        "enabled"
+    );
+}
+
+// Given the approved catalogue workflow and a process that stopped after recording a call as
+//   dispatching, whose claim has not expired yet when the engine starts again
+// When the restarted engine runs its startup drain and nothing else happens
+// Then the first pass leaves the run alone, and once the claim expires the same drain recovers
+//   it: the run is stopped with an effect-recovery incident and the call is never sent
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_startup_drain_recovers_a_run_once_its_claim_expires() {
+    let (dir, clock, engine) = fresh();
+    let tools = with_tools(&engine);
+    propose(&engine, &stock_workflow("stock"), true).await;
+    admit(&engine, &clock, "stock", "E-1", "lampe").await;
+    let stop = |_: &str, step: &str| step != "stock";
+    assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
+    engine
+        .store
+        .execute_batch_for_test(
+            "INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state)
+               SELECT 'tool:' || id || ':stock:0', id, 'stock', 0, 0, 'non_idempotent', 'dispatching'
+               FROM run WHERE state='running';"
+                .into(),
+        )
+        .await;
+    engine.close();
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    engine.set_tools(tools.clone());
+    let startup = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.drain_at_startup().await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        text(&engine, "SELECT state FROM run"),
+        "running",
+        "the claim still holds"
+    );
+    clock.advance(Duration::from_secs(90));
+    tokio::time::timeout(Duration::from_secs(10), startup)
+        .await
+        .expect("the startup drain ends once the claim expires")
+        .unwrap()
+        .unwrap();
+    assert_eq!(text(&engine, "SELECT state FROM run"), "stopped");
+    assert_eq!(text(&engine, "SELECT state FROM effect"), "unknown");
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM task WHERE id LIKE 'effect-recovery:%'"
+        ),
+        "1"
+    );
+    assert!(tools.items().is_empty(), "no call was sent");
 }

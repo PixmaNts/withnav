@@ -32,11 +32,19 @@ pub struct ToolAnswer {
     pub is_error: bool,
 }
 
-/// Why a call did not happen or was refused by the server; never an unknown outcome.
+/// Why a call did not happen or was refused by the server; never an unknown outcome. The first
+/// three sent nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolFailure {
-    /// The host sent nothing: its reason.
+    /// The persona may not make this call now: its grant, a permission rule or its tool ceiling
+    /// withholds it. Its reason.
     Refused(String),
+    /// The tool cannot be reached now: its server is not connected or does not offer it, or
+    /// the permission rules cannot be read. Its reason.
+    Unavailable(String),
+    /// The request itself is not one the host sends (its arguments exceed the bounds). Its
+    /// reason.
+    Invalid(String),
     /// The server refused the request with this JSON-RPC error code.
     Rejected(i32),
 }

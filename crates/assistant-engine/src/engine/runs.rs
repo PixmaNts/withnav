@@ -37,6 +37,29 @@ impl Engine {
         drive::drain(&self.store, self.clock.clone(), self.tools(), None, None).await
     }
 
+    /// [`Engine::drain_runs`] for a host that has just started, then once more as soon as the
+    /// claims still held on driven runs have expired: a run a stopped process left claimed
+    /// (mid-step, or with an MCP call recorded as dispatching) is recovered then, without waiting
+    /// for the next note. One recovery pass, no more; returns how many runs finished.
+    pub async fn drain_at_startup(&self) -> Result<u64, EngineError> {
+        let mut finished = self.drain_runs().await?;
+        let Some(expiry) = drive::claims_expire_at(&self.store)? else {
+            return Ok(finished);
+        };
+        // Read on the engine's clock, a second at most between readings.
+        loop {
+            let now = crate::run::clock_ms(self.clock.as_ref())
+                .map_err(|error| EngineError::Store(format!("run: {error:?}")))?;
+            if now >= expiry {
+                break;
+            }
+            let wait = u64::try_from(expiry - now).unwrap_or(0).min(1_000);
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+        }
+        finished += self.drain_runs().await?;
+        Ok(finished)
+    }
+
     /// [`Engine::drain_runs`] after an admission: the event is stored whatever the drain does, so
     /// a drain error is logged and its runs stay queued for the next drain (0 finished).
     async fn drain_logged(&self) -> u64 {

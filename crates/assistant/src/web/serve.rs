@@ -43,18 +43,6 @@ pub async fn serve(
     // the model `config.json` assigns to its agent unless a conversation picks one. This host
     // serves the owner's own conversations.
     let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
-    // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
-    // run now, after the personas start, so a tool step finds the host's tools. Only the runs
-    // of demonstration events and owner's notes are driven. A run that cannot be driven is left
-    // queued for the next drain: it never keeps the owner from the web app.
-    match engine.drain_runs().await {
-        Ok(0) => {}
-        Ok(finished) => eprintln!("finished {finished} queued workflow runs"),
-        Err(error) => {
-            tracing::error!(%error, "draining queued runs at start failed; serving anyway");
-            eprintln!("queued workflow runs could not be drained ({error}); serving anyway");
-        }
-    }
     // The owner's Telegram chat, only when config/telegram.json opts in; the bot token comes
     // from the environment and is never printed. Checked now, polled only once the listener is
     // bound, so a host that fails to start never reads or answers a Telegram message.
@@ -80,6 +68,25 @@ pub async fn serve(
     }
     // A failed startup must not consume an update or start a billable persona turn.
     let timers = tokio::spawn(engine.clone().run_timers());
+    // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
+    // run in the background once the listener is bound, so the web app is served meanwhile; a
+    // tool step waits there, within its own time, for its persona's MCP server to be ready.
+    // The same pass runs again once the claims a stopped server left have expired. Only the
+    // runs of demonstration events and owner's notes are driven; a run is claimed by one drain
+    // at a time, whichever starts it.
+    let startup_drain = tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            match engine.drain_at_startup().await {
+                Ok(0) => {}
+                Ok(finished) => eprintln!("finished {finished} queued workflow runs"),
+                Err(error) => {
+                    tracing::error!(%error, "draining queued runs at start failed");
+                    eprintln!("queued workflow runs could not be drained ({error})");
+                }
+            }
+        }
+    });
     let missions = tokio::spawn(personas.run_missions(engine));
     let intake = intake.map(|intake| {
         eprintln!("mail intake: polling the configured folder (read only)");
@@ -89,6 +96,7 @@ pub async fn serve(
         eprintln!("Telegram: answering the owner's private chat");
         tokio::spawn(channel.run())
     });
+    let stop_drain = startup_drain.abort_handle();
     let url = config
         .public_origin
         .clone()
@@ -101,6 +109,9 @@ pub async fn serve(
     )
     .with_graceful_shutdown(async move {
         shutdown().await;
+        // Before the personas close: a drain still running would otherwise find their tools
+        // gone. A call it leaves recorded as dispatching is recovered at the next start.
+        stop_drain.abort();
         // An open event stream ends only with its session: closing them first lets the
         // listener drain instead of waiting on the browsers.
         personas.close().await;

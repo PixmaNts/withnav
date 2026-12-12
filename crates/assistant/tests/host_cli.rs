@@ -230,7 +230,8 @@ fn seed_demo_refuses_while_serve_holds_the_home_and_writes_nothing() {
 // Given a demo home holding a queued demonstration run that cannot be claimed (a trigger refuses
 //   the queued -> running step)
 // When the owner starts `serve`
-// Then the server reports the drain failure, still listens, and answers /api/v1/health
+// Then the server listens and answers /api/v1/health, and the drain, which runs in the
+//   background once the listener is bound, reports its failure
 #[test]
 fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
     let root = tempfile::tempdir().unwrap();
@@ -260,14 +261,26 @@ fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let mut before = Vec::new();
+    // Read on a thread, so a missing line fails the test after a bound instead of hanging it.
+    let (sender, received) = std::sync::mpsc::channel();
+    let stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = || {
+        received
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("serve printed a line")
+    };
     let address = loop {
-        let line = lines.next().expect("serve printed its address").unwrap();
+        let line = next();
         if let Some(address) = line.strip_prefix("assistant listening on http://") {
             break address.to_owned();
         }
-        before.push(line);
     };
     let health = {
         use std::io::{Read, Write};
@@ -281,13 +294,10 @@ fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
         stream.read_to_string(&mut response).unwrap();
         response
     };
+    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+    let reported = std::iter::repeat_with(next)
+        .any(|line| line.contains("queued workflow runs could not be drained"));
     child.kill().unwrap();
     child.wait().unwrap();
-    assert!(
-        before
-            .iter()
-            .any(|line| line.contains("queued workflow runs could not be drained")),
-        "{before:?}"
-    );
-    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+    assert!(reported);
 }

@@ -3664,10 +3664,11 @@ fn search_workflow() -> Value {
 // Given the Shopper granted the search tool of its ready server, a written allow rule for it,
 //   and the Shopper's search workflow proposed
 // When the card is read and approved, notes about a lamp and a chair are sent, then the allow
-//   rule is revoked and a third note is sent
+//   rule is revoked and three more notes are sent
 // Then the card's rights name the tool; each of the first two notes makes one real call with
-//   the note's text, and the server's answer picks the branch and the output; the third run
-//   fails at the tool step with its refusal recorded and no request to the server
+//   the note's text, and the server's answer picks the branch and the output; each later run
+//   fails at the tool step as revoked, its refusal recorded and no request to the server, and
+//   the workflow stays enabled with no failure counted against it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_approved_workflow_calls_its_personas_mcp_tool() {
     use assistant_api::web::RunQuery;
@@ -3729,25 +3730,47 @@ async fn an_approved_workflow_calls_its_personas_mcp_tool() {
         ]
     );
     host.revoke_rule(allow);
-    let refused = run_of(
-        host.engine
-            .run_owner_note("recherche", "N-3", "desk")
-            .await
-            .unwrap(),
-    );
-    assert_eq!(refused.state.as_deref(), Some("failed"));
-    let effects = host.engine.run(&refused.run_id).unwrap().unwrap().effects;
-    assert_eq!(
-        effects
-            .iter()
-            .map(|e| (e.state.as_str(), e.class.as_str()))
-            .collect::<Vec<_>>(),
-        [("refused", "non_idempotent")]
-    );
+    // Three distinct notes: a withdrawn permission is not the workflow's failure, so it must
+    // never reach the failure streak that invalidates a workflow at three.
+    for (reference, text) in [("N-3", "desk"), ("N-4", "sofa"), ("N-5", "shelf")] {
+        let refused = run_of(
+            host.engine
+                .run_owner_note("recherche", reference, text)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(refused.state.as_deref(), Some("failed"), "{text}");
+        let detail = host.engine.run(&refused.run_id).unwrap().unwrap();
+        assert_eq!(
+            detail.item.failure_cause.as_deref(),
+            Some("revoked"),
+            "{text}"
+        );
+        assert_eq!(
+            detail
+                .effects
+                .iter()
+                .map(|e| (e.state.as_str(), e.class.as_str()))
+                .collect::<Vec<_>>(),
+            [("refused", "non_idempotent")]
+        );
+    }
     assert_eq!(
         support::calls(&mcp).await.len(),
         2,
         "no request after the revocation"
+    );
+    let workflow = host
+        .engine
+        .workflows(&assistant_api::web::WorkflowQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|w| w.id == "recherche")
+        .unwrap();
+    assert_eq!(
+        (workflow.state.as_str(), workflow.failure_streak),
+        ("enabled", 0)
     );
     let runs = host
         .engine
@@ -3757,6 +3780,78 @@ async fn an_approved_workflow_calls_its_personas_mcp_tool() {
         })
         .unwrap()
         .items;
-    assert_eq!(runs.len(), 3);
+    assert_eq!(runs.len(), 5);
+    host.personas.close().await;
+}
+
+// Given the Shopper's search tool, whose server advertises its `text` argument as a string
+// When a workflow passes it a number
+// Then the proposal is refused before any card, with the argument's type mismatch: the tool's
+//   real input schema is what the argument is checked against
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_argument_of_the_wrong_type_is_refused_before_any_card() {
+    use assistant_engine::Proposal;
+    let mcp = support::mcp_server().await;
+    let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
+    let mut workflow = search_workflow();
+    workflow["steps"][0]["tool"]["arguments"]["text"] = json!("len(event.payload.text)");
+    let Proposal::Invalid(errors) = host
+        .engine
+        .propose_workflow(serde_json::to_vec(&workflow).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("a number was accepted as the search text");
+    };
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "tool_argument_type" && e.path == "/steps/0/tool/arguments/text"),
+        "{errors:?}"
+    );
+    assert!(support::calls(&mcp).await.is_empty());
+    host.personas.close().await;
+}
+
+// Given the Shopper's approved search workflow and its allow rule
+// When the assistant restarts and a note is sent before its MCP server is known to be ready
+// Then the call waits for the server within its own time and the run succeeds, one call
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_step_right_after_a_restart_waits_for_its_server() {
+    use assistant_engine::{NoteSubmitted, Proposal};
+    use withnav_harness::permission::rules::Effect;
+    let mcp = support::mcp_server().await;
+    let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
+    host.shopper_rule(support::SEARCH_WIRE, Effect::Allow);
+    let Proposal::Proposed { card, .. } = host
+        .engine
+        .propose_workflow(serde_json::to_vec(&search_workflow()).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the search workflow is refused");
+    };
+    host.engine
+        .answer_card(
+            &card.id,
+            &card.binding,
+            "approve",
+            assistant_engine::cards::Surface::Web,
+        )
+        .await
+        .unwrap();
+    let host = host
+        .restart(&[Persona::Coordinator, Persona::Shopper])
+        .await;
+    let NoteSubmitted::Started(run) = host
+        .engine
+        .run_owner_note("recherche", "N-1", "lamp")
+        .await
+        .unwrap()
+    else {
+        panic!("the note was not started");
+    };
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    assert_eq!(support::calls(&mcp).await.len(), 1);
     host.personas.close().await;
 }

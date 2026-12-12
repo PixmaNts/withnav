@@ -7,10 +7,11 @@
 //! is gone every tool is unknown and every call is refused before anything is sent.
 //!
 //! A tool is described only when the persona's service admits exactly one tool of that name on
-//! that server, under an unambiguous wire name, and the persona is granted it now (by that wire
-//! name, or its whole server). The call itself checks everything again, live, and runs only on
-//! a written `allow` rule. Every call is reported as non-idempotent: nothing about a tool's
-//! effects is inferred from its name or metadata.
+//! that server, under an unambiguous wire name, and the persona is granted it now: that exact
+//! (server, tool) pair or its whole server in the definition in effect, and its wire name by
+//! the grants the service's gate reads. The call itself checks everything again, live, and runs
+//! only on a written `allow` rule. Every call is reported as non-idempotent: nothing about a
+//! tool's effects is inferred from its name or metadata.
 
 use std::sync::{Arc, Weak};
 
@@ -39,25 +40,69 @@ impl HostTools {
     }
 }
 
-/// The persona `id` and the tool `name` of `server` its service admits and it is granted now.
-fn granted(
-    core: &HostCore,
-    id: &str,
-    server: &str,
-    name: &str,
-) -> Option<(Persona, AdmittedMcpTool)> {
-    let persona = core.live.current().persona(id)?.clone();
-    let admitted = core
-        .services
-        .get(&persona)?
-        .admitted_mcp_tool(server, name)?;
-    let names = core.grants.granted(&persona).ok()?;
-    let servers = core.grants.whole_servers(&persona).ok()?;
-    (names.contains(&admitted.wire) || servers.contains(server)).then_some((persona, admitted))
+/// What the host finds of persona `id`'s tool `name` of `server` now.
+enum Lookup {
+    /// Granted, by the exact pair or the whole server, and admitted by the persona's service.
+    Granted(Persona, AdmittedMcpTool),
+    /// The persona's definition or grants do not grant this exact tool now.
+    NotGranted,
+    /// Granted, but its service does not offer it now (its server is not ready, or gone).
+    NotAdmitted(Persona),
 }
 
-/// What the engine records of a refusal: why nothing was sent, without server text.
-fn refusal(refusal: &UnattendedRefusal) -> String {
+fn lookup(core: &HostCore, id: &str, server: &str, name: &str) -> Lookup {
+    let roster = core.live.current();
+    let Some(persona) = roster.persona(id).cloned() else {
+        return Lookup::NotGranted;
+    };
+    // The pair, not only its wire name: `a`/`_b` and `a_`/`b` share `mcp__a___b`, and the
+    // service may still admit a pair the owner has since replaced by the other.
+    if !roster
+        .definition(&persona)
+        .is_some_and(|definition| definition.grants_mcp(server, name))
+    {
+        return Lookup::NotGranted;
+    }
+    let Some(admitted) = core
+        .services
+        .get(&persona)
+        .and_then(|service| service.admitted_mcp_tool(server, name))
+    else {
+        return Lookup::NotAdmitted(persona);
+    };
+    let wire_granted = core
+        .grants
+        .granted(&persona)
+        .is_ok_and(|names| names.contains(&admitted.wire))
+        || core
+            .grants
+            .whole_servers(&persona)
+            .is_ok_and(|servers| servers.contains(server));
+    if wire_granted {
+        Lookup::Granted(persona, admitted)
+    } else {
+        Lookup::NotGranted
+    }
+}
+
+/// What the engine records of a refusal, with its kind: withheld (a grant, a rule, the
+/// ceiling), unreachable (the server, the rules), or a request the host does not send.
+fn failure(refusal: &UnattendedRefusal) -> ToolFailure {
+    let reason = reason(refusal);
+    match refusal {
+        UnattendedRefusal::NotAdmitted
+        | UnattendedRefusal::Unavailable
+        | UnattendedRefusal::RulesUnavailable => ToolFailure::Unavailable(reason),
+        UnattendedRefusal::InvalidArguments(_) => ToolFailure::Invalid(reason),
+        UnattendedRefusal::OutsideCeiling
+        | UnattendedRefusal::Gated(_)
+        | UnattendedRefusal::Denied(_)
+        | UnattendedRefusal::NotAllowed(_) => ToolFailure::Refused(reason),
+    }
+}
+
+/// Why nothing was sent, without server text.
+fn reason(refusal: &UnattendedRefusal) -> String {
     match refusal {
         UnattendedRefusal::NotAdmitted => "the persona's service does not admit this tool".into(),
         UnattendedRefusal::OutsideCeiling => "the persona's tool ceiling does not hold it".into(),
@@ -87,14 +132,30 @@ impl Actuator for HostTools {
         request: ToolRequest,
     ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         Box::pin(async move {
-            let refused = |reason: &str| EffectOutcome::Failed(ToolFailure::Refused(reason.into()));
+            let unavailable =
+                |reason: &str| EffectOutcome::Failed(ToolFailure::Unavailable(reason.into()));
             let Some(core) = self.core.upgrade() else {
-                return refused("the assistant's personas are stopped");
+                return unavailable("the assistant's personas are stopped");
             };
-            let Some((persona, admitted)) =
-                granted(&core, &request.persona, &request.server, &request.name)
-            else {
-                return refused("the persona may not call this tool now");
+            let mut found = lookup(&core, &request.persona, &request.server, &request.name);
+            // A server still starting (just after the host started) is waited for, within the
+            // call's own time, before the tool is taken as unreachable.
+            if let Lookup::NotAdmitted(persona) = &found
+                && let Some(service) = core.services.get(persona)
+            {
+                let _ = tokio::time::timeout(request.timeout, service.wait_for_mcp()).await;
+                found = lookup(&core, &request.persona, &request.server, &request.name);
+            }
+            let (persona, admitted) = match found {
+                Lookup::Granted(persona, admitted) => (persona, admitted),
+                Lookup::NotGranted => {
+                    return EffectOutcome::Failed(ToolFailure::Refused(
+                        "the persona is not granted this exact tool now".into(),
+                    ));
+                }
+                Lookup::NotAdmitted(_) => {
+                    return unavailable("the persona's MCP server does not offer this tool now");
+                }
             };
             let host = PersonaHost::from_core(core);
             let cancel = CancellationToken::new();
@@ -133,9 +194,9 @@ impl Actuator for HostTools {
                 Ok(DirectOutcome::Rejected(code)) => {
                     EffectOutcome::Failed(ToolFailure::Rejected(code))
                 }
-                Ok(DirectOutcome::NotSent) => refused("the MCP server is not connected"),
+                Ok(DirectOutcome::NotSent) => unavailable("the MCP server is not connected"),
                 Ok(DirectOutcome::Unknown(_)) => EffectOutcome::InDoubt,
-                Err(reason) => EffectOutcome::Failed(ToolFailure::Refused(refusal(&reason))),
+                Err(refusal) => EffectOutcome::Failed(failure(&refusal)),
             }
         })
     }
@@ -144,9 +205,45 @@ impl Actuator for HostTools {
 impl PersonaTools for HostTools {
     fn describe(&self, persona: &str, server: &str, name: &str) -> Option<ToolDescription> {
         let core = self.core.upgrade()?;
-        let (_, admitted) = granted(&core, persona, server, name)?;
-        Some(ToolDescription {
-            input_schema: Some(admitted.input_schema),
-        })
+        match lookup(&core, persona, server, name) {
+            Lookup::Granted(_, admitted) => Some(ToolDescription {
+                input_schema: Some(admitted.input_schema),
+            }),
+            Lookup::NotGranted | Lookup::NotAdmitted(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::personas::{McpGrant, Persona, Roster};
+
+    // Given a Shopper definition granting `a_`/`b`, which the owner's editor accepts in place of
+    //   `a`/`_b` (both are valid grants and both are the wire name `mcp__a___b`)
+    // When a call names each pair, and then the server `a` is granted whole
+    // Then only the granted pair is granted, never the other one through the shared wire name;
+    //   a whole server still grants every tool of it
+    #[test]
+    fn a_grant_is_matched_on_its_pair_never_on_its_wire_name_alone() {
+        let mut definition = Roster::builtin()
+            .definition(Persona::Shopper)
+            .unwrap()
+            .clone();
+        let old = McpGrant {
+            server: "a".into(),
+            tool: "_b".into(),
+        };
+        let new = McpGrant {
+            server: "a_".into(),
+            tool: "b".into(),
+        };
+        assert_eq!((old.invalid(), new.invalid()), (None, None));
+        assert_eq!(old.wire(), new.wire());
+        definition.mcp = vec![new];
+        definition.mcp_servers = vec![];
+        assert!(definition.grants_mcp("a_", "b"));
+        assert!(!definition.grants_mcp("a", "_b"));
+        definition.mcp_servers = vec!["a".into()];
+        assert!(definition.grants_mcp("a", "_b"));
     }
 }

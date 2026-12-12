@@ -35,6 +35,16 @@ pub(crate) struct ToolDispatch {
     pub(crate) tool: String,
 }
 
+/// Why the first commit records no call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DispatchRefusal {
+    /// The workflow may no longer make it: disabled, another active version, or no unrevoked
+    /// right for this tool at the run's version.
+    Withdrawn(&'static str),
+    /// This step's call was already attempted: it is never sent twice.
+    Attempted,
+}
+
 /// What a sent call came to, for the second commit.
 pub(crate) enum ToolSettlement {
     /// A usable answer: the step's result and where the run goes next.
@@ -55,13 +65,13 @@ pub(crate) enum ToolSettlement {
 }
 
 impl Store {
-    /// The first commit; `Ok(Err(reason))` when the workflow may not make this call, with
+    /// The first commit; `Ok(Err(refusal))` when the workflow may not make this call, with
     /// nothing written.
     pub(crate) async fn begin_tool_effect(
         &self,
         dispatch: ToolDispatch,
         clock: Arc<dyn Clock>,
-    ) -> Result<Result<Permit, &'static str>, RunError> {
+    ) -> Result<Result<Permit, DispatchRefusal>, RunError> {
         let generation = dispatch.token.stored_generation()?;
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
@@ -84,7 +94,9 @@ impl Store {
                 |r| r.get(0),
             )?;
             if !pinned {
-                return Ok(Ok(Err("the workflow is no longer enabled at this run's version")));
+                return Ok(Ok(Err(DispatchRefusal::Withdrawn(
+                    "the workflow is no longer enabled at this run's version",
+                ))));
             }
             let granted: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM run r JOIN grant_right g
@@ -98,7 +110,9 @@ impl Store {
                 |r| r.get(0),
             )?;
             if !granted {
-                return Ok(Ok(Err("the approved version holds no right to call this tool")));
+                return Ok(Ok(Err(DispatchRefusal::Withdrawn(
+                    "the approved version holds no right to call this tool",
+                ))));
             }
             // One call per step and iteration, ever: a recorded attempt is never sent again.
             let attempted: bool = tx.query_row(
@@ -107,7 +121,7 @@ impl Store {
                 |r| r.get(0),
             )?;
             if attempted {
-                return Ok(Ok(Err("this call was already attempted")));
+                return Ok(Ok(Err(DispatchRefusal::Attempted)));
             }
             tx.execute(
                 "INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state)

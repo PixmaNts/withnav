@@ -36,7 +36,7 @@ use crate::ports::actuator::EffectOutcome;
 use crate::ports::clock::Clock;
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolFailure, ToolRequest};
 use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
-use crate::store::effects::tool::{ToolDispatch, ToolSettlement};
+use crate::store::effects::tool::{DispatchRefusal, ToolDispatch, ToolSettlement};
 use crate::store::{
     Store,
     checkpoint::{NodeOutput, NodeTask},
@@ -159,6 +159,17 @@ pub(crate) async fn drain(
         }
     }
     Ok(finished)
+}
+
+/// When the last claim on a run this driver drives expires (Unix milliseconds), if one is
+/// held: a drain before then leaves that run alone.
+pub(crate) fn claims_expire_at(store: &Store) -> Result<Option<i64>, EngineError> {
+    let mut latest = None;
+    for source in SOURCES {
+        let expiry = store.latest_claim_expiry(source.to_owned())?;
+        latest = latest.max(expiry);
+    }
+    Ok(latest)
 }
 
 /// How driving one run ended.
@@ -453,8 +464,8 @@ async fn drive(
                     };
                     continue;
                 }
-                ToolStep::Failed => {
-                    return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+                ToolStep::Failed(outcome) => {
+                    return finish(store, &token, outcome, &at, clock, None).await;
                 }
                 // The run is stopped with an incident: it has ended for this drain.
                 ToolStep::Stopped => return Ok(Driven::Finished),
@@ -576,9 +587,12 @@ struct ToolCall<'a> {
 enum ToolStep {
     /// The answer's declared fields, committed with the run's next position.
     Committed(Value),
-    /// Nothing usable: the run fails at the step (no call made, a refusal, an error answer, an
-    /// answer without the declared result).
-    Failed,
+    /// Nothing usable: the run fails at the step, as `Revoked` when the call was withheld (the
+    /// version's right, the persona's grant or a permission rule), `OutsideServiceUnavailable`
+    /// when the tool could not be reached, and `Failed` otherwise (an argument, an error answer,
+    /// an answer without the declared result). The first two leave the workflow's failure
+    /// streak alone.
+    Failed(FinishOutcome),
     /// The outcome is unknown: the run was stopped with an incident; the call is never resent.
     Stopped,
     /// The claim was lost under the driver.
@@ -619,17 +633,20 @@ async fn call_tool(
     tools: Option<&dyn PersonaTools>,
     clock: Arc<dyn Clock>,
 ) -> Result<ToolStep, EngineError> {
-    let refuse = |reason: &str| {
+    let refuse = |outcome: FinishOutcome, reason: &str| {
         tracing::warn!(
             run_id = token.run_id(),
             step = %at.next_node,
             reason,
             "the tool step fails before any call"
         );
-        Ok(ToolStep::Failed)
+        Ok(ToolStep::Failed(outcome))
     };
     let Some(tools) = tools else {
-        return refuse("the host gave no MCP tools");
+        return refuse(
+            FinishOutcome::OutsideServiceUnavailable,
+            "the host gave no MCP tools",
+        );
     };
     let env = reading.env();
     let arguments = call.tool["arguments"].as_object().and_then(|arguments| {
@@ -639,7 +656,7 @@ async fn call_tool(
             .collect::<Option<Map<String, Value>>>()
     });
     let Some(arguments) = arguments else {
-        return refuse("an argument does not evaluate");
+        return refuse(FinishOutcome::Failed, "an argument does not evaluate");
     };
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
     let budget = at.remaining_ms.min(
@@ -648,7 +665,10 @@ async fn call_tool(
             .saturating_sub(LEASE_MARGIN_MS),
     );
     let Some(budget) = u64::try_from(budget).ok().filter(|ms| *ms > 0) else {
-        return refuse("no time is left in the run's allowance or the claim's lease");
+        return refuse(
+            FinishOutcome::Failed,
+            "no time is left in the run's allowance or the claim's lease",
+        );
     };
     let server = call.tool["server"].as_str().unwrap_or_default();
     let name = call.tool["name"].as_str().unwrap_or_default();
@@ -662,7 +682,15 @@ async fn call_tool(
     };
     let permit = match store.begin_tool_effect(dispatch, clock.clone()).await {
         Ok(Ok(permit)) => permit,
-        Ok(Err(reason)) => return refuse(reason),
+        Ok(Err(DispatchRefusal::Withdrawn(reason))) => {
+            return refuse(FinishOutcome::Revoked, reason);
+        }
+        Ok(Err(DispatchRefusal::Attempted)) => {
+            return refuse(
+                FinishOutcome::Failed,
+                "this step's call was already attempted",
+            );
+        }
         Err(RunError::StaleClaim) => return Ok(ToolStep::Lost),
         Err(error) => return Err(run_error(error)),
     };
@@ -688,6 +716,7 @@ async fn call_tool(
         .checked_duration_since(started)
         .unwrap_or_default();
     let mut committed = None;
+    let mut failed = FinishOutcome::Failed;
     let settlement = match outcome {
         EffectOutcome::Succeeded(ToolAnswer {
             structured: Some(structured),
@@ -711,7 +740,15 @@ async fn call_tool(
         EffectOutcome::Succeeded(_) => {
             ToolSettlement::Unusable("the answer holds no structured content".into())
         }
-        EffectOutcome::Failed(ToolFailure::Refused(reason)) => ToolSettlement::Refused(reason),
+        EffectOutcome::Failed(ToolFailure::Refused(reason)) => {
+            failed = FinishOutcome::Revoked;
+            ToolSettlement::Refused(reason)
+        }
+        EffectOutcome::Failed(ToolFailure::Unavailable(reason)) => {
+            failed = FinishOutcome::OutsideServiceUnavailable;
+            ToolSettlement::Refused(reason)
+        }
+        EffectOutcome::Failed(ToolFailure::Invalid(reason)) => ToolSettlement::Refused(reason),
         EffectOutcome::Failed(ToolFailure::Rejected(code)) => {
             ToolSettlement::Failed(format!("the server rejected the call (JSON-RPC {code})"))
         }
@@ -738,7 +775,7 @@ async fn call_tool(
                 step = %at.next_node,
                 "the tool call did not give a usable answer; the run fails at its step"
             );
-            ToolStep::Failed
+            ToolStep::Failed(failed)
         }
     })
 }

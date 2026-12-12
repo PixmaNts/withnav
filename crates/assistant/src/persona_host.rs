@@ -513,6 +513,22 @@ impl PersonaHost {
         else {
             return Err(UnattendedRefusal::NotAdmitted);
         };
+        // The service's gate reads grants by wire name, which two (server, tool) pairs can
+        // share; the pair itself must be granted now, by the definitions in effect.
+        let exact = self
+            .core
+            .live
+            .current()
+            .definition(persona)
+            .is_some_and(|definition| definition.grants_mcp(tool.server, tool.tool));
+        if !exact {
+            return Err(UnattendedRefusal::Gated(format!(
+                "{} is not granted {}/{} now",
+                persona.id(),
+                tool.server,
+                tool.tool
+            )));
+        }
         let call = UnattendedCall {
             workspace: root,
             agent: persona.id(),

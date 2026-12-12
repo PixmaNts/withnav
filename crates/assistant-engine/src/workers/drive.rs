@@ -186,10 +186,20 @@ impl Reading {
             .as_object()
             .cloned()
             .unwrap_or_default();
-        if let Some(ty) = blocks::result_type(located.step, &outputs)
-            && let Ok(value) = value::Value::from_json(result, &ty)
-        {
-            self.results.insert(node.to_owned(), value);
+        let Some(ty) = blocks::result_type(located.step, &outputs) else {
+            return;
+        };
+        // The engine computed this result itself: a large finite float it wrote is read back as
+        // that float, never refused like outside integer text.
+        match value::Value::from_committed_json(result, &ty) {
+            Ok(value) => {
+                self.results.insert(node.to_owned(), value);
+            }
+            Err(error) => tracing::warn!(
+                step = node,
+                error = %error.message,
+                "a committed step result does not decode; later reads of it fail their step"
+            ),
         }
     }
 }

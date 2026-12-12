@@ -424,3 +424,73 @@ async fn a_result_read_out_of_scope_or_with_a_wrong_field_is_refused() {
             .is_empty()
     );
 }
+
+/// A workflow `id` on the owner's notes whose first output step computes a number beyond 2^63
+/// and a bool, and whose next step reads both from that step's committed result.
+fn large_number_workflow(id: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"big": {"type": "number"}, "ok": {"type": "boolean"},
+                    "copy": {"type": "number"}, "confirmed": {"type": "boolean"}},
+        "steps": [
+            {"id": "record", "output": {"big": "10000000000 / 1 * 10000000000", "ok": "True"}},
+            {"id": "confirm", "output": {"confirmed": "record.ok", "copy": "record.big"}}
+        ]
+    })
+}
+
+fn output(outputs: &[(String, Value)], name: &str) -> Value {
+    outputs
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| panic!("no output {name}: {outputs:?}"))
+}
+
+// Given an approved workflow whose output step commits the finite float 1e20 and True
+// When a note runs it straight through, and another run stops before the step that reads that
+//   result and resumes after a reopening (the result is read back from its stored text)
+// Then both runs succeed, read True and copy exactly 1e20: a large number the engine computed is
+//   never refused as if it were outside integer text
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_committed_large_float_is_read_by_the_next_step() {
+    let (dir, clock, engine) = fresh();
+    propose(&engine, &large_number_workflow("grand"), true).await;
+    let run = started(
+        engine
+            .run_owner_note("grand", "G-1", "Calculer")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    let (path, outputs) = route(&engine, &run.run_id);
+    assert_eq!(path, ["record", "confirm"]);
+    assert_eq!(output(&outputs, "big"), json!(1e20));
+    assert_eq!(output(&outputs, "confirmed"), json!(true));
+    assert_eq!(output(&outputs, "copy"), json!(1e20));
+
+    admit(&engine, &clock, "grand", "G-2").await;
+    let stop = |_: &str, step: &str| step != "confirm";
+    assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
+    let resumed = engine
+        .runs(&RunQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|r| r.state == "running")
+        .unwrap();
+    engine.close();
+    clock.advance(Duration::from_secs(90));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(
+        engine.run(&resumed.id).unwrap().unwrap().item.state,
+        "succeeded"
+    );
+    let (path, outputs) = route(&engine, &resumed.id);
+    assert_eq!(path, ["record", "confirm"]);
+    assert_eq!(output(&outputs, "confirmed"), json!(true));
+    assert_eq!(output(&outputs, "copy"), json!(1e20));
+}

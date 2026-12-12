@@ -40,7 +40,17 @@ fn input_error(pointer: &str, message: impl Into<String>) -> Diagnostic {
 impl Value {
     /// Decode `json` as a value of type `ty`, or report where it does not match.
     pub fn from_json(json: &Json, ty: &Type) -> Result<Value, Diagnostic> {
-        decode(json, ty, String::new())
+        decode(json, ty, String::new(), Origin::Input)
+    }
+
+    /// Decode a result the engine computed and committed itself, as [`Value::to_json`] wrote it.
+    /// Unlike [`Value::from_json`], a finite float of magnitude 2^63 or more stays a float: N0
+    /// arithmetic produces such values (`10000000000 / 1 * 10000000000`), `to_json` writes them as
+    /// float text and the parser reads that text back to the same `f64` (`float_roundtrip`). The
+    /// strict rule is for outside integer text a parser has already rounded, which `to_json` never
+    /// writes: every computed int fits in 64 bits and is decoded exactly, as an int.
+    pub fn from_committed_json(json: &Json, ty: &Type) -> Result<Value, Diagnostic> {
+        decode(json, ty, String::new(), Origin::Committed)
     }
 
     /// Encode a computed value. Dates, NaN and infinities have no agreed JSON form yet.
@@ -125,7 +135,14 @@ fn numeric_cmp(a: &Value, b: &Value) -> Option<Ordering> {
     }
 }
 
-fn decode(json: &Json, ty: &Type, pointer: String) -> Result<Value, Diagnostic> {
+/// Where decoded JSON comes from: outside input, or a value the engine computed and committed.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Input,
+    Committed,
+}
+
+fn decode(json: &Json, ty: &Type, pointer: String, origin: Origin) -> Result<Value, Diagnostic> {
     // Name the JSON kind, never the value: inputs may be private and diagnostics reach logs and
     // prompts.
     let kind = match json {
@@ -140,7 +157,7 @@ fn decode(json: &Json, ty: &Type, pointer: String) -> Result<Value, Diagnostic> 
     let mismatch = || input_error(&pointer, format!("expected {}, got {kind}", ty.describe()));
     Ok(match (ty, json) {
         (Type::Optional(_) | Type::None, Json::Null) => Value::None,
-        (Type::Optional(inner), _) => decode(json, inner, pointer)?,
+        (Type::Optional(inner), _) => decode(json, inner, pointer, origin)?,
         (Type::Bool, Json::Bool(b)) => Value::Bool(*b),
         (Type::Int, Json::Number(n)) => match n.as_i64() {
             Some(i) => Value::Int(i),
@@ -159,7 +176,7 @@ fn decode(json: &Json, ty: &Type, pointer: String) -> Result<Value, Diagnostic> 
             // to `18446744073709551616`. Integer text and a float of that size cannot be told
             // apart after parsing, so both fail the step.
             None => match n.as_f64() {
-                Some(f) if f.abs() >= (1u64 << 63) as f64 => {
+                Some(f) if f.abs() >= (1u64 << 63) as f64 && origin == Origin::Input => {
                     let message = "a number of magnitude 2^63 or more is not supported";
                     return Err(input_error(&pointer, message));
                 }
@@ -173,7 +190,7 @@ fn decode(json: &Json, ty: &Type, pointer: String) -> Result<Value, Diagnostic> 
             items
                 .iter()
                 .enumerate()
-                .map(|(i, v)| decode(v, item, format!("{pointer}/{i}")))
+                .map(|(i, v)| decode(v, item, format!("{pointer}/{i}"), origin))
                 .collect::<Result<_, _>>()?,
         ),
         (Type::Object(fields), Json::Object(map)) => {
@@ -183,7 +200,7 @@ fn decode(json: &Json, ty: &Type, pointer: String) -> Result<Value, Diagnostic> 
                 let child = format!("{pointer}/{escaped}");
                 match map.get(name) {
                     Some(v) => {
-                        object.insert(name.clone(), decode(v, field, child)?);
+                        object.insert(name.clone(), decode(v, field, child, origin)?);
                     }
                     None if matches!(field, Type::Optional(_)) => {}
                     None => return Err(input_error(&child, "required property is absent")),
@@ -200,6 +217,33 @@ mod tests {
     use super::super::schema::from_schema;
     use super::*;
     use serde_json::json;
+
+    // Given a computed float of magnitude 2^63 or more and an exact int beyond 2^53, written by
+    //   `to_json` and read back from their stored text
+    // When they are decoded as committed results, and as outside input
+    // Then the committed decode keeps the same float and the exact int; outside input still
+    //   refuses the large float
+    #[test]
+    fn committed_numbers_decode_to_what_was_computed() {
+        let ty = from_schema(&json!({"type": "number"})).unwrap();
+        let big = Value::Float(1e20);
+        let stored: Json = serde_json::from_str(&big.to_json().unwrap().to_string()).unwrap();
+        assert_eq!(Value::from_committed_json(&stored, &ty).unwrap(), big);
+        assert!(Value::from_json(&stored, &ty).is_err());
+        let negative: Json = serde_json::from_str("-1e20").unwrap();
+        assert_eq!(
+            Value::from_committed_json(&negative, &ty).unwrap(),
+            Value::Float(-1e20)
+        );
+        let exact = Value::Int(9_007_199_254_740_993);
+        let stored: Json = serde_json::from_str(&exact.to_json().unwrap().to_string()).unwrap();
+        assert_eq!(Value::from_committed_json(&stored, &ty).unwrap(), exact);
+        let whole = Value::Float(10.0);
+        let stored: Json = serde_json::from_str(&whole.to_json().unwrap().to_string()).unwrap();
+        assert_eq!(Value::from_committed_json(&stored, &ty).unwrap(), whole);
+        let beyond: Json = serde_json::from_str("18446744073709551615").unwrap();
+        assert!(Value::from_committed_json(&beyond, &ty).is_err());
+    }
 
     #[test]
     fn n0_values_decode_against_declared_types() {

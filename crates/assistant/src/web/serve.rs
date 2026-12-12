@@ -51,16 +51,10 @@ pub async fn serve(
             eprintln!("queued workflow runs could not be drained ({error}); serving anyway");
         }
     }
-    // Timers fire for as long as the host serves, whether or not a browser is open; a timer
-    // due while the host was off fires once now. The task ends with the runtime.
-    let timers = tokio::spawn(engine.clone().run_timers());
     // Each persona with its own conversation database, composition and granted MCP servers;
     // the model `config.json` assigns to its agent unless a conversation picks one. This host
     // serves the owner's own conversations.
     let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
-    // The owner's scheduled missions fire while the host serves, whether or not a browser is
-    // open; interrupted ones were failed above, so nothing claimed before is run again.
-    let missions = tokio::spawn(personas.run_missions(engine.clone()));
     // The owner's Telegram chat, only when config/telegram.json opts in; the bot token comes
     // from the environment and is never printed. Checked now, polled only once the listener is
     // bound, so a host that fails to start never reads or answers a Telegram message.
@@ -69,18 +63,21 @@ pub async fn serve(
         .map_err(anyhow::Error::msg)?;
     let conversations = Conversations::from_host(&personas);
     let listener = tokio::net::TcpListener::bind(listen).await?;
-    let telegram = telegram.map(|channel| {
-        eprintln!("Telegram: answering the owner's private chat");
-        tokio::spawn(channel.run())
-    });
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
     let config = HostConfig {
         listen: listener.local_addr()?,
         public_origin,
     };
-    let state = HostState::new(engine, dirs.browser_db(), token, &config)
+    let state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations);
+    // A failed startup must not consume an update or start a billable persona turn.
+    let timers = tokio::spawn(engine.clone().run_timers());
+    let missions = tokio::spawn(personas.run_missions(engine));
+    let telegram = telegram.map(|channel| {
+        eprintln!("Telegram: answering the owner's private chat");
+        tokio::spawn(channel.run())
+    });
     let url = config
         .public_origin
         .clone()

@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::conversations::{Params, owner_only, params, served};
 use super::{Caller, HostState, problem};
-use crate::persona_editor::{DefinitionEdit, EditError};
+use crate::persona_editor::{DefinitionEdit, EditError, NEW};
 
 fn edit_problem(error: EditError) -> Response {
     let (status, code, path) = match &error {
@@ -22,6 +22,11 @@ fn edit_problem(error: EditError) -> Response {
             format!("/{field}"),
         ),
         EditError::Changed => (StatusCode::CONFLICT, "definition_changed", String::new()),
+        EditError::Exists => (
+            StatusCode::CONFLICT,
+            "definition_exists",
+            "/persona".to_owned(),
+        ),
         EditError::OnDisk(_) => (
             StatusCode::CONFLICT,
             "definition_unreadable",
@@ -68,7 +73,9 @@ pub(super) async fn get(
 }
 
 /// `PUT /api/v1/personas/{persona}/definition`: saves the whole definition, made on the
-/// revision it names, and installs it for the persona's next conversations.
+/// revision it names, and installs it for the persona's next conversations. For an id no
+/// persona has yet, with revision `"new"`, creates its file once (`201`, served from the next
+/// start); a persona or file that has the id answers `409 definition_exists`.
 pub(super) async fn put(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -78,8 +85,8 @@ pub(super) async fn put(
     if let Err(refused) = owner_only(caller) {
         return *refused;
     }
-    let (persona, editor) = match params(raw).and_then(|persona| served(&state, &persona)) {
-        Ok(found) => found,
+    let id = match params(raw) {
+        Ok(id) => id,
         Err(refused) => return *refused,
     };
     let Ok(body) = body else {
@@ -100,8 +107,23 @@ pub(super) async fn put(
             );
         }
     };
-    match editor.save(&persona, edit).await {
-        Ok(view) => Json(view).into_response(),
-        Err(error) => edit_problem(error),
+    match served(&state, &id) {
+        Ok((persona, editor)) if edit.revision != NEW => match editor.save(&persona, edit).await {
+            Ok(view) => Json(view).into_response(),
+            Err(error) => edit_problem(error),
+        },
+        Ok(_) => edit_problem(EditError::Exists),
+        Err(refused) => {
+            let Ok(editor) = super::conversations::editor(&state) else {
+                return *refused;
+            };
+            if edit.revision != NEW {
+                return *refused;
+            }
+            match editor.create(&id, edit).await {
+                Ok(created) => (StatusCode::CREATED, Json(created)).into_response(),
+                Err(error) => edit_problem(error),
+            }
+        }
     }
 }

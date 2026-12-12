@@ -1976,3 +1976,185 @@ async fn an_owner_authored_persona_runs_beside_the_built_in_ones() {
 fn dirs_have_history(dirs: &AssistantDirs, id: &str) -> bool {
     dirs.data_dir.join(format!("personas/{id}.db")).is_file()
 }
+
+// Given the Coordinator granted introspection, its persona-authoring skill, a declared search
+//   server, and Budget with memory on and a granted task tool
+// When the Coordinator loads the skill and drafts a new persona and a change to Budget, and the
+//   owner saves each draft through the definition route, then the Budget draft again, then the
+//   new persona's draft again, and the host restarts
+// Then drafting writes nothing (no file, no persona, no task); each draft is the exact save body
+//   on its base revision keeping every unrequested setting; the owner's save applies it, a stale
+//   draft is refused, a new persona is created once and served after the restart; a nav-reserved
+//   id is refused with its reason
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
+    let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, Some(support::declaration(&mcp))).await;
+    let mut coordinator = edit_of(&host.definition_of("coordinator").await);
+    set_group(&mut coordinator, "introspection", true, &[]);
+    host.save("coordinator", &coordinator).await;
+    let mut budget = edit_of(&host.definition().await);
+    budget["memory"] = json!(true);
+    set_group(&mut budget, "tasks", false, &["tasks_read"]);
+    host.save("budget", &budget).await;
+    let budget_file = definition_file(&host.dirs.personas_dir, Persona::Budget);
+    let budget_bytes = std::fs::read(&budget_file).unwrap();
+    let tasks_before = host.board().await.len();
+
+    let id = host.create("coordinator").await;
+    let skill = host
+        .turn_all("coordinator", &id, "call skill persona-authoring")
+        .await;
+    let loaded = tool_result(skill.last().unwrap());
+    assert!(
+        loaded.contains("persona_draft") && loaded.contains("bibliothecaire"),
+        "{loaded}"
+    );
+
+    let reserved = host
+        .turn_all(
+            "coordinator",
+            &id,
+            r#"call persona_draft {"persona": "librarian", "create": true, "description": "x", "role": "y"}"#,
+        )
+        .await;
+    assert!(tool_result(reserved.last().unwrap()).contains("vigie"));
+
+    let create = r#"call persona_draft {"persona": "bibliothecaire", "create": true, "description": "Keeps reading notes", "role": "File and find the owner's reading notes.", "add_tools": ["read", "grep"], "mcp": [{"server": "searxng", "tools": ["searxng_web_search"]}]}"#;
+    let new = tool_json(
+        host.turn_all("coordinator", &id, create)
+            .await
+            .last()
+            .unwrap(),
+    );
+    let draft = &new["draft"];
+    assert_eq!(
+        (draft["kind"].as_str(), draft["base_revision"].as_str()),
+        (Some("create"), Some("new")),
+        "{new}"
+    );
+    assert_eq!(new["saved"], false);
+    assert_eq!(
+        draft["save"]["path"],
+        "/api/v1/personas/bibliothecaire/definition"
+    );
+    assert!(draft["applies"].as_str().unwrap().contains("next start"));
+    let new_body = draft["save"]["body"].clone();
+    assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
+
+    let change = r#"call persona_draft {"persona": "budget", "description": "Household budget", "role_replace": {"old": "supplied facts", "new": "the owner's own figures"}, "remove_tools": ["write"]}"#;
+    let edit = tool_json(
+        host.turn_all("coordinator", &id, change)
+            .await
+            .last()
+            .unwrap(),
+    );
+    let draft = &edit["draft"];
+    assert_eq!(draft["kind"], "edit");
+    assert_eq!(draft["base_revision"], host.definition().await["revision"]);
+    let body = draft["save"]["body"].clone();
+    assert!(
+        body.get("memory").is_none(),
+        "an unrequested setting stays as it is: {body}"
+    );
+    assert!(
+        body["role"]
+            .as_str()
+            .unwrap()
+            .contains("the owner's own figures")
+    );
+    let group = |body: &Value, id: &str| {
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["group"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        group(&body, "files")["granted"],
+        json!(["read", "grep", "glob", "edit"])
+    );
+    assert_eq!(group(&body, "tasks")["granted"], json!(["tasks_read"]));
+    // Nothing changed yet: no file, no persona, no task, Budget's bytes as they were.
+    assert_eq!(std::fs::read(&budget_file).unwrap(), budget_bytes);
+    assert_eq!(
+        json_body(host.read("/api/v1/personas").await).await["personas"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(host.board().await.len(), tasks_before);
+
+    // Only the owner's save applies a draft, and once.
+    let bearer = format!("Bearer {TOKEN}");
+    let refused = host
+        .send(
+            "PUT",
+            BUDGET,
+            &body.to_string(),
+            &[
+                ("authorization", &bearer),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let saved = host.save("budget", &body).await;
+    assert_eq!(saved["description"], "Household budget");
+    assert_eq!(saved["memory"], true);
+    let text = std::fs::read_to_string(&budget_file).unwrap();
+    assert!(
+        text.contains("memory: true")
+            && text.contains("\"tasks_read\": true")
+            && !text.contains("\"write\": true"),
+        "{text}"
+    );
+    let stale = host.owner("PUT", BUDGET, &body).await;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(stale).await["code"], "definition_changed");
+
+    let path = "/api/v1/personas/bibliothecaire/definition";
+    let created = host.owner("PUT", path, &new_body).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = json_body(created).await;
+    assert_eq!(
+        (
+            created["created"].as_bool(),
+            created["pending_restart"].clone()
+        ),
+        (Some(true), json!(["persona"]))
+    );
+    assert!(host.dirs.personas_dir.join("bibliothecaire.md").is_file());
+    let again = host.owner("PUT", path, &new_body).await;
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(again).await["code"], "definition_exists");
+    let existing = host
+        .owner("PUT", "/api/v1/personas/ops/definition", &new_body)
+        .await;
+    assert_eq!(json_body(existing).await["code"], "definition_exists");
+    assert_eq!(host.board().await.len(), tasks_before);
+
+    let host = host.restart().await;
+    assert_eq!(
+        json_body(host.read("/api/v1/personas").await).await["personas"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    let view = host.definition_of("bibliothecaire").await;
+    assert_eq!(view["description"], "Keeps reading notes");
+    let mut names = granted_names(&view);
+    names.sort();
+    assert_eq!(names, ["grep", "read"]);
+    assert_eq!(
+        view["mcp"]["servers"][0]["granted"],
+        json!([support::SEARCH])
+    );
+    host.personas.close().await;
+}

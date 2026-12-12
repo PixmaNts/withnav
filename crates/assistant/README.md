@@ -111,8 +111,15 @@ only in the owner's conversations of a persona with full access. The other engin
 (`workflows_read`, `runs_read`, `cards_read`, `workflow_propose`) reach only the Coordinator's
 sessions whatever another definition grants.
 
-The `introspection` group (`personas_list`, `models_list`, `mcp_servers`) may be granted to the
-Coordinator alone, and no built-in definition grants it. Read-only, it answers from what runs:
+The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_draft`) may be
+granted to the Coordinator alone, and no built-in definition grants it. `persona_draft`, guided by
+the shipped `persona-authoring` skill, drafts a new persona or a change to one: it applies only the
+changes asked (description, role or one passage of it, model, access, native tools, MCP grants)
+to the definition as it is, checks the result as the owner's save does, and returns it without
+writing anything: `{"draft": {"kind": "edit"|"create", "persona", "base_revision", "changes",
+"applies", "save": {"method": "PUT", "path", "body"}}, "saved": false}`. The owner reviews it and
+saves `save.body` with `PUT save.path` (a stale base revision is `409 definition_changed`; a new
+persona is created once, from the next start). Read-only, it answers from what runs:
 each persona's description, access, grants in effect, default model (and where that comes from)
 and the fields saved in its file that wait for a restart; this conversation's model apart from
 the Coordinator's default, each persona's default and the catalogue's models; each MCP server

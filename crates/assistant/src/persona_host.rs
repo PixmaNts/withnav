@@ -573,10 +573,16 @@ fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
 /// The skills each persona loads, by id, with their text: the Coordinator's alone. Embedded in
 /// the binary and written out at every start, so an upgrade replaces them and a local edit does
 /// not survive.
-pub const COORDINATOR_SKILLS: [(&str, &str); 1] = [(
-    "workflow-authoring",
-    include_str!("../assets/skills/workflow-authoring/SKILL.md"),
-)];
+pub const COORDINATOR_SKILLS: [(&str, &str); 2] = [
+    (
+        "workflow-authoring",
+        include_str!("../assets/skills/workflow-authoring/SKILL.md"),
+    ),
+    (
+        "persona-authoring",
+        include_str!("../assets/skills/persona-authoring/SKILL.md"),
+    ),
+];
 
 fn shipped_skills(persona: &Persona) -> &'static [(&'static str, &'static str)] {
     if persona.is_coordinator() {
@@ -815,19 +821,18 @@ mod tests {
         }
         host.close().await;
         let all = validations(&dirs);
-        assert_eq!(all.len(), 1, "{all:?}");
-        assert_eq!(all[0].name, "workflow-authoring");
-        assert!(
-            all[0]
-                .location
-                .starts_with(&dirs.personas_dir.join("coordinator").display().to_string()),
-            "{}",
-            all[0].location
-        );
-        assert_eq!(
-            all[0].content_sha256,
-            shipped_digest(COORDINATOR_SKILLS[0].1)
-        );
+        assert_eq!(all.len(), COORDINATOR_SKILLS.len(), "{all:?}");
+        for (id, text) in COORDINATOR_SKILLS {
+            let validation = all.iter().find(|v| v.name == id).unwrap();
+            assert!(
+                validation
+                    .location
+                    .starts_with(&dirs.personas_dir.join("coordinator").display().to_string()),
+                "{}",
+                validation.location
+            );
+            assert_eq!(validation.content_sha256, shipped_digest(text));
+        }
     }
 
     // Given a fresh home
@@ -863,7 +868,7 @@ mod tests {
             host.workspace(Persona::Coordinator),
             dirs.persona_roots.join("coordinator")
         );
-        assert_eq!(validations(&dirs).len(), 1);
+        assert_eq!(validations(&dirs).len(), COORDINATOR_SKILLS.len());
         let service = host.service(Persona::Coordinator).unwrap().clone();
         let id = service
             .create_session_as(
@@ -1068,8 +1073,14 @@ mod tests {
             .close()
             .await;
         let all = validations(&dirs);
-        assert_eq!(all.len(), 1);
-        assert!(all[0].revoked_at.is_some());
+        assert_eq!(all.len(), COORDINATOR_SKILLS.len());
+        assert!(
+            all.iter()
+                .find(|v| v.id == id)
+                .unwrap()
+                .revoked_at
+                .is_some()
+        );
     }
 
     // Given a conversation id whose stored summary is missing, or cannot be read

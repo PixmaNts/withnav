@@ -65,6 +65,9 @@ pub enum EditError {
     /// The file changed since the revision the edit was made on.
     #[error("the definition changed since it was read; read it again")]
     Changed,
+    /// A new persona's id is taken: a persona or a file has it.
+    #[error("a persona with this id already exists")]
+    Exists,
     /// The file on disk is not a valid definition; the host keeps running the one it has.
     #[error("{0}")]
     OnDisk(DefinitionError),
@@ -194,7 +197,7 @@ pub struct Applied {
 
 /// `PUT /api/v1/personas/{persona}/definition`: the whole editable definition, every field
 /// required, and the revision it was made on.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefinitionEdit {
     pub revision: String,
@@ -212,11 +215,11 @@ pub struct DefinitionEdit {
     /// The exact MCP grants, per server.
     pub mcp: Vec<ServerEdit>,
     /// Turns the persona's memory on or off; absent keeps it as it is.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupEdit {
     pub group: String,
@@ -225,12 +228,12 @@ pub struct GroupEdit {
     pub granted: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerEdit {
     pub server: String,
     /// Grant the server whole; absent keeps the server's current mode. `tools` is then ignored.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole: Option<bool>,
     pub tools: Vec<String>,
 }
@@ -264,6 +267,95 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer)
+}
+
+/// The revision a new persona's edit names: there is no file yet.
+pub const NEW: &str = "new";
+
+/// The definition a new persona's edit is applied to: nothing but what the edit says.
+const BLANK: &str = "---\n---\nnew persona\n";
+
+/// An edit checked against the file, ready to write.
+struct Prepared {
+    file: PathBuf,
+    rendered: String,
+    before: Definition,
+    after: Definition,
+    roster: crate::personas::Roster,
+}
+
+/// The answer to a created persona: it is served from the next start.
+#[derive(Debug, Serialize)]
+pub struct Created {
+    pub persona: String,
+    pub file: PathBuf,
+    pub revision: String,
+    pub created: bool,
+    /// Always `["persona"]`: the host serves a new persona from its next start.
+    pub pending_restart: Vec<&'static str>,
+}
+
+impl DefinitionView {
+    /// This definition as an edit on its revision that changes nothing: what a draft changes
+    /// starting from, every setting the owner did not ask to change kept as it is.
+    pub fn as_edit(&self) -> DefinitionEdit {
+        DefinitionEdit {
+            revision: self.revision.clone(),
+            description: self.description.clone(),
+            role: self.role.clone(),
+            model: self.model.configured.clone(),
+            access: self.access.to_owned(),
+            root: self.root.configured.clone(),
+            tools: self
+                .tools
+                .iter()
+                .map(|group| GroupEdit {
+                    group: group.id.to_owned(),
+                    whole: group.whole,
+                    granted: group
+                        .tools
+                        .iter()
+                        .filter(|t| t.granted && !group.whole)
+                        .map(|t| t.name.clone())
+                        .collect(),
+                })
+                .collect(),
+            mcp: self
+                .mcp
+                .servers
+                .iter()
+                .filter(|s| s.whole || !s.granted.is_empty())
+                .map(|s| ServerEdit {
+                    server: s.id.clone(),
+                    whole: Some(s.whole),
+                    tools: s.granted.clone(),
+                })
+                .collect(),
+            memory: None,
+        }
+    }
+}
+
+/// An edit creating a persona: what `create` says, every tool group listed and nothing granted.
+pub fn blank_edit(description: &str, role: &str) -> DefinitionEdit {
+    DefinitionEdit {
+        revision: NEW.to_owned(),
+        description: description.to_owned(),
+        role: role.to_owned(),
+        model: None,
+        access: "full".to_owned(),
+        root: None,
+        tools: TOOL_GROUPS
+            .iter()
+            .map(|group| GroupEdit {
+                group: group.id.to_owned(),
+                whole: false,
+                granted: Vec::new(),
+            })
+            .collect(),
+        mcp: Vec::new(),
+        memory: None,
+    }
 }
 
 /// The fields of an edit, in the order they are reported.
@@ -343,26 +435,13 @@ impl PersonaEditor {
     ) -> Result<DefinitionView, EditError> {
         let offers = self.offers().await;
         let _edits = self.core.edits.lock().await;
-        let (text, revision) = self.read(persona)?;
-        if edit.revision != revision {
-            return Err(EditError::Changed);
-        }
-        let file = self.file(persona);
-        let before = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
-        let header_keys = AgentDefinition::header_keys(&text)
-            .map_err(|e| EditError::OnDisk(definition_error(&file, e)))?;
-        let rendered = self.render_edit(persona, &before, &header_keys, &edit, &offers)?;
-        let after = parse_definition(persona, &file, &rendered).map_err(field_error)?;
-        faithful(&after, &edit)?;
-        let mut roster = (*self.core.live.current()).clone();
-        roster.replace(persona, after.clone());
-        roster
-            .check_roots_below(
-                &self.core.dirs,
-                &self.core.withnav,
-                self.core.boundary.as_deref(),
-            )
-            .map_err(field_error)?;
+        let Prepared {
+            file,
+            rendered,
+            before,
+            after,
+            roster,
+        } = self.prepare(persona, &edit, &offers)?;
         write_atomically(&file, rendered.as_bytes()).map_err(|e| EditError::Io(e.to_string()))?;
         let roster = Arc::new(roster);
         self.core.live.set(Arc::clone(&roster));
@@ -387,6 +466,145 @@ impl PersonaEditor {
             &offers,
             Some(applied),
         ))
+    }
+
+    /// What [`Self::save`] would write for `edit`, checked as it checks it; nothing is written.
+    fn prepare(
+        &self,
+        persona: &Persona,
+        edit: &DefinitionEdit,
+        offers: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Prepared, EditError> {
+        let (text, revision) = self.read(persona)?;
+        if edit.revision != revision {
+            return Err(EditError::Changed);
+        }
+        let file = self.file(persona);
+        let before = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
+        let header_keys = AgentDefinition::header_keys(&text)
+            .map_err(|e| EditError::OnDisk(definition_error(&file, e)))?;
+        self.prepare_from(persona, file, before, &header_keys, edit, offers)
+    }
+
+    fn prepare_from(
+        &self,
+        persona: &Persona,
+        file: PathBuf,
+        before: Definition,
+        header_keys: &std::collections::BTreeSet<String>,
+        edit: &DefinitionEdit,
+        offers: &BTreeMap<String, Vec<String>>,
+    ) -> Result<Prepared, EditError> {
+        let rendered = self.render_edit(persona, &before, header_keys, edit, offers)?;
+        let after = parse_definition(persona, &file, &rendered).map_err(field_error)?;
+        faithful(&after, edit)?;
+        let mut roster = (*self.core.live.current()).clone();
+        roster.replace(persona, after.clone());
+        roster
+            .check_roots_below(
+                &self.core.dirs,
+                &self.core.withnav,
+                self.core.boundary.as_deref(),
+            )
+            .map_err(field_error)?;
+        Ok(Prepared {
+            file,
+            rendered,
+            before,
+            after,
+            roster,
+        })
+    }
+
+    /// The persona `id` an edit would create, or why it cannot: a valid id that names no
+    /// persona of the host and no file yet ([`Persona::custom`]).
+    fn new_persona(&self, id: &str) -> Result<(Persona, PathBuf), EditError> {
+        let persona = Persona::custom(id).map_err(|why| EditError::invalid("persona", why))?;
+        let file = self.file(&persona);
+        if self.core.live.current().persona(id).is_some()
+            || std::fs::symlink_metadata(&file).is_ok()
+        {
+            return Err(EditError::Exists);
+        }
+        if self.core.live.current().personas().count() >= crate::personas::MAX_PERSONAS {
+            return Err(EditError::invalid(
+                "persona",
+                format!(
+                    "the assistant runs at most {} personas",
+                    crate::personas::MAX_PERSONAS
+                ),
+            ));
+        }
+        Ok((persona, file))
+    }
+
+    /// What creating persona `id` with `edit` would write, checked as an edit is; nothing is
+    /// written. `edit.revision` must be [`NEW`].
+    fn prepare_new(
+        &self,
+        id: &str,
+        edit: &DefinitionEdit,
+        offers: &BTreeMap<String, Vec<String>>,
+    ) -> Result<(Persona, Prepared), EditError> {
+        if edit.revision != NEW {
+            return Err(EditError::invalid(
+                "revision",
+                format!("a new persona's revision is {NEW:?}"),
+            ));
+        }
+        let (persona, file) = self.new_persona(id)?;
+        let blank = parse_definition(&persona, &file, BLANK).map_err(field_error)?;
+        let prepared = self.prepare_from(
+            &persona,
+            file,
+            blank,
+            &std::collections::BTreeSet::new(),
+            edit,
+            offers,
+        )?;
+        Ok((persona, prepared))
+    }
+
+    /// Checks `edit` as [`Self::save`] (for `persona`) or [`Self::create`] (`new` id) would,
+    /// writing nothing: what a draft is shown with before the owner saves it.
+    pub(crate) async fn check(
+        &self,
+        persona: &str,
+        edit: &DefinitionEdit,
+    ) -> Result<(), EditError> {
+        let offers = self.offers().await;
+        match self.core.live.current().persona(persona) {
+            Some(existing) if edit.revision != NEW => {
+                self.prepare(existing, edit, &offers).map(drop)
+            }
+            Some(_) => Err(EditError::Exists),
+            None => self.prepare_new(persona, edit, &offers).map(drop),
+        }
+    }
+
+    /// Writes a new persona `id` from `edit` (revision [`NEW`]), checked as an edit is, once:
+    /// never over a file that exists, even one that appeared meanwhile. It runs, with its own
+    /// service, conversations and memory, from the host's next start.
+    ///
+    /// # Errors
+    /// An invalid edit, an id that is taken ([`EditError::Exists`]), or a failed write.
+    pub async fn create(&self, id: &str, edit: DefinitionEdit) -> Result<Created, EditError> {
+        let offers = self.offers().await;
+        let _edits = self.core.edits.lock().await;
+        let (persona, prepared) = self.prepare_new(id, &edit, &offers)?;
+        write_staged(&prepared.file, prepared.rendered.as_bytes(), true).map_err(|e| {
+            match e.kind() {
+                std::io::ErrorKind::AlreadyExists => EditError::Exists,
+                _ => EditError::Io(e.to_string()),
+            }
+        })?;
+        Ok(Created {
+            persona: persona.id().to_owned(),
+            file: prepared.file,
+            revision: digest(prepared.rendered.as_bytes()),
+            created: true,
+            pending_restart: vec!["persona"],
+        })
     }
 
     fn file(&self, persona: &Persona) -> PathBuf {
@@ -939,6 +1157,12 @@ fn digest(bytes: &[u8]) -> String {
 /// Replaces `file` with `bytes` through a private sibling renamed over it: a reader sees the
 /// old file or the new one, never a part, and a failure leaves the old one.
 fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_staged(file, bytes, false)
+}
+
+/// Writes `bytes` as `file` through a private sibling: renamed over it, or, with `new`, linked
+/// in place so a file that exists is never replaced (`AlreadyExists`).
+fn write_staged(file: &Path, bytes: &[u8], new: bool) -> std::io::Result<()> {
     use std::io::Write;
     let dir = file
         .parent()
@@ -956,7 +1180,12 @@ fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let mut out = options.open(&staged)?;
         out.write_all(bytes)?;
         out.sync_all()?;
-        std::fs::rename(&staged, file)?;
+        if new {
+            std::fs::hard_link(&staged, file)?;
+            std::fs::remove_file(&staged)?;
+        } else {
+            std::fs::rename(&staged, file)?;
+        }
         #[cfg(unix)]
         std::fs::File::open(dir)?.sync_all()?;
         Ok(())

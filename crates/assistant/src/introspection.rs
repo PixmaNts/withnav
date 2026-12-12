@@ -34,8 +34,10 @@ use crate::personas::Persona;
 pub const PERSONAS_LIST: &str = "personas_list";
 pub const MODELS_LIST: &str = "models_list";
 pub const MCP_SERVERS: &str = "mcp_servers";
-/// The `introspection` group's tools.
-pub const TOOLS: [&str; 3] = [PERSONAS_LIST, MODELS_LIST, MCP_SERVERS];
+pub const PERSONA_DRAFT: &str = "persona_draft";
+/// The `introspection` group's tools. `persona_draft` writes nothing either: it checks a change
+/// to a persona and returns it for the owner to review and save in Personas.
+pub const TOOLS: [&str; 4] = [PERSONAS_LIST, MODELS_LIST, MCP_SERVERS, PERSONA_DRAFT];
 
 /// Where the Coordinator's hook finds the host once it is built: a weak reference, so the
 /// services holding the hook never keep the host alive.
@@ -75,9 +77,10 @@ impl Tool for Introspect {
             MODELS_LIST => {
                 "Read the model of this conversation (which the owner may have changed from the default), each persona's default model, and the models the catalogue offers."
             }
-            _ => {
+            MCP_SERVERS => {
                 "List the MCP servers the personas are granted or the owner declared: whether each is declared and reachable, the exact tools it offers, which persona may call which tool, and whether that persona's service is connected to it now. Nothing is called."
             }
+            _ => return draft_schema(),
         };
         json!({
             "description": format!("{description} {CLOSED}"),
@@ -95,7 +98,7 @@ impl Tool for Introspect {
             if cancel.is_cancelled() {
                 return Err(ToolError::Canceled);
             }
-            if args.as_object().is_none_or(|a| !a.is_empty()) {
+            if self.name != PERSONA_DRAFT && args.as_object().is_none_or(|a| !a.is_empty()) {
                 return Ok(ToolResult::error(
                     "invalid_arguments",
                     format!("{} takes no argument", self.name),
@@ -110,7 +113,11 @@ impl Tool for Introspect {
             let body = match self.name {
                 PERSONAS_LIST => personas(&host),
                 MODELS_LIST => models(&host, self.session).await,
-                _ => servers(&host).await,
+                MCP_SERVERS => servers(&host).await,
+                _ => match draft(&host, args).await {
+                    Ok(body) => body,
+                    Err((code, message)) => return Ok(ToolResult::error(code, message)),
+                },
             };
             Ok(ToolResult::ok(body.to_string()))
         })
@@ -329,4 +336,211 @@ async fn servers(host: &Arc<HostCore>) -> Value {
         })
         .collect();
     json!({"servers": list})
+}
+
+fn draft_schema() -> Value {
+    let names = json!({"type": "array", "items": {"type": "string"}});
+    json!({
+        "description": "Draft a change to a persona, or a new persona, for the owner to review. Nothing is saved: the result is the exact change, checked as the owner's save checks it, which the owner approves or edits in Personas. Give only what the owner asked to change; every other setting (memory, folder, other grants, model) stays as it is. For a new persona give create: true, an id (lowercase letters, digits, - and _), a description and a role. Never say a persona was created or changed: say a draft waits for the owner in Personas.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "persona": {"type": "string", "description": "the persona's id, existing or new"},
+                "create": {"type": "boolean", "description": "true to draft a new persona"},
+                "description": {"type": "string", "description": "one line"},
+                "role": {"type": "string", "description": "the whole new role (the persona's contract, markdown)"},
+                "role_replace": {"type": "object", "properties": {"old": {"type": "string"}, "new": {"type": "string"}}, "required": ["old", "new"], "additionalProperties": false, "description": "replace one exact passage of the current role"},
+                "model": {"type": ["string", "null"], "description": "a model name from models_list, or null for the default"},
+                "access": {"type": "string", "enum": ["full", "read-only"]},
+                "add_tools": names.clone(),
+                "remove_tools": names,
+                "mcp": {"type": "array", "items": {"type": "object", "properties": {
+                    "server": {"type": "string"},
+                    "whole": {"type": "boolean", "description": "every tool of the server, later ones included"},
+                    "tools": {"type": "array", "items": {"type": "string"}, "description": "exact tool names; empty without whole removes the server"}
+                }, "required": ["server", "tools"], "additionalProperties": false}, "description": "the grants of these MCP servers, replacing their current ones"}
+            },
+            "required": ["persona"],
+            "additionalProperties": false
+        }
+    })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DraftArgs {
+    persona: String,
+    #[serde(default)]
+    create: bool,
+    description: Option<String>,
+    role: Option<String>,
+    role_replace: Option<RoleReplace>,
+    #[serde(default, deserialize_with = "present")]
+    model: Option<Option<String>>,
+    access: Option<String>,
+    #[serde(default)]
+    add_tools: Vec<String>,
+    #[serde(default)]
+    remove_tools: Vec<String>,
+    #[serde(default)]
+    mcp: Vec<crate::persona_editor::ServerEdit>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleReplace {
+    old: String,
+    new: String,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    <Option<String> as serde::Deserialize>::deserialize(d).map(Some)
+}
+
+type Refused = (&'static str, String);
+
+/// The edit the owner would save for `args`, checked as the save checks it. Nothing is written.
+async fn draft(host: &Arc<HostCore>, args: Value) -> Result<Value, Refused> {
+    let invalid = |message: String| ("invalid_arguments", message);
+    let args: DraftArgs =
+        serde_json::from_value(args).map_err(|e| invalid(format!("persona_draft: {e}")))?;
+    let editor = editor(host);
+    let id = args.persona.trim().to_owned();
+    let existing = host.live.current().persona(&id).cloned();
+    let mut edit = match (&existing, args.create) {
+        (Some(persona), false) => editor
+            .view(persona)
+            .await
+            .map_err(|e| ("unavailable", e.to_string()))?
+            .as_edit(),
+        (Some(_), true) => {
+            return Err(invalid(format!(
+                "{id} already exists: drop create to change it"
+            )));
+        }
+        (None, true) => {
+            let (Some(description), Some(role)) = (&args.description, &args.role) else {
+                return Err(invalid(
+                    "a new persona needs a description and a role".into(),
+                ));
+            };
+            crate::persona_editor::blank_edit(description, role)
+        }
+        (None, false) => {
+            return Err(invalid(format!(
+                "no persona {id}; give create: true to draft a new one"
+            )));
+        }
+    };
+    let mut changes = serde_json::Map::new();
+    if let Some(description) = args.description {
+        changes.insert("description".into(), json!(description));
+        edit.description = description;
+    }
+    if let Some(role) = args.role {
+        changes.insert("role".into(), json!("replaced"));
+        edit.role = role;
+    }
+    if let Some(RoleReplace { old, new }) = args.role_replace {
+        if edit.role.matches(&old).count() != 1 {
+            return Err(invalid(
+                "role_replace: old must appear exactly once in the role".into(),
+            ));
+        }
+        edit.role = edit.role.replacen(&old, &new, 1);
+        changes.insert("role_replace".into(), json!({"old": old, "new": new}));
+    }
+    if let Some(model) = args.model {
+        changes.insert("model".into(), json!(model));
+        edit.model = model;
+    }
+    if let Some(access) = args.access {
+        changes.insert("access".into(), json!(access));
+        edit.access = access;
+    }
+    let persona = existing
+        .clone()
+        .or_else(|| Persona::custom(&id).ok())
+        .ok_or_else(|| {
+            (
+                "invalid_definition",
+                Persona::custom(&id).err().unwrap_or_default(),
+            )
+        })?;
+    for (name, add) in args
+        .add_tools
+        .iter()
+        .map(|n| (n, true))
+        .chain(args.remove_tools.iter().map(|n| (n, false)))
+    {
+        let group = crate::personas::ToolGroup::of(name);
+        let Some(entry) = edit.tools.iter_mut().find(|g| g.group == group.id) else {
+            continue;
+        };
+        if entry.whole {
+            if add {
+                continue;
+            }
+            entry.whole = false;
+            entry.granted = group
+                .tools()
+                .into_iter()
+                .filter(|t| crate::personas::refusal(&persona, t).is_none())
+                .collect();
+        }
+        entry.granted.retain(|t| t != name);
+        if add {
+            entry.granted.push(name.clone());
+        }
+    }
+    if !args.add_tools.is_empty() {
+        changes.insert("add_tools".into(), json!(args.add_tools));
+    }
+    if !args.remove_tools.is_empty() {
+        changes.insert("remove_tools".into(), json!(args.remove_tools));
+    }
+    if !args.mcp.is_empty() {
+        changes.insert("mcp".into(), json!(args.mcp));
+    }
+    for server in args.mcp {
+        edit.mcp.retain(|s| s.server != server.server);
+        if server.whole == Some(true) || !server.tools.is_empty() {
+            edit.mcp.push(server);
+        }
+    }
+    if changes.is_empty() && existing.is_some() {
+        return Err(invalid("nothing to change: give at least one field".into()));
+    }
+    editor
+        .check(&id, &edit)
+        .await
+        .map_err(|error| match error {
+            crate::persona_editor::EditError::Invalid { field, message } => {
+                ("invalid_definition", format!("{field}: {message}"))
+            }
+            other => ("invalid_definition", other.to_string()),
+        })?;
+    let restart = existing.is_none() || changes.contains_key("mcp");
+    Ok(json!({
+        "draft": {
+            "kind": if existing.is_some() { "edit" } else { "create" },
+            "persona": id,
+            "base_revision": edit.revision,
+            "changes": changes,
+            "applies": if existing.is_none() {
+                "from the next start of the assistant"
+            } else if restart {
+                "new conversations; MCP grants from the next start"
+            } else {
+                "new conversations"
+            },
+            "save": {
+                "method": "PUT",
+                "path": format!("/api/v1/personas/{id}/definition"),
+                "body": edit,
+            },
+        },
+        "saved": false,
+        "next": "Nothing is saved. The owner reviews this draft in Personas and saves it; until then nothing changes.",
+    }))
 }

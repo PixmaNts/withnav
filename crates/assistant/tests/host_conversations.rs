@@ -458,8 +458,15 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
         .await,
     )
     .await;
+    let names: Vec<&str> = skills["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
     assert_eq!(
-        skills["skills"][0]["name"], "workflow-authoring",
+        names,
+        ["persona-authoring", "workflow-authoring"],
         "{skills}"
     );
     let context = host

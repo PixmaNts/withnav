@@ -210,6 +210,11 @@ pub(super) fn served(
     Ok((found.persona.clone(), conversations(state)?.editor.clone()))
 }
 
+/// The editor of the host's persona definitions.
+pub(super) fn editor(state: &HostState) -> Result<PersonaEditor, Refused> {
+    Ok(conversations(state)?.editor.clone())
+}
+
 /// The persona the path names, among those served, and the handle on its remembered facts.
 pub(super) fn served_memory(
     state: &HostState,

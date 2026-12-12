@@ -543,25 +543,25 @@ function usePersonaTools(persona: string, conversation: string | null, revision:
 
 /**
  * How many tools `persona` is granted, as Personas counts them: one per native or MCP tool, and for a server granted
- * whole the tools it has. Those come from the open conversation's live offer (the names under `mcp__<server>__`) or,
- * with no live session, from one read of the definition, which lists what each server offers; a server whose tools
- * cannot be read counts as one and makes the count a lower bound.
+ * whole each tool it has, in every state of the conversation. Those come from the definition, which lists what each
+ * server offers; for a server it cannot reach, from the live conversation's offer (the names under `mcp__<server>__`)
+ * when that names some. A server whose tools are known nowhere counts as one and makes the count a lower bound.
  */
 export function countTools(body: PersonaTools, servers: DefinitionServer[] | null): { n: number; atLeast: boolean } {
   const live = body.conversation?.live ? body.conversation.advertised : null
   let n = 0, atLeast = false
   for (const t of body.tools) {
     if (t.kind !== "mcp_server") { n++; continue }
-    const offered = live ? live.filter((a) => a.startsWith(`${t.name}__`)).length
-      : servers?.find((x) => x.id === t.server)?.offered?.length ?? null
+    const advertised = live?.filter((a) => a.startsWith(`${t.name}__`)).length || null
+    const offered = servers?.find((x) => x.id === t.server)?.offered?.length ?? advertised
     if (offered === null) { n++; atLeast = true } else n += offered
   }
   return { n, atLeast }
 }
 
-/** The definition's MCP servers, read once per grants read, only when a server is granted whole and no live offer names its tools. */
+/** The definition's MCP servers, read once per grants read and only when a server is granted whole. */
 function useWholeServers(persona: string, body: PersonaTools | null, onUnauthorized: () => void): DefinitionServer[] | null | "reading" {
-  const needed = !!body && !body.conversation?.live && body.tools.some((t) => t.kind === "mcp_server")
+  const needed = !!body && body.tools.some((t) => t.kind === "mcp_server")
   const [servers, setServers] = useState<{ for: PersonaTools; list: DefinitionServer[] | null } | null>(null)
   useEffect(() => {
     if (!needed || !body) return

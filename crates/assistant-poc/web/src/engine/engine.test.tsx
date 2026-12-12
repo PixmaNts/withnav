@@ -464,15 +464,17 @@ describe("engine host", () => {
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
-  it("counts a live conversation's whole servers from its own offer, without reading the definition", async () => {
+  it("counts the grants in a live conversation too, a whole server the definition cannot reach by its live tools", async () => {
     const before = OFFERS.s1
-    OFFERS.s1 = ["mcp__searxng__searxng_web_search", "mcp__wiki__page", "mcp__wiki__search", "mcp__docs__read"]
+    // Live, offering one wiki tool of three and one of docs, which the definition cannot reach.
+    OFFERS.s1 = ["mcp__searxng__searxng_web_search", "mcp__wiki__page", "mcp__docs__read"]
     try {
       serve(conversationHost())
       await open("conversation/shopper/s1")
       const panel = await screen.findByRole("region", { name: "Persona Shopper" })
-      await waitFor(() => expect(countLink(panel)?.textContent).toBe("4 outils"))
-      expect(calls.some((c) => c.path.endsWith("/definition"))).toBe(false)
+      // searxng_web_search 1 + wiki whole 3 (granted, not the narrower offer) + docs whole 1 known live = 5, exact.
+      await waitFor(() => expect(countLink(panel)?.textContent).toBe("5 outils"))
+      expect(calls.filter((c) => c.path === "/api/v1/personas/shopper/definition")).toHaveLength(1)
     } finally { OFFERS.s1 = before }
   })
 

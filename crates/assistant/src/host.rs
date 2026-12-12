@@ -202,6 +202,28 @@ pub(crate) async fn send_and_wait(
     prompt: &str,
     timeout: Duration,
 ) -> Result<TurnEnd, HostError> {
+    send_and_wait_inner(service, id, source, prompt, timeout, false).await
+}
+
+/// An owner-started task may close the session while the turn's evidence is being read.
+pub(crate) async fn send_and_wait_owner_task(
+    service: &Service,
+    id: SessionId,
+    source: &str,
+    prompt: &str,
+    timeout: Duration,
+) -> Result<TurnEnd, HostError> {
+    send_and_wait_inner(service, id, source, prompt, timeout, true).await
+}
+
+async fn send_and_wait_inner(
+    service: &Service,
+    id: SessionId,
+    source: &str,
+    prompt: &str,
+    timeout: Duration,
+    observe_close: bool,
+) -> Result<TurnEnd, HostError> {
     // Subscribe before sending: the turn's events are read live, after the replay.
     let mut subscription = service.subscribe(id, None).await.map_err(not_started)?;
     service
@@ -219,7 +241,7 @@ pub(crate) async fn send_and_wait(
         .await
         .map_err(not_started)?;
     let live = subscription.live.take().ok_or(HostError::StreamEnded)?;
-    wait_turn(live, timeout).await
+    wait_turn(live, timeout, observe_close).await
 }
 
 /// Answers the permission request `ask` of session `id` and waits for the resumed turn to end.
@@ -266,12 +288,13 @@ pub(crate) async fn answer_and_wait(
             withnav_harness::error::ServerError::PermissionStale,
         ));
     }
-    wait_turn(live, timeout).await
+    wait_turn(live, timeout, false).await
 }
 
 async fn wait_turn(
     mut live: tokio::sync::mpsc::Receiver<withnav_harness::bus::event::EventEnvelope>,
     timeout: Duration,
+    observe_close: bool,
 ) -> Result<TurnEnd, HostError> {
     let mut text = String::new();
     let mut permission = None;
@@ -310,6 +333,9 @@ async fn wait_turn(
                         (outcome == "error").then(|| turn_failure_reason(&event.payload["error"]));
                     return Ok((outcome, failure_reason));
                 }
+                // A closed session may not have started its first turn. Keep any tool
+                // evidence already seen rather than waiting for a turn.end that cannot arrive.
+                "session.end" if observe_close => return Ok(("session_ended".to_owned(), None)),
                 _ => {}
             }
         }

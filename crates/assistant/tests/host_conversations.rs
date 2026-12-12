@@ -367,6 +367,227 @@ impl Host {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_stop_only_cancels_its_matching_live_attempt() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            if String::from_utf8_lossy(&request.body).contains("Slow sample") {
+                reply("Too ", "late").set_delay(Duration::from_secs(30))
+            } else {
+                reply("Other ", "answer").set_delay(Duration::from_millis(400))
+            }
+        })
+        .mount(&provider)
+        .await;
+    let base = provider.uri();
+    let host = Host::with_provider(provider, &base).await;
+    let headers = |rev| {
+        [
+            ("cookie", host.cookie.as_str()),
+            ("origin", ORIGIN),
+            ("x-assistant-request", "1"),
+            ("if-match", rev),
+        ]
+    };
+    let mut paths = Vec::new();
+    for title in ["Slow sample", "Other sample"] {
+        let created = host
+            .owner(
+                "POST",
+                "/api/v1/tasks",
+                json!({"title":title,"category":"test","assignee":"persona:coordinator"}),
+            )
+            .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let task = json_body(created).await;
+        let path = format!("/api/v1/tasks/{}", task["id"].as_str().unwrap());
+        if title == "Slow sample" {
+            let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+            db.execute(
+                "UPDATE task SET result=?1, evidence=?2 WHERE id=?3",
+                rusqlite::params![
+                    r#"{"answer":"Prior answer"}"#,
+                    r#"["prior-evidence"]"#,
+                    task["id"].as_str().unwrap()
+                ],
+            )
+            .unwrap();
+        }
+        let start = host
+            .send("POST", &format!("{path}/start"), "", &headers("\"0\""))
+            .await;
+        assert_eq!(start.status(), StatusCode::ACCEPTED);
+        assert_eq!(json_body(start).await["stoppable"], true);
+        paths.push(path);
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.provider.received_requests().await.unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stop_path = format!("{}/stop", paths[0]);
+    assert_problem(
+        host.send("POST", &stop_path, "", &headers("\"1\"")[..3])
+            .await,
+        StatusCode::PRECONDITION_REQUIRED,
+        "precondition_required",
+    )
+    .await;
+    assert_problem(
+        host.send("POST", &stop_path, "{}", &headers("\"1\"")).await,
+        StatusCode::BAD_REQUEST,
+        "malformed",
+    )
+    .await;
+    assert_eq!(
+        json_body(host.read(&paths[0]).await).await["stoppable"],
+        true
+    );
+    assert_problem(
+        host.send("POST", &stop_path, "", &headers("\"0\"")).await,
+        StatusCode::PRECONDITION_FAILED,
+        "task_changed",
+    )
+    .await;
+    let bearer = format!("Bearer {TOKEN}");
+    assert_problem(
+        host.send("POST", &stop_path, "", &[("authorization", &bearer)])
+            .await,
+        StatusCode::FORBIDDEN,
+        "owner_only",
+    )
+    .await;
+    let stopped = host.send("POST", &stop_path, "", &headers("\"1\"")).await;
+    assert_eq!(stopped.status(), StatusCode::ACCEPTED);
+    assert_eq!(stopped.headers()[header::ETAG], "\"1\"");
+    assert!(json_body(stopped).await.get("stoppable").is_none());
+    let repeat = host.send("POST", &stop_path, "", &headers("\"1\"")).await;
+    assert!(matches!(
+        repeat.status(),
+        StatusCode::ACCEPTED | StatusCode::PRECONDITION_FAILED
+    ));
+    let mut final_tasks = Vec::new();
+    for path in &paths {
+        final_tasks.push(
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    let task = json_body(host.read(path).await).await;
+                    if task["state"] != "running" {
+                        break task;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap(),
+        );
+    }
+    assert_eq!(final_tasks[0]["state"], "cancelled", "{}", final_tasks[0]);
+    assert_eq!(final_tasks[0]["result"]["answer"], "Prior answer");
+    assert_eq!(final_tasks[0]["evidence"][0], "prior-evidence");
+    assert_eq!(final_tasks[1]["state"], "done");
+    assert_eq!(final_tasks[1]["result"]["answer"], "Other answer");
+    for task in &final_tasks {
+        assert_eq!(task["revision"], 2);
+        assert!(task.get("stoppable").is_none());
+        let evidence = task["evidence"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_str()
+            .unwrap();
+        let conversation = evidence
+            .strip_prefix("conversation:coordinator/")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(
+            host.service().session_handle(conversation).is_none(),
+            "{evidence}"
+        );
+    }
+    assert_problem(
+        host.send("POST", &stop_path, "", &headers("\"2\"")).await,
+        StatusCode::CONFLICT,
+        "transition_refused",
+    )
+    .await;
+    let host = host.restart(&[Persona::Coordinator]).await;
+    assert_eq!(json_body(host.read(&paths[0]).await).await, final_tasks[0]);
+    assert_problem(
+        host.send(
+            "POST",
+            &stop_path,
+            "",
+            &[
+                ("cookie", &host.cookie),
+                ("origin", ORIGIN),
+                ("x-assistant-request", "1"),
+                ("if-match", "\"2\""),
+            ],
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "transition_refused",
+    )
+    .await;
+    assert_eq!(host.provider.received_requests().await.unwrap().len(), 2);
+    host.personas.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_stop_refuses_a_running_task_without_a_local_handle() {
+    let host = Host::new().await;
+    let task = host
+        .owner(
+            "POST",
+            "/api/v1/tasks",
+            json!({"title":"Prior attempt", "category":"test", "assignee":"persona:coordinator"}),
+        )
+        .await;
+    assert_eq!(task.status(), StatusCode::CREATED);
+    let task = json_body(task).await;
+    let id = task["id"].as_str().unwrap();
+    assert!(
+        host.engine
+            .claim_owner_task(id, 0, "coordinator", "prior-host", Duration::from_secs(60))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let host = host.restart(&[Persona::Coordinator]).await;
+    let path = format!("/api/v1/tasks/{id}");
+    let before = json_body(host.read(&path).await).await;
+    assert_eq!(before["state"], "running");
+    assert!(before.get("stoppable").is_none());
+    assert_problem(
+        host.send(
+            "POST",
+            &format!("{path}/stop"),
+            "",
+            &[
+                ("cookie", &host.cookie),
+                ("origin", ORIGIN),
+                ("x-assistant-request", "1"),
+                ("if-match", "\"1\""),
+            ],
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "transition_refused",
+    )
+    .await;
+    assert_eq!(json_body(host.read(&path).await).await, before);
+    assert_eq!(host.engine.fail_interrupted_delegations().await.unwrap(), 1);
+    assert_eq!(json_body(host.read(&path).await).await["state"], "failure");
+    assert!(host.provider.received_requests().await.unwrap().is_empty());
+    host.personas.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_explicit_task_start_claims_the_same_chore_once() {
     let host = Host::new().await;
     let created = host.owner("POST", "/api/v1/tasks", json!({

@@ -46,6 +46,7 @@ pub(crate) const TURN_TIMEOUT: Duration = Duration::from_secs(600);
 /// The task's lock outlives the turn's deadline by this much, so only a host that stopped
 /// during the turn leaves it to expire.
 pub(crate) const LEASE_MARGIN: Duration = Duration::from_secs(60);
+const OWNER_STOP_REASON: &str = "The owner requested a stop.";
 /// The source of the goal in the target's conversation: a parent agent's brief, never the
 /// owner's words.
 const SOURCE: &str = "parent:agent";
@@ -317,6 +318,43 @@ pub(crate) async fn open_turn<'a>(
     })
 }
 
+/// Setup can publish a session before returning its id. Never drop it midway through setup;
+/// even after the setup deadline a late session is closed without receiving a prompt.
+async fn open_owner_turn<'a>(
+    host: &'a Arc<HostCore>,
+    target: &Persona,
+    cancel: &CancellationToken,
+) -> Result<Turn<'a>, ()> {
+    if cancel.is_cancelled() {
+        return Err(());
+    }
+    let opening_host = host.clone();
+    let opening_target = target.clone();
+    let mut opening = tokio::spawn(async move {
+        open_turn(&opening_host, &opening_target)
+            .await
+            .map(|turn| (turn.service.clone(), turn.id))
+    });
+    match tokio::time::timeout(LEASE_MARGIN, &mut opening).await {
+        Ok(Ok(Ok((_, id)))) => Ok(Turn {
+            service: &host.services[target],
+            id,
+            target: target.clone(),
+        }),
+        Ok(_) => Err(()),
+        Err(_) => {
+            tokio::spawn(async move {
+                if let Ok(Ok((service, id))) = opening.await
+                    && let Err(error) = service.close_session(id).await
+                {
+                    tracing::warn!(%error, conversation = %id, "closing a late owner task conversation");
+                }
+            });
+            Err(())
+        }
+    }
+}
+
 /// Runs one already-claimed board task; the fence is allocated before the conversation.
 pub(crate) async fn run_owner_task(
     host: Arc<HostCore>,
@@ -324,23 +362,18 @@ pub(crate) async fn run_owner_task(
     engine: Engine,
     lock: String,
     started: assistant_engine::DelegatedTask,
+    cancel: &CancellationToken,
 ) {
     let task = &started.task.item;
-    let end = match tokio::time::timeout(LEASE_MARGIN, open_turn(&host, &target)).await {
-        Ok(Ok(turn)) => {
+    let end = match open_owner_turn(&host, &target, cancel).await {
+        Ok(turn) => {
             let prompt = format!(
                 "The owner explicitly started this board task. Work on the task below and report your answer. This is an unattended turn: the owner is not here to answer questions or give permission. Do not assume consent.\n\nTitle: {}\nDescription:\n{}",
                 task.title, task.description
             );
-            let end = run_turn(
-                &turn,
-                "task:owner",
-                &prompt,
-                &CancellationToken::new(),
-                vec![],
-            )
-            .await
-            .0;
+            let end = run_turn_inner(&turn, "task:owner", &prompt, cancel, vec![], true)
+                .await
+                .0;
             if matches!(end, DelegationEnd::Done { .. })
                 && let Err(error) = turn.service.close_session(turn.id).await
             {
@@ -348,7 +381,11 @@ pub(crate) async fn run_owner_task(
             }
             end
         }
-        Ok(Err((_, _))) | Err(_) => DelegationEnd::Failed {
+        Err(()) if cancel.is_cancelled() => DelegationEnd::Cancelled {
+            reason: OWNER_STOP_REASON.into(),
+            evidence: vec![],
+        },
+        Err(()) => DelegationEnd::Failed {
             reason:
                 "could not open the assigned persona's conversation; check its service and model"
                     .into(),
@@ -386,12 +423,55 @@ pub(crate) async fn run_turn(
     source: &str,
     prompt: &str,
     cancel: &CancellationToken,
+    evidence: Vec<String>,
+) -> (DelegationEnd, Vec<String>) {
+    run_turn_inner(turn, source, prompt, cancel, evidence, false).await
+}
+
+async fn run_turn_inner(
+    turn: &Turn<'_>,
+    source: &str,
+    prompt: &str,
+    cancel: &CancellationToken,
     mut evidence: Vec<String>,
+    owner_started: bool,
 ) -> (DelegationEnd, Vec<String>) {
     let target = turn.target.id();
-    let ended = tokio::select! {
-        () = cancel.cancelled() => None,
-        end = crate::host::send_and_wait(turn.service, turn.id, source, prompt, TURN_TIMEOUT) => Some(end),
+    let (ended, stopped, closed) = if owner_started {
+        if cancel.is_cancelled() {
+            (None, true, false)
+        } else {
+            let run = crate::host::send_and_wait_owner_task(
+                turn.service,
+                turn.id,
+                source,
+                prompt,
+                TURN_TIMEOUT,
+            );
+            tokio::pin!(run);
+            tokio::select! {
+                biased;
+                end = &mut run => (Some(end), false, false),
+                () = cancel.cancelled() => {
+                    // Keep reading while closing: a terminal outcome already won by the turn
+                    // must survive a late stop, as must evidence of tools already started.
+                    let (end, closed) = tokio::join!(&mut run, turn.service.close_session(turn.id));
+                    if let Err(error) = &closed {
+                        tracing::warn!(%error, conversation = %turn.id, "stopping an owner task conversation");
+                    }
+                    (Some(end), true, closed.is_ok())
+                }
+            }
+        }
+    } else {
+        (
+            tokio::select! {
+                () = cancel.cancelled() => None,
+                end = crate::host::send_and_wait(turn.service, turn.id, source, prompt, TURN_TIMEOUT) => Some(end),
+            },
+            false,
+            false,
+        )
     };
     evidence.push(format!("conversation:{target}/{}", turn.id));
     let mut tools: Vec<String> = Vec::new();
@@ -404,6 +484,24 @@ pub(crate) async fn run_turn(
     }
     evidence.extend(tools.iter().map(|tool| format!("tool:{tool}")));
     let end = match ended {
+        None if stopped => DelegationEnd::Cancelled {
+            reason: OWNER_STOP_REASON.into(),
+            evidence,
+        },
+        Some(Ok(end))
+            if stopped && matches!(end.outcome.as_str(), "interrupted" | "session_ended") =>
+        {
+            DelegationEnd::Cancelled {
+                reason: OWNER_STOP_REASON.into(),
+                evidence,
+            }
+        }
+        Some(Err(HostError::StreamEnded | HostError::NotStarted(_))) if stopped && closed => {
+            DelegationEnd::Cancelled {
+                reason: OWNER_STOP_REASON.into(),
+                evidence,
+            }
+        }
         None => DelegationEnd::Cancelled {
             reason: "the call that started the turn was cancelled".into(),
             evidence,
@@ -445,7 +543,8 @@ pub(crate) async fn run_turn(
             evidence,
         },
     };
-    if !matches!(end, DelegationEnd::Done { .. })
+    if !closed
+        && !matches!(end, DelegationEnd::Done { .. })
         && let Err(error) = turn.service.close_session(turn.id).await
     {
         tracing::warn!(%error, conversation = %turn.id, "stopping an unattended conversation");

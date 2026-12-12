@@ -22,6 +22,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/tasks/{id}` | Read | one task with `ETag: "<revision>"`. A delegation's task (category `delegation`, creator `persona:coordinator`, assignee the target persona) is `running` during the target's turn, then `done` with `result: {"answer"}`, `blocked` with `block_reason`, or `failure`/`cancelled` with `result: {"error"}`; `evidence` holds `conversation:<persona>/<session_id>` (the target's conversation) and `tool:<name>` per tool it ran |
 | `PATCH /api/v1/tasks/{id}` | Owner | `If-Match: "<revision>"`; body: at least one of `title`, `description`, `category`, `due_at` (`null` removes it), `assignee`, `state` (`todo` to reopen or resume, `waiting`, `done`, `cancelled`). For `waiting`, supply `waiting_for` as a short reason (see below). Fields are checked as at creation. `200` with the task and its new `ETag` (one revision for the whole edit); `412 task_changed`, `409 transition_refused` for a running or automatically waiting task, a suggestion, an incident or an unsupported move, `422 invalid` (a field, `running`, an empty edit), `428 precondition_required`, `404 not_found`. Only the dispatcher can start a task |
 | `POST /api/v1/tasks/{id}/start` | Owner | Empty body and `If-Match: "<revision>"`. Claims one existing ordinary owner-authored `todo` task already assigned to a served, unpaused conversational persona, with no declared required rights. `202` with the same task's `running` snapshot and new `ETag`. Assignment alone never starts a task. |
+| `POST /api/v1/tasks/{id}/stop` | Owner | Empty body and `If-Match: "<running revision>"`. Requests a stop of this host's live `/start` attempt only. `202` with the task snapshot and its `ETag`; not confirmation of cancellation. `412 task_changed` for a stale revision, `409 transition_refused` when no matching live attempt is stoppable (including finished tasks and other kinds of work), `404 not_found`, `428 precondition_required`, `400 malformed`. |
 | `POST /api/v1/tasks/{id}/done` | Owner | empty body, `If-Match: "<revision>"` (the task's `ETag`); the task marked done with its new `ETag`. `428 precondition_required` without `If-Match`, `400 malformed` for another tag or a body, `412 task_changed` when the task moved since, `409 transition_refused` unless it is `todo`, `blocked` or manually waiting, `404 not_found` |
 | `GET /api/v1/timers?state=active\|all` | Read | `{"timers": [TimerItem]}`, newest first, at most 200; `active` by default. TimerItem: `id`, `label`, `kind` (`once`/`every`), `every_minutes`?, `next_due_at`? (RFC 3339, absent once ended), `state` (`active`/`done`/`cancelled`), `created_by` (`{"kind":"owner"}` or `{"kind":"persona","id"}`), `conversation`? (the persona's conversation it was set in), `created_at` |
 | `POST /api/v1/timers` | Owner | `{"label", "in_minutes"?, "at"?, "every_minutes"?}`: once in `in_minutes` or at `at` (RFC 3339, within a year), repeating every `every_minutes` when given (alone: first one interval from now); minutes 1 to 527040, label 1 to 200 characters, at most 100 active timers. Created by the owner (set by the server; any other field is `400 malformed`). `201` with the TimerItem; `422 invalid` |
@@ -94,6 +95,15 @@ and records `blocked` with `block_reason`; a completed turn records `result.answ
 automatic retry. Existing task data and evidence are kept; a failed or blocked retry preserves the
 last result, and a successful retry replaces it with the new answer. The owner can reopen and
 explicitly start again after reviewing the outcome.
+
+**Stopping a task.** Task detail and the start response include `stoppable: true` only when
+the host has a live stop handle for that running revision and stop has not been requested.
+Omission means no Stop action; refresh detail if the board only has the list projection.
+After `202`, refresh until the task leaves `running`. A repeat while the same attempt is still
+registered is harmless; an older revision never stops a newer attempt. A turn that finished first
+retains its outcome. A stopped turn records `cancelled` and keeps its available evidence. Stop
+does not undo tool effects, stop other conversations or missions, or relaunch the task. No stop
+handle survives a host restart; the existing interruption recovery still applies.
 
 **Failed persona turns.** Task starts, mission firings and delegated turns use fixed messages
 for turn failures, not provider response text. The task's `result.error` (or `block_reason`

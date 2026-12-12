@@ -1,5 +1,8 @@
 //! Route handlers. Engine reads are short blocking snapshots, run off the async threads.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
 use assistant_api::web::{
     CardAnswer, CardQuery, DemoInvoiceRequest, DemoInvoiceResult, PairExchange, RunQuery, Session,
     TaskQuery, WorkflowQuery,
@@ -14,6 +17,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Serialize;
+use tokio_util::sync::CancellationToken;
 
 use super::{Caller, HostState, browser, foreign_origin, problem};
 use crate::auth;
@@ -150,14 +154,83 @@ pub(super) async fn task(
         return problem::not_found();
     };
     match engine_read(state.engine, move |engine| engine.task(&id)).await {
-        Ok(Some(task)) => {
-            let etag = HeaderValue::from_str(&format!("\"{}\"", task.item.revision))
-                .expect("a revision is digits");
-            ([(header::ETAG, etag)], Json(task)).into_response()
-        }
+        Ok(Some(task)) => task_with_stop(StatusCode::OK, &task, &state.owner_turns),
         Ok(None) => problem::not_found(),
         Err(failure) => failure.0,
     }
+}
+
+type TurnKey = (String, u64);
+type TurnHandles = HashMap<TurnKey, CancellationToken>;
+
+/// A live handle for one claimed task revision. The worker owns the corresponding lock and
+/// generation; a stop request never writes task state or looks up a persona's other sessions.
+#[derive(Clone, Default)]
+pub(super) struct OwnerTurns(Arc<Mutex<TurnHandles>>);
+
+impl OwnerTurns {
+    fn handles(&self) -> MutexGuard<'_, TurnHandles> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn token(&self, task: &assistant_api::web::TaskDetail) -> Option<CancellationToken> {
+        if task.item.state != "running" || task.item.kind != "task" {
+            return None;
+        }
+        self.handles()
+            .get(&(task.item.id.clone(), task.item.revision))
+            .cloned()
+    }
+
+    fn register(&self, task: &assistant_api::web::TaskDetail) -> OwnerTurn {
+        let key = (task.item.id.clone(), task.item.revision);
+        let cancel = CancellationToken::new();
+        self.handles().insert(key.clone(), cancel.clone());
+        OwnerTurn {
+            registry: self.clone(),
+            key,
+            cancel,
+        }
+    }
+}
+
+struct OwnerTurn {
+    registry: OwnerTurns,
+    key: TurnKey,
+    cancel: CancellationToken,
+}
+
+impl Drop for OwnerTurn {
+    fn drop(&mut self) {
+        self.registry.handles().remove(&self.key);
+    }
+}
+
+fn task_with_stop(
+    status: StatusCode,
+    task: &assistant_api::web::TaskDetail,
+    turns: &OwnerTurns,
+) -> Response {
+    if !turns.token(task).is_some_and(|token| !token.is_cancelled()) {
+        return with_etag(status, task);
+    }
+    #[derive(Serialize)]
+    struct Stoppable<'a> {
+        #[serde(flatten)]
+        task: &'a assistant_api::web::TaskDetail,
+        stoppable: bool,
+    }
+    let etag = HeaderValue::from_str(&format!("\"{}\"", task.item.revision))
+        .expect("a revision is digits");
+    (
+        status,
+        [(header::ETAG, etag)],
+        Json(Stoppable {
+            task,
+            stoppable: true,
+        }),
+    )
+        .into_response()
 }
 
 /// `POST /api/v1/tasks` body: an ordinary task the owner creates. The creator is the owner,
@@ -429,11 +502,53 @@ async fn claim_task_turn(state: HostState, id: String, revision: u64) -> Respons
             return problem::internal();
         }
     };
-    let response = with_etag(StatusCode::ACCEPTED, &started.task);
-    tokio::spawn(crate::delegation::run_owner_task(
-        host, target, engine, lock, started,
-    ));
+    let handle = state.owner_turns.register(&started.task);
+    let response = task_with_stop(StatusCode::ACCEPTED, &started.task, &state.owner_turns);
+    tokio::spawn(async move {
+        crate::delegation::run_owner_task(host, target, engine, lock, started, &handle.cancel)
+            .await;
+        drop(handle);
+    });
     response
+}
+
+/// Requests a stop for one live owner-started turn. The worker settles the fenced task.
+pub(super) async fn stop_task(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    let revision = match if_match(&headers) {
+        Ok(revision) => revision,
+        Err(response) => return *response,
+    };
+    if !matches!(body, Ok(bytes) if bytes.is_empty()) {
+        return problem::malformed();
+    }
+    let key = id.clone();
+    let task = match engine_read(state.engine.clone(), move |engine| engine.task(&key)).await {
+        Ok(Some(task)) => task,
+        missing => return found(missing),
+    };
+    if task.item.revision != revision {
+        return problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![]);
+    }
+    let Some(token) = state.owner_turns.token(&task) else {
+        // The worker may have settled the task and removed the handle after our snapshot.
+        return match engine_read(state.engine, move |engine| engine.task(&id)).await {
+            Ok(Some(current)) if current.item.revision != revision => {
+                problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![])
+            }
+            Ok(Some(_)) => problem::problem(StatusCode::CONFLICT, "transition_refused", vec![]),
+            missing => found(missing),
+        };
+    };
+    token.cancel();
+    with_etag(StatusCode::ACCEPTED, &task)
 }
 
 /// `POST /api/v1/tasks/{id}/done`, Owner class: the owner marks the task done. `If-Match`

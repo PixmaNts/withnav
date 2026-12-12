@@ -93,6 +93,7 @@ pub const ROUTES: &[Route] = &[
     route("PATCH", "/api/v1/tasks/{id}", Class::Owner),
     route("POST", "/api/v1/tasks/{id}/done", Class::Owner),
     route("POST", "/api/v1/tasks/{id}/start", Class::Owner),
+    route("POST", "/api/v1/tasks/{id}/stop", Class::Owner),
     route("GET", "/api/v1/cards", Class::Read),
     route("GET", "/api/v1/cards/{id}", Class::Read),
     route("POST", "/api/v1/cards/{id}/answer", Class::Owner),
@@ -185,6 +186,8 @@ pub struct HostState {
     /// The owner's conversations with the personas; `None` answers their routes
     /// `503 conversations_unavailable`.
     conversations: Option<Conversations>,
+    /// Only attempts claimed by this router via the owner's start route.
+    owner_turns: handlers::OwnerTurns,
     /// The inbound mail intake `serve` runs, when configured.
     mail_intake: Option<crate::mail_intake::IntakeInfo>,
 }
@@ -211,6 +214,7 @@ impl HostState {
             secure_cookies: config.secure_cookies(),
             public_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
             conversations: None,
+            owner_turns: Default::default(),
             mail_intake: None,
         })
     }
@@ -255,6 +259,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PATCH", "/api/v1/tasks/{id}") => patch(handlers::edit_task),
         ("POST", "/api/v1/tasks/{id}/done") => post(handlers::finish_task),
         ("POST", "/api/v1/tasks/{id}/start") => post(handlers::start_task),
+        ("POST", "/api/v1/tasks/{id}/stop") => post(handlers::stop_task),
         ("GET", "/api/v1/cards") => get(handlers::cards),
         ("GET", "/api/v1/cards/{id}") => get(handlers::card),
         ("POST", "/api/v1/cards/{id}/answer") => post(handlers::answer_card),

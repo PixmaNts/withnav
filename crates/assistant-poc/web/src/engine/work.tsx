@@ -21,6 +21,7 @@ import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./miss
 import { nameOf } from "./persona"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskWaitDialog } from "./task-wait"
+import { turnFailureFr } from "./turn-failure"
 import { WorkBoard } from "./work-board"
 import {
   KIND_FR, PartyMark, STATES, partyInline, STATE_HINT, StateBadge, assigneeValue, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
@@ -561,7 +562,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           {failed !== null && (
             <section aria-label="Échec" data-section="task-error" className="flex flex-col gap-1.5">
               <h2 className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">{task.state === "cancelled" ? "Annulée parce que" : "Échec"}</h2>
-              <p className="m-0 rounded-md border border-destructive/30 bg-destructive/6 px-2.5 py-1.5 whitespace-pre-wrap text-destructive [overflow-wrap:anywhere]">{failed}</p>
+              <p className="m-0 rounded-md border border-destructive/30 bg-destructive/6 px-2.5 py-1.5 whitespace-pre-wrap text-destructive [overflow-wrap:anywhere]">{task.state === "blocked" ? failed : turnFailureFr(failed)}</p>
             </section>
           )}
           {(task.data !== undefined || (task.result !== undefined && answer === null && failed === null)) && (

@@ -25,6 +25,7 @@ import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { taskHref } from "./task-words"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
+import { turnFailureFr } from "./turn-failure"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
 export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[] } | null
@@ -778,7 +779,7 @@ const DELEGATION_STATE_FR: Record<string, string> = { running: "en cours", done:
  */
 function DelegationItem({ delegation: d, task }: { delegation: Delegation; task: EngineTask | null }) {
   const state = task?.state ?? d.state
-  const text = d.answer ?? d.reason
+  const text = d.answer ?? (d.state !== "blocked" && d.reason !== null ? turnFailureFr(d.reason) : d.reason)
   return (
     <article data-delegation-task={d.taskId} aria-label={`Délégation à ${nameOf(d.persona)}`} className="flex flex-col gap-1.5 rounded-lg border bg-card p-2.5">
       <div className="flex items-center gap-2">

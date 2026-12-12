@@ -88,17 +88,8 @@ fn run_error(error: RunError) -> EngineError {
 }
 
 /// Requeue the expired claims of supported runs, then drive every queued supported run to its
-/// end; returns how many runs it finished.
+/// end; returns how many runs it finished. The hooks stop the drain at a chosen point (tests).
 pub(crate) async fn drain(
-    store: &Store,
-    clock: Arc<dyn Clock>,
-    before_finish: Option<&BeforeFinish>,
-) -> Result<u64, EngineError> {
-    drain_stopping(store, clock, before_finish, None).await
-}
-
-/// [`drain`], calling `before_step` before each step it runs.
-pub(crate) async fn drain_stopping(
     store: &Store,
     clock: Arc<dyn Clock>,
     before_finish: Option<&BeforeFinish>,

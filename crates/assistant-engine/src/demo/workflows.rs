@@ -178,7 +178,7 @@ pub(crate) async fn seed(
         assistant_api::input::Admission::Duplicate { .. } => {}
         other => return Err(store_error(format!("demonstration event: {other:?}"))),
     }
-    report.runs_finished = drive::drain(store, clock, before_finish).await?;
+    report.runs_finished = drive::drain(store, clock, before_finish, None).await?;
     Ok(report)
 }
 

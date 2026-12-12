@@ -495,8 +495,29 @@ fn an_invalid_if_step_is_refused_at_its_path() {
     );
     let written_twice = r#"[{"id":"check","if":"True","then":[{"id":"yes","output":{"matched":"True"}}],"else":[]},
         {"id":"again","output":{"matched":"False"}}]"#;
+    // Written in one arm only: absent from the arms' intersection, still written twice on the
+    // `then` route if written again after the join.
     has(
         &refused(written_twice.into(), r#"{"matched":{"type":"boolean"}}"#),
+        "duplicate_output_write",
+        "/steps/1/output/matched",
+    );
+    // N0 is Python: the literal is `False`; JSON's `false` is an unknown name.
+    let lowercase = refused(
+        branch_steps("True", r#"[{"id":"no","output":{"matched":"false"}}]"#),
+        BRANCH_OUTPUTS,
+    );
+    assert!(
+        lowercase
+            .iter()
+            .any(|e| e.path == "/steps/0/else/0/output/matched" && e.code.starts_with("n0.")),
+        "{lowercase:?}"
+    );
+    let both_then_again = r#"[{"id":"check","if":"True","then":[{"id":"yes","output":{"matched":"True"}}],
+        "else":[{"id":"no","output":{"matched":"False"}}]},
+        {"id":"again","output":{"matched":"False"}}]"#;
+    has(
+        &refused(both_then_again.into(), r#"{"matched":{"type":"boolean"}}"#),
         "duplicate_output_write",
         "/steps/1/output/matched",
     );

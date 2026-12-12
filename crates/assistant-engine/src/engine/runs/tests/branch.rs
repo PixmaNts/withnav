@@ -2,24 +2,24 @@
 
 use super::*;
 
-/// A workflow `id` on the owner's notes: an urgent note gets an owner task, any other note only
-/// an output; both routes then write `handled`.
+/// A workflow `id` on the owner's notes: both arms write the declared bool `matched`; only the
+/// true arm first creates an owner task; after the join, one common step writes `reference`.
 fn triage_workflow(id: &str, condition: &str) -> Value {
     json!({
         "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
         "mode": "parallel", "sensitivity": "private", "inputs": [],
         "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
-        "outputs": {"urgent": {"type": "boolean"}, "handled": {"type": "boolean"}},
+        "outputs": {"matched": {"type": "boolean"}, "reference": {"type": "string"}},
         "steps": [
             {"id": "triage", "if": condition,
              "then": [
                 {"id": "urgent_task", "task": {"create": {
                     "assignee": "owner", "title": "event.payload.text", "category": "notes",
                     "data": {"reference": "event.payload.reference"}}}},
-                {"id": "mark_urgent", "output": {"urgent": "True"}}
+                {"id": "mark_matched", "output": {"matched": "True"}}
              ],
-             "else": [{"id": "mark_routine", "output": {"urgent": "False"}}]},
-            {"id": "done", "output": {"handled": "True"}}
+             "else": [{"id": "mark_unmatched", "output": {"matched": "False"}}]},
+            {"id": "record", "output": {"reference": "event.payload.reference"}}
         ]
     })
 }
@@ -59,9 +59,9 @@ fn owner_tasks(engine: &Engine) -> Vec<TaskItem> {
 
 // Given an approved workflow that branches on whether a note says « urgent »
 // When an urgent note and a routine note are sent
-// Then the urgent one runs the `then` arm alone: one owner task and urgent = true; the routine one
-//   runs the `else` arm alone: no task and urgent = false; both go on after the branch and write
-//   handled; each run's path shows the branch it took and the card sentence names both arms
+// Then the urgent one runs the `then` arm alone: one owner task, then matched = true; the routine
+//   one runs the `else` arm alone: no task and matched = false; both go on after the join and
+//   write the note's reference once; each run's path shows the branch it took and the card sentence names both arms
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_note_runs_exactly_the_branch_its_condition_selects() {
     let (_dir, _clock, engine) = fresh();
@@ -91,12 +91,12 @@ async fn a_note_runs_exactly_the_branch_its_condition_selects() {
     assert_eq!(urgent.state.as_deref(), Some("succeeded"));
     assert_eq!(urgent.task_ids.len(), 1);
     let (path, outputs) = route(&engine, &urgent.run_id);
-    assert_eq!(path, ["triage", "urgent_task", "mark_urgent", "done"]);
+    assert_eq!(path, ["triage", "urgent_task", "mark_matched", "record"]);
     assert_eq!(
         outputs,
         [
-            ("urgent".to_owned(), json!(true)),
-            ("handled".to_owned(), json!(true))
+            ("matched".to_owned(), json!(true)),
+            ("reference".to_owned(), json!("N-1"))
         ]
     );
     let task = engine.task(&urgent.task_ids[0]).unwrap().unwrap();
@@ -112,12 +112,12 @@ async fn a_note_runs_exactly_the_branch_its_condition_selects() {
     assert_eq!(routine.state.as_deref(), Some("succeeded"));
     assert!(routine.task_ids.is_empty());
     let (path, outputs) = route(&engine, &routine.run_id);
-    assert_eq!(path, ["triage", "mark_routine", "done"]);
+    assert_eq!(path, ["triage", "mark_unmatched", "record"]);
     assert_eq!(
         outputs,
         [
-            ("urgent".to_owned(), json!(false)),
-            ("handled".to_owned(), json!(true))
+            ("matched".to_owned(), json!(false)),
+            ("reference".to_owned(), json!("N-2"))
         ]
     );
     assert_eq!(
@@ -194,11 +194,13 @@ async fn reopen(path: &Path, clock: &ControlledClock) -> Engine {
 }
 
 // Given an approved branching workflow and an urgent note admitted, and a process that stops
-//   just before `stop_at` (after the branch was committed, or after the task was too)
-// When the engine restarts after the claim's lease expired
-// Then the run resumes in the committed branch, never evaluates the condition or creates the task
-//   again, goes on after the branch and succeeds: one task, each step once in the path
-async fn a_run_stopped_in_a_branch_resumes_there(stop_at: &'static str) {
+//   just before `stop_at`: the first step of the `then` arm (the branch is committed), or the
+//   step after the arm's task (the task is committed too, the arm is not finished)
+// When the engine is closed, reopened after the claim's lease expired, and drains again
+// Then the same run resumes inside the committed arm at that step: the condition is not
+//   evaluated again, the task exists once, the path goes through the join exactly once and holds
+//   no step of the other arm, and the run succeeds with both outputs
+async fn a_run_stopped_in_a_branch_resumes_there(stop_at: &'static str, committed: &[&str]) {
     let (dir, clock, engine) = fresh();
     propose(&engine, &triage_workflow("tri", URGENT), true).await;
     admit(&engine, &clock, "tri", "C-1").await;
@@ -206,31 +208,42 @@ async fn a_run_stopped_in_a_branch_resumes_there(stop_at: &'static str) {
     assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
     let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
     assert_eq!(run.state, "running");
-    let before = owner_tasks(&engine).len();
-    assert_eq!(before, usize::from(stop_at == "done"));
+    let (path, outputs) = route(&engine, &run.id);
+    assert_eq!(path, committed, "the process stopped after these");
+    assert!(outputs.is_empty());
+    let tasks = owner_tasks(&engine).len();
+    assert_eq!(tasks, usize::from(committed.contains(&"urgent_task")));
     engine.close();
 
     clock.advance(Duration::from_secs(90));
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     let (path, outputs) = route(&engine, &run.id);
-    assert_eq!(path, ["triage", "urgent_task", "mark_urgent", "done"]);
-    assert_eq!(outputs.len(), 2);
+    assert_eq!(path, ["triage", "urgent_task", "mark_matched", "record"]);
+    assert_eq!(
+        outputs,
+        [
+            ("matched".to_owned(), json!(true)),
+            ("reference".to_owned(), json!("C-1"))
+        ]
+    );
     assert_eq!(
         engine.run(&run.id).unwrap().unwrap().item.state,
         "succeeded"
     );
-    assert_eq!(owner_tasks(&engine).len(), 1, "the task was created once");
+    let [task] = <[_; 1]>::try_from(owner_tasks(&engine)).unwrap();
+    assert_eq!(task.id, format!("run:{}:urgent_task:0", run.id));
+    assert_eq!(engine.runs(&RunQuery::default()).unwrap().items.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_stopped_after_its_branch_resumes_in_that_branch() {
-    a_run_stopped_in_a_branch_resumes_there("urgent_task").await;
+    a_run_stopped_in_a_branch_resumes_there("urgent_task", &["triage"]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_stopped_after_its_branch_task_resumes_without_a_second_task() {
-    a_run_stopped_in_a_branch_resumes_there("done").await;
+async fn a_run_stopped_after_its_branch_task_resumes_within_the_branch_without_a_second_task() {
+    a_run_stopped_in_a_branch_resumes_there("mark_matched", &["triage", "urgent_task"]).await;
 }
 
 // Given a fresh home
@@ -254,6 +267,7 @@ async fn an_unsupported_branch_is_refused_before_any_card() {
     nested_task["subscribe"] = json!([{"event": "demo.reading@1"}]);
     nested_task["steps"][0]["then"][0]["task"]["create"]["title"] = json!("'Relevé'");
     nested_task["steps"][0]["then"][0]["task"]["create"]["data"] = json!({});
+    nested_task["steps"][1]["output"]["reference"] = json!("'R'");
     let mut nested_decide = triage_workflow("b", URGENT);
     nested_decide["steps"][0]["else"] = json!([{"id": "d", "decide": {
         "model": "m", "question": "q", "answers": {"unsure": []}}}]);

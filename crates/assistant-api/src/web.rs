@@ -315,6 +315,19 @@ pub struct WorkflowItem {
     pub sentence: Option<String>,
     /// Consecutive failed or timed-out runs; the third invalidates the workflow.
     pub failure_streak: u64,
+    /// The persona the workflow runs as; absent when the engine has none recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+}
+
+/// A workflow's active version as stored: the owner's read of its definition.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowDefinition {
+    /// The stored canonical definition, a JSON object.
+    pub definition: Value,
+    pub persona: String,
+    /// The active version, from 1.
+    pub version: u64,
 }
 
 /// A declared workflow output and its type.

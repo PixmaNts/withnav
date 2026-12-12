@@ -189,6 +189,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/missions/{id}/stop", Class::Owner),
         ("GET", "/api/v1/workflows", Class::Read),
         ("GET", "/api/v1/workflows/{id}", Class::Read),
+        ("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
         ("GET", "/api/v1/runs", Class::Read),
         ("GET", "/api/v1/runs/{id}", Class::Read),
         ("GET", "/api/v1/personas", Class::Read),
@@ -766,6 +767,79 @@ async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer()
         )
         .await;
     }
+}
+
+// Given the seeded demo workflows and one the owner approved from its card
+// When the owner, the bearer and an unpaired caller read a workflow's stored definition, and
+//   the list and detail are read
+// Then the owner gets the stored JSON object, its persona and active version for both; the
+//   bearer gets 403 owner_only and the unpaired caller 401; an unknown workflow is 404; the list
+//   and detail carry the persona but never the definition
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_reads_a_workflows_stored_definition() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let card = host.propose("matin", "dates.hour(now) < 12").await;
+    let approve = json!({"option": "approve", "binding": card["binding"]}).to_string();
+    let answered = host
+        .send(
+            "POST",
+            &format!("/api/v1/cards/{}/answer", card["id"].as_str().unwrap()),
+            &approve,
+            &owner,
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+    let with = [("cookie", cookie.as_str())];
+    for id in ["demo-releve-matin", "matin"] {
+        let path = format!("/api/v1/workflows/{id}/definition");
+        let response = host.get(&path, &with).await;
+        assert_eq!(response.status(), StatusCode::OK, "{id}");
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let read = json_body(response).await;
+        let mut keys: Vec<&String> = read.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["definition", "persona", "version"]);
+        assert!(read["definition"].is_object(), "{read}");
+        assert_eq!(read["definition"]["id"], id);
+        assert_eq!(read["definition"]["steps"][0]["id"], "morning_check");
+        assert_eq!(
+            (&read["persona"], &read["version"]),
+            (&json!("budget"), &json!(1))
+        );
+        let bearer = format!("Bearer {TOKEN}");
+        assert_problem(
+            host.get(&path, &[("authorization", bearer.as_str())]).await,
+            StatusCode::FORBIDDEN,
+            "owner_only",
+        )
+        .await;
+        assert_problem(
+            host.get(&path, &[]).await,
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+        )
+        .await;
+        let detail = json_body(host.get(&format!("/api/v1/workflows/{id}"), &with).await).await;
+        assert_eq!(detail["persona"], "budget");
+        assert!(detail.get("definition").is_none(), "{detail}");
+    }
+    let list = json_body(host.get("/api/v1/workflows", &with).await).await;
+    for item in list["items"].as_array().unwrap() {
+        assert_eq!(item["persona"], "budget", "{item}");
+        assert!(item.get("definition").is_none(), "{item}");
+    }
+    assert_problem(
+        host.get("/api/v1/workflows/nope/definition", &with).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
 }
 
 /// The `state` and `revision` of task `id` in engine.db, read with a connection of its own.

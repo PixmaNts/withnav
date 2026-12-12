@@ -270,6 +270,47 @@ fn run_ids(page: &Page<RunItem>) -> Vec<&str> {
     page.items.iter().map(|r| r.id.as_str()).collect()
 }
 
+// Given the seeded demo workflows, then a legacy workflow whose stored definition is not the
+//   canonical JSON its hash names, and one without an active version
+// When the owner reads each one's stored definition
+// Then a seeded one is its stored JSON object, its persona and version 1; the unknown, the
+//   malformed and the inactive ones read as absent, never as a partial definition
+#[test]
+fn a_workflow_definition_reads_back_as_stored_or_not_at_all() {
+    let (_dir, engine) = seeded();
+    let read = engine.workflow_definition(MATIN).unwrap().unwrap();
+    assert_eq!((read.persona.as_str(), read.version), ("budget", 1));
+    assert_eq!(read.definition["id"], MATIN);
+    assert_eq!(read.definition["steps"][0]["id"], "morning_check");
+    let detail = engine.workflow(MATIN).unwrap().unwrap();
+    let canonical = crate::store::demo::StoredDefinition::of(MATIN, &read.definition).unwrap();
+    assert_eq!(detail.definition_hash, Some(canonical.hash));
+    assert!(engine.workflow_definition("absent").unwrap().is_none());
+    runtime().block_on(
+        engine.store.execute_batch_for_test(
+            "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
+           VALUES ('workflow','legacy',1,'fixture','{\"id\": \"legacy\"}'),
+                  ('workflow','listy',1,'fixture','[1]');
+         INSERT INTO workflow(id,mode,state,active_version) VALUES
+           ('legacy','parallel','enabled',1),('listy','parallel','enabled',1),
+           ('inactive','parallel','disabled',NULL);"
+                .into(),
+        ),
+    );
+    for id in ["legacy", "listy", "inactive"] {
+        assert!(engine.workflow_definition(id).unwrap().is_none(), "{id}");
+    }
+    assert!(
+        engine
+            .workflow("legacy")
+            .unwrap()
+            .unwrap()
+            .item
+            .persona
+            .is_none()
+    );
+}
+
 fn runs(f: impl FnOnce(&mut RunQuery)) -> RunQuery {
     let mut query = RunQuery::default();
     f(&mut query);
@@ -291,6 +332,7 @@ fn workflows_read_with_a_sentence_and_a_graph_from_their_pinned_definition() {
             state: "enabled".into(),
             mode: "parallel".into(),
             active_version: Some(1),
+            persona: Some("budget".into()),
             subscriptions: vec![KindRef {
                 kind: "demo.reading".into(),
                 version: 1

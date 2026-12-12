@@ -572,6 +572,17 @@ pub(super) async fn workflow(
     found(engine_read(state.engine, move |engine| engine.workflow(&id)).await)
 }
 
+/// `GET /api/v1/workflows/{id}/definition` (Owner): the active version as stored.
+pub(super) async fn workflow_definition(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    found(engine_read(state.engine, move |engine| engine.workflow_definition(&id)).await)
+}
+
 pub(super) async fn runs(
     State(state): State<HostState>,
     query: Result<Query<RunQuery>, QueryRejection>,

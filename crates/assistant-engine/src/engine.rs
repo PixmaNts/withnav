@@ -12,8 +12,8 @@ use std::time::SystemTime;
 
 use assistant_api::web::{
     CardItem, CardQuery, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT, Page, PathStep, RunDetail,
-    RunItem, RunQuery, TaskDetail, TaskItem, TaskQuery, WorkflowDetail, WorkflowItem,
-    WorkflowQuery,
+    RunItem, RunQuery, TaskDetail, TaskItem, TaskQuery, WorkflowDefinition, WorkflowDetail,
+    WorkflowItem, WorkflowQuery,
 };
 use assistant_core::execution::RunState;
 use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
@@ -272,6 +272,39 @@ impl Engine {
         Ok(self.store.workflow_detail(id.to_owned())?.map(workflow))
     }
 
+    /// One workflow's active version as stored, with its persona: `None` when the workflow is
+    /// unknown, has no active version, or its stored record does not read back as the canonical
+    /// JSON object its hash names (a malformed or legacy record), so nothing partial is shown.
+    pub fn workflow_definition(&self, id: &str) -> Result<Option<WorkflowDefinition>, EngineError> {
+        let Some(row) = self.store.workflow_detail(id.to_owned())? else {
+            return Ok(None);
+        };
+        let (Some(version), Some((hash, text))) = (row.active_version, row.definition) else {
+            return Ok(None);
+        };
+        let Ok(definition @ serde_json::Value::Object(_)) =
+            serde_json::from_str::<serde_json::Value>(&text)
+        else {
+            return Ok(None);
+        };
+        let canonical = crate::store::demo::StoredDefinition::of(&row.id, &definition).ok();
+        if version == 0 || canonical.is_none_or(|stored| stored.hash != hash || stored.text != text)
+        {
+            return Ok(None);
+        }
+        let Some(persona) = row
+            .persona
+            .or_else(|| definition["persona"].as_str().map(str::to_owned))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(WorkflowDefinition {
+            definition,
+            persona,
+            version,
+        }))
+    }
+
     /// Runs, newest first, filtered by equality on workflow and state.
     pub fn runs(&self, query: &RunQuery) -> Result<Page<RunItem>, EngineError> {
         let mut errors = Vec::new();
@@ -349,6 +382,7 @@ fn workflow(row: WorkflowRow) -> WorkflowDetail {
                 .map(|(_, definition)| workflows::sentence(definition, &subscriptions)),
             subscriptions: subscriptions.clone(),
             failure_streak: row.failure_streak,
+            persona: row.persona,
         },
         definition_hash: parsed.as_ref().map(|(hash, _)| hash.clone()),
         graph: parsed

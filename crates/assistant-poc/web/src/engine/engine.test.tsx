@@ -65,8 +65,13 @@ const CARDS = [{
 
 const WORKFLOWS = [
   { id: "demo-releve-weekend", state: "enabled", mode: "parallel", active_version: 1, subscriptions: [{ kind: "demo.reading", version: 1 }], sentence: "Quand un événement demo.reading@1 arrive : écrit weekend = dates.weekday(now) >= 5.", failure_streak: 0 },
-  { id: "demo-releve-matin", state: "enabled", mode: "parallel", active_version: 1, subscriptions: [{ kind: "demo.reading", version: 1 }], sentence: "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.", failure_streak: 0 },
+  { id: "demo-releve-matin", state: "enabled", mode: "parallel", persona: "budget", active_version: 1, subscriptions: [{ kind: "demo.reading", version: 1 }], sentence: "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.", failure_streak: 0 },
 ]
+const MORNING_DEFINITION = {
+  lang: 1, kind: "workflow", id: "demo-releve-matin", persona: "budget", mode: "parallel", sensitivity: "private", inputs: [],
+  subscribe: [{ event: "demo.reading@1" }], limits: { allowance_s: 60 }, outputs: { morning: { type: "boolean" } },
+  steps: [{ id: "morning_check", output: { morning: "dates.hour(now) < 12" } }],
+}
 const graph = (step: string, label: string) => ({
   nodes: [{ id: "event", kind: "trigger", label: "demo.reading@1" }, { id: step, kind: "output", label }],
   edges: [{ from: "event", to: step }],
@@ -103,6 +108,7 @@ function engineHost(opts: { paired?: boolean; codes?: string[] } = {}) {
     if (c.path.startsWith("/api/v1/tasks?")) return { status: 200, body: { items: TASKS, watermark: 0 } }
     if (c.path.startsWith("/api/v1/cards?")) return { status: 200, body: { items: CARDS, watermark: 0 } }
     if (c.path.startsWith("/api/v1/workflows?")) return { status: 200, body: { items: WORKFLOWS, watermark: 0 } }
+    if (c.path === "/api/v1/workflows/demo-releve-matin/definition") return { status: 200, body: { definition: MORNING_DEFINITION, persona: "budget", version: 1 } }
     const workflow = c.path.match(/^\/api\/v1\/workflows\/([^/?]+)$/)
     if (workflow) return DETAILS[decodeURIComponent(workflow[1])] ? { status: 200, body: DETAILS[decodeURIComponent(workflow[1])] } : { status: 404, problem: "not_found" }
     const runs = c.path.match(/^\/api\/v1\/runs\?workflow=([^&]+)/)
@@ -749,8 +755,9 @@ describe("engine host", () => {
     it("sends the four fields with the CSRF header, keeps what it said, and reads the runs again", async () => {
       serve(invoiceHost(() => ({ status: 201, body: { outcome: "admitted", admission_id: 3, runs_finished: 1 } })))
       await open("workflows/tache-par-facture")
-      const runs = () => calls.filter((c) => c.path.startsWith("/api/v1/runs?workflow=tache-par-facture")).length
+      const runsBefore = calls.filter((c) => c.path.startsWith("/api/v1/runs?workflow=tache-par-facture")).length
       await fill()
+      expect(calls.filter((c) => c.path.startsWith("/api/v1/runs?workflow=tache-par-facture")).length).toBe(runsBefore + 1)
       expect(said()).toBe("Facture admise : 1 exécution terminée. Sa tâche est dans Travail. Ouvrir Travail")
       expect(within(form()).getByRole("link", { name: "Ouvrir Travail" }).getAttribute("href")).toBe("#taches")
       const post = calls.find((c) => c.method === "POST")!
@@ -759,8 +766,7 @@ describe("engine host", () => {
       // Switching to its runs and back keeps the form and what it said.
       fireEvent.click(screen.getByRole("tab", { name: "Exécutions" }))
       await settle()
-      expect(runs()).toBeGreaterThan(0)
-      fireEvent.click(screen.getByRole("tab", { name: "Workflow" }))
+      fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))
       expect(said()).toMatch(/^Facture admise : 1 exécution terminée/)
       expect(screen.getByText("Activé : il tourne à chaque facture d’exemple envoyée ci-dessous.")).toBeTruthy()
     })
@@ -822,31 +828,75 @@ describe("engine host", () => {
     })
   })
 
-  it("lists the workflows as an overview, each opening its own page with its graph, and back", async () => {
+  it("keeps the workflow roster beside its detail and defaults to Steps in a narrow pane", async () => {
     serve(engineHost({ paired: true }))
     await open("workflows")
-    const list = await screen.findByRole("list", { name: "Workflows actifs" })
+    const openRoster = () => document.querySelector(".wf-roster-narrow")?.setAttribute("open", "")
+    await screen.findByRole("heading", { name: "demo-releve-weekend", level: 1 })
+    openRoster()
+    const list = screen.getByRole("list", { name: "Workflows actifs" })
     const rows = within(list).getAllByRole("link")
     expect(rows.map((a) => [a.getAttribute("data-workflow-id"), a.getAttribute("href")])).toEqual([
       ["demo-releve-weekend", "#workflows/demo-releve-weekend"], ["demo-releve-matin", "#workflows/demo-releve-matin"],
     ])
-    expect(within(rows[1]).getByText("Quand demo.reading@1 arrive")).toBeTruthy()
-    expect(within(rows[1]).getByText("Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.")).toBeTruthy()
-    // The last run of each, one page of one run, no graph and no history spread over the overview.
-    await waitFor(() => expect(within(rows[1]).getByText("Réussie")).toBeTruthy())
-    expect(screen.queryByRole("list", { name: /Graphe de/ })).toBeNull()
-    expect(calls.filter((c) => c.path.startsWith("/api/v1/workflows/"))).toEqual([])
+    expect(within(rows[1]).getByText("demo.reading@1")).toBeTruthy()
+    expect(within(rows[1]).getByText("Budget")).toBeTruthy()
+    expect(rows[0].getAttribute("aria-current")).toBe("page")
+    expect(screen.getByRole("tab", { name: "Étapes" }).getAttribute("aria-selected")).toBe("true")
+    expect(calls.filter((c) => c.path.startsWith("/api/v1/runs?")).map((c) => c.path)).toEqual(["/api/v1/runs?workflow=demo-releve-weekend&limit=20"])
     await act(async () => { location.hash = "workflows/demo-releve-matin"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
     await settle()
     expect(screen.getByRole("heading", { level: 1, name: "demo-releve-matin" })).toBeTruthy()
-    expect(screen.getByText("Activé, aucune exécution automatique pour l’instant.")).toBeTruthy()
     const graph = screen.getByRole("list", { name: "Graphe de demo-releve-matin" })
-    expect(within(graph).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-      "1Déclencheurdemo.reading@1", "2Sortiemorning = dates.hour(now) < 12morning_check",
-    ])
-    const back = document.querySelector('[data-action="workflow-back"]')!
-    expect([back.textContent, back.getAttribute("href")]).toEqual(["Workflows", "#workflows"])
+    expect(within(graph).getByRole("button", { name: "Déclencheur : demo.reading@1" })).toBeTruthy()
+    expect(within(graph).getByRole("button", { name: "Sortie : morning_check" })).toBeTruthy()
+    expect(screen.getByRole("link", { name: "Modifier avec le Coordinateur" }).getAttribute("href")).toBe("#conversation/coordinator?workflow=demo-releve-matin")
     expect(calls.every((c) => c.method === "GET" || c.path === "/api/v1/pair/exchange")).toBe(true)
+  })
+
+  it("shows the connected canvas, active definition settings, zoom and recorded history", async () => {
+    serve(engineHost({ paired: true }))
+    await open("workflows/demo-releve-matin")
+    fireEvent.click(screen.getByRole("tab", { name: "Canevas" }))
+    const canvas = screen.getByRole("region", { name: "Canevas du workflow" })
+    expect(screen.getByLabelText("Niveau de zoom").textContent).toBe("85 %")
+    fireEvent.click(screen.getByRole("button", { name: "Zoomer" }))
+    expect(screen.getByLabelText("Niveau de zoom").textContent).toBe("95 %")
+    fireEvent.click(screen.getByRole("button", { name: "Dézoomer" }))
+    expect(screen.getByLabelText("Niveau de zoom").textContent).toBe("85 %")
+    Object.defineProperties(canvas, { clientWidth: { value: 289 }, clientHeight: { value: 400 } })
+    fireEvent.click(screen.getByRole("button", { name: "Ajuster le canevas au panneau" }))
+    expect(screen.getByLabelText("Niveau de zoom").textContent).toBe("50 %")
+    const wire = canvas.querySelector('[data-edge-from="event"][data-edge-to="morning_check"]')!
+    expect(wire.getAttribute("data-trace")).toBeNull()
+    fireEvent.click(within(canvas).getByRole("button", { name: /Déclencheur/ }))
+    const inspector = screen.getByRole("complementary", { name: "Inspecteur du workflow" })
+    fireEvent.click(within(inspector).getByRole("button", { name: "morning_check" }))
+    expect(within(canvas).getByRole("button", { name: /Sortie : morning_check/ }).getAttribute("aria-pressed")).toBe("true")
+    expect(within(inspector).getByText("dates.hour(now) < 12")).toBeTruthy()
+    expect(within(inspector).getByText("Aucun droit déclaré dans la définition.")).toBeTruthy()
+    fireEvent.change(screen.getByLabelText("Afficher une exécution"), { target: { value: "event:1:demo-releve-matin" } })
+    await waitFor(() => expect(wire.getAttribute("data-trace")).toBe("taken"))
+    expect(within(inspector).getByText("Passage enregistré · 1 ms")).toBeTruthy()
+    fireEvent.click(screen.getByRole("tab", { name: "Fichier" }))
+    const file = document.querySelector("[data-workflow-file]")!
+    expect(JSON.parse(file.textContent!)).toEqual(MORNING_DEFINITION)
+    expect(calls.filter((c) => c.path === "/api/v1/workflows/demo-releve-matin/definition")).toHaveLength(1)
+  })
+
+  it("does not overlay an older execution on the active graph and keeps a legacy graph without the JSON endpoint", async () => {
+    const host = engineHost({ paired: true })
+    serve((c) => c.path === "/api/v1/workflows/demo-releve-matin/definition" ? { status: 404, problem: "not_found" }
+      : c.path === "/api/v1/runs/event%3A1%3Ademo-releve-matin" ? { status: 200, body: { ...RUNS["demo-releve-matin"], definition_version: 0 } } : host(c))
+    await open("workflows/demo-releve-matin")
+    fireEvent.click(screen.getByRole("tab", { name: "Fichier" }))
+    expect(screen.getByText("Ce moteur ne fournit pas le fichier JSON de la version active.")).toBeTruthy()
+    fireEvent.click(screen.getByRole("tab", { name: "Exécutions" }))
+    const history = screen.getByRole("region", { name: "Historique de demo-releve-matin" })
+    fireEvent.click(within(history).getByRole("button", { name: /Réussie/ }))
+    fireEvent.click(await within(history).findByRole("button", { name: "Afficher sur le canevas" }))
+    expect(await screen.findByText(/Ce chemin ne peut pas être affiché/)).toBeTruthy()
+    expect(document.querySelector('[data-node-id="morning_check"]')?.getAttribute("data-trace")).toBeNull()
   })
 
   it("shows a workflow's own runs, each opening its path, outputs and effects", async () => {

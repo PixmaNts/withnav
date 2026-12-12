@@ -1,5 +1,6 @@
-//! Running workflows: drain the queued runs the engine drives, and, in a demo home, admit one
-//! synthetic invoice and run the workflows it triggers.
+//! Running workflows: drain the queued runs the engine drives; admit one owner's note for one
+//! named workflow and run it; and, in a demo home, admit one synthetic invoice and run the
+//! workflows it triggers.
 
 use assistant_api::input::Admission;
 
@@ -85,6 +86,123 @@ impl Engine {
                 "a sample invoice was not admitted: {other:?}"
             ))),
         }
+    }
+}
+
+/// A note run's state as the owner and the Coordinator see it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NoteRun {
+    pub admission_id: i64,
+    pub run_id: String,
+    /// The run's state (`queued`, `succeeded`, `failed`, ...); `None` when it cannot be read.
+    pub state: Option<String>,
+    /// The tasks its steps created.
+    pub task_ids: Vec<String>,
+}
+
+/// What running a note did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NoteSubmitted {
+    /// A new note: its run, after the drain.
+    Started(NoteRun),
+    /// The same note (same workflow, reference and text) was already admitted: no new run.
+    Duplicate(NoteRun),
+    /// The reference was already used for this workflow with another text: refused, recorded
+    /// as a conflict.
+    Conflict,
+    /// The workflow takes no note now: unknown, not enabled, without an active version, not
+    /// subscribed to `owner.note@1`, or its persona paused. Nothing was written.
+    Refused(String),
+}
+
+/// Notes are admitted one at a time: a retry reads the first admission's time before it builds
+/// the same event.
+static NOTES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+impl Engine {
+    /// Installs the owner source and the `owner.note@1` kind if absent.
+    pub(crate) async fn install_owner_note(&self) -> Result<(), EngineError> {
+        let kind = crate::notes::kind_definition().map_err(EngineError::Store)?;
+        Ok(self.store.install_owner_note(kind).await?)
+    }
+
+    /// Admits the owner's note (`reference`, `text`) for `workflow` alone, as an
+    /// `owner.note@1` event from the owner source, then drains. A workflow that takes no note
+    /// now is [`NoteSubmitted::Refused`] before anything is written; a field out of bounds is
+    /// [`EngineError::Invalid`].
+    pub async fn run_owner_note(
+        &self,
+        workflow: &str,
+        reference: &str,
+        text: &str,
+    ) -> Result<NoteSubmitted, EngineError> {
+        self.install_owner_note().await?;
+        if let Some(reason) = self.store.note_refusal(workflow.to_owned())? {
+            return Ok(NoteSubmitted::Refused(reason));
+        }
+        let _one = NOTES.lock().await;
+        let id = crate::notes::event_id(workflow, reference);
+        let occurred = match self.store.note_occurred(id)? {
+            Some(first) => first,
+            None => time::OffsetDateTime::from(self.clock.now())
+                .replace_nanosecond(0)
+                .ok()
+                .and_then(|t| {
+                    t.format(&time::format_description::well_known::Rfc3339)
+                        .ok()
+                })
+                .ok_or_else(|| EngineError::Store("the clock is out of range".into()))?,
+        };
+        let bytes = crate::notes::event(workflow, reference, text, &occurred)
+            .map_err(EngineError::Invalid)?;
+        let event = ParsedEvent::parse(&bytes)
+            .map_err(|_| EngineError::Store("a note did not parse".into()))?;
+        let admitted = self
+            .store
+            .admit_owner_note(event, workflow.to_owned(), self.clock.clone())
+            .await?;
+        match admitted {
+            Admission::Admitted { admission_id } => {
+                self.drain_logged().await;
+                Ok(NoteSubmitted::Started(
+                    self.note_run(admission_id, workflow)?,
+                ))
+            }
+            Admission::Duplicate { admission_id } => {
+                self.drain_logged().await;
+                Ok(NoteSubmitted::Duplicate(
+                    self.note_run(admission_id, workflow)?,
+                ))
+            }
+            Admission::Conflict => Ok(NoteSubmitted::Conflict),
+            Admission::Invalid { errors } => Ok(NoteSubmitted::Refused(errors.join("; "))),
+            other => Err(EngineError::Store(format!(
+                "a note was not admitted: {other:?}"
+            ))),
+        }
+    }
+
+    /// The run of note admission `admission_id` for `workflow`, with the tasks it created.
+    fn note_run(&self, admission_id: i64, workflow: &str) -> Result<NoteRun, EngineError> {
+        let run_id = format!("event:{admission_id}:{workflow}");
+        let detail = self.run(&run_id)?;
+        let task_ids = detail
+            .as_ref()
+            .map(|detail| {
+                detail
+                    .path
+                    .iter()
+                    .map(|step| format!("run:{run_id}:{}:{}", step.node_id, step.iteration))
+                    .filter(|id| matches!(self.task(id), Ok(Some(_))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(NoteRun {
+            admission_id,
+            state: detail.map(|detail| detail.item.state),
+            run_id,
+            task_ids,
+        })
     }
 }
 

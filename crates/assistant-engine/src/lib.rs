@@ -13,6 +13,7 @@ mod engine;
 mod guard;
 pub mod history;
 pub mod kanban;
+pub mod notes;
 pub mod ports;
 pub mod run;
 pub mod settings;
@@ -23,8 +24,8 @@ pub mod workers;
 pub use engine::{
     CancelTimer, CardAnswered, CheckedMission, ClaimedMission, DelegatedTask, DelegationEnd, Edit,
     Engine, EngineError, Finish, InvoiceSubmitted, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS,
-    MAX_DEFINITION_BYTES, MAX_TIMER_MINUTES, NewMission, NewTask, NewTimer, Proposal, StopMission,
-    TaskEdit, TimerCreator, local_today,
+    MAX_DEFINITION_BYTES, MAX_TIMER_MINUTES, NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted,
+    Proposal, StopMission, TaskEdit, TimerCreator, local_today,
 };
 pub use guard::Permit;
 

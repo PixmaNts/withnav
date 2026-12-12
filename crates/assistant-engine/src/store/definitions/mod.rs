@@ -99,12 +99,14 @@ fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
         )?
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
-    // Only a synthetic kind's events are readable by a workflow today: its payload is built by
-    // the server from a closed schema (`demo::invoices`).
+    // Only a kind whose payload the server builds from a closed schema is readable by a
+    // workflow today: the demonstration's synthetic kinds (`demo::invoices`) and the owner's
+    // notes (`notes`).
     let event_schemas = tx
         .prepare(
             "SELECT target_id || '@' || version, json_extract(definition,'$.payload') FROM definition_version
-             WHERE target_kind='event_kind' AND json_extract(definition,'$.synthetic') IS 1
+             WHERE target_kind='event_kind'
+               AND (json_extract(definition,'$.synthetic') IS 1 OR json_extract(definition,'$.server_built') IS 1)
                AND json_type(definition,'$.payload')='object'
              ORDER BY target_id, version",
         )?
@@ -196,7 +198,7 @@ fn engine_checks(value: &Value, catalogue: &Catalogue, personas: &[String]) -> V
         errors.push(diagnostic(
             "unsupported_task_source",
             "/subscribe",
-            "a workflow with a task step subscribes to exactly one approved synthetic kind (demo.invoice@1)",
+            "a workflow with a task step subscribes to exactly one approved server-built kind (owner.note@1, or demo.invoice@1 in a demo home)",
         ));
     }
     errors

@@ -33,6 +33,7 @@ pub(crate) mod kanban;
 pub(crate) mod m1_fixture;
 mod migrations;
 pub(crate) mod missions;
+pub(crate) mod notes;
 pub(crate) mod runs;
 #[cfg(test)]
 mod settings;

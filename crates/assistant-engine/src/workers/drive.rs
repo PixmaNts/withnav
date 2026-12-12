@@ -1,5 +1,6 @@
 //! Drive queued runs of supported work to their end: the runs of events admitted from the
-//! demonstration source, whose pinned definitions use only `output` and `task` steps.
+//! demonstration source and from the owner's notes ([`crate::notes`]), whose pinned definitions
+//! use only `output` and `task` steps.
 //!
 //! Each run goes through the store's real operations: a claim fences it (and binds its entry
 //! step), each step's result, declared outputs and task commit with the next position in one
@@ -43,16 +44,19 @@ const OWNER: &str = "engine-driver";
 pub(crate) const LEASE_MS: i64 = 60_000;
 const COORDINATOR: &str = "coordinator";
 
-/// Expired claims looked at per drain; demonstration runs are a handful.
+/// Expired claims looked at per drain and source; these runs are a handful.
 const EXPIRED_BATCH: u32 = 64;
+
+/// The sources whose runs this driver claims: their events' payloads are built by the server.
+const SOURCES: [&str; 2] = [DEMO_SOURCE, crate::notes::SOURCE];
 
 /// Called with a run id after its last checkpoint and before `finish_run`. Returning `false`
 /// stops the drain there, leaving the run claimed, as a process that died at that point would
 /// (crash tests).
 pub(crate) type BeforeFinish = dyn Fn(&str) -> bool + Send + Sync;
 
-/// The runs a drain claims: those an event from the demonstration source started, one at a time
-/// per workflow. Every other run stays queued for its own worker.
+/// The runs a drain claims: those an event from one of [`SOURCES`] started, one at a time per
+/// workflow. Every other run stays queued for its own worker.
 struct DemoWork;
 
 impl Limits for DemoWork {
@@ -60,7 +64,7 @@ impl Limits for DemoWork {
         Some(1)
     }
     fn claims_source(&self, source: Option<&str>) -> bool {
-        source == Some(DEMO_SOURCE)
+        source.is_some_and(|source| SOURCES.contains(&source))
     }
 }
 
@@ -79,12 +83,17 @@ pub(crate) async fn drain(
     clock: Arc<dyn Clock>,
     before_finish: Option<&BeforeFinish>,
 ) -> Result<u64, EngineError> {
-    for run_id in store
+    let mut expired = Vec::new();
+    for source in SOURCES {
         // Another source's expired claim belongs to its own recovery.
-        .expired_runs(EXPIRED_BATCH, Some(DEMO_SOURCE), clock.clone())
-        .await
-        .map_err(run_error)?
-    {
+        expired.extend(
+            store
+                .expired_runs(EXPIRED_BATCH, Some(source), clock.clone())
+                .await
+                .map_err(run_error)?,
+        );
+    }
+    for run_id in expired {
         let outcome = store
             .reclaim_expired(
                 run_id.clone(),
@@ -156,7 +165,7 @@ impl Reading {
 /// Read `context`'s event: its time, and its payload decoded against the approved kind's payload
 /// schema when the kind has one. `None` when the event is not one this driver runs.
 fn reading(context: &StepContext) -> Option<Reading> {
-    if context.source_id != DEMO_SOURCE {
+    if !SOURCES.contains(&context.source_id.as_str()) {
         return None;
     }
     let occurred = OffsetDateTime::parse(&context.occurred, &Rfc3339).ok()?;

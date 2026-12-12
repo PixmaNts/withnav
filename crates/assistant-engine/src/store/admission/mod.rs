@@ -43,6 +43,11 @@ pub(super) trait Policy: Send + Sync {
         event: &ParsedEvent,
     ) -> rusqlite::Result<Vec<String>>;
     fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64>;
+    /// Whether an event of this admission starts a run of `workflow`, one of those subscribed
+    /// to its kind: every one of them unless the source addresses one workflow by name.
+    fn routes(&self, _workflow: &str) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +96,9 @@ fn persist_new(
     let mut rows = query.query(params![kind, version])?;
     while let Some(row) = rows.next()? {
         let workflow: String = row.get(0)?;
+        if !policy.routes(&workflow) {
+            continue;
+        }
         let state: String = row.get(1)?;
         let version: Option<i64> = row.get(2)?;
         let persona: Option<String> = row.get(3)?;

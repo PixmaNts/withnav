@@ -466,3 +466,137 @@ async fn a_failed_reclaim_does_not_stop_the_drain() {
     let broken = home.engine.run("broken").unwrap().unwrap();
     assert_eq!(broken.item.state, "running");
 }
+
+/// A workflow `id` that creates an owner task titled from each note, for `persona`.
+fn note_workflow(id: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [{"id": "note_task", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.text", "category": "notes",
+            "data": {"reference": "event.payload.reference"}
+        }}}]
+    })
+}
+
+/// Proposes `workflow` and, with `approve`, approves its card as the owner.
+async fn propose(engine: &Engine, workflow: &Value, approve: bool) {
+    let Proposal::Proposed { card, .. } = engine
+        .propose_workflow(serde_json::to_vec(workflow).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the note workflow is refused");
+    };
+    if approve {
+        engine
+            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+            .await
+            .unwrap();
+    }
+}
+
+// Given a fresh home that is not a demo home, two approved workflows subscribed to the owner's
+//   notes and a third proposed but not approved
+// When a note goes to the first workflow; the same note again; the same reference with another
+//   text; the same reference to the second workflow; a note to the unapproved and to an unknown
+//   workflow; then the engine reopens and the first note is sent again
+// Then one run of the first workflow alone succeeds and creates one owner task titled from the
+//   note, labelled as the owner's note, as outside text; the retry is a duplicate with the same
+//   run and task; the other text is a conflict; the second workflow's run is its own; the
+//   unapproved and unknown are refused with nothing written; after the reopening the retry is
+//   still a duplicate and no task was added
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_note_runs_the_named_workflow_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(morning());
+    let engine = open(&path, &clock);
+    propose(&engine, &note_workflow("notes-a"), true).await;
+    propose(&engine, &note_workflow("notes-b"), true).await;
+    propose(&engine, &note_workflow("notes-c"), false).await;
+
+    let NoteSubmitted::Started(first) = engine
+        .run_owner_note("notes-a", "R-1", "Rappeler le plombier")
+        .await
+        .unwrap()
+    else {
+        panic!("the note was not started");
+    };
+    assert_eq!(first.state.as_deref(), Some("succeeded"));
+    assert_eq!(
+        first.run_id,
+        format!("event:{}:notes-a", first.admission_id)
+    );
+    assert_eq!(first.task_ids.len(), 1);
+    let runs: Vec<_> = engine.runs(&RunQuery::default()).unwrap().items;
+    assert_eq!(runs.len(), 1, "only the named workflow runs");
+    let task = engine.task(&first.task_ids[0]).unwrap().unwrap();
+    assert_eq!(task.item.title, "Rappeler le plombier");
+    assert_eq!(task.item.source_label.as_deref(), Some(crate::notes::LABEL));
+    assert_eq!(task.item.provenance, Provenance::External);
+    assert_eq!(task.data, Some(json!({"reference": "R-1"})));
+
+    let again = engine
+        .run_owner_note("notes-a", " R-1 ", "Rappeler le plombier")
+        .await
+        .unwrap();
+    assert_eq!(again, NoteSubmitted::Duplicate(first.clone()));
+    assert_eq!(
+        engine
+            .run_owner_note("notes-a", "R-1", "Autre chose")
+            .await
+            .unwrap(),
+        NoteSubmitted::Conflict
+    );
+    let NoteSubmitted::Started(second) = engine
+        .run_owner_note("notes-b", "R-1", "Autre chose")
+        .await
+        .unwrap()
+    else {
+        panic!("the second workflow's note was not started");
+    };
+    assert_ne!(second.run_id, first.run_id);
+    for (workflow, expected) in [
+        ("notes-c", "no approved workflow"),
+        ("nope", "no approved workflow"),
+    ] {
+        let NoteSubmitted::Refused(reason) =
+            engine.run_owner_note(workflow, "R-9", "x").await.unwrap()
+        else {
+            panic!("{workflow} took a note");
+        };
+        assert!(reason.contains(expected), "{reason}");
+    }
+    assert!(matches!(
+        engine.run_owner_note("notes-a", "R-2", "").await,
+        Err(EngineError::Invalid(_))
+    ));
+    let tasks = engine.tasks(&TaskQuery::default()).unwrap().items.len();
+    assert_eq!(tasks, 2);
+
+    engine.close();
+    let mut reopened = Engine::open_with_clock(&path, Arc::new(clock.clone()));
+    for _ in 0..100 {
+        if !matches!(reopened, Err(EngineError::InUse(_))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        reopened = Engine::open_with_clock(&path, Arc::new(clock.clone()));
+    }
+    let engine = reopened.unwrap();
+    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    clock.advance(Duration::from_secs(3600));
+    assert_eq!(
+        engine
+            .run_owner_note("notes-a", "R-1", "Rappeler le plombier")
+            .await
+            .unwrap(),
+        NoteSubmitted::Duplicate(first)
+    );
+    assert_eq!(
+        engine.tasks(&TaskQuery::default()).unwrap().items.len(),
+        tasks
+    );
+}

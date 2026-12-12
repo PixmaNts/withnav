@@ -77,6 +77,13 @@ impl Policy for DemoPolicy {
         Ok(vec![])
     }
     fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
+        pinned_allowance_ms(tx, workflow)
+    }
+}
+
+/// The allowance, in milliseconds, of `workflow`'s active version.
+pub(super) fn pinned_allowance_ms(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
+    {
         tx.query_row(
             "SELECT json_extract(v.definition,'$.limits.allowance_s') * 1000 FROM workflow w
              JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version

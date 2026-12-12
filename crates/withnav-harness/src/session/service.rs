@@ -498,6 +498,12 @@ impl Service {
         self.mcp.status_snapshot()
     }
 
+    /// The MCP tools this service's ready servers admit, as `(server id, original name, wire
+    /// name)`; see [`crate::mcp::McpManager::admitted_tools`]. Never waits for discovery.
+    pub fn mcp_admitted_tools(&self) -> Vec<(String, String, String)> {
+        self.mcp.admitted_tools()
+    }
+
     pub async fn mcp_read_resource(
         &self,
         server_id: &str,

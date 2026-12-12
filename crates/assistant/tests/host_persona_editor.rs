@@ -1449,7 +1449,8 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
         .find(|t| t["name"] == support::SEARCH)
         .unwrap();
     assert_eq!(search["call_as"], support::SEARCH_WIRE);
-    assert_eq!(search["usable_by"], json!(["budget", "shopper"]));
+    // Budget's grant waits for a restart: granted, not callable yet.
+    assert_eq!(search["usable_by"], json!(["shopper"]));
     let sibling = searxng["tools"]
         .as_array()
         .unwrap()
@@ -1492,5 +1493,129 @@ async fn the_coordinator_introspects_who_can_search_with_what() {
             "{persona}"
         );
     }
+    host.personas.close().await;
+}
+
+impl Host {
+    /// The Coordinator's `mcp_servers` answer about `searxng`, read in conversation `id`.
+    async fn searxng(&self, id: &str) -> Value {
+        let requests = self
+            .turn_all("coordinator", id, "call mcp_servers {}")
+            .await;
+        let servers = tool_json(requests.last().unwrap());
+        servers["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == "searxng")
+            .unwrap()
+            .clone()
+    }
+
+    async fn ready(&self) {
+        for persona in [Persona::Budget, Persona::Shopper] {
+            self.personas.service(persona).unwrap().wait_for_mcp().await;
+        }
+    }
+}
+
+fn usable_by(server: &Value, tool: &str) -> Value {
+    server["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == tool)
+        .map_or(Value::Null, |t| t["usable_by"].clone())
+}
+
+fn grant_of(server: &Value, persona: &str) -> Value {
+    server["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["persona"] == persona)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+// Given the search server with two tools, the Coordinator granted introspection, Shopper granted
+//   search alone
+// When Budget is granted search and Shopper the whole server (both waiting for a restart), the
+//   host restarts, and Budget's grant is then removed
+// Then before the restart only Shopper can call search and nobody the sibling, while both grants
+//   are shown with their connection; after it Budget can call search and Shopper the sibling
+//   too; Budget's removal takes effect at once although its service is still connected
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn who_can_call_follows_the_running_services() {
+    let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, Some(support::declaration(&mcp))).await;
+    host.ready().await;
+    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    set_group(&mut edit, "introspection", true, &[]);
+    host.save("coordinator", &edit).await;
+    let budget = host.definition().await;
+    host.save(
+        "budget",
+        &with_mcp(
+            &budget,
+            json!([{"server": "searxng", "tools": [support::SEARCH]}]),
+        ),
+    )
+    .await;
+    let shopper = host.definition_of("shopper").await;
+    host.save(
+        "shopper",
+        &with_mcp(
+            &shopper,
+            json!([{"server": "searxng", "whole": true, "tools": []}]),
+        ),
+    )
+    .await;
+
+    let id = host.create("coordinator").await;
+    let server = host.searxng(&id).await;
+    assert_eq!(
+        usable_by(&server, support::SEARCH),
+        json!(["shopper"]),
+        "{server}"
+    );
+    assert_eq!(usable_by(&server, support::SIBLING), json!([]), "{server}");
+    let budget = grant_of(&server, "budget");
+    assert_eq!(budget["connection"], "not_connected_until_restart");
+    assert_eq!(budget["available_now"], json!([]));
+    let shopper = grant_of(&server, "shopper");
+    assert_eq!(
+        (shopper["tools"].as_str(), shopper["connection"].as_str()),
+        (Some("all"), Some("ready"))
+    );
+    assert_eq!(shopper["available_now"], json!([support::SEARCH]));
+
+    let host = host.restart().await;
+    host.ready().await;
+    let id = host.create("coordinator").await;
+    let server = host.searxng(&id).await;
+    assert_eq!(
+        usable_by(&server, support::SEARCH),
+        json!(["budget", "shopper"]),
+        "{server}"
+    );
+    assert_eq!(
+        usable_by(&server, support::SIBLING),
+        json!(["shopper"]),
+        "{server}"
+    );
+    assert_eq!(grant_of(&server, "budget")["connection"], "ready");
+
+    let budget = host.definition().await;
+    host.save("budget", &with_mcp(&budget, json!([]))).await;
+    let server = host.searxng(&id).await;
+    assert_eq!(
+        usable_by(&server, support::SEARCH),
+        json!(["shopper"]),
+        "{server}"
+    );
+    assert_eq!(grant_of(&server, "budget"), Value::Null);
+    assert!(support::calls(&mcp).await.is_empty());
     host.personas.close().await;
 }

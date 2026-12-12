@@ -691,6 +691,33 @@ impl McpManager {
             .collect()
     }
 
+    /// The tools of every ready server this manager admits, as `(server id, original name, wire
+    /// name)`, in server then wire order: what a session of its service can be given now.
+    /// Reading it installs nothing and wakes no session.
+    pub fn admitted_tools(&self) -> Vec<(String, String, String)> {
+        let mut tools: Vec<_> = self
+            .servers
+            .iter()
+            .flat_map(|s| {
+                s.ready
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map(|ready| {
+                        ready
+                            .tools
+                            .iter()
+                            .filter(|tool| tool.kind == tool::Kind::Call)
+                            .map(|tool| (s.id.clone(), tool.original.clone(), tool.wire.clone()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        tools.sort();
+        tools
+    }
+
     pub async fn shutdown(&self) {
         self.cancel.cancel();
         let tasks = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));

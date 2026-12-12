@@ -2,7 +2,9 @@
 //! `personas_list` (each persona's description, access, grants in effect, default model and
 //! the fields waiting for a restart), `models_list` (this conversation's model, each persona's
 //! default, the catalogue) and `mcp_servers` (each declared or granted server, what it offers,
-//! who may call which tool and whether that persona's service is connected to it).
+//! who may call which tool now and whether that persona's service is connected to it). The
+//! grants a definition holds and what a persona can call now are reported apart: a grant waiting
+//! for a restart, or a server not connected, is granted but not callable.
 //!
 //! Read-only and Coordinator-only: the `introspection` group of Personas, granted by no
 //! built-in definition. Every answer comes from the host's own state: the definitions in effect
@@ -223,6 +225,24 @@ async fn servers(host: &Arc<HostCore>) -> Value {
     }
     ids.sort();
     ids.dedup();
+    // What each persona can call now: the tools its own service's ready servers admit (what
+    // its sessions are given), still permitted by its grants in effect, as its gate checks
+    // them. A grant waiting for a restart, or a server not connected, adds nothing here.
+    let usable: Vec<(Persona, String, String, String)> = CONVERSATIONAL
+        .iter()
+        .filter_map(|&persona| Some((persona, host.services.get(&persona)?)))
+        .flat_map(|(persona, service)| {
+            let ceiling = withnav_harness::agent::host::ToolCeiling::OnlyWithServers {
+                names: live.granted(persona),
+                mcp_servers: live.whole_servers(persona),
+            };
+            service
+                .mcp_admitted_tools()
+                .into_iter()
+                .filter(move |(_, _, wire)| ceiling.permits(wire))
+                .map(move |(server, original, wire)| (persona, server, original, wire))
+        })
+        .collect();
     let list: Vec<Value> = ids
         .iter()
         .map(|id| {
@@ -243,16 +263,27 @@ async fn servers(host: &Arc<HostCore>) -> Value {
                 })
                 .collect();
             let offered = offers.get(id);
-            let tools: Vec<Value> = offered
+            let here: Vec<&(Persona, String, String, String)> = usable
+                .iter()
+                .filter(|(_, server, _, _)| server == id)
+                .collect();
+            let mut names: Vec<&String> = offered
                 .into_iter()
                 .flatten()
+                .chain(here.iter().map(|(_, _, original, _)| original))
+                .collect();
+            names.sort();
+            names.dedup();
+            let tools: Vec<Value> = names
+                .into_iter()
                 .map(|tool| {
-                    let users: Vec<&str> = granted
-                        .iter()
-                        .filter(|(_, names)| names.as_ref().is_none_or(|n| n.contains(tool)))
-                        .map(|(p, _)| p.id())
-                        .collect();
-                    json!({"name": tool, "call_as": format!("mcp__{id}__{tool}"), "usable_by": users})
+                    let callers: Vec<_> = here.iter().filter(|(_, _, o, _)| o == tool).collect();
+                    let call_as = callers.first().map_or_else(
+                        || format!("mcp__{id}__{tool}"),
+                        |(_, _, _, wire)| wire.clone(),
+                    );
+                    let users: Vec<&str> = callers.iter().map(|(p, ..)| p.id()).collect();
+                    json!({"name": tool, "call_as": call_as, "usable_by": users})
                 })
                 .collect();
             let grants: Vec<Value> = granted
@@ -275,10 +306,16 @@ async fn servers(host: &Arc<HostCore>) -> Value {
                                 .to_owned()
                             }),
                     };
+                    let now: Vec<&String> = here
+                        .iter()
+                        .filter(|(p, ..)| p == persona)
+                        .map(|(_, _, original, _)| original)
+                        .collect();
                     json!({
                         "persona": persona.id(),
                         "tools": names.as_ref().map_or(json!("all"), |n| json!(n)),
                         "connection": state,
+                        "available_now": now,
                     })
                 })
                 .collect();

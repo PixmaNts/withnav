@@ -555,6 +555,20 @@ describe("engine host", () => {
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
+  it.each([
+    ["on with facts", { status: 200, body: { persona: "coordinator", enabled: true, facts: [{ id: "f1", text: "Secret du foyer", created_at: "2026-12-01T09:00:00Z" }, { id: "f2", text: "Autre fait privé", created_at: "2026-12-01T09:00:00Z" }] } }, "activée · 2 faits, lus quand une conversation est construite (les 50 plus récents)"],
+    ["off with facts", { status: 200, body: { persona: "coordinator", enabled: false, facts: [{ id: "f1", text: "Secret du foyer", created_at: "2026-12-01T09:00:00Z" }] } }, "désactivée · 1 fait gardé, lu par aucune conversation"],
+    ["unavailable", { status: 503, problem: "memory_unavailable" }, "indisponible"],
+  ] as const)("sums up the persona's memory in the context without its facts (%s)", async (_, reply, words) => {
+    const host = conversationHost()
+    serve((c) => (c.path === "/api/v1/personas/coordinator/memory" ? reply as Reply : host(c)))
+    await open("conversation/coordinator/c1")
+    const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
+    await waitFor(() => expect(context.querySelector('[data-section="memory-summary"]')?.textContent).toBe(words))
+    expect(context.textContent).not.toMatch(/Secret du foyer|Autre fait privé/)
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+  })
+
   it("says a conversation that created nothing has no linked work", async () => {
     serve(conversationHost())
     await open("conversation/coordinator/c1")

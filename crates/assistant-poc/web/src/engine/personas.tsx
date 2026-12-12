@@ -19,6 +19,7 @@ import {
   type DefinitionField, type DefinitionGroup, type DefinitionServer, type DefinitionView,
 } from "./conversation-client"
 import { DEFAULT_PERSONA, PersonaAvatar, nameOf, openConversation } from "./persona"
+import { MemorySection, discardMemory, memoryDirty, saveMemory, useMemoryVersion } from "./persona-memory"
 import {
   changed, draftOf, editOf, fieldsFr, groupState, mcpAdds, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
   type Draft, type GroupState, type ServerDraft,
@@ -52,6 +53,11 @@ const store = {
 }
 const useStoreVersion = () => useSyncExternalStore(store.subscribe, () => version, () => 0)
 const dirtyOf = (e: Entry | undefined) => (e?.status === "ready" ? changed(e.base, e.draft) : [])
+/** Every unsaved change of a persona: its definition's fields, and « memory » for staged facts too. */
+const unsavedOf = (id: string): DefinitionField[] => {
+  const fields = dirtyOf(store.get(id))
+  return memoryDirty(id) && !fields.includes("memory") ? [...fields, "memory"] : fields
+}
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -102,7 +108,7 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
   }, [onUnauthorized])
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
-      if ([...entries.values()].some((x) => dirtyOf(x).length > 0)) e.preventDefault()
+      if ([...entries.keys()].some((id) => unsavedOf(id).length > 0)) e.preventDefault()
     }
     window.addEventListener("beforeunload", warn)
     return () => window.removeEventListener("beforeunload", warn)
@@ -145,8 +151,9 @@ function grantedCount(view: DefinitionView, d: Draft) {
 }
 
 function RosterItem({ id, current }: { id: string; current: boolean }) {
+  useMemoryVersion()
   const e = store.get(id)
-  const dirty = dirtyOf(e).length > 0
+  const dirty = unsavedOf(id).length > 0
   const view = e?.status === "ready" ? e.view : null
   const forced = !!view && (view.model.assignment !== null || view.model.host_override !== null)
   const counts = e?.status === "ready" ? grantedCount(e.view, e.draft) : null
@@ -182,6 +189,7 @@ const sectionOf = (field: string) => field.split("/").filter(Boolean)[0] ?? ""
 
 function Editor({ persona, onUnauthorized }: { persona: string; onUnauthorized: () => void }) {
   useStoreVersion()
+  useMemoryVersion()
   const e = store.get(persona)
   const [models, setModels] = useState<{ name: string; gateway?: string; provider_group?: string }[] | null>(null)
   const [conversations, setConversations] = useState<SessionListEntry[] | null>(null)
@@ -201,26 +209,34 @@ function Editor({ persona, onUnauthorized }: { persona: string; onUnauthorized: 
     </div>
   )
   const { view, base, draft, notice, saving } = e
-  const dirty = changed(base, draft)
+  const definitionDirty = changed(base, draft)
+  const dirty = unsavedOf(persona)
   const invalid = notice?.kind === "invalid" ? sectionOf(notice.field) : null
 
   const save = async () => {
     store.update(persona, (x) => ({ ...x, saving: true }))
+    // The definition and the memory are saved apart: what one refuses does not undo the other, and only what failed
+    // stays to be saved again.
+    if (definitionDirty.length > 0) await saveDefinition()
+    if (memoryDirty(persona)) await saveMemory(persona, onUnauthorized)
+    store.update(persona, (x) => ({ ...x, saving: false }))
+  }
+  const saveDefinition = async () => {
     const mcpAdded = mcpAdds(base, draft)
     try {
       const saved = await putDefinition(persona, editOf(view, draft), onUnauthorized)
       const next = draftOf(saved)
-      store.set(persona, { status: "ready", view: saved, base: next, draft: next, saving: false,
+      store.set(persona, { status: "ready", view: saved, base: next, draft: next, saving: true,
         notice: { kind: "saved", at: new Date(), fresh: saved.applied?.new_conversations ?? [], restart: saved.applied?.restart ?? [], mcpAdded } })
     } catch (err) {
       const n: Notice = err instanceof HttpError && err.reason === "definition_changed" ? { kind: "changed" }
         : err instanceof HttpError && err.reason === "definition_invalid" ? { kind: "invalid", field: diagnosticPath(err.body), message: err.message }
           : err instanceof HttpError && err.reason === "definition_unreadable" ? { kind: "failed", message: `le fichier sur le disque n’est plus une définition valide (${err.message})` }
             : { kind: "failed", message: message(err) }
-      store.update(persona, (x) => ({ ...x, saving: false, notice: n }))
+      store.update(persona, (x) => ({ ...x, saving: true, notice: n }))
     }
   }
-  const discard = () => store.update(persona, (x) => ({ ...x, draft: x.base, notice: null }))
+  const discard = () => { store.update(persona, (x) => ({ ...x, draft: x.base, notice: null })); discardMemory(persona) }
   const reread = async () => {
     // The owner chose to drop the edit made on a revision the file has left.
     store.update(persona, (x) => ({ ...x, draft: x.base }))
@@ -311,8 +327,10 @@ function Editor({ persona, onUnauthorized }: { persona: string; onUnauthorized: 
         <RootField view={view} value={draft.root} invalid={invalid === "root"} onChange={(root) => edit((d) => ({ ...d, root }))} />
       </Section>
 
-      <Section id="pz-h-mem" title="Mémoire">
-        <p className="m-0 text-muted-foreground">Pas encore disponible : cette version ne garde rien d’une conversation à l’autre en dehors des conversations elles-mêmes, et n’a donc aucune mémoire à afficher.</p>
+      <Section id="pz-h-mem" title="Mémoire" invalid={invalid === "memory"}>
+        {view.memory === undefined
+          ? <p className="m-0 text-muted-foreground">Cet assistant ne connaît pas encore la mémoire des personas.</p>
+          : <MemorySection persona={persona} enabled={draft.memory} onToggle={(memory) => edit((d) => ({ ...d, memory }))} onUnauthorized={onUnauthorized} />}
       </Section>
 
       <Section id="pz-h-conv" title="Conversations">

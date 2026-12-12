@@ -14,7 +14,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { readArg, useHashArg } from "../app"
-import { assistantSessionClient, listPersonas, personaTools, type GrantedTool, type PersonaTools } from "./conversation-client"
+import { assistantSessionClient, getMemory, listPersonas, personaTools, type GrantedTool, type PersonaTools } from "./conversation-client"
 import type { EngineCard, EngineTask } from "./api"
 import { createdIn, linkedWork, type CardsById, type Linked } from "./linked-work"
 import { getCard } from "./api"
@@ -235,7 +235,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const waiting = pendingPermissions(chat.view)
 
   const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} />
-  const context = <Context persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} />
+  const context = <Context persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} />
   const identity = { "--persona-col": colorOf(persona), "--persona-initial": JSON.stringify(nameOf(persona).charAt(0).toUpperCase()), "--persona-name": JSON.stringify(nameOf(persona)) } as CSSProperties
 
   return (
@@ -396,7 +396,7 @@ function fromHere<T extends { created_by: { kind: string; id?: string }; convers
   return conversation ? items.filter((x) => x.created_by.kind === "persona" && x.created_by.id === persona && x.conversation === conversation) : []
 }
 
-function Context({ persona, conversation, model, waiting, linked, tools }: { persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead }) {
+function Context({ persona, conversation, model, waiting, linked, tools, onUnauthorized }: { persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void }) {
   const cards = linked.filter((l) => l.kind === "card" && l.now?.state === "pending")
   const reminders = useReminders()
   const notices = fromHere(reminders.notices, persona, conversation)
@@ -447,7 +447,7 @@ function Context({ persona, conversation, model, waiting, linked, tools }: { per
           <p className="m-0 text-muted-foreground">Un rappel vous prévient ; il ne relance pas la conversation.</p>
         </section>
       )}
-      <PersonaSection persona={persona} model={model} tools={tools} />
+      <PersonaSection persona={persona} conversation={conversation} model={model} tools={tools} onUnauthorized={onUnauthorized} />
     </div>
   )
 }
@@ -495,8 +495,34 @@ function offerNote(body: PersonaTools): string | null {
 }
 
 /** The persona of the thread: model, folder and tools, read-only; nothing here grants or removes a tool. */
-function PersonaSection({ persona, model, tools }: { persona: string; model: string | null; tools: ToolsRead }) {
+/**
+ * What the persona's memory holds, in a few words: on or off and how many facts, never their text. Read again when the
+ * persona or the open conversation changes; an unreadable memory says so.
+ */
+function useMemorySummary(persona: string, conversation: string | null, onUnauthorized: () => void): string | null {
+  const [summary, setSummary] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    setSummary(null)
+    getMemory(persona, onUnauthorized).then(
+      (m) => {
+        if (!live) return
+        const n = m.facts.length
+        const s = n > 1 ? "s" : ""
+        setSummary(m.enabled
+          ? n === 0 ? "activée, aucun fait" : `activée · ${n} fait${s}, lu${s} quand une conversation est construite (les 50 plus récents)`
+          : n === 0 ? "désactivée" : `désactivée · ${n} fait${s} gardé${s}, lu${s} par aucune conversation`)
+      },
+      (e) => { if (live) setSummary(e instanceof HttpError && e.reason === "memory_unavailable" ? "indisponible" : e instanceof HttpError && e.status === 403 ? null : "illisible") },
+    )
+    return () => { live = false }
+  }, [persona, conversation, onUnauthorized])
+  return summary
+}
+
+function PersonaSection({ persona, conversation, model, tools, onUnauthorized }: { persona: string; conversation: string | null; model: string | null; tools: ToolsRead; onUnauthorized: () => void }) {
   const { body, error } = tools
+  const memory = useMemorySummary(persona, conversation, onUnauthorized)
   const granted = `Outils accordés à ${nameOf(persona)}`
   const offered = "Offerts par cette conversation"
   const note = body && offerNote(body)
@@ -505,8 +531,10 @@ function PersonaSection({ persona, model, tools }: { persona: string; model: str
       <h2 className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Persona</h2>
       <dl className="m-0 flex flex-col gap-1">
         <dt className="text-muted-foreground">Modèle</dt><dd className="m-0 mb-1 font-mono [overflow-wrap:anywhere]">{model ?? "choisi à l’envoi"}</dd>
-        <dt className="text-muted-foreground">Dossier de travail</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{body?.root ?? "…"}</dd>
+        <dt className="text-muted-foreground">Dossier de travail</dt><dd className="m-0 mb-1 font-mono [overflow-wrap:anywhere]">{body?.root ?? "…"}</dd>
+        {memory && <><dt className="text-muted-foreground">Mémoire</dt><dd className="m-0" data-section="memory-summary">{memory}</dd></>}
       </dl>
+      {memory?.startsWith("activée ·") && <p className="m-0 text-muted-foreground">Cette conversation garde la mémoire qu’elle avait à sa construction.</p>}
       {error && <p className="m-0 text-destructive">Les outils n’ont pas pu être lus : {error}</p>}
       <h3 className="m-0 font-medium">{granted}</h3>
       {!error && !body && <p className="m-0 text-muted-foreground">Lecture…</p>}

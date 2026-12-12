@@ -130,7 +130,7 @@ export type DefinitionGroup = { id: string; whole: boolean; whole_allowed: boole
  */
 export type DefinitionServer = { id: string; declared: boolean; state: string | null; granted: string[]; whole: boolean; offered: string[] | null }
 /** The fields a definition holds, as the server names them in `pending_restart` and `applied`. */
-export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root"
+export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root" | "memory"
 /**
  * `GET /api/v1/personas/{persona}/definition` (crates/assistant/src/persona_editor.rs): the definition file as it holds
  * it now, its revision (an edit must name it), the model layers and the grants. `applied` only answers a save.
@@ -147,6 +147,8 @@ export type DefinitionView = {
   root: { configured: string | null; default: string; running: string }
   tools: DefinitionGroup[]
   mcp: { servers: DefinitionServer[]; error?: string }
+  /** Whether the persona's new conversations read its remembered facts; absent from an older host. */
+  memory?: boolean
   pending_restart: DefinitionField[]
   applied?: { new_conversations: DefinitionField[]; restart: DefinitionField[] }
 }
@@ -161,7 +163,25 @@ export type DefinitionEdit = {
   tools: { group: string; whole: boolean; granted: string[] }[]
   /** The servers granted whole or by name; a server left out is granted nothing. */
   mcp: { server: string; whole: boolean; tools: string[] }[]
+  /** Turns the memory on or off; left out, it stays as it is. */
+  memory?: boolean
 }
+
+/** One fact the owner asked a persona to remember. */
+export type MemoryFact = { id: string; text: string; created_at: string }
+/** `GET .../memory`: the persona's active facts, newest first, and whether its new conversations read them. */
+export type PersonaMemory = { persona: string; enabled: boolean; facts: MemoryFact[] }
+
+/** `persona`'s active facts, those containing `q` when given; the paired owner only. */
+export const getMemory = (persona: string, onUnauthorized: () => void, q?: string) =>
+  request<PersonaMemory>(onUnauthorized, "GET", `${personaPath(persona)}/memory${q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`)
+    .then((b) => ({ persona: b.persona, enabled: b.enabled === true, facts: Array.isArray(b.facts) ? b.facts : [] }))
+/** Remembers one fact for `persona`; 201 with it. */
+export const addFact = (persona: string, text: string, onUnauthorized: () => void) =>
+  request<MemoryFact>(onUnauthorized, "POST", `${personaPath(persona)}/memory`, { text })
+/** Removes one fact from what `persona`'s next conversations read; the register keeps its versions. */
+export const removeFact = (persona: string, id: string, onUnauthorized: () => void) =>
+  request<MemoryFact & { removed: boolean }>(onUnauthorized, "DELETE", `${personaPath(persona)}/memory/${encodeURIComponent(id)}`)
 
 /** `persona`'s definition as its file holds it now; the paired owner only. */
 export const getDefinition = (persona: string, onUnauthorized: () => void) =>

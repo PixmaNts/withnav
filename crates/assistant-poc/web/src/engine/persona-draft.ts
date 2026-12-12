@@ -22,6 +22,7 @@ export type Draft = {
   root: string | null
   groups: Record<string, GroupDraft>
   mcp: Record<string, ServerDraft>
+  memory: boolean
 }
 
 const available = (g: DefinitionGroup) => g.tools.filter((t) => t.available).map((t) => t.name)
@@ -34,7 +35,7 @@ export function draftOf(view: DefinitionView): Draft {
   }
   const mcp: Record<string, ServerDraft> = {}
   for (const s of view.mcp.servers) mcp[s.id] = s.whole ? { whole: true, tools: [] } : { whole: false, tools: [...s.granted] }
-  return { description: view.description, role: view.role, model: view.model.configured, access: view.access, root: view.root.configured, groups, mcp }
+  return { description: view.description, role: view.role, model: view.model.configured, access: view.access, root: view.root.configured, groups, mcp, memory: view.memory === true }
 }
 
 export type GroupState = "all" | "some" | "none"
@@ -140,6 +141,7 @@ export function changed(base: Draft, d: Draft): DefinitionField[] {
   if (Object.keys({ ...base.groups, ...d.groups }).some((id) => groupChanged(base.groups[id], d.groups[id]))) out.push("tools")
   if (Object.keys({ ...base.mcp, ...d.mcp }).some((id) => serverChanged(base.mcp[id], d.mcp[id]))) out.push("mcp")
   if ((d.root ?? null) !== (base.root ?? null)) out.push("root")
+  if (d.memory !== base.memory) out.push("memory")
   return out
 }
 
@@ -173,11 +175,13 @@ export function editOf(view: DefinitionView, d: Draft): DefinitionEdit {
       if (sd.whole) return [{ server: s.id, whole: true, tools: [] }]
       return sd.tools.length > 0 ? [{ server: s.id, whole: false, tools: sd.tools }] : []
     }),
+    // Sent only when the owner turned it: an edit of anything else never touches the memory switch.
+    ...(d.memory !== (view.memory === true) ? { memory: d.memory } : {}),
   }
 }
 
 /** The field names as the owner reads them. */
 export const FIELD_FR: Record<DefinitionField, string> = {
-  description: "description", role: "rôle", model: "modèle", access: "accès", tools: "droits", mcp: "outils MCP", root: "dossier de travail",
+  description: "description", role: "rôle", model: "modèle", access: "accès", tools: "droits", mcp: "outils MCP", root: "dossier de travail", memory: "mémoire",
 }
 export const fieldsFr = (fields: DefinitionField[]) => fields.map((f) => FIELD_FR[f] ?? f).join(", ")

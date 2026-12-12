@@ -7,6 +7,8 @@ use crate::ports::clock::Clock;
 use crate::run::clock_ms;
 use std::sync::Arc;
 
+pub(crate) const OWNER_TASK_LOCK: &str = "owner-task:";
+
 /// What a delegated task's lock owner starts with, before its session's id: it tells a
 /// delegation's lock from a dispatcher reservation's (a bare session id) in the task row
 /// itself, so recovery never needs another table to recognise one.
@@ -73,6 +75,32 @@ pub(in crate::store) fn start_locked(
 }
 
 impl Store {
+    pub(crate) async fn claim_owner_task(
+        &self,
+        id: String,
+        revision: u64,
+        persona: String,
+        lock: String,
+        lease_ms: i64,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Option<u64>, StoreError> {
+        self.write(move |tx| {
+            let eligible: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task t WHERE t.id=?1 AND t.revision=?2 AND t.kind='task'
+                  AND t.state='todo' AND t.creator_kind='owner' AND t.assignee_kind='persona'
+                  AND t.assignee_id=?3 AND t.required_rights='[]' AND t.lock_owner IS NULL
+                  AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=?3 AND p.state='paused'))",
+                params![id, i64::try_from(revision).map_err(|_| rusqlite::Error::InvalidQuery)?, persona],
+                |row| row.get(0),
+            )?;
+            if !eligible {
+                return Ok(None);
+            }
+            let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            start_locked(tx, &id, &lock, now, lease_ms)
+        }).await
+    }
+
     /// Starts the `todo` task `task_id`, assigned to a persona, under `session_id`'s lock for
     /// `lease_ms`: the dispatcher's transition, taken for one turn the host runs now. Returns
     /// the lock's generation, or `None` when the task is not a persona's task to do.
@@ -99,14 +127,14 @@ impl Store {
         self.write(move |tx| {
             let generation =
                 i64::try_from(close.generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let revision: Option<i64> = tx
+            let current: Option<(i64, Option<String>, String)> = tx
                 .query_row(
-                    "SELECT revision FROM task WHERE id=?1 AND state='running' AND lock_owner=?2 AND last_lock_generation=?3",
+                    "SELECT revision,result,evidence FROM task WHERE id=?1 AND state='running' AND lock_owner=?2 AND last_lock_generation=?3",
                     params![close.task_id, lock_owner(&close.session_id), generation],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let Some(revision) = revision else {
+            let Some((revision, prior_result, prior_evidence)) = current else {
                 return Ok(UpdateResult::Stale);
             };
             if !may_transition(close.actor, TaskState::Running, close.target) {
@@ -117,14 +145,34 @@ impl Store {
                 close.target,
                 TaskState::Done | TaskState::Failure | TaskState::Cancelled
             );
-            let evidence = serde_json::Value::from(close.evidence).to_string();
+            let mut result = close.result.as_ref().map(serde_json::Value::to_string);
+            let mut reason = close.block_reason;
+            let evidence = if close.session_id.starts_with(OWNER_TASK_LOCK) {
+                let mut evidence = serde_json::from_str::<Vec<String>>(&prior_evidence)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                if let Some(prior) = prior_result
+                    && close.target != TaskState::Done
+                {
+                    reason = reason.or_else(|| close.result.as_ref()?.get("error")?.as_str().map(str::to_owned));
+                    result = Some(prior);
+                }
+                for item in close.evidence {
+                    if !evidence.contains(&item) {
+                        evidence.push(item);
+                    }
+                }
+                evidence
+            } else {
+                close.evidence
+            };
+            let evidence = serde_json::Value::from(evidence).to_string();
             tx.execute(
                 "UPDATE task SET state=?1,lock_owner=NULL,lock_expiry=NULL,result=?2,evidence=?3,block_reason=?4,ever_terminal=CASE WHEN ?5 THEN 1 ELSE ever_terminal END,revision=?6 WHERE id=?7 AND revision=?8",
                 params![
                     state_name(close.target),
-                    close.result.map(|r| r.to_string()),
+                    result,
                     evidence,
-                    close.block_reason,
+                    reason,
                     terminal,
                     next,
                     close.task_id,
@@ -152,11 +200,14 @@ impl Store {
                 return Ok(0);
             }
             tx.execute(
-                "UPDATE task SET state='failure',lock_owner=NULL,lock_expiry=NULL,result=?1,ever_terminal=1,revision=revision+1 WHERE state='running' AND kind='task' AND substr(lock_owner,1,?2)=?3",
+                "UPDATE task SET state='failure',lock_owner=NULL,lock_expiry=NULL,
+                 result=CASE WHEN instr(lock_owner,?4)=1 THEN coalesce(result,?1) ELSE ?1 END,
+                 block_reason=CASE WHEN instr(lock_owner,?4)=1 THEN ?5 ELSE block_reason END,
+                 ever_terminal=1,revision=revision+1 WHERE state='running' AND kind='task' AND substr(lock_owner,1,?2)=?3",
                 params![
                     serde_json::json!({"error": reason}).to_string(),
                     i64::try_from(LOCK_PREFIX.len()).map_err(|_| rusqlite::Error::InvalidQuery)?,
-                    LOCK_PREFIX
+                    LOCK_PREFIX, lock_owner(OWNER_TASK_LOCK), "the assistant stopped before the task turn ended"
                 ],
             )
         })

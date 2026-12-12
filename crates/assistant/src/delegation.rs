@@ -317,6 +317,65 @@ pub(crate) async fn open_turn<'a>(
     })
 }
 
+/// Runs one already-claimed board task; the fence is allocated before the conversation.
+pub(crate) async fn run_owner_task(
+    host: Arc<HostCore>,
+    target: Persona,
+    engine: Engine,
+    lock: String,
+    started: assistant_engine::DelegatedTask,
+) {
+    let task = &started.task.item;
+    let end = match tokio::time::timeout(LEASE_MARGIN, open_turn(&host, &target)).await {
+        Ok(Ok(turn)) => {
+            let prompt = format!(
+                "The owner explicitly started this board task. Work on the task below and report your answer. This is an unattended turn: the owner is not here to answer questions or give permission. Do not assume consent.\n\nTitle: {}\nDescription:\n{}",
+                task.title, task.description
+            );
+            let end = run_turn(
+                &turn,
+                "task:owner",
+                &prompt,
+                &CancellationToken::new(),
+                vec![],
+            )
+            .await
+            .0;
+            if matches!(end, DelegationEnd::Done { .. })
+                && let Err(error) = turn.service.close_session(turn.id).await
+            {
+                tracing::warn!(%error, conversation = %turn.id, "stopping an owner task conversation");
+            }
+            end
+        }
+        Ok(Err((_, _))) | Err(_) => DelegationEnd::Failed {
+            reason:
+                "could not open the assigned persona's conversation; check its service and model"
+                    .into(),
+            evidence: vec![],
+        },
+    };
+    let end = match end {
+        DelegationEnd::Done { answer, evidence } if answer.trim().is_empty() => {
+            DelegationEnd::Failed {
+                reason: "the persona ended the turn without an answer".into(),
+                evidence,
+            }
+        }
+        end => end,
+    };
+    match engine
+        .close_delegated_task(&task.id, &lock, started.generation, end)
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => tracing::warn!(task_id = %task.id, "owner task no longer held its turn fence"),
+        Err(error) => {
+            tracing::error!(%error, task_id = %task.id, "recording an owner task's outcome failed")
+        }
+    }
+}
+
 /// Runs one turn of `turn` on `prompt`, sent under `source` (never the owner's), until it ends,
 /// [`TURN_TIMEOUT`] passes or `cancel` fires, and says how it ended for its task, with
 /// `evidence` first, then the conversation and each tool the turn started; and those tools. A

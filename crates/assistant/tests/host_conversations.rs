@@ -366,6 +366,157 @@ impl Host {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_task_start_claims_the_same_chore_once() {
+    let host = Host::new().await;
+    let created = host.owner("POST", "/api/v1/tasks", json!({
+        "title":"Summarize the sample", "description":"Return a short answer", "category":"test",
+        "assignee":"persona:coordinator"
+    })).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let task = json_body(created).await;
+    let id = task["id"].as_str().unwrap();
+    let path = format!("/api/v1/tasks/{id}");
+    let start = format!("{path}/start");
+    assert!(host.provider.received_requests().await.unwrap().is_empty());
+    let conversations = "/api/v1/personas/coordinator/conversations";
+    assert!(
+        json_body(host.read(conversations).await).await["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let headers = [
+        ("cookie", host.cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-assistant-request", "1"),
+        ("if-match", "\"0\""),
+    ];
+    let bearer = format!("Bearer {TOKEN}");
+    assert_eq!(
+        host.send(
+            "POST",
+            &start,
+            "",
+            &[("authorization", &bearer), ("if-match", "\"0\"")]
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    let (first, second) = tokio::join!(
+        host.send("POST", &start, "", &headers),
+        host.send("POST", &start, "", &headers)
+    );
+    let (accepted, stale) = if first.status() == StatusCode::ACCEPTED {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    assert_eq!(stale.status(), StatusCode::PRECONDITION_FAILED);
+    assert_eq!(accepted.headers()[header::ETAG], "\"1\"");
+    let claimed = json_body(accepted).await;
+    assert_eq!(claimed["id"], id);
+    assert_eq!(claimed["state"], "running");
+    let done = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let task = json_body(host.read(&path).await).await;
+            if task["state"] != "running" {
+                break task;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["revision"], 2);
+    assert_eq!(done["creator"]["kind"], "owner");
+    assert_eq!(done["result"]["answer"], "Bonjour propriétaire.");
+    assert!(
+        done["evidence"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("conversation:coordinator/")
+    );
+    assert_eq!(host.provider.received_requests().await.unwrap().len(), 1);
+    assert_eq!(
+        json_body(host.read(conversations).await).await["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(task_rows(&host).len(), 4);
+    host.personas.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_task_start_blocks_on_permission_and_does_not_replay_on_restart() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let created = host
+        .owner(
+            "POST",
+            "/api/v1/tasks",
+            json!({
+                "title":"Check the board", "description":"call tasks_read {}", "category":"test",
+                "assignee":"persona:coordinator"
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = json_body(created).await;
+    let path = format!("/api/v1/tasks/{}", created["id"].as_str().unwrap());
+    let headers = [
+        ("cookie", host.cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-assistant-request", "1"),
+        ("if-match", "\"0\""),
+    ];
+    assert_eq!(
+        host.send("POST", &format!("{path}/start"), "", &headers)
+            .await
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    let blocked = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let task = json_body(host.read(&path).await).await;
+            if task["state"] != "running" {
+                break task;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(blocked["state"], "blocked", "{blocked}");
+    assert!(
+        blocked["block_reason"]
+            .as_str()
+            .unwrap()
+            .contains("tasks_read")
+    );
+    assert_eq!(blocked["revision"], 2);
+    let calls = host.provider.received_requests().await.unwrap().len();
+    let host = host
+        .restart(&[Persona::Coordinator, Persona::Shopper])
+        .await;
+    assert_eq!(host.engine.fail_interrupted_delegations().await.unwrap(), 0);
+    assert_eq!(json_body(host.read(&path).await).await, blocked);
+    assert_eq!(
+        host.provider.received_requests().await.unwrap().len(),
+        calls
+    );
+    assert_eq!(task_rows(&host).len(), 4);
+    host.personas.close().await;
+}
+
 #[derive(Debug, Clone)]
 struct Frame {
     id: Option<u64>,

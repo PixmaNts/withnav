@@ -168,6 +168,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/tasks/{id}", Class::Read),
         ("PATCH", "/api/v1/tasks/{id}", Class::Owner),
         ("POST", "/api/v1/tasks/{id}/done", Class::Owner),
+        ("POST", "/api/v1/tasks/{id}/start", Class::Owner),
         ("GET", "/api/v1/cards", Class::Read),
         ("GET", "/api/v1/cards/{id}", Class::Read),
         ("POST", "/api/v1/cards/{id}/answer", Class::Owner),

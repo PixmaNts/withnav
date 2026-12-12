@@ -21,6 +21,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `POST /api/v1/tasks` | Owner | `{"title", "category", "description"?, "due_at"?, "assignee"?}`: an ordinary task to do, created by the owner (set by the server; a `creator`, `state` or other field is `400 malformed`). `assignee` is `owner` (default) or `persona:<id>` of coordinator, budget, ops or shopper; `due_at` a date `YYYY-MM-DD` (due by its end, Paris) or an RFC 3339 instant, not in the past. `201` with the task and its `ETag`; `422 invalid` with one diagnostic per refused field |
 | `GET /api/v1/tasks/{id}` | Read | one task with `ETag: "<revision>"`. A delegation's task (category `delegation`, creator `persona:coordinator`, assignee the target persona) is `running` during the target's turn, then `done` with `result: {"answer"}`, `blocked` with `block_reason`, or `failure`/`cancelled` with `result: {"error"}`; `evidence` holds `conversation:<persona>/<session_id>` (the target's conversation) and `tool:<name>` per tool it ran |
 | `PATCH /api/v1/tasks/{id}` | Owner | `If-Match: "<revision>"`; body: at least one of `title`, `description`, `category`, `due_at` (`null` removes it), `assignee`, `state` (`todo` to reopen or resume, `waiting`, `done`, `cancelled`). For `waiting`, supply `waiting_for` as a short reason (see below). Fields are checked as at creation. `200` with the task and its new `ETag` (one revision for the whole edit); `412 task_changed`, `409 transition_refused` for a running or automatically waiting task, a suggestion, an incident or an unsupported move, `422 invalid` (a field, `running`, an empty edit), `428 precondition_required`, `404 not_found`. Only the dispatcher can start a task |
+| `POST /api/v1/tasks/{id}/start` | Owner | Empty body and `If-Match: "<revision>"`. Claims one existing ordinary owner-authored `todo` task already assigned to a served, unpaused conversational persona, with no declared required rights. `202` with the same task's `running` snapshot and new `ETag`. Assignment alone never starts a task. |
 | `POST /api/v1/tasks/{id}/done` | Owner | empty body, `If-Match: "<revision>"` (the task's `ETag`); the task marked done with its new `ETag`. `428 precondition_required` without `If-Match`, `400 malformed` for another tag or a body, `412 task_changed` when the task moved since, `409 transition_refused` unless it is `todo`, `blocked` or manually waiting, `404 not_found` |
 | `GET /api/v1/timers?state=active\|all` | Read | `{"timers": [TimerItem]}`, newest first, at most 200; `active` by default. TimerItem: `id`, `label`, `kind` (`once`/`every`), `every_minutes`?, `next_due_at`? (RFC 3339, absent once ended), `state` (`active`/`done`/`cancelled`), `created_by` (`{"kind":"owner"}` or `{"kind":"persona","id"}`), `conversation`? (the persona's conversation it was set in), `created_at` |
 | `POST /api/v1/timers` | Owner | `{"label", "in_minutes"?, "at"?, "every_minutes"?}`: once in `in_minutes` or at `at` (RFC 3339, within a year), repeating every `every_minutes` when given (alone: first one interval from now); minutes 1 to 527040, label 1 to 200 characters, at most 100 active timers. Created by the owner (set by the server; any other field is `400 malformed`). `201` with the TimerItem; `422 invalid` |
@@ -79,6 +80,20 @@ when the public origin is `https://` (behind a trusted HTTPS proxy).
 **Pairing.** Only the local command line mints a code: `assistant --home <dir> pair --url
 <base url>` prints `<base url>/#pair=<code>` (single use, five minutes). The page reads the
 fragment, removes it from the address bar and exchanges it. No route mints a code.
+
+**Starting a task.** A start is a dispatch, not a `PATCH` to `running`. The owner session and
+normal mutation protections apply. Errors: `400 malformed` for a bad tag or nonempty body,
+`428 precondition_required` without the tag, `404 not_found` for an unknown task, `412 task_changed`
+for a stale tag (including a double click), `409 transition_refused` for an ineligible task or paused
+persona, `409 persona_unavailable` for an unserved assignee, and `503 conversations_unavailable`
+if conversations are not configured. No turn starts on those refusals. On `202`, refresh task detail
+or watch task changes: one unattended turn uses the persona's own model and existing grant checks,
+with no delegation, engine writes or questions to the owner. A permission prompt stops the turn
+and records `blocked` with `block_reason`; a completed turn records `result.answer` and a
+`conversation:<persona>/<id>` evidence entry. A turn error or interruption records `failure`, not an
+automatic retry. Existing task data and evidence are kept; a failed or blocked retry preserves the
+last result, and a successful retry replaces it with the new answer. The owner can reopen and
+explicitly start again after reviewing the outcome.
 
 **Manual task waits.** To put an ordinary `todo` task on hold or edit its manual wait, PATCH
 `{"state":"waiting","waiting_for":"Delivery confirmation"}`. The reason is trimmed and must be

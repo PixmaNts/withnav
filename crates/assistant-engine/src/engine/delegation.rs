@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::{Engine, EngineError, NewTask};
 use crate::kanban::UpdateResult;
-use crate::store::kanban::DelegationClose;
+use crate::store::kanban::{DelegationClose, OWNER_TASK_LOCK};
 
 /// A delegated task, running under its turn's session.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +53,37 @@ pub enum DelegationEnd {
 const INTERRUPTED: &str = "the assistant stopped before the delegated turn ended";
 
 impl Engine {
+    /// Claims the existing owner-authored task under a turn fence. The serving host has
+    /// authenticated the owner and checked the target service before calling this.
+    pub async fn claim_owner_task(
+        &self,
+        id: &str,
+        revision: u64,
+        persona: &str,
+        attempt: &str,
+        lease: Duration,
+    ) -> Result<Option<(String, DelegatedTask)>, EngineError> {
+        let lock = format!("{OWNER_TASK_LOCK}{attempt}");
+        let Some(generation) = self
+            .store
+            .claim_owner_task(
+                id.into(),
+                revision,
+                persona.into(),
+                lock.clone(),
+                i64::try_from(lease.as_millis()).unwrap_or(i64::MAX),
+                self.clock.clone(),
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let task = self
+            .task(id)?
+            .ok_or_else(|| EngineError::Store("a started task could not be read back".into()))?;
+        Ok(Some((lock, DelegatedTask { task, generation })))
+    }
+
     /// Creates `task` as persona `creator`'s, assigned to the persona that runs it, and starts
     /// it under `session_id`'s lock for `lease`.
     ///
@@ -181,6 +212,107 @@ mod tests {
             due_at: None,
             assignee: "persona:shopper".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn owner_task_claim_checks_its_assignee_and_recovers_without_erasing_prior_work() {
+        let (_dir, engine) = engine();
+        let task = engine
+            .create_owner_task(goal(), SystemTime::now())
+            .await
+            .unwrap();
+        let id = task.item.id;
+        engine.store.execute_batch_for_test(format!(
+            r#"UPDATE task SET result='{{"answer":"previous"}}', data='{{"reference":"sample"}}',
+               evidence='["previous-source"]' WHERE id='{id}'"#
+        )).await;
+        let lease = Duration::from_secs(60);
+        engine
+            .store
+            .execute_batch_for_test(
+                "INSERT INTO persona(id,state) VALUES ('shopper','paused')".into(),
+            )
+            .await;
+        assert!(
+            engine
+                .claim_owner_task(&id, 0, "shopper", "paused", lease)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        engine
+            .store
+            .execute_batch_for_test("UPDATE persona SET state='enabled' WHERE id='shopper'".into())
+            .await;
+        assert!(
+            engine
+                .claim_owner_task(&id, 0, "coordinator", "wrong", lease)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (lock, claimed) = engine
+            .claim_owner_task(&id, 0, "shopper", "first", lease)
+            .await
+            .unwrap()
+            .unwrap();
+        let blocked = engine
+            .close_delegated_task(
+                &id,
+                &lock,
+                claimed.generation,
+                DelegationEnd::Blocked {
+                    reason: "Owner approval required".into(),
+                    evidence: vec!["conversation:shopper/example".into()],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(blocked.item.state, "blocked");
+        assert_eq!(blocked.result, Some(json!({"answer":"previous"})));
+        assert_eq!(blocked.data, Some(json!({"reference":"sample"})));
+        assert_eq!(
+            blocked.evidence,
+            ["previous-source", "conversation:shopper/example"]
+        );
+        let resume = super::super::TaskEdit {
+            state: Some("todo".into()),
+            ..Default::default()
+        };
+        engine
+            .edit_task_as_owner(&id, 2, resume, SystemTime::now())
+            .await
+            .unwrap();
+        let (lock, claimed) = engine
+            .claim_owner_task(&id, 3, "shopper", "retry", lease)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(engine.fail_interrupted_delegations().await.unwrap(), 1);
+        assert_eq!(engine.fail_interrupted_delegations().await.unwrap(), 0);
+        let failed = engine.task(&id).unwrap().unwrap();
+        assert_eq!(
+            (failed.item.state.as_str(), failed.item.revision),
+            ("failure", 5)
+        );
+        assert_eq!(failed.result, blocked.result);
+        assert_eq!(failed.evidence, blocked.evidence);
+        assert!(
+            engine
+                .close_delegated_task(
+                    &id,
+                    &lock,
+                    claimed.generation,
+                    DelegationEnd::Done {
+                        answer: "late".into(),
+                        evidence: vec![]
+                    }
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     // Given a task delegated to Shopper under a session's lock

@@ -336,6 +336,106 @@ pub(super) async fn edit_task(
     }
 }
 
+/// `POST /api/v1/tasks/{id}/start`: claim one existing chore before opening a conversation.
+pub(super) async fn start_task(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    let revision = match if_match(&headers) {
+        Ok(revision) => revision,
+        Err(response) => return *response,
+    };
+    if !matches!(body, Ok(bytes) if bytes.is_empty()) {
+        return problem::malformed();
+    }
+    // Keep the claim and launch together even if the browser drops the response.
+    match tokio::spawn(claim_task_turn(state, id, revision)).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(%error, "starting an owner task stopped");
+            problem::internal()
+        }
+    }
+}
+
+async fn claim_task_turn(state: HostState, id: String, revision: u64) -> Response {
+    use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT};
+    let key = id.clone();
+    let task = match engine_read(state.engine.clone(), move |engine| engine.task(&key)).await {
+        Ok(Some(task)) => task,
+        missing => return found(missing),
+    };
+    let changed = || problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![]);
+    let refused = || problem::problem(StatusCode::CONFLICT, "transition_refused", vec![]);
+    if task.item.revision != revision {
+        return changed();
+    }
+    if task.item.state != "todo"
+        || task.item.kind != "task"
+        || task.item.creator.kind != "owner"
+        || task.item.assignee.kind != "persona"
+        || !task.required_rights.is_empty()
+    {
+        return refused();
+    }
+    let Some(host) = state.conversations.map(|chats| chats.host) else {
+        return problem::problem(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "conversations_unavailable",
+            vec![],
+        );
+    };
+    let persona = task.item.assignee.id.as_deref().unwrap_or_default();
+    let Some(target) = host
+        .live
+        .current()
+        .persona(persona)
+        .filter(|target| {
+            host.services.contains_key(*target)
+                && host.roots.contains_key(*target)
+                && host.files.contains_key(*target)
+        })
+        .cloned()
+    else {
+        return problem::problem(StatusCode::CONFLICT, "persona_unavailable", vec![]);
+    };
+    let engine = state.engine;
+    let attempt = ulid::Ulid::generate().to_string();
+    let (lock, started) = match engine
+        .claim_owner_task(
+            &id,
+            revision,
+            persona,
+            &attempt,
+            TURN_TIMEOUT + LEASE_MARGIN,
+        )
+        .await
+    {
+        Ok(Some(started)) => started,
+        Ok(None) => {
+            return match engine_read(engine, move |engine| engine.task(&id)).await {
+                Ok(Some(task)) if task.item.revision != revision => changed(),
+                Ok(Some(_)) => refused(),
+                missing => found(missing),
+            };
+        }
+        Err(error) => {
+            tracing::error!(%error, "claiming an owner task failed");
+            return problem::internal();
+        }
+    };
+    let response = with_etag(StatusCode::ACCEPTED, &started.task);
+    tokio::spawn(crate::delegation::run_owner_task(
+        host, target, engine, lock, started,
+    ));
+    response
+}
+
 /// `POST /api/v1/tasks/{id}/done`, Owner class: the owner marks the task done. `If-Match`
 /// carries the revision the owner saw (the detail's `ETag`); the body is empty. `200` with the
 /// task and its new `ETag`; `412 task_changed` when it moved since, `409 transition_refused`

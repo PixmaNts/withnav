@@ -41,6 +41,7 @@ use crate::personas::Persona;
 /// conversations run in, and the editor of their definitions.
 #[derive(Clone)]
 pub struct Conversations {
+    pub(super) host: std::sync::Arc<crate::persona_host::HostCore>,
     chats: std::sync::Arc<[Chat]>,
     editor: PersonaEditor,
     memory: crate::persona_memory::PersonaMemory,
@@ -72,6 +73,7 @@ impl Conversations {
             })
             .collect();
         Self {
+            host: host.core().clone(),
             chats,
             editor: host.editor(),
             memory: host.memory(),

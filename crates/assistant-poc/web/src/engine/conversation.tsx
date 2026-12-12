@@ -613,8 +613,10 @@ function PersonaSection({ persona, conversation, model, tools, onUnauthorized }:
       <dl className="m-0 flex flex-col gap-1">
         <dt className="text-muted-foreground">Modèle</dt><dd className="m-0 mb-1 font-mono [overflow-wrap:anywhere]">{model ?? "choisi à l’envoi"}</dd>
         <dt className="text-muted-foreground">Dossier de travail</dt><dd className="m-0 mb-1 font-mono [overflow-wrap:anywhere]">{body?.root ?? "…"}</dd>
+        {/* Label and count on one line, as the design reference's 72px / 1fr row. */}
+        <div className="mb-1 grid grid-cols-[72px_minmax(0,1fr)] items-baseline gap-x-2" data-section="tools-row">
         <dt className="text-muted-foreground">Outils</dt>
-        <dd className="m-0 mb-1" data-section="tools-summary">
+        <dd className="m-0 [overflow-wrap:anywhere]" data-section="tools-summary">
           {count ? (
             <a href={`#personas/${encodeURIComponent(persona)}/outils`} data-action="persona-tools" className="text-info no-underline hover:underline"
               aria-label={`${toolsFr(count)} : voir les droits de ${nameOf(persona)} dans Personas`}>
@@ -622,6 +624,7 @@ function PersonaSection({ persona, conversation, model, tools, onUnauthorized }:
             </a>
           ) : error ? <span className="text-destructive">illisibles</span> : <span className="text-muted-foreground">…</span>}
         </dd>
+        </div>
         {memory && <><dt className="text-muted-foreground">Mémoire</dt><dd className="m-0" data-section="memory-summary">{memory}</dd></>}
       </dl>
       {memory?.startsWith("activée ·") && <p className="m-0 text-muted-foreground">Cette conversation garde la mémoire qu’elle avait à sa construction.</p>}

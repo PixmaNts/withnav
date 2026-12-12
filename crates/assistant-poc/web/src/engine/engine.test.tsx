@@ -452,7 +452,11 @@ describe("engine host", () => {
     // One MCP tool, docs whole but unreachable (one, a lower bound), wiki whole with its three tools.
     await waitFor(() => expect(countLink(panel)?.textContent).toBe("au moins 5 outils"))
     expect(countLink(panel)!.getAttribute("href")).toBe("#personas/shopper/outils")
-    expect(summary(panel).previousElementSibling?.textContent).toBe("Outils")
+    // Label and count share one grid row: the pair is wrapped together, never stacked dt over dd.
+    const row = summary(panel).parentElement!
+    expect(row.getAttribute("data-section")).toBe("tools-row")
+    expect(row.className).toMatch(/\bgrid\b.*grid-cols-\[72px_minmax\(0,1fr\)\]/)
+    expect([...row.children].map((c) => [c.tagName, c.textContent])).toEqual([["DT", "Outils"], ["DD", "au moins 5 outils"]])
     // No list of tool names, no per-tool details, a single link to the editor besides the count.
     expect(panel.textContent).not.toMatch(/mcp__|outil natif|Tout le serveur|Offerts par|undefined|null/)
     expect(panel.querySelectorAll("ul")).toHaveLength(0)

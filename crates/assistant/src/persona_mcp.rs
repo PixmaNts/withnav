@@ -2,12 +2,23 @@
 //! ([`crate::personas::McpGrant`]) name, reached as the owner declares them in
 //! `config/persona-mcp.json`, admitting only the granted tools by their exact original names.
 //!
-//! The file connects, it never authorizes: `{"<server id>": {"type": "http", "url": ...}}`,
-//! HTTP only. A declaration that would run a program (`command`, `"type": "stdio"`) or carry a
-//! credential (`headers`, a URL with a user) refuses the start of every persona before any
-//! server is contacted, so no process is ever started from it. A server nobody is granted is
-//! never contacted; a granted server the file does not declare is granted but unavailable.
-//! `config.json`'s `mcp` is never read here.
+//! The file connects, it never authorizes. A plain declaration,
+//! `{"<server id>": {"type": "http", "url": ...}}`, is HTTP only and holds no credential: one
+//! that would run a program (`command`, `"type": "stdio"`) or carry a credential (`headers`, a
+//! URL with a user) refuses the start of every persona before any server is contacted.
+//!
+//! The owner opts a server into WithNav's own transports by wrapping its declaration:
+//! `{"<server id>": {"withnav": {...}}}`, where `{...}` is a WithNav MCP declaration
+//! (`"type": "stdio"` with `command` and `env`, or `"type": "http"` with `url` and `headers`),
+//! checked by the harness as nav checks it, and more strictly here: the type is explicit, a
+//! command starts with an absolute path, and every header and environment value takes its
+//! secret from the assistant's environment (`{env:NAME}`), never written in the file. A stdio
+//! server's process gets the harness's base environment (path, home, temporary folder, locale)
+//! and the variables declared for it, never the rest of the assistant's environment.
+//!
+//! A server nobody is granted is never contacted by a persona's service (the owner's catalogue
+//! lists every declared one); a granted server the file does not declare is granted but
+//! unavailable. `config.json`'s `mcp` is never read here.
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
@@ -26,7 +37,23 @@ use crate::{HostError, profile};
 /// The owner's MCP connection declarations, in the assistant's configuration directory.
 pub const FILE: &str = "persona-mcp.json";
 
-/// The only fields a declaration may hold: how to reach an HTTP server and how long to wait.
+/// The fields a wrapped declaration (`{"withnav": {...}}`) may hold.
+const WRAPPED_FIELDS: [&str; 8] = [
+    "type",
+    "command",
+    "env",
+    "url",
+    "headers",
+    "enabled",
+    "startup_timeout_ms",
+    "call_timeout_ms",
+];
+
+/// The key that opts a declaration into WithNav's transports.
+const WRAPPER: &str = "withnav";
+
+/// The only fields a plain declaration may hold: how to reach an HTTP server and how long to
+/// wait.
 const FIELDS: [&str; 5] = [
     "type",
     "url",
@@ -160,23 +187,31 @@ pub fn declared_servers(config_dir: &Path) -> Result<Vec<String>, ConfigError> {
     }
 }
 
-/// The file's declarations by server id, each checked to be HTTP-only and credential-free.
+/// The file's declarations by server id, as the harness reads them: a plain one checked to be
+/// HTTP-only and credential-free, a wrapped one unwrapped and checked by [`wrapped`].
 fn declarations(text: &str) -> Result<serde_json::Map<String, Value>, String> {
-    let Ok(Value::Object(servers)) = serde_json::from_str::<Value>(text) else {
+    let Ok(Value::Object(mut servers)) = serde_json::from_str::<Value>(text) else {
         return Err("expected one JSON object of server declarations".into());
     };
-    for (id, declaration) in &servers {
+    for (id, declaration) in &mut servers {
         let Value::Object(fields) = declaration else {
             return Err(format!("{id}: a declaration is an object"));
         };
+        if fields.contains_key(WRAPPER) {
+            let inner = wrapped(id, fields)?;
+            *declaration = inner;
+            continue;
+        }
         if fields.contains_key("command") || fields.contains_key("env") {
             return Err(format!(
-                "{id}: only HTTP servers are allowed; no program is ever started from this file"
+                "{id}: a plain declaration is HTTP only; a program is started only from a \
+                 declaration wrapped in \"withnav\""
             ));
         }
         if fields.contains_key("headers") {
             return Err(format!(
-                "{id}: headers are refused; this file holds no credential"
+                "{id}: headers are refused in a plain declaration; wrap it in \"withnav\" and \
+                 take each value from the environment"
             ));
         }
         if fields.keys().any(|f| !FIELDS.contains(&f.as_str())) {
@@ -195,6 +230,63 @@ fn declarations(text: &str) -> Result<serde_json::Map<String, Value>, String> {
         servers.keys().map(|id| (id.as_str(), &["-"][..])).collect();
     ToolScope::parse(&Value::Object(servers.clone()), &allowed)?;
     Ok(servers)
+}
+
+/// The WithNav declaration `fields` wraps (`{"withnav": {...}}`, nothing beside it), checked
+/// for this file: an explicit type, a command starting with an absolute path, and every header
+/// and environment value naming the variable it takes its secret from. The harness checks the
+/// rest (mixed stdio and HTTP fields, a URL without credentials, header names, timeouts).
+/// Errors name the server and the rule, never a value.
+fn wrapped(id: &str, fields: &serde_json::Map<String, Value>) -> Result<Value, String> {
+    if fields.len() != 1 {
+        return Err(format!(
+            "{id}: a \"withnav\" declaration holds nothing beside it (field names omitted)"
+        ));
+    }
+    let Some(Value::Object(inner)) = fields.get(WRAPPER) else {
+        return Err(format!("{id}: \"withnav\" is an object"));
+    };
+    if inner.keys().any(|f| !WRAPPED_FIELDS.contains(&f.as_str())) {
+        return Err(format!(
+            "{id}: a \"withnav\" declaration holds only {} (field names omitted)",
+            WRAPPED_FIELDS.join(", ")
+        ));
+    }
+    match inner.get("type").and_then(Value::as_str) {
+        Some("stdio") => {
+            let absolute = inner
+                .get("command")
+                .and_then(Value::as_array)
+                .and_then(|argv| argv.first())
+                .and_then(Value::as_str)
+                .is_some_and(|program| Path::new(program).is_absolute());
+            if !absolute {
+                return Err(format!(
+                    "{id}: \"command\" is an argv array whose program is an absolute path"
+                ));
+            }
+        }
+        Some("http") => {}
+        _ => return Err(format!("{id}: \"type\" must be \"stdio\" or \"http\"")),
+    }
+    for field in ["headers", "env"] {
+        let Some(values) = inner.get(field) else {
+            continue;
+        };
+        let Value::Object(values) = values else {
+            return Err(format!("{id}: \"{field}\" is an object"));
+        };
+        if values
+            .values()
+            .any(|value| value.as_str().is_none_or(|text| !text.contains("{env:")))
+        {
+            return Err(format!(
+                "{id}: every \"{field}\" value is read from the environment \
+                 ({{env:NAME}}); no value is written in this file (values omitted)"
+            ));
+        }
+    }
+    Ok(Value::Object(inner.clone()))
 }
 
 /// The persona a service runs for: its definition in `roster`, and where its gate reads its
@@ -257,7 +349,7 @@ mod tests {
         }
     }
 
-    // Given declarations that run a program, carry a credential or are not HTTP
+    // Given plain declarations that run a program, carry a credential or are not HTTP
     // When a persona's scope is built from them
     // Then each is refused, naming the server but never a declared value
     #[test]
@@ -306,5 +398,82 @@ mod tests {
         let grants = [grant("a", "_b"), grant("a_", "b")];
         let error = scope(dir.path(), &grants, &[]).err().unwrap().to_string();
         assert!(error.contains("mcp__a___b"), "{error}");
+    }
+
+    // Given declarations wrapped in "withnav": a stdio server started by absolute path, an
+    //   authenticated HTTP server, and a plain one beside them
+    // When a persona's scope and the catalogue are built from them
+    // Then all are accepted, the wrapped ones unwrapped for the harness; the plain entry is
+    //   read as before
+    #[test]
+    fn wrapped_declarations_reach_withnavs_transports() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"tbird":{"withnav":{"type":"stdio","command":["/usr/bin/node","/opt/bridge.cjs"],"env":{"TB_TOKEN":"{env:TB_TOKEN}"}}},
+                "camofox":{"withnav":{"type":"http","url":"https://camofox.example/mcp","headers":{"Authorization":"Bearer {env:CAMOFOX_MCP_TOKEN}"},"call_timeout_ms":5000}},
+                "searxng":{"type":"http","url":"http://127.0.0.1:9/mcp"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            declared_servers(dir.path()).unwrap(),
+            ["camofox", "searxng", "tbird"]
+        );
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        let servers = declarations(&text).unwrap();
+        assert_eq!(servers["tbird"]["type"], "stdio");
+        assert_eq!(
+            servers["camofox"]["headers"]["Authorization"],
+            "Bearer {env:CAMOFOX_MCP_TOKEN}"
+        );
+        assert_eq!(
+            servers["searxng"],
+            serde_json::json!({"type":"http","url":"http://127.0.0.1:9/mcp"})
+        );
+        assert!(
+            scope(
+                dir.path(),
+                &[grant("camofox", "browse")],
+                &["tbird".to_owned()]
+            )
+            .is_ok()
+        );
+        assert!(catalog_scope(dir.path()).is_ok());
+    }
+
+    // Given wrapped declarations holding a written credential, a relative or missing command,
+    //   mixed stdio and HTTP fields, an unknown field, something beside "withnav", or a URL
+    //   with a user
+    // When a persona's scope is built from them
+    // Then each is refused, naming the server but never a declared value
+    #[test]
+    fn a_wrapped_declaration_holds_no_written_credential_nor_mixed_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        for bad in [
+            r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp","headers":{"Authorization":"Bearer secret"}}}}"#,
+            r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp","headers":{"X":7}}}}"#,
+            r#"{"tb":{"withnav":{"type":"stdio","command":["/bin/secret"],"env":{"K":"secret"}}}}"#,
+            r#"{"tb":{"withnav":{"type":"stdio","command":["secret-program"]}}}"#,
+            r#"{"tb":{"withnav":{"command":["/bin/secret"]}}}"#,
+            r#"{"tb":{"withnav":{"type":"stdio"}}}"#,
+            r#"{"tb":{"withnav":{"type":"stdio","command":["/bin/secret"],"url":"https://h/mcp"}}}"#,
+            r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp","command":["/bin/secret"]}}}"#,
+            r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp","env":{"K":"{env:K}"}}}}"#,
+            r#"{"cf":{"withnav":{"type":"http","url":"https://user:secret@h/mcp"}}}"#,
+            r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp?k={env:SECRET}"}}}"#,
+            r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp","tools":{"secret":false}}}}"#,
+            r#"{"cf":{"withnav":{"type":"http","url":"https://h/mcp"},"url":"https://secret/"}}"#,
+            r#"{"cf":{"withnav":"secret"}}"#,
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            let Err(error) = scope(dir.path(), &[], &[]) else {
+                panic!("{bad} was accepted");
+            };
+            let error = error.to_string();
+            assert!(!error.contains("secret"), "{error}");
+            assert!(error.contains("cf:") || error.contains("tb:"), "{error}");
+            assert!(catalog_scope(dir.path()).is_err(), "{bad}");
+        }
     }
 }

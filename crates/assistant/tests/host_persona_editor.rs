@@ -3318,3 +3318,148 @@ async fn the_coordinator_drafts_a_mission_only_the_owner_saves() {
     assert_eq!(host.engine.missions(false).unwrap().len(), 1);
     host.personas.close().await;
 }
+
+#[path = "../../../tests/common/python.rs"]
+mod python;
+
+/// Set in the child process the wrapped-MCP test starts, with the values below.
+const MCP_CHILD: &str = "ASSISTANT_TEST_MCP_CHILD";
+const MCP_TOKEN: &str = "mcp-token-never-shown-0003";
+
+// Given this test's own process started with a fake assistant token, an MCP token and the
+//   stdio fixture's tool list in its environment (the parent run starts it again so; no other
+//   test's environment is touched), and persona-mcp.json declaring the stdio fixture wrapped in
+//   "withnav" by absolute path, the HTTP fixture wrapped with an Authorization header from
+//   the environment, and nothing else
+// When the owner grants Shopper the stdio server whole and one tool of the HTTP server, and
+//   Shopper's model calls them
+// Then the catalogue lists both servers' tools; Shopper is offered exactly those grants, Budget
+//   none; the stdio server runs and sees neither the assistant's token nor the MCP token; the
+//   HTTP server receives the header with the token; neither the token, the fixture's path nor
+//   the server's URL appears in the editor's view or in any request to the model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
+    if std::env::var_os(MCP_CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers",
+                "--nocapture",
+            ])
+            .env(MCP_CHILD, "1")
+            .env("ASSISTANT_TOKEN", SENTINEL_TOKEN)
+            .env("ASSISTANT_TEST_MCP_TOKEN", MCP_TOKEN)
+            .env("ASSISTANT_TEST_MCP_TOOLS", r#"["echo","environ"]"#)
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child test failed");
+        return;
+    }
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mcp_server.py"
+    );
+    let http = support::mcp_server_changing(&[support::SEARCH, support::SIBLING], None).await;
+    let declarations = json!({
+        "tbird": {"withnav": {"type": "stdio", "command": [python::python(), script],
+                              "env": {"TOOL_NAMES": "{env:ASSISTANT_TEST_MCP_TOOLS}"}}},
+        "camofox": {"withnav": {"type": "http", "url": format!("{}/mcp", http.uri()),
+                                "headers": {"Authorization": "Bearer {env:ASSISTANT_TEST_MCP_TOKEN}"}}}
+    });
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, Some(declarations)).await;
+
+    let mut edit = edit_of(&host.definition_of("shopper").await);
+    edit["mcp"] = json!([
+        {"server": "tbird", "whole": true, "tools": []},
+        {"server": "camofox", "tools": [support::SEARCH]},
+        {"server": "searxng", "tools": [support::SEARCH]}
+    ]);
+    host.save("shopper", &edit).await;
+    let view = host.definition_of("shopper").await;
+    let text = view.to_string();
+    for hidden in [MCP_TOKEN, script, &http.uri(), "ASSISTANT_TEST_MCP"] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    let servers = view["mcp"]["servers"].as_array().unwrap();
+    let offered = |id: &str| {
+        servers.iter().find(|s| s["id"] == id).unwrap()["offered"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        offered("tbird"),
+        json!(["echo", "environ"]).as_array().unwrap().clone()
+    );
+    assert!(offered("camofox").contains(&json!(support::SEARCH)));
+    // A server a persona was not granted before is connected from the next start.
+    let host = host.restart().await;
+
+    let id = host.create("shopper").await;
+    let requests = host
+        .turn_all(
+            "shopper",
+            &id,
+            r#"call mcp__tbird__environ {"text": "ASSISTANT_TOKEN"}"#,
+        )
+        .await;
+    let mut mcp: Vec<String> = support::offered(&requests[0])
+        .into_iter()
+        .filter(|t| t.starts_with("mcp__"))
+        .collect();
+    mcp.sort();
+    assert_eq!(
+        mcp,
+        [
+            &format!("mcp__camofox__{}", support::SEARCH),
+            "mcp__tbird__echo",
+            "mcp__tbird__environ"
+        ]
+    );
+    let result = tool_result(requests.last().unwrap());
+    assert!(result.contains(":unset"), "{result}");
+    let requests = host
+        .turn_all(
+            "shopper",
+            &id,
+            r#"call mcp__tbird__environ {"text": "ASSISTANT_TEST_MCP_TOKEN"}"#,
+        )
+        .await;
+    let result = tool_result(requests.last().unwrap());
+    assert!(result.contains(":unset"), "{result}");
+
+    let before = support::calls(&http).await.len();
+    host.turn_all(
+        "shopper",
+        &id,
+        "call mcp__camofox__searxng_web_search chaises",
+    )
+    .await;
+    assert_eq!(support::calls(&http).await[before..], [support::SEARCH]);
+    let received = http.received_requests().await.unwrap();
+    assert!(
+        received.iter().all(|r| r
+            .headers
+            .get("authorization")
+            .is_some_and(|v| v.to_str().unwrap() == format!("Bearer {MCP_TOKEN}"))),
+        "every request to the HTTP server carries the header"
+    );
+    let all = host.provider.received_requests().await.unwrap();
+    for request in &all {
+        let body = String::from_utf8_lossy(&request.body);
+        assert!(
+            !body.contains(MCP_TOKEN) && !body.contains(SENTINEL_TOKEN) && !body.contains(script)
+        );
+    }
+
+    let budget = host.create("budget").await;
+    let requests = host.turn_all("budget", &budget, "Bonjour").await;
+    assert!(
+        !support::offered(&requests[0])
+            .iter()
+            .any(|t| t.starts_with("mcp__")),
+        "Budget's grants are unchanged"
+    );
+    host.personas.close().await;
+}

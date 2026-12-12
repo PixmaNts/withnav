@@ -21,7 +21,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's two; `python` with `bash`), rewritten at each start. |
 | `personas/<persona>/` (`~/.assistant/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
-| `config/persona-mcp.json` | Optional, owner-managed HTTP connections to the MCP servers personas are granted. |
+| `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
 | `data/browser.db` | Paired browser sessions and pending pairing codes, hashed. |
@@ -195,11 +195,36 @@ or changes a mission.
 {"searxng":{"type":"http","url":"http://127.0.0.1:8080/mcp"}}
 ```
 
-Point it at your own trusted SearXNG MCP adapter (not the SearXNG `/search` HTTP API). A
+Point it at your own trusted SearXNG MCP adapter (not the SearXNG `/search` HTTP API). A plain
 declaration holds only `type` (`"http"`), `url`, `enabled`, `startup_timeout_ms` and
 `call_timeout_ms`: a `command` (no program is ever started), `headers` (no credential in this
 file), a URL with a user, or any other field refuses the start, naming the server and never a
-value. A server is reached by a persona's service only when that persona is granted it, and by
+value.
+
+A local program or an authenticated HTTP server is declared only by wrapping a WithNav MCP
+declaration in `"withnav"`, nothing beside it:
+
+```json
+{"thunderbird": {"withnav": {"type": "stdio", "command": ["/usr/bin/node", "/path/to/bridge.cjs"],
+                             "env": {"TB_TOKEN": "{env:THUNDERBIRD_MCP_TOKEN}"}}},
+ "camofox": {"withnav": {"type": "http", "url": "https://camofox.example/mcp",
+                         "headers": {"Authorization": "Bearer {env:CAMOFOX_MCP_TOKEN}"}}}}
+```
+
+Inside `"withnav"`: `type` (`"stdio"` or `"http"`, required), `command` (stdio: an argv array
+whose program is an absolute path, no `{env:}`), `env` (stdio), `url` (http: no user, password or
+`{env:}`), `headers` (http, not a transport header), `enabled`, `startup_timeout_ms`,
+`call_timeout_ms`. Every `env` and `headers` value names the variable of the assistant's
+environment its value comes from (`{env:NAME}`, resolved when the server is connected and
+redacted from its outputs); a value written in the file, a stdio field on an HTTP server or the
+reverse, a `tools` filter or any other field refuses the start, naming the server and never a
+value. A stdio server's process gets only the base environment (`PATH`, `HOME`, `LANG`,
+`TMPDIR`, `LC_*`, `XDG_*`) and its declared `env`, never the assistant's token or provider keys.
+The program runs with the owner's account: declare only one you trust. Its id, tools and grants
+work as a plain server's; neither its command, URL, headers nor environment is shown to a
+persona, a model or the web app. Nothing reads nav's `config.json` to fill this file.
+
+A server is reached by a persona's service only when that persona is granted it, and by
 the owner's persona editor, which lists what every declared server offers (it starts when the
 editor is first read, and no model is given its connection); a granted server the file does not
 declare is granted but unavailable. The file is read at startup; remove the entry or set

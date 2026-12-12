@@ -494,7 +494,9 @@ processing cursor, which moves only past screened messages (passed, or set aside
 does not move, so the folder is read again at each poll from the same place and its messages
 recorded as duplicates. No body is kept: the Thunderbird reader's window never starts after the
 oldest message awaiting screening (so it is read again, however old it gets, until screened;
-too many such messages end in its visible 1000-message window failure), nor before the floor (so
+too many such messages end in its visible 1000-message window failure), and its first window
+starts at the floor (the whole backfill, even beyond its `overlap_days`), later ones never before
+it (so
 a message older than the floor is counted with the older ones, never as a backdated arrival).
 A message read with another content than it was recorded with is never screened: it stays
 awaiting, counted as a conflict, and the cursor stays before it. The owner reads the intake's health and counts at

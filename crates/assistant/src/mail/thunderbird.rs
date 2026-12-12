@@ -701,9 +701,11 @@ impl ThunderbirdSource {
         })
     }
 
-    /// Where this pass's window starts: `overlap_days` before the last committed check, but no
-    /// later than the oldest message still awaiting screening, never before the previous
-    /// window's start, and never before the floor.
+    /// Where this pass's window starts. The first pass, with a floor, starts at the floor, the
+    /// whole backfill the owner asked for, however it compares with `overlap_days`. Later
+    /// passes start `overlap_days` before the last committed check, but no later than the
+    /// oldest message still awaiting screening, never before the previous window's start, and
+    /// never before the floor.
     fn reconciliation_start(
         &self,
         now: OffsetDateTime,
@@ -714,6 +716,11 @@ impl ThunderbirdSource {
             at.replace_nanosecond((at.nanosecond() / 1_000_000) * 1_000_000)
                 .ok()
         };
+        if history.baseline.is_none()
+            && let Some(floor) = history.floor
+        {
+            return millis(floor);
+        }
         let rolling = history
             .baseline
             .map_or(now, |baseline| baseline.checked_at)

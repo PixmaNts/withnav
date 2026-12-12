@@ -457,6 +457,16 @@ fn tb_state(path: &Path, messages: &[Value]) {
 /// The intake reading the synthetic Thunderbird folder of `state` through the production
 /// reader, 3 days of overlap and 1 day of backfill.
 fn thunderbird_intake(engine: &Engine, config_dir: &Path, state: &Path) -> MailIntake {
+    thunderbird_backfill(engine, config_dir, state, 1)
+}
+
+/// [`thunderbird_intake`] with `backfill_days`.
+fn thunderbird_backfill(
+    engine: &Engine,
+    config_dir: &Path,
+    state: &Path,
+    backfill_days: u64,
+) -> MailIntake {
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/thunderbird_mcp.py"
@@ -466,7 +476,7 @@ fn thunderbird_intake(engine: &Engine, config_dir: &Path, state: &Path) -> MailI
         json!({"source": {"thunderbird": {
                    "mcp": {"command": [python::python(), script], "env": {"TB_STATE": state}},
                    "account_id": "acct", "folder_path": "/INBOX", "overlap_days": 3}},
-               "poll_seconds": 60, "backfill_days": 1})
+               "poll_seconds": 60, "backfill_days": backfill_days})
         .to_string(),
     )
     .unwrap();
@@ -598,4 +608,56 @@ async fn a_thunderbird_window_over_its_limit_fails_visibly() {
         "Thunderbird polling window exceeds 1000 messages"
     );
     assert_eq!(shown["counts"]["awaiting_filter"], 0);
+}
+
+// Given the production Thunderbird reader over a synthetic folder, 10 days of backfill (more
+//   than its 3 days of overlap), and messages 20 days, 7 days and 1 hour old
+// When the intake polls, then 5 days later with a new message, then screens everything, then
+//   polls 5 days later again
+// Then the first window covers the whole backfill: the 7-day-old message is taken in, the
+//   20-day-old one never; later windows are bounded as usual, every poll's health checked
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_thunderbird_window_covers_the_whole_backfill() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("tb.json");
+    let (old, week, recent) = (
+        tb("old", -20 * 24, "o"),
+        tb("week", -7 * 24, "w"),
+        tb("now", -1, "n"),
+    );
+    tb_state(&state, &[old.clone(), week.clone(), recent.clone()]);
+    let clock = Arc::new(HandClock::new(morning()));
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let intake =
+        thunderbird_backfill(&engine, dir.path(), &state, 10).with_filter(Arc::new(PassAll));
+    let first = intake.poll_once().await.unwrap();
+    assert!(!first.failed, "{first:?}");
+    assert_eq!(
+        (first.read, first.new, first.screened),
+        (2, 2, 2),
+        "the 7-day-old one included"
+    );
+    let later = tb("later", 4 * 24, "l");
+    tb_state(&state, &[old, week, recent, later]);
+    clock.advance(Duration::from_secs(5 * 86_400));
+    let second = intake.poll_once().await.unwrap();
+    assert!(!second.failed, "{second:?}");
+    assert_eq!((second.new, second.screened, second.awaiting), (1, 1, 0));
+    // Back to overlap_days before the last check: the 7-day-old one is no longer read.
+    assert_eq!(
+        (second.read, second.duplicates),
+        (2, 1),
+        "the window is bounded by the overlap again"
+    );
+    clock.advance(Duration::from_secs(5 * 86_400));
+    let third = intake.poll_once().await.unwrap();
+    assert!(!third.failed, "{third:?}");
+    assert_eq!(
+        third.read, 1,
+        "only the message of the last 3 days before the last check"
+    );
+    assert_eq!(
+        status(&engine, dir.path(), Some(&intake)).await["health"],
+        "checked"
+    );
 }

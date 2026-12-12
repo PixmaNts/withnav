@@ -598,3 +598,39 @@ export const createTimer = (timer: NewTimer) => ownerPost("/api/v1/timers", time
 export const cancelTimer = (id: string) => ownerPost(`/api/v1/timers/${encodeURIComponent(id)}/cancel`, undefined, timerOf)
 /** Marks a notice read; the timer itself is untouched. */
 export const ackNotice = (id: string) => ownerPost(`/api/v1/notices/${encodeURIComponent(id)}/ack`, undefined, noticeOf)
+
+/**
+ * A mission the owner scheduled (crates/assistant/src/web/missions.rs): at each deadline, while the host serves, one
+ * unattended turn of `persona` on `goal`, recorded as a task. `state` is the schedule's (active, done once a one-shot
+ * fired, stopped); how a firing went is its task's state in `last_task`.
+ */
+export type EngineMission = {
+  id: string
+  persona: string
+  title: string
+  goal: string
+  kind: "once" | "every" | string
+  every_minutes?: number
+  next_due_at?: string
+  state: "active" | "done" | "stopped" | string
+  created_at: string
+  last_fired_at?: string
+  last_task?: { id: string; state: string }
+}
+function missionOf(v: unknown): EngineMission | null {
+  if (!isObject(v) || typeof v.id !== "string" || typeof v.persona !== "string" || typeof v.goal !== "string") return null
+  const last = isObject(v.last_task) && typeof v.last_task.id === "string" ? { id: v.last_task.id, state: str(v.last_task.state) ?? "" } : undefined
+  return {
+    id: v.id, persona: v.persona, title: str(v.title) ?? v.goal.split("\n")[0], goal: v.goal, kind: str(v.kind) ?? "once",
+    every_minutes: num(v.every_minutes), next_due_at: str(v.next_due_at), state: str(v.state) ?? "active",
+    created_at: str(v.created_at) ?? "", last_fired_at: str(v.last_fired_at), last_task: last,
+  }
+}
+/** Every mission, active, done and stopped, newest first. A read: nothing is scheduled or stopped. */
+export const listMissions = async () => (await getList("/api/v1/missions?state=all", "missions")).map(missionOf).filter((m): m is EngineMission => m !== null)
+/** What the owner schedules: a persona's turn on `goal`, timed as a reminder. */
+export type NewMission = { persona: string; goal: string; title?: string; in_minutes?: number; at?: string; every_minutes?: number }
+/** Schedules a mission; 201 with it, 422 `invalid` with each refused field (persona, goal, title, timing, too many active). */
+export const createMission = (mission: NewMission) => ownerPost("/api/v1/missions", mission, missionOf)
+/** Stops future firings; a task already running goes on. 409 `mission_not_active` once done or stopped. */
+export const stopMission = (id: string) => ownerPost(`/api/v1/missions/${encodeURIComponent(id)}/stop`, undefined, missionOf)

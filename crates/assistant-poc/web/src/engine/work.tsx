@@ -17,6 +17,7 @@ import { EngineError, createTask, editTask, editable, getTask, type EngineTask, 
 import { listPersonas } from "./conversation-client"
 import { TimersPanel } from "./reminder-views"
 import { evidenceOf, isDelegated } from "./linked-work"
+import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
 import { nameOf } from "./persona"
 import {
   KIND_FR, PartyMark, STATES, partyInline, STATE_HINT, StateBadge, assigneeValue, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
@@ -122,6 +123,7 @@ function WorkList({ tasks, at, reread, onSignedOut }: Props) {
         </div>
       </div>
       <TimersPanel onSignedOut={onSignedOut} />
+      <MissionsPanel personas={personas} onSignedOut={onSignedOut} />
       {state !== "all" && <p className="m-0 text-meta text-muted-foreground">{stateFr(state)}. {STATE_HINT[state]}</p>}
       {tasks.length === 0 ? (
         <Empty className="border">
@@ -352,6 +354,11 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   // A delegated turn's result is `{answer}`: the persona's text, shown as such rather than as data.
   const answer = task.result && typeof task.result === "object" && !Array.isArray(task.result) && Object.keys(task.result).length === 1
     && typeof (task.result as { answer?: unknown }).answer === "string" ? (task.result as { answer: string }).answer : null
+  // A failed or cancelled delegated or scheduled turn's result is `{error}`: the host's reason, shown in words.
+  const failed = task.result && typeof task.result === "object" && !Array.isArray(task.result) && Object.keys(task.result).length === 1
+    && typeof (task.result as { error?: unknown }).error === "string" ? (task.result as { error: string }).error : null
+  const mission = task.category === "mission" && task.creator.kind === "owner" ? missionIdOf(task) : null
+  const ranIn = task.evidence.map(evidenceOf).find((e) => e.kind === "conversation")
 
   return (
     <article aria-labelledby="task-title" data-task-id={task.id} className="@container mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 @3xl:p-6">
@@ -362,6 +369,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           <StateBadge state={task.state} />
           {task.kind !== "task" && <Badge variant="outline">{KIND_FR[task.kind] ?? task.kind}</Badge>}
           {delegated && <Badge variant="outline" data-section="delegated-badge">Délégation</Badge>}
+          {mission && <Badge variant="outline" data-section="mission-badge">Mission programmée</Badge>}
         </div>
         <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-meta text-muted-foreground">
           <span className="inline-flex items-center gap-1.5"><PartyMark party={task.assignee} />Pour {partyInline(task.assignee)}</span>
@@ -386,6 +394,12 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
               <dt id="t-next" className="text-muted-foreground">Prochaine étape</dt><dd className="m-0 font-medium">{nextMove(task).who}</dd>
               <dt className="text-muted-foreground">État</dt><dd className="m-0">{STATE_HINT[task.state] ?? stateFr(task.state)}</dd>
               {delegated && <><dt className="text-muted-foreground">Délégation</dt><dd className="m-0" data-section="delegation-note">Le Coordinateur a confié ce but à {partyFr(task.assignee)}, dont un tour a tourné dans sa propre conversation, sans vous. Une tâche simplement attribuée, elle, ne démarre aucun travail.</dd></>}
+              {mission && (
+                <><dt className="text-muted-foreground">Mission</dt><dd className="m-0" data-section="mission-note">
+                  Vous avez programmé cette mission : à son échéance, un tour de {partyFr(task.assignee)} a tourné en arrière-plan, dans sa propre conversation, sans vous.
+                  {ranIn?.kind === "conversation" && <>{" "}<a href={`#conversation/${encodeURIComponent(ranIn.persona)}/${encodeURIComponent(ranIn.conversation)}`} data-action="mission-conversation" className="text-info no-underline hover:underline">Ouvrir sa conversation</a></>}
+                </dd></>
+              )}
               {task.block_reason && <><dt className="text-muted-foreground">Bloquée parce que</dt><dd className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
               {task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}
               {task.wake_reason && <><dt className="text-muted-foreground">Réveillée par</dt><dd className="m-0 [overflow-wrap:anywhere]">{task.wake_reason}</dd></>}
@@ -483,11 +497,17 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
               <ul aria-label="Preuves" className="m-0 flex list-none flex-col gap-1 p-0">{task.evidence.map((e) => <li key={e} className="rounded-md border bg-card px-2.5 py-1.5 [overflow-wrap:anywhere]"><EvidenceLine entry={e} /></li>)}</ul>
             </section>
           )}
-          {(task.data !== undefined || (task.result !== undefined && answer === null)) && (
+          {failed !== null && (
+            <section aria-label="Échec" data-section="task-error" className="flex flex-col gap-1.5">
+              <h2 className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">{task.state === "cancelled" ? "Annulée parce que" : "Échec"}</h2>
+              <p className="m-0 rounded-md border border-destructive/30 bg-destructive/6 px-2.5 py-1.5 whitespace-pre-wrap text-destructive [overflow-wrap:anywhere]">{failed}</p>
+            </section>
+          )}
+          {(task.data !== undefined || (task.result !== undefined && answer === null && failed === null)) && (
             <details className="rounded-lg border bg-card px-3 py-2">
-              <summary className="cursor-pointer text-muted-foreground">Données {task.result !== undefined && answer === null ? "et résultat" : ""}</summary>
+              <summary className="cursor-pointer text-muted-foreground">Données {task.result !== undefined && answer === null && failed === null ? "et résultat" : ""}</summary>
               {task.data !== undefined && <pre className="mt-2 mb-0 overflow-auto font-mono text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(task.data, null, 2)}</pre>}
-              {task.result !== undefined && answer === null && <pre className="mt-2 mb-0 overflow-auto font-mono text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(task.result, null, 2)}</pre>}
+              {task.result !== undefined && answer === null && failed === null && <pre className="mt-2 mb-0 overflow-auto font-mono text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(task.result, null, 2)}</pre>}
             </details>
           )}
         </aside>
@@ -501,7 +521,16 @@ function EvidenceLine({ entry }: { entry: string }) {
   const e = evidenceOf(entry)
   if (e.kind === "conversation") return <a href={`#conversation/${encodeURIComponent(e.persona)}/${encodeURIComponent(e.conversation)}`} data-action="evidence-conversation" className="text-info no-underline hover:underline">Conversation de {nameOf(e.persona)}</a>
   if (e.kind === "tool") return <span>Outil utilisé : <code className="font-mono">{e.name}</code></span>
+  if (e.text.startsWith("mission:")) return <MissionEvidence id={e.text.slice("mission:".length)} />
   return <span className="font-mono">{e.text}</span>
+}
+
+/** The mission a task ran for, by its title when the list holds it, linking to Travail's missions. */
+function MissionEvidence({ id }: { id: string }) {
+  const { missions, at } = useMissions()
+  useEffect(() => { if (!at) void refreshMissions() }, [at])
+  const m = missions.find((x) => x.id === id)
+  return <a href="#taches" data-action="evidence-mission" data-mission-id={id} className="text-info no-underline hover:underline">Mission programmée{m ? ` : ${m.title}` : ""}</a>
 }
 
 const FIELD_FR: Record<string, string> = { title: "titre", category: "catégorie", description: "description", due_at: "échéance", assignee: "destinataire" }

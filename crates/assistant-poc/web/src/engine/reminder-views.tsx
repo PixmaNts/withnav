@@ -141,8 +141,10 @@ export function TimerLine({ timer, showOrigin = true }: { timer: EngineTimer; sh
 /** The largest wait the server takes, in minutes: one year. */
 export const MAX_MINUTES = 527_040
 
-type Mode = "in" | "every" | "at"
-type Unit = "min" | "h"
+export type Mode = "in" | "every" | "at"
+export type Unit = "min" | "h"
+/** When something fires: once in some time, every some time, or once at a date and time. */
+export type Timing = { in_minutes?: number; at?: string; every_minutes?: number }
 
 /** Minutes from an amount and its unit; null unless a whole number of minutes from 1 to a year. */
 export function toMinutes(amount: string, unit: Unit): number | null {
@@ -152,28 +154,69 @@ export function toMinutes(amount: string, unit: Unit): number | null {
   return Number.isInteger(minutes) && minutes >= 1 && minutes <= MAX_MINUTES ? minutes : null
 }
 
-/** The request for a form's values, or the French reason it cannot be sent. */
-export function timerRequest(label: string, mode: Mode, amount: string, unit: Unit, at: string): NewTimer | string {
-  const text = label.trim()
-  if (!text) return "Donnez un libellé au rappel."
+/** The timing for a form's values, or the French reason it cannot be sent; reminders and missions share it. */
+export function timingOf(mode: Mode, amount: string, unit: Unit, at: string): Timing | string {
   if (mode === "at") {
     const when = new Date(at)
     if (!at || Number.isNaN(when.getTime())) return "Choisissez une date et une heure."
     if (when.getTime() <= Date.now()) return "Cette date est passée."
-    return { label: text, at: when.toISOString() }
+    return { at: when.toISOString() }
   }
   const minutes = toMinutes(amount, unit)
   if (minutes === null) return "Une durée entière en minutes, d’une minute à un an (par exemple 15 min ou 4 h)."
-  return mode === "every" ? { label: text, every_minutes: minutes } : { label: text, in_minutes: minutes }
+  return mode === "every" ? { every_minutes: minutes } : { in_minutes: minutes }
+}
+
+/** The request for a form's values, or the French reason it cannot be sent. */
+export function timerRequest(label: string, mode: Mode, amount: string, unit: Unit, at: string): NewTimer | string {
+  const text = label.trim()
+  if (!text) return "Donnez un libellé au rappel."
+  const timing = timingOf(mode, amount, unit, at)
+  return typeof timing === "string" ? timing : { label: text, ...timing }
+}
+
+export type TimingValue = { mode: Mode; amount: string; unit: Unit; at: string }
+
+/** The « Quand » controls: once in some time, every some time, or once at a date; `idPrefix` keeps two forms apart. */
+export function TimingFields({ idPrefix, value, onChange }: { idPrefix: string; value: TimingValue; onChange: (v: TimingValue) => void }) {
+  const { mode, amount, unit, at } = value
+  const set = (patch: Partial<TimingValue>) => onChange({ ...value, ...patch })
+  return (
+    <>
+      <Field>
+        <FieldLabel htmlFor={`${idPrefix}-mode`}>Quand</FieldLabel>
+        <NativeSelect id={`${idPrefix}-mode`} className="w-full" value={mode} onChange={(e) => set({ mode: e.currentTarget.value as Mode })}>
+          <NativeSelectOption value="in">Une fois, dans…</NativeSelectOption>
+          <NativeSelectOption value="every">Toutes les…</NativeSelectOption>
+          <NativeSelectOption value="at">Une fois, le…</NativeSelectOption>
+        </NativeSelect>
+      </Field>
+      {mode === "at" ? (
+        <Field>
+          <FieldLabel htmlFor={`${idPrefix}-at`}>Date et heure</FieldLabel>
+          <Input id={`${idPrefix}-at`} type="datetime-local" value={at} onChange={(e) => set({ at: e.currentTarget.value })} />
+        </Field>
+      ) : (
+        <div className="flex items-end gap-2">
+          <Field className="w-24">
+            <FieldLabel htmlFor={`${idPrefix}-amount`}>Durée</FieldLabel>
+            <Input id={`${idPrefix}-amount`} inputMode="decimal" value={amount} onChange={(e) => set({ amount: e.currentTarget.value })} />
+          </Field>
+          <NativeSelect aria-label="Unité" value={unit} onChange={(e) => set({ unit: e.currentTarget.value as Unit })}>
+            <NativeSelectOption value="min">minutes</NativeSelectOption>
+            <NativeSelectOption value="h">heures</NativeSelectOption>
+          </NativeSelect>
+        </div>
+      )}
+    </>
+  )
 }
 
 /** Setting a reminder: a label, and once in some time, every some time, or at a date and time. */
 export function TimerForm({ onSignedOut }: { onSignedOut: () => void }) {
   const [label, setLabel] = useState("")
-  const [mode, setMode] = useState<Mode>("in")
-  const [amount, setAmount] = useState("4")
-  const [unit, setUnit] = useState<Unit>("h")
-  const [at, setAt] = useState("")
+  const [timing, setTiming] = useState<TimingValue>({ mode: "in", amount: "4", unit: "h", at: "" })
+  const { mode, amount, unit, at } = timing
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -206,31 +249,7 @@ export function TimerForm({ onSignedOut }: { onSignedOut: () => void }) {
           <FieldLabel htmlFor="r-label">Rappel</FieldLabel>
           <Input id="r-label" maxLength={200} value={label} placeholder="Relancer le plombier" onChange={(e) => setLabel(e.currentTarget.value)} />
         </Field>
-        <Field>
-          <FieldLabel htmlFor="r-mode">Quand</FieldLabel>
-          <NativeSelect id="r-mode" className="w-full" value={mode} onChange={(e) => setMode(e.currentTarget.value as Mode)}>
-            <NativeSelectOption value="in">Une fois, dans…</NativeSelectOption>
-            <NativeSelectOption value="every">Toutes les…</NativeSelectOption>
-            <NativeSelectOption value="at">Une fois, le…</NativeSelectOption>
-          </NativeSelect>
-        </Field>
-        {mode === "at" ? (
-          <Field>
-            <FieldLabel htmlFor="r-at">Date et heure</FieldLabel>
-            <Input id="r-at" type="datetime-local" value={at} onChange={(e) => setAt(e.currentTarget.value)} />
-          </Field>
-        ) : (
-          <div className="flex items-end gap-2">
-            <Field className="w-24">
-              <FieldLabel htmlFor="r-amount">Durée</FieldLabel>
-              <Input id="r-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.currentTarget.value)} />
-            </Field>
-            <NativeSelect aria-label="Unité" value={unit} onChange={(e) => setUnit(e.currentTarget.value as Unit)}>
-              <NativeSelectOption value="min">minutes</NativeSelectOption>
-              <NativeSelectOption value="h">heures</NativeSelectOption>
-            </NativeSelect>
-          </div>
-        )}
+        <TimingFields idPrefix="r" value={timing} onChange={setTiming} />
       </div>
       <FieldDescription>
         {mode === "every" ? "Le premier rappel vient après une période, puis à chaque période jusqu’à ce que vous l’arrêtiez." : "Un rappel vous prévient ici, rien d’autre : il ne lance aucun travail et ne réveille aucun persona."}

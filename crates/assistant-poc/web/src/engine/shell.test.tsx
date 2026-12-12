@@ -81,7 +81,7 @@ const writes = () => calls.filter((c) => c.method !== "GET")
 beforeEach(() => {
   location.hash = ""
   localStorage.clear()
-  sessionStorage.clear()
+  history.replaceState(null, "")
   intake = { status: 200, body: { configured: false } }
   Element.prototype.getAnimations ??= () => []
   media()
@@ -175,6 +175,30 @@ describe("the v4 shell", () => {
     ]))
     expect(location.hash).toBe("#taches")
     expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/coordinator/c3")
+  })
+
+  it("keeps only the dock thread in history across navigation and reload, and honors explicit links", async () => {
+    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true }))
+    host()
+    await open("conversation/coordinator/c1")
+    await go("taches")
+    const row = await waitFor(() => within(dock()!).getAllByRole("link", { name: /Hier/ })[0])
+    history.replaceState({ existing: true }, "")
+    fireEvent.click(row)
+    expect(location.hash).toBe("#taches")
+    expect(history.state).toEqual({ existing: true, "assistant.chat-thread": { persona: "coordinator", id: "c2" } })
+
+    // A new screen creates a history entry; a fresh app mount on that same URL simulates reload.
+    await go("aujourdhui")
+    cleanup()
+    await open("aujourdhui")
+    await waitFor(() => expect(chatText(dock()!)).toContain("Bonjour marker-c2"))
+
+    await go("conversation/budget/b1")
+    await go("taches")
+    expect(history.state["assistant.chat-thread"]).toEqual({ persona: "budget", id: "b1" })
+    await waitFor(() => expect(chatText(dock()!)).toContain("Bonjour marker-b1"))
+    expect(writes()).toEqual([])
   })
 
   it("hides the dock with its close button, and never mounts it on a phone", async () => {

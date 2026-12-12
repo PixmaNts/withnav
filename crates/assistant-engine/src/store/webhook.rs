@@ -1,0 +1,386 @@
+//! The home's webhook source in the store: its offline provisioning, its owner's stop, what its
+//! status shows, the check a proposed or approved workflow bound to it must pass, and the
+//! admission of one of its events through the real admission transaction.
+//!
+//! Every decision about the source is made inside a writer transaction from its row as that
+//! transaction reads it: a stop, a replacement and an admission are serialized, so an attempt
+//! that loses the race to a stop neither admits an event nor gets a duplicate acknowledgement.
+#![allow(clippy::disallowed_macros)]
+
+use std::sync::Arc;
+
+use assistant_api::input::Admission;
+use assistant_api::web::Diagnostic;
+use assistant_core::definitions::validator;
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::Value;
+
+use super::admission::{BatchError, Policy, SourceProof, admit_within};
+use super::demo::{StoredDefinition, pinned_allowance_ms};
+use super::{Store, StoreError};
+use crate::admission::ParsedEvent;
+use crate::ports::clock::Clock;
+use crate::webhook::{
+    Configuration, KIND, KIND_VERSION, SOURCE, SOURCE_KIND, SourceState, kind_ref, same_verifier,
+};
+
+/// The source as its row holds it, with whether its target is approved for its generation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SourceView {
+    pub(crate) generation: i64,
+    pub(crate) workflow: String,
+    pub(crate) state: SourceState,
+    /// The target workflow's active version names this source at this generation as its only
+    /// subscription.
+    pub(crate) approved: bool,
+    /// Events admitted from this source, every generation included.
+    pub(crate) events: i64,
+}
+
+/// What provisioning did.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Provisioned {
+    /// The source is active at this generation, bound to its target.
+    Done { generation: i64 },
+    /// A source is provisioned already and no replacement was asked: nothing changed.
+    Exists,
+    /// The target is an existing workflow: only a new workflow can be approved for the source.
+    WorkflowExists,
+}
+
+/// What the owner's stop did.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Stop {
+    /// Stopped now, or already stopped at that generation: the source as it is.
+    Stopped(SourceView),
+    /// The source is at another generation than the one the owner saw.
+    GenerationChanged(SourceView),
+    /// No source is provisioned.
+    Missing,
+}
+
+/// What one of the source's requests came to, decided in the admission transaction.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Outcome {
+    Admitted(i64),
+    Duplicate(i64),
+    Conflict,
+    /// No active source with this verifier and an approved target: the same answer for a wrong
+    /// token, a stopped or replaced source and a target not approved yet.
+    Unauthorized,
+    Invalid(Vec<String>),
+    /// The admission boundary refused for now (disk floor, database identity, clock).
+    Unavailable,
+}
+
+fn configuration(tx: &Transaction<'_>) -> rusqlite::Result<Option<Configuration>> {
+    let row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT kind, configuration FROM source WHERE id=?1",
+            [SOURCE],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row
+        .filter(|(kind, _)| kind == SOURCE_KIND)
+        .and_then(|(_, text)| Configuration::parse(&text)))
+}
+
+/// Whether `workflow`'s active version names this source at `generation` as its only
+/// subscription. The version's text is read as JSON here, never by SQLite, so a legacy row that
+/// is not JSON is simply not approved.
+fn approved(tx: &Transaction<'_>, workflow: &str, generation: i64) -> rusqlite::Result<bool> {
+    let definition: Option<String> = tx
+        .query_row(
+            "SELECT v.definition FROM workflow w
+               JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id
+                 AND v.version=w.active_version
+               JOIN subscription s ON s.workflow_id=w.id AND s.kind=?2 AND s.kind_version=?3
+             WHERE w.id=?1",
+            params![workflow, KIND, KIND_VERSION],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(definition
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| validator::webhook_binding(&value))
+        .is_some_and(|(source, bound)| source == SOURCE && bound == generation))
+}
+
+fn view(tx: &Transaction<'_>, configuration: Configuration) -> rusqlite::Result<SourceView> {
+    let approved = approved(tx, &configuration.workflow, configuration.generation)?;
+    let events: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM event WHERE source_id=?1",
+        [SOURCE],
+        |r| r.get(0),
+    )?;
+    Ok(SourceView {
+        generation: configuration.generation,
+        workflow: configuration.workflow,
+        state: configuration.state,
+        approved,
+        events,
+    })
+}
+
+fn install_kind(tx: &Transaction<'_>, kind: &StoredDefinition) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
+         VALUES ('event_kind',?1,?2,?3,?4) ON CONFLICT DO NOTHING",
+        params![kind.id, KIND_VERSION, kind.hash, kind.text],
+    )?;
+    Ok(())
+}
+
+/// A `webhook.wake@1` subscription names this home's source, active, at its current
+/// generation, provisioned for exactly the workflow being stored or activated: checked in the
+/// transaction that stores or activates the version, so a source stopped, replaced or bound to
+/// another workflow since the owner read the card is never approved.
+pub(super) fn source_binding_checks(
+    tx: &Transaction<'_>,
+    value: &Value,
+) -> rusqlite::Result<Vec<Diagnostic>> {
+    let subscribed = value["subscribe"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|subscription| subscription["event"] == kind_ref().as_str());
+    if !subscribed {
+        return Ok(Vec::new());
+    }
+    let refused = |code: &str, message: &str| {
+        Ok(vec![Diagnostic {
+            code: code.into(),
+            path: "/subscribe/0".into(),
+            step_id: None,
+            message: message.into(),
+        }])
+    };
+    // The validator refuses any other shape; this keeps a missing binding a refusal here too.
+    let Some((source, generation)) = validator::webhook_binding(value) else {
+        return refused("invalid_source_binding", "no source and generation named");
+    };
+    let Some(configuration) = configuration(tx)?.filter(|_| source == SOURCE) else {
+        return refused(
+            "unknown_source",
+            &format!("no webhook source {source:?} is provisioned"),
+        );
+    };
+    if configuration.state != SourceState::Active {
+        return refused(
+            "source_stopped",
+            "the webhook source is stopped; only a new provisioning, with a new generation, can be approved",
+        );
+    }
+    if configuration.generation != generation {
+        return refused(
+            "source_generation_changed",
+            &format!(
+                "the webhook source is at generation {}, not {generation}: it was replaced since it was read",
+                configuration.generation
+            ),
+        );
+    }
+    let id = value["id"].as_str().unwrap_or_default();
+    if configuration.workflow != id {
+        return refused(
+            "source_target_mismatch",
+            &format!(
+                "the webhook source was provisioned for workflow {:?}, not {id:?}",
+                configuration.workflow
+            ),
+        );
+    }
+    Ok(Vec::new())
+}
+
+/// Admits an event of the source for its one target, after the transaction found the verifier
+/// current, the source active and the target approved at that generation.
+struct WebhookPolicy {
+    verifier: String,
+    workflow: String,
+}
+
+impl Policy for WebhookPolicy {
+    fn recheck(&self, tx: &Transaction<'_>, proof: &SourceProof, _: i64) -> rusqlite::Result<bool> {
+        let Some(configuration) = configuration(tx)? else {
+            return Ok(false);
+        };
+        Ok(proof.source_id == SOURCE
+            && proof.credential_id == SOURCE
+            && configuration.state == SourceState::Active
+            && configuration.generation == proof.credential_version
+            && configuration.workflow == self.workflow
+            && same_verifier(&configuration.verifier, &self.verifier)
+            && approved(tx, &configuration.workflow, configuration.generation)?)
+    }
+
+    fn accepts_new(
+        &self,
+        _: &Transaction<'_>,
+        _: &str,
+        event: &ParsedEvent,
+    ) -> rusqlite::Result<Vec<String>> {
+        let envelope = event.envelope();
+        Ok(crate::webhook::new_event_errors(
+            &envelope.kind,
+            &envelope.payload,
+            envelope.evidence.is_some(),
+        ))
+    }
+
+    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
+        pinned_allowance_ms(tx, workflow)
+    }
+
+    fn routes(&self, workflow: &str) -> bool {
+        workflow == self.workflow
+    }
+}
+
+impl Store {
+    /// Provisions the home's webhook source for new workflow `workflow`, with `verifier` the
+    /// SHA-256 of its token: active at generation 1, or, with `replace`, at the next generation
+    /// of the one there, whose token and approval then admit nothing more. Installs the
+    /// `webhook.wake@1` kind in the same transaction.
+    pub(crate) async fn provision_webhook(
+        &self,
+        workflow: String,
+        verifier: String,
+        replace: bool,
+        kind: StoredDefinition,
+    ) -> Result<Provisioned, StoreError> {
+        self.write(move |tx| {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workflow WHERE id=?1)",
+                [&workflow],
+                |r| r.get(0),
+            )?;
+            if exists {
+                return Ok(Provisioned::WorkflowExists);
+            }
+            let row: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT kind, configuration FROM source WHERE id=?1",
+                    [SOURCE],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let previous = match &row {
+                None => 0,
+                Some(_) if !replace => return Ok(Provisioned::Exists),
+                Some((kind, text)) => match Configuration::parse(text) {
+                    Some(configuration) if kind == SOURCE_KIND => configuration.generation,
+                    // A row this engine did not write as a webhook source is never taken over.
+                    _ => return Ok(Provisioned::Exists),
+                },
+            };
+            let generation = previous
+                .checked_add(1)
+                .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, previous))?;
+            let configuration = Configuration {
+                kind: kind_ref(),
+                generation,
+                workflow: workflow.clone(),
+                verifier: verifier.clone(),
+                state: SourceState::Active,
+            };
+            tx.execute(
+                "INSERT INTO source(id,kind,configuration) VALUES (?1,?2,?3)
+                 ON CONFLICT(id) DO UPDATE SET configuration=excluded.configuration",
+                params![SOURCE, SOURCE_KIND, configuration.text()],
+            )?;
+            install_kind(tx, &kind)?;
+            Ok(Provisioned::Done { generation })
+        })
+        .await
+    }
+
+    /// The verifier of the source while it is active: what a request's token is first compared
+    /// with, before its body is read. The admission transaction checks it again.
+    pub(crate) fn webhook_verifier(&self) -> Result<Option<String>, StoreError> {
+        self.read(|tx| {
+            Ok(configuration(tx)?
+                .filter(|c| c.state == SourceState::Active)
+                .map(|c| c.verifier))
+        })
+    }
+
+    /// The source, if one is provisioned.
+    pub(crate) fn webhook_source(&self) -> Result<Option<SourceView>, StoreError> {
+        self.read(|tx| configuration(tx)?.map(|c| view(tx, c)).transpose())
+    }
+
+    /// Stops the source, if it is at `generation`: no event is admitted, and no duplicate
+    /// acknowledged, from then on. Runs already admitted keep going. Already stopped is the same
+    /// answer.
+    pub(crate) async fn stop_webhook(&self, generation: i64) -> Result<Stop, StoreError> {
+        self.write(move |tx| {
+            let Some(mut configuration) = configuration(tx)? else {
+                return Ok(Stop::Missing);
+            };
+            if configuration.generation != generation {
+                return Ok(Stop::GenerationChanged(view(tx, configuration)?));
+            }
+            if configuration.state != SourceState::Stopped {
+                configuration.state = SourceState::Stopped;
+                tx.execute(
+                    "UPDATE source SET configuration=?2 WHERE id=?1",
+                    params![SOURCE, configuration.text()],
+                )?;
+            }
+            Ok(Stop::Stopped(view(tx, configuration)?))
+        })
+        .await
+    }
+
+    /// Admits `event` presented with a token whose SHA-256 is `verifier`, at the clock's time:
+    /// the verifier, the source's state and generation, and its target's approval are read in
+    /// the admission transaction itself, before identity resolution.
+    pub(crate) async fn admit_webhook(
+        &self,
+        verifier: String,
+        event: ParsedEvent,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Outcome, StoreError> {
+        let boundary = self.admission_boundary();
+        self.write(move |tx| {
+            let Some(configuration) = configuration(tx)? else {
+                return Ok(Outcome::Unauthorized);
+            };
+            let now = match crate::run::clock_ms(clock.as_ref()) {
+                Ok(now) => now,
+                Err(_) => return Ok(Outcome::Unavailable),
+            };
+            let proof = SourceProof {
+                source_id: SOURCE.into(),
+                credential_id: SOURCE.into(),
+                credential_version: configuration.generation,
+                signed_at_seconds: None,
+            };
+            let policy = WebhookPolicy {
+                verifier,
+                workflow: configuration.workflow,
+            };
+            Ok(
+                match admit_within(tx, &boundary, &proof, &[event], now, &policy)? {
+                    Ok(outcomes) => match outcomes.into_iter().next() {
+                        Some(Admission::Admitted { admission_id }) => {
+                            Outcome::Admitted(admission_id)
+                        }
+                        Some(Admission::Duplicate { admission_id }) => {
+                            Outcome::Duplicate(admission_id)
+                        }
+                        Some(Admission::Conflict) => Outcome::Conflict,
+                        Some(Admission::Invalid { errors }) => Outcome::Invalid(errors),
+                        Some(Admission::Unauthorized) | None => Outcome::Unauthorized,
+                    },
+                    Err(BatchError::Store(_) | BatchError::Clock(_) | BatchError::DiskFloor(_)) => {
+                        Outcome::Unavailable
+                    }
+                },
+            )
+        })
+        .await
+    }
+}

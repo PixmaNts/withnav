@@ -36,6 +36,7 @@ mod owner_done_wake;
 mod runs;
 mod tasks;
 mod timers;
+mod webhook;
 mod workflows;
 
 pub use definitions::{CardAnswered, MAX_DEFINITION_BYTES, Proposal};
@@ -50,6 +51,7 @@ pub use timers::{
     CancelTimer, MAX_ACTIVE as MAX_ACTIVE_TIMERS, MAX_MINUTES as MAX_TIMER_MINUTES, NewTimer,
     TimerCreator,
 };
+pub use webhook::{WebhookEvent, WebhookProvisioned, WebhookStop};
 
 /// The most nodes a run detail lists; a longer path is marked truncated.
 const PATH_LIMIT: usize = 200;
@@ -130,6 +132,8 @@ pub struct Engine {
     /// Woken after the owner's task write commits, so the owner-completion worker drives the
     /// runs that write may have started.
     owner_done: Arc<tokio::sync::Notify>,
+    /// Woken after a webhook event is admitted, so the webhook worker drives its run.
+    webhook: Arc<tokio::sync::Notify>,
 }
 
 impl Engine {
@@ -158,6 +162,7 @@ impl Engine {
             agents: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
             owner_done: Arc::new(tokio::sync::Notify::new()),
+            webhook: Arc::new(tokio::sync::Notify::new()),
         })
     }
 

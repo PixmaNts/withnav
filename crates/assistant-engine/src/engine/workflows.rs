@@ -148,6 +148,19 @@ fn owner_done(definition: &Value) -> Option<(String, u64)> {
     assistant_core::definitions::validator::owner_done_binding(definition)
 }
 
+/// The source and generation of the definition's one webhook subscription.
+fn webhook(definition: &Value) -> Option<(String, i64)> {
+    assistant_core::definitions::validator::webhook_binding(definition)
+}
+
+/// How a webhook workflow starts, for its card and its graph: the source, its generation, that
+/// it may start many times, and that the signal carries no data.
+fn webhook_trigger(source: &str, generation: i64) -> String {
+    format!(
+        "À chaque signal de la source {source} (génération {generation}), sans données ; peut démarrer plusieurs fois"
+    )
+}
+
 /// The subscribed kinds as `kind@version`, joined by `separator`.
 fn kinds(subscriptions: &[KindRef], separator: &str) -> String {
     subscriptions
@@ -166,7 +179,14 @@ pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
                 "{} : une fois, quand vous terminez la tâche {task} (révision {revision})",
                 kinds(subscriptions, ", ")
             ),
-            None => kinds(subscriptions, ", "),
+            None => match webhook(definition) {
+                Some((source, generation)) => format!(
+                    "{} : {}",
+                    kinds(subscriptions, ", "),
+                    webhook_trigger(&source, generation).to_lowercase()
+                ),
+                None => kinds(subscriptions, ", "),
+            },
         },
     };
     let mut graph = Graph {
@@ -222,6 +242,8 @@ pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String 
         format!("Une fois, à {at}")
     } else if let Some((task, revision)) = owner_done(definition) {
         format!("Une fois, quand vous terminez la tâche {task} (révision {revision})")
+    } else if let Some((source, generation)) = webhook(definition) {
+        webhook_trigger(&source, generation)
     } else if subscriptions.is_empty() {
         "Quand un autre workflow l’appelle".to_owned()
     } else {

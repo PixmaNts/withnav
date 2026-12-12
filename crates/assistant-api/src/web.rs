@@ -321,6 +321,52 @@ pub struct ClockWake {
     pub run_state: Option<String>,
 }
 
+/// The home's webhook source, as `GET /api/v1/sources/webhook` shows it: never its token or
+/// verifier.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WebhookSource {
+    /// Always `webhook`: one source per home.
+    pub source: String,
+    /// Always `webhook.wake@1`: a data-free wake.
+    pub kind: String,
+    /// The credential generation, from 1; a replacement bumps it, and an approval names one.
+    pub generation: i64,
+    /// The one new workflow the source was provisioned for.
+    pub workflow: String,
+    /// `active`, or `stopped` by the owner: a stop is never undone by a restart; only an
+    /// offline replacement, at a new generation that needs a new approval, makes it admit again.
+    pub state: String,
+    /// The workflow's active version names this source at this generation as its only
+    /// subscription. Until then, no event is admitted.
+    pub approved: bool,
+    /// Events admitted from the source, every generation included.
+    pub events: i64,
+}
+
+/// `GET /api/v1/sources/webhook`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WebhookStatus {
+    /// A source is provisioned in this home.
+    pub configured: bool,
+    /// This server's listener admits source events: a loopback address and no public origin.
+    /// Otherwise `POST /api/v1/events` answers `404` whatever is provisioned.
+    pub listener_eligible: bool,
+    /// `POST /api/v1/events` admits events now: eligible listener, source active, workflow
+    /// approved at its generation.
+    pub accepting: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook: Option<WebhookSource>,
+}
+
+/// `POST /api/v1/events`'s `202`: the admission id of the event, new or already admitted. It
+/// says the event is stored with its run, never that the run has finished.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EventAccepted {
+    pub admission_id: i64,
+    /// The same event (same id, same fields) was admitted before; nothing new was created.
+    pub duplicate: bool,
+}
+
 /// The one task whose completion by the owner wakes a workflow, as its approved version names
 /// it, and where that stands.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

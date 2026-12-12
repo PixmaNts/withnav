@@ -392,6 +392,9 @@ fn checked(
     if errors.is_empty() {
         errors = task_binding_checks(tx, &value)?;
     }
+    if errors.is_empty() {
+        errors = super::webhook::source_binding_checks(tx, &value)?;
+    }
     if !errors.is_empty() {
         return Ok(Err(errors));
     }

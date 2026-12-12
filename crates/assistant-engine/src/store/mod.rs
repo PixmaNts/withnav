@@ -42,6 +42,7 @@ pub(crate) mod runs;
 mod settings;
 pub(crate) mod timers;
 pub(crate) mod views;
+pub(crate) mod webhook;
 pub(crate) mod workflow_views;
 
 const QUEUE_CAPACITY: usize = 64;

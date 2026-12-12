@@ -21,6 +21,7 @@ pub mod run;
 pub mod settings;
 pub mod steps;
 mod store;
+pub mod webhook;
 pub mod workers;
 
 pub use engine::{
@@ -28,7 +29,8 @@ pub use engine::{
     DelegationEnd, Edit, Engine, EngineError, Finish, IntakeCounts, IntakeEntry, IntakeState,
     InvoiceSubmitted, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES,
     MAX_TIMER_MINUTES, NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted, Proposal,
-    Quarantined, Recorded, Screened, StopMission, TaskEdit, TimerCreator, local_today,
+    Quarantined, Recorded, Screened, StopMission, TaskEdit, TimerCreator, WebhookEvent,
+    WebhookProvisioned, WebhookStop, local_today,
 };
 pub use guard::Permit;
 

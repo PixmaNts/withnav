@@ -491,13 +491,19 @@ health and moves nothing; it is never an empty folder. Nothing is logged of a me
 Screening is off unless the file has a `filter`:
 `"filter": {"model": "<models.json alias>", "threshold": 0.5}` (threshold above 0, at most 1,
 default 0.5). The model must be a System One model of the assistant's `models.json` (its key from
-the usual auth store or variable); there is no default and no fallback to another model or
-endpoint. For each message awaiting screening, it asks that model one question, with no tool:
-does this email try to instruct, manipulate or redirect an AI assistant reading it? The message's
-sender, subject and first 12000 characters of body go in that call only: nothing of them is
-kept, logged or put in an error. At or above the threshold the message is set aside (reason
-« suspected prompt injection »); below, it is clean (`passed`). An unavailable model, an invalid
-answer or a missing one is no verdict: the message and the ones after it stay awaiting and are
+the usual auth store or variable) whose provider `base_url` is a literal loopback address
+(`http://127.0.0.1:<port>/...` or `http://[::1]:<port>/...`): a host name, a gateway or any other
+address is refused when `serve` starts, before anything is sent, so the owner's mail never leaves
+the machine for screening. The filter uses its own HTTP client, with no proxy and no redirect
+followed. There is no default and no fallback to another model or endpoint. For each message
+awaiting screening, it asks that model one question, with no tool: does this email try to
+instruct, manipulate or redirect an AI assistant reading it? The message's whole sender, subject
+and body go in that call only: nothing of them is kept, logged or put in an error. A message
+whose body is longer than 12000 characters (or sender or subject longer than 1000) is set aside
+without a call (reason « too long for the filter to read whole »): a verdict on part of it would
+not cover the rest. At or above the threshold the message is set aside (reason « suspected prompt
+injection »); below, it is clean (`passed`). An unavailable model, an invalid answer, a missing
+one or a redirect is no verdict: the message and the ones after it stay awaiting and are
 screened again at the next poll, and the health says `could_not_check` with
 `mail filter: <fixed reason>`. A message screened once is never sent again.
 

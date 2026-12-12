@@ -709,9 +709,21 @@ const FILTER_KEY: &str = "filter-key-never-shown-4411";
 
 /// The fixture intake with the decision filter on the model `mock/jev` of `endpoint`.
 fn filtered_intake(engine: &Engine, config_dir: &Path, mail: &Path, endpoint: &str) -> MailIntake {
+    filtered_config(engine, config_dir, mail, &format!("{endpoint}/v1"))
+        .unwrap()
+        .expect("configured")
+}
+
+/// [`filtered_intake`] with the provider at `base_url`, or the refusal.
+fn filtered_config(
+    engine: &Engine,
+    config_dir: &Path,
+    mail: &Path,
+    base_url: &str,
+) -> Result<Option<MailIntake>, String> {
     std::fs::write(
         config_dir.join("models.json"),
-        json!({"providers": {"mock": {"base_url": format!("{endpoint}/v1"),
+        json!({"providers": {"mock": {"base_url": base_url,
                                       "api_key_env": "ASSISTANT_TEST_KEY_NEVER_SET", "headers": {},
                                       "connect_timeout_ms": 2000, "request_timeout_ms": 2000}},
                "models": {"mock/jev": {"provider": "mock", "model": "jev", "api": "systemone"}}})
@@ -727,8 +739,6 @@ fn filtered_intake(engine: &Engine, config_dir: &Path, mail: &Path, endpoint: &s
     )
     .unwrap();
     MailIntake::from_config(config_dir, engine)
-        .unwrap()
-        .expect("configured")
 }
 
 /// `method` on `path` as the paired owner (or the bearer), with its status and body.
@@ -996,5 +1006,116 @@ async fn the_filter_screens_mail_with_a_local_decision_model() {
     assert!(
         engine.tasks(&none).unwrap().items.is_empty(),
         "nothing runs"
+    );
+}
+
+// Given a filter model served on a host name, a non-loopback address, a hosted gateway, or with
+//   a user in its address
+// When the intake is built
+// Then each is refused before anything is sent, naming the loopback rule, never the address or
+//   the key
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_filter_model_off_the_loopback_is_refused_before_anything_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mail = dir.path().join("mailbox");
+    std::fs::create_dir(&mail).unwrap();
+    let clock = Arc::new(HandClock::new(morning()));
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    for base in [
+        "http://localhost:9/v1",
+        "http://192.0.2.10:9/v1",
+        "https://openrouter.example/api/v1",
+        "http://user:pw@127.0.0.1:9/v1",
+    ] {
+        let Err(error) = filtered_config(&engine, dir.path(), &mail, base) else {
+            panic!("{base} was accepted");
+        };
+        assert!(error.contains("loopback"), "{error}");
+        for hidden in ["192.0.2", "openrouter", "localhost", FILTER_KEY, "pw@"] {
+            assert!(!error.contains(hidden), "{hidden} in {error}");
+        }
+    }
+    assert!(filtered_config(&engine, dir.path(), &mail, "http://[::1]:9/v1").is_ok());
+}
+
+// Given a loopback filter endpoint that redirects to another server, and a message longer than
+//   the filter reads whole
+// When the intake polls
+// Then the redirect is not followed: the target is never called, the ordinary message stays
+//   awaiting and the health says the model is unavailable; the overlong message is set aside
+//   without any call, with its fixed reason
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_filter_never_follows_a_redirect_nor_screens_part_of_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mail = dir.path().join("mailbox");
+    std::fs::create_dir(&mail).unwrap();
+    write_mail(
+        &mail,
+        "m-long",
+        &at(Duration::from_secs(3600), true),
+        &"x".repeat(assistant::mail_filter::MAX_BODY_CHARS + 1),
+    );
+    write_mail(
+        &mail,
+        "m-ok",
+        &at(Duration::from_secs(1800), true),
+        "Bonjour",
+    );
+    let target = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+            "answers": {"steers_an_assistant": {"type": "noul", "noul": 0.0}}
+        })))
+        .mount(&target)
+        .await;
+    let endpoint = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(wiremock::ResponseTemplate::new(307).insert_header(
+            "location",
+            format!("{}/v1/systemone", target.uri()).as_str(),
+        ))
+        .mount(&endpoint)
+        .await;
+    let clock = Arc::new(HandClock::new(morning()));
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let intake = filtered_intake(&engine, dir.path(), &mail, &endpoint.uri());
+    let report = intake.poll_once().await.unwrap();
+    assert!(report.filter_failed, "{report:?}");
+    assert_eq!((report.screened, report.awaiting), (1, 1));
+    assert_eq!(
+        endpoint.received_requests().await.unwrap().len(),
+        1,
+        "one call: m-ok"
+    );
+    assert!(
+        target.received_requests().await.unwrap().is_empty(),
+        "never followed"
+    );
+    let (_, shown) = owner_call(
+        &engine,
+        dir.path(),
+        &intake,
+        "GET",
+        "/api/v1/mail/intake",
+        false,
+    )
+    .await;
+    assert_eq!(
+        shown["last_error"],
+        "mail filter: the decision model is unavailable"
+    );
+    let (_, listed) = owner_call(
+        &engine,
+        dir.path(),
+        &intake,
+        "GET",
+        "/api/v1/mail/quarantine",
+        false,
+    )
+    .await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(
+        listed["items"][0]["reason"],
+        assistant::mail_filter::TOO_LONG
     );
 }

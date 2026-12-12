@@ -896,9 +896,9 @@ the later 0.6 scope, not this contract.
 - A persona's `bash` and `fetch` (`personas::OUTSIDE_TOOLS`, groups `shell` and `web`, by name
   only) are the harness's own tools: `grants.rs` lets them through only with the owner present,
   where nav's permission flow decides unchanged; the owner's answer route accepts Allow once or
-  Reject for their cards, and
-  `PersonaHooks` sets `ToolContext::process_env` to `mcp::config::base_env()` so a command never
-  inherits the assistant's credentials. Shipped skills per persona (`persona_host::shipped_skills`,
+  Reject for their cards, and `PersonaHooks` replaces an installed `bash` with
+  `tools::bash::BashWithEnv` over `mcp::config::base_env()` so a command never inherits the
+  assistant's credentials. Shipped skills per persona (`persona_host::shipped_skills`,
   `python` with `bash`) are synced at start and on each definition save.
 
 - The Coordinator's introspection tools (`personas_list`, `models_list`, `mcp_servers`) live in

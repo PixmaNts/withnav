@@ -451,7 +451,6 @@ mod tests {
 
     fn cx(root: &Path) -> ToolContext {
         ToolContext {
-            process_env: None,
             secrets: None,
             binding: None,
             workspace: root.to_path_buf(),
@@ -649,7 +648,6 @@ mod tests {
         touch(&ws, "a.txt");
         touch(&skills, "s/SKILL.md");
         let cx = ToolContext {
-            process_env: None,
             secrets: None,
             binding: None,
             workspace: ws.clone(),

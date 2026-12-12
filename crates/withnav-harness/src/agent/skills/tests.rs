@@ -889,7 +889,6 @@ fn context(fx: &Fixture) -> (Registry, ToolContext) {
     (
         Registry::new(),
         ToolContext {
-            process_env: None,
             secrets: None,
             binding: None,
             workspace: fx.ws.clone(),

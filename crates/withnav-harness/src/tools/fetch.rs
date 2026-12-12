@@ -997,7 +997,6 @@ mod tests {
 
     fn cx() -> ToolContext {
         ToolContext {
-            process_env: None,
             secrets: None,
             binding: None,
             workspace: PathBuf::from("."),

@@ -86,7 +86,6 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
         let cx = ToolContext {
-            process_env: None,
             secrets: None,
             binding: None,
             workspace: std::env::temp_dir(),

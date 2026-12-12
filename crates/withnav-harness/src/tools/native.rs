@@ -572,7 +572,6 @@ mod tests {
 
     fn ctx(root: &Path) -> ToolContext {
         ToolContext {
-            process_env: None,
             secrets: None,
             binding: None,
             workspace: root.to_path_buf(),

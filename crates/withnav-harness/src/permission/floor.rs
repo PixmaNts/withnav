@@ -1223,7 +1223,6 @@ mod tests {
             .to_string()
             .replace('\\', "/");
         let cx = crate::tools::ToolContext {
-            process_env: None,
             secrets: None,
             binding: None,
             workspace: f.cx.workspace.clone(),

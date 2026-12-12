@@ -548,9 +548,6 @@ impl SessionHooks for PersonaHooks {
 
     fn configure_session_actor(&self, session: &StartedSession, actor: &mut AgentActor) {
         actor.tool_context.writable_roots = vec![self.root.clone()];
-        // A command the persona runs gets the host's path, home, temporary folder and locale,
-        // never the rest of its environment, where the assistant's own credentials are.
-        actor.tool_context.process_env = Some(Arc::new(withnav_harness::mcp::config::base_env()));
         actor.scratch_roots.clear();
         actor.permission_dirs.temp.clear();
         if let Some(engine) = &self.engine {
@@ -558,6 +555,16 @@ impl SessionHooks for PersonaHooks {
         }
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
+        }
+        // A command the persona runs gets the host's path, home, temporary folder and locale,
+        // never the rest of its environment, where the assistant's own credentials are. Only a
+        // registry that already holds bash (granted, not read-only) gets it, under the same name.
+        if actor.registry.get("bash").is_some() {
+            actor
+                .registry
+                .register(Box::new(withnav_harness::tools::bash::BashWithEnv::new(
+                    withnav_harness::mcp::config::base_env(),
+                )));
         }
     }
 }

@@ -267,10 +267,6 @@ pub struct ToolContext {
     /// The Captain's secrets this conversation may hand to the processes it starts
     /// (`bash`), and hides from its model. `None` outside a session.
     pub secrets: Option<crate::secrets::SecretAccess>,
-    /// The whole environment a process this session starts (`bash`) gets, before the
-    /// Captain's secrets; `None` inherits the host's own. A host whose process holds its own
-    /// credentials in its environment sets it so no command reads them.
-    pub process_env: Option<std::sync::Arc<std::collections::BTreeMap<String, String>>>,
 }
 
 #[derive(Clone)]
@@ -590,7 +586,6 @@ mod tests {
 
     fn ctx(root: &Path) -> ToolContext {
         ToolContext {
-            process_env: None,
             secrets: None,
             binding: None,
             workspace: root.to_path_buf(),

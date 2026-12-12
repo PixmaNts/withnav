@@ -215,7 +215,6 @@ mod tests {
         );
         assert!(path_within(&target, &short));
         let cx = crate::tools::ToolContext {
-            process_env: None,
             secrets: None,
             workspace: short.clone(),
             writable_roots: vec![short.clone()],
@@ -359,7 +358,6 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let current = drive_root(workspace.path()).unwrap();
         let cx = crate::tools::ToolContext {
-            process_env: None,
             secrets: None,
             binding: None,
             workspace: workspace.path().to_path_buf(),

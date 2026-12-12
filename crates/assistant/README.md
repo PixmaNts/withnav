@@ -142,6 +142,13 @@ The clock supplies no business data. `now` refers to the scheduled instant, not 
 catch-up. A step can fetch data through an approved MCP tool. See the
 [clock trigger](assets/skills/workflow-authoring/SKILL.md#schedule-one-run) for the format.
 
+To start a workflow when you finish a task, ask the Coordinator to bind it to that task's
+current revision. After approval, use **Terminer** or move the task from **À faire** to **Fait**.
+The task update and the queued run are saved together. The workflow runs in the background
+without receiving the task's contents. An intervening edit makes the trigger stale, and reopening
+the task does not rearm it. Unlike a clock start, a completion missed while the workflow is
+disabled or the persona paused is not replayed.
+
 The Coordinator can propose a conditional workflow. For example, ask it to create an owner task
 only when the note text equals `urgent`, and record the result and reference for every note.
 The `if` expression runs without a model call. Only the selected branch runs, followed by any

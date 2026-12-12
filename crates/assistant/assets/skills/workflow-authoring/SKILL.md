@@ -15,6 +15,7 @@ Ask concise grouped questions, then follow up only on what is still unclear:
    - `owner.note@1`: one note the owner writes and asks you to send to one named workflow (`workflow_run_note`, see below). Its payload has `reference` (the owner's reference for the note, 1 to 80 characters) and `text` (one line, 1 to 200 characters).
 
    - `clock.once@1`: one automatic start at a specified instant, with no business payload. See **Schedule one run** below.
+   - `kanban.owner_done@1`: one start when the owner marks a specific task done at the agreed revision. See **Wait for the owner to finish a task** below.
 
    In a demo home there are two more:
    - `demo.invoice@1`: a synthetic sample invoice the owner sends from the Workflows screen. Its payload has `reference`, `supplier`, `amount_cents` (integer), `issued_on` (`YYYY-MM-DD`), `subject` (one line: "Facture <reference> — <supplier>, <amount> €") and `synthetic` (true).
@@ -106,6 +107,22 @@ For example, to create a task only when the note text is exactly `urgent`, repla
   ]
 }
 ```
+
+## Wait for the owner to finish a task
+
+Read the ordinary `todo` task with `tasks_read`. If several tasks match, ask the owner which
+one. Use the returned id and current revision, not the revision it will have after completion.
+For example, replace both values in this single subscription:
+`"subscribe":[{"event":"kanban.owner_done@1","task_id":"example","revision":2}]`.
+
+Explain the one-time trigger before proposing. Only the owner moving this task from `todo` to
+`done` fires it, either by marking it done or moving it on the board. Any intervening edit
+invalidates the binding. Reopening does not rearm it. If the workflow is disabled or its persona
+paused at completion, that opportunity is lost. There is no separate cancellation control.
+
+The trigger confers no task-reading rights. Use `now` for the transition time. There is no
+`event.payload`; keep task contents out of the definition. A `task` step is not supported on
+this trigger. Check `owner_done` with `workflows_read` and the result with `runs_read`.
 
 ## Schedule one run
 

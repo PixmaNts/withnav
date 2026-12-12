@@ -171,6 +171,14 @@ success. The run's `occurred_at` is the scheduled instant in UTC. A clock event 
 business payload and is admitted at most once per workflow version. There is no route to
 trigger it manually. The approval card expires no later than the scheduled millisecond.
 
+For `kanban.owner_done@1`, list and detail include `owner_done` with `task_id`, `revision`
+(before completion) and `state`. `pending` means the ordinary task is still `todo` at that
+revision. `started` adds `run_id` and `run_state`. `stale` means the task changed without
+starting this workflow. It will not catch up or rearm. Only an owner `POST .../done` or
+`PATCH` from `todo` to `done` can trigger the run. Each eligible workflow gets one queued
+run in the task transaction. If admission fails, the task update is rolled back too.
+The event carries no task contents. Reading the task still requires its own authorization.
+
 ```json
 {"id": "demo-releve-matin", "state": "enabled", "mode": "parallel", "active_version": 1,
   "subscriptions": [{"kind": "demo.reading", "version": 1}],

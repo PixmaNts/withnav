@@ -517,45 +517,20 @@ beside the filter; without it clean messages simply wait, delivered nowhere) nam
 on a literal loopback address, refused otherwise when `serve` starts; the same client as the
 filter's: no proxy, no redirect, no fallback. For each clean message read again with the content
 it was screened with, it sends one system instruction and the whole message, with no tool and no
-history, and takes only an exact JSON answer: `{"invoice": false}`, `{"invoice": true,
+history, and takes only one of two exact JSON answers: `{"invoice": false}` or `{"invoice": true,
 "reference", "issuer", "amount_cents", "due_on"}` (bounded: reference 60, issuer 80 characters,
-amount 1 cent to 1 000 000 €, a real date or null), or
-`{"receipt":{"reference":"F-1","issuer":"EDF","amount_cents":8200,"paid_on":"2026-12-09"}}`.
-A receipt must explicitly confirm payment in euros and provide the original invoice reference,
-its issuer, the paid amount and a real payment date. Unknown or duplicate keys are invalid.
-An invoice becomes one `mail.invoice@1` event
+amount 1 cent to 1 000 000 €, a real date or null). An invoice becomes one `mail.invoice@1` event
 (source `mail`, event id `mail-invoice:<message ref>`, time of reception, title built by the
 server, task label « facture reçue par mail »), admitted in the same transaction as the
 extraction record, the version-pinned runs of the approved, enabled workflows subscribed to that
-kind, and the cursor move; the runs are drained at once. A receipt follows the same path as
-`mail.receipt@1` with event ID `mail-receipt:<message ref>`. `{"invoice":false}` records no
+kind, and the cursor move; the runs are drained at once. A non-invoice is recorded with no
 event. An unavailable model, an empty, malformed or out-of-bounds answer is no extraction (never
 a non-invoice): the message and the ones after it stay awaiting, the health says
 `could_not_check` with `mail extractor: <fixed reason>`, and it is extracted again at the next
 poll. A message set aside, conflicting or too long is never extracted. Neither the answer nor
-the message is kept or logged; only the outcome and any bounded event fields are kept.
+the message is kept or logged; only the outcome (`invoice` with its event, or `not_invoice`).
 The health is `checked` (and `last_success_at` set) only once a poll was read, screened and
 extracted without failure.
-
-### Match payment receipts
-
-Propose and approve two named workflows separately (use your existing persona ID). For example:
-
-```json
-{"lang":1,"kind":"workflow","id":"wait-invoice-receipt","persona":"budget","mode":"parallel","sensitivity":"private","inputs":[],"subscribe":[{"event":"mail.invoice@1"}],"limits":{"allowance_s":60},"outputs":{},"steps":[{"id":"wait","task":{"create":{"assignee":"owner","title":"event.payload.title","category":"factures","data":{"reference":"event.payload.reference"},"receipt":"wait"}}}]}
-```
-
-```json
-{"lang":1,"kind":"workflow","id":"match-payment-receipt","persona":"budget","mode":"parallel","sensitivity":"private","inputs":[],"subscribe":[{"event":"mail.receipt@1"}],"limits":{"allowance_s":60},"outputs":{},"steps":[{"id":"match_receipt","task":{"create":{"assignee":"owner","title":"event.payload.title","category":"factures","data":{},"receipt":"match"}}}]}
-```
-
-The category must be the same. `wait` creates an automatic wait; manual waits and invoice
-workflows without this opt-in do not participate. `match` uses the event fields, never a subject
-or a model judgment about which task to close. It requires one exact reference, issuer, and
-amount match (case-sensitive after whitespace normalization). With zero or multiple matches it
-leaves invoices alone and creates an owner review. It does not pay a bill, verify bank settlement,
-or send mail. Configure one receipt matcher for this example: each approved subscription runs
-independently and may create its own review. Receipts admitted before approval are not replayed.
 
 The cursor moves only past messages finished (set aside, or extracted) before the first one not
 finished (awaiting the filter, or clean and awaiting extraction). No body is kept: the Thunderbird reader's window never

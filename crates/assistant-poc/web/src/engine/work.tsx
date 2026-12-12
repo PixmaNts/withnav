@@ -19,7 +19,6 @@ import { TimersPanel } from "./reminder-views"
 import { evidenceOf, isDelegated } from "./linked-work"
 import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
 import { nameOf } from "./persona"
-import { TaskReceipt, taskReceipt } from "./task-receipt"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskStopDialog } from "./task-stop"
 import { TaskWaitDialog } from "./task-wait"
@@ -376,7 +375,6 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const task = detail.task
   const can = editable(task)
   const held = manualWait(task)
-  const receipt = taskReceipt(task)
   const unavailable = busy || !!notice?.stale
   const currentStop = task.state === "running" && stopRequest && (stopRequest.phase === "verify" || stopRequest.revision === task.revision) ? stopRequest : null
   const stopReady = canStopTask(task) && !currentStop && !unavailable
@@ -494,7 +492,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           <section ref={next} tabIndex={-1} aria-labelledby="t-next" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
             <dl className="m-0 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 @max-[30rem]:grid-cols-1">
               <dt id="t-next" className="text-muted-foreground">Prochaine étape</dt><dd className="m-0 font-medium">{nextMove(task).who}</dd>
-              <dt className="text-muted-foreground">État</dt><dd className="m-0">{held ? "Attente manuelle" : receipt?.kind === "waiting" ? "Attente automatique" : task.state === "waiting" ? "Attente automatique : un reçu, une date ou une réponse." : STATE_HINT[task.state] ?? stateFr(task.state)}</dd>
+              <dt className="text-muted-foreground">État</dt><dd className="m-0">{held ? "Attente manuelle" : task.state === "waiting" ? "Attente automatique : un reçu, une date ou une réponse." : STATE_HINT[task.state] ?? stateFr(task.state)}</dd>
               {delegated && <><dt className="text-muted-foreground">Délégation</dt><dd className="m-0" data-section="delegation-note">Le Coordinateur a confié ce but à {partyFr(task.assignee)}, dont un tour a tourné dans sa propre conversation, sans vous. Une tâche simplement attribuée, elle, ne démarre aucun travail.</dd></>}
               {mission && (
                 <><dt className="text-muted-foreground">Mission</dt><dd className="m-0" data-section="mission-note">
@@ -504,7 +502,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
               )}
                {task.block_reason && task.state !== "cancelled" && <><dt className="text-muted-foreground">{task.state === "failure" ? "Échouée parce que" : "Bloquée parce que"}</dt><dd data-section="task-block-reason" className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
               {held ? <><dt className="text-muted-foreground">Motif de l’attente</dt><dd data-section="wait-reason" className="m-0 [overflow-wrap:anywhere]">{task.wait_reason}</dd></>
-                : receipt?.kind !== "waiting" && task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}
+                : task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}
               {task.wake_reason && <><dt className="text-muted-foreground">Réveillée par</dt><dd className="m-0 [overflow-wrap:anywhere]">{task.wake_reason}</dd></>}
               {task.expires_at && <><dt className="text-muted-foreground">Expire</dt><dd className="m-0">{dateTimeFr(task.expires_at)}, sans rappel</dd></>}
                {following && <><dt className="text-muted-foreground">Exécution</dt><dd className="m-0" data-section="task-turn-running" role={currentStop ? (currentStop.phase === "verify" ? "alert" : "status") : undefined}>{currentStop?.text ?? `${partyFr(task.assignee)} travaille en arrière-plan. Le résultat apparaîtra ici.`}</dd></>}
@@ -531,8 +529,6 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
               </p>
             )}
           </section>
-
-          {receipt && <TaskReceipt receipt={receipt} />}
 
           {can && editing && (
             <form aria-label="Modifier la tâche" className="flex flex-col gap-3.5 rounded-xl border bg-card p-4" onSubmit={(e) => { e.preventDefault(); void save() }}>

@@ -155,7 +155,6 @@ struct Reading {
     occurred: OffsetDateTime,
     triggering_time: i64,
     event: Option<value::Value>,
-    mail_kind: Option<String>,
 }
 
 impl Reading {
@@ -194,9 +193,6 @@ fn reading(context: &StepContext) -> Option<Reading> {
         occurred,
         triggering_time,
         event,
-        mail_kind: (context.source_id == crate::mail_events::SOURCE)
-            .then(|| kind.as_ref()?.get("id")?.as_str().map(str::to_owned))
-            .flatten(),
     })
 }
 
@@ -264,39 +260,13 @@ fn execute(
     let creator = Creator::Workflow {
         linked_persona: origin.persona.to_owned(),
     };
-    let action = create.get("receipt").and_then(Value::as_str);
-    let payload = || {
-        reading
-            .event
-            .as_ref()?
-            .to_json()
-            .ok()?
-            .get("payload")
-            .cloned()
-    };
-    let (state, waiting_for, receipt, evidence) = match (action, reading.mail_kind.as_deref()) {
-        (None, _) => (TaskState::Todo, None, None, vec![]),
-        (Some("wait"), Some(crate::mail_events::KIND)) => {
-            let fields = payload()?;
-            let evidence = format!("mail:{}", fields["message_ref"].as_str()?);
-            let waiting = json!({"receipt_reference": fields["reference"], "issuer": fields["issuer"],
-                "amount_cents": fields["amount_cents"].to_string()});
-            (TaskState::Waiting, Some(waiting), None, vec![evidence])
-        }
-        (Some("match"), Some(crate::mail_events::RECEIPT_KIND)) => {
-            let fields = payload()?;
-            let evidence = format!("mail:{}", fields["message_ref"].as_str()?);
-            (TaskState::Todo, None, Some(fields), vec![evidence])
-        }
-        _ => return None,
-    };
     let task = Task {
         id: task_id.clone(),
         title,
         description: format!("Créée par le workflow « {} ».", origin.workflow_id),
         kind: TaskKind::Task,
         category: category.trim().to_owned(),
-        state,
+        state: TaskState::Todo,
         assignee: Assignee::Owner,
         creator: creator.clone(),
         parent: None,
@@ -306,8 +276,8 @@ fn execute(
         data: Some(Value::Object(data)),
         source_label: origin.label.clone(),
         result: None,
-        evidence,
-        waiting_for,
+        evidence: vec![],
+        waiting_for: None,
         block_reason: None,
         wake_reason: None,
         lock: None,
@@ -324,7 +294,6 @@ fn execute(
         },
         // The title is computed from the event: outside text, whoever the creator is.
         external_text: true,
-        receipt,
     };
     Some((json!({"task_id": task_id}), vec![], Some(task)))
 }

@@ -16,8 +16,6 @@ use crate::store::demo::StoredDefinition;
 
 pub const KIND: &str = "mail.invoice";
 pub const KIND_VERSION: i64 = 1;
-pub const RECEIPT_KIND: &str = "mail.receipt";
-pub const RECEIPT_LABEL: &str = "reçu de paiement à vérifier";
 /// The source every mail event is admitted from.
 pub(crate) const SOURCE: &str = "mail";
 /// The label of every task made from such an invoice.
@@ -37,21 +35,6 @@ pub struct Invoice {
     pub amount_cents: i64,
     /// `YYYY-MM-DD`, when the invoice says.
     pub due_on: Option<String>,
-}
-
-/// A receipt explicitly confirming payment in euros against an invoice reference.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Receipt {
-    pub reference: String,
-    pub issuer: String,
-    pub amount_cents: i64,
-    pub paid_on: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ExtractedMail {
-    Invoice(Invoice),
-    Receipt(Receipt),
 }
 
 fn payload_schema() -> Value {
@@ -77,59 +60,6 @@ pub(crate) fn kind_definition() -> Result<StoredDefinition, String> {
         "server_built": true, "label": LABEL, "payload": payload_schema()
     });
     StoredDefinition::of(KIND, &value)
-}
-
-pub(crate) fn receipt_kind_definition() -> Result<StoredDefinition, String> {
-    let mut payload = payload_schema();
-    payload["required"][3] = json!("paid_on");
-    let properties = payload["properties"]
-        .as_object_mut()
-        .expect("object schema");
-    properties.remove("due_on");
-    properties.insert(
-        "paid_on".into(),
-        json!({"type":"string", "minLength":10, "maxLength":10}),
-    );
-    StoredDefinition::of(
-        RECEIPT_KIND,
-        &json!({
-            "lang": 1, "kind": "event_kind", "id": RECEIPT_KIND, "version": KIND_VERSION,
-            "server_built": true, "label": RECEIPT_LABEL, "payload": payload
-        }),
-    )
-}
-
-impl Receipt {
-    pub(crate) fn event(
-        &self,
-        message_ref: &str,
-        received_at: &str,
-    ) -> Result<Vec<u8>, Vec<Diagnostic>> {
-        let (Some(reference), Some(issuer)) = (
-            text(&self.reference, MAX_REFERENCE),
-            text(&self.issuer, MAX_ISSUER),
-        ) else {
-            return Err(vec![invalid(
-                "receipt",
-                "reference or issuer out of bounds".into(),
-            )]);
-        };
-        if !(1..=MAX_AMOUNT_CENTS).contains(&self.amount_cents)
-            || !Date::parse(&self.paid_on, &Iso8601::DATE)
-                .is_ok_and(|date| date.to_string() == self.paid_on && self.paid_on.len() == 10)
-        {
-            return Err(vec![invalid(
-                "receipt",
-                "invalid amount or payment date".into(),
-            )]);
-        }
-        Ok(json!({
-            "id": format!("mail-receipt:{message_ref}"), "kind": "mail.receipt@1", "occurred": received_at,
-            "payload": {"reference": reference, "issuer": issuer, "amount_cents": self.amount_cents,
-                        "paid_on": self.paid_on, "message_ref": message_ref,
-                        "title": format!("Reçu à vérifier — {reference}")}
-        }).to_string().into_bytes())
-    }
 }
 
 fn invalid(path: &str, message: String) -> Diagnostic {

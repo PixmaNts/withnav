@@ -241,7 +241,7 @@ async fn the_intake_records_each_message_once_and_moves_only_past_screened_mail(
     assert_eq!(shown["cursor_set"], false);
     assert_eq!(
         shown["counts"],
-        json!({"awaiting_filter": 2, "passed": 0, "set_aside": 0, "dismissed": 0, "conflicts": 0, "invoices": 0, "receipts": 0, "not_invoices": 0})
+        json!({"awaiting_filter": 2, "passed": 0, "set_aside": 0, "dismissed": 0, "conflicts": 0, "invoices": 0, "not_invoices": 0})
     );
 
     clock.advance(Duration::from_secs(60));
@@ -304,7 +304,7 @@ async fn the_intake_records_each_message_once_and_moves_only_past_screened_mail(
     assert_eq!(shown["cursor_set"], true, "past m-1, before m-2");
     assert_eq!(
         shown["counts"],
-        json!({"awaiting_filter": 1, "passed": 0, "set_aside": 1, "dismissed": 0, "conflicts": 1, "invoices": 0, "receipts": 0, "not_invoices": 0})
+        json!({"awaiting_filter": 1, "passed": 0, "set_aside": 1, "dismissed": 0, "conflicts": 1, "invoices": 0, "not_invoices": 0})
     );
     let after = intake.poll_once().await.unwrap();
     assert_eq!(
@@ -561,7 +561,7 @@ async fn the_thunderbird_window_waits_for_unscreened_mail() {
     );
     assert_eq!(
         shown["counts"],
-        json!({"awaiting_filter": 1, "passed": 0, "set_aside": 2, "dismissed": 0, "conflicts": 1, "invoices": 0, "receipts": 0, "not_invoices": 0})
+        json!({"awaiting_filter": 1, "passed": 0, "set_aside": 2, "dismissed": 0, "conflicts": 1, "invoices": 0, "not_invoices": 0})
     );
     clock.advance(Duration::from_secs(5 * 86_400));
     let fifth = intake.poll_once().await.unwrap();
@@ -750,18 +750,6 @@ async fn owner_call(
     path: &str,
     bearer: bool,
 ) -> (StatusCode, Value) {
-    owner_request(engine, dir, intake, method, path, bearer, None).await
-}
-
-async fn owner_request(
-    engine: &Engine,
-    dir: &Path,
-    intake: &MailIntake,
-    method: &str,
-    path: &str,
-    bearer: bool,
-    choice: Option<(u64, Value)>,
-) -> (StatusCode, Value) {
     let config = HostConfig {
         listen: "127.0.0.1:8711".parse().unwrap(),
         public_origin: None,
@@ -808,13 +796,10 @@ async fn owner_request(
             .header("x-assistant-request", "1")
             .header("origin", ORIGIN)
     };
-    let body = if let Some((revision, body)) = choice {
-        request = request.header(header::IF_MATCH, format!("\"{revision}\""));
-        Body::from(body.to_string())
-    } else {
-        Body::empty()
-    };
-    let response = app.oneshot(request.body(body).unwrap()).await.unwrap();
+    let response = app
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
@@ -912,7 +897,7 @@ async fn the_filter_screens_mail_with_a_local_decision_model() {
     );
     assert_eq!(
         shown["counts"],
-        json!({"awaiting_filter": 0, "passed": 1, "set_aside": 1, "dismissed": 0, "conflicts": 0, "invoices": 0, "receipts": 0, "not_invoices": 0})
+        json!({"awaiting_filter": 0, "passed": 1, "set_aside": 1, "dismissed": 0, "conflicts": 0, "invoices": 0, "not_invoices": 0})
     );
     let requests = endpoint.received_requests().await.unwrap();
     assert_eq!(requests.len(), failed_calls + 2);
@@ -1161,13 +1146,7 @@ async fn extraction_endpoint(mode: Arc<Mutex<Extract>>) -> wiremock::MockServer 
                 Extract::Empty => reply(""),
                 Extract::Malformed => reply("Here is the invoice: F-1"),
                 Extract::Answer => {
-                    if body.to_string().contains("Receipt invalid date") {
-                        reply(r#"{"receipt":{"reference":"F-1","issuer":"EDF","amount_cents":8200,"paid_on":"2026-02-30"}}"#)
-                    } else if body.to_string().contains("Receipt wrong amount") {
-                        reply(r#"{"receipt":{"reference":"F-1","issuer":"EDF","amount_cents":8100,"paid_on":"2026-12-09"}}"#)
-                    } else if body.to_string().contains("Receipt sample") {
-                        reply(r#"{"receipt":{"reference":"F-1","issuer":"EDF","amount_cents":8200,"paid_on":"2026-12-09"}}"#)
-                    } else if body.to_string().contains("Facture F-1") {
+                    if body.to_string().contains("Facture F-1") {
                         reply(r#"{"invoice": true, "reference": "F-1", "issuer": "EDF", "amount_cents": 8200, "due_on": "2026-12-20"}"#)
                     } else {
                         reply(r#"{"invoice": false}"#)
@@ -1239,325 +1218,6 @@ fn task_workflow(id: &str, kind: &str, title: &str) -> Value {
            "steps": [{"id": "task", "task": {"create": {
                "assignee": "owner", "title": title, "category": "factures",
                "data": {"reference": "event.payload.reference"}}}}]})
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn approved_receipt_workflows_match_exactly_or_create_one_review() {
-    let dir = tempfile::tempdir().unwrap();
-    let mail = dir.path().join("mailbox");
-    std::fs::create_dir(&mail).unwrap();
-    let clock = Arc::new(HandClock::new(morning()));
-    let path = dir.path().join("engine.db");
-    let engine = open(&path, &clock);
-    engine.set_personas(["budget"]);
-    let mut wait = task_workflow("wait-invoice", "mail.invoice@1", "event.payload.title");
-    wait["steps"][0]["task"]["create"]["receipt"] = json!("wait");
-    approve(&engine, wait).await;
-    approve(
-        &engine,
-        task_workflow("ordinary-invoice", "mail.invoice@1", "event.payload.title"),
-    )
-    .await;
-    let mut receipt = task_workflow("match-receipt", "mail.receipt@1", "event.payload.title");
-    receipt["steps"][0]["task"]["create"]["receipt"] = json!("match");
-    let mut wrong = receipt.clone();
-    wrong["subscribe"][0]["event"] = json!("mail.invoice@1");
-    let wrong = engine
-        .propose_workflow(serde_json::to_vec(&wrong).unwrap())
-        .await
-        .unwrap();
-    assert!(!matches!(
-        wrong,
-        assistant_engine::Proposal::Proposed { .. }
-    ));
-    let assistant_engine::Proposal::Proposed { card, .. } = engine
-        .propose_workflow(serde_json::to_vec(&receipt).unwrap())
-        .await
-        .unwrap()
-    else {
-        panic!("receipt workflow refused")
-    };
-    let filter = decision_endpoint(Arc::new(Mutex::new(Mode::Answer))).await;
-    let chat = extraction_endpoint(Arc::new(Mutex::new(Extract::Answer))).await;
-    let make_intake = |engine: &Engine| {
-        routed_config(engine, dir.path(), &mail, &filter.uri(), &chat.uri(), true)
-            .unwrap()
-            .unwrap()
-    };
-    let intake = make_intake(&engine);
-    let received = at(Duration::from_secs(3600), true);
-    let list = |engine: &Engine| {
-        engine
-            .tasks(&assistant_api::web::TaskQuery::default())
-            .unwrap()
-            .items
-    };
-    write_mail(&mail, "invoice-1", &received, "Facture F-1");
-    intake.poll_once().await.unwrap();
-    let tasks = list(&engine);
-    assert_eq!(tasks.len(), 2, "{tasks:?}");
-    let ordinary = tasks.iter().find(|t| t.state == "todo").unwrap();
-    let assistant_engine::Edit::Edited(manual) = engine
-        .edit_task_as_owner(
-            &ordinary.id,
-            ordinary.revision,
-            assistant_engine::TaskEdit {
-                state: Some("waiting".into()),
-                waiting_for: Some("F-1".into()),
-                ..Default::default()
-            },
-            morning(),
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("manual wait refused")
-    };
-    assert_eq!(manual.item.wait_reason.as_deref(), Some("F-1"));
-    let waiting = tasks.iter().find(|t| t.state == "waiting").unwrap();
-    let waiting_id = waiting.id.clone();
-    assert!(waiting.wait_reason.is_none());
-    assert_eq!(tasks.iter().filter(|t| t.state == "todo").count(), 1);
-
-    write_mail(
-        &mail,
-        "unapproved-receipt",
-        &at(Duration::from_secs(3500), true),
-        "Receipt sample",
-    );
-    assert_eq!(intake.poll_once().await.unwrap().receipts, 1);
-    assert_eq!(
-        list(&engine)
-            .iter()
-            .filter(|t| t.state == "waiting")
-            .count(),
-        2
-    );
-    engine
-        .answer_card(
-            &card.id,
-            &card.binding,
-            "approve",
-            assistant_engine::cards::Surface::Web,
-        )
-        .await
-        .unwrap();
-    write_mail(
-        &mail,
-        "receipt-1",
-        &at(Duration::from_secs(3400), true),
-        "Receipt sample",
-    );
-    let report = intake.poll_once().await.unwrap();
-    let done = engine.task(&waiting_id).unwrap().unwrap();
-    let runs = engine
-        .runs(&assistant_api::web::RunQuery::default())
-        .unwrap();
-    assert_eq!(done.item.state, "done", "{done:?}; {report:?}; {runs:?}");
-    assert_eq!(
-        done.result.as_ref().unwrap()["receipt"]["paid_on"],
-        "2026-12-09"
-    );
-    assert_eq!(done.result.as_ref().unwrap()["receipt"]["reference"], "F-1");
-    assert_eq!(done.evidence.len(), 2);
-    assert!(done.waiting_for.is_none());
-    assert_eq!(
-        engine
-            .task(&ordinary.id)
-            .unwrap()
-            .unwrap()
-            .item
-            .wait_reason
-            .as_deref(),
-        Some("F-1")
-    );
-    assert_eq!(list(&engine).len(), 2);
-
-    for id in ["invoice-2", "invoice-3"] {
-        write_mail(
-            &mail,
-            id,
-            &at(Duration::from_secs(3300), true),
-            "Facture F-1",
-        );
-    }
-    intake.poll_once().await.unwrap();
-    write_mail(
-        &mail,
-        "ambiguous",
-        &at(Duration::from_secs(3200), true),
-        "Receipt sample",
-    );
-    write_mail(
-        &mail,
-        "mismatch",
-        &at(Duration::from_secs(3100), true),
-        "Receipt wrong amount",
-    );
-    intake.poll_once().await.unwrap();
-    let tasks = list(&engine);
-    assert_eq!(tasks.iter().filter(|t| t.state == "waiting").count(), 3);
-    let mut reasons: Vec<_> = tasks
-        .iter()
-        .filter(|t| t.source_label.as_deref() == Some("reçu de paiement à vérifier"))
-        .map(|t| {
-            engine.task(&t.id).unwrap().unwrap().data.unwrap()["reason"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .collect();
-    reasons.sort();
-    assert_eq!(reasons, ["ambiguous_match", "no_exact_match"]);
-    drop(intake);
-    engine.close();
-    let engine = open(&path, &clock);
-    let calls = chat.received_requests().await.unwrap().len();
-    make_intake(&engine).poll_once().await.unwrap();
-    assert_eq!(list(&engine), tasks);
-    assert_eq!(chat.received_requests().await.unwrap().len(), calls);
-    write_mail(
-        &mail,
-        "invalid-receipt",
-        &at(Duration::from_secs(3000), true),
-        "Receipt invalid date",
-    );
-    let intake = make_intake(&engine);
-    let pending = intake.poll_once().await.unwrap();
-    assert!(pending.extract_failed);
-    assert_eq!(pending.receipts, 0);
-    assert_eq!(list(&engine), tasks);
-
-    let review_path = |reason: &str| {
-        let id = tasks
-            .iter()
-            .find(|t| {
-                t.source_label.as_deref() == Some("reçu de paiement à vérifier")
-                    && engine.task(&t.id).unwrap().unwrap().data.unwrap()["reason"] == reason
-            })
-            .unwrap()
-            .id
-            .as_str();
-        format!("/api/v1/tasks/{id}/receipt-choices")
-    };
-    let review = review_path("ambiguous_match");
-    assert_eq!(
-        owner_call(&engine, dir.path(), &intake, "GET", &review, true)
-            .await
-            .0,
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        owner_call(
-            &engine,
-            dir.path(),
-            &intake,
-            "GET",
-            &review_path("no_exact_match"),
-            false
-        )
-        .await
-        .0,
-        StatusCode::CONFLICT
-    );
-    let (status, choices) = owner_call(&engine, dir.path(), &intake, "GET", &review, false).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(choices["truncated"], false);
-    let candidates = choices["candidates"].as_array().unwrap();
-    assert_eq!(candidates.len(), 2);
-    assert!(candidates[1]["received_at"].is_string());
-    let selection =
-        json!({"invoice_id":candidates[1]["id"],"invoice_revision":candidates[1]["revision"]});
-    let manual_choice =
-        json!({"invoice_id":manual.item.id,"invoice_revision":manual.item.revision});
-    assert_eq!(
-        owner_request(
-            &engine,
-            dir.path(),
-            &intake,
-            "POST",
-            &review,
-            false,
-            Some((0, manual_choice))
-        )
-        .await
-        .0,
-        StatusCode::CONFLICT
-    );
-    let stale = json!({"invoice_id":candidates[1]["id"],"invoice_revision":9});
-    for (bearer, input, expected) in [
-        (true, selection.clone(), StatusCode::FORBIDDEN),
-        (false, stale, StatusCode::PRECONDITION_FAILED),
-    ] {
-        assert_eq!(
-            owner_request(
-                &engine,
-                dir.path(),
-                &intake,
-                "POST",
-                &review,
-                bearer,
-                Some((0, input))
-            )
-            .await
-            .0,
-            expected
-        );
-    }
-    assert_eq!(
-        owner_request(
-            &engine,
-            dir.path(),
-            &intake,
-            "POST",
-            &review,
-            false,
-            Some((0, selection.clone()))
-        )
-        .await
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        owner_request(
-            &engine,
-            dir.path(),
-            &intake,
-            "POST",
-            &review,
-            false,
-            Some((0, selection))
-        )
-        .await
-        .0,
-        StatusCode::PRECONDITION_FAILED
-    );
-    drop(intake);
-    engine.close();
-    let engine = open(&path, &clock);
-    let candidate = |position: usize| {
-        engine
-            .task(candidates[position]["id"].as_str().unwrap())
-            .unwrap()
-            .unwrap()
-    };
-    assert_eq!(candidate(0).item.state, "waiting");
-    let done = candidate(1);
-    assert_eq!(done.item.state, "done");
-    assert_eq!(done.result.unwrap()["receipt"]["reference"], "F-1");
-    assert!(done.waiting_for.is_none());
-    assert_eq!(done.evidence.len(), 2);
-    let review_id = review
-        .strip_prefix("/api/v1/tasks/")
-        .unwrap()
-        .strip_suffix("/receipt-choices")
-        .unwrap();
-    let resolved = engine.task(review_id).unwrap().unwrap();
-    assert_eq!(resolved.item.state, "done");
-    assert_eq!(
-        resolved.result.unwrap()["matched_task_id"],
-        candidates[1]["id"]
-    );
 }
 
 // Given an approved workflow subscribed to mail.invoice@1 and another to owner.note@1, a

@@ -128,7 +128,6 @@ pub struct PollReport {
     /// Clean messages extracted this poll, and those of them that were invoices (each one event).
     pub extracted: usize,
     pub invoices: usize,
-    pub receipts: usize,
     /// The extractor reached no answer for a message: it and the ones after it stay awaiting.
     pub extract_failed: bool,
 }
@@ -419,7 +418,6 @@ impl MailIntake {
         }
         let mut extracted = 0;
         let mut invoices = 0;
-        let mut receipts = 0;
         let mut extract_failed = false;
         if let (Some(extractor), false) = (&self.extractor, filter_failed) {
             let extracting = self
@@ -463,19 +461,12 @@ impl MailIntake {
                 {
                     Ok(assistant_engine::Extracted::Recorded { admission_id }) => {
                         extracted += 1;
-                        if admission_id.is_some() {
-                            match invoice {
-                                Some(assistant_engine::mail_events::ExtractedMail::Receipt(_)) => {
-                                    receipts += 1
-                                }
-                                _ => invoices += 1,
-                            }
-                        }
+                        invoices += usize::from(admission_id.is_some());
                     }
                     Ok(assistant_engine::Extracted::NotPending) => {}
                     Ok(assistant_engine::Extracted::Conflict) => {
                         failure = Some(FilterFailure(
-                            "a mail event of this message was admitted with other fields",
+                            "an invoice event of this message was admitted with other fields",
                         ));
                         break;
                     }
@@ -486,10 +477,10 @@ impl MailIntake {
                     Err(error) => return Err(error),
                 }
             }
-            if invoices + receipts > 0
+            if invoices > 0
                 && let Err(error) = self.engine.drain_runs().await
             {
-                tracing::error!(%error, "mail intake: draining mail runs failed; they stay queued");
+                tracing::error!(%error, "mail intake: draining the invoices' runs failed; they stay queued");
             }
             if let Some(FilterFailure(why)) = failure {
                 extract_failed = true;
@@ -517,7 +508,6 @@ impl MailIntake {
             filter_failed,
             extracted,
             invoices,
-            receipts,
             extract_failed,
         })
     }

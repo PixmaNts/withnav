@@ -112,30 +112,6 @@ when retaining a previous result) distinguishes `The model provider's quota is e
 `The model provider is rate limiting requests.`, and `The persona's turn failed.`. Missing or
 unrecognized failure details are generic. This does not change conversation traces or retry a turn.
 
-**Receipt matching.** Mail intake reports `counts.receipts` separately from `counts.invoices`
-and `counts.not_invoices` (no event). An approved receipt workflow closes only an exact,
-unique automatic invoice wait. The same task returns `result.receipt` with `reference`,
-`paid_on` and opaque `message_ref`; evidence gains `mail:<message_ref>`. No match or ambiguity
-creates an owner `todo` review labelled `reçu de paiement à vérifier`, with `data.reference`
-and `data.reason` (`no_exact_match`, `ambiguous_match` or `task_changed`). There is no payment
-or reply API in this flow. See README for two complete proposal examples.
-
-**Choose an invoice for an ambiguous receipt.** Both routes are Owner-only (a bearer gets
-`403 owner_only`). `GET /api/v1/tasks/{review_id}/receipt-choices` returns
-`{"review_revision":0,"candidates":[{"id":"…","revision":0,"title":"…","received_at":"…"}],"truncated":false}`.
-There are at most four live choices, ordered by task ID. `received_at` is the invoice email's
-receipt time, or `null` if unavailable. `truncated` means the search could not list every
-match. Do not select automatically, even if one choice remains.
-
-`POST` to the same URL with `If-Match: "<review_revision>"` and
-`{"invoice_id":"…","invoice_revision":0}` explicitly chooses a currently listed candidate.
-`204` commits both task updates; refresh them. The invoice gets `result.receipt` and the
-review gets `result.matched_task_id`. `412 task_changed` means either revision is stale;
-`409 receipt_choice_refused` means the review or candidate is no longer eligible, including
-edited reviews, no-match reviews, or receipts already used. `404 not_found` is an unknown
-review; `428 precondition_required` is a missing tag; `400 malformed` is an invalid tag or body.
-No raw mail is exposed and this does not verify bank settlement.
-
 **Manual task waits.** To put an ordinary `todo` task on hold or edit its manual wait, PATCH
 `{"state":"waiting","waiting_for":"Delivery confirmation"}`. The reason is trimmed and must be
 1–200 characters on one line, with no control characters. Supply it only with `state: "waiting"`.

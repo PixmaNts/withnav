@@ -198,7 +198,7 @@ fn engine_checks(value: &Value, catalogue: &Catalogue, personas: &[String]) -> V
         errors.push(diagnostic(
             "unsupported_task_source",
             "/subscribe",
-            "a workflow with a task step subscribes to exactly one approved server-built kind",
+            "a workflow with a task step subscribes to exactly one approved server-built kind (owner.note@1, or demo.invoice@1 in a demo home)",
         ));
     }
     errors

@@ -20,11 +20,12 @@
   },
   "$defs": {
     "subscription": {
-      "$comment": "`at` is the one instant a `clock.once@1` subscription wakes the workflow at, written in RFC 3339 with `Z` or an explicit offset. `task_id` and `revision` name the one task, at the revision it has before the owner finishes it, a `kanban.owner_done@1` subscription wakes the workflow for.",
+      "$comment": "`at` is the one instant a `clock.once@1` subscription wakes the workflow at, written in RFC 3339 with `Z` or an explicit offset. `task_id` and `revision` name the one task, at the revision it has before the owner finishes it, a `kanban.owner_done@1` subscription wakes the workflow for. `source` and `generation` name the one provisioned webhook source, at the credential generation it has when the owner approves, a `webhook.wake@1` subscription is woken by.",
       "type": "object", "additionalProperties": false, "required": ["event"],
       "properties": {
         "event": { "type": "string", "minLength": 1 }, "at": { "type": "string", "minLength": 1 },
-        "task_id": { "type": "string", "minLength": 1 }, "revision": { "type": "integer", "minimum": 0 }
+        "task_id": { "type": "string", "minLength": 1 }, "revision": { "type": "integer", "minimum": 0 },
+        "source": { "type": "string", "minLength": 1 }, "generation": { "type": "integer", "minimum": 1 }
       }
     },
     "limits": {

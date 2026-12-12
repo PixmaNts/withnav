@@ -161,6 +161,7 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
     errors.extend(declarations::check(&[], &projected, &[], &[], &catalogue));
     errors.extend(clock_subscription(&document));
     errors.extend(owner_done_subscription(&document));
+    errors.extend(webhook_subscription(&document));
     let initial_scope = event_scope(&subscriptions, context);
     let mut ids = HashSet::new();
     let mut writes = BTreeMap::new();
@@ -999,6 +1000,96 @@ fn owner_done_subscription(document: &Value) -> Vec<shape::Diagnostic> {
                 &path,
                 None,
                 "a workflow woken by the owner finishing a task has no other subscription",
+            ));
+        }
+    }
+    errors
+}
+
+/// The event kind a subscription names one provisioned webhook source for: a wake of the
+/// workflow, possibly many times, each time that source signals an event, with no data.
+pub const WEBHOOK_WAKE: &str = "webhook.wake@1";
+
+/// The longest source id a `webhook.wake@1` subscription names.
+pub const MAX_SOURCE_ID: usize = 64;
+
+/// The source and credential generation of `definition`'s `webhook.wake@1` subscription, when it
+/// has exactly that one subscription with both.
+pub fn webhook_binding(definition: &Value) -> Option<(String, i64)> {
+    let [subscription] = definition["subscribe"].as_array()?.as_slice() else {
+        return None;
+    };
+    if subscription["event"] != WEBHOOK_WAKE {
+        return None;
+    }
+    let source = subscription["source"]
+        .as_str()
+        .filter(|source| valid_source_id(source))?;
+    let generation = subscription["generation"]
+        .as_i64()
+        .filter(|generation| *generation >= 1)?;
+    Some((source.to_owned(), generation))
+}
+
+fn valid_source_id(source: &str) -> bool {
+    !source.is_empty()
+        && source.len() <= MAX_SOURCE_ID
+        && source
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// A `webhook.wake@1` subscription is the workflow's only one and names the provisioned source
+/// and the credential generation the owner approves; no other subscription names a source.
+/// Whether that source exists, is active at that generation and targets this workflow is the
+/// engine's check, made where it stores and activates the version.
+fn webhook_subscription(document: &Value) -> Vec<shape::Diagnostic> {
+    let mut errors = Vec::new();
+    let subscriptions = document["subscribe"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    for (i, subscription) in subscriptions.iter().enumerate() {
+        let path = format!("/subscribe/{i}");
+        if subscription["event"] != WEBHOOK_WAKE {
+            for key in ["source", "generation"] {
+                if subscription.get(key).is_some() {
+                    errors.push(diag(
+                        "unexpected_source",
+                        &ptr(&path, key),
+                        None,
+                        "only a webhook.wake@1 subscription names a source and its generation",
+                    ));
+                }
+            }
+            continue;
+        }
+        if !subscription["source"].as_str().is_some_and(valid_source_id) {
+            errors.push(diag(
+                "invalid_source_binding",
+                &ptr(&path, "source"),
+                None,
+                &format!(
+                    "a webhook.wake@1 subscription names one provisioned source by its id, 1 to {MAX_SOURCE_ID} letters, digits, '-', '_' or '.'"
+                ),
+            ));
+        }
+        if !subscription["generation"]
+            .as_i64()
+            .is_some_and(|generation| generation >= 1)
+        {
+            errors.push(diag(
+                "invalid_source_binding",
+                &ptr(&path, "generation"),
+                None,
+                "a webhook.wake@1 subscription names the source's credential generation, from 1",
+            ));
+        }
+        if subscriptions.len() != 1 {
+            errors.push(diag(
+                "source_binding_not_alone",
+                &path,
+                None,
+                "a workflow woken by a webhook source has no other subscription",
             ));
         }
     }

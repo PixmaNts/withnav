@@ -841,3 +841,57 @@ fn an_agent_step_is_one_bounded_tool_free_turn_whose_answer_later_steps_read() {
         );
     }
 }
+
+#[test]
+fn a_webhook_subscription_names_one_source_at_one_generation_alone() {
+    let mut context = context();
+    context.approved_kinds = &["webhook.wake@1", "mail.received@1"];
+    let steps = r#"[{"id":"a","output":{"x":"True"}}]"#;
+    let outputs = r#"{"x":{"type":"boolean"}}"#;
+    let codes = |subscriptions: &str| -> Vec<(String, String)> {
+        validate(&document(steps, outputs, subscriptions), &context)
+            .into_iter()
+            .map(|d| (d.code.to_owned(), d.path))
+            .collect()
+    };
+    let bound = r#"[{"event":"webhook.wake@1","source":"webhook","generation":2}]"#;
+    assert!(codes(bound).is_empty(), "{:?}", codes(bound));
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&document(steps, outputs, bound)).unwrap();
+    assert_eq!(webhook_binding(&parsed), Some(("webhook".into(), 2)));
+    for (subscriptions, code, path) in [
+        (
+            r#"[{"event":"webhook.wake@1"}]"#,
+            "invalid_source_binding",
+            "/subscribe/0/source",
+        ),
+        (
+            r#"[{"event":"webhook.wake@1","source":"webhook","generation":0}]"#,
+            "schema",
+            "/subscribe/0/generation",
+        ),
+        (
+            r#"[{"event":"webhook.wake@1","source":"a b","generation":1}]"#,
+            "invalid_source_binding",
+            "/subscribe/0/source",
+        ),
+        (
+            r#"[{"event":"webhook.wake@1","source":"webhook","generation":1},{"event":"mail.received@1"}]"#,
+            "source_binding_not_alone",
+            "/subscribe/0",
+        ),
+        (
+            r#"[{"event":"mail.received@1","source":"webhook"}]"#,
+            "unexpected_source",
+            "/subscribe/0/source",
+        ),
+    ] {
+        assert!(
+            codes(subscriptions)
+                .iter()
+                .any(|(c, p)| c == code && p == path),
+            "{subscriptions}: {:?}",
+            codes(subscriptions)
+        );
+    }
+}

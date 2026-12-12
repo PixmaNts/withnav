@@ -926,10 +926,6 @@ fn clock_subscription(document: &Value) -> Vec<shape::Diagnostic> {
 /// finishes that task, to do at the revision named, by marking it done.
 pub const KANBAN_OWNER_DONE: &str = "kanban.owner_done@1";
 
-/// The longest task id a `kanban.owner_done@1` subscription names; the engine's ids are far
-/// shorter, so a longer one is a mistake, never a task.
-pub const MAX_TASK_ID: usize = 128;
-
 /// The task and the revision it has before the owner finishes it, of `definition`'s
 /// `kanban.owner_done@1` subscription, when it has exactly that one subscription with both.
 pub fn owner_done_binding(definition: &Value) -> Option<(String, u64)> {
@@ -948,8 +944,11 @@ pub fn owner_done_binding(definition: &Value) -> Option<(String, u64)> {
     Some((task.to_owned(), revision))
 }
 
+/// A task id as the engine writes them: never empty, never a control character. No length cap
+/// beyond the definition's own: a task a workflow step created is named after its run, workflow
+/// and step (`run:event:<n>:<workflow>:<step>:<iteration>`), which have none either.
 fn valid_task_id(task: &str) -> bool {
-    !task.is_empty() && task.len() <= MAX_TASK_ID && !task.chars().any(char::is_control)
+    !task.is_empty() && !task.chars().any(char::is_control)
 }
 
 /// A `kanban.owner_done@1` subscription is the workflow's only one and names its task and the
@@ -980,9 +979,7 @@ fn owner_done_subscription(document: &Value) -> Vec<shape::Diagnostic> {
                 "invalid_task_binding",
                 &ptr(&path, "task_id"),
                 None,
-                &format!(
-                    "a kanban.owner_done@1 subscription names one task by its id, 1 to {MAX_TASK_ID} bytes"
-                ),
+                "a kanban.owner_done@1 subscription names one task by its id, without control characters",
             ));
         }
         if !subscription["revision"]

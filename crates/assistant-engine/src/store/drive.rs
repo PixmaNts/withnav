@@ -44,3 +44,17 @@ impl Store {
         })
     }
 }
+
+impl Store {
+    /// The results `run_id`'s committed steps recorded, as `(node id, result JSON)`, in commit
+    /// order. A result cleared by retention is left out.
+    pub(crate) fn node_results(&self, run_id: String) -> Result<Vec<(String, String)>, StoreError> {
+        self.read(move |tx| {
+            tx.prepare(
+                "SELECT node_id, result FROM node_result WHERE run_id=?1 AND result IS NOT NULL ORDER BY rowid",
+            )?
+            .query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+        })
+    }
+}

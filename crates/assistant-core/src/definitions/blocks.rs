@@ -1,11 +1,16 @@
 //! A workflow's nested blocks as the engine walks them: the arms of a step, every step at any
-//! depth, and where a step sits in execution order.
+//! depth, where a step sits in execution order, and the typed result later steps read under a
+//! step's id.
 //!
 //! A workflow is a sequence of steps; an `if` step holds two blocks, `then` and `else`. Step ids
 //! are unique across the whole definition (the validator refuses duplicates), so a run's position
 //! is one step id: what runs after it is computed from the tree, never stored.
 
-use serde_json::Value;
+use std::collections::BTreeMap;
+
+use serde_json::{Map, Value};
+
+use crate::n0::{check, schema, syntax::KEYWORDS};
 
 /// The branch an `if` step takes for its condition's value.
 pub fn branch(condition: bool) -> &'static str {
@@ -31,6 +36,42 @@ pub fn all(block: &Value) -> Vec<&Value> {
         }
     }
     found
+}
+
+/// Whether a step's id can name its result in an expression: an identifier N0 gives no meaning
+/// of its own. A step named like a keyword or a built-in (`now`, `len`, `dates`, ...) stays valid,
+/// but its result is not readable, so the built-in keeps its meaning in every workflow.
+pub fn readable(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
+        && bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
+        && !KEYWORDS.contains(&id)
+        && !check::RESERVED.contains(&id)
+}
+
+/// The type of `step`'s committed result as the steps after it read it under its id, or `None`
+/// when it has none to read. Only fields the engine itself writes are exposed:
+/// - a `task` step: `task_id`, the id of the task it created;
+/// - an `if` step: `condition`, the value it took;
+/// - an `output` step: each output it wrote, typed from the declared output schema.
+pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema::Type> {
+    if !readable(step.get("id")?.as_str()?) {
+        return None;
+    }
+    let fields = if step.get("task").is_some() {
+        BTreeMap::from([("task_id".to_owned(), schema::Type::Str)])
+    } else if step.get("if").is_some() {
+        BTreeMap::from([("condition".to_owned(), schema::Type::Bool)])
+    } else {
+        step.get("output")?
+            .as_object()?
+            .keys()
+            .map(|name| Some((name.clone(), schema::from_schema(outputs.get(name)?).ok()?)))
+            .collect::<Option<BTreeMap<_, _>>>()?
+    };
+    Some(schema::Type::Object(fields))
 }
 
 /// The id of `block`'s first step, if it has one.

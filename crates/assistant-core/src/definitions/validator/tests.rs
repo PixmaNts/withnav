@@ -533,3 +533,132 @@ fn an_invalid_if_step_is_refused_at_its_path() {
         );
     }
 }
+
+/// A task step `created`, an `if` on its id whose arms write `task_ref`, then `confirm` reading
+/// the condition; `edit` rewrites one expression by JSON pointer before the document is built.
+fn reuse_document(edit: Option<(&str, &str)>) -> Vec<u8> {
+    let mut steps = serde_json::json!([
+        {"id": "created", "task": {"create": {"assignee": "owner",
+            "title": "event.payload.reference", "category": "c", "data": {}}}},
+        {"id": "check", "if": "created.task_id.startswith('run:') and created.task_id != ''",
+         "then": [{"id": "record", "output": {"task_ref": "created.task_id"}},
+                  {"id": "inner", "output": {"inside": "record.task_ref == created.task_id and check.condition"}}],
+         "else": [{"id": "none", "output": {"task_ref": "''", "inside": "not check.condition"}}]},
+        {"id": "confirm", "output": {"confirmed": "check.condition"}}
+    ]);
+    if let Some((pointer, expression)) = edit {
+        *steps.pointer_mut(pointer).unwrap() = serde_json::json!(expression);
+    }
+    document(
+        &steps.to_string(),
+        r#"{"task_ref":{"type":"string"},"inside":{"type":"boolean"},"confirmed":{"type":"boolean"}}"#,
+        INVOICE,
+    )
+}
+
+// Given an engine that runs `task`, `if` and `output` steps
+// When later steps read a task's `task_id`, an `if`'s `condition` (inside its arms and after the
+//   join) and an earlier output of the same arm
+// Then the workflow validates
+#[test]
+fn later_steps_read_committed_results_by_step_id() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    assert_eq!(
+        validate(&reuse_document(None), &branch_context(&schemas)),
+        vec![]
+    );
+}
+
+// Given the same workflow
+// When an expression reads a step before it runs, the step itself, a step of the other arm, an
+//   arm's step after the join, an unknown step, a field the result does not have, or a result
+//   with the wrong type
+// Then each is refused with its N0 code at the expression's path
+#[test]
+fn a_result_read_out_of_scope_or_with_a_wrong_field_or_type_is_refused() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = branch_context(&schemas);
+    for (pointer, expression, code, path) in [
+        (
+            "/0/task/create/title",
+            "confirm.confirmed",
+            "n0.unknown_name",
+            "/steps/0/task/create/title",
+        ),
+        ("/1/if", "check.condition", "n0.unknown_name", "/steps/1/if"),
+        (
+            "/1/else/0/output/task_ref",
+            "record.task_ref",
+            "n0.unknown_name",
+            "/steps/1/else/0/output/task_ref",
+        ),
+        (
+            "/2/output/confirmed",
+            "record.task_ref == ''",
+            "n0.unknown_name",
+            "/steps/2/output/confirmed",
+        ),
+        (
+            "/2/output/confirmed",
+            "missing.condition",
+            "n0.unknown_name",
+            "/steps/2/output/confirmed",
+        ),
+        (
+            "/1/if",
+            "created.id == ''",
+            "n0.unknown_field",
+            "/steps/1/if",
+        ),
+        (
+            "/2/output/confirmed",
+            "created.task_id > 3",
+            "n0.type",
+            "/steps/2/output/confirmed",
+        ),
+    ] {
+        let errors = validate(&reuse_document(Some((pointer, expression))), &ctx);
+        assert!(
+            errors.iter().any(|e| e.code == code && e.path == path),
+            "{expression} at {pointer}: {errors:?}"
+        );
+    }
+    let wrong = validate(
+        &reuse_document(Some(("/2/output/confirmed", "created.task_id"))),
+        &ctx,
+    );
+    assert!(
+        wrong
+            .iter()
+            .any(|e| e.code == "output_type_mismatch" && e.path == "/steps/2/output/confirmed"),
+        "{wrong:?}"
+    );
+}
+
+// Given steps named like N0 built-ins (`now`, `len`) or a keyword-like id
+// When later expressions use `now` and `len(...)`
+// Then they keep their built-in meaning: the workflow validates and the steps' results are not
+//   readable under those names
+#[test]
+fn a_step_named_like_a_built_in_leaves_the_built_in_alone() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let steps = r#"[{"id":"now","output":{"early":"dates.hour(now) < 12"}},
+        {"id":"len","output":{"size":"len(event.payload.reference)"}},
+        {"id":"after","output":{"late":"dates.hour(now) >= 12"}}]"#;
+    let outputs =
+        r#"{"early":{"type":"boolean"},"size":{"type":"integer"},"late":{"type":"boolean"}}"#;
+    assert_eq!(
+        validate(
+            &document(steps, outputs, INVOICE),
+            &branch_context(&schemas)
+        ),
+        vec![]
+    );
+    assert!(super::blocks::readable("created"));
+    for name in ["now", "len", "dates", "True", "if", "event2x", ""] {
+        assert_eq!(super::blocks::readable(name), name == "event2x", "{name}");
+    }
+}

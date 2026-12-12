@@ -300,3 +300,127 @@ async fn an_unsupported_branch_is_refused_before_any_card() {
             .is_empty()
     );
 }
+
+/// A workflow `id` on the owner's notes that creates a task, then reads its committed id: an `if`
+/// tests it and both arms write it (or nothing) to `task_ref`; after the join `confirmed` reads
+/// the condition the `if` committed.
+fn reuse_workflow(id: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"task_ref": {"type": "string"}, "confirmed": {"type": "boolean"}},
+        "steps": [
+            {"id": "created", "task": {"create": {
+                "assignee": "owner", "title": "event.payload.text", "category": "notes",
+                "data": {"reference": "event.payload.reference"}}}},
+            {"id": "check", "if": "created.task_id.startswith('run:')",
+             "then": [{"id": "record", "output": {"task_ref": "created.task_id"}}],
+             "else": [{"id": "none", "output": {"task_ref": "''"}}]},
+            {"id": "confirm", "output": {"confirmed": "check.condition"}}
+        ]
+    })
+}
+
+// Given an approved workflow whose `if` and outputs read the id of the task its first step created
+// When a note is sent
+// Then the condition is true on the real id, `task_ref` is exactly the created task's id and
+//   `confirmed` the committed condition
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn later_steps_read_the_committed_task_id() {
+    let (_dir, _clock, engine) = fresh();
+    propose(&engine, &reuse_workflow("suivi"), true).await;
+    let run = started(
+        engine
+            .run_owner_note("suivi", "S-1", "Relancer le devis")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    let [task] = <[_; 1]>::try_from(owner_tasks(&engine)).unwrap();
+    assert_eq!(task.id, format!("run:{}:created:0", run.run_id));
+    let (path, outputs) = route(&engine, &run.run_id);
+    assert_eq!(path, ["created", "check", "record", "confirm"]);
+    assert_eq!(
+        outputs,
+        [
+            ("task_ref".to_owned(), json!(task.id)),
+            ("confirmed".to_owned(), json!(true))
+        ]
+    );
+}
+
+// Given the same workflow and a note admitted, and a process that stops after the task step
+//   committed, before the `if` that reads its id
+// When the engine is closed and reopened after the claim's lease expired, and drains again
+// Then the same run reads the id from the committed result: one task, never created again, and
+//   `task_ref` is that task's id
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_run_reads_the_task_id_its_committed_step_recorded() {
+    let (dir, clock, engine) = fresh();
+    propose(&engine, &reuse_workflow("suivi"), true).await;
+    admit(&engine, &clock, "suivi", "S-2").await;
+    let stop = |_: &str, step: &str| step != "check";
+    assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
+    let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
+    assert_eq!(route(&engine, &run.id).0, ["created"]);
+    let [task] = <[_; 1]>::try_from(owner_tasks(&engine)).unwrap();
+    engine.close();
+
+    clock.advance(Duration::from_secs(90));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(
+        engine.run(&run.id).unwrap().unwrap().item.state,
+        "succeeded"
+    );
+    let (path, outputs) = route(&engine, &run.id);
+    assert_eq!(path, ["created", "check", "record", "confirm"]);
+    assert_eq!(outputs[0], ("task_ref".to_owned(), json!(task.id)));
+    assert_eq!(owner_tasks(&engine).len(), 1, "the task was created once");
+}
+
+// Given a fresh home
+// When a note workflow reads a step's result before it runs, from inside itself, from the other
+//   arm, after the join from inside an arm, a field the result does not have, or with the wrong
+//   type
+// Then each is refused before any card
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_read_out_of_scope_or_with_a_wrong_field_is_refused() {
+    let (_dir, _clock, engine) = fresh();
+    engine.install_owner_note().await.unwrap();
+    let edit = |pointer: &str, value: Value| {
+        let mut workflow = reuse_workflow("w");
+        *workflow.pointer_mut(pointer).unwrap() = value;
+        workflow
+    };
+    for workflow in [
+        edit("/steps/0/task/create/title", json!("check.condition")),
+        edit("/steps/1/if", json!("check.condition")),
+        edit("/steps/1/else/0/output/task_ref", json!("record.task_ref")),
+        edit("/steps/2/output/confirmed", json!("record.task_ref == ''")),
+        edit("/steps/1/if", json!("created.id == 'x'")),
+        edit("/steps/2/output/confirmed", json!("created.task_id")),
+    ] {
+        let Proposal::Invalid(errors) = engine
+            .propose_workflow(serde_json::to_vec(&workflow).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("accepted: {workflow}");
+        };
+        assert!(
+            errors.iter().any(|e| e.code.starts_with("n0.")
+                || e.code == "output_type_mismatch"
+                || e.code == "task_title_type"),
+            "{errors:?}"
+        );
+    }
+    assert!(
+        engine
+            .workflows(&assistant_api::web::WorkflowQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}

@@ -1,6 +1,8 @@
 //! Provisional document-level validation for the workflow schema's supported subset.
 
-use super::{declarations, expressions::N0Checker, references, schema_validation, scope, shape};
+use super::{
+    blocks, declarations, expressions::N0Checker, references, schema_validation, scope, shape,
+};
 use crate::n0::{schema, syntax};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -248,17 +250,41 @@ fn join(writes: &mut Writes, arms: &[Writes]) {
     }
 }
 
+/// Make `step`'s committed result readable by the steps after it, under its id, when it has a
+/// readable result and the name is free.
+fn expose(
+    visible: &mut scope::Scope,
+    step: &Value,
+    output_schemas: &serde_json::Map<String, Value>,
+) {
+    let id = step["id"].as_str().unwrap_or_default();
+    if let Some(result) = blocks::result_type(step, output_schemas)
+        && !visible.contains_key(id)
+    {
+        visible.insert(id.to_owned(), scope::Type::N0(result));
+    }
+}
+
+/// Check `block`'s steps in order. Each step reads what `outer` sees plus the results of the
+/// earlier steps of this block; what this block's steps expose ends with it, so a result written
+/// inside an arm is never readable after the branch.
 fn walk(
     block: &Value,
     path: &str,
-    walker: &Walker<'_>,
+    outer: &Walker<'_>,
     ids: &mut HashSet<String>,
     writes: &mut Writes,
     output_schemas: &serde_json::Map<String, Value>,
     errors: &mut Vec<shape::Diagnostic>,
 ) {
-    let context = walker.context;
+    let context = outer.context;
+    let mut visible = outer.scope.clone();
     for (index, step) in block.as_array().into_iter().flatten().enumerate() {
+        let walker = &Walker {
+            context,
+            checker: outer.checker,
+            scope: &visible,
+        };
         let location = ptr(path, &index.to_string());
         let id = step["id"].as_str().unwrap_or_default();
         for kind in ["output", "decide", "ask", "find_tasks", "task", "if"] {
@@ -455,13 +481,21 @@ fn walk(
             if let Err(d) = checked(walker, &expr) {
                 errors.push(d);
             }
+            // The condition's value is committed before either arm runs: both arms read it.
+            let mut inside = visible.clone();
+            expose(&mut inside, step, output_schemas);
+            let arms = Walker {
+                context,
+                checker: outer.checker,
+                scope: &inside,
+            };
             let mut arm_writes = Vec::new();
             for name in ["then", "else"] {
                 let mut arm = writes.clone();
                 walk(
                     &step[name],
                     &ptr(&location, name),
-                    walker,
+                    &arms,
                     ids,
                     &mut arm,
                     output_schemas,
@@ -471,6 +505,7 @@ fn walk(
             }
             join(writes, &arm_writes);
         }
+        expose(&mut visible, step, output_schemas);
     }
 }
 

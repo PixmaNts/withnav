@@ -157,20 +157,40 @@ enum Driven {
     Stopped,
 }
 
-/// What a step reads: `now` (the event time) and `event`, typed from its approved kind.
+/// What a step reads: `now` (the event time), `event`, typed from its approved kind, and the
+/// committed results of the run's earlier steps by step id.
 struct Reading {
     occurred: OffsetDateTime,
     triggering_time: i64,
     event: Option<value::Value>,
+    results: BTreeMap<String, value::Value>,
 }
 
 impl Reading {
     fn env(&self) -> eval::Env {
-        let mut values = BTreeMap::new();
+        let mut values = self.results.clone();
         if let Some(event) = &self.event {
             values.insert("event".to_owned(), event.clone());
         }
         eval::Env::new(values, self.occurred)
+    }
+
+    /// Record `node`'s committed `result`, typed as the definition declares its result; a step
+    /// without a readable result, or a result that does not decode, is left out, so an expression
+    /// reading it fails its step instead of reading something else.
+    fn record(&mut self, definition: &Value, node: &str, result: &Value) {
+        let Some(located) = blocks::locate(&definition["steps"], node) else {
+            return;
+        };
+        let outputs = definition["outputs"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        if let Some(ty) = blocks::result_type(located.step, &outputs)
+            && let Ok(value) = value::Value::from_json(result, &ty)
+        {
+            self.results.insert(node.to_owned(), value);
+        }
     }
 }
 
@@ -200,6 +220,7 @@ fn reading(context: &StepContext) -> Option<Reading> {
         occurred,
         triggering_time,
         event,
+        results: BTreeMap::new(),
     })
 }
 
@@ -353,7 +374,7 @@ async fn drive(
         let definition: Value = serde_json::from_str(&context.definition).ok()?;
         Some((definition, reading(context)?))
     });
-    let Some((context, (definition, reading))) = context.zip(parsed) else {
+    let Some((context, (definition, mut reading))) = context.zip(parsed) else {
         let at = position(&run)?;
         return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
     };
@@ -368,6 +389,13 @@ async fn drive(
         persona: definition["persona"].as_str().unwrap_or_default(),
         label,
     };
+    // A resumed run reads what its earlier steps committed, never a recomputation: a task step
+    // before the stop is not run again to learn its task's id.
+    for (node, result) in store.node_results(token.run_id().to_owned())? {
+        if let Ok(result) = serde_json::from_str::<Value>(&result) {
+            reading.record(&definition, &node, &result);
+        }
+    }
     let steps = &definition["steps"];
     loop {
         let at = position(&run)?;
@@ -424,7 +452,7 @@ async fn drive(
         )
         .await;
         match committed {
-            Ok(()) => {}
+            Ok(()) => reading.record(&definition, &at.next_node, &result),
             Err(RunError::StaleClaim) => return Ok(Driven::Lost),
             // The task was refused (already there, or against the task rules): the run kept its
             // position, which is read again under the fence before the run ends as failed.

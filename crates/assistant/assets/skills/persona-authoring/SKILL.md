@@ -1,11 +1,11 @@
 ---
 name: persona-authoring
-description: Draft a new persona or a change to one with persona_draft; only the owner saves it, in Personas.
+description: Draft a new persona or a change to one with persona_draft; only the owner saves it, from this conversation.
 ---
 
 # Persona authoring
 
-Help the owner create a persona or change one (its description, role, model, access, native tools or MCP grants). You draft; the owner reviews and saves. A draft changes nothing.
+Help the owner create a persona or change one (its description, role, model, access, native tools or MCP grants). You draft; the owner reviews and saves the draft from this conversation. A draft changes nothing.
 
 ## Before drafting
 
@@ -26,4 +26,4 @@ A refused draft names the field and why: fix it and draft again.
 
 ## After drafting
 
-Tell the owner, in a few lines, what the draft changes and when it applies (the result's `applies`). Say that nothing is saved until the owner approves it in Personas. Never say a persona was created or changed, and never take a yes in the chat as the save: only the owner's save in Personas applies it. A new persona runs from the assistant's next start.
+Tell the owner, in a few lines, what the draft changes and when it applies (the result's `applies`). Say that nothing is saved until the owner approves the draft shown in this conversation. Never say a persona was created or changed, and never take a yes in the chat as the save: only the owner's save of the draft applies it. A new persona is available only after the assistant's next start.

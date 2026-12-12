@@ -667,7 +667,14 @@ impl PersonaEditor {
         let model = match edit.model.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(model) => {
-                self.check_model(persona, model)
+                // A persona drafted or created here has no running root yet: its prospective one
+                // (the edit's, else the default) is only read, never created.
+                let workspace = self.core.roots.get(persona).cloned().unwrap_or_else(|| {
+                    edit.root
+                        .clone()
+                        .unwrap_or_else(|| self.core.dirs.persona_roots.join(persona.id()))
+                });
+                self.check_model(&workspace, model)
                     .map_err(|why| EditError::invalid("model", why))?;
                 Some(model)
             }
@@ -745,10 +752,9 @@ impl PersonaEditor {
 
     /// Why `model` cannot be a definition's model: it must name a chat model of the catalogue
     /// the persona's conversations read.
-    fn check_model(&self, persona: &Persona, model: &str) -> Result<(), String> {
+    fn check_model(&self, workspace: &Path, model: &str) -> Result<(), String> {
         use withnav_harness::settings::{AssignmentVariant, ModelAssignment};
         let config = &self.core.dirs.config_dir;
-        let workspace = &self.core.roots[persona];
         let models = self.core.dirs.models_path();
         let (catalog, _) =
             withnav_harness::provider::config::load_models(Some(&models), workspace, config)

@@ -2158,3 +2158,59 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
     );
     host.personas.close().await;
 }
+
+// Given the Coordinator granted introspection
+// When it drafts a new persona with an unknown model, then with a valid chat model, and the
+//   owner saves the valid draft and the host restarts
+// Then the unknown model is refused naming the model, nothing is written and the conversation
+//   goes on; the valid draft is saved once, and after the restart the new persona's
+//   conversation runs on that model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_drafted_persona_keeps_an_explicit_model() {
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    let mut coordinator = edit_of(&host.definition_of("coordinator").await);
+    set_group(&mut coordinator, "introspection", true, &[]);
+    host.save("coordinator", &coordinator).await;
+    let id = host.create("coordinator").await;
+    let draft = |model: &str| {
+        format!(
+            r#"call persona_draft {{"access": "full", "add_tools": ["read", "grep"], "create": true, "description": "Classe les notes de lecture", "model": "{model}", "persona": "bibliothecaire", "role": "Tu classes les notes de lecture et cites tes sources."}}"#
+        )
+    };
+    let refused = host.turn_all("coordinator", &id, &draft("mock/nope")).await;
+    let refused = tool_result(refused.last().unwrap());
+    assert!(refused.contains("model:"), "{refused}");
+    assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
+    assert!(!host.dirs.persona_roots.join("bibliothecaire").exists());
+
+    let drafted = host
+        .turn_all("coordinator", &id, &draft("mock/other-model"))
+        .await;
+    let drafted = tool_json(drafted.last().unwrap());
+    let save = &drafted["draft"]["save"];
+    assert_eq!(save["body"]["model"], "mock/other-model", "{drafted}");
+    assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
+    assert!(!host.dirs.persona_roots.join("bibliothecaire").exists());
+    let created = host
+        .owner("PUT", save["path"].as_str().unwrap(), &save["body"])
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+
+    let host = host.restart().await;
+    assert_eq!(
+        host.definition_of("bibliothecaire").await["model"]["configured"],
+        "mock/other-model"
+    );
+    let conversation = host.create("bibliothecaire").await;
+    let requests = host
+        .turn_all("bibliothecaire", &conversation, "Bonjour")
+        .await;
+    let (system, _, used) = request_parts(&requests[0]);
+    assert_eq!(used, "other-model");
+    assert!(
+        system.contains("Tu classes les notes de lecture"),
+        "{system}"
+    );
+    host.personas.close().await;
+}

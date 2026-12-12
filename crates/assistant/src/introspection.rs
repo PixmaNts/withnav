@@ -36,7 +36,7 @@ pub const MODELS_LIST: &str = "models_list";
 pub const MCP_SERVERS: &str = "mcp_servers";
 pub const PERSONA_DRAFT: &str = "persona_draft";
 /// The `introspection` group's tools. `persona_draft` writes nothing either: it checks a change
-/// to a persona and returns it for the owner to review and save in Personas.
+/// to a persona and returns it for the owner to review and save from the conversation.
 pub const TOOLS: [&str; 4] = [PERSONAS_LIST, MODELS_LIST, MCP_SERVERS, PERSONA_DRAFT];
 
 /// Where the Coordinator's hook finds the host once it is built: a weak reference, so the
@@ -341,7 +341,7 @@ async fn servers(host: &Arc<HostCore>) -> Value {
 fn draft_schema() -> Value {
     let names = json!({"type": "array", "items": {"type": "string"}});
     json!({
-        "description": "Draft a change to a persona, or a new persona, for the owner to review. Nothing is saved: the result is the exact change, checked as the owner's save checks it, which the owner approves or edits in Personas. Give only what the owner asked to change; every other setting (memory, folder, other grants, model) stays as it is. For a new persona give create: true, an id (lowercase letters, digits, - and _), a description and a role. Never say a persona was created or changed: say a draft waits for the owner in Personas.",
+        "description": "Draft a change to a persona, or a new persona, for the owner to review. Nothing is saved: the result is the exact change, checked as the owner's save checks it, which the owner reviews and saves from this conversation. Give only what the owner asked to change; every other setting (memory, folder, other grants, model) stays as it is. For a new persona give create: true, an id (lowercase letters, digits, - and _), a description and a role. Never say a persona was created or changed: say a draft waits for the owner's approval in this conversation; a new persona is available only after the assistant's next start.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -541,6 +541,6 @@ async fn draft(host: &Arc<HostCore>, args: Value) -> Result<Value, Refused> {
             },
         },
         "saved": false,
-        "next": "Nothing is saved. The owner reviews this draft in Personas and saves it; until then nothing changes.",
+        "next": "Nothing is saved. The owner reviews this draft in this conversation and saves it; until then nothing changes.",
     }))
 }

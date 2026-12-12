@@ -163,6 +163,14 @@ A workflow item: `id`, `state` (`enabled`, `disabled`, `invalid`), `mode`, `acti
 the definition's nested blocks: a `trigger` node (id `event`), one node per step named by its
 executor, and edges labelled with the branch they follow.
 
+For `clock.once@1`, both list and detail include `clock` with `at` (the approved RFC 3339
+timestamp, including its original offset) and `state`. `scheduled` means the instant is ahead;
+`due` means it has passed without a run yet, including during catch-up or while the workflow
+is disabled or the persona paused. `started` adds `run_id` and `run_state`; it does not imply
+success. The run's `occurred_at` is the scheduled instant in UTC. A clock event carries no
+business payload and is admitted at most once per workflow version. There is no route to
+trigger it manually. The approval card expires no later than the scheduled millisecond.
+
 ```json
 {"id": "demo-releve-matin", "state": "enabled", "mode": "parallel", "active_version": 1,
   "subscriptions": [{"kind": "demo.reading", "version": 1}],

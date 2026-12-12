@@ -14,6 +14,8 @@ Ask concise grouped questions, then follow up only on what is still unclear:
 1. **Trigger:** which event starts it? Read the workflows the engine already has with `workflows_read`. A workflow can only subscribe to an event kind the engine has approved. In every home:
    - `owner.note@1`: one note the owner writes and asks you to send to one named workflow (`workflow_run_note`, see below). Its payload has `reference` (the owner's reference for the note, 1 to 80 characters) and `text` (one line, 1 to 200 characters).
 
+   - `clock.once@1`: one automatic start at a specified instant, with no business payload. See **Schedule one run** below.
+
    In a demo home there are two more:
    - `demo.invoice@1`: a synthetic sample invoice the owner sends from the Workflows screen. Its payload has `reference`, `supplier`, `amount_cents` (integer), `issued_on` (`YYYY-MM-DD`), `subject` (one line: "Facture <reference> — <supplier>, <amount> €") and `synthetic` (true).
    - `demo.reading@1`: a demonstration meter reading, without a readable payload.
@@ -104,6 +106,21 @@ For example, to create a task only when the note text is exactly `urgent`, repla
   ]
 }
 ```
+
+## Schedule one run
+
+Confirm the date, time and UTC offset with the owner. Use a single subscription, for example
+`"subscribe":[{"event":"clock.once@1","at":"2027-01-12T08:00:00+01:00"}]`.
+Replace the example with the requested instant. Use RFC 3339 with `T` and `Z` or an explicit
+offset. The instant must be in the future, within 366 days, both at proposal and activation.
+Explain before proposing that the schedule cannot be cancelled separately after activation.
+It does not recur. A paused persona or disabled workflow postpones the start, not cancels it.
+
+The clock wakes only this workflow. Use `now` for the scheduled time even after downtime,
+for example `dates.hour(now)` in an integer output. There is no `event.payload`. Use an
+authorized MCP tool if the workflow needs data. Do not add a `task` step to a clock workflow
+or send it an owner note. Read `clock` in `workflows_read` and check the actual run with
+`runs_read` before reporting success. A missed instant is caught up once on return.
 
 ## Ask the workflow's persona for one answer
 

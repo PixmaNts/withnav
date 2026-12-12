@@ -49,9 +49,9 @@ assistant --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 
 - `serve` requires `ASSISTANT_TOKEN` (the read-only bearer, at least 32 visible ASCII
   characters) and serves the web app and the engine API on `data/engine.db`, creating or
-  upgrading it, until Ctrl-C or SIGTERM. At start it runs the demonstration runs a previous
-  server left queued or whose claim expired (there is no scheduler). See [`API.md`](API.md) for the routes, their classes
-  and the wire contract.
+  upgrading it, until Ctrl-C or SIGTERM. It recovers unfinished runs at startup and wakes
+  approved clock workflows while it serves. See [`API.md`](API.md) for the routes, their
+  classes and the wire contract.
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. It needs a home `serve` already created.
 - `seed-demo` writes three demonstration tasks (labelled `démo`) into the
@@ -123,14 +123,24 @@ by default; only in the owner's own conversations, through the permission flow, 
 allowing that one call): the note becomes one `owner.note@1` event with id
 `owner-note:<workflow>:<reference>`, admitted for that workflow alone (no other subscriber runs)
 if it is enabled at an active version, subscribed to the kind and its persona not paused, then
-driven at once by the engine's driver, which runs the owner's notes and the demonstration's
-events and no other source. The result is `{"outcome": "started"|"duplicate", "workflow",
+driven at once, independently of the clock worker. The result is `{"outcome": "started"|"duplicate", "workflow",
 "reference", "run_id", "run_state", "task_ids", "source": "owner.note@1"}`; the same workflow,
 reference and text again is a duplicate of the first run (across restarts: the event keeps its
 first time), the same reference with another text `note_conflict`, a workflow that takes no note
 `workflow_unavailable` with the reason, a field out of bounds `invalid_note`. The run is
 `GET /api/v1/runs/{run_id}`, its tasks `GET /api/v1/tasks/{id}`; a task's title and data from a
 note are outside text.
+
+For a single scheduled run, ask the Coordinator to propose a new workflow with a
+`clock.once@1` subscription. Check the time and UTC offset before activating the card.
+The deadline must still be in the future at approval and at most 366 days away. There is no
+recurrence or separate schedule cancellation. If the service is down at that instant, it
+catches up once on return. A paused persona or disabled workflow postpones the start until
+the same approved version is eligible. No OS timer or owner message is needed.
+
+The clock supplies no business data. `now` refers to the scheduled instant, not the time of
+catch-up. A step can fetch data through an approved MCP tool. See the
+[clock trigger](assets/skills/workflow-authoring/SKILL.md#schedule-one-run) for the format.
 
 The Coordinator can propose a conditional workflow. For example, ask it to create an owner task
 only when the note text equals `urgent`, and record the result and reference for every note.

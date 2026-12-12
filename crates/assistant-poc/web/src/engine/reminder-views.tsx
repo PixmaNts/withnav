@@ -1,0 +1,270 @@
+import { useState, type FormEvent } from "react"
+import { AlarmIcon, ArrowRightIcon, BellRingingIcon, CheckIcon, StopCircleIcon } from "@phosphor-icons/react"
+import { cn } from "cn"
+import { Button } from "@/components/ui/button"
+import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { Pill } from "../ui"
+import { EngineError, ackNotice, cancelTimer, createTimer, type EngineNotice, type EngineTimer, type NewTimer, type Party } from "./api"
+import { nameOf } from "./persona"
+import { refreshReminders, useReminders } from "./reminders"
+
+const ZONE = "Europe/Paris"
+
+/** An instant as the owner reads it: « 14:05 » today, « ven. 18 déc. à 14:05 » otherwise. */
+export function atFr(iso: string | undefined, now = new Date()): string {
+  if (!iso) return ""
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const day = (x: Date) => x.toLocaleDateString("fr-FR", { timeZone: ZONE })
+  const time = d.toLocaleTimeString("fr-FR", { timeZone: ZONE, hour: "2-digit", minute: "2-digit" })
+  return day(d) === day(now) ? `à ${time}` : `le ${d.toLocaleDateString("fr-FR", { timeZone: ZONE, weekday: "short", day: "numeric", month: "short" })} à ${time}`
+}
+
+/** A wait in minutes as « 15 min », « 4 h », « 1 h 30 », « 2 j ». */
+export function durationFr(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`
+  if (minutes % 1440 === 0) return `${minutes / 1440} j`
+  const h = Math.floor(minutes / 60), m = minutes % 60
+  return m === 0 ? `${h} h` : `${h} h ${String(m).padStart(2, "0")}`
+}
+
+/** A period as a sentence start: « Toutes les 15 min », « Toutes les heures », « Tous les jours », « Tous les 2 jours ». */
+export function everyFr(minutes: number): string {
+  if (minutes === 60) return "Toutes les heures"
+  if (minutes === 1440) return "Tous les jours"
+  if (minutes % 1440 === 0) return `Tous les ${minutes / 1440} jours`
+  return `Toutes les ${durationFr(minutes)}`
+}
+
+/** How far ahead an instant is: « dans 3 h 20 », « dans moins d’une minute », « en retard ». */
+export function inFr(iso: string | undefined, now = Date.now()): string {
+  if (!iso) return ""
+  const left = Math.round((Date.parse(iso) - now) / 60_000)
+  if (Number.isNaN(left)) return ""
+  if (left < 0) return "à lire sous peu"
+  if (left === 0) return "dans moins d’une minute"
+  return `dans ${durationFr(left)}`
+}
+
+/** Who set it, in a sentence. */
+const byFr = (p: Party) => (p.kind === "owner" ? "vous" : p.kind === "persona" && p.id ? nameOf(p.id) : p.id ?? p.kind)
+
+/** The conversation a persona's reminder came from, when it says which. */
+export const originHref = (x: { created_by: Party; conversation?: string }) =>
+  x.created_by.kind === "persona" && x.created_by.id && x.conversation
+    ? `#conversation/${encodeURIComponent(x.created_by.id)}/${encodeURIComponent(x.conversation)}` : null
+
+const say = (e: unknown) => (e instanceof EngineError ? e.code ?? e.message : String(e))
+
+/** Marks one notice read; the timer is left as it is. */
+async function ack(n: EngineNotice): Promise<string | null> {
+  try { await ackNotice(n.id); return null } catch (e) {
+    return e instanceof EngineError && e.status === 404 ? "Ce rappel n’existe plus." : `Non marqué comme lu : ${say(e)}.`
+  } finally { void refreshReminders() }
+}
+
+/** Stops one timer; its notice, if any, stays unread. */
+async function stop(t: { id: string }): Promise<string | null> {
+  try { await cancelTimer(t.id); return null } catch (e) {
+    return e instanceof EngineError && e.code === "timer_not_active" ? "Ce rappel était déjà terminé ou arrêté." : `Non arrêté : ${say(e)}.`
+  } finally { void refreshReminders() }
+}
+
+/**
+ * One unread notice: what was due and when, who set it and from which conversation, how many firings it stands for.
+ * « Lu » marks this notice read; « Arrêter » stops a repeating timer. They are separate: reading one firing never stops
+ * the next, stopping the timer never hides what already fired.
+ */
+export function NoticeCard({ notice, compact, showOrigin = true }: { notice: EngineNotice; compact?: boolean; showOrigin?: boolean }) {
+  const { timers } = useReminders()
+  const live = timers.find((t) => t.id === notice.timer_id && t.state === "active")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const href = originHref(notice)
+  const run = (f: () => Promise<string | null>) => { setBusy(true); void f().then((e) => { setError(e); setBusy(false) }) }
+  return (
+    <article data-notice-id={notice.id} aria-labelledby={`notice-${notice.id}`}
+      className={cn("flex flex-col gap-2 rounded-xl border border-warn/40 bg-card", compact ? "p-2.5 text-meta" : "p-4")}>
+      <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
+        <Pill tone="warn" icon={<BellRingingIcon aria-hidden className="size-3.5" />}>Rappel</Pill>
+        <span>{notice.due_at ? `prévu ${atFr(notice.due_at)}` : ""}</span>
+        {notice.occurrences > 1 && <span className="font-medium text-warn">· revenu {notice.occurrences} fois sans être lu</span>}
+      </div>
+      <h3 id={`notice-${notice.id}`} className={cn("m-0 font-semibold [overflow-wrap:anywhere]", !compact && "text-lead")}>{notice.label}</h3>
+      {showOrigin && (
+        <p className="m-0 text-meta text-muted-foreground">
+          Posé par {byFr(notice.created_by)}
+          {href && <> · <a href={href} data-action="notice-origin" className="inline-flex items-center gap-1 text-info no-underline hover:underline">ouvrir la conversation<ArrowRightIcon aria-hidden className="size-3" /></a></>}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={busy} data-action="notice-ack" aria-label={`Marquer comme lu : ${notice.label}`} onClick={() => run(() => ack(notice))}><CheckIcon aria-hidden />Lu</Button>
+        {live && (
+          <Button size="sm" variant="ghost" disabled={busy} data-action="timer-cancel" data-timer-id={live.id} aria-label={`Arrêter le rappel : ${live.label}`} onClick={() => run(() => stop(live))}>
+            <StopCircleIcon aria-hidden />Arrêter {live.kind === "every" ? "les prochains" : "le rappel"}
+          </Button>
+        )}
+      </div>
+      {error && <p role="alert" className="m-0 text-meta text-destructive">{error}</p>}
+    </article>
+  )
+}
+
+/** One active timer as a line: when it fires next, how often, who set it, and Arrêter. */
+export function TimerLine({ timer, showOrigin = true }: { timer: EngineTimer; showOrigin?: boolean }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const href = originHref(timer)
+  return (
+    <li data-timer-id={timer.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5">
+      <AlarmIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <span className="flex min-w-0 flex-[1_1_14rem] flex-col gap-0.5">
+        <span className="font-medium [overflow-wrap:anywhere]">{timer.label}</span>
+        <span className="text-meta text-muted-foreground">
+          {timer.kind === "every" && timer.every_minutes ? `${everyFr(timer.every_minutes)} · ` : "Une fois · "}
+          {timer.next_due_at ? `${inFr(timer.next_due_at)} (${atFr(timer.next_due_at)})` : "terminé"}
+          {showOrigin && <>{" · posé par "}{byFr(timer.created_by)}</>}
+          {showOrigin && href && <> · <a href={href} className="text-info no-underline hover:underline">sa conversation</a></>}
+        </span>
+        {error && <span role="alert" className="text-meta text-destructive">{error}</span>}
+      </span>
+      <Button size="sm" variant="ghost" disabled={busy} data-action="timer-cancel" data-timer-id={timer.id} aria-label={`Arrêter le rappel : ${timer.label}`}
+        onClick={() => { setBusy(true); void stop(timer).then((e) => { setError(e); setBusy(false) }) }}>
+        <StopCircleIcon aria-hidden />Arrêter
+      </Button>
+    </li>
+  )
+}
+
+/** The largest wait the server takes, in minutes: one year. */
+export const MAX_MINUTES = 527_040
+
+type Mode = "in" | "every" | "at"
+type Unit = "min" | "h"
+
+/** Minutes from an amount and its unit; null unless a whole number of minutes from 1 to a year. */
+export function toMinutes(amount: string, unit: Unit): number | null {
+  if (!/^\d+(?:[.,]\d+)?$/.test(amount.trim())) return null
+  const n = Number(amount.trim().replace(",", "."))
+  const minutes = unit === "h" ? n * 60 : n
+  return Number.isInteger(minutes) && minutes >= 1 && minutes <= MAX_MINUTES ? minutes : null
+}
+
+/** The request for a form's values, or the French reason it cannot be sent. */
+export function timerRequest(label: string, mode: Mode, amount: string, unit: Unit, at: string): NewTimer | string {
+  const text = label.trim()
+  if (!text) return "Donnez un libellé au rappel."
+  if (mode === "at") {
+    const when = new Date(at)
+    if (!at || Number.isNaN(when.getTime())) return "Choisissez une date et une heure."
+    if (when.getTime() <= Date.now()) return "Cette date est passée."
+    return { label: text, at: when.toISOString() }
+  }
+  const minutes = toMinutes(amount, unit)
+  if (minutes === null) return "Une durée entière en minutes, d’une minute à un an (par exemple 15 min ou 4 h)."
+  return mode === "every" ? { label: text, every_minutes: minutes } : { label: text, in_minutes: minutes }
+}
+
+/** Setting a reminder: a label, and once in some time, every some time, or at a date and time. */
+export function TimerForm({ onSignedOut }: { onSignedOut: () => void }) {
+  const [label, setLabel] = useState("")
+  const [mode, setMode] = useState<Mode>("in")
+  const [amount, setAmount] = useState("4")
+  const [unit, setUnit] = useState<Unit>("h")
+  const [at, setAt] = useState("")
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setDone(null)
+    const request = timerRequest(label, mode, amount, unit, at)
+    if (typeof request === "string") { setError(request); return }
+    setError(null)
+    setBusy(true)
+    try {
+      const created = await createTimer(request)
+      setLabel("")
+      setDone(`Rappel posé : « ${created.label} », ${created.kind === "every" && created.every_minutes ? `${everyFr(created.every_minutes).toLowerCase()}, ` : ""}prochain ${atFr(created.next_due_at)}.`)
+    } catch (err) {
+      if (err instanceof EngineError && err.status === 401) { onSignedOut(); return }
+      setError(err instanceof EngineError && err.code === "invalid"
+        ? `Refusé : ${err.fields.map((f) => f.message).join(" ; ") || "valeurs invalides"}.`
+        : err instanceof EngineError && err.unknown ? "Résultat inconnu : le rappel a peut-être été posé. Regardez la liste avant de recommencer."
+          : `Non posé : ${say(err)}.`)
+    } finally {
+      setBusy(false)
+      void refreshReminders()
+    }
+  }
+  return (
+    <form aria-label="Nouveau rappel" className="flex flex-col gap-3 border-t px-3 py-3" onSubmit={(e) => void submit(e)}>
+      <div className="grid gap-3 @min-[44rem]:grid-cols-[minmax(0,1fr)_auto_auto] @min-[44rem]:items-end">
+        <Field>
+          <FieldLabel htmlFor="r-label">Rappel</FieldLabel>
+          <Input id="r-label" maxLength={200} value={label} placeholder="Relancer le plombier" onChange={(e) => setLabel(e.currentTarget.value)} />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="r-mode">Quand</FieldLabel>
+          <NativeSelect id="r-mode" className="w-full" value={mode} onChange={(e) => setMode(e.currentTarget.value as Mode)}>
+            <NativeSelectOption value="in">Une fois, dans…</NativeSelectOption>
+            <NativeSelectOption value="every">Toutes les…</NativeSelectOption>
+            <NativeSelectOption value="at">Une fois, le…</NativeSelectOption>
+          </NativeSelect>
+        </Field>
+        {mode === "at" ? (
+          <Field>
+            <FieldLabel htmlFor="r-at">Date et heure</FieldLabel>
+            <Input id="r-at" type="datetime-local" value={at} onChange={(e) => setAt(e.currentTarget.value)} />
+          </Field>
+        ) : (
+          <div className="flex items-end gap-2">
+            <Field className="w-24">
+              <FieldLabel htmlFor="r-amount">Durée</FieldLabel>
+              <Input id="r-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.currentTarget.value)} />
+            </Field>
+            <NativeSelect aria-label="Unité" value={unit} onChange={(e) => setUnit(e.currentTarget.value as Unit)}>
+              <NativeSelectOption value="min">minutes</NativeSelectOption>
+              <NativeSelectOption value="h">heures</NativeSelectOption>
+            </NativeSelect>
+          </div>
+        )}
+      </div>
+      <FieldDescription>
+        {mode === "every" ? "Le premier rappel vient après une période, puis à chaque période jusqu’à ce que vous l’arrêtiez." : "Un rappel vous prévient ici, rien d’autre : il ne lance aucun travail et ne réveille aucun persona."}
+        {" "}Il s’affiche dans Aujourd’hui quand une page de l’assistant est ouverte ; rien n’est envoyé quand elle est fermée.
+      </FieldDescription>
+      {error && <FieldError role="alert">{error}</FieldError>}
+      {done && <p role="status" className="m-0 text-meta text-accent-text">{done}</p>}
+      <Button type="submit" size="sm" className="self-start" disabled={busy} data-action="timer-create">{busy ? "Envoi…" : "Poser le rappel"}</Button>
+    </form>
+  )
+}
+
+/** Travail's reminders: every active timer and the form to set one. */
+export function TimersPanel({ onSignedOut }: { onSignedOut: () => void }) {
+  const { timers, error, at } = useReminders()
+  const active = timers.filter((t) => t.state === "active")
+  const [open, setOpen] = useState(false)
+  return (
+    <section aria-labelledby="r-title" data-section="reminders" className="overflow-hidden rounded-xl border bg-card">
+      <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+        <AlarmIcon aria-hidden className="size-4 text-muted-foreground" />
+        <h2 id="r-title" className="m-0 font-semibold">Rappels</h2>
+        <span className="num text-meta text-muted-foreground">{active.length} actif{active.length > 1 ? "s" : ""}</span>
+        <Button size="sm" variant={open ? "ghost" : "outline"} className="ml-auto" aria-expanded={open} data-action="timer-add" onClick={() => setOpen((v) => !v)}>
+          {open ? "Fermer" : "Nouveau rappel"}
+        </Button>
+      </div>
+      {error && <p role="status" className="m-0 border-t px-3 py-2 text-meta text-destructive">Rappels non relus : {error}.{at ? " La liste montre la dernière lecture." : ""}</p>}
+      {active.length === 0 ? (
+        !open && <p className="m-0 border-t px-3 py-2.5 text-meta text-muted-foreground">Aucun rappel en cours. Un rappel vous prévient dans Aujourd’hui au moment voulu, une fois ou à intervalle régulier.</p>
+      ) : (
+        <ul aria-label="Rappels actifs" className="m-0 list-none divide-y border-t p-0">{active.map((t) => <TimerLine key={t.id} timer={t} />)}</ul>
+      )}
+      {open && <TimerForm onSignedOut={onSignedOut} />}
+    </section>
+  )
+}

@@ -19,6 +19,8 @@ import type { EngineCard, EngineTask } from "./api"
 import { createdIn, linkedWork, type Linked } from "./linked-work"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf, openConversation } from "./persona"
 import { taskHref } from "./task-words"
+import { useReminders } from "./reminders"
+import { NoticeCard, TimerLine } from "./reminder-views"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
 export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[] } | null
@@ -216,7 +218,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const waiting = pendingPermissions(chat.view)
 
   const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} />
-  const context = <Context persona={persona} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} />
+  const context = <Context persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} />
   const identity = { "--persona-col": colorOf(persona), "--persona-initial": JSON.stringify(nameOf(persona).charAt(0).toUpperCase()), "--persona-name": JSON.stringify(nameOf(persona)) } as CSSProperties
 
   return (
@@ -371,9 +373,17 @@ function linkedState(l: Linked) {
  * What waits on the owner in this conversation, the work it created, and its persona: read from the conversation's
  * own events, the engine and the persona's tools route, never from a list of examples.
  */
-function Context({ persona, model, waiting, linked, tools }: { persona: string; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead }) {
+/** This conversation's reminders: set by this persona in this very conversation, never another's. */
+function fromHere<T extends { created_by: { kind: string; id?: string }; conversation?: string }>(items: T[], persona: string, conversation: string | null) {
+  return conversation ? items.filter((x) => x.created_by.kind === "persona" && x.created_by.id === persona && x.conversation === conversation) : []
+}
+
+function Context({ persona, conversation, model, waiting, linked, tools }: { persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead }) {
   const cards = linked.filter((l) => l.kind === "card" && l.now?.state === "pending")
-  const count = waiting.length + cards.length
+  const reminders = useReminders()
+  const notices = fromHere(reminders.notices, persona, conversation)
+  const timers = fromHere(reminders.timers, persona, conversation).filter((t) => t.state === "active")
+  const count = waiting.length + cards.length + notices.length
   return (
     <div className="flex flex-col gap-5 p-3.5 text-meta">
       <section aria-labelledby="ctx-wait" className="flex flex-col gap-1.5">
@@ -388,6 +398,7 @@ function Context({ persona, model, waiting, linked, tools }: { persona: string; 
               <div className="text-muted-foreground [overflow-wrap:anywhere]">{p.reason || "Répondez dans la conversation."}</div></div>
           </div>
         ))}
+        {notices.map((n) => <NoticeCard key={n.id} notice={n} compact showOrigin={false} />)}
         {cards.map((l) => (
           <a key={l.id} href="#aujourdhui" className="flex items-start gap-2 rounded-lg border bg-card p-2.5 text-foreground no-underline hover:border-foreground/30">
             <ShieldWarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
@@ -411,6 +422,13 @@ function Context({ persona, model, waiting, linked, tools }: { persona: string; 
         )}
         <p className="m-0 text-muted-foreground">Lu dans le moteur : les tâches vivent dans Travail, jamais seulement dans une conversation.</p>
       </section>
+      {timers.length > 0 && (
+        <section aria-labelledby="ctx-timers" className="flex flex-col gap-1.5">
+          <h2 id="ctx-timers" className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Rappels posés ici</h2>
+          <ul aria-label="Rappels posés dans cette conversation" className="m-0 list-none divide-y rounded-lg border bg-card p-0">{timers.map((t) => <TimerLine key={t.id} timer={t} showOrigin={false} />)}</ul>
+          <p className="m-0 text-muted-foreground">Un rappel vous prévient ; il ne relance pas la conversation.</p>
+        </section>
+      )}
       <PersonaSection persona={persona} model={model} tools={tools} />
     </div>
   )

@@ -15,6 +15,7 @@ import { useHashArg } from "../app"
 import { Loading, Observed } from "../ui"
 import { EngineError, createTask, editTask, editable, getTask, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
 import { listPersonas } from "./conversation-client"
+import { TimersPanel } from "./reminder-views"
 import { nameOf } from "./persona"
 import {
   KIND_FR, PartyMark, STATES, partyInline, STATE_HINT, StateBadge, assigneeValue, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
@@ -119,6 +120,7 @@ function WorkList({ tasks, at, reread, onSignedOut }: Props) {
           </NativeSelect>
         </div>
       </div>
+      <TimersPanel onSignedOut={onSignedOut} />
       {state !== "all" && <p className="m-0 text-meta text-muted-foreground">{stateFr(state)}. {STATE_HINT[state]}</p>}
       {tasks.length === 0 ? (
         <Empty className="border">

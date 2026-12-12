@@ -259,7 +259,7 @@ describe("Aujourd’hui", () => {
     expect([...section("À débloquer").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-blocked", "t-failed"])
     expect([...section("En attente").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-waiting"])
     expect([...section("L’équipe s’en occupe").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-team", "t-running", "t-ext"])
-    expect([...section("Terminées récemment").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-done"])
+    expect([...section("Tâches terminées").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-done"])
     expect([...section("À voir").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-sugg"])
     fireEvent.click(screen.getByRole("button", { name: "Tout le travail terminé" }))
     await settle()

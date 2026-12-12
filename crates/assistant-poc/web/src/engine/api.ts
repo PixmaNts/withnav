@@ -511,3 +511,90 @@ export const editTask = (task: { id: string; revision: number }, patch: TaskPatc
 
 /** Whether the owner may edit `t` here: an ordinary task that is neither running nor waiting. */
 export const editable = (t: EngineTask) => t.kind === "task" && t.state !== "running" && t.state !== "waiting"
+
+/** A passive reminder: fires once or every `every_minutes`; each firing leaves a notice. Nothing runs, no model is called. */
+export type EngineTimer = {
+  id: string
+  label: string
+  kind: "once" | "every" | string
+  every_minutes?: number
+  next_due_at?: string
+  state: string
+  created_by: Party
+  conversation?: string
+  created_at: string
+}
+/** One unread firing of a timer; later firings while unread are counted in `occurrences`, not as new notices. */
+export type EngineNotice = {
+  id: string
+  timer_id: string
+  label: string
+  due_at: string
+  fired_at: string
+  occurrences: number
+  created_by: Party
+  conversation?: string
+  acknowledged_at?: string
+}
+
+function timerOf(v: unknown): EngineTimer | null {
+  if (!isObject(v) || typeof v.id !== "string" || typeof v.label !== "string") return null
+  return {
+    id: v.id, label: v.label, kind: str(v.kind) ?? "once", every_minutes: num(v.every_minutes), next_due_at: str(v.next_due_at),
+    state: str(v.state) ?? "active", created_by: party(v.created_by), conversation: str(v.conversation), created_at: str(v.created_at) ?? "",
+  }
+}
+function noticeOf(v: unknown): EngineNotice | null {
+  if (!isObject(v) || typeof v.id !== "string" || typeof v.timer_id !== "string" || typeof v.label !== "string") return null
+  return {
+    id: v.id, timer_id: v.timer_id, label: v.label, due_at: str(v.due_at) ?? "", fired_at: str(v.fired_at) ?? "",
+    occurrences: Math.max(1, num(v.occurrences) ?? 1), created_by: party(v.created_by), conversation: str(v.conversation), acknowledged_at: str(v.acknowledged_at),
+  }
+}
+
+async function getList(path: string, key: string): Promise<unknown[]> {
+  const body = await getOne(path)
+  if (!body || !Array.isArray(body[key])) throw new EngineError(200, "réponse illisible")
+  return body[key] as unknown[]
+}
+
+/** The active timers, newest first. */
+export const listTimers = async () => (await getList("/api/v1/timers?state=active", "timers")).map(timerOf).filter((t): t is EngineTimer => t !== null)
+/** The unread notices, newest first. */
+export const listNotices = async () => (await getList("/api/v1/notices?state=unread", "notices")).map(noticeOf).filter((n): n is EngineNotice => n !== null)
+
+/** A reminder the owner sets: once in `in_minutes` or at `at` (RFC 3339), or every `every_minutes`. */
+export type NewTimer = { label: string; in_minutes?: number; at?: string; every_minutes?: number }
+
+async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null): Promise<T> {
+  const headers: Record<string, string> = { "x-assistant-request": "1" }
+  if (body !== undefined) headers["content-type"] = "application/json"
+  let response: Response
+  try {
+    response = await fetch(path, { method: "POST", credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  const parsed: unknown = await response.json().catch(() => null)
+  if (response.ok) {
+    const value = read(parsed)
+    if (value) return value
+    const unreadable = new EngineError(response.status, "réponse illisible")
+    unreadable.unknown = true
+    throw unreadable
+  }
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(parsed) ? parsed : null
+  const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : null)
+  error.fields = problem && Array.isArray(problem.errors) ? problem.errors.filter(isObject).map((e) => ({ path: str(e.path) ?? "", message: str(e.message) ?? "" })) : []
+  error.unknown = problem === null && [502, 503, 504].includes(response.status)
+  throw error
+}
+
+/** Sets a reminder for the owner; 201 with it, 422 `invalid` with each refused field. */
+export const createTimer = (timer: NewTimer) => ownerPost("/api/v1/timers", timer, timerOf)
+/** Stops an active timer; its unread notice stays. 409 `timer_not_active` once it fired or was stopped. */
+export const cancelTimer = (id: string) => ownerPost(`/api/v1/timers/${encodeURIComponent(id)}/cancel`, undefined, timerOf)
+/** Marks a notice read; the timer itself is untouched. */
+export const ackNotice = (id: string) => ownerPost(`/api/v1/notices/${encodeURIComponent(id)}/ack`, undefined, noticeOf)

@@ -7,6 +7,8 @@ import { EngineError, activatable, answerCard, finishTask, finishable, getCard, 
 import type { Data } from "./app"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
 import { showWork } from "./work"
+import { useReminders } from "./reminders"
+import { NoticeCard } from "./reminder-views"
 
 const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
 const dateTimeFr = (iso: string | undefined) => {
@@ -111,7 +113,9 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   const waiting = data.tasks.filter((t) => t.state === "waiting")
   const team = data.tasks.filter((t) => t.kind === "task" && t.assignee.kind !== "owner" && (t.state === "todo" || t.state === "running"))
   const done = data.tasks.filter((t) => t.state === "done").slice(0, 5)
-  const count = cards.length + mine.length
+  // Unread reminders are each one thing to read; timers still to come are not counted, they are listed in Travail.
+  const { notices, error: remindersError } = useReminders()
+  const count = cards.length + mine.length + notices.length
   const [notice, setNotice] = useState<Notice>(null)
   const answer = async (card: EngineCard, choice: CardChoice) => {
     const name = card.change ? `« ${card.change.target_id} » version ${card.change.version}` : "la carte"
@@ -172,9 +176,11 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
 
         <section aria-labelledby="e-cards" className="flex flex-col gap-3">
           <H2 id="e-cards" count={count}>Pour vous</H2>
+          {notices.map((n) => <NoticeCard key={n.id} notice={n} />)}
           {cards.map((c) => <CardView key={c.id} card={c} onAnswer={answer} />)}
           {mine.map((t) => <OwnerTask key={t.id} task={t} onFinish={finish} />)}
-          {count === 0 && <p className="m-0 flex items-center gap-2 rounded-xl border border-dashed px-4 py-3 text-muted-foreground"><CheckCircleIcon aria-hidden className="size-4 text-ok" />Ni carte à décider ni tâche pour vous. L’équipe demandera ici quand votre avis compte.</p>}
+          {remindersError && <p role="status" className="m-0 text-meta text-muted-foreground">Rappels non relus ({remindersError}) : ceux déjà affichés restent, les nouveaux viendront à la prochaine lecture.</p>}
+          {count === 0 && <p className="m-0 flex items-center gap-2 rounded-xl border border-dashed px-4 py-3 text-muted-foreground"><CheckCircleIcon aria-hidden className="size-4 text-ok" />Ni carte à décider, ni tâche, ni rappel pour vous. L’équipe demandera ici quand votre avis compte.</p>}
         </section>
 
         {stuck.length > 0 && (
@@ -199,7 +205,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
         <Side id="e-waiting" title="En attente" count={waiting.length} aside="rien d’anormal" empty="Rien n’est attendu.">
           {waiting.map((t) => <TaskLine key={t.id} task={t} />)}
         </Side>
-        <Side id="e-done" title="Terminées récemment" empty="Rien de terminé pour l’instant." aside={<button type="button" className="underline-offset-4 hover:underline" data-action="work-done" onClick={() => showWork("done")}>Tout le travail terminé</button>}>
+        <Side id="e-done" title="Tâches terminées" empty="Rien de terminé pour l’instant." aside={<button type="button" className="underline-offset-4 hover:underline" data-action="work-done" onClick={() => showWork("done")}>Tout le travail terminé</button>}>
           {done.map((t) => <TaskLine key={t.id} task={t} />)}
         </Side>
       </aside>

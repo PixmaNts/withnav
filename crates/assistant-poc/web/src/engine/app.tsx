@@ -6,6 +6,7 @@ import { Page, useHashHead } from "../app"
 import { Callout, H1, Loading } from "../ui"
 import { EngineError, listPendingCards, listTasks, logout, type EngineCard, type EngineTask } from "./api"
 import { EngineToday, needsYou } from "./today"
+import { useReminders, useRemindersPolling } from "./reminders"
 import { EngineWork } from "./work"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
@@ -67,7 +68,10 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     onSignedOut()
   }
   // What waits on the owner: pending cards and the owner's own tasks to do. The rest is the team's or merely expected.
-  const open = load.status === "ready" ? needsYou(load.data).length : 0
+  // Each unread reminder is one thing to read; a timer still to come is not.
+  useRemindersPolling(onSignedOut)
+  const reminders = useReminders()
+  const open = (load.status === "ready" ? needsYou(load.data).length : 0) + reminders.notices.length
   return (
     <div className="relative flex h-dvh overflow-hidden bg-background text-foreground">
       <nav aria-label="Écrans" className="flex w-56 shrink-0 flex-col gap-3 overflow-auto border-r bg-sidebar p-2.5 max-[760px]:hidden">

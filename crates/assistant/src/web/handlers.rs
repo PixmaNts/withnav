@@ -222,26 +222,6 @@ fn invalid_task(errors: Vec<assistant_api::web::Diagnostic>) -> Response {
     problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
 }
 
-/// Refuses an assignee naming no conversational persona, whatever the engine was told.
-fn known_assignee(assignee: Option<&str>) -> Result<(), Box<Response>> {
-    match assignee.and_then(|a| a.strip_prefix("persona:")) {
-        Some(id) if crate::personas::Persona::conversational(id).is_none() => {
-            Err(Box::new(invalid_task(vec![
-                assistant_api::web::Diagnostic {
-                    code: "invalid_task".into(),
-                    path: "assignee".into(),
-                    step_id: None,
-                    message: format!(
-                        "no persona {id}; expected owner or persona:<id> of {}",
-                        crate::personas::CONVERSATIONAL.map(|p| p.id()).join(", ")
-                    ),
-                },
-            ])))
-        }
-        _ => Ok(()),
-    }
-}
-
 /// `POST /api/v1/tasks`, Owner class: the owner creates an ordinary task, to do, with the owner
 /// as its creator, for itself or a persona. `201` with the task and its `ETag`; `422 invalid`
 /// with one diagnostic per refused field.
@@ -253,9 +233,6 @@ pub(super) async fn create_task(
         Ok(task) => task,
         Err(refused) => return *refused,
     };
-    if let Err(refused) = known_assignee(task.assignee.as_deref()) {
-        return *refused;
-    }
     let task = assistant_engine::NewTask {
         title: task.title,
         description: task.description.unwrap_or_default(),
@@ -317,9 +294,6 @@ pub(super) async fn edit_task(
         Ok(edit) => edit,
         Err(refused) => return *refused,
     };
-    if let Err(refused) = known_assignee(edit.assignee.as_deref()) {
-        return *refused;
-    }
     let edit = assistant_engine::TaskEdit {
         title: edit.title,
         description: edit.description,

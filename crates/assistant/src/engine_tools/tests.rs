@@ -103,7 +103,7 @@ fn another_persona_gets_the_shared_engine_tools_alone() {
 fn only_the_coordinator_is_granted_the_engine_tools() {
     let roster = Arc::new(Roster::builtin());
     for persona in CONVERSATIONAL.into_iter().chain([Persona::Extraction]) {
-        let host = roster.composition(persona, roster.clone(), None);
+        let host = roster.composition(&persona, roster.clone(), None);
         for name in READS.into_iter().chain(WRITES) {
             // No persona holds the reminders by default: the owner grants them in Personas.
             let builtin = persona == Persona::Coordinator && !REMINDERS.contains(&name);
@@ -146,7 +146,7 @@ fn tool(kind: Kind, engine: &Engine) -> EngineTool {
     EngineTool {
         kind,
         engine: engine.clone(),
-        creator: Persona::Coordinator.id(),
+        creator: Persona::Coordinator,
         conversation: None,
     }
 }

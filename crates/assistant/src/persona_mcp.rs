@@ -230,12 +230,12 @@ pub fn start_service(
             files,
         }) => {
             let (grants_of, whole) = roster
-                .definition(persona)
+                .definition(&persona)
                 .map_or((&[][..], &[][..]), |definition| {
                     (definition.mcp.as_slice(), definition.mcp_servers.as_slice())
                 });
             (
-                crate::persona_host::service_composition(roster, persona, grants, Some(files)),
+                crate::persona_host::service_composition(roster, &persona, grants, Some(files)),
                 scope(&config.config_dir, grants_of, whole)?,
             )
         }

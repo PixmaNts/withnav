@@ -84,7 +84,7 @@ impl EditError {
 /// `GET /api/v1/personas/{persona}/definition`, and the answer to a saved edit.
 #[derive(Debug, Serialize)]
 pub struct DefinitionView {
-    pub persona: &'static str,
+    pub persona: String,
     /// The definition file.
     pub file: PathBuf,
     /// The revision an edit must name: `sha256:<hex>` of the file's bytes.
@@ -287,7 +287,7 @@ impl PersonaEditor {
     ///
     /// # Errors
     /// A file that cannot be read or is no longer a valid definition.
-    pub async fn view(&self, persona: Persona) -> Result<DefinitionView, EditError> {
+    pub async fn view(&self, persona: &Persona) -> Result<DefinitionView, EditError> {
         let offers = self.offers().await;
         let (text, revision) = self.read(persona)?;
         let file = self.file(persona);
@@ -329,6 +329,72 @@ impl PersonaEditor {
             .unwrap_or_default()
     }
 
+    /// Checks `text` as the definition of a new persona `id`, as the host's start would read it:
+    /// the id ([`Persona::custom`]: valid, not built-in, not reserved, not taken), the file's
+    /// parse, the host's limit on personas, its root against every other persona's and the
+    /// assistant's folders, and its MCP grants against `persona-mcp.json`. Nothing is written.
+    /// The seam an owner-approved proposal goes through before [`Self::create`].
+    ///
+    /// # Errors
+    /// [`EditError::Invalid`] naming the field (`id`, `role`, `tools`, `root`, `mcp`…).
+    pub fn validate_new(&self, id: &str, text: &str) -> Result<(Persona, Definition), EditError> {
+        let persona = Persona::custom(id).map_err(|why| EditError::invalid("id", why))?;
+        let live = self.core.live.current();
+        let file = definition_file(&self.core.dirs.personas_dir, &persona);
+        if live.persona(id).is_some() || std::fs::symlink_metadata(&file).is_ok() {
+            return Err(EditError::invalid(
+                "id",
+                format!("a persona {id} already exists"),
+            ));
+        }
+        if live.personas().count() + 1 > crate::personas::MAX_PERSONAS {
+            return Err(EditError::invalid(
+                "id",
+                format!(
+                    "the assistant runs at most {} personas",
+                    crate::personas::MAX_PERSONAS
+                ),
+            ));
+        }
+        let definition = parse_definition(&persona, &file, text).map_err(field_error)?;
+        let mut roster = (*live).clone();
+        roster.replace(&persona, definition.clone());
+        roster
+            .check_roots_below(
+                &self.core.dirs,
+                &self.core.withnav,
+                self.core.boundary.as_deref(),
+            )
+            .map_err(field_error)?;
+        crate::persona_mcp::scope(
+            &self.core.dirs.config_dir,
+            &definition.mcp,
+            &definition.mcp_servers,
+        )
+        .map_err(|e| EditError::invalid("mcp", e.to_string()))?;
+        Ok((persona, definition))
+    }
+
+    /// Writes the definition of a new persona `id` once [`Self::validate_new`] accepts it,
+    /// never over an existing file. The persona runs, with its own service, conversations and
+    /// memory, from the host's next start; until then nothing of it is served. Only an owner's
+    /// approval may call this: no route creates a persona.
+    ///
+    /// # Errors
+    /// As [`Self::validate_new`], or a failed write (nothing is left behind).
+    pub async fn create(&self, id: &str, text: &str) -> Result<Persona, EditError> {
+        let _edits = self.core.edits.lock().await;
+        let (persona, _) = self.validate_new(id, text)?;
+        let file = definition_file(&self.core.dirs.personas_dir, &persona);
+        write_staged(&file, text.as_bytes(), true).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                EditError::invalid("id", format!("a persona {id} already exists"))
+            }
+            _ => EditError::Io(e.to_string()),
+        })?;
+        Ok(persona)
+    }
+
     /// Checks `edit` as `persona`'s definition, writes it in place of the file, and installs
     /// it for the persona's next sessions; see the module documentation for what waits for a
     /// restart.
@@ -338,7 +404,7 @@ impl PersonaEditor {
     /// the running services are then unchanged.
     pub async fn save(
         &self,
-        persona: Persona,
+        persona: &Persona,
         edit: DefinitionEdit,
     ) -> Result<DefinitionView, EditError> {
         let offers = self.offers().await;
@@ -366,7 +432,7 @@ impl PersonaEditor {
         write_atomically(&file, rendered.as_bytes()).map_err(|e| EditError::Io(e.to_string()))?;
         let roster = Arc::new(roster);
         self.core.live.set(Arc::clone(&roster));
-        if let Some(service) = self.core.services.get(&persona) {
+        if let Some(service) = self.core.services.get(persona) {
             service.replace_composition(self.core.composition(&roster, persona));
         }
         let mut applied = Applied::default();
@@ -389,12 +455,12 @@ impl PersonaEditor {
         ))
     }
 
-    fn file(&self, persona: Persona) -> PathBuf {
+    fn file(&self, persona: &Persona) -> PathBuf {
         definition_file(&self.core.dirs.personas_dir, persona)
     }
 
     /// The file's text and revision.
-    fn read(&self, persona: Persona) -> Result<(String, String), EditError> {
+    fn read(&self, persona: &Persona) -> Result<(String, String), EditError> {
         let file = self.file(persona);
         let limit = withnav_harness::agent::definitions::MAX_FILE_BYTES;
         let bytes = std::fs::read(&file).map_err(|e| EditError::Io(e.to_string()))?;
@@ -411,7 +477,7 @@ impl PersonaEditor {
     }
 
     /// Whether a change of `field` waits for the next start.
-    fn restart_bound(&self, _persona: Persona, field: &str) -> bool {
+    fn restart_bound(&self, _persona: &Persona, field: &str) -> bool {
         matches!(field, "mcp" | "root")
     }
 
@@ -419,7 +485,7 @@ impl PersonaEditor {
     /// does not show kept (a tool set to `false`, a written `mode`), then the role.
     fn render_edit(
         &self,
-        persona: Persona,
+        persona: &Persona,
         before: &Definition,
         header_keys: &std::collections::BTreeSet<String>,
         edit: &DefinitionEdit,
@@ -527,10 +593,10 @@ impl PersonaEditor {
 
     /// Why `model` cannot be a definition's model: it must name a chat model of the catalogue
     /// the persona's conversations read.
-    fn check_model(&self, persona: Persona, model: &str) -> Result<(), String> {
+    fn check_model(&self, persona: &Persona, model: &str) -> Result<(), String> {
         use withnav_harness::settings::{AssignmentVariant, ModelAssignment};
         let config = &self.core.dirs.config_dir;
-        let workspace = &self.core.roots[&persona];
+        let workspace = &self.core.roots[persona];
         let models = self.core.dirs.models_path();
         let (catalog, _) =
             withnav_harness::provider::config::load_models(Some(&models), workspace, config)
@@ -549,7 +615,7 @@ impl PersonaEditor {
 
     fn render_view(
         &self,
-        persona: Persona,
+        persona: &Persona,
         file: PathBuf,
         revision: String,
         definition: &Definition,
@@ -558,7 +624,7 @@ impl PersonaEditor {
     ) -> DefinitionView {
         let pending_restart = self.pending_restart(persona, definition);
         DefinitionView {
-            persona: persona.id(),
+            persona: persona.id().to_owned(),
             file,
             revision,
             description: definition.agent.description.clone(),
@@ -572,7 +638,7 @@ impl PersonaEditor {
             root: RootView {
                 configured: definition.root.clone(),
                 default: self.core.dirs.persona_roots.join(persona.id()),
-                running: self.core.roots[&persona].clone(),
+                running: self.core.roots[persona].clone(),
             },
             tools: group_views(persona, definition),
             mcp: self.mcp_view(persona, definition, offers),
@@ -586,7 +652,7 @@ impl PersonaEditor {
     /// saved edit could not apply before a restart, or a hand edit of the file.
     pub(crate) fn pending_restart(
         &self,
-        persona: Persona,
+        persona: &Persona,
         definition: &Definition,
     ) -> Vec<&'static str> {
         let live = self.core.live.current();
@@ -603,12 +669,12 @@ impl PersonaEditor {
     }
 
     /// `persona`'s definition as its file holds it now, without its view.
-    pub(crate) fn on_disk(&self, persona: Persona) -> Result<Definition, EditError> {
+    pub(crate) fn on_disk(&self, persona: &Persona) -> Result<Definition, EditError> {
         let (text, _) = self.read(persona)?;
         parse_definition(persona, &self.file(persona), &text).map_err(EditError::OnDisk)
     }
 
-    pub(crate) fn model_view(&self, persona: Persona, definition: &Definition) -> ModelView {
+    pub(crate) fn model_view(&self, persona: &Persona, definition: &Definition) -> ModelView {
         let settings = withnav_harness::settings::load(&self.core.dirs.config_dir).ok();
         let assigned = |agent: &str| {
             settings
@@ -645,7 +711,7 @@ impl PersonaEditor {
 
     fn mcp_view(
         &self,
-        persona: Persona,
+        persona: &Persona,
         definition: &Definition,
         offers: &BTreeMap<String, Vec<String>>,
     ) -> McpView {
@@ -657,7 +723,7 @@ impl PersonaEditor {
         let status = self
             .core
             .services
-            .get(&persona)
+            .get(persona)
             .map(|service| service.mcp_status());
         let mut servers: BTreeMap<String, ServerView> = BTreeMap::new();
         let ids = definition
@@ -695,12 +761,12 @@ impl PersonaEditor {
 }
 
 /// Each group as `definition` grants it to `persona`.
-fn group_views(persona: Persona, definition: &Definition) -> Vec<GroupView> {
+fn group_views(persona: &Persona, definition: &Definition) -> Vec<GroupView> {
     TOOL_GROUPS
         .iter()
         .map(|group| {
             let whole_allowed =
-                group.whole && (!group.coordinator_only || persona == Persona::Coordinator);
+                group.whole && (!group.coordinator_only || persona.is_coordinator());
             GroupView {
                 id: group.id,
                 whole: definition.groups.iter().any(|g| g == group.id),
@@ -728,7 +794,7 @@ fn group_views(persona: Persona, definition: &Definition) -> Vec<GroupView> {
 /// tools `true` and drops the `true` of its other members; a tool set to `false` stays so
 /// unless the edit grants it. A whole group's members leave the map, the group stands for them.
 fn edit_tools(
-    persona: Persona,
+    persona: &Persona,
     before: &BTreeMap<String, bool>,
     edit: &[GroupEdit],
 ) -> Result<(BTreeMap<String, bool>, Vec<String>), EditError> {
@@ -754,7 +820,7 @@ fn edit_tools(
                     ),
                 ));
             }
-            if group.coordinator_only && persona != Persona::Coordinator {
+            if group.coordinator_only && !persona.is_coordinator() {
                 return Err(EditError::invalid(
                     &field,
                     format!(
@@ -939,6 +1005,12 @@ fn digest(bytes: &[u8]) -> String {
 /// Replaces `file` with `bytes` through a private sibling renamed over it: a reader sees the
 /// old file or the new one, never a part, and a failure leaves the old one.
 fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_staged(file, bytes, false)
+}
+
+/// Writes `bytes` as `file` through a private sibling: renamed over an existing file, or, with
+/// `new`, linked in place so an existing file is never replaced (`AlreadyExists`).
+fn write_staged(file: &Path, bytes: &[u8], new: bool) -> std::io::Result<()> {
     use std::io::Write;
     let dir = file
         .parent()
@@ -956,7 +1028,12 @@ fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let mut out = options.open(&staged)?;
         out.write_all(bytes)?;
         out.sync_all()?;
-        std::fs::rename(&staged, file)?;
+        if new {
+            std::fs::hard_link(&staged, file)?;
+            std::fs::remove_file(&staged)?;
+        } else {
+            std::fs::rename(&staged, file)?;
+        }
         #[cfg(unix)]
         std::fs::File::open(dir)?.sync_all()?;
         Ok(())

@@ -35,7 +35,7 @@ use super::{Caller, HostState, problem};
 use crate::engine_tools::WRITES;
 use crate::persona_editor::PersonaEditor;
 use crate::persona_host::{LiveRoster, OwnerText, PersonaHost};
-use crate::personas::{CONVERSATIONAL, Persona};
+use crate::personas::Persona;
 
 /// The personas this host serves, each with its session service and the one workspace its
 /// conversations run in, and the editor of their definitions.
@@ -59,11 +59,12 @@ struct Chat {
 impl Conversations {
     /// Every conversational persona `host` started, in roster order.
     pub fn from_host(host: &PersonaHost) -> Self {
-        let chats = CONVERSATIONAL
-            .into_iter()
+        let roster = host.roster();
+        let chats = roster
+            .personas()
             .filter_map(|persona| {
                 Some(Chat {
-                    persona,
+                    persona: persona.clone(),
                     service: host.service(persona)?.clone(),
                     workspace: host.workspace(persona).to_path_buf(),
                     roster: host.live_roster(),
@@ -80,8 +81,7 @@ impl Conversations {
     /// The served persona whose id is `id`; mail extraction, the `assistant` alias and a
     /// persona this host did not start are unknown.
     fn chat(&self, id: &str) -> Option<&Chat> {
-        let persona = Persona::conversational(id)?;
-        self.chats.iter().find(|chat| chat.persona == persona)
+        self.chats.iter().find(|chat| chat.persona.id() == id)
     }
 }
 
@@ -207,7 +207,7 @@ pub(super) fn served(
     persona: &str,
 ) -> Result<(Persona, PersonaEditor), Refused> {
     let found = chat(state, persona)?;
-    Ok((found.persona, conversations(state)?.editor.clone()))
+    Ok((found.persona.clone(), conversations(state)?.editor.clone()))
 }
 
 /// The persona the path names, among those served, and the handle on its remembered facts.
@@ -216,7 +216,7 @@ pub(super) fn served_memory(
     persona: &str,
 ) -> Result<(Persona, crate::persona_memory::PersonaMemory), Refused> {
     let found = chat(state, persona)?;
-    Ok((found.persona, conversations(state)?.memory.clone()))
+    Ok((found.persona.clone(), conversations(state)?.memory.clone()))
 }
 
 /// The Owner class admits only the paired cookie; kept here too, so the owner's words can only
@@ -245,8 +245,8 @@ macro_rules! try_response {
 pub(super) async fn personas(State(state): State<HostState>) -> Response {
     let chats = try_response!(conversations(&state));
     #[derive(Serialize)]
-    struct Listed {
-        id: &'static str,
+    struct Listed<'a> {
+        id: &'a str,
     }
     let personas: Vec<_> = chats
         .chats
@@ -316,7 +316,7 @@ pub(super) async fn tools(
         }
     };
     let roster = chat.roster.current();
-    let Some(definition) = roster.definition(chat.persona) else {
+    let Some(definition) = roster.definition(&chat.persona) else {
         return problem::not_found();
     };
     let status = chat.service.mcp_status();

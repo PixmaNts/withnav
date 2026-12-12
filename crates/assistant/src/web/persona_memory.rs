@@ -76,10 +76,10 @@ pub(super) async fn list(
         return problem::malformed();
     };
     let text = search.q.filter(|q| !q.trim().is_empty());
-    match memory.list(persona, text).await {
+    match memory.list(&persona, text).await {
         Ok(facts) => Json(serde_json::json!({
             "persona": persona.id(),
-            "enabled": memory.enabled(persona),
+            "enabled": memory.enabled(&persona),
             "facts": facts,
         }))
         .into_response(),
@@ -102,7 +102,7 @@ pub(super) async fn add(
     else {
         return problem::malformed();
     };
-    match memory.add(persona, fact.text).await {
+    match memory.add(&persona, fact.text).await {
         Ok(fact) => (StatusCode::CREATED, Json(fact)).into_response(),
         Err(error) => memory_problem(error),
     }
@@ -121,7 +121,7 @@ pub(super) async fn remove(
     let (persona, id) = refuse!(params(raw));
     let (persona, memory) = refuse!(served_memory(&state, &persona));
     refuse!(super::conversations::empty_body(body));
-    match memory.remove(persona, id).await {
+    match memory.remove(&persona, id).await {
         Ok(fact) => {
             let mut body = serde_json::to_value(fact).unwrap_or_default();
             body["removed"] = serde_json::json!(true);

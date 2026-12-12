@@ -61,7 +61,7 @@ pub(super) async fn get(
         Ok(found) => found,
         Err(refused) => return *refused,
     };
-    match editor.view(persona).await {
+    match editor.view(&persona).await {
         Ok(view) => Json(view).into_response(),
         Err(error) => edit_problem(error),
     }
@@ -100,7 +100,7 @@ pub(super) async fn put(
             );
         }
     };
-    match editor.save(persona, edit).await {
+    match editor.save(&persona, edit).await {
         Ok(view) => Json(view).into_response(),
         Err(error) => edit_problem(error),
     }

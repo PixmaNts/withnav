@@ -108,7 +108,7 @@ impl Home {
         let host = PersonaHost::start_below(
             &dirs,
             None,
-            &[Persona::Coordinator, Persona::Budget],
+            Some(&[Persona::Coordinator, Persona::Budget]),
             &engine,
             Some(grants),
             Some(&base),
@@ -147,7 +147,7 @@ impl Home {
         let host = PersonaHost::start_below(
             &dirs,
             None,
-            personas,
+            Some(personas),
             &engine,
             crate::persona_host::LIVE,
             Some(&base),
@@ -267,7 +267,7 @@ async fn assert_floor(home: &Home, persona: Persona, reply: &PersonaReply, what:
     assert!(reply.permission.is_none(), "{what}: {reply:?}");
     let id = reply.session_id;
     assert!(
-        home.events(persona, id, "permission.requested")
+        home.events(persona.clone(), id, "permission.requested")
             .await
             .is_empty(),
         "{what}"
@@ -632,7 +632,7 @@ struct Revoking {
 }
 
 impl PersonaGrants for Revoking {
-    fn granted(&self, persona: Persona) -> Result<std::collections::BTreeSet<String>, String> {
+    fn granted(&self, persona: &Persona) -> Result<std::collections::BTreeSet<String>, String> {
         let mut granted = self.roster.granted(persona);
         if *self.armed.lock().unwrap() {
             granted.remove("write");
@@ -728,7 +728,7 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
     );
     let mut host = (*service_composition(
         &roster,
-        Persona::Budget,
+        &Persona::Budget,
         roster.clone(),
         Some(files.clone()),
     ))
@@ -757,7 +757,7 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
     let service = Service::with_composition(
         SessionConfig {
             history_db: home.base.join("child-test.db"),
-            ..persona_config(&home.dirs, Persona::Budget)
+            ..persona_config(&home.dirs, &Persona::Budget)
         },
         Arc::new(PersonaHooks {
             root: files.canonical_root().to_path_buf(),

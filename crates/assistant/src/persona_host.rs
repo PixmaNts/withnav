@@ -42,7 +42,7 @@ use crate::dirs::AssistantDirs;
 use crate::grants::{Confinement, PersonaGrants, Presence};
 use crate::host::{HostError, PermissionAsk, answer_and_wait, send_and_wait};
 use crate::persona_mcp::PersonaService;
-use crate::personas::{CONVERSATIONAL, Persona, Roster};
+use crate::personas::{Persona, Roster};
 
 /// The harness source the owner's authenticated words carry. The harness knows no Telegram
 /// source; the channel itself is recorded on the stored message, not in the session.
@@ -100,13 +100,13 @@ impl LiveRoster {
 }
 
 impl PersonaGrants for LiveRoster {
-    fn granted(&self, persona: Persona) -> Result<std::collections::BTreeSet<String>, String> {
+    fn granted(&self, persona: &Persona) -> Result<std::collections::BTreeSet<String>, String> {
         Ok(self.current().granted(persona))
     }
 
     fn whole_servers(
         &self,
-        persona: Persona,
+        persona: &Persona,
     ) -> Result<std::collections::BTreeSet<String>, String> {
         Ok(self.current().whole_servers(persona))
     }
@@ -169,7 +169,7 @@ impl PersonaHost {
         engine: &Engine,
         presence: Presence,
     ) -> Result<Self, HostError> {
-        Self::start_only(dirs, model, &CONVERSATIONAL, engine, presence)
+        Self::start_below(dirs, model, None, engine, LIVE, None, presence)
     }
 
     /// [`PersonaHost::start`] for `personas` alone: the others get no service, so nothing of
@@ -182,7 +182,7 @@ impl PersonaHost {
         engine: &Engine,
         presence: Presence,
     ) -> Result<Self, HostError> {
-        Self::start_below(dirs, model, personas, engine, LIVE, None, presence)
+        Self::start_below(dirs, model, Some(personas), engine, LIVE, None, presence)
     }
 
     /// [`PersonaHost::start_only`] with the persona grants read at each action from what
@@ -195,7 +195,15 @@ impl PersonaHost {
         presence: Presence,
         grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
     ) -> Result<Self, HostError> {
-        Self::start_below(dirs, model, personas, engine, Some(grants), None, presence)
+        Self::start_below(
+            dirs,
+            model,
+            Some(personas),
+            engine,
+            Some(grants),
+            None,
+            presence,
+        )
     }
 
     /// [`PersonaHost::start_with`] with the roots' `.git` search bounded to `boundary`, see
@@ -204,7 +212,7 @@ impl PersonaHost {
     pub(crate) fn start_below(
         dirs: &AssistantDirs,
         model: Option<String>,
-        personas: &[Persona],
+        personas: Option<&[Persona]>,
         engine: &Engine,
         grants: Option<impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>>,
         boundary: Option<&std::path::Path>,
@@ -217,14 +225,14 @@ impl PersonaHost {
         let roots = roster.roots_below(dirs, &withnav, boundary)?;
         let protected = dirs.protected(&withnav);
         let mut files = BTreeMap::new();
-        for (&persona, root) in &roots {
+        for (persona, root) in &roots {
             let confinement = Confinement::new(root, &protected, presence).map_err(|source| {
                 crate::dirs::DirsError::Create {
                     path: root.clone(),
                     source,
                 }
             })?;
-            files.insert(persona, Arc::new(confinement));
+            files.insert(persona.clone(), Arc::new(confinement));
         }
         let grants = match grants {
             Some(grants) => grants(Arc::clone(&roster)),
@@ -232,7 +240,10 @@ impl PersonaHost {
         };
         // A proposed workflow links to one of the host's conversational personas, whichever of
         // them get a service in this process.
-        engine.set_personas(CONVERSATIONAL.iter().map(|p| p.id()));
+        engine.set_personas(roster.personas().map(Persona::id));
+        // Every persona of the roster, built-in or added by the owner, unless the caller chose.
+        let all: Vec<Persona> = roster.personas().cloned().collect();
+        let personas = personas.unwrap_or(&all);
         let history = dirs.data_dir.join("personas");
         crate::dirs::create_private(&history)?;
         install_skills(dirs, &roots)?;
@@ -241,8 +252,8 @@ impl PersonaHost {
         // Filled once the host exists: the Coordinator's introspection tools read it through a
         // weak reference, so its services (which hold the hooks) never keep the host alive.
         let introspected: crate::introspection::HostCell = Arc::default();
-        for &persona in personas {
-            let Some(root) = roots.get(&persona) else {
+        for persona in personas {
+            let Some(root) = roots.get(persona) else {
                 return Err(crate::personas::DefinitionError {
                     file: crate::personas::definition_file(&dirs.personas_dir, persona),
                     field: None,
@@ -258,22 +269,23 @@ impl PersonaHost {
             // and its access is read when each session starts.
             let engine_tools = {
                 let live = Arc::clone(&live);
+                let reading = persona.clone();
                 Some(crate::engine_tools::EngineHooks::for_persona(
                     engine.clone(),
-                    persona,
+                    persona.clone(),
                     root,
                     Arc::new(move || {
                         live.current()
-                            .definition(persona)
+                            .definition(&reading)
                             .map_or(AgentAccess::ReadOnly, |definition| definition.agent.access)
                     }),
                     presence,
                 ))
             };
             let hooks: Arc<dyn SessionHooks> = Arc::new(PersonaHooks {
-                root: files[&persona].canonical_root().to_path_buf(),
+                root: files[persona].canonical_root().to_path_buf(),
                 engine: engine_tools,
-                introspection: (persona == Persona::Coordinator).then(|| Arc::clone(&introspected)),
+                introspection: (persona.is_coordinator()).then(|| Arc::clone(&introspected)),
             });
             let config = SessionConfig {
                 history_db: history.join(format!("{}.db", persona.id())),
@@ -283,14 +295,14 @@ impl PersonaHost {
                 config,
                 Some(PersonaService {
                     roster: &roster,
-                    persona,
+                    persona: persona.clone(),
                     grants: Arc::clone(&grants),
-                    files: Arc::clone(&files[&persona]),
+                    files: Arc::clone(&files[persona]),
                 }),
                 Arc::clone(&cache),
                 hooks,
             )?;
-            services.insert(persona, service);
+            services.insert(persona.clone(), service);
         }
         let memory = match withnav_harness::memory::MemoryStore::open(&dirs.data_dir) {
             Ok(store) => Some(Arc::new(store)),
@@ -299,14 +311,14 @@ impl PersonaHost {
                 None
             }
         };
-        let facts = CONVERSATIONAL
-            .into_iter()
+        let facts = roster
+            .personas()
             .map(|persona| {
                 let facts = memory
                     .as_deref()
                     .map(|store| crate::persona_memory::active_facts(store, persona))
                     .unwrap_or_default();
-                (persona, facts)
+                (persona.clone(), facts)
             })
             .collect();
         let core = Arc::new(HostCore {
@@ -328,14 +340,14 @@ impl PersonaHost {
         let _ = introspected.set(Arc::downgrade(&core));
         // No session runs yet: each service starts with its persona's remembered facts.
         let live = core.live.current();
-        for (&persona, service) in &core.services {
+        for (persona, service) in &core.services {
             service.replace_composition(core.composition(&live, persona));
         }
         Ok(Self { core })
     }
 
-    pub fn service(&self, persona: Persona) -> Option<&Service> {
-        self.core.services.get(&persona)
+    pub fn service(&self, persona: impl std::borrow::Borrow<Persona>) -> Option<&Service> {
+        self.core.services.get(persona.borrow())
     }
 
     /// The definitions in effect: the host's start, then every edit saved since.
@@ -359,7 +371,8 @@ impl PersonaHost {
     }
 
     /// The composition `persona`'s next session runs with.
-    pub fn composition(&self, persona: Persona) -> Arc<HostComposition> {
+    pub fn composition(&self, persona: impl std::borrow::Borrow<Persona>) -> Arc<HostComposition> {
+        let persona = persona.borrow();
         self.core.composition(&self.core.live.current(), persona)
     }
 
@@ -367,11 +380,12 @@ impl PersonaHost {
     /// longer stored), sends `text` as the owner's and waits for the turn to end.
     pub async fn converse(
         &self,
-        persona: Persona,
+        persona: impl std::borrow::Borrow<Persona>,
         session: Option<SessionId>,
         text: &OwnerText,
         timeout: Duration,
     ) -> Result<PersonaReply, HostError> {
+        let persona = persona.borrow();
         let service = self.service_of(persona)?;
         let model = self.core.model.clone();
         let workspace = self.workspace(persona);
@@ -414,14 +428,14 @@ impl PersonaHost {
     /// stopped since (a restart) or that waits on another request refuses the answer as stale.
     pub async fn answer_permission(
         &self,
-        persona: Persona,
+        persona: impl std::borrow::Borrow<Persona>,
         session: SessionId,
         ask: &PermissionAsk,
         allow: bool,
         timeout: Duration,
     ) -> Result<PersonaReply, HostError> {
         use withnav_harness::agent::permissions::PermissionDecision;
-        let service = self.service_of(persona)?;
+        let service = self.service_of(persona.borrow())?;
         let decision = if allow {
             PermissionDecision::AllowOnce
         } else {
@@ -439,7 +453,7 @@ impl PersonaHost {
         })
     }
 
-    fn service_of(&self, persona: Persona) -> Result<&Service, HostError> {
+    fn service_of(&self, persona: &Persona) -> Result<&Service, HostError> {
         self.service(persona)
             .ok_or_else(|| HostError::NotStarted(Box::new(HostError::StreamEnded)))
     }
@@ -448,10 +462,11 @@ impl PersonaHost {
     ///
     /// # Panics
     /// For mail extraction, which is never a conversation partner.
-    pub fn workspace(&self, persona: Persona) -> &std::path::Path {
+    pub fn workspace(&self, persona: impl std::borrow::Borrow<Persona>) -> &std::path::Path {
+        let persona = persona.borrow();
         self.core
             .roots
-            .get(&persona)
+            .get(persona)
             .expect("every conversational persona has a root")
     }
 
@@ -469,19 +484,19 @@ impl PersonaHost {
 impl HostCore {
     /// `persona`'s composition from `roster`, with the host's grants and file confinement.
     /// With its memory on, the contract carries the persona's remembered facts after its role.
-    pub(crate) fn composition(&self, roster: &Roster, persona: Persona) -> Arc<HostComposition> {
+    pub(crate) fn composition(&self, roster: &Roster, persona: &Persona) -> Arc<HostComposition> {
         let host = service_composition(
             roster,
             persona,
             Arc::clone(&self.grants),
-            self.files.get(&persona).cloned(),
+            self.files.get(persona).cloned(),
         );
         if !roster.definition(persona).is_some_and(|d| d.memory) {
             return host;
         }
         let facts = self.facts.read().unwrap_or_else(|e| e.into_inner());
         let Some(block) = facts
-            .get(&persona)
+            .get(persona)
             .and_then(|facts| crate::persona_memory::block(persona, facts))
         else {
             return host;
@@ -546,7 +561,7 @@ impl SessionHooks for PersonaHooks {
 
 /// The session configuration of `persona`'s service: the assistant's, with
 /// `<personas_dir>/<id>` as the home its skill discovery reads `.agents/skills` from.
-fn persona_config(dirs: &AssistantDirs, persona: Persona) -> SessionConfig {
+fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
     SessionConfig {
         rules_roots: RulesRoots {
             home: Some(dirs.personas_dir.join(persona.id())),
@@ -563,8 +578,8 @@ pub const COORDINATOR_SKILLS: [(&str, &str); 1] = [(
     include_str!("../assets/skills/workflow-authoring/SKILL.md"),
 )];
 
-fn shipped_skills(persona: Persona) -> &'static [(&'static str, &'static str)] {
-    if persona == Persona::Coordinator {
+fn shipped_skills(persona: &Persona) -> &'static [(&'static str, &'static str)] {
+    if persona.is_coordinator() {
         &COORDINATOR_SKILLS
     } else {
         &[]
@@ -609,7 +624,7 @@ fn install_skills(
              so remove skills.paths"
         )));
     }
-    for (&persona, root) in roots {
+    for (persona, root) in roots {
         let found = withnav_harness::agent::skills::Skills::load(
             &persona_config(dirs, persona).rules_roots,
             root,
@@ -630,7 +645,7 @@ fn install_skills(
                 root.display()
             )));
         }
-        if persona == Persona::Coordinator {
+        if persona.is_coordinator() {
             validate_coordinator_skills(dirs, &found)?;
         }
     }
@@ -701,7 +716,7 @@ fn validate_coordinator_skills(
 /// created as the persona's agent.
 pub(crate) fn service_composition(
     roster: &Roster,
-    persona: Persona,
+    persona: &Persona,
     grants: Arc<dyn PersonaGrants>,
     files: Option<Arc<Confinement>>,
 ) -> Arc<HostComposition> {
@@ -727,14 +742,15 @@ mod files_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::personas::CONVERSATIONAL;
     use serde_json::json;
 
     #[test]
     fn each_service_composition_is_its_personas_alone() {
         let roster = Arc::new(Roster::builtin());
         for persona in CONVERSATIONAL {
-            let host = service_composition(&roster, persona, roster.clone(), None);
-            let own = roster.composition(persona, roster.clone(), None);
+            let host = service_composition(&roster, &persona, roster.clone(), None);
+            let own = roster.composition(&persona, roster.clone(), None);
             assert!(host.gate.is_some());
             assert_eq!(host.contract, own.contract);
             assert_eq!(host.tools, own.tools);
@@ -781,19 +797,15 @@ mod tests {
         let settings = withnav_harness::settings::load(&dirs.config_dir).unwrap();
         for persona in CONVERSATIONAL {
             assert_eq!(
-                host.workspace(persona),
+                host.workspace(&persona),
                 dirs.persona_roots.join(persona.id())
             );
             let found = withnav_harness::agent::skills::Skills::load(
-                &persona_config(&dirs, persona).rules_roots,
-                host.workspace(persona),
+                &persona_config(&dirs, &persona).rules_roots,
+                host.workspace(&persona),
                 &settings,
             );
-            assert_eq!(
-                found.is_empty(),
-                persona != Persona::Coordinator,
-                "{persona:?}"
-            );
+            assert_eq!(found.is_empty(), !persona.is_coordinator(), "{persona:?}");
             assert!(
                 std::fs::read_dir(host.workspace(persona))
                     .unwrap()
@@ -835,15 +847,15 @@ mod tests {
         .unwrap();
         for persona in CONVERSATIONAL {
             assert_eq!(
-                host.service(persona).is_some(),
-                persona == Persona::Coordinator,
+                host.service(&persona).is_some(),
+                persona.is_coordinator(),
                 "{persona:?}"
             );
             assert_eq!(
                 dirs.data_dir
                     .join(format!("personas/{}.db", persona.id()))
                     .exists(),
-                persona == Persona::Coordinator,
+                persona.is_coordinator(),
                 "{persona:?}"
             );
         }
@@ -1023,7 +1035,7 @@ mod tests {
             let started = PersonaHost::start_below(
                 &dirs,
                 None,
-                &CONVERSATIONAL,
+                None,
                 &engine,
                 LIVE,
                 Some(root.path()),

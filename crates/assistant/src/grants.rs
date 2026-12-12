@@ -26,11 +26,11 @@ use crate::personas::{FILE_TOOLS, Persona};
 /// revocation reaches the persona's next action.
 pub trait PersonaGrants: Send + Sync + std::fmt::Debug {
     /// The persona's grants now; an error refuses every action of the persona.
-    fn granted(&self, persona: Persona) -> Result<BTreeSet<String>, String>;
+    fn granted(&self, persona: &Persona) -> Result<BTreeSet<String>, String>;
 
     /// The MCP servers the persona is granted whole now: every tool of theirs is granted, the
     /// ones they add later included. None unless a reader says so.
-    fn whole_servers(&self, _persona: Persona) -> Result<BTreeSet<String>, String> {
+    fn whole_servers(&self, _persona: &Persona) -> Result<BTreeSet<String>, String> {
         Ok(BTreeSet::new())
     }
 }
@@ -259,7 +259,6 @@ impl ToolGate for GrantGate {
         else {
             return GateVerdict::Refuse("this assistant profile has no tool".into());
         };
-        let persona = *persona;
         // The harness's own ceiling reads the names: a whole server's tools are `mcp__<id>__…`.
         let permitted = grants.granted(persona).and_then(|names| {
             Ok(withnav_harness::agent::host::ToolCeiling::OnlyWithServers {
@@ -308,7 +307,7 @@ mod tests {
     }
 
     impl PersonaGrants for Revocable {
-        fn granted(&self, persona: Persona) -> Result<BTreeSet<String>, String> {
+        fn granted(&self, persona: &Persona) -> Result<BTreeSet<String>, String> {
             if *self.unreadable.lock().unwrap() {
                 return Err("engine.db is locked by /secret/path".into());
             }
@@ -341,8 +340,8 @@ mod tests {
     fn the_roster_gate_runs_exactly_the_personas_grants() {
         let roster = Arc::new(crate::personas::Roster::builtin());
         for persona in crate::personas::CONVERSATIONAL {
-            let gate = GrantGate::persona(persona, roster.clone(), None);
-            for name in roster.granted(persona) {
+            let gate = GrantGate::persona(persona.clone(), roster.clone(), None);
+            for name in roster.granted(&persona) {
                 let runs = !FILE_TOOLS.contains(&name.as_str());
                 assert_eq!(
                     check(&gate, &name) == GateVerdict::Run,
@@ -395,7 +394,7 @@ mod tests {
     struct Files;
 
     impl PersonaGrants for Files {
-        fn granted(&self, _: Persona) -> Result<BTreeSet<String>, String> {
+        fn granted(&self, _: &Persona) -> Result<BTreeSet<String>, String> {
             Ok(FILE_TOOLS.iter().map(|t| (*t).to_owned()).collect())
         }
     }

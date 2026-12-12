@@ -1211,7 +1211,7 @@ async fn persona_host(mcp: &MockServer, marker: &std::path::Path) -> Host {
         (Persona::Coordinator, vec![]),
         (Persona::Shopper, vec!["searxng"]),
     ] {
-        let service = host.personas.service(persona).unwrap();
+        let service = host.personas.service(&persona).unwrap();
         service.wait_for_mcp().await;
         let status = service.mcp_status();
         let ids: Vec<&str> = status
@@ -1313,7 +1313,7 @@ async fn assert_refused_with(
     assert_eq!(post[0]["name"], tool, "{frames:?}");
     assert_eq!(post[0]["status"], "error", "{}", post[0]);
     assert!(post[0].to_string().contains(refusal), "{}", post[0]);
-    let service = host.personas.service(persona).unwrap();
+    let service = host.personas.service(&persona).unwrap();
     let id: ulid::Ulid = id.parse().unwrap();
     let rows = withnav_session_http::listing::list_sessions(
         service,
@@ -2757,7 +2757,7 @@ async fn a_lasting_answer_to_an_unknown_request_is_once_only() {
 struct Revocable(std::sync::Mutex<std::collections::BTreeSet<String>>);
 
 impl PersonaGrants for Revocable {
-    fn granted(&self, persona: Persona) -> Result<std::collections::BTreeSet<String>, String> {
+    fn granted(&self, persona: &Persona) -> Result<std::collections::BTreeSet<String>, String> {
         let revoked = self.0.lock().unwrap();
         Ok(Roster::builtin()
             .granted(persona)

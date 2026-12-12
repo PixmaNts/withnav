@@ -45,7 +45,7 @@ use withnav_harness::session::{SessionHooks, StartedSession};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
 use crate::grants::Presence;
-use crate::personas::{CONVERSATIONAL, Persona};
+use crate::personas::Persona;
 
 pub const TASKS_READ: &str = "tasks_read";
 pub const WORKFLOWS_READ: &str = "workflows_read";
@@ -173,7 +173,7 @@ impl Kind {
                         "description": {"type": "string", "description": "details, at most 4000 characters"},
                         "category": {"type": "string", "description": "a short lowercase category such as factures, maison or achats"},
                         "due_at": {"type": "string", "description": "a date YYYY-MM-DD in the owner's zone (due by the end of that day) or an RFC 3339 instant"},
-                        "assignee": {"type": "string", "description": "owner (the default) or persona:<id> of a persona: coordinator, budget, ops or shopper"}
+                        "assignee": {"type": "string", "description": "owner (the default) or persona:<id> of one of the assistant's personas (personas_list names them when you hold it)"}
                     },
                     "required": ["title", "category"],
                     "additionalProperties": false
@@ -235,7 +235,7 @@ impl Kind {
 struct EngineTool {
     kind: Kind,
     engine: Engine,
-    creator: &'static str,
+    creator: Persona,
     conversation: Option<String>,
 }
 
@@ -330,16 +330,8 @@ impl EngineTool {
     async fn create(&self, args: Value, now: SystemTime) -> Result<Value, Refusal> {
         let args: CreateArgs = serde_json::from_value(args)
             .map_err(|error| Refusal::invalid(format!("task_create: {error}")))?;
+        // The engine checks the assignee against the personas the host runs.
         let assignee = args.assignee.unwrap_or_else(|| "owner".into());
-        if let Some(id) = assignee.strip_prefix("persona:")
-            && Persona::conversational(id).is_none()
-        {
-            let known: Vec<&str> = CONVERSATIONAL.iter().map(|p| p.id()).collect();
-            return Err(Refusal::invalid(format!(
-                "assignee: no persona {id}; expected one of {}",
-                known.join(", ")
-            )));
-        }
         let task = NewTask {
             title: args.title,
             description: args.description.unwrap_or_default(),
@@ -349,7 +341,7 @@ impl EngineTool {
         };
         let created = self
             .engine
-            .create_task(self.creator, task, now)
+            .create_task(self.creator.id(), task, now)
             .await
             .map_err(failure)?;
         Ok(json!({"created": true, "task": created}))
@@ -429,11 +421,11 @@ impl EngineTool {
         }
         let timers = self
             .engine
-            .timers(true, Some(self.creator))
+            .timers(true, Some(self.creator.id()))
             .map_err(failure)?;
         let notices = self
             .engine
-            .notices(true, Some(self.creator))
+            .notices(true, Some(self.creator.id()))
             .map_err(failure)?;
         Ok(json!({"timers": timers, "unread_notices": notices}))
     }
@@ -445,7 +437,7 @@ impl EngineTool {
             .engine
             .create_timer(
                 TimerCreator::Persona {
-                    id: self.creator.to_owned(),
+                    id: self.creator.id().to_owned(),
                     conversation: self.conversation.clone(),
                 },
                 NewTimer {
@@ -465,7 +457,7 @@ impl EngineTool {
             .map_err(|error| Refusal::invalid(format!("timer_cancel: {error}")))?;
         match self
             .engine
-            .cancel_timer(&args.id, Some(self.creator))
+            .cancel_timer(&args.id, Some(self.creator.id()))
             .await
             .map_err(failure)?
         {
@@ -891,7 +883,7 @@ impl EngineHooks {
             && (self.access)() == AgentAccess::Full
             && !session.editor
             && same_place(&session.workspace) == self.owner_workspace;
-        let coordinator = self.persona == Persona::Coordinator;
+        let coordinator = self.persona.is_coordinator();
         READS
             .into_iter()
             .chain(WRITES.into_iter().filter(|_| owner))
@@ -915,7 +907,7 @@ impl SessionHooks for EngineHooks {
                 actor.registry.register(Box::new(EngineTool {
                     kind,
                     engine: self.engine.clone(),
-                    creator: self.persona.id(),
+                    creator: self.persona.clone(),
                     conversation: Some(session.id.to_string()),
                 }));
             }

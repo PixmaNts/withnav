@@ -29,7 +29,7 @@ use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
 use crate::persona_editor::PersonaEditor;
 use crate::persona_host::HostCore;
-use crate::personas::{CONVERSATIONAL, Persona};
+use crate::personas::Persona;
 
 pub const PERSONAS_LIST: &str = "personas_list";
 pub const MODELS_LIST: &str = "models_list";
@@ -122,7 +122,7 @@ fn editor(host: &Arc<HostCore>) -> PersonaEditor {
 }
 
 /// The grants of `persona` in effect: native names and MCP grants by server.
-fn grants(host: &HostCore, persona: Persona) -> Value {
+fn grants(host: &HostCore, persona: &Persona) -> Value {
     let live = host.live.current();
     let Some(definition) = live.definition(persona) else {
         return json!({});
@@ -143,9 +143,9 @@ fn grants(host: &HostCore, persona: Persona) -> Value {
 fn personas(host: &Arc<HostCore>) -> Value {
     let editor = editor(host);
     let live = host.live.current();
-    let list: Vec<Value> = CONVERSATIONAL
-        .iter()
-        .filter_map(|&persona| {
+    let list: Vec<Value> = live
+        .personas()
+        .filter_map(|persona| {
             let definition = live.definition(persona)?;
             let model = editor.model_view(persona, definition);
             let pending = match editor.on_disk(persona) {
@@ -159,7 +159,7 @@ fn personas(host: &Arc<HostCore>) -> Value {
                     AgentAccess::Full => "full",
                     AgentAccess::ReadOnly => "read-only",
                 },
-                "running": host.services.contains_key(&persona),
+                "running": host.services.contains_key(persona),
                 "grants": grants(host, persona),
                 "default_model": {"model": model.effective, "source": model.source},
                 "pending_restart": pending,
@@ -172,9 +172,9 @@ fn personas(host: &Arc<HostCore>) -> Value {
 async fn models(host: &Arc<HostCore>, session: SessionId) -> Value {
     let editor = editor(host);
     let live = host.live.current();
-    let defaults: Vec<Value> = CONVERSATIONAL
-        .iter()
-        .filter_map(|&persona| {
+    let defaults: Vec<Value> = live
+        .personas()
+        .filter_map(|persona| {
             let model = editor.model_view(persona, live.definition(persona)?);
             Some(json!({"persona": persona.id(), "model": model.effective, "source": model.source}))
         })
@@ -217,7 +217,7 @@ async fn servers(host: &Arc<HostCore>) -> Value {
     let declared = crate::persona_mcp::declared_servers(&host.dirs.config_dir).unwrap_or_default();
     let live = host.live.current();
     let mut ids: Vec<String> = declared.clone();
-    for persona in CONVERSATIONAL {
+    for persona in live.personas() {
         if let Some(definition) = live.definition(persona) {
             ids.extend(definition.mcp_servers.iter().cloned());
             ids.extend(definition.mcp.iter().map(|g| g.server.clone()));
@@ -228,9 +228,9 @@ async fn servers(host: &Arc<HostCore>) -> Value {
     // What each persona can call now: the tools its own service's ready servers admit (what
     // its sessions are given), still permitted by its grants in effect, as its gate checks
     // them. A grant waiting for a restart, or a server not connected, adds nothing here.
-    let usable: Vec<(Persona, String, String, String)> = CONVERSATIONAL
-        .iter()
-        .filter_map(|&persona| Some((persona, host.services.get(&persona)?)))
+    let usable: Vec<(Persona, String, String, String)> = live
+        .personas()
+        .filter_map(|persona| Some((persona, host.services.get(persona)?)))
         .flat_map(|(persona, service)| {
             let ceiling = withnav_harness::agent::host::ToolCeiling::OnlyWithServers {
                 names: live.granted(persona),
@@ -240,18 +240,18 @@ async fn servers(host: &Arc<HostCore>) -> Value {
                 .mcp_admitted_tools()
                 .into_iter()
                 .filter(move |(_, _, wire)| ceiling.permits(wire))
-                .map(move |(server, original, wire)| (persona, server, original, wire))
+                .map(move |(server, original, wire)| (persona.clone(), server, original, wire))
         })
         .collect();
     let list: Vec<Value> = ids
         .iter()
         .map(|id| {
-            let granted: Vec<(Persona, Option<Vec<String>>)> = CONVERSATIONAL
-                .iter()
-                .filter_map(|&persona| {
+            let granted: Vec<(Persona, Option<Vec<String>>)> = live
+                .personas()
+                .filter_map(|persona| {
                     let definition = live.definition(persona)?;
                     if definition.mcp_servers.contains(id) {
-                        return Some((persona, None));
+                        return Some((persona.clone(), None));
                     }
                     let tools: Vec<String> = definition
                         .mcp
@@ -259,7 +259,7 @@ async fn servers(host: &Arc<HostCore>) -> Value {
                         .filter(|g| &g.server == id)
                         .map(|g| g.tool.clone())
                         .collect();
-                    (!tools.is_empty()).then_some((persona, Some(tools)))
+                    (!tools.is_empty()).then(|| (persona.clone(), Some(tools)))
                 })
                 .collect();
             let offered = offers.get(id);

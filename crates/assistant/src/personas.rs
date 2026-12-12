@@ -1,5 +1,6 @@
-//! The persona roster: the closed set of personas, and each conversational persona's definition
-//! (contract, native tools, MCP grants, working root), read from the owner's configuration.
+//! The persona roster: the built-in personas and those the owner added, and each conversational
+//! persona's definition (contract, native tools, MCP grants, working root), read from the owner's
+//! configuration.
 //!
 //! A conversational persona is an agent: it is defined by `<personas_dir>/<id>.md`, a WithNav
 //! agent file (see [`Definition`]). The built-in definitions are embedded in the binary and
@@ -29,16 +30,25 @@ use crate::dirs::AssistantDirs;
 use crate::grants::{Confinement, GrantGate, PersonaGrants};
 use crate::profile;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A persona: one of the built-in ones, compiled mail extraction, or one the owner added as
+/// `<personas_dir>/<id>.md` ([`Persona::custom`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Persona {
     Coordinator,
     Budget,
     Ops,
     Shopper,
     Extraction,
+    /// A persona the owner added, by its checked id; never one of the names above.
+    Custom(CustomId),
 }
 
-/// The personas the owner talks to, in roster order.
+/// The id of a persona the owner added: a valid agent id that names no built-in persona, no
+/// agent of the assistant and no agent nav reserves. Built only by [`Persona::custom`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CustomId(Arc<str>);
+
+/// The built-in personas the owner talks to, in roster order; added personas follow them.
 pub const CONVERSATIONAL: [Persona; 4] = [
     Persona::Coordinator,
     Persona::Budget,
@@ -46,22 +56,74 @@ pub const CONVERSATIONAL: [Persona; 4] = [
     Persona::Shopper,
 ];
 
+/// The most conversational personas a host runs, built-in ones included.
+pub const MAX_PERSONAS: usize = 16;
+
+/// Ids no added persona may take: the assistant's own agent (every persona's alias), mail
+/// extraction, nav's reserved agents and the former names nav still maps to another agent.
+fn reserved(id: &str) -> bool {
+    use withnav_harness::agent::definitions::{AGENT_ALIASES, BUILD, PLAN};
+    id == profile::AGENT
+        || id == Persona::Extraction.id()
+        || id == BUILD
+        || id == PLAN
+        || AGENT_ALIASES
+            .iter()
+            .any(|(old, new)| *old == id || *new == id)
+}
+
 impl Persona {
     /// The persona's agent and domain id, and the name of its definition file.
-    pub const fn id(self) -> &'static str {
+    pub fn id(&self) -> &str {
         match self {
             Self::Coordinator => "coordinator",
             Self::Budget => "budget",
             Self::Ops => "ops",
             Self::Shopper => "shopper",
             Self::Extraction => "mail-extraction",
+            Self::Custom(id) => &id.0,
         }
     }
 
-    /// The conversational persona whose agent and domain id is `id`. Mail extraction is never a
-    /// conversation partner.
+    /// The built-in conversational persona whose id is `id`. Mail extraction is never a
+    /// conversation partner; an added persona is found in the roster ([`Roster::persona`]).
     pub fn conversational(id: &str) -> Option<Self> {
         CONVERSATIONAL.into_iter().find(|p| p.id() == id)
+    }
+
+    /// An added persona whose id is `id`: a valid agent id (lowercase letters, digits, `-` and
+    /// `_`, at most 64), not a built-in persona's and not reserved ([`reserved`]).
+    ///
+    /// # Errors
+    /// Why `id` cannot name an added persona.
+    pub fn custom(id: &str) -> Result<Self, String> {
+        withnav_harness::agent::definitions::AgentId::parse(id)?;
+        if Self::conversational(id).is_some() {
+            return Err(format!("{id} is a built-in persona"));
+        }
+        if let Some((_, canonical)) = withnav_harness::agent::definitions::AGENT_ALIASES
+            .iter()
+            .find(|(old, _)| *old == id)
+        {
+            return Err(format!(
+                "{id} is reserved: WithNav reads it as its {canonical} agent; choose another id"
+            ));
+        }
+        if reserved(id) {
+            return Err(format!("{id} is reserved and cannot name a persona"));
+        }
+        Ok(Self::Custom(CustomId(Arc::from(id))))
+    }
+
+    /// Whether this is the Coordinator, the one persona with the engine's structural tools.
+    pub fn is_coordinator(&self) -> bool {
+        *self == Self::Coordinator
+    }
+}
+
+impl std::fmt::Display for Persona {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.id())
     }
 }
 
@@ -208,18 +270,18 @@ impl ToolGroup {
 
 /// Why `persona` may not hold the tool `name`, if it may not: a name neither the harness nor
 /// the engine offers, an engine tool outside the Coordinator, or a tool no persona holds.
-pub fn refusal(persona: Persona, name: &str) -> Option<String> {
+pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
     let engine = crate::engine_tools::READS
         .into_iter()
         .chain(crate::engine_tools::WRITES)
         .any(|tool| tool == name);
     if crate::introspection::TOOLS.contains(&name) {
-        return (persona != Persona::Coordinator)
+        return (!persona.is_coordinator())
             .then(|| format!("{name} reads the host, granted to the Coordinator only"));
     }
     if engine {
         let board = crate::engine_tools::shared(name);
-        return (persona != Persona::Coordinator && !board)
+        return (!persona.is_coordinator() && !board)
             .then(|| format!("{name} is an engine tool, granted to the Coordinator only"));
     }
     if !withnav_harness::session::native_tool_names()
@@ -365,18 +427,19 @@ impl Roster {
             .iter()
             .map(|(persona, text)| {
                 let file = PathBuf::from(format!("{}.md", persona.id()));
-                let definition = parse(*persona, &file, text)
+                let definition = parse(persona, &file, text)
                     .unwrap_or_else(|e| panic!("a built-in definition is valid: {e}"));
-                (*persona, definition)
+                (persona.clone(), definition)
             })
             .collect();
         Self { definitions }
     }
 
-    /// Reads `<personas_dir>/<id>.md` for every conversational persona, first writing the
-    /// built-in definition of any that is absent (never over an existing file). A `.md` file of
-    /// no conversational persona refuses the start too: it would be mistaken for a working
-    /// definition.
+    /// Reads `<personas_dir>/<id>.md` for every built-in persona, first writing the built-in
+    /// definition of any that is absent (never over an existing file), then every other `.md`
+    /// file there as a persona the owner added ([`Persona::custom`]). A `.md` file whose name
+    /// cannot name a persona refuses the start, as does a leftover `.json` definition and more
+    /// than [`MAX_PERSONAS`] personas: none would be mistaken for a working definition.
     pub fn load(personas_dir: &Path) -> Result<Self, DefinitionError> {
         let io = |path: &Path, error: std::io::Error| {
             DefinitionError::new(path, None, error.to_string())
@@ -398,6 +461,7 @@ impl Roster {
                 Err(error) => return Err(io(&file, error)),
             }
         }
+        let mut added = Vec::new();
         for entry in std::fs::read_dir(personas_dir).map_err(|e| io(personas_dir, e))? {
             let path = entry.map_err(|e| io(personas_dir, e))?.path();
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
@@ -414,38 +478,62 @@ impl Roster {
             if path.extension().is_some_and(|e| e == "md")
                 && Persona::conversational(stem).is_none()
             {
-                return Err(DefinitionError::new(
-                    &path,
-                    None,
-                    format!(
-                        "no persona is called {stem:?}; the personas are {}",
-                        CONVERSATIONAL.map(Persona::id).join(", ")
-                    ),
-                ));
+                // Only a regular file is a definition: a link or a folder named `x.md` is not
+                // read as the owner's persona.
+                let regular = std::fs::symlink_metadata(&path)
+                    .map_err(|e| io(&path, e))?
+                    .is_file();
+                let persona = if regular {
+                    Persona::custom(stem)
+                } else {
+                    Err("not a regular file".into())
+                }
+                .map_err(|why| {
+                    DefinitionError::new(&path, None, format!("not a persona definition: {why}"))
+                })?;
+                added.push(persona);
             }
         }
+        if CONVERSATIONAL.len() + added.len() > MAX_PERSONAS {
+            return Err(DefinitionError::new(
+                personas_dir,
+                None,
+                format!("more than {MAX_PERSONAS} personas; remove a definition"),
+            ));
+        }
         let mut definitions = BTreeMap::new();
-        for persona in CONVERSATIONAL {
-            let file = definition_file(personas_dir, persona);
+        for persona in CONVERSATIONAL.into_iter().chain(added) {
+            let file = definition_file(personas_dir, &persona);
             let text = read_bounded(&file)?;
-            definitions.insert(persona, parse(persona, &file, &text)?);
+            let definition = parse(&persona, &file, &text)?;
+            definitions.insert(persona, definition);
         }
         Ok(Self { definitions })
     }
 
     /// `persona`'s definition; mail extraction has none.
-    pub fn definition(&self, persona: Persona) -> Option<&Definition> {
-        self.definitions.get(&persona)
+    pub fn definition(&self, persona: impl std::borrow::Borrow<Persona>) -> Option<&Definition> {
+        self.definitions.get(persona.borrow())
+    }
+
+    /// Every conversational persona, built-in ones first, then the added ones by id.
+    pub fn personas(&self) -> impl Iterator<Item = &Persona> {
+        self.definitions.keys()
+    }
+
+    /// The conversational persona whose id is `id`.
+    pub fn persona(&self, id: &str) -> Option<&Persona> {
+        self.definitions.keys().find(|p| p.id() == id)
     }
 
     /// This roster with `definition` as `persona`'s.
-    pub(crate) fn replace(&mut self, persona: Persona, definition: Definition) {
-        self.definitions.insert(persona, definition);
+    pub(crate) fn replace(&mut self, persona: &Persona, definition: Definition) {
+        self.definitions.insert(persona.clone(), definition);
     }
 
     /// Every tool name `persona`'s sessions may call, as the model names them: its native
     /// tools and the wire name of each MCP grant. This is the whole tool ceiling of its service.
-    pub fn granted(&self, persona: Persona) -> BTreeSet<String> {
+    pub fn granted(&self, persona: impl std::borrow::Borrow<Persona>) -> BTreeSet<String> {
         self.definition(persona)
             .map(|definition| {
                 definition
@@ -460,7 +548,7 @@ impl Roster {
 
     /// The MCP servers `persona` is granted whole: any tool of theirs, by its wire name
     /// `mcp__<server>__<tool>`, is granted.
-    pub fn whole_servers(&self, persona: Persona) -> BTreeSet<String> {
+    pub fn whole_servers(&self, persona: impl std::borrow::Borrow<Persona>) -> BTreeSet<String> {
         self.definition(persona)
             .map(|definition| definition.mcp_servers.iter().cloned().collect())
             .unwrap_or_default()
@@ -514,7 +602,7 @@ impl Roster {
                     .root
                     .clone()
                     .unwrap_or_else(|| dirs.persona_roots.join(persona.id()));
-                (*persona, root)
+                (persona.clone(), root)
             })
             .collect();
         // A root the owner wrote in a definition is checked first, so an overlap it causes with
@@ -531,7 +619,7 @@ impl Roster {
                     // not the file exists yet, by assistant.json's persona_roots.
                     if explicit {
                         DefinitionError::new(
-                            &definition_file(&dirs.personas_dir, **persona),
+                            &definition_file(&dirs.personas_dir, *persona),
                             Some("root"),
                             format!("{reason}; choose another root in this file"),
                         )
@@ -542,7 +630,7 @@ impl Roster {
                             format!(
                                 "{reason}; set persona_roots in this file, or give the persona \
                                  a \"root\" in {}",
-                                definition_file(&dirs.personas_dir, **persona).display()
+                                definition_file(&dirs.personas_dir, *persona).display()
                             ),
                         )
                     }
@@ -584,10 +672,11 @@ impl Roster {
     /// file call is refused).
     pub fn composition(
         &self,
-        persona: Persona,
+        persona: impl std::borrow::Borrow<Persona>,
         grants: Arc<dyn PersonaGrants>,
         files: Option<Arc<Confinement>>,
     ) -> Arc<HostComposition> {
+        let persona = persona.borrow();
         let (contract, agent) = match self.definition(persona) {
             Some(definition) => (definition.contract.clone(), definition.agent.clone()),
             None => (
@@ -619,17 +708,17 @@ impl Roster {
             &contract,
             ceiling,
             agents,
-            GrantGate::persona(persona, grants, files),
+            GrantGate::persona(persona.clone(), grants, files),
         )
     }
 }
 
 impl PersonaGrants for Roster {
-    fn granted(&self, persona: Persona) -> Result<BTreeSet<String>, String> {
+    fn granted(&self, persona: &Persona) -> Result<BTreeSet<String>, String> {
         Ok(Roster::granted(self, persona))
     }
 
-    fn whole_servers(&self, persona: Persona) -> Result<BTreeSet<String>, String> {
+    fn whole_servers(&self, persona: &Persona) -> Result<BTreeSet<String>, String> {
         Ok(Roster::whole_servers(self, persona))
     }
 }
@@ -650,13 +739,14 @@ fn read_bounded(file: &Path) -> Result<String, DefinitionError> {
 }
 
 /// `<personas_dir>/<id>.md`.
-pub fn definition_file(personas_dir: &Path, persona: Persona) -> PathBuf {
+pub fn definition_file(personas_dir: &Path, persona: impl std::borrow::Borrow<Persona>) -> PathBuf {
+    let persona = persona.borrow();
     personas_dir.join(format!("{}.md", persona.id()))
 }
 
 /// `text` as `persona`'s definition from `file`, refused when anything in it is not allowed.
 pub(crate) fn parse_definition(
-    persona: Persona,
+    persona: &Persona,
     file: &Path,
     text: &str,
 ) -> Result<Definition, DefinitionError> {
@@ -667,7 +757,7 @@ pub(crate) fn parse_definition(
 /// The harness parses the agent file; the persona's rules are checked on top: a tool name must
 /// be one the harness's sessions can be offered, or an engine tool in the Coordinator's file
 /// (anything else is a typo), and the granted names must not be excluded.
-fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, DefinitionError> {
+fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, DefinitionError> {
     let refused = |field: &str, reason: String| DefinitionError::new(file, Some(field), reason);
     if text.len() > withnav_harness::agent::definitions::MAX_FILE_BYTES {
         return Err(DefinitionError::new(file, None, "the file is too large"));
@@ -757,9 +847,9 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
             Some(group) if !group.whole => Some(format!(
                 "{id} cannot be granted whole; grant its tools by name in \"tools\""
             )),
-            Some(group) if group.coordinator_only && persona != Persona::Coordinator => Some(
-                format!("{id} holds engine tools, granted to the Coordinator only"),
-            ),
+            Some(group) if group.coordinator_only && !persona.is_coordinator() => Some(format!(
+                "{id} holds engine tools, granted to the Coordinator only"
+            )),
             Some(_) if groups[..at].contains(id) => Some(format!("{id} is named twice")),
             Some(group) => group
                 .tools()
@@ -855,15 +945,15 @@ mod tests {
         let roster = builtin();
         let mut contracts = BTreeSet::new();
         for persona in CONVERSATIONAL {
-            let definition = roster.definition(persona).unwrap();
-            let host = roster.composition(persona, roster.clone(), None);
+            let definition = roster.definition(&persona).unwrap();
+            let host = roster.composition(&persona, roster.clone(), None);
             assert!(host.gate.is_some());
             assert!(contracts.insert(definition.contract.clone()));
             let agents = host.agents.as_ref().unwrap();
             assert!(agents.get(persona.id()).is_some());
             assert_eq!(host.contract.as_ref(), definition.contract);
             let files = ["read", "grep", "glob", "write", "edit"];
-            let expected: Vec<&str> = if persona == Persona::Coordinator {
+            let expected: Vec<&str> = if persona.is_coordinator() {
                 [
                     "skill",
                     "tasks_read",
@@ -1043,6 +1133,83 @@ mod tests {
             error.contains("budget.json") && error.contains("<id>.md"),
             "{error}"
         );
+    }
+
+    // Given an owner-authored definition beside the built-ins, and definitions whose names are
+    //   reserved, invalid or not regular files, that grant a Coordinator-only tool, or too many
+    // When the roster loads
+    // Then the added persona is read with exactly its grants, after the built-ins; every other
+    //   case refuses the start naming the file
+    #[test]
+    fn an_added_persona_is_read_and_bad_ones_refuse_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let librarian = "---\ndescription: Notes\ntools:\n  read: true\n---\nFile notes.\n";
+        std::fs::write(dir.path().join("bibliothecaire.md"), librarian).unwrap();
+        let roster = Roster::load(dir.path()).unwrap();
+        let ids: Vec<&str> = roster.personas().map(Persona::id).collect();
+        assert_eq!(
+            ids,
+            ["coordinator", "budget", "ops", "shopper", "bibliothecaire"]
+        );
+        let persona = roster.persona("bibliothecaire").unwrap().clone();
+        assert_eq!(persona, Persona::custom("bibliothecaire").unwrap());
+        assert!(!persona.is_coordinator());
+        assert_eq!(
+            roster.granted(&persona),
+            BTreeSet::from(["read".to_owned()])
+        );
+        assert_eq!(Persona::conversational("bibliothecaire"), None);
+
+        for (name, text, why) in [
+            ("assistant.md", librarian.to_owned(), "reserved"),
+            ("build.md", librarian.to_owned(), "reserved"),
+            ("explore.md", librarian.to_owned(), "reserved"),
+            ("librarian.md", librarian.to_owned(), "vigie"),
+            ("vigie.md", librarian.to_owned(), "reserved"),
+            ("Big.md", librarian.to_owned(), "valid agent id"),
+            ("a b.md", librarian.to_owned(), "valid agent id"),
+            (
+                "scribe.md",
+                ops("tools:\n  workflows_read: true"),
+                "Coordinator only",
+            ),
+            (
+                "scribe.md",
+                ops("tools:\n  personas_list: true"),
+                "Coordinator only",
+            ),
+            (
+                "scribe.md",
+                ops("groups: [introspection]"),
+                "Coordinator only",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(name), &text).unwrap();
+            let error = Roster::load(dir.path()).unwrap_err().to_string();
+            assert!(
+                error.contains(name) && error.contains(why),
+                "{name}: {error}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let elsewhere = dir.path().join("elsewhere.txt");
+            std::fs::write(&elsewhere, librarian).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, dir.path().join("linked.md")).unwrap();
+            let error = Roster::load(dir.path()).unwrap_err().to_string();
+            assert!(
+                error.contains("linked.md") && error.contains("regular"),
+                "{error}"
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..=(MAX_PERSONAS - CONVERSATIONAL.len()) {
+            std::fs::write(dir.path().join(format!("p{n}.md")), librarian).unwrap();
+        }
+        let error = Roster::load(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("more than"), "{error}");
     }
 
     // Given agent files using nav's header: a model, read-only access, a tool set to false,

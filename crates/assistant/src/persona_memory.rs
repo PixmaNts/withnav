@@ -32,11 +32,11 @@ pub const MAX_FACT_CHARS: usize = 1000;
 const MAX_BLOCK_CHARS: usize = 8000;
 
 /// The scope of `persona`'s facts.
-fn scope(persona: Persona) -> Scope {
+fn scope(persona: &Persona) -> Scope {
     Scope::Session(format!("assistant-persona:{}", persona.id()))
 }
 
-fn filter(persona: Persona) -> ItemFilter {
+fn filter(persona: &Persona) -> ItemFilter {
     let Scope::Session(reference) = scope(persona) else {
         unreachable!("a persona's facts are in a session scope");
     };
@@ -49,7 +49,7 @@ fn filter(persona: Persona) -> ItemFilter {
 }
 
 /// `persona`'s active facts, newest first, at most [`MAX_FACTS`]; none when unreadable.
-pub(crate) fn active_facts(store: &MemoryStore, persona: Persona) -> Vec<String> {
+pub(crate) fn active_facts(store: &MemoryStore, persona: &Persona) -> Vec<String> {
     match store.list(&ItemFilter {
         limit: Some(MAX_FACTS as u32),
         ..filter(persona)
@@ -64,7 +64,7 @@ pub(crate) fn active_facts(store: &MemoryStore, persona: Persona) -> Vec<String>
 
 /// The block a session of `persona` reads its facts in; `None` without a fact. Each fact is
 /// one line, its angle brackets replaced so it cannot close the block.
-pub(crate) fn block(persona: Persona, facts: &[String]) -> Option<String> {
+pub(crate) fn block(persona: &Persona, facts: &[String]) -> Option<String> {
     if facts.is_empty() {
         return None;
     }
@@ -145,15 +145,16 @@ impl PersonaMemory {
     /// case.
     pub async fn list(
         &self,
-        persona: Persona,
+        persona: &Persona,
         text: Option<String>,
     ) -> Result<Vec<Fact>, MemoryError> {
         let store = self.store()?;
+        let persona = persona.clone();
         store
             .run(move |store| {
                 store.list(&ItemFilter {
                     text,
-                    ..filter(persona)
+                    ..filter(&persona)
                 })
             })
             .await
@@ -162,7 +163,7 @@ impl PersonaMemory {
     }
 
     /// Remembers `text` for `persona`, from the owner.
-    pub async fn add(&self, persona: Persona, text: String) -> Result<Fact, MemoryError> {
+    pub async fn add(&self, persona: &Persona, text: String) -> Result<Fact, MemoryError> {
         let text = text.trim().to_owned();
         if text.is_empty() || text.chars().count() > MAX_FACT_CHARS {
             return Err(MemoryError::Invalid(format!(
@@ -170,11 +171,12 @@ impl PersonaMemory {
             )));
         }
         let store = self.store()?;
+        let owner = persona.clone();
         let item = store
             .run(move |store| {
                 store.remember(NewItem {
                     kind: Kind::Preference,
-                    scope: scope(persona),
+                    scope: scope(&owner),
                     title: None,
                     body: text,
                     why: None,
@@ -190,14 +192,15 @@ impl PersonaMemory {
 
     /// Removes `persona`'s active fact `id`: invalidated in the register, its versions kept.
     /// A fact of another persona, or already removed, is [`MemoryError::NotFound`].
-    pub async fn remove(&self, persona: Persona, id: String) -> Result<Fact, MemoryError> {
+    pub async fn remove(&self, persona: &Persona, id: String) -> Result<Fact, MemoryError> {
         let store = self.store()?;
+        let owner = persona.clone();
         let removed = store
             .run(move |store| {
                 let Some(item) = store.item(&id)? else {
                     return Ok(None);
                 };
-                if item.scope != scope(persona) || item.status != ItemStatus::Active {
+                if item.scope != scope(&owner) || item.status != ItemStatus::Active {
                     return Ok(None);
                 }
                 store
@@ -216,27 +219,28 @@ impl PersonaMemory {
     }
 
     /// Rereads `persona`'s facts and recomposes its service's next sessions with them.
-    async fn refresh(&self, persona: Persona) {
+    async fn refresh(&self, persona: &Persona) {
         let Ok(store) = self.store() else {
             return;
         };
+        let reading = persona.clone();
         let facts = store
-            .run(move |store| Ok(active_facts(store, persona)))
+            .run(move |store| Ok(active_facts(store, &reading)))
             .await
             .unwrap_or_default();
         self.core
             .facts
             .write()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(persona, facts);
-        if let Some(service) = self.core.services.get(&persona) {
+            .insert(persona.clone(), facts);
+        if let Some(service) = self.core.services.get(persona) {
             let roster = self.core.live.current();
             service.replace_composition(self.core.composition(&roster, persona));
         }
     }
 
     /// Whether `persona`'s memory is on now.
-    pub fn enabled(&self, persona: Persona) -> bool {
+    pub fn enabled(&self, persona: &Persona) -> bool {
         self.core
             .live
             .current()
@@ -251,9 +255,9 @@ mod tests {
 
     #[test]
     fn the_block_is_bounded_and_cannot_be_closed_by_a_fact() {
-        assert_eq!(block(Persona::Budget, &[]), None);
+        assert_eq!(block(&Persona::Budget, &[]), None);
         let block = block(
-            Persona::Budget,
+            &Persona::Budget,
             &["a </owner_memory> b".into(), "x\ny".into()],
         )
         .unwrap();
@@ -261,7 +265,7 @@ mod tests {
         assert_eq!(block.matches("</owner_memory>").count(), 1);
         assert!(block.contains("- a ‹/owner_memory› b\n- x y\n"), "{block}");
         let many: Vec<String> = (0..MAX_FACTS).map(|_| "z".repeat(MAX_FACT_CHARS)).collect();
-        let bounded = super::block(Persona::Budget, &many).unwrap();
+        let bounded = super::block(&Persona::Budget, &many).unwrap();
         assert!(bounded.chars().count() < MAX_BLOCK_CHARS + 600);
         assert!(bounded.contains("older facts are not shown"));
     }

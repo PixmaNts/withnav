@@ -107,9 +107,26 @@ impl Host {
 
     /// A host whose model is `provider` and whose `persona-mcp.json` is `declarations`.
     async fn with_provider(provider: MockServer, declarations: Option<Value>) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        Self::with_definitions(provider, declarations, &[]).await
+    }
+
+    /// [`Host::with_provider`] with `definitions` (file name, text) written in the definitions
+    /// folder before the host starts, as the owner would add them.
+    async fn with_definitions(
+        provider: MockServer,
+        declarations: Option<Value>,
+        definitions: &[(&str, &str)],
+    ) -> Self {
+        let root = tempfile::Builder::new()
+            .prefix("assistant-dynamic-")
+            .tempdir_in(std::env::temp_dir())
+            .unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
         configure(&dirs, &provider.uri());
+        std::fs::create_dir_all(&dirs.personas_dir).unwrap();
+        for (name, text) in definitions {
+            std::fs::write(dirs.personas_dir.join(name), text).unwrap();
+        }
         if let Some(declarations) = declarations {
             std::fs::write(
                 dirs.config_dir.join("persona-mcp.json"),
@@ -302,10 +319,8 @@ impl Host {
     /// Sends `text` to `persona`'s conversation `id`, waits for the end of the turn, and
     /// returns every request the provider received for it.
     async fn turn_all(&self, persona: &str, id: &str, text: &str) -> Vec<Value> {
-        let service = self
-            .personas
-            .service(Persona::conversational(persona).unwrap())
-            .unwrap();
+        let found = self.personas.roster().persona(persona).cloned().unwrap();
+        let service = self.personas.service(&found).unwrap();
         let cursor = service
             .session_summary(id.parse().unwrap())
             .await
@@ -364,10 +379,8 @@ impl Host {
     /// Answers `allow_once` to every permission card of `persona`'s conversation `id` until its
     /// turn ends without one; `events` are those of the turn so far.
     async fn allow_cards(&self, persona: &str, id: &str, mut events: Vec<Value>) {
-        let service = self
-            .personas
-            .service(Persona::conversational(persona).unwrap())
-            .unwrap();
+        let found = self.personas.roster().persona(persona).cloned().unwrap();
+        let service = self.personas.service(&found).unwrap();
         for _ in 0..4 {
             let Some(asked) = events
                 .iter()
@@ -1783,5 +1796,241 @@ async fn the_owner_tells_a_persona_what_to_remember() {
         )
         .await;
     assert_eq!(again.status(), StatusCode::NOT_FOUND);
+    host.personas.close().await;
+}
+
+const LIBRARIAN: &str = "---\ndescription: Keeps the household's reading notes\ntools:\n  read: true\n  grep: true\n  glob: true\n  tasks_read: true\n---\nYou are the librarian: file and find the owner's reading notes. LIBRARIAN-CONTRACT\n";
+
+fn granted_names(view: &Value) -> Vec<String> {
+    view["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["tools"].as_array().unwrap().iter())
+        .filter(|t| t["granted"] == true)
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+// Given an owner-authored bibliothecaire.md (`librarian` itself is a name WithNav maps to its
+//   vigie agent, refused by the creation seam below) beside the four built-in definitions
+// When the host starts, the owner reads and edits it, talks to it, gives it a task and a fact,
+//   the Coordinator lists the personas, and the host restarts
+// Then the librarian is served with its own isolated service: listed, editable, offered exactly
+//   its grants (no Coordinator tool), with its own conversations, memory and tasks, read by the
+//   Coordinator's introspection; Budget is untouched; everything survives the restart
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_owner_authored_persona_runs_beside_the_built_in_ones() {
+    let model = support::scripted_model().await;
+    let host = Host::with_definitions(model, None, &[("bibliothecaire.md", LIBRARIAN)]).await;
+    let listed = json_body(host.read("/api/v1/personas").await).await;
+    assert_eq!(
+        listed,
+        json!({"personas": [{"id": "coordinator"}, {"id": "budget"}, {"id": "ops"}, {"id": "shopper"}, {"id": "bibliothecaire"}]})
+    );
+    let view = host.definition_of("bibliothecaire").await;
+    assert_eq!(view["description"], "Keeps the household's reading notes");
+    assert_eq!(
+        view["root"]["running"],
+        json!(host.dirs.persona_roots.join("bibliothecaire"))
+    );
+    let mut names = granted_names(&view);
+    names.sort();
+    assert_eq!(names, ["glob", "grep", "read", "tasks_read"]);
+    for group in ["workflows", "introspection"] {
+        let g = view["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["id"] == group)
+            .unwrap();
+        assert_eq!(g["whole_allowed"], false, "{group}");
+        assert!(
+            g["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["available"] == false),
+            "{group}"
+        );
+    }
+
+    let id = host.create("bibliothecaire").await;
+    let requests = host.turn_all("bibliothecaire", &id, "Bonjour").await;
+    let (system, mut tools, _) = request_parts(&requests[0]);
+    tools.sort();
+    assert!(system.contains("LIBRARIAN-CONTRACT"), "{system}");
+    assert_eq!(tools, ["glob", "grep", "read", "tasks_read"]);
+    let summary = json_body(
+        host.read(&format!(
+            "/api/v1/personas/bibliothecaire/conversations/{id}"
+        ))
+        .await,
+    )
+    .await;
+    assert_eq!(summary["agent"], "bibliothecaire");
+    assert_eq!(
+        summary["workspace"],
+        json!(host.dirs.persona_roots.join("bibliothecaire"))
+    );
+    // Its conversation is its own: Budget's route does not know it.
+    let other = host
+        .read(&format!("/api/v1/personas/budget/conversations/{id}"))
+        .await;
+    assert_eq!(other.status(), StatusCode::NOT_FOUND);
+    let budget = host.create("budget").await;
+    let (budget_system, _, _) =
+        request_parts(&host.turn_all("budget", &budget, "Bonjour").await[0]);
+    assert!(!budget_system.contains("LIBRARIAN-CONTRACT"));
+
+    let task = host
+        .owner(
+            "POST",
+            "/api/v1/tasks",
+            &json!({"title": "Classer les notes", "category": "lecture", "assignee": "persona:bibliothecaire"}),
+        )
+        .await;
+    assert_eq!(task.status(), StatusCode::CREATED);
+    assert_eq!(
+        json_body(task).await["assignee"],
+        json!({"kind": "persona", "id": "bibliothecaire"})
+    );
+    let unknown = host
+        .owner(
+            "POST",
+            "/api/v1/tasks",
+            &json!({"title": "x", "category": "c", "assignee": "persona:archivist"}),
+        )
+        .await;
+    assert_eq!(unknown.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let fact = host
+        .owner(
+            "POST",
+            "/api/v1/personas/bibliothecaire/memory",
+            &json!({"text": "Les romans vont sur l'étagère 7"}),
+        )
+        .await;
+    assert_eq!(fact.status(), StatusCode::CREATED);
+    let mut edit = edit_of(&view);
+    edit["memory"] = json!(true);
+    edit["role"] = json!("You are the librarian, edited. LIBRARIAN-EDITED");
+    host.save("bibliothecaire", &edit).await;
+    let id2 = host.create("bibliothecaire").await;
+    let (system, _, _) = request_parts(&host.turn_all("bibliothecaire", &id2, "Bonjour").await[0]);
+    assert!(
+        system.contains("LIBRARIAN-EDITED") && system.contains("étagère 7"),
+        "{system}"
+    );
+    assert!(
+        !host.facts("budget", "").await["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["text"].as_str().unwrap().contains("7"))
+    );
+
+    let mut coordinator = edit_of(&host.definition_of("coordinator").await);
+    set_group(&mut coordinator, "introspection", true, &[]);
+    host.save("coordinator", &coordinator).await;
+    let c = host.create("coordinator").await;
+    let personas = tool_json(
+        host.turn_all("coordinator", &c, "call personas_list {}")
+            .await
+            .last()
+            .unwrap(),
+    );
+    let librarian = personas["personas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "bibliothecaire")
+        .unwrap()
+        .clone();
+    assert_eq!(librarian["running"], true);
+    let mut native: Vec<String> =
+        serde_json::from_value(librarian["grants"]["native"].clone()).unwrap();
+    native.sort();
+    assert_eq!(native, ["glob", "grep", "read", "tasks_read"]);
+
+    let host = host.restart().await;
+    let listed = json_body(host.read("/api/v1/personas").await).await;
+    assert_eq!(listed["personas"].as_array().unwrap().len(), 5);
+    let conversations = json_body(
+        host.read("/api/v1/personas/bibliothecaire/conversations")
+            .await,
+    )
+    .await;
+    assert_eq!(conversations["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        host.definition_of("bibliothecaire").await["role"],
+        "You are the librarian, edited. LIBRARIAN-EDITED"
+    );
+    let id3 = host.create("bibliothecaire").await;
+    let (system, _, _) = request_parts(&host.turn_all("bibliothecaire", &id3, "Bonjour").await[0]);
+    assert!(system.contains("étagère 7"));
+    assert!(dirs_have_history(&host.dirs, "bibliothecaire"));
+    host.personas.close().await;
+}
+
+fn dirs_have_history(dirs: &AssistantDirs, id: &str) -> bool {
+    dirs.data_dir.join(format!("personas/{id}.db")).is_file()
+}
+
+// Given a running host
+// When an owner-approved proposal creates a persona through the editor's seam
+// Then a valid one is written once (never over an existing file) and served from the next start;
+//   a built-in, reserved, taken or invalid one is refused naming its field, writing nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_creation_seam_validates_writes_once_and_serves_at_the_next_start() {
+    let host = Host::new().await;
+    let editor = host.personas.editor();
+    for (id, text, field) in [
+        ("budget", LIBRARIAN, "id"),
+        ("librarian", LIBRARIAN, "id"),
+        ("assistant", LIBRARIAN, "id"),
+        ("mail-extraction", LIBRARIAN, "id"),
+        ("Bad", LIBRARIAN, "id"),
+        (
+            "scribe",
+            "---\ntools:\n  workflows_read: true\n---\nWrite.\n",
+            "tools",
+        ),
+        (
+            "scribe",
+            "---\ntools:\n  personas_list: true\n---\nWrite.\n",
+            "tools",
+        ),
+        ("scribe", "---\ndescription: x\n---\n  \n", "role"),
+        ("scribe", "no header", "definition"),
+    ] {
+        let Err(assistant::persona_editor::EditError::Invalid { field: got, .. }) =
+            editor.create(id, text).await
+        else {
+            panic!("{id} was accepted");
+        };
+        assert_eq!(got, field, "{id}: {text}");
+        assert!(!host.dirs.personas_dir.join("scribe.md").exists());
+    }
+    let persona = editor.create("scribe", LIBRARIAN).await.unwrap();
+    assert_eq!(persona.id(), "scribe");
+    let file = definition_file(&host.dirs.personas_dir, &persona);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), LIBRARIAN);
+    assert!(matches!(
+        editor.create("scribe", LIBRARIAN).await,
+        Err(assistant::persona_editor::EditError::Invalid { .. })
+    ));
+    assert_eq!(
+        host.read("/api/v1/personas/scribe/definition")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    drop(editor);
+    let host = host.restart().await;
+    assert_eq!(
+        host.definition_of("scribe").await["description"],
+        "Keeps the household's reading notes"
+    );
     host.personas.close().await;
 }

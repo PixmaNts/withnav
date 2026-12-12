@@ -278,7 +278,8 @@ impl Assistant {
         Ok(roots
             .into_iter()
             .map(|(persona, root)| {
-                let definition = crate::personas::definition_file(&self.dirs.personas_dir, persona);
+                let definition =
+                    crate::personas::definition_file(&self.dirs.personas_dir, &persona);
                 (
                     persona.id().to_owned(),
                     json!({"definition": definition, "root": root}),

@@ -111,6 +111,16 @@ only in the owner's conversations of a persona with full access. The other engin
 (`workflows_read`, `runs_read`, `cards_read`, `workflow_propose`) reach only the Coordinator's
 sessions whatever another definition grants.
 
+The `introspection` group (`personas_list`, `models_list`, `mcp_servers`) may be granted to the
+Coordinator alone, and no built-in definition grants it. Read-only, it answers from what runs:
+each persona's description, access, grants in effect, default model (and where that comes from)
+and the fields saved in its file that wait for a restart; this conversation's model apart from
+the Coordinator's default, each persona's default and the catalogue's models; each MCP server
+declared or granted, whether it is reachable, the exact tools it offers, which persona may call
+which, and whether that persona's service is connected to it (`ready`, `failed`,
+`not_connected_until_restart`, `not_declared`). It never returns a role, path, URL or another
+conversation, and it lists MCP tools without calling one.
+
 The reminders' tools, `timers_read`, `timer_create` and `timer_cancel` (the `reminders` group in
 Personas), may be granted to any persona; none holds them by default. `timer_create` sets a
 passive timer, once or repeating, recorded as set by the persona in the conversation it was

@@ -881,6 +881,13 @@ the later 0.6 scope, not this contract.
   `execute`, its static checks in `assistant-core`'s validator, and its admission in
   `store/definitions/`'s supported steps.
 
+- The Coordinator's introspection tools (`personas_list`, `models_list`, `mcp_servers`) live in
+  `crates/assistant/src/introspection.rs`: installed by the Coordinator service's `PersonaHooks`,
+  they read `HostCore` through a weak reference filled once the host is built, and reuse the
+  editor's model precedence, pending-restart rule and MCP catalogue, the services' MCP status and
+  `withnav_session_http::catalog::list_models`. A new question about the host is a field there,
+  never a second store.
+
 - Passive timers live in `assistant-engine`: `store/timers.rs` (one transaction per creation,
   cancellation, firing and acknowledgement; migration 14 `timer.sql`), `engine/timers.rs`
   (`Engine::create_timer`, `fire_due_timers`, and `run_timers`, the worker `web/serve.rs` spawns

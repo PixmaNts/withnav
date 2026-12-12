@@ -286,19 +286,13 @@ impl ToolGate for GrantGate {
         }
         if OUTSIDE_TOOLS.contains(&query.tool) {
             // A shell or a fetch reaches past the persona's files: only in the owner's own
-            // conversation, each call on its own decision, never as a standing rule.
+            // conversation. There the harness's permission flow decides as it does in nav.
             if files
                 .as_ref()
                 .is_none_or(|f| f.presence() != Presence::Owner)
             {
                 return GateVerdict::Refuse(format!(
                     "{} runs only in the owner's own conversations",
-                    query.tool
-                ));
-            }
-            if query.point == GatePoint::SaveRule {
-                return GateVerdict::Refuse(format!(
-                    "{} is allowed one call at a time, never as a lasting rule",
                     query.tool
                 ));
             }
@@ -620,10 +614,11 @@ mod tests {
     }
 
     // Given a persona granted bash and fetch, in an owner host and in an unattended one
-    // When each tool is checked at dispatch and when an Always answer would save a rule
-    // Then they run only in the owner's conversations, and never as a lasting rule
+    // When each tool is checked at dispatch and when a rule would be saved
+    // Then the gate lets them through only in the owner's conversations, where nav's flow then
+    //   decides; it adds nothing of its own there
     #[test]
-    fn the_shell_and_fetch_run_once_in_the_owners_conversations_only() {
+    fn the_shell_and_fetch_run_in_the_owners_conversations_only() {
         let p = place();
         for (presence, runs) in [(Presence::Owner, true), (Presence::Unattended, false)] {
             let files =
@@ -647,7 +642,11 @@ mod tests {
                     runs,
                     "{tool}"
                 );
-                assert!(refused(&check(GatePoint::SaveRule)), "{tool}");
+                assert_eq!(
+                    check(GatePoint::SaveRule) == GateVerdict::Run,
+                    runs,
+                    "{tool}"
+                );
             }
         }
         let none = GrantGate::persona(Persona::Budget, Arc::new(Outside), None);

@@ -266,9 +266,10 @@ at once.
 `bash` (the `shell` group) and `fetch` (the `web` group) are granted by name, to no persona by
 default. `bash` is a general shell: it starts in the persona's folder but is neither confined to
 it nor a sandbox, and Python runs through it (`python3`). `fetch` reads one http(s) address,
-local networks included. Both run only in the owner's own conversations, each call on its own
-permission card, which the owner answers Allow once or Reject (Always is refused, and no rule is
-saved for them); read-only access removes `bash`. A command gets the host's `PATH`, `HOME`,
+local networks included. Both run only in the owner's own conversations, through nav's permission
+flow unchanged (rules, the Instinct layer's judgement, the owner's card when it asks); a card
+for them is answered Allow once or Reject (Always is refused from the web app); read-only access
+removes `bash`. A command gets the host's `PATH`, `HOME`,
 `LANG`, `TMPDIR`, `LC_*` and `XDG_*` only, never the rest of the assistant's environment (its
 token, its provider keys).
 
@@ -276,7 +277,8 @@ Shipped skills, embedded in the binary, are written to `config/personas/<persona
 at each start and validated for that exact content (`assistant` records the validation in
 `data/withnav.db`; revoking it keeps it revoked): the Coordinator's `workflow-authoring` and
 `persona-authoring`, and `python` for every persona granted `bash` (written or removed when the
-owner saves its definition, and read by the persona's next conversations when it holds `skill`).
+owner saves its definition). Granting `bash` does not grant `skill`: the persona lists and loads
+`python` only when its definition also grants `skill` (Agentic).
 Each persona's skill discovery reads only `config/personas/<persona>/` and its root: the start is
 refused if a persona would see any other skill, if a root holds one, or if `config.json` sets
 `skills.paths` to anything but an empty list (an empty folder there would take skills later).

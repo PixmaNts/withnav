@@ -117,12 +117,40 @@ impl Host {
         declarations: Option<Value>,
         definitions: &[(&str, &str)],
     ) -> Self {
+        Self::build(provider, declarations, definitions, false).await
+    }
+
+    /// [`Host::with_provider`] whose provider is also the permission flow's Instinct layer, so
+    /// its questions reach the scripted judge.
+    async fn judged(provider: MockServer) -> Self {
+        Self::build(provider, None, &[], true).await
+    }
+
+    async fn build(
+        provider: MockServer,
+        declarations: Option<Value>,
+        definitions: &[(&str, &str)],
+        judged: bool,
+    ) -> Self {
         let root = tempfile::Builder::new()
             .prefix("assistant-dynamic-")
             .tempdir_in(std::env::temp_dir())
             .unwrap();
         let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
         configure(&dirs, &provider.uri());
+        if judged {
+            let mut models: Value =
+                serde_json::from_str(&std::fs::read_to_string(dirs.models_path()).unwrap())
+                    .unwrap();
+            models["models"][support::INSTINCT_MODEL] =
+                json!({"provider": "mock", "model": "instinct", "api": "systemone"});
+            std::fs::write(dirs.models_path(), models.to_string()).unwrap();
+            let path = dirs.config_dir.join("config.json");
+            let mut config: Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            config["layers"] = json!({"instinct": support::INSTINCT_MODEL});
+            std::fs::write(path, config.to_string()).unwrap();
+        }
         std::fs::create_dir_all(&dirs.personas_dir).unwrap();
         for (name, text) in definitions {
             std::fs::write(dirs.personas_dir.join(name), text).unwrap();
@@ -2237,27 +2265,51 @@ async fn a_drafted_persona_keeps_an_explicit_model() {
     host.personas.close().await;
 }
 
-/// Fake credentials set in the host's environment: a command must never see them.
+/// Fake credentials a child test process starts with: a command must never see them.
 const SENTINEL_TOKEN: &str = "sentinel-token-never-shown-0001";
 const SENTINEL_KEY: &str = "sentinel-key-never-shown-0002";
+/// Set in the child process this file's credential test starts.
+const CREDENTIAL_CHILD: &str = "ASSISTANT_TEST_CREDENTIAL_CHILD";
 
-// Given Budget as installed and a host whose environment holds (fake) service credentials, a
-//   scripted model and a local page
+impl Host {
+    /// Grants Budget the shell, fetch and skill from Personas.
+    async fn grant_outside(&self) -> Value {
+        let mut edit = edit_of(&self.definition().await);
+        set_group(&mut edit, "shell", false, &["bash"]);
+        set_group(&mut edit, "web", false, &["fetch"]);
+        set_group(&mut edit, "agentic", false, &["skill"]);
+        self.save("budget", &edit).await
+    }
+}
+
+fn outside(request: &Value) -> Vec<String> {
+    let mut names: Vec<String> = support::offered(request)
+        .into_iter()
+        .filter(|n| n == "bash" || n == "fetch")
+        .collect();
+    names.sort();
+    names
+}
+
+/// The kinds of the events of `persona`'s conversation `id`.
+async fn kinds(host: &Host, persona: &str, id: &str) -> Vec<String> {
+    host.until_turn_end(persona, id, 0)
+        .await
+        .iter()
+        .filter_map(|e| e["kind"].as_str().map(str::to_owned))
+        .collect()
+}
+
+// Given Budget as installed, a scripted model, no Instinct layer and a local page
 // When the owner grants Budget bash, fetch and skill in Personas and asks in a new conversation
-//   for a Python computation and a fetch, answering each card once; answers Always on a card;
-//   rejects one; then revokes bash
+//   for a Python computation and a fetch, answering the cards the permission flow raises once;
+//   answers Always on a card; rejects one; then revokes bash
 // Then before the grant neither tool is offered; after it the conversation is offered bash,
-//   fetch and the python skill alone; Python runs in the shell and its output comes back
-//   without the host's credentials; the page is fetched; Always is refused and the rejected or
-//   revoked command never runs; Shopper is offered neither tool
+//   fetch and the python skill alone; Python runs in the shell and its output comes back; the
+//   page is fetched; Always is refused and the rejected or revoked command never runs; Shopper
+//   is offered neither tool
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
-    // SAFETY: set once, before any thread of this test reads the environment; no other test
-    // of this binary reads these names.
-    unsafe {
-        std::env::set_var("ASSISTANT_TOKEN", SENTINEL_TOKEN);
-        std::env::set_var("ASSISTANT_OMNIROUTE_KEY", SENTINEL_KEY);
-    }
     let page = MockServer::start().await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_raw("FIXTURE-PAGE ok", "text/plain"))
@@ -2265,21 +2317,11 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
         .await;
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
-    let outside = |request: &Value| -> Vec<String> {
-        support::offered(request)
-            .into_iter()
-            .filter(|n| n == "bash" || n == "fetch")
-            .collect()
-    };
     let id = host.create("budget").await;
     let requests = host.turn_all("budget", &id, "Bonjour").await;
     assert!(outside(&requests[0]).is_empty());
 
-    let mut edit = edit_of(&host.definition().await);
-    set_group(&mut edit, "shell", false, &["bash"]);
-    set_group(&mut edit, "web", false, &["fetch"]);
-    set_group(&mut edit, "agentic", false, &["skill"]);
-    let saved = host.save("budget", &edit).await;
+    let saved = host.grant_outside().await;
     assert_eq!(saved["applied"]["new_conversations"], json!(["tools"]));
     let root = host.dirs.persona_roots.join("budget");
 
@@ -2298,26 +2340,19 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
         .map(|s| s["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["python"], "{skills}");
-    let python = r#"call bash python3 -c 'import os; print(6*7, os.environ.get("ASSISTANT_TOKEN", "absent"), os.environ.get("ASSISTANT_OMNIROUTE_KEY", "absent"), "PATH" in os.environ)'"#;
-    let requests = host.turn_all("budget", &id, python).await;
-    let mut offered = outside(&requests[0]);
-    offered.sort();
-    assert_eq!(offered, ["bash", "fetch"]);
+    let requests = host
+        .turn_all("budget", &id, "call bash python3 -c 'print(6*7)'")
+        .await;
+    assert_eq!(outside(&requests[0]), ["bash", "fetch"]);
     let result = tool_result(requests.last().unwrap());
-    assert!(result.contains("42 absent absent True"), "{result}");
-    assert!(!result.contains("sentinel"), "{result}");
-    let all = host.provider.received_requests().await.unwrap();
-    assert!(
-        all.iter()
-            .all(|r| !String::from_utf8_lossy(&r.body).contains("sentinel"))
-    );
+    assert!(result.contains("42"), "{result}");
 
     let fetch = format!(r#"call fetch {{"url": "{}/notes.txt"}}"#, page.uri());
     let requests = host.turn_all("budget", &id, &fetch).await;
     assert!(tool_result(requests.last().unwrap()).contains("FIXTURE-PAGE ok"));
     assert_eq!(page.received_requests().await.unwrap().len(), 1);
 
-    // Always is refused (one call at a time); a rejected command never runs.
+    // Always is refused (a card answered here allows one call); a rejected command never runs.
     let marker = root.join("ran.txt");
     let touch = format!("call bash touch {}", marker.display());
     let found = host.personas.roster().persona("budget").cloned().unwrap();
@@ -2341,7 +2376,7 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
         .rev()
         .find(|e| e["kind"] == "permission.requested")
         .map(|e| e["payload"].clone())
-        .expect("a card for the command");
+        .expect("without an Instinct layer the flow asks the owner");
     let path = format!(
         "/api/v1/personas/budget/conversations/{id}/permissions/{}",
         asked["request_id"].as_str().unwrap()
@@ -2383,5 +2418,88 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
     let shopper = host.create("shopper").await;
     let requests = host.turn_all("shopper", &shopper, "Bonjour").await;
     assert!(outside(&requests[0]).is_empty());
+    host.personas.close().await;
+}
+
+// Given Budget granted the shell, and the permission flow's Instinct layer
+// When the judge finds the command requested and read-only, then finds neither
+// Then the first runs with no card, as nav runs it, and the second waits on the owner's card:
+//   the assistant adds no rule of its own to nav's flow
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_shell_follows_navs_permission_flow() {
+    for (judge, card) in [
+        (
+            support::Judge {
+                requested: 1.0,
+                read_only: 1.0,
+            },
+            false,
+        ),
+        (
+            support::Judge {
+                requested: 0.0,
+                read_only: 0.0,
+            },
+            true,
+        ),
+    ] {
+        let model = support::scripted_model_judging(Some(judge)).await;
+        let host = Host::judged(model).await;
+        host.grant_outside().await;
+        let id = host.create("budget").await;
+        let requests = host
+            .turn_all("budget", &id, "call bash python3 -c 'print(6*7)'")
+            .await;
+        assert!(
+            tool_result(requests.last().unwrap()).contains("42"),
+            "{judge:?}"
+        );
+        let asked = kinds(&host, "budget", &id)
+            .await
+            .iter()
+            .any(|k| k == "permission.requested");
+        assert_eq!(asked, card, "{judge:?}");
+        host.personas.close().await;
+    }
+}
+
+// Given this test's own process started with fake credentials in its environment (the parent
+//   run starts it again so; no other test's environment is touched)
+// When Budget, granted the shell, runs a command reading them
+// Then the command sees neither, and neither reaches the model
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shell_command_never_sees_the_hosts_credentials() {
+    if std::env::var_os(CREDENTIAL_CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_shell_command_never_sees_the_hosts_credentials",
+                "--nocapture",
+            ])
+            .env(CREDENTIAL_CHILD, "1")
+            .env("ASSISTANT_TOKEN", SENTINEL_TOKEN)
+            .env("ASSISTANT_OMNIROUTE_KEY", SENTINEL_KEY)
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child test failed");
+        return;
+    }
+    assert_eq!(
+        std::env::var("ASSISTANT_TOKEN").as_deref(),
+        Ok(SENTINEL_TOKEN)
+    );
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    host.grant_outside().await;
+    let id = host.create("budget").await;
+    let python = r#"call bash python3 -c 'import os; print(os.environ.get("ASSISTANT_TOKEN", "absent"), os.environ.get("ASSISTANT_OMNIROUTE_KEY", "absent"), "PATH" in os.environ)'"#;
+    let requests = host.turn_all("budget", &id, python).await;
+    let result = tool_result(requests.last().unwrap());
+    assert!(result.contains("absent absent True"), "{result}");
+    let all = host.provider.received_requests().await.unwrap();
+    assert!(
+        all.iter()
+            .all(|r| !String::from_utf8_lossy(&r.body).contains("sentinel"))
+    );
     host.personas.close().await;
 }

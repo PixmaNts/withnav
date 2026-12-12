@@ -47,15 +47,17 @@ conversations. The host's own rules (asking the owner before a consequential act
 apart and are not edited here.";
 
 /// What granting `fetch` means.
-const WEB_NOTE: &str = "fetch reads any http(s) address, local networks included; each call \
-asks the owner, in the owner's conversations only. Web search is an MCP server's tool, granted \
-per server below.";
+const WEB_NOTE: &str = "fetch reads any http(s) address, local networks included, in the owner's \
+conversations only, through the same permission flow as nav (it may run, or ask the owner on a \
+card, which allows that one call). Web search is an MCP server's tool, granted per server below.";
 
 /// What granting the shell means.
-const SHELL_NOTE: &str = "bash runs any command in the persona's folder, Python included \
-(python3), with the owner's account: it is not confined to the folder and not a sandbox. Each \
-call asks the owner, in the owner's conversations only; the assistant's own credentials are \
-not passed to it.";
+const SHELL_NOTE: &str = "bash runs any command, starting in the persona's folder, Python \
+included (python3), with the owner's account: it is not confined to the folder and not a \
+sandbox. It runs in the owner's conversations only, through the same permission flow as nav (it \
+may run, or ask the owner on a card, which allows that one call); the assistant's own \
+credentials are not passed to it. The python skill comes with bash for a persona also granted \
+skill (in Agentic).";
 
 /// The editor of the definitions of one running host.
 #[derive(Clone)]

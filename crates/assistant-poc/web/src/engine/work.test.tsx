@@ -90,16 +90,139 @@ async function dialog() {
 }
 const writes = () => calls.filter((c) => c.method !== "GET")
 const rowTitles = () => within(screen.getByRole("list", { name: "Tâches" })).getAllByRole("link").map((a) => a.getAttribute("data-task-id"))
+const column = (id: string) => document.querySelector<HTMLElement>(`[data-column="${id}"]`)!
+const card = (id: string) => document.querySelector<HTMLElement>(`[data-section="work-board"] [data-task-id="${id}"]`)!
+const columnCards = (id: string) => [...column(id).querySelectorAll("[data-task-id]")].map((x) => x.getAttribute("data-task-id"))
+const openMoves = (id: string) => {
+  const toggle = within(card(id)).getByRole("button", { name: /^Déplacer…/ })
+  fireEvent.click(toggle)
+  return toggle
+}
+const dragHandle = (id: string) => card(id).querySelector<HTMLElement>('[data-action="board-drag"]')!
+const dragTransfer = () => ({ setData: vi.fn(), effectAllowed: "none", dropEffect: "none" })
 
 // jsdom has no Web Animations: the dialog and tabs wait for their transitions through it.
 beforeEach(() => { location.hash = ""; Element.prototype.getAnimations ??= () => [] })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("Travail", () => {
+  it("opens the four board columns by default, keeps genuine waits separate, and counts and filters by actor", async () => {
+    const tasks = host((c) => c.path === "/api/v1/personas" ? { status: 200, body: { personas: [{ id: "budget" }, { id: "voyage" }, { id: "scout" }] } } : undefined)
+    tasks.push(t("t-voyage", { assignee: { kind: "persona", id: "voyage" } }))
+    await open("taches")
+    expect(screen.getByRole("button", { name: "Tableau" }).getAttribute("aria-pressed")).toBe("true")
+    expect(columnCards("todo")).toEqual(["t-mine", "t-blocked", "t-failed", "t-team", "t-sugg", "t-ext", "t-voyage"])
+    expect(columnCards("running")).toEqual(["t-running"])
+    expect(columnCards("waiting")).toEqual(["t-waiting"])
+    expect(columnCards("closed")).toEqual(["t-done", "t-cancelled"])
+    expect(column("running").dataset.locked).toBe("true")
+    expect(within(card("t-blocked")).getByText("Bloquée")).toBeTruthy()
+    expect(within(card("t-failed")).getByText("Échouée")).toBeTruthy()
+    expect(within(card("t-failed")).getByText("pour Ops")).toBeTruthy()
+    expect(within(card("t-waiting")).getByText("Un événement")).toBeTruthy()
+    expect(within(card("t-waiting")).getByText("pour Budget")).toBeTruthy()
+    expect(within(card("t-voyage")).getByText("Voyage")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "Scout 0" })).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Budget 2" }))
+    expect(columnCards("todo")).toEqual(["t-team", "t-ext"])
+    expect(columnCards("waiting")).toEqual([])
+    fireEvent.click(screen.getByRole("button", { name: "Vous 2" }))
+    expect(columnCards("todo")).toEqual(["t-mine", "t-failed"])
+    expect(columnCards("closed")).toEqual(["t-done", "t-cancelled"])
+    expect(writes()).toEqual([])
+  })
+
+  it("shows the first four closed cards before showing all, including cancellations", async () => {
+    const tasks = host()
+    tasks.push(...[1, 2, 3, 4].map((n) => t(`old-${n}`, { state: "done" })))
+    await open("taches")
+    expect(columnCards("closed")).toEqual(["t-done", "t-cancelled", "old-1", "old-2"])
+    fireEvent.click(screen.getByRole("button", { name: "Tout afficher · 6" }))
+    expect(columnCards("closed")).toEqual(["t-done", "t-cancelled", "old-1", "old-2", "old-3", "old-4"])
+    fireEvent.click(screen.getByRole("button", { name: "Afficher moins" }))
+    expect(columnCards("closed")).toHaveLength(4)
+    expect(writes()).toEqual([])
+  })
+
+  it("uses revision-checked drag and drop, refuses running and waiting, and ignores external drops", async () => {
+    host()
+    await open("taches")
+    const transfer = dragTransfer()
+    fireEvent.drop(column("closed"), { dataTransfer: { getData: () => "t-mine" } })
+    expect(writes()).toEqual([])
+    for (const [id, hint] of [["running", /colonne des personas/], ["waiting", /ne se met pas en attente à la main/]] as const) {
+      fireEvent.dragStart(dragHandle("t-mine"), { dataTransfer: transfer })
+      fireEvent.dragOver(column(id), { dataTransfer: transfer })
+      expect(within(column(id)).getByText(hint)).toBeTruthy()
+      expect(transfer.dropEffect).toBe("none")
+      fireEvent.drop(column(id), { dataTransfer: transfer })
+    }
+    expect(writes()).toEqual([])
+    fireEvent.dragStart(dragHandle("t-mine"), { dataTransfer: transfer })
+    fireEvent.dragOver(column("closed"), { dataTransfer: transfer })
+    expect(transfer.dropEffect).toBe("move")
+    fireEvent.drop(column("closed"), { dataTransfer: transfer })
+    expect(columnCards("todo")).toContain("t-mine")
+    await settle()
+    expect(columnCards("closed")).toContain("t-mine")
+    expect(screen.getByText("« Payer la cantine » : terminée.")).toBeTruthy()
+    expect(writes().map((c) => [c.method, c.path, c.headers["if-match"], JSON.parse(c.body!)])).toEqual([["PATCH", "/api/v1/tasks/t-mine", '"3"', { state: "done" }]])
+  })
+
+  it("offers a touch and keyboard move disclosure, restores focus, and explains locked cards", async () => {
+    host()
+    await open("taches")
+    for (const [id, reason] of [["t-sugg", /Seules les tâches ordinaires/], ["t-running", /liée à une conversation/], ["t-waiting", /arrivée de l’événement/]] as const) {
+      expect(within(card(id)).getByText(reason)).toBeTruthy()
+      expect(within(card(id)).queryByRole("button", { name: /^Déplacer/ })).toBeNull()
+      expect(dragHandle(id)).toBeNull()
+    }
+    const toggle = openMoves("t-done")
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    const reopen = within(card("t-done")).getByRole("button", { name: "À faire : rouvrir" })
+    reopen.focus()
+    fireEvent.keyDown(reopen, { key: "Escape" })
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(document.activeElement).toBe(toggle)
+    fireEvent.click(toggle)
+    fireEvent.click(reopen)
+    await settle()
+    expect(columnCards("todo")).toContain("t-done")
+    expect(document.activeElement).toBe(within(card("t-done")).getByRole("link"))
+    expect(dragHandle("t-failed")).toBeNull()
+    openMoves("t-failed")
+    expect(within(card("t-failed")).queryByRole("button", { name: "Fait : terminer" })).toBeNull()
+    fireEvent.click(within(card("t-failed")).getByRole("button", { name: "Fait : annuler la tâche" }))
+    await settle()
+    expect(columnCards("closed")).toContain("t-failed")
+    expect(writes().map((c) => [c.headers["if-match"], JSON.parse(c.body!)])).toEqual([['"2"', { state: "todo" }], ['"0"', { state: "cancelled" }]])
+  })
+
+  it("does not retry a stale write and checks the current task even if the list reread failed", async () => {
+    let failList = false
+    const tasks = host((c) => failList && c.path.startsWith("/api/v1/tasks?") ? { status: 503 } : undefined)
+    await open("taches")
+    failList = true
+    Object.assign(tasks.find((x) => x.id === "t-mine")!, { revision: 4, state: "waiting" })
+    openMoves("t-mine")
+    fireEvent.click(within(card("t-mine")).getByRole("button", { name: "Fait : terminer" }))
+    await settle()
+    expect(screen.getByRole("alert").textContent).toMatch(/a changé depuis sa lecture\. Rien n’a été déplacé/)
+    expect(columnCards("todo")).toContain("t-mine")
+    expect(within(card("t-mine")).queryByRole("button", { name: /^Déplacer/ })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Relire la tâche" }))
+    await settle()
+    expect(columnCards("waiting")).toContain("t-mine")
+    expect(within(card("t-mine")).queryByRole("button", { name: /^Déplacer/ })).toBeNull()
+    expect(writes()).toHaveLength(1)
+    expect(writes()[0].headers["if-match"]).toBe('"3"')
+  })
+
   it("lists open work with the owner's first, and filters by tab, state and assignee", async () => {
     host()
     await open("taches")
     expect(await screen.findByRole("heading", { level: 1, name: "Travail" })).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Liste" }))
     expect(screen.getByRole("tab", { name: "Ouvertes · 8" })).toBeTruthy()
     expect(screen.getByRole("tab", { name: "Terminées · 2" })).toBeTruthy()
     // The owner's task first, then what is stuck, then the team, then what is expected.
@@ -243,6 +366,19 @@ describe("Travail", () => {
     expect(await screen.findByRole("link", { name: "Payer la cantine" })).toBeTruthy()
     await go("taches/t-mine")
     expect([back().textContent, back().getAttribute("href")]).toEqual(["Retour à Aujourd’hui", "#aujourdhui"])
+  })
+})
+
+describe("Travail, refus du serveur", () => {
+  it("shows the server's refusal and moves nothing", async () => {
+    host((c) => (c.method === "PATCH" && c.path === "/api/v1/tasks/t-blocked" ? { status: 409, body: { code: "transition_refused", errors: [{ code: "transition_refused", path: "", message: "a task cannot go from blocked to done" }] } } : undefined))
+    await open("taches")
+    openMoves("t-blocked")
+    fireEvent.click(within(card("t-blocked")).getByRole("button", { name: "Fait : terminer" }))
+    await settle()
+    expect(screen.getByRole("alert").textContent).toBe("Refusé : a task cannot go from blocked to done. Rien n’a été déplacé.")
+    expect(columnCards("todo")).toContain("t-blocked")
+    expect(writes()).toHaveLength(1)
   })
 })
 

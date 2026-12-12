@@ -117,6 +117,86 @@ const dragTransfer = () => ({ setData: vi.fn(), effectAllowed: "none", dropEffec
 beforeEach(() => { location.hash = ""; Element.prototype.getAnimations ??= () => [] })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
+describe("receipt reconciliation in task detail", () => {
+  const wait = { receipt_reference: "FACT-96", issuer: "Atelier Exemple", amount_cents: "4195" }
+  const result = { receipt: { reference: "FACT-96", paid_on: "2026-12-11", message_ref: "receipt-sample" } }
+  const invoice = { creator: { kind: "workflow", id: "budget" }, provenance: "external", source_label: "facture reçue par mail" }
+  const reviewSource = { ...invoice, source_label: "reçu de paiement à vérifier" }
+  const evidence = ["mail:invoice-sample", "mail:receipt-sample"]
+  const show = async (fields: Partial<Task>) => {
+    host((c) => c.method === "GET" && c.path === "/api/v1/tasks/t-mine"
+      ? { status: 200, body: t("t-mine", { title: "Tâche sans référence dans son titre", required_rights: [], evidence: [], ...fields }) }
+      : undefined)
+    await open("taches/t-mine")
+    await screen.findByRole("heading", { name: "Tâche sans référence dans son titre" })
+  }
+  const panel = () => document.querySelector<HTMLElement>('[data-section="task-receipt"]')
+
+  it("shows the expected receipt from the automatic wait without adding any action", async () => {
+    await show({ ...invoice, state: "waiting", waiting_for: wait, evidence: [evidence[0]] })
+    const receipt = within(panel()!)
+    expect(receipt.getByRole("heading", { name: "En attente du reçu" })).toBeTruthy()
+    expect(receipt.getByText("FACT-96")).toBeTruthy()
+    expect(receipt.getByText("Atelier Exemple")).toBeTruthy()
+    expect(receipt.getByText("41,95 €")).toBeTruthy()
+    expect(screen.queryByText(/amount_cents/)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Modifier le motif" })).toBeNull()
+    expect(writes()).toEqual([])
+  })
+
+  it("attributes the date to the matched receipt, keeps evidence and does not infer missing fields", async () => {
+    await show({ ...invoice, state: "done", evidence, result: { ...result, previous: "conservé" } })
+    const receipt = within(panel()!)
+    expect(receipt.getByRole("heading", { name: "Reçu rapproché de la facture" })).toBeTruthy()
+    expect(receipt.getByText("Date indiquée sur le reçu")).toBeTruthy()
+    expect(receipt.getByText("11 décembre 2026").getAttribute("datetime")).toBe("2026-12-11")
+    expect(receipt.getByText(/ne confirme pas le règlement/)).toBeTruthy()
+    expect(receipt.queryByText(/Émetteur|Montant/)).toBeNull()
+    const sources = within(screen.getByRole("list", { name: "Preuves" }))
+    expect(sources.getAllByRole("listitem").map((li) => li.textContent)).toEqual(evidence)
+    expect(sources.queryByRole("link")).toBeNull()
+    expect(screen.getByText(/"previous": "conservé"/).closest("details")).toBeTruthy()
+  })
+
+  it.each([
+    ["no_exact_match", "Aucune facture en attente ne correspond exactement au reçu."],
+    ["ambiguous_match", "Plusieurs factures en attente peuvent correspondre au reçu."],
+  ])("explains why the owner review exists (%s)", async (reason, explanation) => {
+    const reference = "<img src=x onerror=alert(1)>"
+    await show({ ...reviewSource, data: { reason, reference }, evidence: [evidence[1]] })
+    const receipt = within(panel()!)
+    expect(receipt.getByRole("heading", { name: "Reçu à vérifier" })).toBeTruthy()
+    expect(receipt.getByText(reference)).toBeTruthy()
+    expect(receipt.getByText(`${explanation} Aucune facture n’a été clôturée automatiquement.`)).toBeTruthy()
+    expect(receipt.queryByRole("img")).toBeNull()
+    expect(receipt.queryByRole("link")).toBeNull()
+    expect(receipt.queryByRole("button")).toBeNull()
+  })
+
+  it.each([
+    ["generic wait", { state: "waiting", waiting_for: wait }, /receipt_reference : FACT-96/],
+    ["wrong cents type", { ...invoice, state: "waiting", waiting_for: { ...wait, amount_cents: 4195 }, evidence: [evidence[0]] }, /amount_cents : 4195/],
+    ["arbitrary workflow data", { ...invoice, data: { reference: "FACT-96", reason: "no_exact_match" } }, /"reason": "no_exact_match"/],
+    ["receipt subscriber without evidence", { ...reviewSource, data: { reference: "FACT-96", reason: "no_exact_match" } }, /"reason": "no_exact_match"/],
+    ["unknown review reason", { ...reviewSource, data: { reference: "FACT-96", reason: "future_reason" }, evidence: [evidence[1]] }, /"reason": "future_reason"/],
+    ["unbacked receipt result", { ...invoice, state: "done", evidence: [evidence[0]], result }, /"receipt":/],
+    ["invalid calendar date", { ...invoice, state: "done", evidence, result: { receipt: { ...result.receipt, paid_on: "2026-02-30" } } }, /2026-02-30/],
+  ] as const)("keeps the original details for %s", async (_name, fields, raw) => {
+    await show(fields)
+    expect(panel()).toBeNull()
+    expect(screen.getByText(raw)).toBeTruthy()
+  })
+
+  it("keeps the manual wait status, reason, and controls even alongside receipt-like data", async () => {
+    await show({ ...invoice, state: "waiting", wait_reason: "Vérification en cours", waiting_for: wait, evidence })
+    expect(panel()).toBeNull()
+    expect(screen.getByText("Attente manuelle")).toBeTruthy()
+    expect(screen.getByText("Vérification en cours").getAttribute("data-section")).toBe("wait-reason")
+    expect(screen.getByRole("button", { name: "Modifier le motif" })).toBeTruthy()
+    expect(writes()).toEqual([])
+  })
+})
+
 // jsdom has no native dialog methods. The browser pilot verifies top-layer, focus and Escape behavior.
 const dialogInvoker = new WeakMap<HTMLDialogElement, HTMLElement | null>()
 HTMLDialogElement.prototype.showModal ??= function () {

@@ -17,7 +17,7 @@ Ask concise grouped questions, then follow up only on what is still unclear:
    In a demo home there are two more:
    - `demo.invoice@1`: a synthetic sample invoice the owner sends from the Workflows screen. Its payload has `reference`, `supplier`, `amount_cents` (integer), `issued_on` (`YYYY-MM-DD`), `subject` (one line: "Facture <reference> — <supplier>, <amount> €") and `synthetic` (true).
    - `demo.reading@1`: a demonstration meter reading, without a readable payload.
-2. **Result:** what should each run do? Write named outputs, create a task for the owner, or both.
+2. **Result:** what should each run do? If it depends on a condition, establish the exact criterion, what happens in each case and what always follows.
 3. **Limits:** how long may one run take (`limits.allowance_s`, in seconds)?
 
 Do not fill gaps with assumptions. Record unknowns as questions.
@@ -76,13 +76,34 @@ In a demo home, « Une tâche pour chaque facture »:
 - `inputs` stays empty: a proposal that asks for inputs (rights) is refused.
 - `subscribe`: approved event kinds as `kind@version`, or none.
 - `outputs`: each name with a type, `boolean`, `integer`, `number` or `string`; `{}` when the workflow writes none.
-- `steps`, two kinds:
-  - `output`: writes declared outputs, each from an N0 expression; every declared output must be written.
+- `steps`: give each step a unique `id` across the whole definition, including nested branches.
+  - `if`: a boolean N0 expression. Include both lists: `then` has at least one step, `else` may be `[]`. Only the selected list runs, then execution continues after the `if`. An evaluation error fails the run; it does not select `else`.
+  - `output`: write each declared output exactly once on every successful path. Either write it in both branches or once after the condition. N0 boolean expressions use `True` and `False`.
   - `task`: `{"create": {...}}` creates one task for the owner. `assignee` is always `owner`. `title` is an N0 expression giving text (at most 200 characters when evaluated). `category` is a literal of 1 to 64 characters. `data` maps up to 8 field names (lowercase, digits, `_`) to N0 expressions that each give one value (text, number, true/false), never the whole payload. A workflow with a `task` step subscribes to exactly one of `owner.note@1` or, in a demo home, `demo.invoice@1`.
 - N0 expressions read `now` (the event's time, for example `dates.hour(now)`) and, in a workflow subscribed to exactly one kind that declares a payload (`owner.note@1`, `demo.invoice@1`), `event.payload.<field>`. N0 has no string concatenation: use `event.payload.subject` for a readable title. `subject` is built by the server for the demonstration kind only; a real event kind will not carry one.
 - Numbers are integers; keys appear once.
 
 Any other step (task update, decide, ask, agent, tool, schedule) is refused: say so plainly, never approximate it with something else.
+
+For example, to create a task only when the note text is exactly `urgent`, replace `outputs` and `steps` in the note workflow above with these fields:
+
+```json
+{
+  "outputs": {"matched": {"type": "boolean"}, "reference": {"type": "string"}},
+  "steps": [
+    {"id": "triage", "if": "event.payload.text == 'urgent'",
+     "then": [
+       {"id": "urgent_task", "task": {"create": {
+         "assignee": "owner", "title": "event.payload.text", "category": "notes",
+         "data": {"reference": "event.payload.reference"}
+       }}},
+       {"id": "mark_urgent", "output": {"matched": "True"}}
+     ],
+     "else": [{"id": "mark_routine", "output": {"matched": "False"}}]},
+    {"id": "done", "output": {"reference": "event.payload.reference"}}
+  ]
+}
+```
 
 ## Propose
 

@@ -132,6 +132,12 @@ first time), the same reference with another text `note_conflict`, a workflow th
 `GET /api/v1/runs/{run_id}`, its tasks `GET /api/v1/tasks/{id}`; a task's title and data from a
 note are outside text.
 
+The Coordinator can propose a conditional workflow. For example, ask it to create an owner task
+only when the note text equals `urgent`, and record the result and reference for every note.
+The `if` expression runs without a model call. Only the selected branch runs, followed by any
+shared steps. If evaluation fails, the run stops at the condition. See the
+[authoring example](assets/skills/workflow-authoring/SKILL.md) for the definition.
+
 The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_draft`) may be
 granted to the Coordinator alone, and no built-in definition grants it. `persona_draft`, guided by
 the shipped `persona-authoring` skill, drafts a new persona or a change to one: it applies only the

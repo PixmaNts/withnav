@@ -1,9 +1,10 @@
 //! The two commits of one MCP tool call by a workflow step.
 //!
 //! The first records the call as `dispatching` (non-idempotent), only under the run's live
-//! claim at that step, while its workflow is enabled at the run's pinned version and that
-//! version holds an unrevoked right to call exactly this tool; it is the only place a permit
-//! for the call is issued. The second records what the call came to, once: a usable answer
+//! claim at that step, with no cancellation asked for, while its workflow is enabled at the
+//! run's pinned version with its persona not paused and that version holds an unrevoked right
+//! to call exactly this tool; it is the only place a permit for the call is issued. The second
+//! records what the call came to, once: a usable answer
 //! commits the effect as sent with the step's result and the run's next position together;
 //! an answer that cannot be used, a definite failure or a refusal is recorded on the effect
 //! and the run stays at the step; an unknown outcome stops the run with an incident and the
@@ -38,8 +39,10 @@ pub(crate) struct ToolDispatch {
 /// Why the first commit records no call.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DispatchRefusal {
-    /// The workflow may no longer make it: disabled, another active version, or no unrevoked
-    /// right for this tool at the run's version.
+    /// The owner asked for the run to be cancelled.
+    Cancelled,
+    /// The workflow may no longer make it: disabled, another active version, its persona
+    /// paused, or no unrevoked right for this tool at the run's version.
     Withdrawn(&'static str),
     /// This step's call was already attempted: it is never sent twice.
     Attempted,
@@ -87,6 +90,18 @@ impl Store {
             if !fenced {
                 return Ok(Err(RunError::StaleClaim));
             }
+            // Read in the transaction that records the call, so a cancellation or a pause
+            // committed after the driver's last look still stops it before anything is sent.
+            let (cancelled, paused): (bool, bool) = tx.query_row(
+                "SELECT r.cancel_requested=1, EXISTS(SELECT 1 FROM workflow w JOIN persona p
+                   ON p.id=w.persona_id WHERE w.id=r.workflow_id AND p.state='paused')
+                 FROM run r WHERE r.id=?1",
+                [run],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if cancelled {
+                return Ok(Ok(Err(DispatchRefusal::Cancelled)));
+            }
             let pinned: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM run r JOIN workflow w ON w.id=r.workflow_id
                    WHERE r.id=?1 AND w.state='enabled' AND w.active_version=r.definition_version)",
@@ -112,6 +127,11 @@ impl Store {
             if !granted {
                 return Ok(Ok(Err(DispatchRefusal::Withdrawn(
                     "the approved version holds no right to call this tool",
+                ))));
+            }
+            if paused {
+                return Ok(Ok(Err(DispatchRefusal::Withdrawn(
+                    "the workflow's persona is paused",
                 ))));
             }
             // One call per step and iteration, ever: a recorded attempt is never sent again.

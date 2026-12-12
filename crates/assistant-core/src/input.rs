@@ -12,6 +12,40 @@ pub enum Error {
     Invalid(&'static str),
 }
 
+/// The most fractional-second digits an event or clock time may carry: nanoseconds, the finest
+/// the parser keeps. A longer fraction would be cut short and the instant read earlier than
+/// written, so it is refused.
+const MAX_FRACTION_DIGITS: usize = 9;
+
+/// `text` as an RFC 3339 instant: `T` (or `t`) between date and time, where the parser would
+/// also take other separators, `Z` or an explicit offset, at most nanosecond precision. The one
+/// reading of an event's time and of a workflow's clock instant, so a time the proposal takes is
+/// one the admission takes.
+pub fn instant(text: &str) -> Option<OffsetDateTime> {
+    let bytes = text.as_bytes();
+    if !matches!(bytes.get(10), Some(b'T' | b't')) {
+        return None;
+    }
+    if bytes.get(19) == Some(&b'.')
+        && bytes[20..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count()
+            > MAX_FRACTION_DIGITS
+    {
+        return None;
+    }
+    OffsetDateTime::parse(text, &Rfc3339).ok()
+}
+
+/// `text` (see [`instant`]) in Unix milliseconds, rounded up: an instant between two
+/// milliseconds is due at the later one, so nothing compared in milliseconds runs before it.
+pub fn instant_ms(text: &str) -> Option<i64> {
+    let nanos = instant(text)?.unix_timestamp_nanos();
+    let ms = nanos.div_euclid(1_000_000) + i128::from(nanos.rem_euclid(1_000_000) != 0);
+    i64::try_from(ms).ok()
+}
+
 /// The original RFC 3339 string and the distinction between missing and null evidence are retained.
 pub fn parse(bytes: &[u8]) -> Result<(Envelope<Value>, Canonical), Error> {
     let value = canonical::parse(bytes).map_err(Error::Json)?;
@@ -36,9 +70,7 @@ pub fn parse(bytes: &[u8]) -> Result<(Envelope<Value>, Canonical), Error> {
     let id = string("id")?;
     let kind = string("kind")?;
     let occurred = string("occurred")?;
-    if !matches!(occurred.as_bytes().get(10), Some(b'T' | b't'))
-        || OffsetDateTime::parse(occurred, &Rfc3339).is_err()
-    {
+    if instant(occurred).is_none() {
         return Err(Error::Invalid("invalid RFC 3339 event time"));
     }
     let (name, version) = kind
@@ -76,6 +108,24 @@ pub fn parse(bytes: &[u8]) -> Result<(Envelope<Value>, Canonical), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_instant_reads_one_way_and_never_early() {
+        assert_eq!(instant_ms("1970-01-01T00:00:01Z"), Some(1_000));
+        assert_eq!(instant_ms("1970-01-01T01:00:01+01:00"), Some(1_000));
+        // A fraction under a millisecond is due at the next one, never the one before.
+        assert_eq!(instant_ms("1970-01-01T00:00:01.000000001Z"), Some(1_001));
+        assert_eq!(instant_ms("1970-01-01T00:00:01.0009Z"), Some(1_001));
+        assert_eq!(instant_ms("1969-12-31T23:59:59.9995Z"), Some(0));
+        for refused in [
+            "1970-01-01 00:00:01Z",
+            "1970-01-01_00:00:01Z",
+            "1970-01-01T00:00:01",
+            "1970-01-01T00:00:01.0000000001Z",
+        ] {
+            assert_eq!(instant_ms(refused), None, "{refused}");
+        }
+    }
 
     #[test]
     fn envelope_digest_sender_fields() {

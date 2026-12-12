@@ -13,19 +13,13 @@
 use std::time::{Duration, SystemTime};
 
 use assistant_api::input::Admission;
+use assistant_core::input::instant_ms;
 
 use super::{Engine, EngineError};
 use crate::workers::drive;
 
 /// The longest the worker sleeps between two readings of the instants waiting.
 const MAX_SLEEP: Duration = Duration::from_secs(60);
-
-/// `at`, an RFC 3339 instant, in Unix milliseconds.
-fn instant_ms(at: &str) -> Option<i64> {
-    let instant =
-        time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).ok()?;
-    i64::try_from(instant.unix_timestamp_nanos() / 1_000_000).ok()
-}
 
 impl Engine {
     /// Installs the clock source and the `clock.once@1` kind if absent.
@@ -38,11 +32,15 @@ impl Engine {
     /// clock's runs, those left queued or claimed by a stopped process included; returns how
     /// many runs finished.
     pub async fn wake_due_clocks(&self) -> Result<u64, EngineError> {
+        let now = self.clock_now_ms()?;
+        self.wake_due(now).await
+    }
+
+    /// [`Engine::wake_due_clocks`] for the instants due at `cutoff`, the time its scan began.
+    async fn wake_due(&self, cutoff: i64) -> Result<u64, EngineError> {
         self.install_clock().await?;
-        let now = crate::run::clock_ms(self.clock.as_ref())
-            .map_err(|error| EngineError::Store(format!("run: {error:?}")))?;
         for pending in self.store.pending_clock()? {
-            let Some(due) = instant_ms(&pending.at).filter(|due| *due <= now) else {
+            let Some(due) = instant_ms(&pending.at).filter(|due| *due <= cutoff) else {
                 continue;
             };
             let workflow = pending.workflow.clone();
@@ -73,33 +71,50 @@ impl Engine {
         .await
     }
 
-    /// When the next instant still ahead comes, if one waits.
-    fn next_clock(&self, now: i64) -> Result<Option<i64>, EngineError> {
+    /// The engine clock's time in Unix milliseconds.
+    fn clock_now_ms(&self) -> Result<i64, EngineError> {
+        crate::run::clock_ms(self.clock.as_ref())
+            .map_err(|error| EngineError::Store(format!("run: {error:?}")))
+    }
+
+    /// The first instant waiting that was still ahead at `cutoff`, if one waits. One already
+    /// due at `cutoff` was tried in that scan; it is left to the next reading, a minute later at
+    /// most, so a workflow paused, disabled or whose admission failed is not retried in a loop.
+    /// One due since `cutoff`, while the scan drove runs, is next however late it now is.
+    fn next_clock(&self, cutoff: i64) -> Result<Option<i64>, EngineError> {
         Ok(self
             .store
             .pending_clock()?
             .iter()
             .filter_map(|pending| instant_ms(&pending.at))
-            .filter(|due| *due > now)
+            .filter(|due| *due > cutoff)
             .min())
     }
 
     /// Wakes every approved workflow at its instant, for as long as the host serves.
     pub async fn run_clock(self) {
         loop {
-            if let Err(error) = self.wake_due_clocks().await {
-                tracing::error!(%error, "waking the clock's workflows failed");
-            }
-            let now = self.clock.now();
-            let now_ms = now
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .ok()
-                .and_then(|d| i64::try_from(d.as_millis()).ok())
-                .unwrap_or(0);
-            let next = match self.next_clock(now_ms) {
-                Ok(Some(ms)) => SystemTime::UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs()),
-                Ok(None) => now + MAX_SLEEP,
+            // The scan's start is its cutoff: an instant reached while it drives a slow run is
+            // not counted as seen.
+            let cutoff = match self.clock_now_ms() {
+                Ok(cutoff) => {
+                    if let Err(error) = self.wake_due(cutoff).await {
+                        tracing::error!(%error, "waking the clock's workflows failed");
+                    }
+                    Some(cutoff)
+                }
                 Err(error) => {
+                    tracing::error!(%error, "reading the clock failed");
+                    None
+                }
+            };
+            let now = self.clock.now();
+            let next = match cutoff.map(|cutoff| self.next_clock(cutoff)) {
+                Some(Ok(Some(ms))) => {
+                    SystemTime::UNIX_EPOCH + Duration::from_millis(ms.unsigned_abs())
+                }
+                Some(Ok(None)) | None => now + MAX_SLEEP,
+                Some(Err(error)) => {
                     tracing::error!(%error, "reading the next clock instant failed");
                     now + MAX_SLEEP
                 }

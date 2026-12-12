@@ -53,6 +53,28 @@ async fn approved(engine: &Engine, workflow: &Value) {
     propose(engine, workflow, true).await;
 }
 
+/// Admits `pending`'s instant now, without driving its run.
+async fn admit(engine: &Engine, clock: &ControlledClock, pending: crate::store::clock::Pending) {
+    let due = assistant_core::input::instant_ms(&pending.at).unwrap();
+    engine
+        .store
+        .admit_clock(pending, due, Arc::new(clock.clone()))
+        .await
+        .unwrap();
+}
+
+/// The instant of `workflow` waiting, once the clock kind is there.
+async fn pending_of(engine: &Engine, workflow: &str) -> crate::store::clock::Pending {
+    engine.install_clock().await.unwrap();
+    engine
+        .store
+        .pending_clock()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.workflow == workflow)
+        .unwrap()
+}
+
 // Given a workflow proposed to wake once at 11:00 Paris, an hour ahead
 // When its card is read, it is approved, the clock is woken before and after the instant, and
 //   twice more at once after it
@@ -215,6 +237,20 @@ async fn a_clock_instant_outside_the_contract_is_refused_before_any_card() {
         (beside, "clock_not_alone"),
         (on_note, "unexpected_instant"),
         (bare, "missing_instant"),
+        // Separators the parser would take but the admission does not, and a precision finer
+        // than nanoseconds, which would be cut short and read earlier.
+        (
+            clock_workflow("i", "2026-12-09 11:00:00+01:00"),
+            "invalid_instant",
+        ),
+        (
+            clock_workflow("j", "2026-12-09_11:00:00+01:00"),
+            "invalid_instant",
+        ),
+        (
+            clock_workflow("k", "2026-12-09T11:00:00.0000000001+01:00"),
+            "invalid_instant",
+        ),
     ] {
         let found = propose(workflow).await;
         assert!(found.contains(&code.to_owned()), "{code}: {found:?}");
@@ -343,9 +379,13 @@ async fn a_paused_or_disabled_workflow_keeps_its_instant_until_it_takes_it() {
     }
 }
 
-/// A host offering Budget `catalogue/stock`, which answers in stock; every call recorded.
+/// A host offering Budget `catalogue/stock`, which answers in stock; every call recorded. A slow
+/// one moves its clock ten seconds on while it answers.
 #[derive(Default)]
-struct Stock(Mutex<Vec<ToolRequest>>);
+struct Stock {
+    calls: Mutex<Vec<ToolRequest>>,
+    slow: Option<ControlledClock>,
+}
 
 impl Actuator for Stock {
     type Request = ToolRequest;
@@ -362,7 +402,10 @@ impl Actuator for Stock {
         request: ToolRequest,
     ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         Box::pin(async move {
-            self.0.lock().unwrap().push(request);
+            self.calls.lock().unwrap().push(request);
+            if let Some(clock) = &self.slow {
+                clock.advance(Duration::from_secs(10));
+            }
             EffectOutcome::Succeeded(ToolAnswer {
                 structured: Some(json!({"in_stock": true})),
                 is_error: false,
@@ -411,21 +454,8 @@ async fn a_clock_workflow_calls_its_tool_once_and_a_cancelled_one_never() {
     approved(&engine, &stock_at("stock-a", &paris(11, 0))).await;
     approved(&engine, &stock_at("stock-b", &paris(11, 0))).await;
     clock.advance(Duration::from_secs(2 * 3600));
-    engine.install_clock().await.unwrap();
-    let pending = engine
-        .store
-        .pending_clock()
-        .unwrap()
-        .into_iter()
-        .find(|p| p.workflow == "stock-b")
-        .unwrap();
-    let due = time::OffsetDateTime::parse(&pending.at, &Rfc3339).unwrap();
-    let due = i64::try_from(due.unix_timestamp_nanos() / 1_000_000).unwrap();
-    engine
-        .store
-        .admit_clock(pending, due, Arc::new(clock.clone()))
-        .await
-        .unwrap();
+    let pending = pending_of(&engine, "stock-b").await;
+    admit(&engine, &clock, pending).await;
     engine
         .store
         .execute_batch_for_test(
@@ -436,7 +466,7 @@ async fn a_clock_workflow_calls_its_tool_once_and_a_cancelled_one_never() {
     assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert_eq!(runs_of(&engine, "stock-a")[0].1, "succeeded");
     assert_eq!(runs_of(&engine, "stock-b")[0].1, "cancelled");
-    let calls = tools.0.lock().unwrap().clone();
+    let calls = tools.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].arguments["item"], "lampe");
     let run = &runs_of(&engine, "stock-a")[0].0;
@@ -444,4 +474,164 @@ async fn a_clock_workflow_calls_its_tool_once_and_a_cancelled_one_never() {
         engine.run(run).unwrap().unwrap().outputs[0].value,
         json!(true)
     );
+}
+
+// Given a clock workflow whose instant falls half a millisecond after 10:30 Paris
+// When its card is approved at 10:30:00.000, and the clock woken then and a millisecond later
+// Then the card, capped by the instant, has not expired yet; nothing runs at 10:30:00.000, and
+//   its one run starts at the next millisecond: an instant between two milliseconds is due at
+//   the later one
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instant_finer_than_a_millisecond_is_never_reached_early() {
+    let (_dir, clock, engine) = fresh();
+    let at = "2026-12-09T10:30:00.0005+01:00";
+    let Proposal::Proposed { card, .. } = engine
+        .propose_workflow(serde_json::to_vec(&clock_workflow("fin", at)).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("refused");
+    };
+    let expires = time::OffsetDateTime::parse(&card.expires_at, &Rfc3339).unwrap();
+    let instant = time::OffsetDateTime::parse(at, &Rfc3339).unwrap();
+    // Capped at the instant rounded up to its millisecond: never before it, never a
+    // millisecond after.
+    assert!(expires >= instant, "{} before {at}", card.expires_at);
+    assert!(
+        expires <= instant + time::Duration::milliseconds(1),
+        "{} after {at}",
+        card.expires_at
+    );
+    clock.advance(Duration::from_secs(30 * 60));
+    let answered = engine
+        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .await
+        .unwrap();
+    assert!(
+        matches!(answered, crate::CardAnswered::Answered(_)),
+        "{answered:?}"
+    );
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
+    assert!(runs_of(&engine, "fin").is_empty());
+    clock.advance(Duration::from_millis(1));
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
+}
+
+// Given a clock workflow with output steps only, its instant admitted, then its run cancelled
+//   by the owner before any drain
+// When the clock wakes
+// Then the run ends cancelled with no output
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_clock_run_writes_no_output() {
+    let (_dir, clock, engine) = fresh();
+    approved(&engine, &clock_workflow("matin", &paris(11, 0))).await;
+    clock.advance(Duration::from_secs(2 * 3600));
+    let pending = pending_of(&engine, "matin").await;
+    admit(&engine, &clock, pending).await;
+    engine
+        .store
+        .execute_batch_for_test(
+            "UPDATE run SET cancel_requested=1 WHERE workflow_id='matin';".into(),
+        )
+        .await;
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
+    let runs = runs_of(&engine, "matin");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "cancelled");
+    assert!(engine.run(&runs[0].0).unwrap().unwrap().outputs.is_empty());
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
+}
+
+// Given a running clock worker, a workflow at 11:00 whose tool takes ten seconds, and a second
+//   one at 11:00:05 with output steps only
+// When the clock reaches 11:00 and the clock is not moved again
+// Then the worker drives the first, then the second at once, without waiting a minute more:
+//   an instant reached while a slow run was driven is not taken as seen
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instant_reached_during_a_slow_run_is_not_put_off() {
+    let (_dir, clock, engine) = fresh();
+    engine.set_tools(Arc::new(Stock {
+        slow: Some(clock.clone()),
+        ..Stock::default()
+    }));
+    approved(&engine, &stock_at("lent", &paris(11, 0))).await;
+    approved(
+        &engine,
+        &clock_workflow("ensuite", "2026-12-09T11:00:05+01:00"),
+    )
+    .await;
+    clock.advance(Duration::from_secs(3600));
+    let worker = tokio::spawn(engine.clone().run_clock());
+    for _ in 0..100 {
+        if runs_of(&engine, "ensuite")
+            .first()
+            .is_some_and(|(_, s)| s == "succeeded")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    worker.abort();
+    assert_eq!(runs_of(&engine, "lent")[0].1, "succeeded");
+    let ensuite = runs_of(&engine, "ensuite");
+    assert_eq!(
+        ensuite.len(),
+        1,
+        "the second instant waited for the next minute"
+    );
+    assert_eq!(ensuite[0].1, "succeeded");
+}
+
+// Given a clock workflow calling the catalogue tool, its instant admitted
+// When the owner cancels the run, or its persona is paused, after the driver's last look and
+//   just before the call is recorded
+// Then the call's own record refuses it: the run ends cancelled, or failed as revoked, with no
+//   effect recorded and nothing sent
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_call_is_refused_by_a_cancel_or_pause_committed_just_before_it() {
+    for (sql, state, cause) in [
+        (
+            "UPDATE run SET cancel_requested=1 WHERE workflow_id='stock-a'",
+            "cancelled",
+            "",
+        ),
+        (
+            "UPDATE persona SET state='paused' WHERE id='budget'",
+            "failed",
+            "revoked",
+        ),
+    ] {
+        let (dir, clock, engine) = fresh();
+        let tools = Arc::new(Stock::default());
+        engine.set_tools(tools.clone());
+        approved(&engine, &stock_at("stock-a", &paris(11, 0))).await;
+        clock.advance(Duration::from_secs(2 * 3600));
+        let pending = pending_of(&engine, "stock-a").await;
+        admit(&engine, &clock, pending).await;
+        let path = dir.path().join("engine.db");
+        // Runs as the driver is about to run the step, after its look at the run.
+        let race = move |_: &str, step: &str| {
+            if step == "stock" {
+                crate::store::execute_beside_for_test(&path, sql);
+            }
+            true
+        };
+        engine.drain_stopping(&race).await.unwrap();
+        let runs = runs_of(&engine, "stock-a");
+        assert_eq!(runs[0].1, state, "{sql}");
+        assert_eq!(
+            text(
+                &engine,
+                "SELECT COALESCE(failure_cause,'') FROM run WHERE workflow_id='stock-a'"
+            ),
+            cause,
+            "{sql}"
+        );
+        assert_eq!(
+            text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM effect"),
+            "0",
+            "{sql}"
+        );
+        assert!(tools.calls.lock().unwrap().is_empty(), "{sql}");
+    }
 }

@@ -856,7 +856,8 @@ fn agent_turn(
 /// The event kind a subscription names an instant for: one wake of the workflow at `at`.
 pub const CLOCK_ONCE: &str = "clock.once@1";
 
-/// The instant of `definition`'s `clock.once@1` subscription, in Unix milliseconds, when it
+/// The instant of `definition`'s `clock.once@1` subscription, as written and in Unix
+/// milliseconds rounded up ([`crate::input::instant_ms`], as its event is admitted), when it
 /// has exactly that one subscription with a valid instant.
 pub fn clock_instant(definition: &Value) -> Option<(String, i64)> {
     let [subscription] = definition["subscribe"].as_array()?.as_slice() else {
@@ -866,12 +867,7 @@ pub fn clock_instant(definition: &Value) -> Option<(String, i64)> {
         return None;
     }
     let at = subscription["at"].as_str()?;
-    let instant =
-        time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).ok()?;
-    Some((
-        at.to_owned(),
-        i64::try_from(instant.unix_timestamp_nanos() / 1_000_000).ok()?,
-    ))
+    Some((at.to_owned(), crate::input::instant_ms(at)?))
 }
 
 /// A `clock.once@1` subscription is the workflow's only one and names its instant in RFC 3339
@@ -899,15 +895,15 @@ fn clock_subscription(document: &Value) -> Vec<shape::Diagnostic> {
                 "a clock.once@1 subscription names its instant in `at`",
             )),
             (true, Some(at)) => {
-                if at.as_str().is_none_or(|at| {
-                    time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)
-                        .is_err()
-                }) {
+                if at
+                    .as_str()
+                    .is_none_or(|at| crate::input::instant_ms(at).is_none())
+                {
                     errors.push(diag(
                         "invalid_instant",
                         &ptr(&path, "at"),
                         None,
-                        "an instant in RFC 3339 with Z or an explicit offset, such as 2026-12-15T08:00:00+01:00",
+                        "an instant in RFC 3339 with T, Z or an explicit offset and at most nanoseconds, such as 2026-12-15T08:00:00+01:00",
                     ));
                 }
                 if subscriptions.len() != 1 {

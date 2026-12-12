@@ -342,6 +342,15 @@ fn configure(connection: &Connection, reader: bool) -> Result<()> {
     Ok(())
 }
 
+/// Runs `sql` on `path`'s engine.db through a connection of its own, as another process would,
+/// from code that cannot wait on the store's writer (a driver hook, which is synchronous).
+#[cfg(test)]
+pub(crate) fn execute_beside_for_test(path: &std::path::Path, sql: &str) {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
 /// Raw SQL for tests outside the store that set up rows no store operation writes.
 #[cfg(test)]
 impl Store {

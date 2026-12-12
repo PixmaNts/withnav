@@ -458,6 +458,26 @@ async fn drive(
     let steps = &definition["steps"];
     loop {
         let at = position(&run)?;
+        // Every step, and the end, waits on the owner's cancellation: a run cancelled once
+        // admitted commits no further step, output or success, whatever its steps are.
+        let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+        let generation = token.stored_generation().map_err(run_error)?;
+        match store.pinned_at(
+            token.run_id().to_owned(),
+            token.owner().to_owned(),
+            generation,
+            at.next_node.clone(),
+            at.iteration,
+            now,
+        )? {
+            Pinned::Stale => return Ok(Driven::Lost),
+            Pinned::CancelRequested => {
+                return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None).await;
+            }
+            // A paused persona or a withdrawn version is each step kind's own check: an agent
+            // turn and a tool call refuse then, under the same rules as before.
+            Pinned::PersonaPaused | Pinned::Withdrawn | Pinned::Ready => {}
+        }
         if at.next_node == END_NODE {
             break;
         }
@@ -714,33 +734,6 @@ async fn call_tool(
             "no time is left in the run's allowance or the claim's lease",
         );
     };
-    // A cancellation asked for or a paused persona stops the run before anything is recorded
-    // or sent, as before an agent turn; the version and its right are checked again with the
-    // call's record.
-    let generation = token.stored_generation().map_err(run_error)?;
-    match store.pinned_at(
-        token.run_id().to_owned(),
-        token.owner().to_owned(),
-        generation,
-        at.next_node.clone(),
-        at.iteration,
-        now,
-    )? {
-        Pinned::Stale => return Ok(ToolStep::Lost),
-        Pinned::CancelRequested => {
-            return refuse(FinishOutcome::Cancelled, "the owner cancelled the run");
-        }
-        Pinned::PersonaPaused => {
-            return refuse(FinishOutcome::Revoked, "the workflow's persona is paused");
-        }
-        Pinned::Withdrawn => {
-            return refuse(
-                FinishOutcome::Revoked,
-                "the workflow is no longer enabled at this run's version",
-            );
-        }
-        Pinned::Ready => {}
-    }
     let server = call.tool["server"].as_str().unwrap_or_default();
     let name = call.tool["name"].as_str().unwrap_or_default();
     let effect_id = format!("tool:{}:{}:{}", token.run_id(), at.next_node, at.iteration);
@@ -753,6 +746,9 @@ async fn call_tool(
     };
     let permit = match store.begin_tool_effect(dispatch, clock.clone()).await {
         Ok(Ok(permit)) => permit,
+        Ok(Err(DispatchRefusal::Cancelled)) => {
+            return refuse(FinishOutcome::Cancelled, "the owner cancelled the run");
+        }
         Ok(Err(DispatchRefusal::Withdrawn(reason))) => {
             return refuse(FinishOutcome::Revoked, reason);
         }

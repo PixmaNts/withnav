@@ -827,7 +827,9 @@ pub(super) async fn answer_permission(
 /// in the persona's root, whose rule names that exact file; outside it, Always would also store
 /// a rule for the whole parent folder (ADR 0015), lasting consent the owner gave for one call.
 fn once_only(tool: &str) -> bool {
-    WRITES.contains(&tool) || matches!(tool, "write" | "edit")
+    WRITES.contains(&tool)
+        || matches!(tool, "write" | "edit")
+        || crate::personas::OUTSIDE_TOOLS.contains(&tool)
 }
 
 fn lasting(decision: DecisionKind) -> bool {

@@ -246,7 +246,7 @@ impl PersonaHost {
         let personas = personas.unwrap_or(&all);
         let history = dirs.data_dir.join("personas");
         crate::dirs::create_private(&history)?;
-        install_skills(dirs, &roots)?;
+        install_skills(dirs, &roster, &roots)?;
         let cache = Arc::new(ClientCache::new());
         let mut services = BTreeMap::new();
         // Filled once the host exists: the Coordinator's introspection tools read it through a
@@ -548,6 +548,9 @@ impl SessionHooks for PersonaHooks {
 
     fn configure_session_actor(&self, session: &StartedSession, actor: &mut AgentActor) {
         actor.tool_context.writable_roots = vec![self.root.clone()];
+        // A command the persona runs gets the host's path, home, temporary folder and locale,
+        // never the rest of its environment, where the assistant's own credentials are.
+        actor.tool_context.process_env = Some(Arc::new(withnav_harness::mcp::config::base_env()));
         actor.scratch_roots.clear();
         actor.permission_dirs.temp.clear();
         if let Some(engine) = &self.engine {
@@ -570,9 +573,8 @@ fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
     }
 }
 
-/// The skills each persona loads, by id, with their text: the Coordinator's alone. Embedded in
-/// the binary and written out at every start, so an upgrade replaces them and a local edit does
-/// not survive.
+/// The Coordinator's skills, by id, with their text. Embedded in the binary and written out at
+/// every start, so an upgrade replaces them and a local edit does not survive.
 pub const COORDINATOR_SKILLS: [(&str, &str); 2] = [
     (
         "workflow-authoring",
@@ -584,39 +586,100 @@ pub const COORDINATOR_SKILLS: [(&str, &str); 2] = [
     ),
 ];
 
-fn shipped_skills(persona: &Persona) -> &'static [(&'static str, &'static str)] {
+/// The skill of every persona granted the shell: running Python through `bash`.
+pub const PYTHON_SKILL: (&str, &str) = ("python", include_str!("../assets/skills/python/SKILL.md"));
+
+/// The skills `persona` loads with `definition`: the Coordinator's, and Python's for a persona
+/// granted `bash`.
+fn shipped_skills(
+    persona: &Persona,
+    definition: Option<&crate::personas::Definition>,
+) -> Vec<(&'static str, &'static str)> {
+    let mut skills = Vec::new();
     if persona.is_coordinator() {
-        &COORDINATOR_SKILLS
-    } else {
-        &[]
+        skills.extend(COORDINATOR_SKILLS);
     }
+    if definition.is_some_and(|d| d.tools.iter().any(|t| t == "bash")) {
+        skills.push(PYTHON_SKILL);
+    }
+    skills
 }
 
-/// Writes [`COORDINATOR_SKILLS`] under `<personas_dir>/coordinator/.agents/skills`, then checks
-/// for every conversational persona that the harness's skill discovery, run as for its sessions
-/// (in its root, with its definitions folder as home), finds exactly the shipped skills.
-/// Anything else (a `skills.paths` entry in `config.json`, a skill dropped in a root or in a
-/// persona's skill folder) refuses the start rather than offering a persona instructions nobody
-/// vetted.
-fn install_skills(
-    dirs: &AssistantDirs,
-    roots: &BTreeMap<Persona, PathBuf>,
-) -> Result<(), HostError> {
-    let skills = dirs
-        .personas_dir
-        .join(Persona::Coordinator.id())
+/// `<personas_dir>/<id>/.agents/skills`: the only skill folder `persona`'s sessions read.
+fn skill_folder(dirs: &AssistantDirs, persona: &Persona) -> PathBuf {
+    dirs.personas_dir
+        .join(persona.id())
         .join(".agents")
-        .join("skills");
+        .join("skills")
+}
+
+/// Writes the skills `persona` loads with `definition` in its skill folder and takes out any
+/// other shipped skill it held (only the shipped file: a folder holding anything else stays,
+/// and the start then refuses it).
+pub(crate) fn sync_skills(
+    dirs: &AssistantDirs,
+    persona: &Persona,
+    definition: Option<&crate::personas::Definition>,
+) -> Result<(), HostError> {
+    let skills = skill_folder(dirs, persona);
     let io = |path: &std::path::Path, error: std::io::Error| {
         HostError::Skills(format!("cannot write {}: {error}", path.display()))
     };
-    for (id, text) in COORDINATOR_SKILLS {
+    let wanted = shipped_skills(persona, definition);
+    for (id, text) in &wanted {
         let dir = skills.join(id);
         crate::dirs::create_private(&dir)?;
         let path = dir.join("SKILL.md");
         let staged = dir.join(".SKILL.md.new");
         std::fs::write(&staged, text).map_err(|e| io(&staged, e))?;
         std::fs::rename(&staged, &path).map_err(|e| io(&path, e))?;
+    }
+    for (id, _) in COORDINATOR_SKILLS.into_iter().chain([PYTHON_SKILL]) {
+        let dir = skills.join(id);
+        if wanted.iter().any(|(w, _)| *w == id) || !dir.exists() {
+            continue;
+        }
+        let path = dir.join("SKILL.md");
+        if path.is_file() {
+            std::fs::remove_file(&path).map_err(|e| io(&path, e))?;
+        }
+        let _ = std::fs::remove_dir(&dir);
+    }
+    Ok(())
+}
+
+/// [`sync_skills`] for a persona whose definition was saved, and the validation of what it now
+/// ships, so its next sessions load them: Python's skill comes and goes with its `bash` grant.
+pub(crate) fn resync_skills(
+    dirs: &AssistantDirs,
+    persona: &Persona,
+    definition: &crate::personas::Definition,
+    root: &std::path::Path,
+) -> Result<(), HostError> {
+    sync_skills(dirs, persona, Some(definition))?;
+    let settings = withnav_harness::settings::load(&dirs.config_dir)
+        .map_err(|e| HostError::Skills(format!("cannot read config.json: {e}")))?;
+    let found = withnav_harness::agent::skills::Skills::load(
+        &persona_config(dirs, persona).rules_roots,
+        root,
+        &settings,
+    );
+    validate_skills(dirs, &found, &shipped_skills(persona, Some(definition)))
+}
+
+/// Writes each persona's shipped skills ([`sync_skills`]), then checks for every
+/// conversational persona that the harness's skill discovery, run as for its sessions (in its
+/// root, with its definitions folder as home), finds exactly them, and records their
+/// validation. Anything else (a `skills.paths` entry in `config.json`, a skill dropped in a root
+/// or in a persona's skill folder) refuses the start rather than offering a persona
+/// instructions nobody vetted.
+fn install_skills(
+    dirs: &AssistantDirs,
+    roster: &Roster,
+    roots: &BTreeMap<Persona, PathBuf>,
+) -> Result<(), HostError> {
+    for persona in roots.keys() {
+        sync_skills(dirs, persona, roster.definition(persona))?;
     }
     let settings = withnav_harness::settings::load(&dirs.config_dir)
         .map_err(|e| HostError::Skills(format!("cannot read config.json: {e}")))?;
@@ -638,10 +701,8 @@ fn install_skills(
         );
         let mut names: Vec<_> = found.listed().iter().map(|s| s.name.clone()).collect();
         names.sort();
-        let mut expected: Vec<_> = shipped_skills(persona)
-            .iter()
-            .map(|(id, _)| id.to_string())
-            .collect();
+        let shipped = shipped_skills(persona, roster.definition(persona));
+        let mut expected: Vec<_> = shipped.iter().map(|(id, _)| id.to_string()).collect();
         expected.sort();
         if names != expected || found.len() != expected.len() {
             return Err(HostError::Skills(format!(
@@ -651,9 +712,7 @@ fn install_skills(
                 root.display()
             )));
         }
-        if persona.is_coordinator() {
-            validate_coordinator_skills(dirs, &found)?;
-        }
+        validate_skills(dirs, &found, &shipped)?;
     }
     Ok(())
 }
@@ -672,16 +731,20 @@ fn shipped_digest(text: &str) -> String {
     format!("sha256:{}", hex::encode(hasher.finalize()))
 }
 
-/// Records the owner's validation of each shipped Coordinator skill, bound to its location and
+/// Records the owner's validation of each shipped skill of a persona, bound to its location and
 /// to the digest of the exact bytes embedded in this binary. Installing the binary is the
 /// owner's approval of what it ships; a directory holding anything more than the shipped file
 /// has another digest and refuses the start, so the validation never covers foreign content.
-/// A validation of the same content the owner revoked stays revoked: the Coordinator is then
+/// A validation of the same content the owner revoked stays revoked: the persona is then
 /// refused the skill rather than re-approved behind the owner's back.
-fn validate_coordinator_skills(
+pub(crate) fn validate_skills(
     dirs: &AssistantDirs,
     found: &withnav_harness::agent::skills::Skills,
+    shipped: &[(&str, &str)],
 ) -> Result<(), HostError> {
+    if shipped.is_empty() {
+        return Ok(());
+    }
     use withnav_harness::permission::store::PermissionStore;
     use withnav_harness::permission::validation::ValidationKind;
     let failed = |e: withnav_harness::permission::store::Error| {
@@ -689,7 +752,7 @@ fn validate_coordinator_skills(
     };
     let store = PermissionStore::open(&dirs.data_dir).map_err(failed)?;
     let existing = store.list_validations().map_err(failed)?;
-    for (id, text) in COORDINATOR_SKILLS {
+    for &(id, text) in shipped {
         let snapshot = found.snapshot(id).map_err(HostError::Skills)?;
         let shipped = shipped_digest(text);
         if snapshot.hash != shipped {
@@ -1032,7 +1095,7 @@ mod tests {
         std::fs::create_dir_all(checkout.join(".git")).unwrap();
         let ops = crate::personas::definition_file(&dirs.personas_dir, Persona::Ops);
         for text in [
-            "---\ntools:\n  bash: true\n---\nPlan.".to_owned(),
+            "---\ntools:\n  request_secret: true\n---\nPlan.".to_owned(),
             format!("---\nroot: {}\n---\nPlan.", checkout.join("ops").display()),
         ] {
             std::fs::create_dir_all(&dirs.personas_dir).unwrap();

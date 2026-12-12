@@ -19,7 +19,9 @@ Call `persona_draft` with only what the owner asked to change. Everything else (
 - A change to an existing persona: `{"persona": "budget", "description": "...", "add_tools": ["tasks_read"]}`. For a small change to the role, use `role_replace` with one exact passage of the current role; give `role` only to rewrite it whole.
 - A new persona: `{"persona": "bibliothecaire", "create": true, "description": "...", "role": "...", "model": "...", "add_tools": ["read", "grep", "glob"], "mcp": [{"server": "searxng", "tools": ["searxng_web_search"]}]}`.
   An id is lowercase letters, digits, `-` and `_`. Some names are taken by WithNav itself: `librarian`, `explore`, `review`, `oracle`, `explorer`, `vigie`, `lux`, `mousse`, `build`, `plan`, `assistant`. For a librarian, use `bibliothecaire`.
-- Web pages: `fetch` is never granted; web search is an MCP server's tool.
+- Web pages: `fetch` reads one address at a time (`add_tools: ["fetch"]`); web search is an MCP server's tool.
+- A shell: `bash` runs any command, Python included, with the owner's account; it is not a sandbox. Grant it only when the owner asks for it by name. A persona holding `bash` and `skill` gets the `python` skill.
+- `fetch` and `bash` run only in the owner's conversations, each call on the owner's approval.
 - The workflow tools and the introspection tools stay the Coordinator's.
 
 A refused draft names the field and why: fix it and draft again.

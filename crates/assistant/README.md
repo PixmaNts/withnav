@@ -19,7 +19,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the `assistant` agent's model, the provider keys. The assistant's own, never WithNav's. |
 | `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
-| `config/personas/coordinator/.agents/skills/` | The Coordinator's shipped skill, rewritten at each start. |
+| `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's two; `python` with `bash`), rewritten at each start. |
 | `personas/<persona>/` (`~/.assistant/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
 | `config/persona-mcp.json` | Optional, owner-managed HTTP connections to the MCP servers personas are granted. |
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
@@ -199,15 +199,16 @@ The body is the persona's contract, its sessions' first system message. `descrip
 `mode` (primary only) and `access` mean what they mean for a nav agent. `tools` grants the native
 tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, and for the
 Coordinator alone `tasks` and `workflows`), including tools a later version adds to it, while the
-`tools` map never grows on its own; `web` (`fetch` alone) and `system` are never granted whole;
+`tools` map never grows on its own; `web` (`fetch` alone), `shell` (`bash` alone) and `system`
+are never granted whole, only by name;
 `mcp` the MCP tools as server and original tool name pairs; `root` is the
 folder its sessions work in, `<persona_roots>/<persona>` by default. The start is refused, naming
 the file and the field, for an unknown header key, a malformed header, an empty body, a `.md` file
 whose name cannot name a persona (see above), an invalid MCP pair, a tool name the harness's sessions are never offered (a typo)
 or an engine tool outside `coordinator.md` (the editor's `intent` and `reveal` are such unknown
 names: the harness never offers them to a persona's sessions), a granted tool no persona may hold
-(`bash`, `fetch`, `request_secret`, `project_group_add`, `project_group_remove`,
-`session_attach`, `session_detach`), or a root that equals, contains or is
+(`request_secret`, `project_group_add`, `project_group_remove`, `session_attach`,
+`session_detach`), or a root that equals, contains or is
 inside the assistant's configuration, data or definitions folder, one of WithNav's, another
 persona's root, or whose written or resolved path lies under a folder holding a `.git` entry.
 Mail extraction is not configurable: it is compiled and has no tool.
@@ -262,14 +263,23 @@ must be one the server offers; a name already granted is kept even while the ser
 A grant's change applies at the next start; a removed tool is refused to the next conversation
 at once.
 
-The Coordinator can use `skill`, which loads instructions and changes nothing: the
-`workflow-authoring` skill embedded in the binary is written to
-`config/personas/coordinator/.agents/skills/`, rewritten at each start and validated for that
-exact content (`assistant` records the validation in `data/withnav.db`; revoking it keeps it
-revoked). Each persona's skill discovery reads only `config/personas/<persona>/` and its root:
-the start is refused if the Coordinator's skill folder holds anything more, if another persona
-would see any skill, if a root holds one, or if `config.json` sets `skills.paths` to anything but an empty list (an empty folder there would take skills later). Budget,
-Ops and Shopper see no skill.
+`bash` (the `shell` group) and `fetch` (the `web` group) are granted by name, to no persona by
+default. `bash` is a general shell: it starts in the persona's folder but is neither confined to
+it nor a sandbox, and Python runs through it (`python3`). `fetch` reads one http(s) address,
+local networks included. Both run only in the owner's own conversations, each call on its own
+permission card, which the owner answers Allow once or Reject (Always is refused, and no rule is
+saved for them); read-only access removes `bash`. A command gets the host's `PATH`, `HOME`,
+`LANG`, `TMPDIR`, `LC_*` and `XDG_*` only, never the rest of the assistant's environment (its
+token, its provider keys).
+
+Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
+at each start and validated for that exact content (`assistant` records the validation in
+`data/withnav.db`; revoking it keeps it revoked): the Coordinator's `workflow-authoring` and
+`persona-authoring`, and `python` for every persona granted `bash` (written or removed when the
+owner saves its definition, and read by the persona's next conversations when it holds `skill`).
+Each persona's skill discovery reads only `config/personas/<persona>/` and its root: the start is
+refused if a persona would see any other skill, if a root holds one, or if `config.json` sets
+`skills.paths` to anything but an empty list (an empty folder there would take skills later).
 Shopper can also use the search tool described above.
 
 Every persona is granted the file tools `read`, `grep`, `glob`, `write` and `edit`, which work in

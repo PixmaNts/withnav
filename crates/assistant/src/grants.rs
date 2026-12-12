@@ -19,7 +19,7 @@ use withnav_harness::agent::host::{GatePoint, GateQuery, GateVerdict, ToolGate};
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::tools::path_key;
 
-use crate::personas::{FILE_TOOLS, Persona};
+use crate::personas::{FILE_TOOLS, OUTSIDE_TOOLS, Persona};
 
 /// Where a persona's grants are read: native tool names and MCP wire names
 /// (`mcp__<server>__<tool>`), exactly as the model calls them. Read at every check, so a
@@ -94,6 +94,11 @@ impl Confinement {
             protected: spellings,
             presence,
         })
+    }
+
+    /// Whether the owner takes part in the sessions this confinement is for.
+    pub fn presence(&self) -> Presence {
+        self.presence
     }
 
     /// The root the persona works in, resolved.
@@ -278,6 +283,26 @@ impl ToolGate for GrantGate {
                     persona.id()
                 ));
             }
+        }
+        if OUTSIDE_TOOLS.contains(&query.tool) {
+            // A shell or a fetch reaches past the persona's files: only in the owner's own
+            // conversation, each call on its own decision, never as a standing rule.
+            if files
+                .as_ref()
+                .is_none_or(|f| f.presence() != Presence::Owner)
+            {
+                return GateVerdict::Refuse(format!(
+                    "{} runs only in the owner's own conversations",
+                    query.tool
+                ));
+            }
+            if query.point == GatePoint::SaveRule {
+                return GateVerdict::Refuse(format!(
+                    "{} is allowed one call at a time, never as a lasting rule",
+                    query.tool
+                ));
+            }
+            return GateVerdict::Run;
         }
         if !FILE_TOOLS.contains(&query.tool) {
             return GateVerdict::Run;
@@ -582,6 +607,59 @@ mod tests {
         for tool in ["write", "edit", "read"] {
             assert_eq!(save(tool, &inside), GateVerdict::Run, "{tool}");
         }
+    }
+
+    /// Grants the shell and fetch.
+    #[derive(Debug)]
+    struct Outside;
+
+    impl PersonaGrants for Outside {
+        fn granted(&self, _: &Persona) -> Result<BTreeSet<String>, String> {
+            Ok(OUTSIDE_TOOLS.iter().map(|t| (*t).to_owned()).collect())
+        }
+    }
+
+    // Given a persona granted bash and fetch, in an owner host and in an unattended one
+    // When each tool is checked at dispatch and when an Always answer would save a rule
+    // Then they run only in the owner's conversations, and never as a lasting rule
+    #[test]
+    fn the_shell_and_fetch_run_once_in_the_owners_conversations_only() {
+        let p = place();
+        for (presence, runs) in [(Presence::Owner, true), (Presence::Unattended, false)] {
+            let files =
+                Confinement::new(&p.root, std::slice::from_ref(&p.config), presence).unwrap();
+            let gate =
+                GrantGate::persona(Persona::Budget, Arc::new(Outside), Some(Arc::new(files)));
+            for tool in OUTSIDE_TOOLS {
+                let check = |point| {
+                    gate.check(&GateQuery {
+                        session: "s",
+                        agent: Some("budget"),
+                        point,
+                        call_id: None,
+                        tool,
+                        args: &json!({"command": "true", "url": "http://127.0.0.1/"}),
+                        target: None,
+                    })
+                };
+                assert_eq!(
+                    check(GatePoint::Dispatch) == GateVerdict::Run,
+                    runs,
+                    "{tool}"
+                );
+                assert!(refused(&check(GatePoint::SaveRule)), "{tool}");
+            }
+        }
+        let none = GrantGate::persona(Persona::Budget, Arc::new(Outside), None);
+        assert!(refused(&none.check(&GateQuery {
+            session: "s",
+            agent: Some("budget"),
+            point: GatePoint::Dispatch,
+            call_id: None,
+            tool: "bash",
+            args: &json!({"command": "true"}),
+            target: None,
+        })));
     }
 
     // Given a persona composed with no working folder

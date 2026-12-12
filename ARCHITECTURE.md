@@ -893,6 +893,13 @@ the later 0.6 scope, not this contract.
   bounded `<owner_memory>` block to the contract when the switch is on; every change refreshes the
   persona service's composition for its next sessions.
 
+- A persona's `bash` and `fetch` (`personas::OUTSIDE_TOOLS`, groups `shell` and `web`, by name
+  only) are the harness's own tools: `grants.rs` runs them only with the owner present and never
+  saves a rule for them, the owner's answer route accepts Allow once or Reject only, and
+  `PersonaHooks` sets `ToolContext::process_env` to `mcp::config::base_env()` so a command never
+  inherits the assistant's credentials. Shipped skills per persona (`persona_host::shipped_skills`,
+  `python` with `bash`) are synced at start and on each definition save.
+
 - The Coordinator's introspection tools (`personas_list`, `models_list`, `mcp_servers`) live in
   `crates/assistant/src/introspection.rs`: installed by the Coordinator service's `PersonaHooks`,
   they read `HostCore` through a weak reference filled once the host is built, and reuse the

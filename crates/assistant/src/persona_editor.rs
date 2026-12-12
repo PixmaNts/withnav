@@ -46,9 +46,16 @@ const ROLE_NOTE: &str = "The persona's contract: the first system message of its
 conversations. The host's own rules (asking the owner before a consequential action) are added \
 apart and are not edited here.";
 
-/// Why `fetch` is shown but cannot be ticked.
-const WEB_NOTE: &str = "fetch reaches any address without the owner's review, so no persona \
-holds it; web search is an MCP server's tool, granted per server below.";
+/// What granting `fetch` means.
+const WEB_NOTE: &str = "fetch reads any http(s) address, local networks included; each call \
+asks the owner, in the owner's conversations only. Web search is an MCP server's tool, granted \
+per server below.";
+
+/// What granting the shell means.
+const SHELL_NOTE: &str = "bash runs any command in the persona's folder, Python included \
+(python3), with the owner's account: it is not confined to the folder and not a sandbox. Each \
+call asks the owner, in the owner's conversations only; the assistant's own credentials are \
+not passed to it.";
 
 /// The editor of the definitions of one running host.
 #[derive(Clone)]
@@ -447,6 +454,12 @@ impl PersonaEditor {
         self.core.live.set(Arc::clone(&roster));
         if let Some(service) = self.core.services.get(persona) {
             service.replace_composition(self.core.composition(&roster, persona));
+        }
+        if let Some(root) = self.core.roots.get(persona)
+            && let Err(error) =
+                crate::persona_host::resync_skills(&self.core.dirs, persona, &after, root)
+        {
+            tracing::warn!(persona = persona.id(), %error, "shipped skills not updated");
         }
         let mut applied = Applied::default();
         for field in FIELDS {
@@ -942,7 +955,11 @@ fn group_views(persona: &Persona, definition: &Definition) -> Vec<GroupView> {
                         }
                     })
                     .collect(),
-                note: (group.id == "web").then_some(WEB_NOTE),
+                note: match group.id {
+                    "web" => Some(WEB_NOTE),
+                    "shell" => Some(SHELL_NOTE),
+                    _ => None,
+                },
             }
         })
         .collect()

@@ -378,7 +378,13 @@ impl Host {
 
     /// Answers `allow_once` to every permission card of `persona`'s conversation `id` until its
     /// turn ends without one; `events` are those of the turn so far.
-    async fn allow_cards(&self, persona: &str, id: &str, mut events: Vec<Value>) {
+    async fn allow_cards(&self, persona: &str, id: &str, events: Vec<Value>) {
+        self.answer_cards(persona, id, events, "allow_once").await;
+    }
+
+    /// Answers `decision` to every permission card of `persona`'s conversation `id` until its
+    /// turn ends without one.
+    async fn answer_cards(&self, persona: &str, id: &str, mut events: Vec<Value>, decision: &str) {
         let found = self.personas.roster().persona(persona).cloned().unwrap();
         let service = self.personas.service(&found).unwrap();
         for _ in 0..4 {
@@ -400,7 +406,7 @@ impl Host {
                 .owner(
                     "POST",
                     &format!("/api/v1/personas/{persona}/conversations/{id}/permissions/{request}"),
-                    &json!({"decision": "allow_once", "call_digest": asked["call_digest"],
+                    &json!({"decision": decision, "call_digest": asked["call_digest"],
                             "turn_id": asked["turn_id"]}),
                 )
                 .await;
@@ -504,7 +510,8 @@ async fn assert_invalid(host: &Host, edit: &Value, status: StatusCode, code: &st
 // Given a running host and the owner's paired browser
 // When the owner reads Budget's definition
 // Then it is the file's, self-describing: role as contract, model layers, rights by group with
-//   fetch and the engine's groups shown as unavailable with their reason, the default root,
+//   fetch and bash available but not granted, the engine's groups unavailable with their
+//   reason, the default root,
 //   no MCP server; a bearer and an unknown persona are refused
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_reads_a_persona_definition_from_its_file() {
@@ -551,6 +558,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "files",
             "agentic",
             "web",
+            "shell",
             "tasks",
             "reminders",
             "introspection",
@@ -570,8 +578,21 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
     let web = group("web");
     assert_eq!(web["whole_allowed"], false);
     assert_eq!(web["tools"][0]["name"], "fetch");
-    assert_eq!(web["tools"][0]["available"], false);
+    assert_eq!(
+        (
+            web["tools"][0]["available"].as_bool(),
+            web["tools"][0]["granted"].as_bool()
+        ),
+        (Some(true), Some(false))
+    );
     assert!(web["note"].as_str().unwrap().contains("MCP"));
+    let shell = group("shell");
+    assert_eq!(shell["whole_allowed"], false);
+    assert_eq!(
+        shell["tools"],
+        json!([{"name": "bash", "granted": false, "available": true}])
+    );
+    assert!(shell["note"].as_str().unwrap().contains("not a sandbox"));
     let tasks = group("tasks");
     assert_eq!(tasks["whole_allowed"], true);
     assert!(
@@ -595,7 +616,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["name"] == "bash" && t["available"] == false)
+            .any(|t| t["name"] == "request_secret" && t["available"] == false)
     );
     assert_eq!(view["mcp"]["servers"], json!([]));
     assert_eq!(view["pending_restart"], json!([]));
@@ -719,12 +740,13 @@ async fn an_invalid_edit_changes_nothing() {
             Box::new(|e| e["description"] = json!("two\nlines")),
             "/description",
         ),
+        (Box::new(|e| set_group(e, "web", true, &[])), "/tools/web"),
         (
-            Box::new(|e| set_group(e, "web", false, &["fetch"])),
-            "/tools/web",
+            Box::new(|e| set_group(e, "shell", true, &[])),
+            "/tools/shell",
         ),
         (
-            Box::new(|e| set_group(e, "system", false, &["bash"])),
+            Box::new(|e| set_group(e, "system", false, &["request_secret"])),
             "/tools/system",
         ),
         (
@@ -2212,5 +2234,154 @@ async fn a_drafted_persona_keeps_an_explicit_model() {
         system.contains("Tu classes les notes de lecture"),
         "{system}"
     );
+    host.personas.close().await;
+}
+
+/// Fake credentials set in the host's environment: a command must never see them.
+const SENTINEL_TOKEN: &str = "sentinel-token-never-shown-0001";
+const SENTINEL_KEY: &str = "sentinel-key-never-shown-0002";
+
+// Given Budget as installed and a host whose environment holds (fake) service credentials, a
+//   scripted model and a local page
+// When the owner grants Budget bash, fetch and skill in Personas and asks in a new conversation
+//   for a Python computation and a fetch, answering each card once; answers Always on a card;
+//   rejects one; then revokes bash
+// Then before the grant neither tool is offered; after it the conversation is offered bash,
+//   fetch and the python skill alone; Python runs in the shell and its output comes back
+//   without the host's credentials; the page is fetched; Always is refused and the rejected or
+//   revoked command never runs; Shopper is offered neither tool
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
+    // SAFETY: set once, before any thread of this test reads the environment; no other test
+    // of this binary reads these names.
+    unsafe {
+        std::env::set_var("ASSISTANT_TOKEN", SENTINEL_TOKEN);
+        std::env::set_var("ASSISTANT_OMNIROUTE_KEY", SENTINEL_KEY);
+    }
+    let page = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("FIXTURE-PAGE ok", "text/plain"))
+        .mount(&page)
+        .await;
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    let outside = |request: &Value| -> Vec<String> {
+        support::offered(request)
+            .into_iter()
+            .filter(|n| n == "bash" || n == "fetch")
+            .collect()
+    };
+    let id = host.create("budget").await;
+    let requests = host.turn_all("budget", &id, "Bonjour").await;
+    assert!(outside(&requests[0]).is_empty());
+
+    let mut edit = edit_of(&host.definition().await);
+    set_group(&mut edit, "shell", false, &["bash"]);
+    set_group(&mut edit, "web", false, &["fetch"]);
+    set_group(&mut edit, "agentic", false, &["skill"]);
+    let saved = host.save("budget", &edit).await;
+    assert_eq!(saved["applied"]["new_conversations"], json!(["tools"]));
+    let root = host.dirs.persona_roots.join("budget");
+
+    let id = host.create("budget").await;
+    let skills = json_body(
+        host.read(&format!(
+            "/api/v1/personas/budget/conversations/{id}/skills"
+        ))
+        .await,
+    )
+    .await;
+    let names: Vec<&str> = skills["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["python"], "{skills}");
+    let python = r#"call bash python3 -c 'import os; print(6*7, os.environ.get("ASSISTANT_TOKEN", "absent"), os.environ.get("ASSISTANT_OMNIROUTE_KEY", "absent"), "PATH" in os.environ)'"#;
+    let requests = host.turn_all("budget", &id, python).await;
+    let mut offered = outside(&requests[0]);
+    offered.sort();
+    assert_eq!(offered, ["bash", "fetch"]);
+    let result = tool_result(requests.last().unwrap());
+    assert!(result.contains("42 absent absent True"), "{result}");
+    assert!(!result.contains("sentinel"), "{result}");
+    let all = host.provider.received_requests().await.unwrap();
+    assert!(
+        all.iter()
+            .all(|r| !String::from_utf8_lossy(&r.body).contains("sentinel"))
+    );
+
+    let fetch = format!(r#"call fetch {{"url": "{}/notes.txt"}}"#, page.uri());
+    let requests = host.turn_all("budget", &id, &fetch).await;
+    assert!(tool_result(requests.last().unwrap()).contains("FIXTURE-PAGE ok"));
+    assert_eq!(page.received_requests().await.unwrap().len(), 1);
+
+    // Always is refused (one call at a time); a rejected command never runs.
+    let marker = root.join("ran.txt");
+    let touch = format!("call bash touch {}", marker.display());
+    let found = host.personas.roster().persona("budget").cloned().unwrap();
+    let service = host.personas.service(&found).unwrap();
+    let cursor = service
+        .session_summary(id.parse().unwrap())
+        .await
+        .unwrap()
+        .current_seq;
+    let sent = host
+        .owner(
+            "POST",
+            &format!("/api/v1/personas/budget/conversations/{id}/messages"),
+            &json!({"content": [{"type": "text", "text": touch}]}),
+        )
+        .await;
+    assert_eq!(sent.status(), StatusCode::OK);
+    let events = host.until_turn_end("budget", &id, cursor).await;
+    let asked = events
+        .iter()
+        .rev()
+        .find(|e| e["kind"] == "permission.requested")
+        .map(|e| e["payload"].clone())
+        .expect("a card for the command");
+    let path = format!(
+        "/api/v1/personas/budget/conversations/{id}/permissions/{}",
+        asked["request_id"].as_str().unwrap()
+    );
+    let always = host
+        .owner("POST", &path, &json!({"decision": "allow_always", "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}))
+        .await;
+    assert_eq!(always.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(always).await["code"], "permission_once_only");
+    host.answer_cards("budget", &id, events, "reject").await;
+    assert!(!marker.exists(), "a rejected command ran");
+
+    // Revoked: the same conversation's next call is refused before it runs.
+    let mut edit = edit_of(&host.definition().await);
+    set_group(&mut edit, "shell", false, &[]);
+    host.save("budget", &edit).await;
+    let requests = host.turn_all("budget", &id, &touch).await;
+    assert!(
+        !marker.exists(),
+        "a revoked command ran: {}",
+        tool_result(requests.last().unwrap())
+    );
+    let next = host.create("budget").await;
+    let requests = host.turn_all("budget", &next, "Bonjour").await;
+    assert_eq!(outside(&requests[0]), ["fetch"]);
+    let skills = json_body(
+        host.read(&format!(
+            "/api/v1/personas/budget/conversations/{next}/skills"
+        ))
+        .await,
+    )
+    .await;
+    assert_eq!(
+        skills["skills"],
+        json!([]),
+        "the python skill leaves with bash"
+    );
+
+    let shopper = host.create("shopper").await;
+    let requests = host.turn_all("shopper", &shopper, "Bonjour").await;
+    assert!(outside(&requests[0]).is_empty());
     host.personas.close().await;
 }

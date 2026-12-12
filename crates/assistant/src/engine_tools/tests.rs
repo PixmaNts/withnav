@@ -153,6 +153,7 @@ fn tool(kind: Kind, engine: &Engine) -> EngineTool {
 
 async fn call(tool: &EngineTool, args: Value) -> withnav_harness::tools::ToolResult {
     let cx = ToolContext {
+        process_env: None,
         binding: None,
         workspace: PathBuf::from("/nowhere"),
         writable_roots: vec![],

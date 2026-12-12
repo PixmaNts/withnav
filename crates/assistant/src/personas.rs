@@ -144,11 +144,9 @@ pub const BUILTIN: [(Persona, &str); 4] = [
     ),
 ];
 
-/// Harness tools no persona definition may grant: a shell, direct network access, the
-/// plain-text secret store, the editor's tools and the harness's memory register.
-pub const EXCLUDED_TOOLS: [&str; 9] = [
-    "bash",
-    "fetch",
+/// Harness tools no persona definition may grant: the plain-text secret store, the editor's
+/// tools and the harness's memory register.
+pub const EXCLUDED_TOOLS: [&str; 7] = [
     "request_secret",
     "intent",
     "reveal",
@@ -157,6 +155,11 @@ pub const EXCLUDED_TOOLS: [&str; 9] = [
     "session_attach",
     "session_detach",
 ];
+
+/// The tools that reach past the persona's files: a general shell and direct network access.
+/// A persona holds one only when its definition names it, and only the owner's conversations
+/// may call it ([`crate::grants`]); every call goes through the permission flow.
+pub const OUTSIDE_TOOLS: [&str; 2] = ["bash", "fetch"];
 
 /// A group of native tools, as the owner grants them: whole, or a selection by exact name.
 /// A whole group is written `groups: [<id>]` in the definition and grants every member this
@@ -179,7 +182,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 8] = [
+pub const TOOL_GROUPS: [ToolGroup; 9] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -192,11 +195,19 @@ pub const TOOL_GROUPS: [ToolGroup; 8] = [
         whole: true,
         coordinator_only: false,
     },
-    // Direct network access: `fetch` alone, never granted ([`EXCLUDED_TOOLS`]). Web search is
-    // an MCP server's tool, granted in `mcp`.
+    // Direct network access: `fetch` alone, granted by name. Web search is an MCP server's
+    // tool, granted in `mcp`.
     ToolGroup {
         id: "web",
         members: &["fetch"],
+        whole: false,
+        coordinator_only: false,
+    },
+    // A general shell (Python runs through it), granted by name only: no whole group grant
+    // ever takes it in.
+    ToolGroup {
+        id: "shell",
+        members: &["bash"],
         whole: false,
         coordinator_only: false,
     },
@@ -1075,8 +1086,6 @@ mod tests {
             (ops("tools:\n  Read: false"), "unknown tool"),
             (ops("tools:\n  workflows_read: true"), "Coordinator only"),
             (ops("tools:\n  workflow_propose: true"), "Coordinator only"),
-            (ops("tools:\n  bash: true"), "never granted"),
-            (ops("tools:\n  fetch: true"), "never granted"),
             (ops("tools:\n  request_secret: true"), "never granted"),
             (ops("tools:\n  session_attach: true"), "never granted"),
             (
@@ -1314,11 +1323,13 @@ mod tests {
                 group.id
             );
         }
+        assert_eq!(ToolGroup::of("bash").id, "shell");
+        assert_eq!(ToolGroup::of("fetch").id, "web");
         assert!(
             ToolGroup::named(OTHER_GROUP)
                 .unwrap()
                 .tools()
-                .contains(&"bash".to_owned())
+                .contains(&"request_secret".to_owned())
         );
     }
 

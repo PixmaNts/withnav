@@ -87,6 +87,28 @@ fn token_path(path: &Path, dirs: &AssistantDirs) -> anyhow::Result<PathBuf> {
     Ok(file)
 }
 
+/// A hidden file name beside `file`, unique to this token.
+fn pending_path(file: &Path, bytes: &[u8; 32]) -> PathBuf {
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    file.with_file_name(format!(".{name}.{}.pending", hex(&bytes[..4])))
+}
+
+/// What the command says when provisioning is refused.
+fn refusal(refused: WebhookProvisioned, workflow: &str) -> anyhow::Error {
+    match refused {
+        WebhookProvisioned::Exists => anyhow!(
+            "a webhook source is provisioned already; --replace moves it to a new generation (its token and approval then admit nothing more)"
+        ),
+        WebhookProvisioned::WorkflowExists => anyhow!(
+            "workflow {workflow:?} already exists and is never modified, so it could not be approved for a new generation: use a fresh workflow id; nothing was changed"
+        ),
+        WebhookProvisioned::Provisioned { .. } => anyhow!("provisioning was not refused"),
+    }
+}
+
 /// Writes `token` to `file`, which must not exist, readable by the user alone, and syncs it.
 fn write_private(file: &Path, token: &str) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
@@ -123,32 +145,56 @@ pub async fn provision(
     // Held until the end: a server cannot start on the home meanwhile, nor this run while one
     // serves.
     let engine = Engine::open(dirs.engine_db())?;
+    // Refused before any token exists: the source, its verifier and its binding stay as they
+    // are, and no file is written.
+    match engine.webhook_provision_refusal(workflow, replace) {
+        Ok(None) => {}
+        Ok(Some(refused)) => {
+            engine.close();
+            return Err(refusal(refused, workflow));
+        }
+        Err(error) => {
+            engine.close();
+            return Err(anyhow!("{error}"));
+        }
+    }
     let mut bytes = [0u8; 32];
     getrandom::getrandom(&mut bytes).map_err(|error| anyhow!("no randomness: {error}"))?;
     let token = hex(&bytes);
     let verifier = hex(&Sha256::digest(token.as_bytes()));
-    write_private(&file, &token)
-        .with_context(|| format!("writing the token to {}", file.display()))?;
+    // The token goes to a private file beside the final one, which appears only once the source
+    // is stored: a refusal or a failure never leaves a token behind.
+    let pending = pending_path(&file, &bytes);
+    write_private(&pending, &token)
+        .with_context(|| format!("writing the token beside {}", file.display()))?;
     drop(token);
     let outcome = engine.provision_webhook(workflow, &verifier, replace).await;
     let generation = match outcome {
         Ok(WebhookProvisioned::Provisioned { generation }) => generation,
         refused => {
-            // The token admits nothing: it is not kept.
-            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(&pending);
             engine.close();
             return Err(match refused {
-                Ok(WebhookProvisioned::Exists) => anyhow!(
-                    "a webhook source is provisioned already; --replace moves it to a new generation (its token and approval then admit nothing more)"
-                ),
-                Ok(WebhookProvisioned::WorkflowExists) => anyhow!(
-                    "workflow {workflow:?} exists: a webhook source is provisioned for a new workflow, which the owner then approves"
-                ),
-                Ok(WebhookProvisioned::Provisioned { .. }) => unreachable!(),
+                Ok(refused) => refusal(refused, workflow),
                 Err(error) => anyhow!("{error}"),
             });
         }
     };
+    // A hard link never replaces an existing file.
+    let placed = std::fs::hard_link(&pending, &file);
+    let _ = std::fs::remove_file(&pending);
+    if let Err(error) = placed {
+        engine.close();
+        bail!(
+            "the source is provisioned at generation {generation}, but its token could not be placed at {} ({error}): run again with --replace and a new file",
+            file.display()
+        );
+    }
+    if let Some(parent) = file.parent()
+        && let Ok(folder) = std::fs::File::open(parent)
+    {
+        let _ = folder.sync_all();
+    }
     let source = engine.webhook_source()?;
     engine.close();
     let source = source.ok_or_else(|| anyhow!("the provisioned source could not be read back"))?;

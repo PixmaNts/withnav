@@ -256,14 +256,31 @@ fn runs(engine: &Engine) -> Vec<(String, String)> {
         .collect()
 }
 
-// Given a home with no webhook source
-// When a request presents a token, or the status is read
-// Then the request is unauthorized, the status says nothing is configured and nothing is
-//   accepted; on a non-loopback listener or behind a public origin the route is not found even
-//   once a source is provisioned and approved
+// Given a home with no webhook source, then one provisioned and not approved
+// When a request presents a token, and the status is read
+// Then with no source the route is not found and the status says `unprovisioned`; provisioned
+//   and awaiting approval, the request is unauthorized and the status says so; on a non-loopback
+//   listener or behind a public origin the route is not found even once the source is approved,
+//   and the status says the listener is ineligible
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_a_source_or_off_loopback_nothing_is_admitted() {
     let host = Host::new(loopback()).await;
+    assert_eq!(
+        code(
+            host.post_event(SOURCE_TOKEN, &event("e-1")).await,
+            StatusCode::NOT_FOUND
+        )
+        .await,
+        "not_found"
+    );
+    assert_eq!(
+        host.status().await,
+        json!({"status": "unprovisioned", "configured": false, "listener_eligible": true, "accepting": false})
+    );
+    host.engine
+        .provision_webhook("relance", &verifier(SOURCE_TOKEN), false)
+        .await
+        .unwrap();
     assert_eq!(
         code(
             host.post_event(SOURCE_TOKEN, &event("e-1")).await,
@@ -272,9 +289,14 @@ async fn without_a_source_or_off_loopback_nothing_is_admitted() {
         .await,
         "unauthenticated"
     );
+    let status = host.status().await;
     assert_eq!(
-        host.status().await,
-        json!({"configured": false, "listener_eligible": true, "accepting": false})
+        (
+            &status["status"],
+            &status["accepting"],
+            &status["webhook"]["approved"]
+        ),
+        (&json!("awaiting_approval"), &json!(false), &json!(false))
     );
     for config in [
         HostConfig {
@@ -298,8 +320,12 @@ async fn without_a_source_or_off_loopback_nothing_is_admitted() {
         );
         let status = host.status().await;
         assert_eq!(
-            (&status["listener_eligible"], &status["accepting"]),
-            (&json!(false), &json!(false))
+            (
+                &status["status"],
+                &status["listener_eligible"],
+                &status["accepting"]
+            ),
+            (&json!("listener_ineligible"), &json!(false), &json!(false))
         );
         assert!(runs(&host.engine).is_empty());
     }
@@ -527,8 +553,7 @@ async fn the_owner_stops_the_source_for_good_and_no_answer_holds_the_token() {
     let status = host.status().await;
     assert_eq!(
         status,
-        json!({
-            "configured": true, "listener_eligible": true, "accepting": true,
+        json!({"status": "accepting", "configured": true, "listener_eligible": true, "accepting": true,
             "webhook": {"source": "webhook", "kind": "webhook.wake@1", "generation": 1,
                         "workflow": "relance", "state": "active", "approved": true, "events": 1}
         })
@@ -566,8 +591,12 @@ async fn the_owner_stops_the_source_for_good_and_no_answer_holds_the_token() {
     assert_eq!(stopped.status(), StatusCode::OK);
     let stopped = body(stopped).await;
     assert_eq!(
-        (&stopped["accepting"], &stopped["webhook"]["state"]),
-        (&json!(false), &json!("stopped"))
+        (
+            &stopped["status"],
+            &stopped["accepting"],
+            &stopped["webhook"]["state"]
+        ),
+        (&json!("stopped"), &json!(false), &json!("stopped"))
     );
     answers.push(stopped.to_string());
     for id in ["e-1", "e-2"] {
@@ -753,6 +782,31 @@ fn provisioning_writes_the_token_to_a_new_private_file_only() {
     let report: Value = serde_json::from_slice(&replaced.stdout).unwrap();
     assert_eq!(report["generation"], 2);
     assert_ne!(std::fs::read_to_string(&second).unwrap(), token);
+    assert_eq!(
+        file_names(&tokens),
+        ["webhook-1.token", "webhook-2.token"],
+        "no token left behind by a refusal"
+    );
+}
+
+fn file_names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn stored_configuration(home: &Path) -> String {
+    rusqlite::Connection::open(home.join("data/engine.db"))
+        .unwrap()
+        .query_row(
+            "SELECT configuration FROM source WHERE id='webhook'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
 }
 
 // Given a home provisioned offline and its workflow approved before serving
@@ -820,4 +874,16 @@ fn a_served_loopback_host_admits_the_provisioned_event() {
         finished,
         "the run was driven by the server's webhook worker"
     );
+
+    // « relance » exists now: replacing the source for it could never be approved again.
+    let before = stored_configuration(&home);
+    let other = root.path().join("webhook-again.token");
+    let refused = provision(&home, "relance", &other, true);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("use a fresh workflow id"),
+        "{refused:?}"
+    );
+    assert_eq!(stored_configuration(&home), before, "the binding is kept");
+    assert_eq!(file_names(root.path()), ["home", "webhook.token"]);
 }

@@ -577,3 +577,67 @@ async fn a_woken_workflow_reads_with_its_own_tool_once_per_event() {
             .all(|(_, state)| state == "succeeded")
     );
 }
+
+// Given a source provisioned for « relance » and its card pending at generation 1
+// When the source is replaced offline for the same, still uncreated, target before approval
+// Then the stale card is refused at approval; a fresh proposal at generation 2 is approved and
+//   only the new token admits. Once « relance » exists, a replacement targeting it is refused
+//   before anything changes: the read check and the write agree, and the generation, the
+//   verifier and the binding still admit as before
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replacement_before_approval_needs_a_fresh_card_and_never_targets_a_created_workflow() {
+    let (_dir, _clock, engine) = fresh();
+    provision(&engine, "relance", VERIFIER, false).await;
+    let stale = propose(&engine, &wake_workflow("relance", 1)).await;
+    assert_eq!(
+        engine.webhook_provision_refusal("relance", true).unwrap(),
+        None
+    );
+    assert_eq!(provision(&engine, "relance", OTHER, true).await, 2);
+    assert!(matches!(
+        approve(&engine, &stale).await,
+        crate::CardAnswered::Invalidated(_)
+    ));
+    assert!(engine.workflow("relance").unwrap().is_none());
+    let fresh_card = propose(&engine, &wake_workflow("relance", 2)).await;
+    assert!(matches!(
+        approve(&engine, &fresh_card).await,
+        crate::CardAnswered::Answered(_)
+    ));
+    assert_eq!(
+        send(&engine, VERIFIER, &event("e-1", "2026-12-09T09:00:00Z")).await,
+        WebhookEvent::Unauthorized
+    );
+    admitted(send(&engine, OTHER, &event("e-1", "2026-12-09T09:00:00Z")).await);
+
+    assert_eq!(
+        engine.webhook_provision_refusal("relance", true).unwrap(),
+        Some(WebhookProvisioned::WorkflowExists)
+    );
+    assert_eq!(
+        engine
+            .provision_webhook("relance", VERIFIER, true)
+            .await
+            .unwrap(),
+        WebhookProvisioned::WorkflowExists
+    );
+    let status = engine.webhook_source().unwrap().unwrap();
+    assert_eq!(
+        (
+            status.generation,
+            status.workflow.as_str(),
+            status.state.as_str(),
+            status.approved
+        ),
+        (2, "relance", "active", true)
+    );
+    assert!(matches!(
+        send(&engine, OTHER, &event("e-1", "2026-12-09T09:00:00Z")).await,
+        WebhookEvent::Duplicate { .. }
+    ));
+    admitted(send(&engine, OTHER, &event("e-2", "2026-12-09T09:00:00Z")).await);
+    assert_eq!(
+        send(&engine, VERIFIER, &event("e-3", "2026-12-09T09:00:00Z")).await,
+        WebhookEvent::Unauthorized
+    );
+}

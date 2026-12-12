@@ -27,7 +27,8 @@ pub enum WebhookProvisioned {
     Provisioned { generation: i64 },
     /// A source is provisioned already; replacing it must be asked for.
     Exists,
-    /// The workflow exists: only a new workflow can be approved for a source.
+    /// The workflow already exists: an existing workflow is never modified, so it could never be
+    /// approved for this generation. A fresh workflow id is needed. Nothing was changed.
     WorkflowExists,
 }
 
@@ -111,6 +112,24 @@ impl Engine {
                 Provisioned::WorkflowExists => WebhookProvisioned::WorkflowExists,
             },
         )
+    }
+
+    /// Why provisioning `workflow` would be refused now, read without writing anything: the
+    /// offline command asks before it mints a token. `None` when it may go on; the provisioning
+    /// itself checks again in its transaction.
+    pub fn webhook_provision_refusal(
+        &self,
+        workflow: &str,
+        replace: bool,
+    ) -> Result<Option<WebhookProvisioned>, EngineError> {
+        Ok(self
+            .store
+            .webhook_provision_refusal(workflow.to_owned(), replace)?
+            .map(|refused| match refused {
+                Provisioned::Exists => WebhookProvisioned::Exists,
+                Provisioned::WorkflowExists => WebhookProvisioned::WorkflowExists,
+                Provisioned::Done { generation } => WebhookProvisioned::Provisioned { generation },
+            }))
     }
 
     /// The home's webhook source, if one is provisioned. A blocking read.

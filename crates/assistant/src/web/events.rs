@@ -83,7 +83,8 @@ fn unavailable() -> Response {
     response
 }
 
-/// `POST /api/v1/events`: one data-free `webhook.wake@1` of the home's source. `202` with the
+/// `POST /api/v1/events`: one data-free `webhook.wake@1` of the home's source. `404` when no
+/// source is provisioned or the listener is not loopback-only. `202` with the
 /// admission id (also for the same event again), `409 conflict` for other content under an id
 /// already admitted, `401` for no usable credential (also a stopped or replaced source, or a
 /// workflow not approved yet), `400`, `413`, `415`, `422 invalid_event`, `503` with
@@ -91,6 +92,17 @@ fn unavailable() -> Response {
 pub(super) async fn submit(State(state): State<HostState>, request: Request) -> Response {
     if !state.events_eligible {
         return problem::not_found();
+    }
+    // No source provisioned: nothing here to authenticate against, as for an unmounted path.
+    let engine = state.engine.clone();
+    match tokio::task::spawn_blocking(move || engine.webhook_source()).await {
+        Ok(Ok(Some(_))) => {}
+        Ok(Ok(None)) => return problem::not_found(),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "reading the webhook source failed");
+            return unavailable();
+        }
+        Err(_) => return unavailable(),
     }
     let headers = request.headers();
     let Some(verifier) = presented_verifier(headers) else {
@@ -160,14 +172,18 @@ fn status_of(
     state: &HostState,
     webhook: Option<assistant_api::web::WebhookSource>,
 ) -> WebhookStatus {
-    let accepting = state.events_eligible
-        && webhook
-            .as_ref()
-            .is_some_and(|source| source.state == "active" && source.approved);
+    let status = match &webhook {
+        None => "unprovisioned",
+        Some(source) if source.state != "active" => "stopped",
+        Some(source) if !source.approved => "awaiting_approval",
+        Some(_) if !state.events_eligible => "listener_ineligible",
+        Some(_) => "accepting",
+    };
     WebhookStatus {
+        status: status.into(),
         configured: webhook.is_some(),
         listener_eligible: state.events_eligible,
-        accepting,
+        accepting: status == "accepting",
         webhook,
     }
 }

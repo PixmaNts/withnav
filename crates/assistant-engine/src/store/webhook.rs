@@ -238,7 +238,52 @@ impl Policy for WebhookPolicy {
     }
 }
 
+/// Why provisioning `workflow` is refused now, before anything is written, or the generation
+/// the source has (0 when none): a target that is already a workflow (it can never be approved
+/// again: an existing workflow is never modified), or a source already there without
+/// `replace`. A refusal leaves the source, its verifier and its binding as they are.
+fn provision_refusal(
+    tx: &Transaction<'_>,
+    workflow: &str,
+    replace: bool,
+) -> rusqlite::Result<Result<i64, Provisioned>> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow WHERE id=?1)",
+        [workflow],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Ok(Err(Provisioned::WorkflowExists));
+    }
+    let row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT kind, configuration FROM source WHERE id=?1",
+            [SOURCE],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match &row {
+        None => Ok(0),
+        Some(_) if !replace => Err(Provisioned::Exists),
+        Some((kind, text)) => match Configuration::parse(text) {
+            Some(configuration) if kind == SOURCE_KIND => Ok(configuration.generation),
+            // A row this engine did not write as a webhook source is never taken over.
+            _ => Err(Provisioned::Exists),
+        },
+    })
+}
+
 impl Store {
+    /// [`Store::provision_webhook`]'s refusal, read without writing: lets the offline command
+    /// refuse before it mints or writes any token. The write checks again.
+    pub(crate) fn webhook_provision_refusal(
+        &self,
+        workflow: String,
+        replace: bool,
+    ) -> Result<Option<Provisioned>, StoreError> {
+        self.read(move |tx| Ok(provision_refusal(tx, &workflow, replace)?.err()))
+    }
+
     /// Provisions the home's webhook source for new workflow `workflow`, with `verifier` the
     /// SHA-256 of its token: active at generation 1, or, with `replace`, at the next generation
     /// of the one there, whose token and approval then admit nothing more. Installs the
@@ -251,29 +296,9 @@ impl Store {
         kind: StoredDefinition,
     ) -> Result<Provisioned, StoreError> {
         self.write(move |tx| {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM workflow WHERE id=?1)",
-                [&workflow],
-                |r| r.get(0),
-            )?;
-            if exists {
-                return Ok(Provisioned::WorkflowExists);
-            }
-            let row: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT kind, configuration FROM source WHERE id=?1",
-                    [SOURCE],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let previous = match &row {
-                None => 0,
-                Some(_) if !replace => return Ok(Provisioned::Exists),
-                Some((kind, text)) => match Configuration::parse(text) {
-                    Some(configuration) if kind == SOURCE_KIND => configuration.generation,
-                    // A row this engine did not write as a webhook source is never taken over.
-                    _ => return Ok(Provisioned::Exists),
-                },
+            let previous = match provision_refusal(tx, &workflow, replace)? {
+                Ok(previous) => previous,
+                Err(refused) => return Ok(refused),
             };
             let generation = previous
                 .checked_add(1)

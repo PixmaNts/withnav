@@ -346,6 +346,12 @@ pub struct WebhookSource {
 /// `GET /api/v1/sources/webhook`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WebhookStatus {
+    /// Where the source stands, one of: `unprovisioned` (no source: `POST /api/v1/events`
+    /// answers `404`); `stopped` (the owner stopped it: `401`, for good until an offline
+    /// replacement); `awaiting_approval` (provisioned, its workflow not approved at this
+    /// generation: `401`); `listener_ineligible` (approved, but this server listens beyond
+    /// loopback or behind a public origin: `404`); `accepting`.
+    pub status: String,
     /// A source is provisioned in this home.
     pub configured: bool,
     /// This server's listener admits source events: a loopback address and no public origin.

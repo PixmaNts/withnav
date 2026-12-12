@@ -17,7 +17,8 @@ import { readArg, useHashArg } from "../app"
 import { assistantSessionClient, getMemory, listPersonas, personaTools, type GrantedTool, type PersonaTools } from "./conversation-client"
 import type { EngineCard, EngineTask } from "./api"
 import { createdIn, linkedWork, type CardsById, type Linked } from "./linked-work"
-import { getCard } from "./api"
+import { getCard, type CardChoice } from "./api"
+import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf, openConversation } from "./persona"
 import { taskHref } from "./task-words"
 import { useReminders } from "./reminders"
@@ -140,6 +141,8 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const [overlay, setOverlay] = useState<Overlay>(null)
   const [deleting, setDeleting] = useState<SessionListEntry | null>(null)
   const [sheet, setSheet] = useState<SheetSide>(null)
+  // The proposal card opened from the context, read again by its id.
+  const [cardOpen, setCardOpen] = useState<string | null>(null)
   // A create answered after the owner picked another persona is stale: this chat is gone, and opening its
   // conversation would take the owner back to the persona they left.
   const current = useRef(true)
@@ -235,7 +238,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const waiting = pendingPermissions(chat.view)
 
   const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} />
-  const context = <Context persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} />
+  const context = <Context persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
   const identity = { "--persona-col": colorOf(persona), "--persona-initial": JSON.stringify(nameOf(persona).charAt(0).toUpperCase()), "--persona-name": JSON.stringify(nameOf(persona)) } as CSSProperties
 
   return (
@@ -302,6 +305,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
         </ShadowScope>
       </section>
       <aside aria-label="Contexte de la conversation" className="hidden w-64 shrink-0 overflow-auto border-l bg-sidebar/60 @min-[55rem]:block">{context}</aside>
+      {cardOpen && <CardSheet id={cardOpen} onClose={() => setCardOpen(null)} reread={reread} onSignedOut={onUnauthorized} />}
       <Sheet open={sheet !== null} onOpenChange={(open) => { if (!open) setSheet(null) }}>
         <SheetContent side={sheet === "threads" ? "left" : "right"} showCloseButton={false} className="w-[min(20rem,88vw)] gap-0 bg-sidebar p-0">
           <SheetHeader className="flex-row items-center justify-between border-b py-1 pr-1.5 pl-4">
@@ -396,7 +400,7 @@ function fromHere<T extends { created_by: { kind: string; id?: string }; convers
   return conversation ? items.filter((x) => x.created_by.kind === "persona" && x.created_by.id === persona && x.conversation === conversation) : []
 }
 
-function Context({ persona, conversation, model, waiting, linked, tools, onUnauthorized }: { persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void }) {
+function Context({ persona, conversation, model, waiting, linked, tools, onUnauthorized, onOpenCard }: { persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void; onOpenCard: (id: string) => void }) {
   const cards = linked.filter((l) => l.kind === "card" && l.now?.state === "pending")
   const reminders = useReminders()
   const notices = fromHere(reminders.notices, persona, conversation)
@@ -418,10 +422,11 @@ function Context({ persona, conversation, model, waiting, linked, tools, onUnaut
         ))}
         {notices.map((n) => <NoticeCard key={n.id} notice={n} compact showOrigin={false} />)}
         {cards.map((l) => (
-          <a key={l.id} href="#aujourdhui" className="flex items-start gap-2 rounded-lg border bg-card p-2.5 text-foreground no-underline hover:border-foreground/30">
+          <button key={l.id} type="button" data-action="card-open" data-card-id={l.id} onClick={() => onOpenCard(l.id)}
+            className="flex w-full items-start gap-2 rounded-lg border bg-card p-2.5 text-left text-foreground hover:border-foreground/30">
             <ShieldWarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
-            <div className="min-w-0"><div className="font-medium [overflow-wrap:anywhere]">{l.title}</div><div className="text-muted-foreground">Carte à décider dans Aujourd’hui</div></div>
-          </a>
+            <div className="min-w-0"><div className="font-medium [overflow-wrap:anywhere]">{l.title}</div><div className="text-muted-foreground">Proposition à décider : ouvrir la carte</div></div>
+          </button>
         ))}
       </section>
       <section aria-labelledby="ctx-work" className="flex flex-col gap-1.5">
@@ -430,10 +435,19 @@ function Context({ persona, conversation, model, waiting, linked, tools, onUnaut
           <ul aria-label="Travail créé dans cette conversation" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {linked.map((l) => (
               <li key={`${l.kind}:${l.id}`}>
-                <a href={l.kind === "task" ? taskHref(l.id) : "#aujourdhui"} className="flex flex-col rounded-lg border bg-card p-2.5 text-foreground no-underline hover:border-foreground/30">
-                  <span className="font-medium [overflow-wrap:anywhere]">{l.title}</span>
-                  <span className="text-muted-foreground">{linkedState(l)}</span>
-                </a>
+                {l.kind === "task" ? (
+                  <a href={taskHref(l.id)} className="flex flex-col rounded-lg border bg-card p-2.5 text-foreground no-underline hover:border-foreground/30">
+                    <span className="font-medium [overflow-wrap:anywhere]">{l.title}</span>
+                    <span className="text-muted-foreground">{linkedState(l)}</span>
+                  </a>
+                ) : (
+                  // A proposal opens its real card, as the engine holds it now, to read and answer it here.
+                  <button type="button" data-action="card-open" data-card-id={l.id} onClick={() => onOpenCard(l.id)}
+                    className="flex w-full flex-col rounded-lg border bg-card p-2.5 text-left text-foreground hover:border-foreground/30">
+                    <span className="font-medium [overflow-wrap:anywhere]">{l.title}</span>
+                    <span className="text-muted-foreground">{linkedState(l)}</span>
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -590,5 +604,55 @@ function DeleteConversation({ row, untitled, onDelete, onClose }: { row: Session
     <ConfirmDialog title={`Supprimer « ${sessionTitle(row.title, untitled)} »`} icon={null} danger error={error} busy={busy} confirmLabel="Supprimer la conversation" onConfirm={() => void confirm()} onDismiss={onClose}>
       <div>La conversation et ses événements sont supprimés ; une conversation en cours est d’abord arrêtée. C’est définitif.</div>
     </ConfirmDialog>
+  )
+}
+
+type CardRead = { status: "loading" } | { status: "ready"; card: EngineCard } | { status: "missing" } | { status: "error"; error: string }
+
+/**
+ * One proposal's card, opened from the conversation that made it: read by its id when it opens and again after an
+ * answer, so it is always the engine's card as it is now. Answering it here is the same flow as in Aujourd'hui, which is
+ * read again afterwards; nothing is answered on opening.
+ */
+function CardSheet({ id, onClose, reread, onSignedOut }: { id: string; onClose: () => void; reread: () => void; onSignedOut: () => void }) {
+  const [read, setRead] = useState<CardRead>({ status: "loading" })
+  const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const load = useCallback(async () => {
+    try {
+      const card = await getCard(id)
+      setRead(card ? { status: "ready", card } : { status: "missing" })
+    } catch (e) {
+      setRead({ status: "error", error: e instanceof Error ? e.message : String(e) })
+    }
+  }, [id])
+  useEffect(() => { void load() }, [load])
+  const answer = async (card: EngineCard, choice: CardChoice) => {
+    const done = await answerAndDescribe(card, choice, onSignedOut)
+    if (done) setOutcome(done)
+    reread()
+    await load()
+  }
+  return (
+    <Sheet open onOpenChange={(open) => { if (!open) onClose() }}>
+      <SheetContent side="right" showCloseButton={false} data-section="card-sheet" className="w-[min(32rem,100vw)] gap-0 overflow-auto bg-background p-0 sm:max-w-[32rem]">
+        <SheetHeader className="flex-row items-center justify-between border-b py-1 pr-1.5 pl-4">
+          <SheetTitle className="font-semibold">Proposition</SheetTitle>
+          <SheetClose render={<Button variant="ghost" size="icon" aria-label="Fermer" data-action="card-close" />}><XIcon aria-hidden /></SheetClose>
+        </SheetHeader>
+        <div className="flex flex-col gap-3 p-4">
+          {outcome && <OutcomeLine outcome={outcome} />}
+          {read.status === "loading" && <p className="m-0 text-muted-foreground">Lecture de la carte…</p>}
+          {read.status === "missing" && <p className="m-0 text-muted-foreground">Le moteur n’a plus cette carte : elle ne peut être ni lue ni réglée.</p>}
+          {read.status === "error" && (
+            <div role="alert" className="flex flex-col items-start gap-2 text-destructive">
+              <p className="m-0 [overflow-wrap:anywhere]">Carte illisible : {read.error}. Son état n’est pas connu.</p>
+              <Button size="sm" variant="outline" onClick={() => void load()}>Relire</Button>
+            </div>
+          )}
+          {read.status === "ready" && <CardView card={read.card} onAnswer={answer} />}
+          <p className="m-0 text-meta text-muted-foreground">La même carte est dans Aujourd’hui ; y répondre ici ou là revient au même, une seule fois.</p>
+        </div>
+      </SheetContent>
+    </Sheet>
   )
 }

@@ -1,0 +1,144 @@
+import { useState } from "react"
+import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
+import { cn } from "cn"
+import { Button } from "@/components/ui/button"
+import { Pill } from "../ui"
+import { EngineError, activatable, answerCard, getCard, shown, subscribesToInvoices, type CardChoice, type EngineCard } from "./api"
+
+/**
+ * The owner's cards, as Aujourd'hui and a conversation's card sheet both show and answer them: one view, one answer
+ * flow. An answer names the binding shown; a lost answer is read again by the card's id and never called refused.
+ */
+
+const describe = (e: unknown) => (e instanceof EngineError ? (e.code ?? e.message) : String(e))
+const dateTimeFr = (iso: string | undefined) => {
+  if (!iso) return null
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
+}
+
+/** What a refused answer means to the owner, by the problem's code. */
+const ANSWER_REFUSED: Record<string, string> = {
+  card_changed: "la carte a changé depuis la dernière lecture : relisez-la avant de répondre",
+  card_withdrawn: "une proposition plus récente l’a remplacée",
+  card_not_pending: "elle a déjà reçu une réponse ou son échéance est passée",
+  stale_base: "le workflow a changé depuis la proposition ; la carte est retirée et rien n’a été activé",
+  change_invalid: "la version proposée n’est plus valide ; la carte est retirée et rien n’a été activé",
+}
+
+const CARD_STATE_FR: Record<string, string> = { pending: "en attente", approved: "approuvée", refused: "refusée", expired: "expirée", withdrawn: "retirée" }
+const SURFACE_FR: Record<string, string> = { web: "depuis le web", telegram: "depuis Telegram" }
+const WITHDRAWAL_FR: Record<string, string> = {
+  replaced: "remplacée par une proposition plus récente", stale_base: "le workflow a changé depuis la proposition",
+  invalidated: "la version proposée n’est plus valide", run_cancelled: "son exécution a été annulée",
+}
+
+/** A card's actual state in words: who answered and how, or why it was withdrawn. */
+export function cardStateFr(c: EngineCard) {
+  const state = CARD_STATE_FR[c.state] ?? c.state
+  const details = [c.answer, c.surface && (SURFACE_FR[c.surface] ?? c.surface), c.withdrawal && (WITHDRAWAL_FR[c.withdrawal] ?? c.withdrawal)].filter(Boolean)
+  return details.length > 0 ? `${state} (${details.join(", ")})` : state
+}
+
+/** The proposed definition, every line an addition: a new workflow has no previous version to compare with. */
+function Additions({ text }: { text: string }) {
+  return (
+    <pre aria-label="Définition proposée (ajouts)" className="m-0 max-h-80 overflow-auto rounded-lg border bg-background p-3 font-mono text-meta leading-snug">
+      {text.split("\n").map((line, i) => <span key={i} className="block text-ok [overflow-wrap:anywhere] whitespace-pre-wrap">+ {line}</span>)}
+    </pre>
+  )
+}
+
+function rightsFr(c: NonNullable<EngineCard["change"]>) {
+  if (!c.rights_delta) return "inconnus"
+  const { added, removed } = c.rights_delta
+  if (added.length === 0 && removed.length === 0) return "aucun"
+  return [added.length > 0 && `ajoute ${added.join(", ")}`, removed.length > 0 && `retire ${removed.join(", ")}`].filter(Boolean).join(" ; ")
+}
+
+export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card: EngineCard, choice: CardChoice) => Promise<void> }) {
+  const late = new Date(card.expires_at).getTime() < Date.now()
+  const [sending, setSending] = useState(false)
+  const change = card.change
+  const answer = async (choice: CardChoice) => {
+    setSending(true)
+    try { await onAnswer(card, choice) } finally { setSending(false) }
+  }
+  return (
+    <article aria-label="Carte à décider" data-card-id={card.id} className="flex flex-col gap-2 rounded-xl border border-foreground/15 bg-card p-4 shadow-xs">
+      <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
+        <Pill tone="accent">{card.subject.kind === "change" ? "Changement à approuver" : "Étape à confirmer"}</Pill>
+        {change && <Pill>nouveau workflow {change.target_id} · version {change.version}</Pill>}
+        {card.urgent && <Pill tone="bad">Urgent</Pill>}
+      </div>
+      {change ? (
+        <>
+          <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{change.sentence}</p>
+          <Additions text={change.definition} />
+          <p className="m-0">Droits demandés : {rightsFr(change)}</p>
+          <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
+          <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
+        </>
+      ) : <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{shown(card)}</p>}
+      {card.state !== "pending" ? (
+        // An answered, expired or withdrawn card is shown as it is now: no button, its outcome in words.
+        <p className="m-0 font-medium" data-card-state={card.state}>État : {cardStateFr(card)}.</p>
+      ) : (
+        <>
+        <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateTimeFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateTimeFr(card.expires_at)}.`}</p>
+        {activatable(card) ? (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" data-action="card-approve" disabled={sending} aria-label={`Activer ${change!.target_id} version ${change!.version}`} onClick={() => void answer("approve")}><CheckIcon aria-hidden />Activer</Button>
+            <Button size="sm" variant="outline" data-action="card-refuse" disabled={sending} aria-label={`Refuser ${change!.target_id} version ${change!.version}`} onClick={() => void answer("refuse")}>Refuser</Button>
+          </div>
+        ) : <p className="m-0 text-meta text-muted-foreground">Cette carte ne se règle pas encore depuis cette page.</p>}
+        </>
+      )}
+    </article>
+  )
+}
+
+
+/** What an answer did, in words; `workflow` names the workflow an approval activated, to open it. */
+export type Outcome = { text: string; bad: boolean; workflow?: string }
+
+/** Answers `card` with `choice` and says what happened; null when this browser is no longer paired. */
+export async function answerAndDescribe(card: EngineCard, choice: CardChoice, onSignedOut: () => void): Promise<Outcome | null> {
+  const name = card.change ? `« ${card.change.target_id} » version ${card.change.version}` : "la carte"
+  try {
+    const answered = await answerCard(card, choice)
+    if (answered.state === "approved" && card.change) {
+      return { text: subscribesToInvoices(card.change.definition)
+        ? `${name} est activé : il tournera à chaque facture d’exemple envoyée depuis Workflows.`
+        : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow: card.change.target_id }
+    }
+    return answered.state === "refused" ? { text: `${name} est refusé : rien n’a été activé.`, bad: false } : { text: `${name} : ${cardStateFr(answered)}.`, bad: false }
+  } catch (e) {
+    if (e instanceof EngineError && e.status === 401) { onSignedOut(); return null }
+    if (e instanceof EngineError && e.unknown) {
+      // The answer may have been recorded: never call it refused. Read the card again by its id.
+      let now: string
+      let workflow: string | undefined
+      try {
+        const read = await getCard(card.id)
+        now = read ? `relue : ${cardStateFr(read)}` : "la carte n’existe plus"
+        if (read?.state === "approved" && card.change) workflow = card.change.target_id
+      } catch { now = "la carte n’a pas pu être relue ; actualisez pour voir son état" }
+      const sent = e.status === null ? "réponse envoyée sans retour du serveur" : `réponse envoyée, retour illisible (HTTP ${e.status})`
+      return { text: `Résultat inconnu pour ${name} : ${sent} ; ${now}.`, bad: true, workflow }
+    }
+    const why = e instanceof EngineError && e.code ? ANSWER_REFUSED[e.code] : undefined
+    const now = e instanceof EngineError && e.card ? ` La carte est maintenant ${cardStateFr(e.card)}.` : ""
+    return { text: `Réponse non prise en compte pour ${name} : ${why ?? describe(e)}.${now}`, bad: true }
+  }
+}
+
+/** The outcome of an answer, with a link to the activated workflow when there is one. */
+export function OutcomeLine({ outcome }: { outcome: Outcome }) {
+  return (
+    <p role="status" className={cn("m-0 [overflow-wrap:anywhere]", outcome.bad ? "text-destructive" : "text-muted-foreground")}>
+      {outcome.text}
+      {outcome.workflow && <> <a href={`#workflows/${encodeURIComponent(outcome.workflow)}`} data-action="workflow-open" className="inline-flex items-center gap-1 text-info no-underline hover:underline">Ouvrir le workflow<ArrowRightIcon aria-hidden className="size-3.5" /></a></>}
+    </p>
+  )
+}

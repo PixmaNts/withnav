@@ -429,7 +429,10 @@ pub(crate) async fn run_turn(
                 evidence,
             },
             None => DelegationEnd::Failed {
-                reason: format!("{target}'s turn ended {}", end.outcome),
+                reason: end
+                    .failure_reason
+                    .unwrap_or("The persona's turn failed.")
+                    .into(),
                 evidence,
             },
         },
@@ -437,8 +440,8 @@ pub(crate) async fn run_turn(
             reason: format!("{target} gave no answer within {}s", after.as_secs()),
             evidence,
         },
-        Some(Err(error)) => DelegationEnd::Failed {
-            reason: format!("{target}'s turn failed: {error}"),
+        Some(Err(_)) => DelegationEnd::Failed {
+            reason: "The persona's turn failed.".into(),
             evidence,
         },
     };

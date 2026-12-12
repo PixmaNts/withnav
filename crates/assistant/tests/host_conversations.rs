@@ -453,6 +453,65 @@ async fn an_explicit_task_start_claims_the_same_chore_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_task_start_reports_quota_without_storing_provider_text_on_the_task() {
+    let provider = MockServer::start().await;
+    let marker = "SYNTHETIC_PRIVATE_PROVIDER_MARKER";
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({"error": {"message": format!("Service temporarily unavailable: all targets were skipped by pre-dispatch filters (weekly (7d) 100% conn:{marker})")}})))
+        .mount(&provider).await;
+    let base = provider.uri();
+    let host = Host::with_provider(provider, &base).await;
+    let created = host
+        .owner(
+            "POST",
+            "/api/v1/tasks",
+            json!({
+                "title":"Check sample", "category":"test", "assignee":"persona:coordinator"
+            }),
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created = json_body(created).await;
+    let path = format!("/api/v1/tasks/{}", created["id"].as_str().unwrap());
+    let headers = [
+        ("cookie", host.cookie.as_str()),
+        ("origin", ORIGIN),
+        ("x-assistant-request", "1"),
+        ("if-match", "\"0\""),
+    ];
+    assert_eq!(
+        host.send("POST", &format!("{path}/start"), "", &headers)
+            .await
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    let failed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let task = json_body(host.read(&path).await).await;
+            if task["state"] != "running" {
+                break task;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(failed["state"], "failure");
+    assert_eq!(
+        failed["result"],
+        json!({"error":"The model provider's quota is exhausted."})
+    );
+    assert!(
+        failed["evidence"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("conversation:coordinator/")
+    );
+    assert!(!failed.to_string().contains(marker));
+    host.personas.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_explicit_task_start_blocks_on_permission_and_does_not_replay_on_restart() {
     let host = engine_host(support::Judge {
         requested: 0.0,

@@ -95,6 +95,13 @@ automatic retry. Existing task data and evidence are kept; a failed or blocked r
 last result, and a successful retry replaces it with the new answer. The owner can reopen and
 explicitly start again after reviewing the outcome.
 
+**Failed persona turns.** Task starts, mission firings and delegated turns use fixed messages
+for turn failures, not provider response text. The task's `result.error` (or `block_reason`
+when retaining a previous result) distinguishes `The model provider's quota is exhausted.`,
+`The model provider is temporarily unavailable.`, `The model provider refused authentication.`,
+`The model provider is rate limiting requests.`, and `The persona's turn failed.`. Missing or
+unrecognized failure details are generic. This does not change conversation traces or retry a turn.
+
 **Manual task waits.** To put an ordinary `todo` task on hold or edit its manual wait, PATCH
 `{"state":"waiting","waiting_for":"Delivery confirmation"}`. The reason is trimmed and must be
 1–200 characters on one line, with no control characters. Supply it only with `state: "waiting"`.

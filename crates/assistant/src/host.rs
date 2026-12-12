@@ -91,6 +91,103 @@ pub struct TurnEnd {
     /// The tools whose calls the turn started (`tool.pre_call`), in order; a held call is not
     /// among them.
     pub tools_started: Vec<String>,
+    /// Fixed, owner-facing diagnosis; never the provider's text.
+    pub(crate) failure_reason: Option<&'static str>,
+}
+
+fn turn_failure_reason(error: &serde_json::Value) -> &'static str {
+    const GENERIC: &str = "The persona's turn failed.";
+    if error["code"].as_str() != Some("provider") {
+        return GENERIC;
+    }
+    let message = error["message"].as_str().unwrap_or_default();
+    let Some((status, detail)) = message
+        .strip_prefix("provider API error (status ")
+        .and_then(|rest| rest.split_once("): "))
+    else {
+        return if message == "no API key found for provider"
+            || message.starts_with("auth store error: ")
+        {
+            "The model provider refused authentication."
+        } else {
+            GENERIC
+        };
+    };
+    if matches!(status, "402" | "429" | "503") {
+        let detail = detail.to_ascii_lowercase();
+        let explicit_quota = detail.contains("insufficient_quota")
+            || detail.contains("quota exhausted")
+            || detail.contains("exceeded your current quota");
+        // The router uses 503 for both ordinary outages and quota-filtered targets.
+        let exhausted_window = detail
+            .split_once("all targets were skipped by pre-dispatch filters (")
+            .is_some_and(|(_, filters)| filters.starts_with("weekly (7d) 100% conn:"));
+        if explicit_quota || (status == "503" && exhausted_window) {
+            return "The model provider's quota is exhausted.";
+        }
+    }
+    match status {
+        "401" | "403" => "The model provider refused authentication.",
+        "429" => "The model provider is rate limiting requests.",
+        "502" | "503" | "504" => "The model provider is temporarily unavailable.",
+        _ => GENERIC,
+    }
+}
+
+#[cfg(test)]
+mod turn_failure_tests {
+    use super::turn_failure_reason;
+    use serde_json::json;
+
+    #[test]
+    fn provider_failures_use_only_fixed_diagnostics() {
+        for (status, detail, expected) in [
+            (
+                503,
+                "Service temporarily unavailable: all targets were skipped by pre-dispatch filters (weekly (7d) 100% conn:private-id)",
+                "The model provider's quota is exhausted.",
+            ),
+            (
+                429,
+                "insufficient_quota: private-id",
+                "The model provider's quota is exhausted.",
+            ),
+            (
+                503,
+                "Service temporarily unavailable: https://private.invalid",
+                "The model provider is temporarily unavailable.",
+            ),
+            (
+                401,
+                "private-token",
+                "The model provider refused authentication.",
+            ),
+            (
+                403,
+                "private-token",
+                "The model provider refused authentication.",
+            ),
+            (
+                429,
+                "used 100% of requests per minute: private-id",
+                "The model provider is rate limiting requests.",
+            ),
+            (400, "private-prompt", "The persona's turn failed."),
+        ] {
+            let event = json!({"code": "provider", "message": format!("provider API error (status {status}): {detail}")});
+            assert_eq!(turn_failure_reason(&event), expected);
+        }
+        assert_eq!(
+            turn_failure_reason(
+                &json!({"code": "unknown", "message":"provider API error (status 503): quota exhausted"})
+            ),
+            "The persona's turn failed."
+        );
+        assert_eq!(
+            turn_failure_reason(&serde_json::Value::Null),
+            "The persona's turn failed."
+        );
+    }
 }
 
 fn not_started(error: impl Into<HostError>) -> HostError {
@@ -205,17 +302,20 @@ async fn wait_turn(
                     });
                 }
                 "turn.end" => {
-                    return Ok(event.payload["outcome"]
+                    let outcome = event.payload["outcome"]
                         .as_str()
                         .unwrap_or("unknown")
-                        .to_owned());
+                        .to_owned();
+                    let failure_reason =
+                        (outcome == "error").then(|| turn_failure_reason(&event.payload["error"]));
+                    return Ok((outcome, failure_reason));
                 }
                 _ => {}
             }
         }
         Err(HostError::StreamEnded)
     };
-    let outcome = tokio::time::timeout(timeout, wait)
+    let (outcome, failure_reason) = tokio::time::timeout(timeout, wait)
         .await
         .map_err(|_| HostError::Timeout(timeout))??;
     if outcome != "yielded" {
@@ -226,6 +326,7 @@ async fn wait_turn(
         text,
         permission,
         tools_started,
+        failure_reason,
     })
 }
 

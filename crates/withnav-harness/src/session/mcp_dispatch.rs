@@ -120,9 +120,12 @@ impl Service {
     pub fn admitted_mcp_tool(&self, server: &str, tool: &str) -> Option<AdmittedMcpTool> {
         use crate::tools::Tool;
         let admitted = self.mcp.admitted_by_name(server, tool)?;
+        // A registry tool's schema is `{description, parameters}`: the input schema is the
+        // `parameters` the server advertised, normalized as a session's model is given it.
+        let input_schema = admitted.schema().get("parameters")?.clone();
         Some(AdmittedMcpTool {
             wire: admitted.name().to_owned(),
-            input_schema: admitted.schema(),
+            input_schema,
         })
     }
 

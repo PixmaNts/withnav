@@ -105,6 +105,16 @@ For example, to create a task only when the note text is exactly `urgent`, repla
 }
 ```
 
+## Pass results to later steps
+
+Use `step_id.field` in an N0 expression in the same run. Give steps descriptive ids that do not shadow N0 keywords or built-ins such as `now`, `len` or `dates`.
+
+- A task step named `created` exposes `created.task_id` (text), not the whole task.
+- A condition named `check` exposes `check.condition` (boolean) in both branches and after the condition.
+- An output step named `record` that writes `task_ref` exposes `record.task_ref` with its declared type.
+
+Only earlier steps in the current or enclosing sequence are visible. A step inside one branch is private to it. To return a task id from only one branch, declare a string output and write it in both branches, using an agreed fallback in the other. For example, after `created`, use `{"id":"record","output":{"task_ref":"created.task_id"}}` with `"task_ref":{"type":"string"}` in `outputs`. Read the saved id rather than trying to reconstruct it.
+
 ## Propose
 
 Call `workflow_propose` with the whole definition as a JSON string in `definition`. The engine validates it and either:

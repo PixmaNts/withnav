@@ -138,6 +138,11 @@ The `if` expression runs without a model call. Only the selected branch runs, fo
 shared steps. If evaluation fails, the run stops at the condition. See the
 [authoring example](assets/skills/workflow-authoring/SKILL.md) for the definition.
 
+Later steps in the same run can use a saved result by step id. For example, after a task step
+named `created`, a string output can record `created.task_id`. The engine restores that id on
+resume without creating another task. A condition exposes its boolean `condition` and an output
+step exposes the fields it wrote. Steps inside a branch are visible only within that branch.
+
 The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_draft`) may be
 granted to the Coordinator alone, and no built-in definition grants it. `persona_draft`, guided by
 the shipped `persona-authoring` skill, drafts a new persona or a change to one: it applies only the

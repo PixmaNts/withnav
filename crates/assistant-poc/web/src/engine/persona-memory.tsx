@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, useSyncExternalStore, type FormEvent } from "react"
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react"
 import { ArrowCounterClockwiseIcon, MagnifyingGlassIcon, PlusIcon, TrashIcon, WarningIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { HttpError } from "@withnav/chat"
@@ -11,8 +11,8 @@ import { addFact, getMemory, removeFact, type MemoryFact } from "./conversation-
 import { nameOf } from "./persona"
 
 /**
- * A persona's memory in the editor: the facts the owner asked it to remember, read with GET .../memory, and the owner's
- * unsaved changes to them. Like the definition, they wait for Save: a fact typed here is added then, a fact marked for
+ * A persona's memory in the editor: the facts the owner added here or asked it to note in a conversation (its
+ * memory_remember), read with GET .../memory, and the owner's unsaved changes to them. Like the definition, they wait for Save: a fact typed here is added then, a fact marked for
  * removal is removed then and can be restored until then. Discard writes nothing. The staged changes outlive the
  * screen, per persona, so switching persona or screen keeps them; nothing is ever shown under another persona.
  */
@@ -120,7 +120,11 @@ const dateFr = (iso: string) => {
  */
 export function MemorySection({ persona, enabled, onToggle, onUnauthorized }: { persona: string; enabled: boolean; onToggle: (on: boolean) => void; onUnauthorized: () => void }) {
   useMemoryVersion()
-  useEffect(() => { if (entries.get(persona)?.status !== "ready") void loadMemory(persona, onUnauthorized) }, [persona, onUnauthorized])
+  // Read again each time the section shows a persona: a fact the persona noted in a conversation since the last read
+  // appears on return, without a reload. Once per persona shown, never on a timer; staged changes are kept.
+  const signedOut = useRef(onUnauthorized)
+  signedOut.current = onUnauthorized
+  useEffect(() => { void loadMemory(persona, () => signedOut.current()) }, [persona])
   const e = entries.get(persona)
   const [text, setText] = useState("")
   const [q, setQ] = useState("")
@@ -151,7 +155,7 @@ export function MemorySection({ persona, enabled, onToggle, onUnauthorized }: { 
   const facts = e?.facts ?? []
   const shownFacts = query && found?.q === q.trim() && found.ids ? facts.filter((f) => found.ids!.includes(f.id)) : query ? [] : facts
   const shownAdds = (e?.adds ?? []).filter((a) => !query || a.text.toLowerCase().includes(query))
-  const count = facts.length + (e?.adds.length ?? 0) - Object.keys(e?.removes ?? {}).length
+  const count = facts.length + (e?.adds.length ?? 0) - facts.filter((f) => f.id in (e?.removes ?? {})).length
   return (
     <div className="flex flex-col gap-3" data-section="memory">
       <div className="flex flex-wrap items-center gap-3">
@@ -160,7 +164,7 @@ export function MemorySection({ persona, enabled, onToggle, onUnauthorized }: { 
         <span className="num ml-auto text-meta text-muted-foreground">{e?.status === "ready" ? `${count} fait${count > 1 ? "s" : ""}` : ""}</span>
       </div>
       <p className="m-0 text-meta text-muted-foreground">
-        Ce que {name} garde d’une conversation à l’autre : seulement les faits que vous écrivez ici, rien n’est tiré des conversations.
+        Ce que {name} garde d’une conversation à l’autre : les faits que vous écrivez ici et, si vous lui accordez memory_remember (Outils, groupe Mémoire), ceux qu’il note quand vous le lui demandez dans une conversation. Rien d’autre n’est tiré des conversations.
         {" "}{enabled ? `Activée, ses conversations construites désormais (nouvelles ou reprises) lisent les 50 faits les plus récents, dans la limite de 8 000 caractères ; une conversation déjà en cours garde ce qu’elle avait.`
           : `Désactivée, les faits restent ici, modifiables, et aucune conversation de ${name} ne les lit.`}
         {" "}Le changement s’applique à l’enregistrement.
@@ -210,7 +214,8 @@ export function MemorySection({ persona, enabled, onToggle, onUnauthorized }: { 
                     <div className="min-w-0 flex-1">
                       <div className={cn("leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]", gone && "text-muted-foreground line-through")}>{f.text}</div>
                       <div className={cn("mt-0.5 text-meta", error ? "text-destructive" : gone ? "text-warn" : "text-muted-foreground")}>
-                        {error ? `Non supprimé : ${error}` : gone ? "Supprimé à l’enregistrement" : `Ajouté le ${dateFr(f.created_at)}`}
+                        {error ? `Non supprimé : ${error}` : gone ? "Supprimé à l’enregistrement" : f.source === "persona" ? `Noté par ${name} à votre demande, avec ses mots, le ${dateFr(f.created_at)}`
+                          : f.source === "owner" ? `Ajouté par vous le ${dateFr(f.created_at)}` : `Ajouté le ${dateFr(f.created_at)}`}
                       </div>
                     </div>
                     {gone ? (

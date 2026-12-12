@@ -515,6 +515,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   agentic: ["Agentique", "Questions, compétences, sous-agents"],
   web: ["Web", "Lire une adresse http(s) avec fetch"],
   shell: ["Shell", "Commandes générales avec bash"],
+  memory: ["Mémoire", "Noter un fait que vous lui demandez de retenir"],
   tasks: ["Tâches", "Le tableau des tâches du moteur"],
   reminders: ["Rappels", "Lire, poser et arrêter des rappels pour vous"],
   delegation: ["Délégation", "Confier un but au tour d’un autre persona"],
@@ -595,6 +596,11 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill }
           {total > 0
             ? "N’enregistre rien : lit la description, l’accès, les droits en vigueur et le modèle de chaque persona, les modèles du catalogue, et pour chaque serveur MCP ce qui est accordé à côté de ce que le service peut vraiment appeler (un outil accordé peut être injoignable). Avec persona_draft, rédige un brouillon de création ou de modification de persona, que vous relisez dans sa conversation et que vous seul enregistrez. Ni chemin, ni adresse, ni autre conversation ; aucun outil MCP n’est appelé."
             : "Réservé au Coordinateur : ces lectures de la configuration de l’assistant ne s’accordent qu’à lui."}
+        </p>
+      )}
+      {group.id === "memory" && total > 0 && (
+        <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground" data-section="memory-group-note">
+          Avec <code className="font-mono">memory_remember</code>, {nameOf(persona)} note un fait que vous lui demandez de retenir dans une de vos conversations. Il faut aussi activer sa mémoire (section Mémoire) : sans elle, rien n’est noté. Le fait apparaît dans la section Mémoire comme noté par {nameOf(persona)}, avec ses mots, et vous pouvez le supprimer. Seules les conversations nouvelles ou reprises le lisent.
         </p>
       )}
       {group.id === "reminders" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Un rappel posé par {nameOf(persona)} vous prévient dans Aujourd’hui et dans sa conversation ; il ne réveille pas {nameOf(persona)} et ne lance rien. Il ne pose ou n’arrête un rappel que dans vos conversations, avec l’accès Complet, et seulement les siens ; quand une carte vous le demande, elle ne propose jamais « Toujours ».</p>}

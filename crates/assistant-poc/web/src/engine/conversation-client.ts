@@ -169,7 +169,11 @@ export type DefinitionEdit = {
 }
 
 /** One fact the owner asked a persona to remember. */
-export type MemoryFact = { id: string; text: string; created_at: string }
+/**
+ * One remembered fact. `source` says who wrote it: `owner` (added in Personas) or `persona` (noted by the persona's
+ * memory_remember when the owner asked in a conversation, in the persona's own wording); absent from older hosts.
+ */
+export type MemoryFact = { id: string; text: string; created_at: string; source?: "owner" | "persona" | string }
 /** `GET .../memory`: the persona's active facts, newest first, and whether its new conversations read them. */
 export type PersonaMemory = { persona: string; enabled: boolean; facts: MemoryFact[] }
 

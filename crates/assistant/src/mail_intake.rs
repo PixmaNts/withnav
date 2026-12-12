@@ -54,16 +54,6 @@ struct Config {
     /// The mail filter, off when absent.
     #[serde(default)]
     filter: Option<FilterConfig>,
-    /// The invoice extractor, off when absent; only beside the filter.
-    #[serde(default)]
-    extractor: Option<ExtractorConfig>,
-}
-
-/// `"extractor": {"model": "<models.json alias, chat API, loopback>"}`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExtractorConfig {
-    model: String,
 }
 
 /// `"filter": {"model": "<models.json alias, System One API>", "threshold"?: 0.5}`.
@@ -125,11 +115,6 @@ pub struct PollReport {
     /// The filter reached no verdict for a message: it and the ones after it stay awaiting, and
     /// the source's health says so.
     pub filter_failed: bool,
-    /// Clean messages extracted this poll, and those of them that were invoices (each one event).
-    pub extracted: usize,
-    pub invoices: usize,
-    /// The extractor reached no answer for a message: it and the ones after it stay awaiting.
-    pub extract_failed: bool,
 }
 
 /// The configured intake.
@@ -141,7 +126,6 @@ pub struct MailIntake {
     poll: Duration,
     backfill: Duration,
     filter: Option<Arc<dyn MailFilter>>,
-    extractor: Option<Arc<dyn crate::mail_extractor::MailExtractor>>,
 }
 
 /// What the owner's status route needs: which source the intake records under.
@@ -151,8 +135,6 @@ pub struct IntakeInfo {
     pub kind: &'static str,
     /// Whether a mail filter screens what is read.
     pub filter: bool,
-    /// Whether an extractor reads invoices out of clean mail.
-    pub extractor: bool,
 }
 
 impl MailIntake {
@@ -223,18 +205,6 @@ impl MailIntake {
             Duration::from_secs(config.backfill_days * 86_400),
         );
         intake.filter = filter;
-        intake.extractor = match &config.extractor {
-            None => None,
-            Some(_) if intake.filter.is_none() => {
-                return Err(invalid(
-                    "an extractor reads only mail the filter found clean: configure the filter",
-                ));
-            }
-            Some(extractor) => Some(Arc::new(
-                crate::mail_extractor::ChatExtractor::from_alias(config_dir, &extractor.model)
-                    .map_err(|rule| invalid(&rule))?,
-            )),
-        };
         Ok(Some(intake))
     }
 
@@ -257,21 +227,10 @@ impl MailIntake {
             poll,
             backfill,
             filter: None,
-            extractor: None,
         }
     }
 
-    /// This intake with `extractor` reading invoices out of clean mail (tests).
-    #[doc(hidden)]
-    pub fn with_extractor(
-        mut self,
-        extractor: Arc<dyn crate::mail_extractor::MailExtractor>,
-    ) -> Self {
-        self.extractor = Some(extractor);
-        self
-    }
-
-    /// This intake with `filter` screening its messages (tests).
+    /// This intake with `filter` screening its messages (tests: no filter ships yet).
     #[doc(hidden)]
     pub fn with_filter(mut self, filter: Arc<dyn MailFilter>) -> Self {
         self.filter = Some(filter);
@@ -283,7 +242,6 @@ impl MailIntake {
             source_id: self.source_id.clone(),
             kind: self.kind,
             filter: self.filter.is_some(),
-            extractor: self.extractor.is_some(),
         }
     }
 
@@ -416,80 +374,7 @@ impl MailIntake {
                     .await?;
             }
         }
-        let mut extracted = 0;
-        let mut invoices = 0;
-        let mut extract_failed = false;
-        if let (Some(extractor), false) = (&self.extractor, filter_failed) {
-            let extracting = self
-                .engine
-                .mail_intake_begin(&self.source_id, self.kind, self.backfill)
-                .await?
-                .extracting;
-            let mut failure = None;
-            for mail in &mails {
-                let digest = digest(mail);
-                // Only a clean message read with the content it was screened with.
-                if !extracting
-                    .iter()
-                    .any(|a| a.message_id == mail.message_id && a.digest == digest)
-                {
-                    continue;
-                }
-                let invoice = match extractor.extract(mail).await {
-                    Ok(invoice) => invoice,
-                    Err(why) => {
-                        failure = Some(why);
-                        break;
-                    }
-                };
-                let received = mail
-                    .received_at
-                    .to_offset(time::UtcOffset::UTC)
-                    .replace_nanosecond(0)
-                    .unwrap_or(mail.received_at)
-                    .format(&Rfc3339)
-                    .unwrap_or_default();
-                match self
-                    .engine
-                    .mail_extracted(
-                        &self.source_id,
-                        &mail.message_id,
-                        &received,
-                        invoice.as_ref(),
-                    )
-                    .await
-                {
-                    Ok(assistant_engine::Extracted::Recorded { admission_id }) => {
-                        extracted += 1;
-                        invoices += usize::from(admission_id.is_some());
-                    }
-                    Ok(assistant_engine::Extracted::NotPending) => {}
-                    Ok(assistant_engine::Extracted::Conflict) => {
-                        failure = Some(FilterFailure(
-                            "an invoice event of this message was admitted with other fields",
-                        ));
-                        break;
-                    }
-                    Err(assistant_engine::EngineError::Invalid(_)) => {
-                        failure = Some(FilterFailure("the extraction model answered invalidly"));
-                        break;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            if invoices > 0
-                && let Err(error) = self.engine.drain_runs().await
-            {
-                tracing::error!(%error, "mail intake: draining the invoices' runs failed; they stay queued");
-            }
-            if let Some(FilterFailure(why)) = failure {
-                extract_failed = true;
-                self.engine
-                    .mail_intake_failed(&self.source_id, &format!("mail extractor: {why}"))
-                    .await?;
-            }
-        }
-        if !filter_failed && !extract_failed {
+        if !filter_failed {
             self.engine.mail_intake_succeeded(&self.source_id).await?;
         }
         let awaiting = self
@@ -506,9 +391,6 @@ impl MailIntake {
             screened,
             awaiting,
             filter_failed,
-            extracted,
-            invoices,
-            extract_failed,
         })
     }
 }

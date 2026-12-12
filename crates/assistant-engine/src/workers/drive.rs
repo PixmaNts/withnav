@@ -1,6 +1,5 @@
 //! Drive queued runs of supported work to their end: the runs of events admitted from the
-//! demonstration source, from the owner's notes ([`crate::notes`]) and from the mail intake's
-//! invoices ([`crate::mail_events`]), whose pinned definitions
+//! demonstration source and from the owner's notes ([`crate::notes`]), whose pinned definitions
 //! use only `output` and `task` steps.
 //!
 //! Each run goes through the store's real operations: a claim fences it (and binds its entry
@@ -49,11 +48,7 @@ const COORDINATOR: &str = "coordinator";
 const EXPIRED_BATCH: u32 = 64;
 
 /// The sources whose runs this driver claims: their events' payloads are built by the server.
-const SOURCES: [&str; 3] = [
-    DEMO_SOURCE,
-    crate::notes::SOURCE,
-    crate::mail_events::SOURCE,
-];
+const SOURCES: [&str; 2] = [DEMO_SOURCE, crate::notes::SOURCE];
 
 /// Called with a run id after its last checkpoint and before `finish_run`. Returning `false`
 /// stops the drain there, leaving the run claimed, as a process that died at that point would

@@ -68,8 +68,6 @@ impl Engine {
         }
         // The owner's notes are an approved kind in every home, before any proposal reads them.
         self.install_owner_note().await?;
-        // So are invoices received by mail: a workflow may subscribe to them before any arrives.
-        self.install_mail_kind().await?;
         let now = self.clock.now();
         let ids = ProposalIds {
             change_id: fresh_id("change", now),

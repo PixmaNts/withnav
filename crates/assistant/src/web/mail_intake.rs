@@ -144,14 +144,11 @@ pub(super) async fn status(State(state): State<HostState>) -> Response {
         "consecutive_failures": counts.failures,
         "cursor_set": counts.cursor_set,
         "filter": filter(&info),
-        "extractor": if info.extractor { "configured" } else { "not_configured" },
         "counts": {
             "awaiting_filter": counts.awaiting_filter,
             "passed": counts.passed,
             "set_aside": counts.set_aside,
             "dismissed": counts.dismissed,
-            "invoices": counts.invoices,
-            "not_invoices": counts.not_invoices,
             "conflicts": counts.conflicts,
         }
     }))

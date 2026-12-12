@@ -231,7 +231,9 @@ pub struct CardChange {
     pub base_version: Option<u64>,
     /// SHA-256 of the proposed version's canonical JSON, 64 hex digits.
     pub proposed_hash: String,
-    /// `{"added": [..], "removed": [..]}`: the inputs an approval grants or takes away.
+    /// `{"added": [..], "removed": [..]}`: the rights an approval grants or takes away: declared
+    /// inputs, and `mcp:<server>/<tool>` for each MCP tool the version calls (a server id never
+    /// holds `/`).
     pub rights_delta: Value,
     /// Other definitions whose behaviour the change alters; empty for a new workflow.
     pub affected_readers: Vec<String>,

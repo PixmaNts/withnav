@@ -6,7 +6,8 @@
 //! rights (non-empty `inputs`), a persona the host does not know, and any step other than
 //! `output`, `task`, `if` and `tool` are refused with a diagnostic, and nothing is stored. A
 //! `tool` step names an MCP tool its persona may call now, as the host describes it; the card
-//! lists those tools, and approving it grants exactly those calls to that version. A workflow
+//! lists each as an added right `mcp:<server>/<tool>`, and approving it grants exactly those
+//! calls to that version. A workflow
 //! reads the event only from an approved synthetic kind's payload schema, and a `task` step, at
 //! any depth in an `if` step's arms, is accepted only in a workflow subscribed to exactly one such
 //! kind: empty `inputs` never means "read any event".
@@ -291,8 +292,8 @@ fn checked(
             "a workflow with this id exists; changing an existing workflow is not supported yet",
         )]));
     }
-    let asked = rights::delta(None, &value);
-    if !asked.added.is_empty() || !asked.removed.is_empty() {
+    // A tool step's right is the only one a proposal may ask for: no declared input.
+    if !rights::inputs(&value).is_empty() {
         return Ok(Err(vec![diagnostic(
             "unsupported_rights_delta",
             "/inputs",
@@ -311,8 +312,9 @@ fn checked(
     Ok(Ok((value, canonical)))
 }
 
-/// A card's request for new workflow `definition` at `proposed_hash`: no base, no inputs, and
-/// the MCP tools its steps call, which approving it grants to that version.
+/// A card's request for new workflow `definition` at `proposed_hash`: no base, and as rights
+/// added the MCP tools its steps call (`mcp:<server>/<tool>`), which approving it grants to
+/// that version.
 fn new_workflow_request(id: &str, proposed_hash: &str, definition: &Value) -> Value {
     cards::change_request(
         TARGET,
@@ -590,7 +592,8 @@ fn activate(tx: &Transaction<'_>, change: &ChangeRow, definition: &Value) -> rus
     )?;
     // The version's right to call each MCP tool its steps name: what the dispatch of every call
     // checks, so a later version, or a revocation, never inherits it.
-    for tool in rights::tools(definition) {
+    for (server, name) in rights::tools(definition) {
+        let tool = format!("{server}/{name}");
         tx.execute(
             "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,provenance,definition_kind,definition_id,definition_version)
              VALUES (?1,'workflow',?2,?3,?4,?5,'definition','workflow',?2,?6)",

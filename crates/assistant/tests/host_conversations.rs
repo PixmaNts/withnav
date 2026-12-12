@@ -3686,7 +3686,7 @@ async fn an_approved_workflow_calls_its_personas_mcp_tool() {
     };
     assert_eq!(
         card.change.as_ref().unwrap().rights_delta,
-        json!({"added": [], "removed": [], "tools": [format!("searxng/{}", support::SEARCH)]})
+        json!({"added": [format!("mcp:searxng/{}", support::SEARCH)], "removed": []})
     );
     host.engine
         .answer_card(

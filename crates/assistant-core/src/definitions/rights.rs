@@ -5,56 +5,59 @@
 //! it even when empty, and its exact form is part of the card's binding, so it is always written
 //! the same way: two sorted lists of distinct names.
 //!
-//! A workflow also calls the MCP tools its `tool` steps name (`<server>/<tool>`), as its
-//! persona: an approval grants exactly those calls to that version. They are listed under
-//! `tools` only when there are any, so the binding of a workflow without a tool step is the one
-//! it always had.
+//! A workflow also calls the MCP tools its `tool` steps name, as its persona: an approval grants
+//! exactly those calls to that version. Each is one more right in the same lists, written
+//! `mcp:<server>/<tool>` ([`tool_right`]): a server id never holds `/` (`[a-z0-9_-]`), so the
+//! first `/` after the prefix always ends it, and no declared input is accepted beside it. A
+//! client that does not know the form still sees a right asked for.
 
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-/// Inputs the proposed version reads and the base does not (`added`), and the reverse
-/// (`removed`). `base` is `None` for a new definition.
+/// What starts the right to call one MCP tool.
+pub const TOOL_RIGHT: &str = "mcp:";
+
+/// Rights the proposed version holds and the base does not (`added`), and the reverse
+/// (`removed`): its declared inputs and the MCP tools it calls. `base` is `None` for a new
+/// definition.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RightsDelta {
     pub added: Vec<String>,
     pub removed: Vec<String>,
-    /// The MCP tools the proposed version calls, as `<server>/<tool>`, sorted once.
-    pub tools: Vec<String>,
 }
 
 impl RightsDelta {
     pub fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.removed.is_empty() && self.tools.is_empty()
+        self.added.is_empty() && self.removed.is_empty()
     }
 
-    /// The JSON the binding hashes and the card shows: `{"added":[..],"removed":[..]}`, with
-    /// `"tools":[..]` when the version calls any.
+    /// The JSON the binding hashes and the card shows: `{"added":[..],"removed":[..]}`.
     pub fn to_value(&self) -> Value {
-        let mut value = json!({"added": self.added, "removed": self.removed});
-        if !self.tools.is_empty() {
-            value["tools"] = json!(self.tools);
-        }
-        value
+        json!({"added": self.added, "removed": self.removed})
     }
 }
 
-/// The MCP tools `definition`'s `tool` steps call, at any depth, as `<server>/<tool>`.
-pub fn tools(definition: &Value) -> BTreeSet<String> {
+/// The right to call `tool` of `server`: `mcp:<server>/<tool>`.
+pub fn tool_right(server: &str, tool: &str) -> String {
+    format!("{TOOL_RIGHT}{server}/{tool}")
+}
+
+/// The MCP tools `definition`'s `tool` steps call, at any depth, as `(server, tool)`.
+pub fn tools(definition: &Value) -> BTreeSet<(String, String)> {
     super::blocks::all(&definition["steps"])
         .into_iter()
         .filter_map(|step| {
             let tool = step.get("tool")?;
-            Some(format!(
-                "{}/{}",
-                tool["server"].as_str()?,
-                tool["name"].as_str()?
+            Some((
+                tool["server"].as_str()?.to_owned(),
+                tool["name"].as_str()?.to_owned(),
             ))
         })
         .collect()
 }
 
-fn inputs(definition: &Value) -> BTreeSet<String> {
+/// The inputs `definition` declares.
+pub fn inputs(definition: &Value) -> BTreeSet<String> {
     definition["inputs"]
         .as_array()
         .into_iter()
@@ -64,14 +67,24 @@ fn inputs(definition: &Value) -> BTreeSet<String> {
         .collect()
 }
 
+/// Every right `definition` holds: its inputs and its tool calls.
+fn rights(definition: &Value) -> BTreeSet<String> {
+    let mut rights = inputs(definition);
+    rights.extend(
+        tools(definition)
+            .into_iter()
+            .map(|(server, tool)| tool_right(&server, &tool)),
+    );
+    rights
+}
+
 /// The rights delta from `base` (none for a new definition) to `proposed`.
 pub fn delta(base: Option<&Value>, proposed: &Value) -> RightsDelta {
-    let before = base.map(inputs).unwrap_or_default();
-    let after = inputs(proposed);
+    let before = base.map(rights).unwrap_or_default();
+    let after = rights(proposed);
     RightsDelta {
         added: after.difference(&before).cloned().collect(),
         removed: before.difference(&after).cloned().collect(),
-        tools: tools(proposed).into_iter().collect(),
     }
 }
 
@@ -96,7 +109,11 @@ mod tests {
         ]});
         assert_eq!(
             delta(None, &calls).to_value(),
-            json!({"added": [], "removed": [], "tools": ["r/u", "s/t"]})
+            json!({"added": ["mcp:r/u", "mcp:s/t"], "removed": []})
+        );
+        assert_eq!(
+            delta(Some(&calls), &json!({"inputs": []})).to_value(),
+            json!({"added": [], "removed": ["mcp:r/u", "mcp:s/t"]})
         );
         let base = json!({"inputs": ["mail", "calendar"]});
         assert_eq!(

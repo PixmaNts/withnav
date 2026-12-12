@@ -111,7 +111,7 @@ fn text(engine: &Engine, sql: &'static str) -> String {
 
 // Given the catalogue tool granted to Budget, and its workflow proposed
 // When the card is read, then approved, and notes about a lamp and a table are sent
-// Then the card's rights name the tool and its sentence calls it; approval grants that version
+// Then the card's rights add the tool's right and its sentence calls it; approval grants that version
 //   the call; each note calls the tool once with the note as its argument, and the real answer
 //   picks the branch and the label: the lamp is available, the table is not; only the declared
 //   fields of the answer are stored
@@ -129,7 +129,7 @@ async fn a_tool_answer_picks_the_branch_and_the_output() {
     let change = card.change.as_ref().unwrap();
     assert_eq!(
         change.rights_delta,
-        json!({"added": [], "removed": [], "tools": ["catalogue/stock"]})
+        json!({"added": ["mcp:catalogue/stock"], "removed": []})
     );
     assert!(
         change.sentence.contains("appelle l’outil catalogue/stock"),

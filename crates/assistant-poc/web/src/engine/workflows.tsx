@@ -333,7 +333,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
 }
 
 function ChangeLink({ id }: { id: string }) {
-  return <a className="wf-change" data-action="workflow-change" href={coordinatorHref(id)}><ChatCircleIcon aria-hidden className="size-4 shrink-0" />En parler au Coordinateur</a>
+  return <a className="wf-change" data-action="workflow-change" href={coordinatorHref(id)}><ChatCircleIcon aria-hidden className="size-4 shrink-0" />Modifier avec le Coordinateur</a>
 }
 
 function Steps({ id, graph, steps, selected, onSelect }: { id: string; graph: WorkflowGraph; steps: Map<string, ObjectValue>; selected: string | null; onSelect: (id: string) => void }) {

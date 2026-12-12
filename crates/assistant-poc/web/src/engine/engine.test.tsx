@@ -850,7 +850,7 @@ describe("engine host", () => {
     const graph = screen.getByRole("list", { name: "Graphe de demo-releve-matin" })
     expect(within(graph).getByRole("button", { name: "Déclencheur : demo.reading@1" })).toBeTruthy()
     expect(within(graph).getByRole("button", { name: "Sortie : morning_check" })).toBeTruthy()
-    expect(screen.getByRole("link", { name: "En parler au Coordinateur" }).getAttribute("href")).toBe("#conversation/coordinator?workflow=demo-releve-matin")
+    expect(screen.getByRole("link", { name: "Modifier avec le Coordinateur" }).getAttribute("href")).toBe("#conversation/coordinator?workflow=demo-releve-matin")
     expect(calls.every((c) => c.method === "GET" || c.path === "/api/v1/pair/exchange")).toBe(true)
   })
 

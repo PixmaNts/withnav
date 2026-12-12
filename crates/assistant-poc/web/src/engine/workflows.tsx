@@ -574,7 +574,7 @@ function Run({ run, workflow }: { run: RunDetail; workflow: WorkflowDetail }) {
       </Part>
       {run.outputs.length > 0 && <Part title="Sorties">{external ? <Observed label="Valeurs calculées à partir d’un événement externe" compact>{outputs}</Observed> : outputs}</Part>}
       <Part title="Effets">
-        {run.effects.length === 0 ? <p className="m-0">Aucun effet : rien n’est sorti de l’assistant.</p>
+        {run.effects.length === 0 ? <p className="m-0">Aucun effet enregistré.</p>
           : <ul className="m-0 flex list-none flex-col gap-0.5 p-0">{run.effects.map((e) => <li key={`${e.node_id}-${e.iteration}-${e.attempt}`} data-effect-state={e.state}><code className="font-mono">{e.node_id}</code> · {effectWords(kinds.get(e.node_id), e)}</li>)}</ul>}
       </Part>
     </article>

@@ -978,7 +978,7 @@ describe("engine host", () => {
     const entry = await within(history).findByRole("article", { name: "Exécution event:1:demo-releve-matin" })
     expect(within(entry).getByText("morning_check")).toBeTruthy()
     expect(within(entry).getByText("true")).toBeTruthy()
-    expect(within(entry).getByText("Aucun effet : rien n’est sorti de l’assistant.")).toBeTruthy()
+    expect(within(entry).getByText("Aucun effet enregistré.")).toBeTruthy()
     expect(within(history).queryByText("weekend_check")).toBeNull()
     expect(calls.some((c) => c.path === "/api/v1/runs/event%3A1%3Ademo-releve-matin")).toBe(true)
     expect(calls.filter((c) => c.path.startsWith("/api/v1/runs?")).map((c) => c.path)).toEqual(["/api/v1/runs?workflow=demo-releve-matin&limit=20"])

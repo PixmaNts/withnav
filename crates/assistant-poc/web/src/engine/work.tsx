@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react"
-import { ArrowCounterClockwiseIcon, ArrowLeftIcon, CheckIcon, KanbanIcon, PencilSimpleIcon, PlusIcon, QuotesIcon, WarningIcon, XIcon } from "@phosphor-icons/react"
+import { AlarmIcon, ArrowCounterClockwiseIcon, ArrowLeftIcon, CheckIcon, KanbanIcon, ListBulletsIcon, PencilSimpleIcon, PlusIcon, QuotesIcon, WarningIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -19,6 +19,7 @@ import { TimersPanel } from "./reminder-views"
 import { evidenceOf, isDelegated } from "./linked-work"
 import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
 import { nameOf } from "./persona"
+import { WorkBoard } from "./work-board"
 import {
   KIND_FR, PartyMark, STATES, partyInline, STATE_HINT, StateBadge, assigneeValue, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
   stateFr, taskHref, todayDay,
@@ -32,8 +33,12 @@ let tab: Tab = "open"
 const tabListeners = new Set<() => void>()
 const subscribeTab = (l: () => void) => { tabListeners.add(l); return () => { tabListeners.delete(l) } }
 const setTab = (t: Tab) => { tab = t; tabListeners.forEach((l) => l()) }
-/** Opens Travail on one of its tabs. */
-export function showWork(t: Tab) { setTab(t); location.hash = "#taches" }
+// The board by default (the v4 layout); the list keeps its tabs and filters. The choice survives a detail and back.
+type View = "board" | "list"
+let view: View = "board"
+const setView = (v: View) => { view = v; tabListeners.forEach((l) => l()) }
+/** Opens Travail's list on one of its tabs. */
+export function showWork(t: Tab) { view = "list"; setTab(t); location.hash = "#taches" }
 
 // Where the owner came from, so a task's detail goes back there: Aujourd'hui, a conversation, Personas or Travail.
 let currentHash = typeof location === "undefined" ? "" : location.hash
@@ -63,7 +68,7 @@ function usePersonaIds(onSignedOut: () => void): string[] {
   return ids
 }
 
-/** Travail: the task board as a list with tabs and filters (`#taches`), or one task's detail (`#taches/<id>`). */
+/** Travail: the task board, as columns or as a list with tabs and filters (`#taches`), or one task's detail (`#taches/<id>`). */
 export function EngineWork(props: Props) {
   const id = useHashArg()
   if (id) return <TaskDetailPage key={id} id={id} {...props} />
@@ -74,6 +79,7 @@ const WHO_ALL = "all"
 
 function WorkList({ tasks, at, reread, onSignedOut }: Props) {
   const current = useSyncExternalStore(subscribeTab, () => tab, () => "open" as Tab)
+  const shownView = useSyncExternalStore(subscribeTab, () => view, () => "board" as View)
   const [state, setState] = useState("all")
   const [who, setWho] = useState(WHO_ALL)
   const [kind, setKind] = useState("all")
@@ -88,15 +94,34 @@ function WorkList({ tasks, at, reread, onSignedOut }: Props) {
     .sort((a, b) => a.move.rank - b.move.rank || (a.t.due_at ?? "\uffff").localeCompare(b.t.due_at ?? "\uffff") || a.i - b.i)
   const filtered = state !== "all" || who !== WHO_ALL || kind !== "all"
   const categories = [...new Set(tasks.map((t) => t.category).filter(Boolean))]
+  const board = shownView === "board"
+  const viewButton = (v: View, label: string, icon: ReactNode) => (
+    <button type="button" aria-pressed={shownView === v} data-view={v} onClick={() => setView(v)}
+      className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-sm text-muted-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs @max-[40rem]:min-h-10">
+      {icon}{label}
+    </button>
+  )
   return (
-    <div className="@container mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 @3xl:p-6 @5xl:p-8">
+    <div className={cn("@container mx-auto flex w-full min-w-0 flex-col gap-4 p-4 sm:p-6 2xl:p-8", !board && "max-w-6xl")}>
       <header className="flex flex-wrap items-end gap-3">
         <div className="flex min-w-0 flex-[1_1_20rem] flex-col gap-1">
           <h1 className="m-0 font-heading text-title font-semibold tracking-tight">Travail</h1>
-          <p className="m-0 text-muted-foreground">Ce qui compte encore après la fin d’une conversation. Chaque tâche a une prochaine étape. Lu à {at.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}.</p>
+          <p className="m-0 text-muted-foreground">Ce qui compte encore après la fin d’une conversation. Chaque tâche a une prochaine étape.</p>
         </div>
         <Button onClick={() => setAdding(true)} data-action="task-add"><PlusIcon aria-hidden />Ajouter une tâche</Button>
       </header>
+      <div className="flex flex-wrap items-center gap-2">
+        <div role="group" aria-label="Vue" className="inline-flex gap-0.5 rounded-lg bg-muted p-0.5">
+          {viewButton("board", "Tableau", <KanbanIcon aria-hidden className="size-4" />)}
+          {viewButton("list", "Liste", <ListBulletsIcon aria-hidden className="size-4" />)}
+        </div>
+        <span className="ml-auto text-meta text-muted-foreground">Lu à <time dateTime={at.toISOString()}>{at.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}</time></span>
+        <button type="button" data-action="work-timers" onClick={() => { const panels = document.getElementById("work-reminders-missions"); panels?.focus({ preventScroll: true }); panels?.scrollIntoView?.({ block: "start" }) }}
+          className="ml-auto inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-meta text-muted-foreground hover:bg-muted hover:text-foreground @max-[40rem]:min-h-10">
+          <AlarmIcon aria-hidden className="size-4" />Rappels et missions
+        </button>
+      </div>
+      {board ? <WorkBoard tasks={tasks} personas={personas} reread={reread} onSignedOut={onSignedOut} /> : <>
       <div className="flex flex-wrap items-center gap-2">
         <Tabs value={current} onValueChange={(v) => { if (v === "open" || v === "done" || v === "all") setTab(v) }}>
           <TabsList aria-label="Tâches affichées">
@@ -122,18 +147,8 @@ function WorkList({ tasks, at, reread, onSignedOut }: Props) {
           </NativeSelect>
         </div>
       </div>
-      <TimersPanel onSignedOut={onSignedOut} />
-      <MissionsPanel personas={personas} onSignedOut={onSignedOut} />
       {state !== "all" && <p className="m-0 text-meta text-muted-foreground">{stateFr(state)}. {STATE_HINT[state]}</p>}
-      {tasks.length === 0 ? (
-        <Empty className="border">
-          <EmptyHeader>
-            <EmptyMedia variant="icon"><KanbanIcon /></EmptyMedia>
-            <EmptyTitle>Aucune tâche</EmptyTitle>
-            <EmptyDescription>Une tâche apparaît quand un workflow, un persona ou vous en créez une : une facture à payer, un formulaire, un incident.</EmptyDescription>
-          </EmptyHeader>
-        </Empty>
-      ) : (
+      {tasks.length === 0 ? <NoTasks /> : (
         <div className="overflow-hidden rounded-xl border bg-card">
           <div aria-hidden className="flex gap-3 border-b px-3 py-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase @max-[48rem]:hidden">
             <span className="flex-[2_1_15rem]">Tâche</span><span className="flex-[1_1_10rem]">Prochaine étape</span><span className="w-24">État</span><span className="w-36 text-right">Échéance</span>
@@ -147,9 +162,27 @@ function WorkList({ tasks, at, reread, onSignedOut }: Props) {
           )}
         </div>
       )}
+      </>}
+      {/* Reminders and missions stay one jump away, under the work, beside each other when there is room. */}
+      <div id="work-reminders-missions" tabIndex={-1} className="grid items-start gap-4 rounded-xl @5xl:grid-cols-2">
+        <TimersPanel onSignedOut={onSignedOut} />
+        <MissionsPanel personas={personas} onSignedOut={onSignedOut} />
+      </div>
       <p className="m-0 text-meta text-muted-foreground">Les activités, comme une sauvegarde vérifiée ou un résumé envoyé, ne sont pas du travail : elles ne figurent pas ici.</p>
       <AddTask open={adding} personas={personas} categories={categories} onClose={() => setAdding(false)} reread={reread} onSignedOut={onSignedOut} />
     </div>
+  )
+}
+
+function NoTasks() {
+  return (
+    <Empty className="border">
+      <EmptyHeader>
+        <EmptyMedia variant="icon"><KanbanIcon /></EmptyMedia>
+        <EmptyTitle>Aucune tâche</EmptyTitle>
+        <EmptyDescription>Une tâche apparaît quand un workflow, un persona ou vous en créez une : une facture à payer, un formulaire, un incident.</EmptyDescription>
+      </EmptyHeader>
+    </Empty>
   )
 }
 

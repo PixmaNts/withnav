@@ -182,7 +182,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 12] = [
+pub const TOOL_GROUPS: [ToolGroup; 13] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -254,6 +254,13 @@ pub const TOOL_GROUPS: [ToolGroup; 12] = [
         whole: false,
         coordinator_only: true,
     },
+    // Runs one approved workflow on one note of the owner's: granted by name only.
+    ToolGroup {
+        id: "workflow_notes",
+        members: &crate::note_runs::TOOLS,
+        whole: false,
+        coordinator_only: true,
+    },
     ToolGroup {
         id: "workflows",
         members: &[
@@ -314,6 +321,11 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
     }
     if crate::memory_tool::TOOLS.contains(&name) {
         return None;
+    }
+    if crate::note_runs::TOOLS.contains(&name) {
+        return (!persona.is_coordinator()).then(|| {
+            format!("{name} runs the owner's workflows, granted to the Coordinator only")
+        });
     }
     if crate::mission_tools::TOOLS.contains(&name) {
         return (!persona.is_coordinator()).then(|| {
@@ -1342,6 +1354,7 @@ mod tests {
                     .chain(crate::delegation::TOOLS)
                     .chain(crate::mission_tools::TOOLS)
                     .chain(crate::memory_tool::TOOLS)
+                    .chain(crate::note_runs::TOOLS)
                     .any(|t| t == tool);
                 assert!(
                     native.contains(&tool) || engine_tool,

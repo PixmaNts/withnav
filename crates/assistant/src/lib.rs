@@ -30,6 +30,7 @@ pub mod mailbox;
 pub mod memory_tool;
 pub mod mission_tools;
 pub mod missions;
+pub mod note_runs;
 pub mod pairing;
 pub mod persona_editor;
 pub mod persona_host;

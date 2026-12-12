@@ -830,6 +830,7 @@ fn once_only(tool: &str) -> bool {
     WRITES.contains(&tool)
         || matches!(tool, "write" | "edit")
         || crate::personas::OUTSIDE_TOOLS.contains(&tool)
+        || crate::note_runs::TOOLS.contains(&tool)
 }
 
 fn lasting(decision: DecisionKind) -> bool {

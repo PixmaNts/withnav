@@ -61,6 +61,9 @@ skill (in Agentic).";
 const MEMORY_NOTE: &str = "memory_remember lets the persona write down a fact the owner asks it \
 to remember in the owner's conversation, for its next conversations, only while its memory is \
 on. Its facts show as written by the persona; the owner removes them in Memory.";
+const WORKFLOW_NOTES_NOTE: &str = "workflow_run_note runs one approved, enabled workflow \
+subscribed to owner.note@1 on one note the owner asks the Coordinator to send it, in the owner's \
+conversations only; a card for it allows that one call. It never activates a workflow.";
 const MISSIONS_NOTE: &str = "mission_draft prepares a scheduled mission (a persona, a goal, \
 once or repeated) checked as the owner's save checks it, for the owner to review and save; it \
 schedules nothing. missions_read lists the owner's missions and their last task. Only the \
@@ -974,6 +977,7 @@ fn group_views(persona: &Persona, definition: &Definition) -> Vec<GroupView> {
                     "shell" => Some(SHELL_NOTE),
                     "delegation" => Some(DELEGATION_NOTE),
                     "missions" => Some(MISSIONS_NOTE),
+                    "workflow_notes" => Some(WORKFLOW_NOTES_NOTE),
                     "memory" => Some(MEMORY_NOTE),
                     _ => None,
                 },

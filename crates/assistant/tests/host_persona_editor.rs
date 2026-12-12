@@ -593,6 +593,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "introspection",
             "delegation",
             "missions",
+            "workflow_notes",
             "workflows",
             "system"
         ]
@@ -3960,5 +3961,169 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
     for request in host.provider.received_requests().await.unwrap() {
         assert!(!String::from_utf8_lossy(&request.body).contains("fake-bot-token"));
     }
+    host.personas.close().await;
+}
+
+/// A workflow `id` that creates an owner task titled from each owner's note.
+fn note_workflow(id: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
+        "sensitivity": "private", "inputs": [], "subscribe": [{"event": "owner.note@1"}],
+        "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [{"id": "note_task", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.text", "category": "notes",
+            "data": {"reference": "event.payload.reference"}
+        }}}]
+    })
+}
+
+impl Host {
+    /// The Coordinator's call of `tool` with `args` in conversation `id`: its tool result.
+    async fn coordinator_call(&self, id: &str, tool: &str, args: &Value) -> Value {
+        let requests = self
+            .turn_all("coordinator", id, &format!("call {tool} {args}"))
+            .await;
+        tool_json(requests.last().unwrap())
+    }
+
+    /// The owner approves the pending card `card_id` as the web app does.
+    async fn approve(&self, card_id: &str) {
+        let card = json_body(self.read(&format!("/api/v1/cards/{card_id}")).await).await;
+        let answered = self
+            .owner(
+                "POST",
+                &format!("/api/v1/cards/{card_id}/answer"),
+                &json!({"option": "approve", "binding": card["binding"]}),
+            )
+            .await;
+        assert_eq!(answered.status(), StatusCode::OK);
+    }
+
+    fn engine_counts(&self) -> (usize, usize) {
+        let tasks = self
+            .engine
+            .tasks(&assistant_api::web::TaskQuery::default())
+            .unwrap()
+            .items
+            .len();
+        let runs = self
+            .engine
+            .runs(&assistant_api::web::RunQuery::default())
+            .unwrap()
+            .items
+            .len();
+        (tasks, runs)
+    }
+}
+
+// Given a fresh home that is not a demo home, the Coordinator granted workflow_run_note by name,
+//   a scripted model and a permission flow that finds the calls requested and harmless
+// When the Coordinator sends a note before any workflow exists; proposes two note workflows and
+//   sends a note before the owner's approval; the owner approves both cards; the Coordinator
+//   sends a note to the first, the same note again, the same reference with another text; and,
+//   after a restart, the first note again
+// Then nothing runs before the approval; the approved note runs the first workflow alone, once:
+//   one succeeded run and one owner task titled from the note and labelled as the owner's note,
+//   their ids in the result; the retry returns the same run and task, the other text is a
+//   conflict, and the restart replays nothing; Shopper may not hold the tool
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
+    let judge = support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    };
+    let host = Host::judged(support::scripted_model_judging(Some(judge)).await).await;
+    let shopper = host.definition_of("shopper").await;
+    let group = shopper["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == "workflow_notes")
+        .unwrap()
+        .clone();
+    assert_eq!(group["tools"][0]["available"], false, "{group}");
+    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    set_group(&mut edit, "workflow_notes", false, &["workflow_run_note"]);
+    host.save("coordinator", &edit).await;
+    let id = host.create("coordinator").await;
+    let note = json!({"workflow": "notes-a", "reference": "R-1", "text": "Rappeler le plombier"});
+
+    let early = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    assert_eq!(early["error"]["code"], "workflow_unavailable", "{early}");
+    let mut cards = Vec::new();
+    for workflow in ["notes-a", "notes-b"] {
+        let proposed = host
+            .coordinator_call(
+                &id,
+                "workflow_propose",
+                &json!({"definition": note_workflow(workflow).to_string()}),
+            )
+            .await;
+        cards.push(
+            proposed["result"]["card_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{proposed}"))
+                .to_owned(),
+        );
+    }
+    let pending = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    assert_eq!(
+        pending["error"]["code"], "workflow_unavailable",
+        "{pending}"
+    );
+    assert!(pending.to_string().contains("no approved workflow notes-a"));
+    assert_eq!(
+        host.engine_counts(),
+        (0, 0),
+        "nothing runs before the approval"
+    );
+
+    for card in &cards {
+        host.approve(card).await;
+    }
+    let started = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    assert_eq!(started["outcome"], "started", "{started}");
+    assert_eq!(started["run_state"], "succeeded");
+    assert_eq!(started["source"], "owner.note@1");
+    let run_id = started["run_id"].as_str().unwrap();
+    assert!(run_id.ends_with(":notes-a"), "{run_id}");
+    let task_id = started["task_ids"][0].as_str().unwrap().to_owned();
+    let task = json_body(host.read(&format!("/api/v1/tasks/{task_id}")).await).await;
+    assert_eq!(task["title"], "Rappeler le plombier", "{task}");
+    assert_eq!(task["source_label"], "note du propriétaire");
+    assert_eq!(task["creator"], json!({"kind": "workflow", "id": "budget"}));
+    assert_eq!(task["assignee"], json!({"kind": "owner"}));
+    let runs = json_body(host.read("/api/v1/runs").await).await;
+    let workflows: Vec<&str> = runs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["workflow_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(workflows, ["notes-a"], "only the named workflow runs");
+    assert_eq!(host.engine_counts(), (1, 1));
+
+    let again = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    assert_eq!(
+        (
+            again["outcome"].as_str(),
+            &again["run_id"],
+            &again["task_ids"]
+        ),
+        (Some("duplicate"), &started["run_id"], &started["task_ids"])
+    );
+    let other = json!({"workflow": "notes-a", "reference": "R-1", "text": "Autre texte"});
+    let conflict = host
+        .coordinator_call(&id, "workflow_run_note", &other)
+        .await;
+    assert_eq!(conflict["error"]["code"], "note_conflict", "{conflict}");
+    assert_eq!(host.engine_counts(), (1, 1));
+
+    let host = host.restart().await;
+    let id = host.create("coordinator").await;
+    let replayed = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    assert_eq!(replayed["outcome"], "duplicate", "{replayed}");
+    assert_eq!(replayed["task_ids"], started["task_ids"]);
+    assert_eq!(host.engine_counts(), (1, 1), "a restart replays nothing");
     host.personas.close().await;
 }

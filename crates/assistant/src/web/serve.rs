@@ -58,6 +58,9 @@ pub async fn serve(
     // the model `config.json` assigns to its agent unless a conversation picks one. This host
     // serves the owner's own conversations.
     let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
+    // The owner's scheduled missions fire while the host serves, whether or not a browser is
+    // open; interrupted ones were failed above, so nothing claimed before is run again.
+    let missions = tokio::spawn(personas.run_missions(engine.clone()));
     let conversations = Conversations::from_host(&personas);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
@@ -86,6 +89,7 @@ pub async fn serve(
     })
     .await?;
     timers.abort();
+    missions.abort();
     Ok(())
 }
 

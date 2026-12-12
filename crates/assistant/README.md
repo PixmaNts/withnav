@@ -160,6 +160,22 @@ reads (`GET /api/v1/notices`) and the owner acknowledges. Nothing runs, no messa
 model is called when a timer fires. A timer due while the host was off fires once when it starts
 again; a notice not yet read counts the further occurrences instead of adding new notices.
 
+Scheduled missions are the owner's alone (`POST /api/v1/missions`, no persona tool): a persona,
+a goal, and the timers' timing (`in_minutes` or `at`, then `every_minutes`). Unlike a timer, each
+firing spends a model turn. While `assistant serve` runs, browser open or not, each deadline
+claims the firing and creates its task in one `engine.db` transaction, before any model is
+called, then runs one turn of the persona as a delegation runs it: a new conversation of its own
+service, its model, definition, grants read live, memory and folder; the goal comes as the
+owner's schedule (`schedule:owner`), never as the owner's words nor a Coordinator conversation;
+no `bash`, `fetch`, engine write or question to the owner, and a call waiting on the owner's
+card stops the turn, its task `blocked`. The task is the owner's, assigned to the persona,
+category `mission`, `data: {"mission_id"}`, its outcome in `result`/`block_reason` and its
+`evidence` `mission:<id>`, `conversation:<persona>/<id>` and `tool:<name>`. A firing due while the
+previous one's task still runs is skipped, missed ones are coalesced into one, and a firing a
+stopped server left running is failed at the next start, never run again. Stopping a mission ends
+its future firings, not a task already running. Timers, notices and tasks already on the board
+never start a mission.
+
 `config/persona-mcp.json` only says how to reach the servers those grants name, over HTTP:
 
 ```json

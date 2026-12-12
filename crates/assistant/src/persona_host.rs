@@ -366,6 +366,20 @@ impl PersonaHost {
         crate::persona_memory::PersonaMemory::new(Arc::clone(&self.core))
     }
 
+    /// Fires the owner's scheduled missions as they come due on `engine`, until the host is
+    /// dropped: the loop `assistant serve` runs ([`crate::missions`]).
+    pub fn run_missions(
+        &self,
+        engine: Engine,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        crate::missions::run_missions(Arc::downgrade(&self.core), engine)
+    }
+
+    /// Claims the missions due now on `engine` and starts their turns; returns the turns.
+    pub async fn fire_due_missions(&self, engine: &Engine) -> Vec<tokio::task::JoinHandle<()>> {
+        crate::missions::fire_due(&self.core, engine).await
+    }
+
     /// The editor of this host's persona definitions.
     pub fn editor(&self) -> crate::persona_editor::PersonaEditor {
         crate::persona_editor::PersonaEditor::new(Arc::clone(&self.core))

@@ -2845,3 +2845,278 @@ async fn a_delegation_fails_cleanly() {
     );
     host.personas.close().await;
 }
+
+impl Host {
+    /// Schedules `body` as the owner; returns the answer's status and body.
+    async fn schedule(&self, body: &Value) -> (StatusCode, Value) {
+        let response = self.owner("POST", "/api/v1/missions", body).await;
+        let status = response.status();
+        (status, json_body(response).await)
+    }
+
+    /// Every mission, newest first.
+    async fn missions(&self) -> Vec<Value> {
+        json_body(self.read("/api/v1/missions?state=all").await).await["missions"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    /// Mission `id` once its last task is no longer running, within 30 s.
+    async fn settled(&self, id: &str) -> Value {
+        for _ in 0..600 {
+            let mission = self
+                .missions()
+                .await
+                .into_iter()
+                .find(|m| m["id"] == id)
+                .unwrap();
+            let state = &mission["last_task"]["state"];
+            if !state.is_null() && state != "running" {
+                return mission;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("mission {id} never settled");
+    }
+
+    /// `POST /api/v1/missions/{id}/stop` with its empty body.
+    async fn stop_mission(&self, id: &str) -> Response {
+        self.send(
+            "POST",
+            &format!("/api/v1/missions/{id}/stop"),
+            "",
+            &[
+                ("cookie", &self.cookie),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await
+    }
+
+    async fn task_count(&self) -> usize {
+        self.engine
+            .tasks(&assistant_api::web::TaskQuery::default())
+            .unwrap()
+            .items
+            .len()
+    }
+}
+
+// Given the host's mission worker running on a clock the test moves, an Instinct layer that
+//   finds every call requested and read-only, no browser, a task the owner had assigned to
+//   Shopper and a passive timer due with the first mission
+// When the owner schedules Shopper, in 30 minutes, to write a unique line in its folder; then
+//   Budget every 15 minutes; stops Budget's; and the host restarts
+// Then nothing runs early; at the deadline Shopper's own turn writes the line in its own folder,
+//   from the owner's schedule, never a Coordinator conversation; the task is the owner's,
+//   assigned to Shopper, done, with the mission, conversation and tool as evidence; the timer
+//   leaves its notice and nothing else; Budget fires once per interval, and never after the
+//   stop; after the restart nothing fires again and the earlier tasks are unchanged
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_schedules_missions_that_run_without_a_browser() {
+    const LINE: &str = "MISSION-LINE-5150";
+    let judge = support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    };
+    let model = support::scripted_model_judging(Some(judge)).await;
+    let host = Host::build(model, None, &[], true).await;
+    let worker = tokio::spawn(host.personas.run_missions(host.engine.clone()));
+    let earlier = host
+        .engine
+        .create_owner_task(
+            assistant_engine::NewTask {
+                title: "Find a lamp".into(),
+                description: "Already assigned".into(),
+                category: "home".into(),
+                due_at: None,
+                assignee: "persona:shopper".into(),
+            },
+            std::time::SystemTime::now(),
+        )
+        .await
+        .unwrap();
+    let timer = host
+        .owner(
+            "POST",
+            "/api/v1/timers",
+            &json!({"label": "Rappel", "in_minutes": 30}),
+        )
+        .await;
+    assert_eq!(timer.status(), StatusCode::CREATED);
+
+    let (status, refused) = host
+        .schedule(&json!({"persona": "nobody", "goal": "x", "in_minutes": 30}))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let (status, _) = host
+        .schedule(&json!({"persona": "shopper", "goal": "x", "in_minutes": 30, "run_as": "owner"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let goal = format!(r#"call write {{"path": "mission.txt", "content": "{LINE}"}}"#);
+    let (status, mission) = host
+        .schedule(
+            &json!({"persona": "shopper", "goal": goal, "title": "Shortlist", "in_minutes": 30}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{mission}");
+    assert_eq!(
+        (
+            mission["kind"].as_str(),
+            mission["state"].as_str(),
+            mission["title"].as_str()
+        ),
+        (Some("once"), Some("active"), Some("Shortlist"))
+    );
+    assert!(mission["next_due_at"].is_string() && mission["last_task"].is_null());
+    let id = mission["id"].as_str().unwrap().to_owned();
+    let tasks = host.task_count().await;
+
+    host.clock.advance(Duration::from_secs(29 * 60));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(host.task_count().await, tasks, "nothing runs early");
+    host.clock.advance(Duration::from_secs(60));
+    let fired = host.settled(&id).await;
+    assert_eq!(fired["state"], "done");
+    assert!(fired["next_due_at"].is_null());
+    let task = host
+        .task_detail(fired["last_task"]["id"].as_str().unwrap())
+        .await;
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(task["category"], "mission");
+    assert_eq!(task["creator"], json!({"kind": "owner"}));
+    assert_eq!(
+        task["assignee"],
+        json!({"kind": "persona", "id": "shopper"})
+    );
+    assert_eq!(task["data"], json!({"mission_id": id}));
+    assert_eq!(task["result"], json!({"answer": "done"}));
+    let evidence: Vec<&str> = task["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e.as_str().unwrap())
+        .collect();
+    assert_eq!(evidence[0], format!("mission:{id}"));
+    assert!(
+        evidence[1].starts_with("conversation:shopper/"),
+        "{evidence:?}"
+    );
+    assert_eq!(evidence[2], "tool:write");
+    let root = host.dirs.persona_roots.join("shopper");
+    assert_eq!(
+        std::fs::read_to_string(root.join("mission.txt")).unwrap(),
+        LINE
+    );
+    assert_eq!(host.conversation_count("coordinator").await, 0);
+    // The mission left no notice; the timer, fired as its own worker fires it, leaves one.
+    let notices = json_body(host.read("/api/v1/notices").await).await;
+    assert_eq!(notices["notices"], json!([]));
+    let model_calls = support::model_requests(&host.provider).await.len();
+    assert_eq!(host.engine.fire_due_timers().await.unwrap(), 1);
+    assert_eq!(
+        support::model_requests(&host.provider).await.len(),
+        model_calls
+    );
+    let notices = json_body(host.read("/api/v1/notices").await).await;
+    assert_eq!(notices["notices"].as_array().unwrap().len(), 1, "{notices}");
+    let requests = support::model_requests(&host.provider).await;
+    let brief = requests
+        .iter()
+        .flat_map(|r| r["messages"].as_array().unwrap().clone())
+        .filter(|m| m["role"] == "user")
+        .map(|m| m["content"].to_string())
+        .find(|c| c.contains(LINE))
+        .unwrap();
+    assert!(
+        brief.contains("The owner scheduled the mission below"),
+        "{brief}"
+    );
+
+    let (status, budget) = host
+        .schedule(&json!({"persona": "budget", "goal": "Bonjour", "every_minutes": 15}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{budget}");
+    let budget = budget["id"].as_str().unwrap().to_owned();
+    host.clock.advance(Duration::from_secs(15 * 60));
+    let first = host.settled(&budget).await;
+    assert_eq!(first["state"], "active");
+    let tasks = host.task_count().await;
+    let stopped = host.stop_mission(&budget).await;
+    assert_eq!(stopped.status(), StatusCode::OK);
+    let stopped = json_body(stopped).await;
+    assert_eq!(stopped["state"], "stopped");
+    assert!(stopped["next_due_at"].is_null());
+    let again = host.stop_mission(&budget).await;
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+    host.clock.advance(Duration::from_secs(45 * 60));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        host.task_count().await,
+        tasks,
+        "a stopped mission never fires"
+    );
+    let active = json_body(host.read("/api/v1/missions").await).await;
+    assert_eq!(active["missions"], json!([]));
+
+    worker.abort();
+    let before: Vec<Value> = host.missions().await;
+    let snapshot = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery::default())
+        .unwrap()
+        .items;
+    let host = host.restart().await;
+    assert_eq!(host.engine.fail_interrupted_delegations().await.unwrap(), 0);
+    let worker = tokio::spawn(host.personas.run_missions(host.engine.clone()));
+    host.clock.advance(Duration::from_secs(3600));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery::default())
+        .unwrap()
+        .items;
+    assert_eq!(after, snapshot, "a restart replays nothing");
+    assert_eq!(host.missions().await, before);
+    assert_eq!(
+        host.engine.task(&earlier.item.id).unwrap().unwrap(),
+        earlier
+    );
+    worker.abort();
+    host.personas.close().await;
+}
+
+// Given no Instinct layer, so every call asks the owner
+// When a mission's turn calls a tool that needs the owner's card
+// Then the card is never answered: the task is blocked with the tool to allow, and the tool
+//   never ran
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mission_needing_the_owner_is_reported_blocked() {
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    let goal = r#"call write {"path": "blocked.txt", "content": "never"}"#;
+    let (status, mission) = host
+        .schedule(&json!({"persona": "shopper", "goal": goal, "in_minutes": 1}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{mission}");
+    host.clock.advance(Duration::from_secs(60));
+    let started = host.personas.fire_due_missions(&host.engine).await;
+    assert_eq!(started.len(), 1);
+    for turn in started {
+        turn.await.unwrap();
+    }
+    let fired = host.settled(mission["id"].as_str().unwrap()).await;
+    let task = host
+        .task_detail(fired["last_task"]["id"].as_str().unwrap())
+        .await;
+    assert_eq!(task["state"], "blocked", "{task}");
+    assert!(
+        task["block_reason"].as_str().unwrap().contains("write"),
+        "{task}"
+    );
+    let root = host.dirs.persona_roots.join("shopper");
+    assert!(!root.join("blocked.txt").exists());
+    host.personas.close().await;
+}

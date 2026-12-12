@@ -27,6 +27,7 @@ pub mod host;
 pub mod introspection;
 pub mod mail;
 pub mod mailbox;
+pub mod missions;
 pub mod pairing;
 pub mod persona_editor;
 pub mod persona_host;

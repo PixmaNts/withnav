@@ -42,10 +42,10 @@ pub const PERSONA_DELEGATE: &str = "persona_delegate";
 pub const TOOLS: [&str; 1] = [PERSONA_DELEGATE];
 
 /// How long a delegated turn may run before it is stopped and its task failed.
-const TURN_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const TURN_TIMEOUT: Duration = Duration::from_secs(600);
 /// The task's lock outlives the turn's deadline by this much, so only a host that stopped
 /// during the turn leaves it to expire.
-const LEASE_MARGIN: Duration = Duration::from_secs(60);
+pub(crate) const LEASE_MARGIN: Duration = Duration::from_secs(60);
 /// The source of the goal in the target's conversation: a parent agent's brief, never the
 /// owner's words.
 const SOURCE: &str = "parent:agent";
@@ -171,30 +171,11 @@ async fn delegate(
             "the Coordinator never delegates to itself".into(),
         );
     }
-    let (Some(service), Some(root), Some(files)) = (
-        host.services.get(&target),
-        host.roots.get(&target),
-        host.files.get(&target),
-    ) else {
-        return refused(
-            "not_served",
-            format!(
-                "{} is not running in this assistant: a persona added since it started is served \
-                 after the next restart",
-                target.id()
-            ),
-        );
+    let turn = match open_turn(host, &target).await {
+        Ok(turn) => turn,
+        Err((code, message)) => return refused(code, message),
     };
-    let id = match service
-        .create_session_as(root, host.model.as_deref(), false, Some(target.id()))
-        .await
-    {
-        Ok(id) => id,
-        Err(error) => return refused("unavailable", format!("{}: {error}", target.id())),
-    };
-    let conversation = id.to_string();
-    // Before the first turn: from its first call on, the gate checks it as unattended.
-    files.mark_unattended(&conversation);
+    let conversation = turn.id.to_string();
     let title = match args.title.as_deref().map(str::trim) {
         Some(title) if !title.is_empty() => title.to_owned(),
         _ => goal
@@ -224,7 +205,7 @@ async fn delegate(
     {
         Ok(started) => started,
         Err(error) => {
-            let _ = service.close_session(id).await;
+            let _ = turn.service.close_session(turn.id).await;
             let (code, message) = match error {
                 EngineError::Invalid(diagnostics) => (
                     "invalid_arguments",
@@ -241,73 +222,10 @@ async fn delegate(
     };
     let task_id = started.task.item.id.clone();
     let prompt = format!("{BRIEF}{goal}");
-    let turn = tokio::select! {
-        () = cancel.cancelled() => None,
-        end = crate::host::send_and_wait(service, id, SOURCE, &prompt, TURN_TIMEOUT) => Some(end),
-    };
-    let mut evidence = vec![format!("conversation:{}/{conversation}", target.id())];
-    let mut tools: Vec<String> = Vec::new();
-    if let Some(Ok(end)) = &turn {
-        for tool in &end.tools_started {
-            if !tools.contains(tool) {
-                tools.push(tool.clone());
-            }
-        }
-    }
-    evidence.extend(tools.iter().map(|tool| format!("tool:{tool}")));
-    let end = match turn {
-        None => DelegationEnd::Cancelled {
-            reason: "the Coordinator's call was cancelled".into(),
-            evidence,
-        },
-        Some(Ok(end)) if end.outcome == "done" => DelegationEnd::Done {
-            answer: end.text.chars().take(MAX_ANSWER).collect(),
-            evidence,
-        },
-        Some(Ok(end)) => match end.permission {
-            Some(ask) => DelegationEnd::Blocked {
-                reason: format!(
-                    "{} needs the owner's approval to run {} ({}); nobody can give it in a \
-                     delegated turn: the owner can do this in a conversation with {}, or grant \
-                     what is needed and delegate again",
-                    target.id(),
-                    ask.tool,
-                    ask.reason,
-                    target.id()
-                ),
-                evidence,
-            },
-            None if end.outcome == "yielded" => DelegationEnd::Blocked {
-                reason: format!(
-                    "{} stopped for an answer nobody can give in a delegated turn",
-                    target.id()
-                ),
-                evidence,
-            },
-            None => DelegationEnd::Failed {
-                reason: format!("{}'s turn ended {}", target.id(), end.outcome),
-                evidence,
-            },
-        },
-        Some(Err(HostError::Timeout(after))) => DelegationEnd::Failed {
-            reason: format!("{} gave no answer within {}s", target.id(), after.as_secs()),
-            evidence,
-        },
-        Some(Err(error)) => DelegationEnd::Failed {
-            reason: format!("{}'s turn failed: {error}", target.id()),
-            evidence,
-        },
-    };
-    let done = matches!(end, DelegationEnd::Done { .. });
-    if !done {
-        // Nothing is left waiting on the owner or running past the call: a pending card or a
-        // running turn is stopped with its conversation, which stays readable.
-        if let Err(error) = service.close_session(id).await {
-            tracing::warn!(%error, conversation, "stopping a delegated conversation");
-        }
-    }
-    let model = service
-        .session_summary(id)
+    let (end, tools) = run_turn(&turn, SOURCE, &prompt, &cancel, Vec::new()).await;
+    let model = turn
+        .service
+        .session_summary(turn.id)
         .await
         .map(|summary| summary.model)
         .ok();
@@ -356,4 +274,119 @@ async fn delegate(
         None => ToolResult::ok(body.to_string()),
         Some(code) => ToolResult::error(code, body.to_string()),
     })
+}
+
+/// A target persona's conversation opened for one unattended turn.
+pub(crate) struct Turn<'a> {
+    pub service: &'a withnav_harness::session::Service,
+    pub id: SessionId,
+    pub target: Persona,
+}
+
+/// Opens a new conversation of `target` in its own service, as a conversation the owner starts
+/// (its root, model, definition), and marks it unattended before its first turn: from its first
+/// call on, the gate checks it as a service nobody attends. The error is a stable code and the
+/// reason.
+pub(crate) async fn open_turn<'a>(
+    host: &'a HostCore,
+    target: &Persona,
+) -> Result<Turn<'a>, (&'static str, String)> {
+    let (Some(service), Some(root), Some(files)) = (
+        host.services.get(target),
+        host.roots.get(target),
+        host.files.get(target),
+    ) else {
+        return Err((
+            "not_served",
+            format!(
+                "{} is not running in this assistant: a persona added since it started is served \
+                 after the next restart",
+                target.id()
+            ),
+        ));
+    };
+    let id = service
+        .create_session_as(root, host.model.as_deref(), false, Some(target.id()))
+        .await
+        .map_err(|error| ("unavailable", format!("{}: {error}", target.id())))?;
+    files.mark_unattended(&id.to_string());
+    Ok(Turn {
+        service,
+        id,
+        target: target.clone(),
+    })
+}
+
+/// Runs one turn of `turn` on `prompt`, sent under `source` (never the owner's), until it ends,
+/// [`TURN_TIMEOUT`] passes or `cancel` fires, and says how it ended for its task, with
+/// `evidence` first, then the conversation and each tool the turn started; and those tools. A
+/// turn that stops on a card, fails or is cancelled has its conversation stopped: nothing is
+/// left waiting on the owner or running past this call, and nothing answers the card.
+pub(crate) async fn run_turn(
+    turn: &Turn<'_>,
+    source: &str,
+    prompt: &str,
+    cancel: &CancellationToken,
+    mut evidence: Vec<String>,
+) -> (DelegationEnd, Vec<String>) {
+    let target = turn.target.id();
+    let ended = tokio::select! {
+        () = cancel.cancelled() => None,
+        end = crate::host::send_and_wait(turn.service, turn.id, source, prompt, TURN_TIMEOUT) => Some(end),
+    };
+    evidence.push(format!("conversation:{target}/{}", turn.id));
+    let mut tools: Vec<String> = Vec::new();
+    if let Some(Ok(end)) = &ended {
+        for tool in &end.tools_started {
+            if !tools.contains(tool) {
+                tools.push(tool.clone());
+            }
+        }
+    }
+    evidence.extend(tools.iter().map(|tool| format!("tool:{tool}")));
+    let end = match ended {
+        None => DelegationEnd::Cancelled {
+            reason: "the call that started the turn was cancelled".into(),
+            evidence,
+        },
+        Some(Ok(end)) if end.outcome == "done" => DelegationEnd::Done {
+            answer: end.text.chars().take(MAX_ANSWER).collect(),
+            evidence,
+        },
+        Some(Ok(end)) => match end.permission {
+            Some(ask) => DelegationEnd::Blocked {
+                reason: format!(
+                    "{target} needs the owner's approval to run {} ({}); nobody can give it in an \
+                     unattended turn: the owner can do this in a conversation with {target}, or \
+                     grant what is needed and run it again",
+                    ask.tool, ask.reason
+                ),
+                evidence,
+            },
+            None if end.outcome == "yielded" => DelegationEnd::Blocked {
+                reason: format!(
+                    "{target} stopped for an answer nobody can give in an unattended turn"
+                ),
+                evidence,
+            },
+            None => DelegationEnd::Failed {
+                reason: format!("{target}'s turn ended {}", end.outcome),
+                evidence,
+            },
+        },
+        Some(Err(HostError::Timeout(after))) => DelegationEnd::Failed {
+            reason: format!("{target} gave no answer within {}s", after.as_secs()),
+            evidence,
+        },
+        Some(Err(error)) => DelegationEnd::Failed {
+            reason: format!("{target}'s turn failed: {error}"),
+            evidence,
+        },
+    };
+    if !matches!(end, DelegationEnd::Done { .. })
+        && let Err(error) = turn.service.close_session(turn.id).await
+    {
+        tracing::warn!(%error, conversation = %turn.id, "stopping an unattended conversation");
+    }
+    (end, tools)
 }

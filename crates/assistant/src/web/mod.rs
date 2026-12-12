@@ -15,6 +15,7 @@ mod browser;
 mod conversations;
 mod handlers;
 mod limit;
+mod missions;
 mod page;
 mod persona_definition;
 mod persona_memory;
@@ -99,6 +100,9 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
     route("GET", "/api/v1/notices", Class::Read),
     route("POST", "/api/v1/notices/{id}/ack", Class::Owner),
+    route("GET", "/api/v1/missions", Class::Read),
+    route("POST", "/api/v1/missions", Class::Owner),
+    route("POST", "/api/v1/missions/{id}/stop", Class::Owner),
     route("GET", "/api/v1/workflows", Class::Read),
     route("GET", "/api/v1/workflows/{id}", Class::Read),
     route("GET", "/api/v1/runs", Class::Read),
@@ -240,6 +244,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/timers/{id}/cancel") => post(timers::cancel),
         ("GET", "/api/v1/notices") => get(timers::notices),
         ("POST", "/api/v1/notices/{id}/ack") => post(timers::acknowledge),
+        ("GET", "/api/v1/missions") => get(missions::list),
+        ("POST", "/api/v1/missions") => post(missions::create),
+        ("POST", "/api/v1/missions/{id}/stop") => post(missions::stop),
         ("GET", "/api/v1/workflows") => get(handlers::workflows),
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/runs") => get(handlers::runs),

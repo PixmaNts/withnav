@@ -926,6 +926,15 @@ the later 0.6 scope, not this contract.
   come from the session's hook. A firing writes a notice only: no command, no model call, no event
   in a conversation.
 
+- Scheduled missions: `assistant-engine` stores them (migration 15 `mission.sql`,
+  `store/missions.rs`, `engine/missions.rs`; timing shared with timers through
+  `engine::timers::schedule`). `Engine::claim_due_mission` advances a due mission and creates its
+  task (the owner's, category `mission`) already running under a `mission:<task>` delegation
+  lock, in one transaction; `crates/assistant/src/missions.rs` runs the turn with the delegation's
+  `open_turn`/`run_turn` and closes the task with `close_delegated_task`. Its loop
+  (`PersonaHost::run_missions`) is spawned by `web/serve.rs` after the interrupted delegations are
+  failed, waiting on the engine's clock (`Engine::wait_for_missions`).
+
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,
   `resolve_command_images` for admission, `SessionLoader` for requests), never in the transcript or

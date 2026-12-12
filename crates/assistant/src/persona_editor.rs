@@ -58,6 +58,10 @@ sandbox. It runs in the owner's conversations only, through the same permission 
 may run, or ask the owner on a card, which allows that one call); the assistant's own \
 credentials are not passed to it. The python skill comes with bash for a persona also granted \
 skill (in Agentic).";
+const MISSIONS_NOTE: &str = "mission_draft prepares a scheduled mission (a persona, a goal, \
+once or repeated) checked as the owner's save checks it, for the owner to review and save; it \
+schedules nothing. missions_read lists the owner's missions and their last task. Only the \
+owner's save schedules a mission, and each firing then runs a model turn.";
 const DELEGATION_NOTE: &str = "persona_delegate hands one goal to another persona from the \
 owner's conversations with the Coordinator: that persona's turn runs now, as itself (its model, \
 tools, memory and folder), and its answer comes back. The owner is not in that conversation: it \
@@ -966,6 +970,7 @@ fn group_views(persona: &Persona, definition: &Definition) -> Vec<GroupView> {
                     "web" => Some(WEB_NOTE),
                     "shell" => Some(SHELL_NOTE),
                     "delegation" => Some(DELEGATION_NOTE),
+                    "missions" => Some(MISSIONS_NOTE),
                     _ => None,
                 },
             }

@@ -37,7 +37,7 @@ mod workflows;
 
 pub use definitions::{CardAnswered, MAX_DEFINITION_BYTES, Proposal};
 pub use delegation::{DelegatedTask, DelegationEnd};
-pub use missions::{ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
+pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use runs::InvoiceSubmitted;
 pub use tasks::{Edit, Finish, NewTask, TaskEdit, local_today};
 pub use timers::{

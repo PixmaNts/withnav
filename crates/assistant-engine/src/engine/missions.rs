@@ -32,6 +32,18 @@ pub struct NewMission {
     pub every_minutes: Option<u64>,
 }
 
+/// A mission as [`Engine::create_mission`] would store it now; nothing is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckedMission {
+    pub persona: String,
+    pub title: String,
+    pub goal: String,
+    /// When it would first come due if scheduled at `now_ms`, in milliseconds since the epoch.
+    pub first_due_ms: i64,
+    pub interval_ms: Option<i64>,
+    pub now_ms: i64,
+}
+
 /// What a stop did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StopMission {
@@ -69,13 +81,13 @@ fn millis(at: SystemTime) -> i64 {
 }
 
 impl Engine {
-    /// Schedules `mission` for the owner, the only one who schedules missions.
+    /// Checks `mission` as [`Engine::create_mission`] would at this instant, without writing
+    /// anything: the mission as it would be stored (trimmed persona and goal, the title it
+    /// would get) and when it would first come due if scheduled now.
     ///
     /// # Errors
-    /// [`EngineError::Invalid`] with one diagnostic per refused field (a persona the host does
-    /// not run, an empty or too long goal or title, a refused timing), or when
-    /// [`MAX_ACTIVE_MISSIONS`] are already active; nothing written.
-    pub async fn create_mission(&self, mission: NewMission) -> Result<MissionItem, EngineError> {
+    /// [`EngineError::Invalid`] with one diagnostic per refused field.
+    pub fn check_mission(&self, mission: &NewMission) -> Result<CheckedMission, EngineError> {
         let now = millis(self.clock.now());
         let mut errors = Vec::new();
         let persona = mission.persona.trim();
@@ -127,17 +139,35 @@ impl Engine {
         if !errors.is_empty() {
             return Err(EngineError::Invalid(errors));
         }
+        Ok(CheckedMission {
+            persona: persona.to_owned(),
+            title,
+            goal: goal.to_owned(),
+            first_due_ms: first,
+            interval_ms: interval,
+            now_ms: now,
+        })
+    }
+
+    /// Schedules `mission` for the owner, the only one who schedules missions.
+    ///
+    /// # Errors
+    /// [`EngineError::Invalid`] with one diagnostic per refused field (a persona the host does
+    /// not run, an empty or too long goal or title, a refused timing), or when
+    /// [`MAX_ACTIVE_MISSIONS`] are already active; nothing written.
+    pub async fn create_mission(&self, mission: NewMission) -> Result<MissionItem, EngineError> {
+        let checked = self.check_mission(&mission)?;
         let created = self
             .store
             .create_mission(
                 NewMissionRow {
                     id: super::fresh_id("mission", self.clock.now()),
-                    persona: persona.to_owned(),
-                    title,
-                    goal: goal.to_owned(),
-                    interval_ms: interval,
-                    first_due: first,
-                    created_at: now,
+                    persona: checked.persona,
+                    title: checked.title,
+                    goal: checked.goal,
+                    interval_ms: checked.interval_ms,
+                    first_due: checked.first_due_ms,
+                    created_at: checked.now_ms,
                 },
                 MAX_ACTIVE_MISSIONS,
             )

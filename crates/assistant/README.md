@@ -176,6 +176,19 @@ stopped server left running is failed at the next start, never run again. Stoppi
 its future firings, not a task already running. Timers, notices and tasks already on the board
 never start a mission.
 
+The `missions` group (`mission_draft`, `missions_read`) is granted to the Coordinator alone, each
+tool by name; no built-in definition and no other group grants it. `mission_draft {persona,
+goal, title?, in_minutes?, at?, every_minutes?}` checks a mission exactly as the owner's save does
+(`Engine::check_mission`) and writes nothing: it returns `{"draft": {"kind": "mission", "status":
+"not_scheduled", "mission": <body>, "schedule": {"kind": "once"|"every", "every_minutes",
+"relative_to_save", "first_due_if_saved_now"}, "save": {"method": "POST", "path":
+"/api/v1/missions", "body": <body>}}, "saved": false, "note"}`, where `<body>` holds the checked
+persona, goal and title and the timing as asked (a delay counts from the owner's save). A refused
+draft is the error `invalid_mission` whose text is `{"saved": false, "errors": [Diagnostic]}`.
+Only the owner's `POST` of that body schedules the mission, which stays the owner's.
+`missions_read {state?: "active"|"all"}` returns `{"missions": [MissionItem]}`; neither tool stops
+or changes a mission.
+
 `config/persona-mcp.json` only says how to reach the servers those grants name, over HTTP:
 
 ```json

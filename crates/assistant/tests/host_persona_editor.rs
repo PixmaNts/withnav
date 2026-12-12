@@ -591,6 +591,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "reminders",
             "introspection",
             "delegation",
+            "missions",
             "workflows",
             "system"
         ]
@@ -3118,5 +3119,202 @@ async fn a_mission_needing_the_owner_is_reported_blocked() {
     );
     let root = host.dirs.persona_roots.join("shopper");
     assert!(!root.join("blocked.txt").exists());
+    host.personas.close().await;
+}
+
+/// The engine clock's instant `minutes` from now, as the API writes instants.
+fn in_minutes(host: &Host, minutes: i64) -> String {
+    use assistant_engine::ports::clock::Clock;
+    // Whole milliseconds, as the engine keeps instants.
+    let now = time::OffsetDateTime::from(host.clock.now());
+    let ms = now.unix_timestamp_nanos() / 1_000_000 + i128::from(minutes) * 60_000;
+    time::OffsetDateTime::from_unix_timestamp_nanos(ms * 1_000_000)
+        .unwrap()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap()
+}
+
+/// The Coordinator's tool names of the `missions` group a request offered.
+fn mission_tools(request: &Value) -> Vec<String> {
+    support::offered(request)
+        .into_iter()
+        .filter(|t| t.starts_with("mission"))
+        .collect()
+}
+
+// Given the Coordinator as installed and a scripted model; no mission worker runs
+// When the owner grants it mission_draft alone, then missions_read too; asks for drafts in 4
+//   hours, every 15 minutes, at an instant, and wrong ones; saves one draft's body as the owner;
+//   and lists the missions from the conversation
+// Then neither tool is offered before its own grant and Budget may hold neither; each draft is
+//   the exact owner's request, checked, with its first deadline if saved now, and says nothing
+//   is scheduled; a wrong one is refused field by field; until the owner's save no mission,
+//   task or Shopper conversation exists; the owner's save schedules exactly the draft, and
+//   missions_read lists it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_drafts_a_mission_only_the_owner_saves() {
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    let budget = host.definition().await;
+    let group = budget["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == "missions")
+        .unwrap();
+    assert_eq!(group["whole_allowed"], false);
+    assert!(
+        group["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["available"] == false),
+        "{group}"
+    );
+    let id = host.create("coordinator").await;
+    let requests = host.turn_all("coordinator", &id, "Bonjour").await;
+    assert!(mission_tools(&requests[0]).is_empty());
+
+    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    set_group(&mut edit, "missions", false, &["mission_draft"]);
+    host.save("coordinator", &edit).await;
+    let id = host.create("coordinator").await;
+    let draft = |args: Value| format!("call mission_draft {args}");
+    let goal = "Vérifie ma liste de courses";
+    let requests = host
+        .turn_all(
+            "coordinator",
+            &id,
+            &draft(json!({"persona": "shopper", "goal": goal, "in_minutes": 240})),
+        )
+        .await;
+    assert_eq!(mission_tools(&requests[0]), ["mission_draft"]);
+    assert!(!support::offered(&requests[0]).contains(&"persona_delegate".to_owned()));
+    let once = tool_json(requests.last().unwrap());
+    assert_eq!(once["saved"], false);
+    assert_eq!(once["draft"]["status"], "not_scheduled");
+    let body = json!({"persona": "shopper", "goal": goal, "title": goal, "in_minutes": 240});
+    assert_eq!(once["draft"]["mission"], body);
+    assert_eq!(
+        once["draft"]["save"],
+        json!({"method": "POST", "path": "/api/v1/missions", "body": body})
+    );
+    assert_eq!(
+        once["draft"]["schedule"],
+        json!({"kind": "once", "every_minutes": null, "relative_to_save": true,
+               "first_due_if_saved_now": in_minutes(&host, 240)})
+    );
+    assert!(
+        once["note"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing is scheduled")
+    );
+
+    let requests = host
+        .turn_all(
+            "coordinator",
+            &id,
+            &draft(
+                json!({"persona": "shopper", "goal": "Relève les prix", "title": "Prix",
+                          "every_minutes": 15}),
+            ),
+        )
+        .await;
+    let every = tool_json(requests.last().unwrap());
+    assert_eq!(
+        every["draft"]["mission"],
+        json!({"persona": "shopper", "goal": "Relève les prix", "title": "Prix", "every_minutes": 15})
+    );
+    assert_eq!(every["draft"]["schedule"]["kind"], "every");
+    assert_eq!(every["draft"]["schedule"]["every_minutes"], 15);
+    assert_eq!(
+        every["draft"]["schedule"]["first_due_if_saved_now"],
+        in_minutes(&host, 15)
+    );
+    let at = in_minutes(&host, 120);
+    let requests = host
+        .turn_all(
+            "coordinator",
+            &id,
+            &draft(json!({"persona": "shopper", "goal": "Compare", "at": at})),
+        )
+        .await;
+    let absolute = tool_json(requests.last().unwrap());
+    assert_eq!(absolute["draft"]["mission"]["at"], at);
+    assert_eq!(absolute["draft"]["schedule"]["relative_to_save"], false);
+    assert_eq!(absolute["draft"]["schedule"]["first_due_if_saved_now"], at);
+
+    for (args, path) in [
+        (
+            json!({"persona": "nobody", "goal": "x", "in_minutes": 5}),
+            "persona",
+        ),
+        (
+            json!({"persona": "shopper", "goal": "x", "in_minutes": 5, "at": at}),
+            "at",
+        ),
+        (
+            json!({"persona": "shopper", "goal": "x", "at": "2020-01-01T00:00:00Z"}),
+            "at",
+        ),
+        (json!({"persona": "shopper", "goal": "x"}), "in_minutes"),
+    ] {
+        let requests = host.turn_all("coordinator", &id, &draft(args)).await;
+        let refused = tool_json(requests.last().unwrap());
+        assert_eq!(refused["error"]["code"], "invalid_mission", "{refused}");
+        let output: Value = serde_json::from_str(refused["output"].as_str().unwrap()).unwrap();
+        assert_eq!(output["saved"], false);
+        assert_eq!(output["errors"][0]["path"], path, "{output}");
+    }
+    let requests = host
+        .turn_all(
+            "coordinator",
+            &id,
+            &draft(json!({"persona": "shopper", "goal": "x", "in_minutes": 5, "run": true})),
+        )
+        .await;
+    assert!(tool_result(requests.last().unwrap()).contains("invalid_arguments"));
+
+    assert!(
+        host.engine.missions(false).unwrap().is_empty(),
+        "a draft schedules nothing"
+    );
+    assert_eq!(host.task_count().await, 0);
+    assert_eq!(host.conversation_count("shopper").await, 0);
+
+    let (status, saved) = host.schedule(&once["draft"]["save"]["body"]).await;
+    assert_eq!(status, StatusCode::CREATED, "{saved}");
+    assert_eq!(
+        (
+            saved["persona"].as_str(),
+            saved["goal"].as_str(),
+            saved["title"].as_str()
+        ),
+        (Some("shopper"), Some(goal), Some(goal))
+    );
+    assert_eq!(saved["next_due_at"], in_minutes(&host, 240));
+    assert_eq!(host.task_count().await, 0);
+
+    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    set_group(
+        &mut edit,
+        "missions",
+        false,
+        &["mission_draft", "missions_read"],
+    );
+    host.save("coordinator", &edit).await;
+    let id = host.create("coordinator").await;
+    let requests = host
+        .turn_all("coordinator", &id, r#"call missions_read {}"#)
+        .await;
+    assert_eq!(
+        mission_tools(&requests[0]),
+        ["mission_draft", "missions_read"]
+    );
+    let listed = tool_json(requests.last().unwrap());
+    assert_eq!(listed["missions"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["missions"][0]["id"], saved["id"]);
+    assert_eq!(host.engine.missions(false).unwrap().len(), 1);
     host.personas.close().await;
 }

@@ -933,7 +933,9 @@ the later 0.6 scope, not this contract.
   lock, in one transaction; `crates/assistant/src/missions.rs` runs the turn with the delegation's
   `open_turn`/`run_turn` and closes the task with `close_delegated_task`. Its loop
   (`PersonaHost::run_missions`) is spawned by `web/serve.rs` after the interrupted delegations are
-  failed, waiting on the engine's clock (`Engine::wait_for_missions`).
+  failed, waiting on the engine's clock (`Engine::wait_for_missions`). The Coordinator's
+  `mission_draft` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group `missions`)
+  only call `Engine::check_mission` and `Engine::missions`: the owner's route alone creates one.
 
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,

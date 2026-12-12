@@ -182,7 +182,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 10] = [
+pub const TOOL_GROUPS: [ToolGroup; 11] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -236,6 +236,14 @@ pub const TOOL_GROUPS: [ToolGroup; 10] = [
     ToolGroup {
         id: "delegation",
         members: &crate::delegation::TOOLS,
+        whole: false,
+        coordinator_only: true,
+    },
+    // Drafts of the owner's scheduled missions and their list; nothing schedules: granted by
+    // name only.
+    ToolGroup {
+        id: "missions",
+        members: &crate::mission_tools::TOOLS,
         whole: false,
         coordinator_only: true,
     },
@@ -296,6 +304,11 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
     if crate::introspection::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
             .then(|| format!("{name} reads the host, granted to the Coordinator only"));
+    }
+    if crate::mission_tools::TOOLS.contains(&name) {
+        return (!persona.is_coordinator()).then(|| {
+            format!("{name} prepares the owner's missions, granted to the Coordinator only")
+        });
     }
     if crate::delegation::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
@@ -1317,6 +1330,7 @@ mod tests {
                     .chain(crate::engine_tools::WRITES)
                     .chain(crate::introspection::TOOLS)
                     .chain(crate::delegation::TOOLS)
+                    .chain(crate::mission_tools::TOOLS)
                     .any(|t| t == tool);
                 assert!(
                     native.contains(&tool) || engine_tool,

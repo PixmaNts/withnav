@@ -583,6 +583,7 @@ impl SessionHooks for PersonaHooks {
             crate::introspection::install(host, session, actor);
             if let Some(engine) = &self.delegation {
                 crate::delegation::install(host, engine, session, actor);
+                crate::mission_tools::install(engine, actor);
             }
         }
         // A command the persona runs gets the host's path, home, temporary folder and locale,

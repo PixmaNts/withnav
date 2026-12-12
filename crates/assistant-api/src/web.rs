@@ -61,6 +61,9 @@ pub struct TaskItem {
     pub expires_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_label: Option<String>,
+    /// Present only while the owner has manually put this task on hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<String>,
     /// Provenance of `title` and `description`.
     pub provenance: Provenance,
     /// Sent back as `If-Match` by an edit; also the task detail's `ETag`.
@@ -516,6 +519,7 @@ mod tests {
     fn task_detail_flattens_the_list_item_and_omits_absent_fields() {
         let detail = TaskDetail {
             item: TaskItem {
+                wait_reason: None,
                 id: "t".into(),
                 title: "Pay EDF".into(),
                 description: String::new(),

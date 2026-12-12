@@ -11,7 +11,10 @@ use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, Time};
 
 use super::{Engine, EngineError};
-use crate::kanban::{CreateResult, CreateTask, StateUpdate, TaskFields, UpdateResult};
+use crate::kanban::{
+    CreateResult, CreateTask, MAX_OWNER_WAIT_REASON, StateUpdate, TaskFields, UpdateResult,
+    owner_wait_reason, valid_owner_wait_reason,
+};
 use assistant_core::kanban::Actor;
 
 /// The owner's zone. Europe/Paris until the owner's settings carry one; a date without a time
@@ -207,15 +210,13 @@ pub enum Finish {
     Missing,
     /// The task changed since the revision the owner saw: nothing was written.
     Changed,
-    /// The owner finishes only a task to do or blocked: one already done, failed or cancelled
-    /// is closed, and a running or waiting one belongs to the session or the event it waits
-    /// on. Nothing was written.
+    /// The owner finishes only a task to do, blocked, or manually waiting. Nothing was written.
     Refused,
 }
 
 impl Engine {
     /// Mark task `id` done for the owner, if it is still at `expected_revision` and to do or
-    /// blocked. The caller authenticated the owner. The state is read first; the write then
+    /// blocked or manually waiting. The caller authenticated the owner. The state is read first; the write then
     /// checks the revision in its own transaction, so a task that moved in between (its
     /// revision changed) is [`Finish::Changed`], never finished from a state not checked.
     pub async fn finish_task_as_owner(
@@ -228,6 +229,23 @@ impl Engine {
         };
         if current.item.revision != expected_revision {
             return Ok(Finish::Changed);
+        }
+        if current.item.wait_reason.is_some() {
+            let edit = TaskEdit {
+                state: Some("done".into()),
+                ..TaskEdit::default()
+            };
+            return Ok(
+                match self
+                    .edit_task_as_owner(id, expected_revision, edit, self.clock.now())
+                    .await?
+                {
+                    Edit::Edited(task) => Finish::Done(task),
+                    Edit::Missing => Finish::Missing,
+                    Edit::Changed => Finish::Changed,
+                    Edit::Refused(_) => Finish::Refused,
+                },
+            );
         }
         if !matches!(current.item.state.as_str(), "todo" | "blocked") {
             return Ok(Finish::Refused);
@@ -264,8 +282,10 @@ pub struct TaskEdit {
     pub due_at: Option<Option<String>>,
     /// `owner` or `persona:<id>`.
     pub assignee: Option<String>,
-    /// `todo` (reopen), `done` or `cancelled`. Never `running`: only the dispatcher starts a task.
+    /// `todo` (reopen or resume), `waiting`, `done` or `cancelled`. Never `running`.
     pub state: Option<String>,
+    /// Required to enter or edit `waiting`; not accepted with other states.
+    pub waiting_for: Option<String>,
 }
 
 /// What the owner's edit of a task did.
@@ -282,10 +302,9 @@ pub enum Edit {
 
 impl Engine {
     /// Apply `edit` to task `id` for the owner, if it is still at `expected_revision`. Only an
-    /// ordinary task (not a suggestion or an incident) that is not running or waiting is
-    /// edited: those belong to their session or to the event they wait on. The state moves only
-    /// as the owner may move it ([`assistant_core::kanban::may_transition`]) to `todo`, `done` or
-    /// `cancelled`; a task is never set running here. Every field is checked as at creation.
+    /// ordinary task (not a suggestion or an incident) that is not running or automatically
+    /// waiting is edited. Only a task to do can enter a manual wait. A task is never set running
+    /// here. Every field is checked as at creation.
     ///
     /// # Errors
     /// [`EngineError::Invalid`] with one diagnostic per refused field, nothing written.
@@ -313,7 +332,11 @@ impl Engine {
                 "only an ordinary task is edited here, not a suggestion or an incident".into(),
             ));
         }
-        if matches!(task.state, TaskState::Running | TaskState::Waiting) {
+        let manual_reason = task.waiting_for.as_ref().and_then(owner_wait_reason);
+        if task.lock.is_some()
+            || task.state == TaskState::Running
+            || (task.state == TaskState::Waiting && manual_reason.is_none())
+        {
             return Ok(Edit::Refused(
                 "a running or waiting task belongs to its session or to the event it waits on"
                     .into(),
@@ -367,18 +390,41 @@ impl Engine {
         let target = match edit.state.as_deref() {
             None => None,
             Some("todo") => Some(TaskState::Todo),
+            Some("waiting") => Some(TaskState::Waiting),
             Some("done") => Some(TaskState::Done),
             Some("cancelled") => Some(TaskState::Cancelled),
             Some(_) => {
-                errors.push(invalid("state", "todo, done or cancelled"));
+                errors.push(invalid("state", "todo, waiting, done or cancelled"));
                 None
             }
+        };
+        let wait_reason = match (target, edit.waiting_for.as_deref().map(str::trim)) {
+            (Some(TaskState::Waiting), Some(reason)) if valid_owner_wait_reason(reason) => {
+                Some(reason.to_owned())
+            }
+            (Some(TaskState::Waiting), _) => {
+                errors.push(invalid(
+                    "waiting_for",
+                    &format!(
+                        "give a single-line reason of 1 to {MAX_OWNER_WAIT_REASON} characters"
+                    ),
+                ));
+                None
+            }
+            (_, Some(_)) => {
+                errors.push(invalid("waiting_for", "only accepted with state waiting"));
+                None
+            }
+            (None, None) if task.state == TaskState::Waiting => manual_reason.map(str::to_owned),
+            (_, None) => None,
         };
         if !errors.is_empty() {
             return Err(EngineError::Invalid(errors));
         }
         if let Some(target) = target.filter(|target| *target != task.state) {
-            if !assistant_core::kanban::may_transition(Actor::Owner, task.state, target) {
+            if (target == TaskState::Waiting && task.state != TaskState::Todo)
+                || !assistant_core::kanban::may_transition(Actor::Owner, task.state, target)
+            {
                 return Ok(Edit::Refused(format!(
                     "a task cannot go from {} to {}",
                     state_word(task.state),
@@ -398,6 +444,7 @@ impl Engine {
                 due_at_ms: task.due_at_ms,
                 assignee: task.assignee,
                 state: task.state,
+                owner_wait_reason: wait_reason,
             })
             .await?;
         Ok(match applied {

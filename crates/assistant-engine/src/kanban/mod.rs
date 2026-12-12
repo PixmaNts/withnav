@@ -72,7 +72,7 @@ pub enum CreateResult {
 
 /// The owner's edit of a task: its new fields, written together with one revision. The caller
 /// checked the owner's authority and the transition; the store checks the revision and that the
-/// task is still an ordinary one, neither running nor waiting.
+/// task is still an ordinary one, neither running nor automatically waiting.
 #[derive(Clone, Debug)]
 pub struct TaskFields {
     pub id: String,
@@ -83,6 +83,28 @@ pub struct TaskFields {
     pub due_at_ms: Option<i64>,
     pub assignee: assistant_core::kanban::Assignee,
     pub state: TaskState,
+    pub owner_wait_reason: Option<String>,
+}
+
+/// The owner can record a brief single-line reason for a manual wait.
+pub(crate) const MAX_OWNER_WAIT_REASON: usize = 200;
+
+pub(crate) fn valid_owner_wait_reason(reason: &str) -> bool {
+    !reason.is_empty()
+        && reason == reason.trim()
+        && reason.chars().count() <= MAX_OWNER_WAIT_REASON
+        && !reason.chars().any(char::is_control)
+}
+
+pub(crate) fn owner_wait_reason(value: &serde_json::Value) -> Option<&str> {
+    let marker = value.as_object()?;
+    if marker.len() != 2 || marker.get("kind")?.as_str()? != "owner" {
+        return None;
+    }
+    marker
+        .get("reason")?
+        .as_str()
+        .filter(|reason| valid_owner_wait_reason(reason))
 }
 
 /// A narrowly scoped state update; actor authority must be checked by the caller.

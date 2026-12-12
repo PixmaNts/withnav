@@ -2,7 +2,9 @@
 #![allow(clippy::disallowed_macros)]
 
 use super::{Store, StoreError};
-use crate::kanban::{StateUpdate, TaskFields, UpdateResult};
+use crate::kanban::{
+    StateUpdate, TaskFields, UpdateResult, owner_wait_reason, valid_owner_wait_reason,
+};
 use assistant_core::kanban::{Actor, Assignee, TaskState, may_transition, task::next_revision};
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -126,17 +128,20 @@ impl Store {
 
 impl Store {
     /// Writes the owner's edit of an ordinary task, if it is still at the expected revision and
-    /// neither running nor waiting, and bumps the revision once.
+    /// neither running nor automatically waiting, and bumps the revision once.
     pub(crate) async fn edit_task(&self, edit: TaskFields) -> Result<UpdateResult, StoreError> {
         self.write(move |tx| {
-            let row: Option<(String, String, i64)> = tx
+            let row = tx
                 .query_row(
-                    "SELECT kind, state, revision FROM task WHERE id=?1",
+                    "SELECT kind, state, revision, waiting_for, lock_owner IS NOT NULL,
+                            EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id)
+                     FROM task WHERE id=?1",
                     [&edit.id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?,
+                              row.get::<_, Option<String>>(3)?, row.get::<_, bool>(4)?, row.get::<_, bool>(5)?)),
                 )
                 .optional()?;
-            let Some((kind, state, current)) = row else {
+            let Some((kind, state, current, waiting, locked, indexed)) = row else {
                 return Ok(UpdateResult::Missing);
             };
             let current = u64::try_from(current)
@@ -148,9 +153,16 @@ impl Store {
                 return Ok(UpdateResult::RevisionExhausted);
             };
             let next_stored = i64::try_from(next).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            if kind != "task"
-                || matches!(state.as_str(), "running" | "waiting")
-                || matches!(edit.state, TaskState::Running | TaskState::Waiting)
+            let manual_wait = state == "waiting"
+                && !indexed
+                && waiting.as_deref().and_then(|text| serde_json::from_str(text).ok())
+                    .is_some_and(|marker| owner_wait_reason(&marker).is_some());
+            let entering_or_editing_wait = edit.state == TaskState::Waiting;
+            if kind != "task" || locked || state == "running"
+                || (state == "waiting" && !manual_wait)
+                || edit.state == TaskState::Running
+                || (entering_or_editing_wait && (indexed || !(state == "todo" || manual_wait)))
+                || entering_or_editing_wait != edit.owner_wait_reason.as_deref().is_some_and(valid_owner_wait_reason)
             {
                 return Ok(UpdateResult::Refused);
             }
@@ -162,6 +174,7 @@ impl Store {
             let changed = tx.execute(
                 "UPDATE task SET title=?1, description=?2, category=?3, due_at=?4,
                     assignee_kind=?5, assignee_id=?6, state=?7, revision=?8,
+                    waiting_for=CASE WHEN ?11 THEN ?12 ELSE waiting_for END,
                     ever_terminal=CASE WHEN ?7 IN ('done','failure','cancelled') THEN 1 ELSE ever_terminal END
                  WHERE id=?9 AND revision=?10",
                 params![
@@ -175,6 +188,8 @@ impl Store {
                     next_stored,
                     edit.id,
                     i64::try_from(current).expect("stored revision"),
+                    manual_wait || entering_or_editing_wait,
+                    edit.owner_wait_reason.map(|reason| serde_json::json!({"kind":"owner", "reason":reason}).to_string()),
                 ],
             )?;
             Ok(if changed == 1 {

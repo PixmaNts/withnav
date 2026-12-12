@@ -988,6 +988,166 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
     .await;
 }
 
+#[tokio::test]
+async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let created = host
+        .send(
+            "POST",
+            "/api/v1/tasks",
+            r#"{"title":"Check delivery","category":"home","assignee":"persona:shopper"}"#,
+            &owner,
+        )
+        .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let item = json_body(created).await;
+    let id = item["id"].as_str().unwrap();
+    let path = format!("/api/v1/tasks/{id}");
+    let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
+    let enter = r#"{"state":"waiting","waiting_for":"  Delivery confirmation  "}"#;
+    let bearer = format!("Bearer {TOKEN}");
+    assert_problem(
+        host.send(
+            "PATCH",
+            &path,
+            enter,
+            &[("authorization", &bearer), ("if-match", "\"0\"")],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "owner_only",
+    )
+    .await;
+    for body in [
+        r#"{"state":"waiting","waiting_for":"   "}"#,
+        r#"{"state":"waiting"}"#,
+        r#"{"state":"todo","waiting_for":"Not legal here"}"#,
+    ] {
+        let problem = assert_problem(
+            host.send("PATCH", &path, body, &at("\"0\"")).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid",
+        )
+        .await;
+        assert_eq!(problem["errors"][0]["path"], "waiting_for");
+    }
+    let entered = host.send("PATCH", &path, enter, &at("\"0\"")).await;
+    assert_eq!(entered.status(), StatusCode::OK);
+    assert_eq!(entered.headers()[header::ETAG], "\"1\"");
+    let waiting = json_body(entered).await;
+    assert_eq!(waiting["state"], "waiting");
+    assert_eq!(
+        waiting["waiting_for"],
+        json!({"kind":"owner", "reason":"Delivery confirmation"})
+    );
+    assert_eq!(
+        waiting["assignee"],
+        json!({"kind":"persona","id":"shopper"})
+    );
+    assert_problem(
+        host.send("PATCH", &path, enter, &at("\"0\"")).await,
+        StatusCode::PRECONDITION_FAILED,
+        "task_changed",
+    )
+    .await;
+    let edited = host
+        .send(
+            "PATCH",
+            &path,
+            r#"{"state":"waiting","waiting_for":"Tracking number"}"#,
+            &at("\"1\""),
+        )
+        .await;
+    assert_eq!(edited.status(), StatusCode::OK);
+    assert_eq!(edited.headers()[header::ETAG], "\"2\"");
+    let list = json_body(host.get("/api/v1/tasks?state=waiting", &owner).await).await;
+    let listed = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap();
+    assert_eq!(listed["wait_reason"], "Tracking number");
+    assert!(listed.get("waiting_for").is_none());
+
+    let Host { dir, app, engine } = host;
+    drop(app);
+    engine.close();
+    let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+    let state = HostState::new(
+        engine.clone(),
+        dir.path().join("browser.db"),
+        TOKEN.into(),
+        &config(None),
+    )
+    .unwrap();
+    let host = Host {
+        app: router(state),
+        dir,
+        engine,
+    };
+    let detail = json_body(host.get(&path, &owner).await).await;
+    assert_eq!(
+        detail["waiting_for"],
+        json!({"kind":"owner", "reason":"Tracking number"})
+    );
+    assert_eq!(detail["revision"], 2);
+    let resumed = host
+        .send("PATCH", &path, r#"{"state":"todo"}"#, &at("\"2\""))
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    let resumed = json_body(resumed).await;
+    assert_eq!(resumed["state"], "todo");
+    assert!(resumed.get("wait_reason").is_none() && resumed.get("waiting_for").is_none());
+
+    for (from, wait, end, method, suffix, body, target) in [
+        ("\"3\"", "\"4\"", 5, "POST", "/done", "", "done"),
+        (
+            "\"6\"",
+            "\"7\"",
+            8,
+            "PATCH",
+            "",
+            r#"{"state":"cancelled"}"#,
+            "cancelled",
+        ),
+    ] {
+        if target == "cancelled" {
+            assert_eq!(
+                host.send("PATCH", &path, r#"{"state":"todo"}"#, &at("\"5\""))
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+        }
+        assert_eq!(
+            host.send("PATCH", &path, enter, &at(from)).await.status(),
+            StatusCode::OK
+        );
+        let finished = host
+            .send(method, &format!("{path}{suffix}"), body, &at(wait))
+            .await;
+        assert_eq!(finished.status(), StatusCode::OK);
+        let detail = json_body(finished).await;
+        assert_eq!(detail["state"], target);
+        assert_eq!(detail["revision"], end);
+        assert!(detail.get("wait_reason").is_none() && detail.get("waiting_for").is_none());
+    }
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    let effects: (i64, i64, i64) = db.query_row(
+        "SELECT last_lock_generation, (SELECT count(*) FROM dispatcher_reservation WHERE task_id=?1),
+                (SELECT count(*) FROM waiting_task_key WHERE task_id=?1) FROM task WHERE id=?1",
+        [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    assert_eq!(effects, (0, 0, 0));
+}
+
 // Given a paired browser
 // When the owner creates a task (with a creator, a state or an unknown persona, by bearer and
 //   without CSRF), reads it, edits its fields, cancels it, reopens it, and edits it on an old

@@ -312,7 +312,7 @@ fn a_due_date_in_the_past_is_refused_today_is_not() {
 // Then only the blocked one becomes done; every other is refused and keeps its state and
 //   revision
 #[test]
-fn the_owner_finishes_only_todo_and_blocked_tasks() {
+fn the_owner_refuses_to_finish_an_automated_wait_or_a_closed_or_running_task() {
     let (_dir, engine) = engine();
     let rt = runtime();
     let mut ids = Vec::new();
@@ -349,6 +349,37 @@ fn the_owner_finishes_only_todo_and_blocked_tasks() {
             assert_eq!(engine.task(id).unwrap().unwrap(), before, "{state}");
         }
     }
+}
+
+#[test]
+fn an_indexed_wait_with_an_owner_shaped_payload_still_belongs_to_automation() {
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    let id = rt
+        .block_on(engine.create_owner_task(edf(), morning()))
+        .unwrap()
+        .item
+        .id;
+    rt.block_on(engine.store.execute_batch_for_test(format!(
+        r#"UPDATE task SET state='waiting', waiting_for='{{"kind":"owner","reason":"Receipt"}}', revision=1 WHERE id='{id}';
+           INSERT INTO waiting_task_key VALUES ('{id}', 'kind', 'owner');"#
+    )));
+    let before = engine.task(&id).unwrap().unwrap();
+    assert!(before.item.wait_reason.is_none());
+    assert_eq!(
+        rt.block_on(engine.finish_task_as_owner(&id, 1)).unwrap(),
+        Finish::Refused
+    );
+    let resume = TaskEdit {
+        state: Some("todo".into()),
+        ..TaskEdit::default()
+    };
+    assert!(matches!(
+        rt.block_on(engine.edit_task_as_owner(&id, 1, resume, morning()))
+            .unwrap(),
+        Edit::Refused(_)
+    ));
+    assert_eq!(engine.task(&id).unwrap().unwrap(), before);
 }
 
 // Given an engine whose host runs four personas

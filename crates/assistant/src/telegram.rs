@@ -20,7 +20,7 @@
 //! State (`data/telegram-state.json`): the next update to read and the active thread. The
 //! offset is saved before an update is handled, so an update is handled at most once, across
 //! restarts too; a message older than [`STALE`] is not answered, and the first start skips
-//! whatever waited before it. The bot token is never written, logged or put in an error: a
+//! whatever waited before it (the whole pending queue, through the latest update). The bot token is never written, logged or put in an error: a
 //! request error is reported without its URL.
 
 use std::path::{Path, PathBuf};
@@ -200,8 +200,11 @@ impl TelegramChannel {
     pub async fn poll_once(&self) -> Result<usize, ChannelError> {
         let mut state = self.load()?;
         let Some(offset) = state.offset else {
-            // First start: whatever waited before it is skipped, never answered.
-            let updates = self.updates(None, Duration::ZERO).await?;
+            // First start: whatever waited before it is skipped, never answered. Offset -1 asks
+            // for the latest update alone (the Bot API counts a negative offset from the end of
+            // the queue); confirming past it drops every earlier one, however many there are,
+            // where a plain first read would see only the oldest 100 and leave the rest to run.
+            let updates = self.updates(Some(-1), Duration::ZERO).await?;
             let next = updates
                 .iter()
                 .filter_map(update_id)

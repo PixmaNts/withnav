@@ -438,8 +438,11 @@ A turn not done within 5 minutes is said to be still working, its answer then in
 Long answers come in parts of at most 4000 characters.
 
 Each update is marked read in `data/telegram-state.json` before it is handled, so none is
-handled twice, a restart included; the first start skips what waited before it, and a message
-older than 10 minutes when read is not answered. The token is never written, logged or put in an
+handled twice, a restart included; a message older than 10 minutes when read is not answered.
+Use a bot dedicated to the assistant: its first start (no state file yet) confirms the whole
+pending queue through its latest update (`getUpdates` with `offset: -1`) and answers none of it,
+so whatever was sent to the bot before is dropped, never replayed. The channel polls only once
+`serve`'s listener is bound. The token is never written, logged or put in an
 error message. No voice, attachment, notification or inline button yet.
 
 ## Mail connectors

@@ -62,16 +62,17 @@ pub async fn serve(
     // open; interrupted ones were failed above, so nothing claimed before is run again.
     let missions = tokio::spawn(personas.run_missions(engine.clone()));
     // The owner's Telegram chat, only when config/telegram.json opts in; the bot token comes
-    // from the environment and is never printed.
+    // from the environment and is never printed. Checked now, polled only once the listener is
+    // bound, so a host that fails to start never reads or answers a Telegram message.
     let telegram = personas
         .telegram(std::env::var(crate::telegram::TOKEN_ENV).ok())
-        .map_err(anyhow::Error::msg)?
-        .map(|channel| {
-            eprintln!("Telegram: answering the owner's private chat");
-            tokio::spawn(channel.run())
-        });
+        .map_err(anyhow::Error::msg)?;
     let conversations = Conversations::from_host(&personas);
     let listener = tokio::net::TcpListener::bind(listen).await?;
+    let telegram = telegram.map(|channel| {
+        eprintln!("Telegram: answering the owner's private chat");
+        tokio::spawn(channel.run())
+    });
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
     let config = HostConfig {
         listen: listener.local_addr()?,

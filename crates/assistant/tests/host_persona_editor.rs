@@ -3634,7 +3634,8 @@ const BOT_TOKEN: &str = "123456:fake-bot-token-never-shown";
 const OWNER_ID: i64 = 4242;
 
 /// A local fake of the Bot API: `getUpdates` answers whatever `updates` holds, whatever the
-/// offset (the channel must skip what it handled), and every `sendMessage` text is kept.
+/// offset (the channel must skip what it handled), except offset -1, the latest one alone, as
+/// the Bot API does; every `sendMessage` text is kept.
 struct FakeBot {
     server: MockServer,
     updates: Arc<std::sync::Mutex<Vec<Value>>>,
@@ -3648,7 +3649,11 @@ impl FakeBot {
         Mock::given(method("POST"))
             .respond_with(move |request: &wiremock::Request| {
                 if request.url.path().ends_with("/getUpdates") {
-                    let result = listed.lock().unwrap().clone();
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let mut result = listed.lock().unwrap().clone();
+                    if body["offset"] == -1 {
+                        result = result.split_off(result.len().saturating_sub(1));
+                    }
                     ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": result}))
                 } else {
                     ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}))
@@ -3677,6 +3682,18 @@ impl FakeBot {
                 assert_eq!(body["chat_id"], OWNER_ID);
                 body["text"].as_str().unwrap().to_owned()
             })
+            .collect()
+    }
+
+    /// The `offset` of every `getUpdates` request, in order (`null` when absent).
+    async fn offsets(&self) -> Vec<Value> {
+        self.server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().ends_with("/getUpdates"))
+            .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap()["offset"].clone())
             .collect()
     }
 
@@ -3782,12 +3799,14 @@ async fn telegram_is_off_unless_the_owner_opts_in() {
     host.personas.close().await;
 }
 
-// Given telegram.json naming the owner's private chat, a fake Bot API holding a message that
-//   waited before the first start, and a scripted model
-// When the channel polls: the backlog; then messages from another user, a group, a forwarded
-//   message, a bot and the owner; the same updates again; after a host restart; /new; and a
-//   message the Coordinator answers with a call that waits on the owner's card, then "oui"
-// Then the backlog is skipped; only the owner's message reaches the Coordinator and only it is
+// Given telegram.json naming the owner's private chat, a fake Bot API holding 150 messages that
+//   waited before the first start (more than one page), and a scripted model
+// When the channel polls: the backlog; a first fresh message; then messages from another user,
+//   a group, a forwarded message, a bot, an old one sent again and the owner; the same updates
+//   again; after a host restart; /new; and a message the Coordinator answers with a call that
+//   waits on the owner's card, then "oui"
+// Then the first request asks for offset -1 and the whole backlog is skipped, the fresh message
+//   alone reaching the Coordinator; only the owner's message reaches it and only it is
 //   answered; nothing is handled twice, across the restart too, where the thread goes on; /new
 //   closes the thread, which the web app lists and continues, and the next message starts
 //   another; the card is never answered from Telegram and "oui" is not delivered; the token is
@@ -3801,30 +3820,42 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
         json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}).to_string(),
     )
     .unwrap();
-    bot.queue(vec![owners(1, "Vieux message")]);
+    // A pending queue longer than one page: the first start asks for its end alone and
+    // confirms past it, so none of it runs, the oldest included.
+    let backlog: Vec<Value> = (1..=150)
+        .map(|n| owners(n, &format!("Ancien {n:03}")))
+        .collect();
+    bot.queue(backlog.clone());
     assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 0);
-    assert_eq!(host.asked("Vieux message").await, 0);
-    assert!(bot.sent().await.is_empty());
+    assert_eq!(bot.offsets().await, [json!(-1)]);
+    let mut queued = backlog.clone();
+    queued.push(owners(151, "Premier message frais"));
+    bot.queue(queued);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    assert_eq!(bot.offsets().await[1], json!(151));
+    assert_eq!(host.asked("Ancien").await, 0, "no pending message runs");
+    assert_eq!(host.asked("Premier message frais").await, 1);
+    assert_eq!(bot.sent().await, ["done"]);
 
-    let mut forwarded = owners(5, "Transféré");
+    let mut forwarded = owners(205, "Transféré");
     forwarded["message"]["forward_date"] = json!(1);
-    let mut robot = owners(6, "Robot");
+    let mut robot = owners(206, "Robot");
     robot["message"]["from"]["is_bot"] = json!(true);
     let batch = vec![
-        owners(1, "Vieux message"),
-        update(3, 999, 999, "private", "Intrus"),
-        update(4, OWNER_ID, -500, "group", "Groupe"),
+        owners(5, "Ancien 005"),
+        update(203, 999, 999, "private", "Intrus"),
+        update(204, OWNER_ID, -500, "group", "Groupe"),
         forwarded,
         robot,
-        owners(7, "Bonjour Telegram"),
+        owners(207, "Bonjour Telegram"),
     ];
     bot.queue(batch.clone());
     assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
-    for ignored in ["Vieux message", "Intrus", "Groupe", "Transféré", "Robot"] {
+    for ignored in ["Ancien", "Intrus", "Groupe", "Transféré", "Robot"] {
         assert_eq!(host.asked(ignored).await, 0, "{ignored}");
     }
     assert_eq!(host.asked("Bonjour Telegram").await, 1);
-    assert_eq!(bot.sent().await, ["done"]);
+    assert_eq!(bot.sent().await, ["done", "done"]);
     let thread = host.thread().expect("a thread");
     assert_eq!(
         host.channel(&bot).poll_once().await.unwrap(),
@@ -3834,16 +3865,16 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
 
     let host = host.restart().await;
     assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 0);
-    bot.queue(vec![owners(8, "Encore moi")]);
+    bot.queue(vec![owners(208, "Encore moi")]);
     assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
     assert_eq!(
         host.thread().as_deref(),
         Some(thread.as_str()),
         "the thread goes on"
     );
-    assert_eq!(bot.sent().await.len(), 2);
+    assert_eq!(bot.sent().await.len(), 3);
 
-    let mut old = owners(9, "Message en retard");
+    let mut old = owners(209, "Message en retard");
     old["message"]["date"] = json!(old["message"]["date"].as_u64().unwrap() - 3600);
     bot.queue(vec![old]);
     assert_eq!(
@@ -3852,7 +3883,7 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
         "a stale message waits no answer"
     );
     assert_eq!(host.asked("Message en retard").await, 0);
-    bot.queue(vec![owners(13, "/new")]);
+    bot.queue(vec![owners(213, "/new")]);
     host.channel(&bot).poll_once().await.unwrap();
     assert_eq!(host.thread(), None);
     assert!(
@@ -3881,19 +3912,19 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
         .turn_all("coordinator", &thread, "Suite dans le web")
         .await;
     assert!(!web.is_empty());
-    bot.queue(vec![owners(14, "Nouveau départ")]);
+    bot.queue(vec![owners(214, "Nouveau départ")]);
     host.channel(&bot).poll_once().await.unwrap();
     let fresh = host.thread().unwrap();
     assert_ne!(fresh, thread);
 
-    bot.queue(vec![owners(15, "call tasks_read {}")]);
+    bot.queue(vec![owners(215, "call tasks_read {}")]);
     host.channel(&bot).poll_once().await.unwrap();
     let waiting = bot.sent().await.last().unwrap().clone();
     assert!(
         waiting.contains("Waiting for your approval of tasks_read"),
         "{waiting}"
     );
-    bot.queue(vec![owners(16, "oui")]);
+    bot.queue(vec![owners(216, "oui")]);
     host.channel(&bot).poll_once().await.unwrap();
     assert!(
         bot.sent()

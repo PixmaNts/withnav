@@ -4,16 +4,16 @@
 //!
 //! Only new workflows are supported: a change to an existing workflow, a change that asks for
 //! rights (non-empty `inputs`), a persona the host does not know, and any step other than
-//! `output` and `task` are refused with a diagnostic, and nothing is stored. A workflow reads the
-//! event only from an approved synthetic kind's payload schema, and a `task` step is accepted
-//! only in a workflow subscribed to exactly one such kind: empty `inputs` never means "read any
-//! event".
+//! `output`, `task` and `if` are refused with a diagnostic, and nothing is stored. A workflow
+//! reads the event only from an approved synthetic kind's payload schema, and a `task` step, at
+//! any depth in an `if` step's arms, is accepted only in a workflow subscribed to exactly one such
+//! kind: empty `inputs` never means "read any event".
 #![allow(clippy::disallowed_macros)]
 
 use std::sync::Arc;
 
 use assistant_api::web::Diagnostic;
-use assistant_core::definitions::{self, references, rights, validator};
+use assistant_core::definitions::{self, blocks, references, rights, validator};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
@@ -26,7 +26,7 @@ use crate::cards::{
 use crate::ports::clock::Clock;
 
 /// The step executors a proposed workflow may use: those the engine runs today.
-const SUPPORTED_STEPS: &[&str] = &["output", "task"];
+const SUPPORTED_STEPS: &[&str] = &["output", "task", "if"];
 const TARGET: &str = "workflow";
 
 /// The ids a new proposal takes if it records anything.
@@ -181,10 +181,9 @@ fn engine_checks(value: &Value, catalogue: &Catalogue, personas: &[String]) -> V
             ),
         ));
     }
-    let creates_tasks = value["steps"]
-        .as_array()
+    // A task step nested in a branch creates tasks as much as a top-level one.
+    let creates_tasks = blocks::all(&value["steps"])
         .into_iter()
-        .flatten()
         .any(|step| step.get("task").is_some());
     let subscribed: Vec<&str> = value["subscribe"]
         .as_array()

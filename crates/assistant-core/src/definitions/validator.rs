@@ -21,7 +21,7 @@ pub struct Context<'a> {
 }
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 2] = ["output", "task"];
+const CHECKED_EXECUTORS: [&str; 3] = ["output", "task", "if"];
 
 /// The most fields a task step projects into its task's data.
 pub const MAX_TASK_DATA_FIELDS: usize = 8;
@@ -167,7 +167,7 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
                 "unsupported output schema",
             ));
         }
-        if !writes.contains_key(name) {
+        if writes.get(name) != Some(&true) {
             errors.push(diag(
                 "output_not_on_every_route",
                 &ptr("/outputs", name),
@@ -233,12 +233,27 @@ struct Walker<'a> {
     scope: &'a scope::Scope,
 }
 
+/// The outputs written before a step, by name: `true` when every route to it wrote the output,
+/// `false` when only some did. Writing a name already here would write it twice on some route.
+type Writes = BTreeMap<String, bool>;
+
+/// `writes` after a step whose arms, each started from `writes`, left `arms`: an output is
+/// written on every route only when every arm wrote it on every route.
+fn join(writes: &mut Writes, arms: &[Writes]) {
+    for arm in arms {
+        for name in arm.keys() {
+            let everywhere = arms.iter().all(|a| a.get(name) == Some(&true));
+            writes.insert(name.clone(), everywhere);
+        }
+    }
+}
+
 fn walk(
     block: &Value,
     path: &str,
     walker: &Walker<'_>,
     ids: &mut HashSet<String>,
-    writes: &mut BTreeMap<String, bool>,
+    writes: &mut Writes,
     output_schemas: &serde_json::Map<String, Value>,
     errors: &mut Vec<shape::Diagnostic>,
 ) {
@@ -246,7 +261,7 @@ fn walk(
     for (index, step) in block.as_array().into_iter().flatten().enumerate() {
         let location = ptr(path, &index.to_string());
         let id = step["id"].as_str().unwrap_or_default();
-        for kind in ["output", "decide", "ask", "find_tasks", "task"] {
+        for kind in ["output", "decide", "ask", "find_tasks", "task", "if"] {
             if step.get(kind).is_some()
                 && (!CHECKED_EXECUTORS.contains(&kind) || !context.supported_kinds.contains(&kind))
             {
@@ -427,14 +442,34 @@ fn walk(
                 );
                 arm_writes.push(arm);
             }
-            if let Some(first) = arm_writes.first() {
-                writes.extend(
-                    first
-                        .iter()
-                        .filter(|(k, _)| arm_writes.iter().all(|arm| arm.contains_key(*k)))
-                        .map(|(k, v)| (k.clone(), *v)),
-                );
+            join(writes, &arm_writes);
+        }
+        if let Some(condition) = step.get("if") {
+            let condition_path = ptr(&location, "if");
+            let expr = scope::Expression {
+                text: condition.as_str().unwrap_or_default(),
+                path: &condition_path,
+                step_id: id,
+                kind: scope::ExpressionKind::Condition,
+            };
+            if let Err(d) = checked(walker, &expr) {
+                errors.push(d);
             }
+            let mut arm_writes = Vec::new();
+            for name in ["then", "else"] {
+                let mut arm = writes.clone();
+                walk(
+                    &step[name],
+                    &ptr(&location, name),
+                    walker,
+                    ids,
+                    &mut arm,
+                    output_schemas,
+                    errors,
+                );
+                arm_writes.push(arm);
+            }
+            join(writes, &arm_writes);
         }
     }
 }

@@ -1,12 +1,17 @@
 //! Drive queued runs of supported work to their end: the runs of events admitted from the
 //! demonstration source and from the owner's notes ([`crate::notes`]), whose pinned definitions
-//! use only `output` and `task` steps.
+//! use only `output`, `task` and `if` steps.
 //!
 //! Each run goes through the store's real operations: a claim fences it (and binds its entry
 //! step), each step's result, declared outputs and task commit with the next position in one
-//! checkpoint, and `finish_run` ends it. Runs are driven one after the other when the engine is
-//! asked to ([`drain`]): at `assistant serve` start, after a demonstration invoice is admitted,
-//! and while seeding a demo home. There is no background scheduler.
+//! checkpoint, and `finish_run` ends it. An `if` step commits its condition's value and the
+//! branch it takes; the position then moves to that arm's first step, so a resumed run follows
+//! the committed branch and never evaluates the condition again. After the arm's last step the
+//! run goes on with the step after the `if`.
+//!
+//! Runs are driven one after the other when the engine is asked to ([`drain`]): at `assistant
+//! serve` start, after a demonstration invoice is admitted, and while seeding a demo home. There
+//! is no background scheduler.
 //!
 //! A process that stops mid-run leaves its claim behind. Until the claim's lease expires, a later
 //! drain leaves that run alone (another process may still be driving it); once expired, the run
@@ -16,6 +21,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use assistant_core::definitions::blocks;
 use assistant_core::kanban::{
     Assignee, Creator, MAX_CATEGORY, MAX_TITLE, TaskKind, TaskState, fits, task::Task,
 };
@@ -55,6 +61,11 @@ const SOURCES: [&str; 2] = [DEMO_SOURCE, crate::notes::SOURCE];
 /// (crash tests).
 pub(crate) type BeforeFinish = dyn Fn(&str) -> bool + Send + Sync;
 
+/// Called with a run id and the id of the step about to run. Returning `false` stops the drain
+/// there, leaving the run claimed at that step, as a process that died before it would (crash
+/// tests).
+pub(crate) type BeforeStep = dyn Fn(&str, &str) -> bool + Send + Sync;
+
 /// The runs a drain claims: those an event from one of [`SOURCES`] started, one at a time per
 /// workflow. Every other run stays queued for its own worker.
 struct DemoWork;
@@ -82,6 +93,16 @@ pub(crate) async fn drain(
     store: &Store,
     clock: Arc<dyn Clock>,
     before_finish: Option<&BeforeFinish>,
+) -> Result<u64, EngineError> {
+    drain_stopping(store, clock, before_finish, None).await
+}
+
+/// [`drain`], calling `before_step` before each step it runs.
+pub(crate) async fn drain_stopping(
+    store: &Store,
+    clock: Arc<dyn Clock>,
+    before_finish: Option<&BeforeFinish>,
+    before_step: Option<&BeforeStep>,
 ) -> Result<u64, EngineError> {
     let mut expired = Vec::new();
     for source in SOURCES {
@@ -127,7 +148,7 @@ pub(crate) async fn drain(
         .await
         .map_err(run_error)?
     {
-        match drive(store, claimed, clock.clone(), before_finish).await? {
+        match drive(store, claimed, clock.clone(), before_finish, before_step).await? {
             Driven::Finished => finished += 1,
             Driven::Lost => {}
             Driven::Stopped => break,
@@ -293,6 +314,20 @@ fn execute(
     Some((json!({"task_id": task_id}), vec![], Some(task)))
 }
 
+/// An `if` step's condition: its value, or why it has none. A condition that does not parse,
+/// fails to evaluate or gives anything but a bool fails its step; it is never taken as false.
+fn condition(expression: &Value, env: &eval::Env) -> Result<bool, String> {
+    let text = expression.as_str().ok_or("the condition is not text")?;
+    let expr = syntax::parse(text, &syntax::Limits::default())
+        .map_err(|error| format!("the condition does not parse: {}", error.message))?;
+    match eval::evaluate(&expr, env, &eval::Limits::default()) {
+        Ok(value::Value::Bool(value)) => Ok(value),
+        // The value may quote outside text: the log says only that it is not a bool.
+        Ok(_) => Err("the condition gave a value that is not a bool".into()),
+        Err(error) => Err(format!("the condition failed: {}", error.message)),
+    }
+}
+
 /// An N0 expression's value as JSON, or `None` when it does not parse or evaluate.
 fn evaluate(expression: &Value, env: &eval::Env) -> Option<Value> {
     let expr = syntax::parse(expression.as_str()?, &syntax::Limits::default()).ok()?;
@@ -309,6 +344,7 @@ async fn drive(
     claimed: ClaimedRun,
     clock: Arc<dyn Clock>,
     before_finish: Option<&BeforeFinish>,
+    before_step: Option<&BeforeStep>,
 ) -> Result<Driven, EngineError> {
     let token = claimed.token;
     let mut run = match checkpoint::resume(store, &token, claimed.expires_at, clock.clone()).await {
@@ -341,25 +377,45 @@ async fn drive(
         persona: definition["persona"].as_str().unwrap_or_default(),
         label,
     };
-    let steps = definition["steps"].as_array().cloned().unwrap_or_default();
+    let steps = &definition["steps"];
     loop {
         let at = position(&run)?;
         if at.next_node == END_NODE {
             break;
         }
-        let Some(index) = steps.iter().position(|s| s["id"] == at.next_node) else {
+        let Some(located) = blocks::locate(steps, &at.next_node) else {
             return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
         };
+        if let Some(hook) = before_step
+            && !hook(token.run_id(), &at.next_node)
+        {
+            return Ok(Driven::Stopped);
+        }
         let started = clock.monotonic_now();
-        let Some((result, outputs, task)) = execute(&steps[index], &reading, &origin, at.iteration)
-        else {
+        let mut next = located.then;
+        let done = match located.step.get("if") {
+            Some(expression) => match condition(expression, &reading.env()) {
+                Ok(value) => {
+                    let taken = blocks::branch(value);
+                    next = blocks::first(&located.step[taken]).or(next);
+                    Some((json!({"condition": value, "branch": taken}), vec![], None))
+                }
+                Err(reason) => {
+                    tracing::warn!(
+                        run_id = token.run_id(),
+                        step = %at.next_node,
+                        %reason,
+                        "an if step's condition has no truth value; the run fails there"
+                    );
+                    None
+                }
+            },
+            None => execute(located.step, &reading, &origin, at.iteration),
+        };
+        let Some((result, outputs, task)) = done else {
             return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
         };
-        let next_node = steps
-            .get(index + 1)
-            .and_then(|s| s["id"].as_str())
-            .unwrap_or(END_NODE)
-            .to_owned();
+        let next_node = next.unwrap_or(END_NODE).to_owned();
         let committed = checkpoint::checkpoint(
             store,
             &mut run,

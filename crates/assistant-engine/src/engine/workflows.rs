@@ -9,7 +9,7 @@ use serde_json::Value;
 const TRIGGER: &str = "event";
 
 /// The step executors the workflow schema defines a shape for; any other step is `unknown`.
-const EXECUTORS: [&str; 5] = ["output", "task", "decide", "ask", "find_tasks"];
+const EXECUTORS: [&str; 6] = ["output", "task", "if", "decide", "ask", "find_tasks"];
 
 /// What a step does: the key naming its executor, never another field of the step.
 fn executor(step: &Value) -> &'static str {
@@ -26,6 +26,9 @@ fn id(step: &Value) -> String {
 /// A step in a few words: an output step names each value it writes and its expression.
 /// A task step names its category and the expression of its title.
 fn label(step: &Value) -> String {
+    if let Some(condition) = step.get("if") {
+        return format!("si {}", condition.as_str().unwrap_or("?"));
+    }
     if let Some(create) = step.pointer("/task/create") {
         return format!(
             "tâche « {} » ({})",
@@ -55,6 +58,10 @@ fn named(value: &Value) -> Vec<(String, &Value)> {
 
 fn arms(step: &Value) -> Vec<(String, &Value)> {
     match executor(step) {
+        "if" => vec![
+            ("then".into(), &step["then"]),
+            ("else".into(), &step["else"]),
+        ],
         "decide" => named(&step["decide"]["answers"]),
         "ask" => {
             let mut arms = named(&step["ask"]["on_answer"]);
@@ -128,24 +135,42 @@ pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
     graph
 }
 
-/// The definition in one sentence: what starts it, then each top-level step in order.
-pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String {
-    let trigger = if subscriptions.is_empty() {
-        "Quand un autre workflow l’appelle".to_owned()
-    } else {
-        format!("Quand un événement {} arrive", kinds(subscriptions, " ou "))
-    };
-    let steps: Vec<String> = definition["steps"]
+/// A block's steps in order, a branch with what each of its arms does.
+fn steps_sentence(block: &Value) -> String {
+    let steps: Vec<String> = block
         .as_array()
         .into_iter()
         .flatten()
         .map(|step| match executor(step) {
             "output" => format!("écrit {}", label(step)),
             "task" => format!("vous crée une {}", label(step)),
+            "if" => {
+                let arm = |name: &str| match steps_sentence(&step[name]) {
+                    text if text.is_empty() => "rien".to_owned(),
+                    text => text,
+                };
+                format!(
+                    "{} : {} ; sinon : {}",
+                    label(step),
+                    arm("then"),
+                    arm("else")
+                )
+            }
             other => format!("étape {other} « {} »", id(step)),
         })
         .collect();
-    format!("{trigger} : {}.", steps.join(", puis "))
+    steps.join(", puis ")
+}
+
+/// The definition in one sentence: what starts it, then each step in order, a branch with both
+/// of its arms.
+pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String {
+    let trigger = if subscriptions.is_empty() {
+        "Quand un autre workflow l’appelle".to_owned()
+    } else {
+        format!("Quand un événement {} arrive", kinds(subscriptions, " ou "))
+    };
+    format!("{trigger} : {}.", steps_sentence(&definition["steps"]))
 }
 
 /// The outputs the definition declares, by name.
@@ -209,6 +234,41 @@ mod tests {
         assert_eq!(
             sentence(&definition, &subscriptions),
             "Quand un événement demo.invoice@1 arrive : vous crée une tâche « event.payload.subject » (factures)."
+        );
+    }
+
+    #[test]
+    fn an_if_step_draws_its_two_arms_and_reads_as_both() {
+        let definition = json!({"steps": [
+            {"id": "check", "if": "'urgent' in event.payload.text", "then": [
+                {"id": "urgent", "output": {"urgent": "True"}}
+            ], "else": []},
+            {"id": "after", "output": {"done": "True"}}
+        ]});
+        let drawn = graph(&definition, &[]);
+        assert_eq!(drawn.nodes[1].kind, "if");
+        assert_eq!(drawn.nodes[1].label, "si 'urgent' in event.payload.text");
+        let edges: Vec<_> = drawn
+            .edges
+            .into_iter()
+            .map(|e| (e.from, e.to, e.label))
+            .collect();
+        let edge = |from: &str, to: &str, label: Option<&str>| {
+            (from.to_owned(), to.to_owned(), label.map(str::to_owned))
+        };
+        assert_eq!(
+            edges,
+            [
+                edge("event", "check", None),
+                edge("check", "urgent", Some("then")),
+                edge("urgent", "after", None),
+                // An empty arm leads straight to the step after the branch.
+                edge("check", "after", Some("else")),
+            ]
+        );
+        assert_eq!(
+            sentence(&definition, &[]),
+            "Quand un autre workflow l’appelle : si 'urgent' in event.payload.text : écrit urgent = True ; sinon : rien, puis écrit done = True."
         );
     }
 

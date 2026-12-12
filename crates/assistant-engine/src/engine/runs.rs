@@ -55,6 +55,15 @@ impl Engine {
         drive::drain(&self.store, self.clock.clone(), Some(before_finish)).await
     }
 
+    /// [`Engine::drain_runs`], calling `before_step` before each step is run (tests).
+    #[cfg(test)]
+    pub(crate) async fn drain_stopping(
+        &self,
+        before_step: &drive::BeforeStep,
+    ) -> Result<u64, EngineError> {
+        drive::drain_stopping(&self.store, self.clock.clone(), None, Some(before_step)).await
+    }
+
     /// Admit `invoice` as a `demo.invoice@1` event from the demonstration source, then drain.
     /// Refused ([`InvoiceSubmitted::NotDemo`]) unless this engine.db is in a demo home; a field
     /// out of bounds is [`EngineError::Invalid`], with nothing written.

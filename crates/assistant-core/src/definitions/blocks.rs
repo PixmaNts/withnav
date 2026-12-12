@@ -1,0 +1,102 @@
+//! A workflow's nested blocks as the engine walks them: the arms of a step, every step at any
+//! depth, and where a step sits in execution order.
+//!
+//! A workflow is a sequence of steps; an `if` step holds two blocks, `then` and `else`. Step ids
+//! are unique across the whole definition (the validator refuses duplicates), so a run's position
+//! is one step id: what runs after it is computed from the tree, never stored.
+
+use serde_json::Value;
+
+/// The branch an `if` step takes for its condition's value.
+pub fn branch(condition: bool) -> &'static str {
+    if condition { "then" } else { "else" }
+}
+
+/// The blocks `step` contains, each with its name; empty for a step without arms.
+pub fn arms(step: &Value) -> Vec<(&'static str, &Value)> {
+    if step.get("if").is_some() {
+        vec![("then", &step["then"]), ("else", &step["else"])]
+    } else {
+        vec![]
+    }
+}
+
+/// Every step of `block` at any depth, each before the steps it contains.
+pub fn all(block: &Value) -> Vec<&Value> {
+    let mut found = Vec::new();
+    for step in block.as_array().into_iter().flatten() {
+        found.push(step);
+        for (_, arm) in arms(step) {
+            found.extend(all(arm));
+        }
+    }
+    found
+}
+
+/// The id of `block`'s first step, if it has one.
+pub fn first(block: &Value) -> Option<&str> {
+    block.as_array()?.first()?.get("id")?.as_str()
+}
+
+/// A step found by id, and the id of the step that runs once it and everything it contains are
+/// done: its next sibling, or, at the end of an arm, the step after the enclosing step. `None`
+/// means the run ends there.
+#[derive(Debug)]
+pub struct Located<'a> {
+    pub step: &'a Value,
+    pub then: Option<&'a str>,
+}
+
+/// The step `id` in `block` at any depth.
+pub fn locate<'a>(block: &'a Value, id: &str) -> Option<Located<'a>> {
+    locate_in(block, id, None)
+}
+
+fn locate_in<'a>(block: &'a Value, id: &str, after: Option<&'a str>) -> Option<Located<'a>> {
+    let steps = block.as_array()?;
+    for (index, step) in steps.iter().enumerate() {
+        let then = match steps.get(index + 1) {
+            Some(next) => next.get("id").and_then(Value::as_str),
+            None => after,
+        };
+        if step.get("id").and_then(Value::as_str) == Some(id) {
+            return Some(Located { step, then });
+        }
+        for (_, arm) in arms(step) {
+            if let Some(found) = locate_in(arm, id, then) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_step_is_followed_by_its_sibling_or_the_step_after_its_enclosing_branch() {
+        let steps = json!([
+            {"id": "a", "if": "True",
+             "then": [{"id": "b", "output": {}}, {"id": "c", "if": "False",
+                       "then": [{"id": "d", "output": {}}], "else": []}],
+             "else": [{"id": "e", "output": {}}]},
+            {"id": "f", "output": {}}
+        ]);
+        let next = |id: &str| locate(&steps, id).map(|l| l.then);
+        assert_eq!(next("a"), Some(Some("f")));
+        assert_eq!(next("b"), Some(Some("c")));
+        assert_eq!(next("c"), Some(Some("f")));
+        assert_eq!(next("d"), Some(Some("f")));
+        assert_eq!(next("e"), Some(Some("f")));
+        assert_eq!(next("f"), Some(None));
+        assert_eq!(next("missing"), None);
+        let ids: Vec<_> = all(&steps).iter().map(|s| s["id"].clone()).collect();
+        assert_eq!(ids, ["a", "b", "c", "d", "e", "f"]);
+        assert_eq!(first(&steps[0]["then"]), Some("b"));
+        assert_eq!(first(&steps[0]["then"][1]["else"]), None);
+        assert_eq!((branch(true), branch(false)), ("then", "else"));
+    }
+}

@@ -51,7 +51,16 @@
         { "$ref": "#/$defs/outputStep" }
       ]
     },
-    "conditionStep": { "$comment": "Condition or branch: syntax unsettled.", "not": {} },
+    "conditionStep": {
+      "$comment": "Condition and branch: `if` is an N0 condition, `then` runs when it is true, `else` when it is false (empty for nothing), then the run goes on after the step. Both arms are written so the canonical form has one spelling.",
+      "type": "object", "additionalProperties": false, "required": ["id", "if", "then", "else"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "if": { "type": "string", "minLength": 1 },
+        "then": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" } },
+        "else": { "$ref": "#/$defs/block" }
+      }
+    },
     "loopStep": { "$comment": "Bounded loop: syntax unsettled.", "not": {} },
     "transformStep": { "$comment": "N1 transform: syntax unsettled.", "not": {} },
     "llmStep": { "$comment": "LLM step: syntax unsettled.", "not": {} },

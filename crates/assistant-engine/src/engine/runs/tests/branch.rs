@@ -1,0 +1,288 @@
+//! Workflows that branch on an `if` step, run through the owner's notes.
+
+use super::*;
+
+/// A workflow `id` on the owner's notes: an urgent note gets an owner task, any other note only
+/// an output; both routes then write `handled`.
+fn triage_workflow(id: &str, condition: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"urgent": {"type": "boolean"}, "handled": {"type": "boolean"}},
+        "steps": [
+            {"id": "triage", "if": condition,
+             "then": [
+                {"id": "urgent_task", "task": {"create": {
+                    "assignee": "owner", "title": "event.payload.text", "category": "notes",
+                    "data": {"reference": "event.payload.reference"}}}},
+                {"id": "mark_urgent", "output": {"urgent": "True"}}
+             ],
+             "else": [{"id": "mark_routine", "output": {"urgent": "False"}}]},
+            {"id": "done", "output": {"handled": "True"}}
+        ]
+    })
+}
+
+const URGENT: &str = "'urgent' in event.payload.text.lower()";
+
+fn fresh() -> (tempfile::TempDir, ControlledClock, Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    (dir, clock, engine)
+}
+
+fn started(submitted: NoteSubmitted) -> NoteRun {
+    match submitted {
+        NoteSubmitted::Started(run) => run,
+        other => panic!("not started: {other:?}"),
+    }
+}
+
+/// The run's committed path and its outputs, by name.
+fn route(engine: &Engine, run_id: &str) -> (Vec<String>, Vec<(String, Value)>) {
+    let detail = engine.run(run_id).unwrap().unwrap();
+    (
+        detail.path.into_iter().map(|s| s.node_id).collect(),
+        detail
+            .outputs
+            .into_iter()
+            .map(|o| (o.name, o.value))
+            .collect(),
+    )
+}
+
+fn owner_tasks(engine: &Engine) -> Vec<TaskItem> {
+    engine.tasks(&TaskQuery::default()).unwrap().items
+}
+
+// Given an approved workflow that branches on whether a note says « urgent »
+// When an urgent note and a routine note are sent
+// Then the urgent one runs the `then` arm alone: one owner task and urgent = true; the routine one
+//   runs the `else` arm alone: no task and urgent = false; both go on after the branch and write
+//   handled; each run's path shows the branch it took and the card sentence names both arms
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_runs_exactly_the_branch_its_condition_selects() {
+    let (_dir, _clock, engine) = fresh();
+    let Proposal::Proposed { card, .. } = engine
+        .propose_workflow(serde_json::to_vec(&triage_workflow("tri", URGENT)).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the branching workflow is refused");
+    };
+    let sentence = &card.change.as_ref().unwrap().sentence;
+    assert!(
+        sentence.contains("si ") && sentence.contains("sinon"),
+        "{sentence}"
+    );
+    engine
+        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .await
+        .unwrap();
+
+    let urgent = started(
+        engine
+            .run_owner_note("tri", "N-1", "URGENT : fuite d'eau")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(urgent.state.as_deref(), Some("succeeded"));
+    assert_eq!(urgent.task_ids.len(), 1);
+    let (path, outputs) = route(&engine, &urgent.run_id);
+    assert_eq!(path, ["triage", "urgent_task", "mark_urgent", "done"]);
+    assert_eq!(
+        outputs,
+        [
+            ("urgent".to_owned(), json!(true)),
+            ("handled".to_owned(), json!(true))
+        ]
+    );
+    let task = engine.task(&urgent.task_ids[0]).unwrap().unwrap();
+    assert_eq!(task.item.title, "URGENT : fuite d'eau");
+    assert_eq!(task.data, Some(json!({"reference": "N-1"})));
+
+    let routine = started(
+        engine
+            .run_owner_note("tri", "N-2", "Acheter du pain")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(routine.state.as_deref(), Some("succeeded"));
+    assert!(routine.task_ids.is_empty());
+    let (path, outputs) = route(&engine, &routine.run_id);
+    assert_eq!(path, ["triage", "mark_routine", "done"]);
+    assert_eq!(
+        outputs,
+        [
+            ("urgent".to_owned(), json!(false)),
+            ("handled".to_owned(), json!(true))
+        ]
+    );
+    assert_eq!(
+        owner_tasks(&engine).len(),
+        1,
+        "the else arm creates nothing"
+    );
+}
+
+// Given an approved workflow whose condition is valid but divides by zero for a one-character
+//   reference
+// When such a note is sent, then a note with a longer reference
+// Then the first run fails at the `if` step: nothing of either arm ran, no task, no output, and
+//   nothing after the branch; the second runs normally
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_condition_that_fails_at_run_time_fails_the_run_instead_of_reading_false() {
+    let (_dir, _clock, engine) = fresh();
+    let condition = "1 // (len(event.payload.reference) - 1) >= 0";
+    propose(&engine, &triage_workflow("tri", condition), true).await;
+    let failed = started(
+        engine
+            .run_owner_note("tri", "R", "urgent ou pas")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(failed.state.as_deref(), Some("failed"));
+    let detail = engine.run(&failed.run_id).unwrap().unwrap();
+    assert_eq!(detail.item.failure_cause.as_deref(), Some("failure"));
+    assert!(detail.path.is_empty(), "{:?}", detail.path);
+    assert!(detail.outputs.is_empty());
+    assert!(owner_tasks(&engine).is_empty());
+
+    let fine = started(
+        engine
+            .run_owner_note("tri", "R-2", "urgent ou pas")
+            .await
+            .unwrap(),
+    );
+    assert_eq!(fine.state.as_deref(), Some("succeeded"));
+    assert_eq!(route(&engine, &fine.run_id).0.len(), 4);
+}
+
+/// Admit an owner's note for `workflow` without driving its run.
+async fn admit(engine: &Engine, clock: &ControlledClock, workflow: &str, reference: &str) {
+    engine.install_owner_note().await.unwrap();
+    let bytes = crate::notes::event(
+        workflow,
+        reference,
+        "Urgent : rappeler",
+        "2026-12-09T09:00:00Z",
+    )
+    .unwrap();
+    let event = ParsedEvent::parse(&bytes).unwrap();
+    engine
+        .store
+        .admit_owner_note(event, workflow.to_owned(), Arc::new(clock.clone()))
+        .await
+        .unwrap();
+}
+
+/// Reopen the engine at `path` once the previous one has released it.
+async fn reopen(path: &Path, clock: &ControlledClock) -> Engine {
+    let mut reopened = Engine::open_with_clock(path, Arc::new(clock.clone()));
+    for _ in 0..100 {
+        if !matches!(reopened, Err(EngineError::InUse(_))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        reopened = Engine::open_with_clock(path, Arc::new(clock.clone()));
+    }
+    let engine = reopened.unwrap();
+    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    engine
+}
+
+// Given an approved branching workflow and an urgent note admitted, and a process that stops
+//   just before `stop_at` (after the branch was committed, or after the task was too)
+// When the engine restarts after the claim's lease expired
+// Then the run resumes in the committed branch, never evaluates the condition or creates the task
+//   again, goes on after the branch and succeeds: one task, each step once in the path
+async fn a_run_stopped_in_a_branch_resumes_there(stop_at: &'static str) {
+    let (dir, clock, engine) = fresh();
+    propose(&engine, &triage_workflow("tri", URGENT), true).await;
+    admit(&engine, &clock, "tri", "C-1").await;
+    let stop = move |_: &str, step: &str| step != stop_at;
+    assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
+    let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
+    assert_eq!(run.state, "running");
+    let before = owner_tasks(&engine).len();
+    assert_eq!(before, usize::from(stop_at == "done"));
+    engine.close();
+
+    clock.advance(Duration::from_secs(90));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    let (path, outputs) = route(&engine, &run.id);
+    assert_eq!(path, ["triage", "urgent_task", "mark_urgent", "done"]);
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(
+        engine.run(&run.id).unwrap().unwrap().item.state,
+        "succeeded"
+    );
+    assert_eq!(owner_tasks(&engine).len(), 1, "the task was created once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_stopped_after_its_branch_resumes_in_that_branch() {
+    a_run_stopped_in_a_branch_resumes_there("urgent_task").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_stopped_after_its_branch_task_resumes_without_a_second_task() {
+    a_run_stopped_in_a_branch_resumes_there("done").await;
+}
+
+// Given a fresh home
+// When a branching workflow puts its task in an arm while reading a kind without a server-built
+//   payload, nests a step the engine does not run, has a condition that is not a bool, or omits
+//   `else`
+// Then each is refused with its code before any card, and nothing is stored
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unsupported_branch_is_refused_before_any_card() {
+    let (_dir, _clock, engine) = fresh();
+    engine
+        .store
+        .execute_batch_for_test(
+            "INSERT INTO definition_version VALUES ('event_kind','demo.reading',1,'kind','{}');"
+                .into(),
+        )
+        .await;
+    engine.install_owner_note().await.unwrap();
+    // Valid in every other respect: the task reads nothing of the event.
+    let mut nested_task = triage_workflow("a", "True");
+    nested_task["subscribe"] = json!([{"event": "demo.reading@1"}]);
+    nested_task["steps"][0]["then"][0]["task"]["create"]["title"] = json!("'Relevé'");
+    nested_task["steps"][0]["then"][0]["task"]["create"]["data"] = json!({});
+    let mut nested_decide = triage_workflow("b", URGENT);
+    nested_decide["steps"][0]["else"] = json!([{"id": "d", "decide": {
+        "model": "m", "question": "q", "answers": {"unsure": []}}}]);
+    let not_bool = triage_workflow("c", "event.payload.text");
+    let mut no_else = triage_workflow("d", URGENT);
+    no_else["steps"][0].as_object_mut().unwrap().remove("else");
+    for (workflow, code) in [
+        (nested_task, "unsupported_task_source"),
+        (nested_decide, "unregistered_executor"),
+        (not_bool, "n0."),
+        (no_else, "schema"),
+    ] {
+        let Proposal::Invalid(errors) = engine
+            .propose_workflow(serde_json::to_vec(&workflow).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("{code}: accepted");
+        };
+        assert!(
+            errors.iter().any(|e| e.code.starts_with(code)),
+            "{code}: {errors:?}"
+        );
+    }
+    assert!(
+        engine
+            .workflows(&assistant_api::web::WorkflowQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}

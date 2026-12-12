@@ -397,3 +397,118 @@ fn a_projected_date_is_refused_with_its_remedy() {
     let date = errors.iter().find(|e| e.code == "task_data_type").unwrap();
     assert!(date.message.contains("str("), "{}", date.message);
 }
+
+fn branch_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
+    let mut ctx = task_context(schemas);
+    ctx.supported_kinds = &["output", "task", "if"];
+    ctx
+}
+
+const BRANCH_OUTPUTS: &str = r#"{"matched":{"type":"boolean"},"done":{"type":"boolean"}}"#;
+const INVOICE: &str = r#"[{"event":"invoice.received@1"}]"#;
+
+/// An `if` over the invoice reference: a task then `matched` in `then`, `matched` in `else`, and
+/// `done` after the branch.
+fn branch_steps(condition: &str, otherwise: &str) -> String {
+    format!(
+        r#"[{{"id":"check","if":{},"then":[
+             {{"id":"t","task":{{"create":{{"assignee":"owner","title":"event.payload.reference","category":"c","data":{{}}}}}}}},
+             {{"id":"yes","output":{{"matched":"True"}}}}],
+           "else":{otherwise}}},
+           {{"id":"after","output":{{"done":"True"}}}}]"#,
+        serde_json::to_string(condition).unwrap()
+    )
+}
+
+// Given an engine that runs `if`, `task` and `output` steps
+// When a workflow branches on an event condition, each arm writing `matched`, then continues
+// Then it validates; where the engine does not run `if` it is refused at the step
+#[test]
+fn an_if_step_with_two_arms_and_a_continuation_validates() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let good = document(
+        &branch_steps(
+            "event.payload.reference.startswith('F-')",
+            r#"[{"id":"no","output":{"matched":"False"}}]"#,
+        ),
+        BRANCH_OUTPUTS,
+        INVOICE,
+    );
+    assert_eq!(validate(&good, &branch_context(&schemas)), vec![]);
+    let errors = validate(&good, &task_context(&schemas));
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/if"),
+        "{errors:?}"
+    );
+}
+
+// Given the same branch
+// When the condition is not a bool, does not parse, reads an unknown field, an arm repeats an id,
+//   `then` is missing or empty, an output is written in one arm only, or written again after the
+//   branch where one arm wrote it
+// Then each is refused with its code at its path
+#[test]
+fn an_invalid_if_step_is_refused_at_its_path() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = branch_context(&schemas);
+    let no = r#"[{"id":"no","output":{"matched":"False"}}]"#;
+    let refused =
+        |steps: String, outputs: &str| validate(&document(&steps, outputs, INVOICE), &ctx);
+    let has = |errors: &[shape::Diagnostic], code: &str, path: &str| {
+        assert!(
+            errors.iter().any(|e| e.code == code && e.path == path),
+            "{code} at {path}: {errors:?}"
+        );
+    };
+    let text = refused(branch_steps("event.payload.reference", no), BRANCH_OUTPUTS);
+    assert!(
+        text.iter()
+            .any(|e| e.path == "/steps/0/if" && e.code.starts_with("n0.")),
+        "{text:?}"
+    );
+    let broken = refused(
+        branch_steps("event.payload.reference ==", no),
+        BRANCH_OUTPUTS,
+    );
+    assert!(broken.iter().any(|e| e.path == "/steps/0/if"), "{broken:?}");
+    let unknown = refused(branch_steps("event.payload.amount > 3", no), BRANCH_OUTPUTS);
+    assert!(
+        unknown.iter().any(|e| e.path == "/steps/0/if"),
+        "{unknown:?}"
+    );
+    has(
+        &refused(
+            branch_steps("True", r#"[{"id":"yes","output":{"matched":"False"}}]"#),
+            BRANCH_OUTPUTS,
+        ),
+        "duplicate_step_id",
+        "/steps/0/else/0/id",
+    );
+    has(
+        &refused(branch_steps("True", "[]"), BRANCH_OUTPUTS),
+        "output_not_on_every_route",
+        "/outputs/matched",
+    );
+    let written_twice = r#"[{"id":"check","if":"True","then":[{"id":"yes","output":{"matched":"True"}}],"else":[]},
+        {"id":"again","output":{"matched":"False"}}]"#;
+    has(
+        &refused(written_twice.into(), r#"{"matched":{"type":"boolean"}}"#),
+        "duplicate_output_write",
+        "/steps/1/output/matched",
+    );
+    for shape in [
+        r#"[{"id":"check","if":"True","else":[]}]"#,
+        r#"[{"id":"check","if":"True","then":[],"else":[]}]"#,
+        r#"[{"id":"check","if":"True","then":[{"id":"x","output":{"done":"True"}}]}]"#,
+    ] {
+        has(
+            &refused(shape.into(), r#"{"done":{"type":"boolean"}}"#),
+            "schema",
+            "/steps/0",
+        );
+    }
+}

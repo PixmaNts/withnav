@@ -3628,3 +3628,306 @@ async fn a_persona_remembers_what_the_owner_asks_in_its_conversation() {
     assert!(refused);
     host.personas.close().await;
 }
+
+/// A fake bot token: never in a message, a file or a request to the model.
+const BOT_TOKEN: &str = "123456:fake-bot-token-never-shown";
+const OWNER_ID: i64 = 4242;
+
+/// A local fake of the Bot API: `getUpdates` answers whatever `updates` holds, whatever the
+/// offset (the channel must skip what it handled), and every `sendMessage` text is kept.
+struct FakeBot {
+    server: MockServer,
+    updates: Arc<std::sync::Mutex<Vec<Value>>>,
+}
+
+impl FakeBot {
+    async fn start() -> Self {
+        let server = MockServer::start().await;
+        let updates: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+        let listed = Arc::clone(&updates);
+        Mock::given(method("POST"))
+            .respond_with(move |request: &wiremock::Request| {
+                if request.url.path().ends_with("/getUpdates") {
+                    let result = listed.lock().unwrap().clone();
+                    ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": result}))
+                } else {
+                    ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}))
+                }
+            })
+            .mount(&server)
+            .await;
+        Self { server, updates }
+    }
+
+    /// Replaces what `getUpdates` answers.
+    fn queue(&self, updates: Vec<Value>) {
+        *self.updates.lock().unwrap() = updates;
+    }
+
+    /// Every text sent to the chat, in order.
+    async fn sent(&self) -> Vec<String> {
+        self.server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path().ends_with("/sendMessage"))
+            .map(|r| {
+                let body: Value = serde_json::from_slice(&r.body).unwrap();
+                assert_eq!(body["chat_id"], OWNER_ID);
+                body["text"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    async fn requests(&self) -> usize {
+        self.server.received_requests().await.unwrap().len()
+    }
+}
+
+/// Update `id`: a message `text` from user `from` in chat `chat` of `kind`, sent now.
+fn update(id: i64, from: i64, chat: i64, kind: &str, text: &str) -> Value {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    json!({"update_id": id, "message": {"message_id": id, "date": now, "text": text,
+           "from": {"id": from, "is_bot": false, "first_name": "x"},
+           "chat": {"id": chat, "type": kind}}})
+}
+
+fn owners(id: i64, text: &str) -> Value {
+    update(id, OWNER_ID, OWNER_ID, "private", text)
+}
+
+use std::time::SystemTime;
+
+impl Host {
+    fn channel(&self, bot: &FakeBot) -> assistant::telegram::TelegramChannel {
+        self.personas
+            .telegram_at(Some(BOT_TOKEN.into()), &bot.server.uri(), Duration::ZERO)
+            .unwrap()
+            .expect("telegram.json opts in")
+    }
+
+    /// The model requests whose last user message is `text`.
+    async fn asked(&self, text: &str) -> usize {
+        support::model_requests(&self.provider)
+            .await
+            .iter()
+            .filter(|r| {
+                r["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|m| m["role"] == "user")
+                    .is_some_and(|m| m["content"].to_string().contains(text))
+            })
+            .count()
+    }
+
+    fn thread(&self) -> Option<String> {
+        let state: Value = serde_json::from_slice(
+            &std::fs::read(self.dirs.data_dir.join("telegram-state.json")).unwrap(),
+        )
+        .unwrap();
+        state["thread"].as_str().map(str::to_owned)
+    }
+}
+
+// Given a fake Bot API and a scripted model, and no telegram.json
+// When the host builds its Telegram channel, with a token and without
+// Then there is none and nothing is asked of the Bot API; with telegram.json but no token the
+//   channel is refused, and a malformed file or a chat other than the owner's private one too
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn telegram_is_off_unless_the_owner_opts_in() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    for token in [None, Some(BOT_TOKEN.to_owned())] {
+        let channel = host
+            .personas
+            .telegram_at(token, &bot.server.uri(), Duration::ZERO)
+            .unwrap();
+        assert!(channel.is_none());
+    }
+    assert_eq!(bot.requests().await, 0);
+    let file = host.dirs.config_dir.join("telegram.json");
+    std::fs::write(
+        &file,
+        json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}).to_string(),
+    )
+    .unwrap();
+    let refused = host
+        .personas
+        .telegram_at(None, &bot.server.uri(), Duration::ZERO)
+        .unwrap_err();
+    assert!(
+        refused.contains("ASSISTANT_TELEGRAM_BOT_TOKEN"),
+        "{refused}"
+    );
+    for bad in [
+        json!({"owner_user_id": OWNER_ID, "chat_id": -100}),
+        json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID, "token": BOT_TOKEN}),
+        json!({"owner_user_id": 0, "chat_id": 0}),
+    ] {
+        std::fs::write(&file, bad.to_string()).unwrap();
+        let error = host
+            .personas
+            .telegram_at(Some(BOT_TOKEN.into()), &bot.server.uri(), Duration::ZERO)
+            .unwrap_err();
+        assert!(!error.contains(BOT_TOKEN), "{error}");
+    }
+    assert_eq!(bot.requests().await, 0);
+    host.personas.close().await;
+}
+
+// Given telegram.json naming the owner's private chat, a fake Bot API holding a message that
+//   waited before the first start, and a scripted model
+// When the channel polls: the backlog; then messages from another user, a group, a forwarded
+//   message, a bot and the owner; the same updates again; after a host restart; /new; and a
+//   message the Coordinator answers with a call that waits on the owner's card, then "oui"
+// Then the backlog is skipped; only the owner's message reaches the Coordinator and only it is
+//   answered; nothing is handled twice, across the restart too, where the thread goes on; /new
+//   closes the thread, which the web app lists and continues, and the next message starts
+//   another; the card is never answered from Telegram and "oui" is not delivered; the token is
+//   in no message, state file or model request
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_talks_to_the_coordinator_from_telegram() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    std::fs::write(
+        host.dirs.config_dir.join("telegram.json"),
+        json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}).to_string(),
+    )
+    .unwrap();
+    bot.queue(vec![owners(1, "Vieux message")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 0);
+    assert_eq!(host.asked("Vieux message").await, 0);
+    assert!(bot.sent().await.is_empty());
+
+    let mut forwarded = owners(5, "Transféré");
+    forwarded["message"]["forward_date"] = json!(1);
+    let mut robot = owners(6, "Robot");
+    robot["message"]["from"]["is_bot"] = json!(true);
+    let batch = vec![
+        owners(1, "Vieux message"),
+        update(3, 999, 999, "private", "Intrus"),
+        update(4, OWNER_ID, -500, "group", "Groupe"),
+        forwarded,
+        robot,
+        owners(7, "Bonjour Telegram"),
+    ];
+    bot.queue(batch.clone());
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    for ignored in ["Vieux message", "Intrus", "Groupe", "Transféré", "Robot"] {
+        assert_eq!(host.asked(ignored).await, 0, "{ignored}");
+    }
+    assert_eq!(host.asked("Bonjour Telegram").await, 1);
+    assert_eq!(bot.sent().await, ["done"]);
+    let thread = host.thread().expect("a thread");
+    assert_eq!(
+        host.channel(&bot).poll_once().await.unwrap(),
+        0,
+        "handled once"
+    );
+
+    let host = host.restart().await;
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 0);
+    bot.queue(vec![owners(8, "Encore moi")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    assert_eq!(
+        host.thread().as_deref(),
+        Some(thread.as_str()),
+        "the thread goes on"
+    );
+    assert_eq!(bot.sent().await.len(), 2);
+
+    let mut old = owners(9, "Message en retard");
+    old["message"]["date"] = json!(old["message"]["date"].as_u64().unwrap() - 3600);
+    bot.queue(vec![old]);
+    assert_eq!(
+        host.channel(&bot).poll_once().await.unwrap(),
+        0,
+        "a stale message waits no answer"
+    );
+    assert_eq!(host.asked("Message en retard").await, 0);
+    bot.queue(vec![owners(13, "/new")]);
+    host.channel(&bot).poll_once().await.unwrap();
+    assert_eq!(host.thread(), None);
+    assert!(
+        bot.sent()
+            .await
+            .last()
+            .unwrap()
+            .starts_with("Conversation closed")
+    );
+    let listed = json_body(
+        host.read("/api/v1/personas/coordinator/conversations")
+            .await,
+    )
+    .await;
+    assert!(listed.to_string().contains(&thread), "{listed}");
+    // The web app resumes it, as any stopped conversation, and continues it.
+    let resumed = host
+        .owner(
+            "POST",
+            "/api/v1/personas/coordinator/conversations",
+            &json!({"resume": thread}),
+        )
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    let web = host
+        .turn_all("coordinator", &thread, "Suite dans le web")
+        .await;
+    assert!(!web.is_empty());
+    bot.queue(vec![owners(14, "Nouveau départ")]);
+    host.channel(&bot).poll_once().await.unwrap();
+    let fresh = host.thread().unwrap();
+    assert_ne!(fresh, thread);
+
+    bot.queue(vec![owners(15, "call tasks_read {}")]);
+    host.channel(&bot).poll_once().await.unwrap();
+    let waiting = bot.sent().await.last().unwrap().clone();
+    assert!(
+        waiting.contains("Waiting for your approval of tasks_read"),
+        "{waiting}"
+    );
+    bot.queue(vec![owners(16, "oui")]);
+    host.channel(&bot).poll_once().await.unwrap();
+    assert!(
+        bot.sent()
+            .await
+            .last()
+            .unwrap()
+            .starts_with("Not delivered")
+    );
+    assert_eq!(host.asked("oui").await, 0);
+    let found = host
+        .personas
+        .roster()
+        .persona("coordinator")
+        .cloned()
+        .unwrap();
+    let summary = host
+        .personas
+        .service(&found)
+        .unwrap()
+        .session_summary(fresh.parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        summary.actor_state, "waiting",
+        "the card still waits for the owner"
+    );
+
+    let state = std::fs::read_to_string(host.dirs.data_dir.join("telegram-state.json")).unwrap();
+    assert!(!state.contains(BOT_TOKEN), "{state}");
+    for text in bot.sent().await {
+        assert!(!text.contains(BOT_TOKEN));
+    }
+    for request in host.provider.received_requests().await.unwrap() {
+        assert!(!String::from_utf8_lossy(&request.body).contains("fake-bot-token"));
+    }
+    host.personas.close().await;
+}

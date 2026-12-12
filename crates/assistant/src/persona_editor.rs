@@ -1196,7 +1196,7 @@ fn digest(bytes: &[u8]) -> String {
 
 /// Replaces `file` with `bytes` through a private sibling renamed over it: a reader sees the
 /// old file or the new one, never a part, and a failure leaves the old one.
-fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_staged(file, bytes, false)
 }
 

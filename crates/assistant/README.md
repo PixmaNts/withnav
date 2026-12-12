@@ -21,6 +21,8 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's two; `python` with `bash`), rewritten at each start. |
 | `personas/<persona>/` (`~/.assistant/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
+| `config/telegram.json` | Optional: opts the owner's private Telegram chat with the Coordinator in (see Telegram). |
+| `data/telegram-state.json` | The Telegram channel's next update and active thread; never the bot token. |
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
@@ -406,8 +408,39 @@ assignments, `default_agent`, which each roster names as an alias of the persona
 `config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
 `assistant` agent's.
 
-The owner's words reach a persona through the web host's conversations only: the work.db
-message queue, its web Ask and its Telegram topics were removed with the proof-of-concept loop.
+The owner's words reach a persona through the web host's conversations, and the Coordinator also
+through the owner's private Telegram chat when opted in (below). The work.db message queue, its
+web Ask and its Telegram topics were removed with the proof-of-concept loop.
+
+## Telegram
+
+Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram. To turn
+it on, write the owner's numeric Telegram user id, which is also the private chat's id:
+
+```json
+{"owner_user_id": 123456789, "chat_id": 123456789}
+```
+
+and start `serve` with the bot token in `ASSISTANT_TELEGRAM_BOT_TOKEN` (never in a file; `serve`
+refuses to start with the file and no token). Nothing else may be in the file. While `serve`
+runs, it long-polls the Bot API and answers in that chat only: a message counts when it comes
+from that user, in that private chat, written by a person (not a bot, not forwarded, not through
+a bot); every other message, group or user is ignored without an answer. Text only.
+
+The owner's message goes to the Coordinator exactly as from the web app (same service, grants,
+permission flow and owner source). Telegram keeps one active conversation of its own, started by
+its first message and continued by the next ones, across restarts. `/new` stops it and starts
+afresh at the next message: the stopped one stays in the web app's conversation list, where it
+can be resumed and continued, never again from Telegram. The active one is listed in the web app
+too. While it waits on a permission card or a question, or still runs, a Telegram message is not
+delivered (the chat says so): answer the card in the web app; no Telegram text answers a card.
+A turn not done within 5 minutes is said to be still working, its answer then in the web app.
+Long answers come in parts of at most 4000 characters.
+
+Each update is marked read in `data/telegram-state.json` before it is handled, so none is
+handled twice, a restart included; the first start skips what waited before it, and a message
+older than 10 minutes when read is not answered. The token is never written, logged or put in an
+error message. No voice, attachment, notification or inline button yet.
 
 ## Mail connectors
 

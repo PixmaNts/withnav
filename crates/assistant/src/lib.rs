@@ -37,6 +37,7 @@ pub mod persona_mcp;
 pub mod persona_memory;
 pub mod personas;
 pub mod profile;
+pub mod telegram;
 pub mod web;
 
 pub use dirs::AssistantDirs;

@@ -54,7 +54,8 @@ pub struct OwnerText(String);
 
 impl OwnerText {
     /// Only after the channel authenticated the owner: the web host's Owner class (paired
-    /// cookie, CSRF header, allowed Origin).
+    /// cookie, CSRF header, allowed Origin), or the owner's own message in the configured
+    /// private Telegram chat ([`crate::telegram`]).
     pub(crate) fn authenticated(text: impl Into<String>) -> Self {
         Self(text.into())
     }
@@ -347,6 +348,16 @@ impl PersonaHost {
             service.replace_composition(core.composition(&live, persona));
         }
         Ok(Self { core })
+    }
+
+    /// What the host and its channels share.
+    pub(crate) fn core(&self) -> &Arc<HostCore> {
+        &self.core
+    }
+
+    /// The host over `core`, for a channel that holds it weakly between its turns.
+    pub(crate) fn from_core(core: Arc<HostCore>) -> Self {
+        Self { core }
     }
 
     pub fn service(&self, persona: impl std::borrow::Borrow<Persona>) -> Option<&Service> {

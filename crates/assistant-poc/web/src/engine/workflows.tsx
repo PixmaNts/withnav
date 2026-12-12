@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react"
-import { ArrowClockwiseIcon, ArrowLeftIcon, ArrowRightIcon, CaretRightIcon, CloudSlashIcon, FlowArrowIcon, LightningIcon } from "@phosphor-icons/react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { ArrowClockwiseIcon, ArrowRightIcon, CaretRightIcon, ChatCircleIcon, CloudSlashIcon, FlowArrowIcon, LightningIcon, MinusIcon, PlusIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
@@ -7,11 +7,14 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
-import { Loading, Observed, Pill } from "../ui"
+import { Facts, Loading, Observed, Pill } from "../ui"
 import {
-  EngineError, INVOICE_KIND, getRun, getWorkflow, listWorkflows, recentRuns, submitDemoInvoice,
-  type EngineCard, type InvoiceResult, type RunDetail, type RunItem, type WorkflowDetail, type WorkflowItem,
+  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, listWorkflows, recentRuns, submitDemoInvoice,
+  type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
+import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, WorkflowCanvas } from "./workflow-canvas"
+import { definitionSteps, layoutGraph, objectValue, portsOf, runTrace, type ObjectValue, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import "./workflows.css"
 
 type Load<T> = { status: "loading" } | { status: "ready"; data: T } | { status: "error"; error: string }
 
@@ -23,17 +26,24 @@ const HISTORY_RUNS = 20
 /** Read `load` once, and again on `read`; a 401 means this browser is no longer paired. */
 function useRead<T>(load: () => Promise<T>, onSignedOut: () => void) {
   const [state, setState] = useState<Load<T>>({ status: "loading" })
+  const request = useRef(0)
   // `quiet` keeps what is shown until the new read arrives.
   const read = useCallback(async (quiet = false) => {
+    const sequence = ++request.current
     if (!quiet) setState({ status: "loading" })
     try {
-      setState({ status: "ready", data: await load() })
+      const data = await load()
+      if (sequence === request.current) setState({ status: "ready", data })
     } catch (e) {
+      if (sequence !== request.current) return
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       setState({ status: "error", error: describe(e) })
     }
   }, [load, onSignedOut])
-  useEffect(() => { void read() }, [read])
+  useEffect(() => {
+    void read()
+    return () => { request.current += 1 }
+  }, [read])
   return [state, read] as const
 }
 
@@ -47,85 +57,104 @@ function Failed({ error, retry }: { error: string; retry: () => void }) {
   )
 }
 
-/**
- * Workflows: the engine's workflows as a short overview (`#workflows`), each opening its own page (`#workflows/<id>`)
- * with what it does, its graph, its runs and, for one taking sample invoices, the form to send one. Nothing here
- * edits a workflow; a new one is proposed by the Coordinator and activated by the owner's card.
- */
 export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => void; cards: EngineCard[] }) {
   const id = useHashArg()
-  if (id) return <WorkflowPage key={id} id={id} onSignedOut={onSignedOut} />
-  return <WorkflowList onSignedOut={onSignedOut} cards={cards} />
+  const [load, retry] = useRead(listWorkflows, onSignedOut)
+  const all = load.status === "ready" ? load.data : []
+  const selected = id || (all.find((w) => w.state === "enabled") ?? all[0])?.id
+  const container = useRef<HTMLDivElement>(null)
+  const [wide, setWide] = useState(true)
+  useLayoutEffect(() => {
+    const el = container.current
+    if (!el) return
+    const resize = () => setWide(getComputedStyle(el).getPropertyValue("--wf-wide").trim() === "1")
+    resize()
+    if (typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver(resize)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+  return (
+    <div className="wf-shell" data-screen="workflows">
+      <div ref={container} className="wf-layout">
+        <div className="wf-rail">
+          {wide ? <WorkflowList load={load} retry={retry} cards={cards} selected={selected} /> : <details className="wf-roster-narrow" open={!selected}>
+            <summary>Workflows{all.length > 0 && <span className="ml-2 num text-muted-foreground">{all.length}</span>}</summary>
+            <WorkflowList load={load} retry={retry} cards={cards} selected={selected} onNavigate={(e) => { e.currentTarget.closest("details")?.removeAttribute("open") }} />
+          </details>}
+        </div>
+        {selected ? <WorkflowPage key={selected} id={selected} wide={wide} onSignedOut={onSignedOut} /> : (
+          <section className="wf-empty">
+            <h1 className="font-heading text-title font-semibold">Workflows</h1>
+            {load.status === "loading" ? <Loading rows={2} label="Lecture des workflows" />
+              : load.status === "error" ? <Failed error={load.error} retry={() => void retry()} />
+                : <Empty className="border bg-card">
+                  <EmptyHeader><EmptyMedia variant="icon"><FlowArrowIcon /></EmptyMedia><EmptyTitle>Aucun workflow</EmptyTitle>
+                    <EmptyDescription>Demandez-en un au Coordinateur : il vous le proposera comme une carte à approuver.</EmptyDescription>
+                  </EmptyHeader>
+                </Empty>}
+          </section>
+        )}
+      </div>
+    </div>
+  )
 }
 
 const WORKFLOW_STATE: Record<string, string> = { enabled: "Actif", disabled: "Désactivé", invalid: "Invalide" }
 const STATE_TONE = (s: string) => (s === "enabled" ? "ok" : s === "invalid" ? "bad" : "warn")
-const GROUPS: [string, string, string][] = [
-  ["enabled", "Actifs", "ils tournent quand leur événement arrive"],
-  ["invalid", "Invalides", "trois échecs de suite : ils ne tournent plus"],
-  ["disabled", "Désactivés", "ils ne tournent pas"],
-]
+const GROUPS: [string, string][] = [["invalid", "À vérifier"], ["enabled", "Actifs"], ["disabled", "Désactivés"]]
+const workflowHref = (id: string) => `#workflows/${encodeURIComponent(id)}`
+const coordinatorHref = (id: string) => `#conversation/coordinator?workflow=${encodeURIComponent(id)}`
 
 /** What starts a workflow, from its subscriptions. */
-const triggerFr = (w: WorkflowItem) =>
-  w.subscriptions.length === 0 ? "Aucun déclencheur : il ne tourne jamais seul"
-    : `Quand ${w.subscriptions.map((s) => `${s.kind}@${s.version}`).join(" ou ")} arrive`
+const triggerFr = (w: WorkflowItem) => w.subscriptions.length === 0 ? "Aucun événement abonné"
+  : w.subscriptions.map((s) => `${s.kind}@${s.version}`).join(" · ")
 
 const takesInvoices = (w: WorkflowItem) =>
   w.state === "enabled" && w.subscriptions.some((s) => s.kind === INVOICE_KIND.kind && s.version === INVOICE_KIND.version)
 
-function WorkflowList({ onSignedOut, cards }: { onSignedOut: () => void; cards: EngineCard[] }) {
-  const [load, retry] = useRead(listWorkflows, onSignedOut)
+function WorkflowList({ load, retry, cards, selected, onNavigate }: {
+  load: Load<WorkflowItem[]>; retry: () => Promise<void>; cards: EngineCard[]; selected?: string
+  onNavigate?: React.MouseEventHandler<HTMLAnchorElement>
+}) {
   const proposals = cards.filter((c) => c.state === "pending" && c.change?.target_kind === "workflow")
   return (
-    <div className="@container mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 @3xl:p-6 @5xl:p-8">
-      <header className="flex flex-col gap-1">
-        <h1 className="m-0 font-heading text-title font-semibold tracking-tight">Workflows</h1>
-        <p className="m-0 text-muted-foreground">Les accords qui reviennent : ce qui se passe, quand, et avec quels droits. Ils se lisent ici dans leur version active ; un nouveau se propose au Coordinateur dans Conversation et ne s’active qu’avec votre accord.</p>
-      </header>
-      {proposals.length > 0 && (
-        <section aria-labelledby="wf-proposed" className="flex flex-col gap-2">
-          <h2 id="wf-proposed" className="m-0 flex items-baseline gap-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Proposés, en attente de votre accord<span className="num">{proposals.length}</span></h2>
-          <ul className="m-0 list-none divide-y overflow-hidden rounded-xl border bg-card p-0">
-            {proposals.map((c) => (
-              <li key={c.id}>
-                <a href="#aujourdhui" data-card-id={c.id} className="flex items-center gap-3 px-3.5 py-2.5 text-foreground no-underline hover:bg-foreground/4">
-                  <span className="min-w-0 flex-1"><span className="block font-mono font-medium">{c.change!.target_id}</span><span className="block text-meta text-muted-foreground [overflow-wrap:anywhere]">{c.change!.sentence}</span></span>
-                  <span className="text-meta text-info">Décider dans Aujourd’hui</span>
-                </a>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {load.status === "loading" ? <Loading rows={2} label="Lecture des workflows" />
-        : load.status === "error" ? <Failed error={load.error} retry={() => void retry()} />
-          : load.data.length === 0 ? (
-            <Empty className="border">
-              <EmptyHeader>
-                <EmptyMedia variant="icon"><FlowArrowIcon /></EmptyMedia>
-                <EmptyTitle>Aucun workflow</EmptyTitle>
-                <EmptyDescription>Le moteur n’a encore aucun workflow. Demandez-en un au Coordinateur : il vous le proposera comme une carte à approuver.</EmptyDescription>
-              </EmptyHeader>
-            </Empty>
-          ) : (
-            [...GROUPS, ...[...new Set(load.data.map((w) => w.state))].filter((s) => !GROUPS.some(([g]) => g === s)).map((s) => [s, s, ""] as [string, string, string])]
-              .map(([state, label, aside]) => {
-                const rows = load.data.filter((w) => w.state === state)
-                if (rows.length === 0) return null
-                return (
-                  <section key={state} aria-labelledby={`wf-${state}`} className="flex flex-col gap-2">
-                    <h2 id={`wf-${state}`} className="m-0 flex flex-wrap items-baseline gap-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">
-                      {label}<span className="num">{rows.length}</span>{aside && <span className="ml-auto text-meta font-normal tracking-normal normal-case">{aside}</span>}
-                    </h2>
-                    <ul aria-label={`Workflows ${label.toLowerCase()}`} className="m-0 list-none divide-y overflow-hidden rounded-xl border bg-card p-0">
-                      {rows.map((w) => <li key={w.id}><WorkflowRow workflow={w} onSignedOut={onSignedOut} /></li>)}
-                    </ul>
-                  </section>
-                )
-              })
-          )}
-    </div>
+    <nav className="wf-roster" aria-label="Liste des workflows">
+      <a className="wf-new" href="#conversation/coordinator"><PlusIcon aria-hidden className="size-3.5" />Nouveau workflow</a>
+      {load.status === "loading" && <p className="wf-cap">Lecture des workflows…</p>}
+      {load.status === "error" && selected && <Failed error={load.error} retry={() => void retry()} />}
+      {load.status === "ready" && [...GROUPS, ...[...new Set(load.data.map((w) => w.state))]
+        .filter((s) => !GROUPS.some(([g]) => g === s)).map((s): [string, string] => [s, s])].map(([state, label]) => {
+          const rows = load.data.filter((w) => w.state === state)
+          if (rows.length === 0) return null
+          return (
+            <section key={state}>
+              <h2 className="wf-cap">{label}<span className="ml-auto num">{rows.length}</span></h2>
+              <ul aria-label={`Workflows ${label.toLowerCase()}`} className="m-0 list-none p-0">
+                {rows.map((w) => <li key={w.id}>
+                  <a href={workflowHref(w.id)} data-workflow-id={w.id} aria-current={w.id === selected ? "page" : undefined} onClick={onNavigate} className="wf-row">
+                    <span className="truncate font-mono text-[10.5px] text-muted-foreground" title={triggerFr(w)}>{triggerFr(w)}</span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", w.state === "enabled" ? "bg-ok" : w.state === "invalid" ? "bg-destructive" : "bg-muted-foreground/50")} />
+                      <span className="min-w-0 flex-1 truncate font-medium" title={w.id}>{w.id}</span>
+                      {w.persona && <PersonaMark persona={w.persona} dotOnly />}
+                    </span>
+                  </a>
+                </li>)}
+              </ul>
+            </section>
+          )
+        })}
+      {proposals.length > 0 && <section>
+        <h2 className="wf-cap">À approuver<span className="ml-auto num">{proposals.length}</span></h2>
+        <ul className="m-0 list-none p-0">{proposals.map((c) => <li key={c.id}>
+          <a href="#aujourdhui" data-card-id={c.id} className="wf-row">
+            <span className="truncate font-medium" title={c.change!.target_id}>{c.change!.target_id}</span>
+            <span className="line-clamp-2 text-muted-foreground">{c.change!.sentence}</span><span className="text-xs text-info">Décider dans Aujourd’hui</span>
+          </a>
+        </li>)}</ul>
+      </section>}
+    </nav>
   )
 }
 
@@ -141,116 +170,171 @@ const dateFr = (iso: string | undefined) => {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
 }
 
-/** One workflow in the overview: its name, version, trigger, sentence and last run; it opens the workflow's page. */
-function WorkflowRow({ workflow: w, onSignedOut }: { workflow: WorkflowItem; onSignedOut: () => void }) {
-  const [last, setLast] = useState<RunItem | null | undefined>(undefined)
-  useEffect(() => {
-    let live = true
-    recentRuns(w.id, 1).then((r) => { if (live) setLast(r.runs[0] ?? null) }, (e) => {
-      if (e instanceof EngineError && e.status === 401) onSignedOut()
-    })
-    return () => { live = false }
-  }, [w.id, onSignedOut])
-  return (
-    <a href={`#workflows/${encodeURIComponent(w.id)}`} data-workflow-id={w.id} aria-label={`${w.id} — ${WORKFLOW_STATE[w.state] ?? w.state}`}
-      className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-3 text-foreground no-underline hover:bg-foreground/4 focus-visible:bg-foreground/4">
-      <span className="flex min-w-0 flex-[2_1_16rem] flex-col gap-0.5">
-        <span className="flex items-center gap-2">
-          <span aria-hidden className={cn("size-2 shrink-0 rounded-full", w.state === "enabled" ? "bg-ok" : w.state === "invalid" ? "bg-destructive" : "bg-muted-foreground/50")} />
-          <span className="min-w-0 font-mono font-medium [overflow-wrap:anywhere]">{w.id}</span>
-          {w.active_version !== undefined && <span className="font-mono text-[11px] text-muted-foreground">v{w.active_version}</span>}
-        </span>
-        <span className="pl-4 text-meta text-muted-foreground [overflow-wrap:anywhere]">{triggerFr(w)}</span>
-      </span>
-      <span className="min-w-0 flex-[2_1_14rem] text-meta [overflow-wrap:anywhere] line-clamp-2">{w.sentence ?? <span className="text-muted-foreground">Phrase indisponible</span>}</span>
-      <span className="flex flex-[1_1_9rem] items-center justify-end gap-2 text-meta text-muted-foreground @max-[40rem]:justify-start">
-        {last === undefined ? "…" : last === null ? "Aucune exécution" : <><Pill tone={runTone(last.state)}>{RUN_STATE[last.state] ?? last.state}</Pill>{dateFr(last.finished_at ?? last.occurred_at)}</>}
-      </span>
-      <CaretRightIcon aria-hidden className="size-4 text-muted-foreground @max-[40rem]:hidden" />
-    </a>
-  )
+type Tab = "canvas" | "steps" | "runs" | "file"
+const INITIAL_ZOOM = 0.85
+const runLabel = (run: RunItem) => `${RUN_STATE[run.state] ?? run.state}${run.occurred_at ? ` · ${dateFr(run.occurred_at)}` : ` · ${run.id}`}`
+const unavailable = (w: WorkflowDetail) => w.active_version === undefined ? "Aucune version active : rien à lire." : "La définition de la version active est illisible : rien à montrer."
+
+function WorkflowPage({ id, wide, onSignedOut }: { id: string; wide: boolean; onSignedOut: () => void }) {
+  const loadOne = useCallback(() => getWorkflow(id), [id])
+  const [load, read] = useRead(loadOne, onSignedOut)
+  useEffect(() => { document.getElementById("contenu")?.scrollTo?.({ top: 0 }) }, [id])
+  if (load.status === "loading") return <section className="wf-empty"><Loading rows={3} label="Lecture du workflow" /></section>
+  if (load.status === "error") return <section className="wf-empty"><Failed error={load.error} retry={() => void read()} /></section>
+  if (!load.data) return <section className="wf-empty"><p role="alert" className="m-0">Le moteur n’a pas de workflow « {id} ».</p></section>
+  return <WorkflowStudio workflow={load.data} wide={wide} onSignedOut={onSignedOut} refresh={() => void read(true)} />
 }
 
-type Tab = "workflow" | "runs"
-
-/** One workflow's page: what it does and its graph, its runs, and the sample invoice form when it takes them. */
-function WorkflowPage({ id, onSignedOut }: { id: string; onSignedOut: () => void }) {
-  const loadOne = useCallback(() => getWorkflow(id), [id])
-  const [load, retry] = useRead(loadOne, onSignedOut)
-  const [tab, setTab] = useState<Tab>("workflow")
-  // Bumped after a sample invoice is sent, so the runs are read again.
-  const [runsRevision, setRunsRevision] = useState(0)
-  useEffect(() => { document.getElementById("contenu")?.scrollTo?.({ top: 0 }) }, [id])
-  const back = <a href="#workflows" data-action="workflow-back" className="inline-flex min-h-9 items-center gap-1.5 self-start rounded-md px-1.5 text-muted-foreground no-underline hover:bg-muted hover:text-foreground"><ArrowLeftIcon aria-hidden />Workflows</a>
-  if (load.status === "loading") return <div className="mx-auto w-full max-w-5xl p-4 @3xl:p-6">{back}<Loading rows={3} label="Lecture du workflow" /></div>
-  if (load.status === "error") return <div className="mx-auto flex w-full max-w-5xl flex-col gap-3 p-4 @3xl:p-6">{back}<Failed error={load.error} retry={() => void retry()} /></div>
-  const w = load.data
-  if (!w) return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-3 p-4 @3xl:p-6">
-      {back}
-      <p role="alert" className="m-0 rounded-xl border border-dashed p-4 text-muted-foreground">Le moteur n’a pas de workflow « {id} ».</p>
-    </div>
-  )
+function WorkflowStudio({ workflow: w, wide, onSignedOut, refresh }: { workflow: WorkflowDetail; wide: boolean; onSignedOut: () => void; refresh: () => void }) {
+  const [view, setView] = useState<Tab>()
+  const tab = view ?? (wide ? "canvas" : "steps")
+  const [zoom, setZoom] = useState(INITIAL_ZOOM)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [runId, setRunId] = useState("")
+  const canvas = useRef<HTMLDivElement>(null)
+  const inspector = useRef<HTMLElement>(null)
+  const lastStepFocus = useRef<HTMLElement>(null)
+  const loadRuns = useCallback(() => recentRuns(w.id, HISTORY_RUNS), [w.id])
+  const loadRun = useCallback(() => runId ? getRun(runId) : Promise.resolve(null), [runId])
+  const loadDefinition = useCallback(() => w.active_version === undefined ? Promise.resolve(null) : getWorkflowDefinition(w.id), [w.id, w.active_version])
+  const [history, readHistory] = useRead(loadRuns, onSignedOut)
+  const [detail, readRun] = useRead(loadRun, onSignedOut)
+  const [definitionLoad, readDefinition] = useRead(loadDefinition, onSignedOut)
+  const run = detail.status === "ready" && detail.data?.id === runId ? detail.data : undefined
+  const trace = runTrace(w.graph, w, run)
+  const definitionInfo = definitionLoad.status === "ready" && definitionLoad.data?.version === w.active_version ? definitionLoad.data : null
+  const definition = definitionInfo?.definition
+  const steps = useMemo(() => definitionSteps(definition), [definition])
+  const persona = w.persona ?? definitionInfo?.persona
+  const latestRun = history.status === "ready" ? history.data.runs[0] : undefined
+  const clearSelection = () => {
+    setSelected(null)
+    if (!wide) lastStepFocus.current?.focus()
+  }
+  const selectNode = (id: string, toggle = true) => {
+    setSelected((current) => toggle && id === current ? null : id)
+    if (toggle && !wide) {
+      if (document.activeElement instanceof HTMLElement) lastStepFocus.current = document.activeElement
+      inspector.current?.focus()
+    }
+    else if (!toggle && tab === "canvas") {
+      const card = [...(canvas.current?.querySelectorAll<HTMLButtonElement>("[data-node-id]") ?? [])].find((element) => element.dataset.nodeId === id)
+      card?.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+    }
+  }
+  const changeZoom = (delta: number) => setZoom((n) => Math.round(Math.max(.05, Math.min(1.5, n + delta)) * 100) / 100)
+  const fit = () => {
+    if (!w.graph || !canvas.current || canvas.current.clientWidth <= 4 || canvas.current.clientHeight <= 4) return
+    const { width, height } = layoutGraph(w.graph, steps)
+    setZoom(Math.min(1, (canvas.current.clientWidth - 4) / width, (canvas.current.clientHeight - 4) / height))
+    canvas.current.scrollTo?.({ top: 0, left: 0 })
+  }
   const invoices = takesInvoices(w)
   return (
-    <article aria-labelledby="wf-title" data-workflow-id={w.id} className="@container mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 @3xl:p-6">
-      {back}
-      <header className="flex flex-col gap-1.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 id="wf-title" className="m-0 font-mono text-title font-semibold tracking-tight [overflow-wrap:anywhere]">{w.id}</h1>
-          <Pill tone={STATE_TONE(w.state)}>{WORKFLOW_STATE[w.state] ?? w.state}</Pill>
-          {w.active_version !== undefined && <Pill>version {w.active_version}</Pill>}
-        </div>
-        <p className="m-0 flex items-center gap-1.5 text-meta text-muted-foreground"><LightningIcon aria-hidden className="size-3.5" />{triggerFr(w)}</p>
-        {w.state === "enabled" && <p className="m-0 text-meta text-muted-foreground">{invoices ? "Activé : il tourne à chaque facture d’exemple envoyée ci-dessous." : "Activé, aucune exécution automatique pour l’instant."}</p>}
-        {w.failure_streak > 0 && <p className="m-0 text-meta text-destructive">{w.failure_streak} échec(s) consécutif(s) ; au troisième, le workflow est invalidé.</p>}
-      </header>
-      <div className="grid items-start gap-5 @4xl:grid-cols-[minmax(0,1fr)_20rem]">
-        <Tabs value={tab} onValueChange={(v) => { if (v === "workflow" || v === "runs") setTab(v) }} className="min-w-0 gap-3">
-          <TabsList aria-label="Vue du workflow">
-            <TabsTrigger value="workflow" data-action="workflow-tab">Workflow</TabsTrigger>
-            <TabsTrigger value="runs" data-action="runs-tab">Exécutions</TabsTrigger>
-          </TabsList>
-          <TabsContent value="workflow" className="flex flex-col gap-3">
-            {w.sentence ? <p className="m-0 text-lead [overflow-wrap:anywhere]">{w.sentence}</p>
-              : w.active_version === undefined ? <p className="m-0 text-muted-foreground">Aucune version active : rien à lire.</p>
-                : <p className="m-0 text-destructive">La définition de la version active est illisible : rien à montrer.</p>}
-            {w.graph && <Graph id={w.id} graph={w.graph} />}
-            {w.outputs.length > 0 && <p className="m-0 text-meta text-muted-foreground">Sorties déclarées : {w.outputs.map((o) => `${o.name} (${o.type})`).join(", ")}</p>}
+    <>
+      <article aria-labelledby="wf-title" data-workflow-detail={w.id} className="wf-main">
+        <header className="wf-head">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h1 id="wf-title" className="m-0 font-heading text-[20px] font-semibold leading-tight tracking-tight [overflow-wrap:anywhere]">{w.id}</h1>
+              <Pill tone={STATE_TONE(w.state)}>{WORKFLOW_STATE[w.state] ?? w.state}</Pill>
+              {w.active_version !== undefined && <Pill className="font-mono">v{w.active_version}</Pill>}
+              {persona && <span className="inline-flex text-meta text-muted-foreground"><PersonaMark persona={persona} /></span>}
+            </div>
+            <p className="mt-1 mb-0 flex items-center gap-1.5 text-meta text-muted-foreground [overflow-wrap:anywhere]"><LightningIcon aria-hidden className="size-3.5 shrink-0" />{triggerFr(w)}</p>
+            {w.failure_streak > 0 && <p className="m-0 text-meta text-destructive">{w.failure_streak} échec(s) consécutif(s) ; au troisième, le workflow est invalidé.</p>}
+          </div>
+          <ChangeLink id={w.id} />
+        </header>
+        <Tabs value={tab} onValueChange={(v) => setView(v as Tab)} className="wf-tabs">
+          <div className="wf-toolbar">
+            <TabsList aria-label="Vue du workflow" className="wf-view-tabs">
+              <TabsTrigger value="canvas" data-action="canvas-tab">Canevas</TabsTrigger>
+              <TabsTrigger value="steps" data-action="steps-tab">Étapes</TabsTrigger>
+              <TabsTrigger value="runs" data-action="runs-tab">Exécutions</TabsTrigger>
+              <TabsTrigger value="file" data-action="file-tab">Fichier</TabsTrigger>
+            </TabsList>
+            {tab === "canvas" && w.graph?.nodes.length ? <div role="group" aria-label="Zoom du canevas" className="wf-zoom">
+              <Button size="icon-sm" variant="outline" data-action="zoom-out" aria-label="Dézoomer" onClick={() => changeZoom(-.1)} disabled={zoom <= .05}><MinusIcon aria-hidden /></Button>
+              <output aria-label="Niveau de zoom" className="min-w-10 text-center font-mono text-meta text-muted-foreground">{Math.round(zoom * 100)} %</output>
+              <Button size="icon-sm" variant="outline" data-action="zoom-in" aria-label="Zoomer" onClick={() => changeZoom(.1)} disabled={zoom >= 1.5}><PlusIcon aria-hidden /></Button>
+              <Button size="sm" variant="ghost" data-action="canvas-fit" aria-label="Ajuster le canevas au panneau" onClick={fit}>Ajuster</Button>
+            </div> : null}
+          </div>
+          <TabsContent value="canvas" className="wf-pane wf-canvas" data-view="canvas">
+            <div ref={canvas} className="wf-viewport" data-section="workflow-canvas" role="region" aria-label="Canevas du workflow" tabIndex={0} onClick={(event) => { if (event.target === event.currentTarget) setSelected(null) }}>
+              {w.graph?.nodes.length ? <WorkflowCanvas id={w.id} graph={w.graph} steps={steps} persona={persona} selected={selected} onSelect={selectNode} zoom={zoom} trace={trace} run={run} />
+                : <p className="wf-copy">{w.graph ? "Aucune étape à afficher." : unavailable(w)}</p>}
+            </div>
           </TabsContent>
-          <TabsContent value="runs">
-            <History key={runsRevision} workflow={w.id} onSignedOut={onSignedOut} />
+          <TabsContent value="steps" className="wf-pane wf-copy" data-view="steps">
+            {w.sentence && <p className="mb-4 text-meta text-muted-foreground [overflow-wrap:anywhere]">{w.sentence}</p>}
+            {w.graph ? <Steps id={w.id} graph={w.graph} steps={steps} onSelect={selectNode} selected={selected} /> : <p>{unavailable(w)}</p>}
+          </TabsContent>
+          <TabsContent value="runs" className="wf-pane wf-copy" data-view="runs">
+            <History workflow={w.id} load={history} retry={() => void readHistory()} onSignedOut={onSignedOut} show={(id) => { setRunId(id); setView("canvas") }} />
+          </TabsContent>
+          <TabsContent value="file" className="wf-pane wf-copy" data-view="file">
+            <h2 className="wf-cap mb-2 !p-0">Définition active · JSON</h2>
+            {definition ? <pre data-workflow-file className="m-0 whitespace-pre-wrap rounded-md border bg-code p-3 font-mono text-meta leading-relaxed [overflow-wrap:anywhere]">{JSON.stringify(definition, null, 2)}</pre>
+              : definitionLoad.status === "loading" ? <Loading rows={2} label="Lecture de la définition" />
+                : definitionLoad.status === "error" ? <Failed error={definitionLoad.error} retry={() => void readDefinition()} />
+                  : <p className="m-0 text-muted-foreground">{definitionLoad.data ? "La définition a changé. Actualisez la page pour lire la nouvelle version." : w.active_version === undefined || !w.graph ? unavailable(w) : "Ce moteur ne fournit pas le fichier JSON de la version active."}</p>}
           </TabsContent>
         </Tabs>
-        <aside aria-label="Autour du workflow" className="flex min-w-0 flex-col gap-4">
-          {invoices && <InvoiceForm workflow={w.id} onSent={() => { setRunsRevision((n) => n + 1); void retry(true) }} onSignedOut={onSignedOut} />}
-          <p className="m-0 rounded-xl border bg-card p-3.5 text-meta text-muted-foreground">Rien ne se modifie ici. Pour un nouveau workflow, demandez-le au Coordinateur dans Conversation : il vous le propose comme une carte, et rien ne s’active sans votre accord.</p>
-        </aside>
-      </div>
-    </article>
+        <div className="wf-runbar">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {history.status === "ready" && history.data.runs.length > 0 ? <label htmlFor="wf-run-select" className="wf-cap !p-0">Afficher une exécution</label>
+              : <span className="wf-cap !p-0">Exécutions</span>}
+            {history.status === "loading" ? <span className="text-muted-foreground">Lecture de l’historique…</span>
+              : history.status === "error" ? <Button variant="ghost" size="sm" onClick={() => void readHistory()}>Relire l’historique</Button>
+                : history.data.runs.length ? <select id="wf-run-select" data-action="show-run" value={runId} onChange={(e) => setRunId(e.target.value)} className="wf-run-select">
+                  <option value="">Aucune sélection</option>
+                  {history.data.runs.map((r) => <option key={r.id} value={r.id}>{runLabel(r)}</option>)}
+                </select> : <span className="text-muted-foreground">Aucune exécution.</span>}
+            {run && <Pill tone={runTone(run.state)}>{RUN_STATE[run.state] ?? run.state}</Pill>}
+          </div>
+          {runId && <div role="status" className="text-muted-foreground [overflow-wrap:anywhere]" data-run-path>
+            {detail.status === "error" ? <>Exécution illisible : {detail.error}. <button type="button" className="underline" onClick={() => void readRun()}>Réessayer</button></>
+              : detail.status === "loading" ? "Lecture de l’exécution…"
+                : !run ? "Le moteur n’a plus cette exécution."
+                  : <>{!trace && <>Ce chemin ne peut pas être affiché sur le canevas de la version active. </>}
+                    {run.path.length ? <>Chemin : <code>{run.path.map((s) => s.node_id).join(" › ")}{run.truncated && " › …"}</code></> : "Aucune étape enregistrée."}</>}
+          </div>}
+        </div>
+      </article>
+      <aside ref={inspector} aria-label="Inspecteur du workflow" tabIndex={-1} className="wf-inspector" data-section="workflow-inspector">
+        <Inspector workflow={w} definition={definition} persona={persona} steps={steps} selected={selected} onSelect={selectNode}
+          clear={clearSelection} trace={trace} run={run} latestRun={latestRun} />
+        {invoices && <div className="wf-invoice"><InvoiceForm workflow={w.id} onSent={() => { refresh(); void readHistory(true); if (runId) void readRun(true) }} onSignedOut={onSignedOut} /></div>}
+      </aside>
+    </>
   )
 }
 
-const NODE_FR: Record<string, string> = { trigger: "Déclencheur", output: "Sortie", task: "Tâche", condition: "Condition", wait: "Attente", call: "Appel" }
+function ChangeLink({ id }: { id: string }) {
+  return <a className="wf-change" data-action="workflow-change" href={coordinatorHref(id)}><ChatCircleIcon aria-hidden className="size-4 shrink-0" />Modifier avec le Coordinateur</a>
+}
 
-/** The graph the server computed, drawn top to bottom: the trigger, then each step with the branch that leads to it. */
-function Graph({ id, graph }: { id: string; graph: NonNullable<WorkflowDetail["graph"]> }) {
+function Steps({ id, graph, steps, selected, onSelect }: { id: string; graph: WorkflowGraph; steps: Map<string, ObjectValue>; selected: string | null; onSelect: (id: string) => void }) {
   return (
     <ol aria-label={`Graphe de ${id}`} className="m-0 flex list-none flex-col p-0">
       {graph.nodes.map((node, i) => {
         const branches = graph.edges.filter((e) => e.to === node.id && e.label).map((e) => e.label)
         const last = i === graph.nodes.length - 1
+        const kind = kindOf(node.kind)
         return (
           <li key={node.id} data-node-kind={node.kind} className="grid grid-cols-[1.75rem_minmax(0,1fr)] gap-3">
             <span aria-hidden className="flex flex-col items-center">
               <span className={cn("mt-1 grid size-6 place-items-center rounded-full border text-[10px] font-semibold", node.kind === "trigger" ? "border-primary bg-tint text-accent-text" : "bg-card text-muted-foreground")}>{i + 1}</span>
               {!last && <span className="w-px flex-1 bg-border" />}
             </span>
-            <div className="flex min-w-0 flex-col gap-0.5 pb-4">
-              <span className="font-mono text-[10.5px] tracking-wider text-muted-foreground uppercase">{NODE_FR[node.kind] ?? node.kind}{branches.length > 0 && <> · si {branches.join(" ou ")}</>}</span>
-              {node.kind === "trigger" ? <code className="font-mono font-medium [overflow-wrap:anywhere]">{node.label}</code>
-                : <><span className="font-medium [overflow-wrap:anywhere]">{node.label}</span><code className="font-mono text-meta text-muted-foreground [overflow-wrap:anywhere]">{node.id}</code></>}
-            </div>
+            <button type="button" data-step-id={node.id} aria-label={`${kind.label} : ${nodeTitle(node)}${branches.length ? ` · si ${branches.join(" ou ")}` : ""}`}
+              aria-pressed={selected === node.id} onClick={() => onSelect(node.id)} className="wf-step">
+              <span className={cn("wf-kind", kind.tone)}><kind.icon aria-hidden />{kind.label}{branches.length > 0 && <> · si {branches.join(" ou ")}</>}</span>
+              <span className="font-medium">{nodeTitle(node)}</span>
+              <span className="text-meta text-muted-foreground">{nodeDescription(node, steps.get(node.id))}</span>
+            </button>
           </li>
         )
       })}
@@ -262,10 +346,93 @@ const EFFECT_STATE: Record<string, string> = {
   intent: "prévu", dispatching: "en cours d’envoi", sent: "parti", failed: "échoué", refused: "refusé", unknown: "issue inconnue",
 }
 
+function Inspector({ workflow: w, definition, steps, persona, selected, onSelect, clear, trace, run, latestRun }: {
+  workflow: WorkflowDetail; definition?: ObjectValue; steps: Map<string, ObjectValue>; persona?: string; selected: string | null
+  onSelect: (id: string, toggle?: boolean) => void; clear: () => void; trace: RunTrace; run?: RunDetail; latestRun?: RunItem
+}) {
+  const node = w.graph?.nodes.find((item) => item.id === selected)
+  const step = node && steps.get(node.id)
+  const creation = objectValue(objectValue(step?.task)?.create)
+  const writes = objectValue(step?.output)
+  const inputs = Array.isArray(definition?.inputs) ? definition.inputs.filter((input): input is string => typeof input === "string") : undefined
+  const ports = node && w.graph ? portsOf(node, w.graph.edges, step) : []
+  const settings = node && step ? step[node.kind] : undefined
+  const kind = node ? kindOf(node.kind) : undefined
+  const status = node && nodeRunStatus(node, trace, run)
+  const checkpoints = node && trace && run ? run.path.filter((s) => s.node_id === node.id) : []
+  const effects = node && trace && run ? run.effects.filter((effect) => effect.node_id === node.id) : []
+  const names = writes ? Object.keys(writes) : []
+  const values = node && trace && run ? run.outputs.filter((output) => names.includes(output.name)) : []
+  return (
+    <>
+      <div className="wf-inspector-head">
+        <span className="wf-cap !p-0">{node ? "Étape sélectionnée" : "Workflow"}</span>
+        {node && <Button size="sm" variant="ghost" data-action="clear-step" onClick={clear}>Vue d’ensemble</Button>}
+      </div>
+      <div className="wf-inspector-body">
+        {node && kind ? <>
+          <span className={cn("wf-kind", kind.tone)}><kind.icon aria-hidden />{kind.label}</span>
+          <h2 className="m-0 font-heading text-base font-semibold">{nodeTitle(node)}</h2>
+          <p className="m-0 text-muted-foreground">{nodeDescription(node, step)}</p>
+          <Part title="Réglages">
+            {node.kind === "trigger" ? <Facts rows={[["Événements", triggerFr(w)]]} />
+              : creation ? <>
+                <Facts rows={[
+                  ["Destinataire", creation.assignee === "owner" ? "Vous" : String(creation.assignee ?? "—")],
+                  ["Catégorie", String(creation.category ?? "—")],
+                  ["Titre", <code className="font-mono">{String(creation.title ?? "—")}</code>],
+                ]} />
+                {Object.keys(objectValue(creation.data) ?? {}).length > 0 && <><p className="m-0 text-muted-foreground">Données de la tâche</p><SettingJson value={creation.data} /></>}
+              </> : writes ? <Facts rows={Object.entries(writes).map(([name, expression]) => [name, <code className="font-mono">{String(expression)}</code>])} />
+                : settings !== undefined ? <SettingJson value={settings} />
+                  : <p className="m-0 text-muted-foreground">Les réglages ne sont pas fournis par ce moteur.</p>}
+          </Part>
+          <Part title="Mène à">
+            {ports.length ? <ul className="m-0 list-none space-y-1 p-0">{ports.map((port, i) => <li key={i} className="flex items-baseline gap-2">
+              <code className="font-mono text-muted-foreground">{port.label}</code><span aria-hidden>→</span>
+              {port.to !== undefined ? <button type="button" className="text-left text-accent-text underline underline-offset-2" onClick={() => onSelect(port.to!, false)}>{port.to}</button> : "Fin du chemin"}
+            </li>)}</ul> : <p className="m-0 text-muted-foreground">Aucune étape suivante.</p>}
+          </Part>
+          {status && <Part title="Dans l’exécution affichée">
+            <p className="m-0">{status}.</p>
+            {checkpoints.map((checkpoint, i) => <p key={i} className="m-0 text-muted-foreground">
+              {checkpoint.iteration > 0 ? `Tour ${checkpoint.iteration}` : "Passage enregistré"}{checkpoint.duration_ms !== undefined && ` · ${checkpoint.duration_ms} ms`}
+            </p>)}
+            {values.length > 0 && <p className="m-0 text-muted-foreground">Sorties de l’exécution : {values.map((value) => value.name).join(", ")}</p>}
+            {effects.map((effect, i) => <p key={i} className="m-0 text-muted-foreground">{effect.class} · {EFFECT_STATE[effect.state] ?? effect.state}</p>)}
+          </Part>}
+        </> : <>
+          <h2 className="m-0 font-heading text-base font-semibold">{w.id}</h2>
+          {w.sentence && <p className="m-0 text-muted-foreground">{w.sentence}</p>}
+          <Facts rows={[
+            ["Déclencheur", triggerFr(w)],
+            ...(persona ? [["Persona", <PersonaMark persona={persona} />] as [string, ReactNode]] : []),
+            ...(w.active_version !== undefined ? [["Version", w.active_version] as [string, ReactNode]] : []),
+            ...(latestRun ? [["Dernière exécution", runLabel(latestRun)] as [string, ReactNode]] : []),
+          ]} />
+          {w.outputs.length > 0 && <Part title="Sorties déclarées">
+            <Facts rows={w.outputs.map((output) => [output.name, output.type])} />
+          </Part>}
+        </>}
+        <Part title="Droits déclarés par le workflow">
+          {inputs?.length ? <ul className="m-0 flex list-none flex-wrap gap-1 p-0">{inputs.map((input, i) => <li key={i}><Pill className="font-mono">{input}</Pill></li>)}</ul>
+            : <p className="m-0 text-muted-foreground">{inputs ? "Aucun droit déclaré dans la définition." : "Les droits déclarés ne sont pas fournis par ce moteur."}</p>}
+        </Part>
+        {!node && run && <Part title="Exécution affichée"><Run run={run} /></Part>}
+        <p className="m-0 border-t pt-3 text-muted-foreground">Le Coordinateur prépare les propositions. Rien ne s’active sans votre accord.</p>
+      </div>
+    </>
+  )
+}
+
+function SettingJson({ value }: { value: unknown }) {
+  return <pre className="m-0 whitespace-pre-wrap rounded-md border bg-card p-2 font-mono text-meta leading-relaxed [overflow-wrap:anywhere]">{JSON.stringify(value, null, 2)}</pre>
+}
+
 /** One workflow's runs, newest first; each opens its path, outputs and effects on demand. */
-function History({ workflow, onSignedOut }: { workflow: string; onSignedOut: () => void }) {
-  const loadRuns = useCallback(() => recentRuns(workflow, HISTORY_RUNS), [workflow])
-  const [load, retry] = useRead(loadRuns, onSignedOut)
+function History({ workflow, load, retry, onSignedOut, show }: {
+  workflow: string; load: Load<Awaited<ReturnType<typeof recentRuns>>>; retry: () => void; onSignedOut: () => void; show: (id: string) => void
+}) {
   return (
     <section aria-label={`Historique de ${workflow}`} className="flex flex-col gap-2">
       <p className="m-0 text-meta text-muted-foreground">Une exécution explique un passage ; le travail qu’elle a créé se trouve dans Travail.</p>
@@ -273,12 +440,12 @@ function History({ workflow, onSignedOut }: { workflow: string; onSignedOut: () 
       {load.status === "loading" ? <Loading rows={1} label="Lecture de l’historique" />
         : load.status === "error" ? <Failed error={load.error} retry={() => void retry()} />
           : load.data.runs.length === 0 ? <p className="m-0 rounded-xl border border-dashed px-4 py-3 text-muted-foreground">Aucune exécution.</p>
-            : <ol className="m-0 list-none divide-y overflow-hidden rounded-xl border bg-card p-0">{load.data.runs.map((r) => <li key={r.id}><RunRow run={r} onSignedOut={onSignedOut} /></li>)}</ol>}
+            : <ol className="m-0 list-none divide-y overflow-hidden rounded-xl border bg-card p-0">{load.data.runs.map((r) => <li key={r.id}><RunRow run={r} onSignedOut={onSignedOut} show={show} /></li>)}</ol>}
     </section>
   )
 }
 
-function RunRow({ run, onSignedOut }: { run: RunItem; onSignedOut: () => void }) {
+function RunRow({ run, onSignedOut, show }: { run: RunItem; onSignedOut: () => void; show: (id: string) => void }) {
   const [open, setOpen] = useState(false)
   const [detail, setDetail] = useState<Load<RunDetail | null> | null>(null)
   const toggle = () => {
@@ -304,7 +471,7 @@ function RunRow({ run, onSignedOut }: { run: RunItem; onSignedOut: () => void })
           {!detail || detail.status === "loading" ? <p className="m-0 text-meta text-muted-foreground">Lecture de l’exécution…</p>
             : detail.status === "error" ? <p role="alert" className="m-0 text-meta text-destructive">Exécution illisible : {detail.error}.</p>
               : detail.data === null ? <p className="m-0 text-meta text-muted-foreground">Le moteur n’a plus cette exécution.</p>
-                : <Run run={detail.data} />}
+                : <><Run run={detail.data} /><Button size="sm" variant="outline" className="mt-3" data-action="run-on-canvas" onClick={() => show(run.id)}>Afficher sur le canevas</Button></>}
         </div>
       )}
     </div>
@@ -340,7 +507,7 @@ function Run({ run }: { run: RunDetail }) {
 }
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
-  return <div className="flex flex-col gap-1"><h4 className="m-0 font-medium">{title}</h4>{children}</div>
+  return <div className="flex flex-col gap-1"><p className="m-0 font-semibold">{title}</p>{children}</div>
 }
 
 const INVOICE_REFUSED: Record<string, string> = {
@@ -402,7 +569,7 @@ function InvoiceForm({ workflow, onSent, onSignedOut }: { workflow: string; onSe
     <form aria-label={`Facture d’exemple pour ${workflow}`} data-section="invoice" onSubmit={(e) => void send(e)} className="flex flex-col gap-3 rounded-xl border bg-card p-3.5">
       <div>
         <p className="m-0 font-medium">Facture d’exemple (synthétique)</p>
-        <p className="m-0 text-meta text-muted-foreground">Elle fait tourner une fois chaque workflow qui attend une facture.</p>
+        <p className="m-0 text-meta text-muted-foreground">Activé : il tourne à chaque facture d’exemple envoyée ci-dessous.</p>
       </div>
       <div className="grid gap-2.5 @md:grid-cols-2 @4xl:grid-cols-1">
         <Field><FieldLabel htmlFor={`${workflow}-ref`}>Référence</FieldLabel><Input id={`${workflow}-ref`} required maxLength={40} value={reference} onChange={(e) => setReference(e.target.value)} /></Field>

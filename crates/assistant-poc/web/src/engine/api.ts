@@ -348,6 +348,7 @@ export type WorkflowItem = {
   id: string
   state: string
   mode: string
+  persona?: string
   active_version?: number
   subscriptions: KindRef[]
   sentence?: string
@@ -360,6 +361,7 @@ export type WorkflowDetail = WorkflowItem & {
   graph?: { nodes: GraphNode[]; edges: GraphEdge[] }
   outputs: { name: string; type: string }[]
 }
+export type WorkflowDefinition = { definition: Record<string, unknown>; persona: string; version: number }
 export type RunItem = {
   id: string
   workflow_id: string
@@ -396,7 +398,7 @@ const objects = (v: unknown) => (Array.isArray(v) ? v.filter(isObject) : [])
 function workflowItem(v: unknown): WorkflowItem | null {
   if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string") return null
   return {
-    id: v.id, state: v.state, mode: str(v.mode) ?? "", active_version: num(v.active_version),
+    id: v.id, state: v.state, mode: str(v.mode) ?? "", persona: str(v.persona), active_version: num(v.active_version),
     subscriptions: objects(v.subscriptions).map((s) => ({ kind: str(s.kind) ?? "", version: num(s.version) ?? 0 })),
     sentence: str(v.sentence), failure_streak: num(v.failure_streak) ?? 0,
   }
@@ -436,6 +438,14 @@ export const listWorkflows = async () => (await all("/api/v1/workflows")).map(wo
 export async function getWorkflow(id: string): Promise<WorkflowDetail | null> {
   const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}`)
   return body && workflowDetail(body)
+}
+export async function getWorkflowDefinition(id: string): Promise<WorkflowDefinition | null> {
+  const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/definition`)
+  if (!body) return null
+  if (!isObject(body.definition) || typeof body.persona !== "string" || typeof body.version !== "number") {
+    throw new EngineError(200, "réponse illisible")
+  }
+  return { definition: body.definition, persona: body.persona, version: body.version }
 }
 /** The `limit` newest runs of `workflow`, one page; `more` when older runs exist. */
 export async function recentRuns(workflow: string, limit: number): Promise<{ runs: RunItem[]; more: boolean }> {

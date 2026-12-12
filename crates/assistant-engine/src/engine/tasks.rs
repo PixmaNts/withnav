@@ -12,8 +12,8 @@ use time::{Date, Month, OffsetDateTime, Time};
 
 use super::{Engine, EngineError};
 use crate::kanban::{
-    CreateResult, CreateTask, MAX_OWNER_WAIT_REASON, StateUpdate, TaskFields, UpdateResult,
-    owner_wait_reason, valid_owner_wait_reason,
+    CreateResult, CreateTask, MAX_OWNER_WAIT_REASON, TaskFields, UpdateResult, owner_wait_reason,
+    valid_owner_wait_reason,
 };
 use assistant_core::kanban::Actor;
 
@@ -216,7 +216,9 @@ pub enum Finish {
 
 impl Engine {
     /// Mark task `id` done for the owner, if it is still at `expected_revision` and to do or
-    /// blocked or manually waiting. The caller authenticated the owner. The state is read first; the write then
+    /// blocked or manually waiting. The caller authenticated the owner. An ordinary task moved
+    /// from to do to done wakes, in the same write, every approved workflow subscribed to that
+    /// task at `expected_revision` (`kanban.owner_done@1`). The state is read first; the write then
     /// checks the revision in its own transaction, so a task that moved in between (its
     /// revision changed) is [`Finish::Changed`], never finished from a state not checked.
     pub async fn finish_task_as_owner(
@@ -252,15 +254,16 @@ impl Engine {
         }
         let applied = self
             .store
-            .update_task_state(StateUpdate {
-                task_id: id.to_owned(),
+            .finish_task_as_owner(
+                id.to_owned(),
                 expected_revision,
-                target: TaskState::Done,
-                actor: Actor::Owner,
-            })
+                self.store.owner_done_wake(self.clock.clone()),
+            )
             .await?;
         Ok(match applied {
             UpdateResult::Applied { .. } => {
+                // Committed: a workflow woken by this completion has a run for its worker.
+                self.owner_done.notify_one();
                 Finish::Done(Box::new(self.task(id)?.ok_or_else(|| {
                     EngineError::Store("a finished task could not be read back".into())
                 })?))
@@ -435,20 +438,25 @@ impl Engine {
         }
         let applied = self
             .store
-            .edit_task(TaskFields {
-                id: id.to_owned(),
-                expected_revision,
-                title: task.title,
-                description: task.description,
-                category: task.category,
-                due_at_ms: task.due_at_ms,
-                assignee: task.assignee,
-                state: task.state,
-                owner_wait_reason: wait_reason,
-            })
+            .edit_task(
+                TaskFields {
+                    id: id.to_owned(),
+                    expected_revision,
+                    title: task.title,
+                    description: task.description,
+                    category: task.category,
+                    due_at_ms: task.due_at_ms,
+                    assignee: task.assignee,
+                    state: task.state,
+                    owner_wait_reason: wait_reason,
+                },
+                self.store.owner_done_wake(self.clock.clone()),
+            )
             .await?;
         Ok(match applied {
             UpdateResult::Applied { .. } => {
+                // Committed: a workflow woken by this edit to done has a run for its worker.
+                self.owner_done.notify_one();
                 Edit::Edited(Box::new(self.task(id)?.ok_or_else(|| {
                     EngineError::Store("an edited task could not be read back".into())
                 })?))

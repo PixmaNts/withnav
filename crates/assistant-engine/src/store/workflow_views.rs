@@ -44,6 +44,12 @@ pub(crate) struct WorkflowRow {
     pub(crate) persona: Option<String>,
     /// The run its active version's clock instant started, with its state, once admitted.
     pub(crate) clock_run: Option<(String, String)>,
+    /// The run the owner's completion of the task its active version names started, with its
+    /// state, once admitted.
+    pub(crate) owner_done_run: Option<(String, String)>,
+    /// Whether that task is still an ordinary task to do at the revision named: `None` when the
+    /// version names no task or the task is gone.
+    pub(crate) owner_done_pending: Option<bool>,
 }
 
 /// A run with what its detail shows.
@@ -61,7 +67,14 @@ const WORKFLOW_COLUMNS: &str = "w.rowid,w.id,w.state,w.mode,w.active_version,w.f
     (SELECT r.id FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
        WHERE e.source_id='clock' AND e.event_id='once:' || w.id || ':' || w.active_version),
     (SELECT r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
-       WHERE e.source_id='clock' AND e.event_id='once:' || w.id || ':' || w.active_version)";
+       WHERE e.source_id='clock' AND e.event_id='once:' || w.id || ':' || w.active_version),
+    (SELECT r.id || char(31) || r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
+       WHERE e.source_id='kanban' AND e.event_id='owner_done:' || json_extract(v.definition,'$.subscribe[0].task_id')
+         || ':' || (json_extract(v.definition,'$.subscribe[0].revision') + 1)
+         AND json_extract(v.definition,'$.subscribe[0].event')='kanban.owner_done@1'),
+    (SELECT t.kind='task' AND t.state='todo' AND t.revision=json_extract(v.definition,'$.subscribe[0].revision')
+       FROM task t WHERE t.id=json_extract(v.definition,'$.subscribe[0].task_id')
+         AND json_extract(v.definition,'$.subscribe[0].event')='kanban.owner_done@1')";
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
     ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
 const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust";
@@ -92,6 +105,11 @@ fn workflow_row(row: &Row<'_>) -> rusqlite::Result<WorkflowRow> {
         clock_run: row
             .get::<_, Option<String>>(9)?
             .zip(row.get::<_, Option<String>>(10)?),
+        owner_done_run: row.get::<_, Option<String>>(11)?.and_then(|joined| {
+            let (id, state) = joined.split_once('\u{1f}')?;
+            Some((id.to_owned(), state.to_owned()))
+        }),
+        owner_done_pending: row.get(12)?,
     })
 }
 

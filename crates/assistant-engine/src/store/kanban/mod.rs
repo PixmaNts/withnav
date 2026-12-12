@@ -1,6 +1,7 @@
 //! Task persistence primitives. Caller authority and task fencing are not wired.
 #![allow(clippy::disallowed_macros)]
 
+use super::owner_done::{OwnerDoneWake, wake_on_owner_done};
 use super::{Store, StoreError};
 use crate::kanban::{
     StateUpdate, TaskFields, UpdateResult, owner_wait_reason, valid_owner_wait_reason,
@@ -127,9 +128,58 @@ impl Store {
 }
 
 impl Store {
+    /// The owner's request to finish a task: [`Store::update_task_state`] by the owner to done,
+    /// and, in the same transaction, the wake of every workflow owed this transition
+    /// ([`wake_on_owner_done`]), or nothing of either.
+    pub(crate) async fn finish_task_as_owner(
+        &self,
+        task_id: String,
+        expected_revision: u64,
+        wake: OwnerDoneWake,
+    ) -> Result<UpdateResult, StoreError> {
+        self.write(move |tx| {
+            let before: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT kind, state FROM task WHERE id=?1",
+                    [&task_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let result = apply_state_update(
+                tx,
+                StateUpdate {
+                    task_id: task_id.clone(),
+                    expected_revision,
+                    target: TaskState::Done,
+                    actor: Actor::Owner,
+                },
+            )?;
+            if let (UpdateResult::Applied { revision }, Some((kind, from))) = (&result, before) {
+                wake_on_owner_done(
+                    tx,
+                    &wake,
+                    &task_id,
+                    &kind,
+                    &from,
+                    TaskState::Done,
+                    expected_revision,
+                    *revision,
+                )?;
+            }
+            Ok(result)
+        })
+        .await
+    }
+
     /// Writes the owner's edit of an ordinary task, if it is still at the expected revision and
-    /// neither running nor automatically waiting, and bumps the revision once.
-    pub(crate) async fn edit_task(&self, edit: TaskFields) -> Result<UpdateResult, StoreError> {
+    /// neither running nor automatically waiting, and bumps the revision once. An edit from to
+    /// do to done wakes, in the same transaction, every workflow owed this transition
+    /// ([`wake_on_owner_done`]), or writes nothing.
+    pub(crate) async fn edit_task(
+        &self,
+        edit: TaskFields,
+        wake: OwnerDoneWake,
+    ) -> Result<UpdateResult, StoreError> {
         self.write(move |tx| {
             let row = tx
                 .query_row(
@@ -192,11 +242,11 @@ impl Store {
                     edit.owner_wait_reason.map(|reason| serde_json::json!({"kind":"owner", "reason":reason}).to_string()),
                 ],
             )?;
-            Ok(if changed == 1 {
-                UpdateResult::Applied { revision: next }
-            } else {
-                UpdateResult::Stale
-            })
+            if changed != 1 {
+                return Ok(UpdateResult::Stale);
+            }
+            wake_on_owner_done(tx, &wake, &edit.id, &kind, &state, edit.state, current, next)?;
+            Ok(UpdateResult::Applied { revision: next })
         })
         .await
     }

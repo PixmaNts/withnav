@@ -66,10 +66,11 @@ impl Engine {
                 message: format!("a definition takes at most {MAX_DEFINITION_BYTES} bytes"),
             }]));
         }
-        // The owner's notes and the clock are approved kinds in every home, before any proposal
-        // reads them.
+        // The owner's notes, the clock and the owner's completion of a task are approved kinds
+        // in every home, before any proposal reads them.
         self.install_owner_note().await?;
         self.install_clock().await?;
+        self.install_owner_done().await?;
         let now = self.clock.now();
         let ids = ProposalIds {
             change_id: fresh_id("change", now),

@@ -59,15 +59,23 @@ const COORDINATOR: &str = "coordinator";
 const EXPIRED_BATCH: u32 = 64;
 
 /// The sources whose runs this driver claims: their events' payloads are built by the server,
-/// or carry none (the clock).
-pub(crate) const SOURCES: [&str; 3] = [DEMO_SOURCE, crate::notes::SOURCE, crate::clock::SOURCE];
+/// or carry none (the clock, the owner finishing a task).
+pub(crate) const SOURCES: [&str; 4] = [
+    DEMO_SOURCE,
+    crate::notes::SOURCE,
+    crate::clock::SOURCE,
+    crate::owner_done::SOURCE,
+];
 
 /// The sources an owner's note or a demonstration invoice is followed by a drain of: never the
-/// clock's, whose runs its own worker drives.
+/// clock's or the owner completions', whose runs their own workers drive.
 pub(crate) const EVENT_SOURCES: [&str; 2] = [DEMO_SOURCE, crate::notes::SOURCE];
 
 /// The clock worker's source alone.
 pub(crate) const CLOCK_SOURCES: [&str; 1] = [crate::clock::SOURCE];
+
+/// The owner-completion worker's source alone.
+pub(crate) const OWNER_DONE_SOURCES: [&str; 1] = [crate::owner_done::SOURCE];
 
 /// Called with a run id after its last checkpoint and before `finish_run`. Returning `false`
 /// stops the drain there, leaving the run claimed, as a process that died at that point would

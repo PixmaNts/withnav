@@ -36,6 +36,7 @@ pub(crate) mod mail_intake;
 mod migrations;
 pub(crate) mod missions;
 pub(crate) mod notes;
+pub(crate) mod owner_done;
 pub(crate) mod runs;
 #[cfg(test)]
 mod settings;

@@ -11,9 +11,9 @@ use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
 use assistant_api::web::{
-    CardItem, CardQuery, ClockWake, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT, Page, PathStep,
-    RunDetail, RunItem, RunQuery, TaskDetail, TaskItem, TaskQuery, WorkflowDefinition,
-    WorkflowDetail, WorkflowItem, WorkflowQuery,
+    CardItem, CardQuery, ClockWake, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT, OwnerDoneWake,
+    Page, PathStep, RunDetail, RunItem, RunQuery, TaskDetail, TaskItem, TaskQuery,
+    WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
 };
 use assistant_core::execution::RunState;
 use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
@@ -32,6 +32,7 @@ mod definitions;
 mod delegation;
 mod mail_intake;
 mod missions;
+mod owner_done_wake;
 mod runs;
 mod tasks;
 mod timers;
@@ -126,6 +127,9 @@ pub struct Engine {
     clocks: Arc<tokio::sync::Notify>,
     /// The host's personas for `agent` steps ([`Engine::set_agents`]); none until it gives them.
     agents: Arc<RwLock<Option<Arc<dyn crate::ports::agents::PersonaAgents>>>>,
+    /// Woken after the owner's task write commits, so the owner-completion worker drives the
+    /// runs that write may have started.
+    owner_done: Arc<tokio::sync::Notify>,
 }
 
 impl Engine {
@@ -153,6 +157,7 @@ impl Engine {
             tools: Arc::new(RwLock::new(None)),
             agents: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
+            owner_done: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -461,6 +466,26 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
                     };
                     ClockWake {
                         at,
+                        state: state.into(),
+                        run_id,
+                        run_state,
+                    }
+                }),
+            owner_done: parsed
+                .as_ref()
+                .and_then(|(_, definition)| {
+                    assistant_core::definitions::validator::owner_done_binding(definition)
+                })
+                .map(|(task_id, revision)| {
+                    let (run_id, run_state) = row.owner_done_run.clone().unzip();
+                    let state = match (&run_id, row.owner_done_pending) {
+                        (Some(_), _) => "started",
+                        (None, Some(true)) => "pending",
+                        (None, _) => "stale",
+                    };
+                    OwnerDoneWake {
+                        task_id,
+                        revision,
                         state: state.into(),
                         run_id,
                         run_state,

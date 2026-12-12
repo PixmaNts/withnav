@@ -143,6 +143,11 @@ fn clock(definition: &Value) -> Option<String> {
     assistant_core::definitions::validator::clock_instant(definition).map(|(at, _)| at)
 }
 
+/// The task and revision of the definition's one owner-completion subscription.
+fn owner_done(definition: &Value) -> Option<(String, u64)> {
+    assistant_core::definitions::validator::owner_done_binding(definition)
+}
+
 /// The subscribed kinds as `kind@version`, joined by `separator`.
 fn kinds(subscriptions: &[KindRef], separator: &str) -> String {
     subscriptions
@@ -156,7 +161,13 @@ fn kinds(subscriptions: &[KindRef], separator: &str) -> String {
 pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
     let label = match clock(definition) {
         Some(at) => format!("{} : une fois, à {at}", kinds(subscriptions, ", ")),
-        None => kinds(subscriptions, ", "),
+        None => match owner_done(definition) {
+            Some((task, revision)) => format!(
+                "{} : une fois, quand vous terminez la tâche {task} (révision {revision})",
+                kinds(subscriptions, ", ")
+            ),
+            None => kinds(subscriptions, ", "),
+        },
     };
     let mut graph = Graph {
         nodes: vec![GraphNode {
@@ -209,6 +220,8 @@ fn steps_sentence(block: &Value, persona: &str) -> String {
 pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String {
     let trigger = if let Some(at) = clock(definition) {
         format!("Une fois, à {at}")
+    } else if let Some((task, revision)) = owner_done(definition) {
+        format!("Une fois, quand vous terminez la tâche {task} (révision {revision})")
     } else if subscriptions.is_empty() {
         "Quand un autre workflow l’appelle".to_owned()
     } else {

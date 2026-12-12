@@ -297,6 +297,43 @@ fn engine_checks(
     errors
 }
 
+/// A `kanban.owner_done@1` subscription names a task that is, in the transaction storing or
+/// activating the version, an ordinary task to do at exactly the revision named: a task already
+/// finished, reopened or edited since the owner read it is refused, so a version is never
+/// activated for a transition that cannot come, or for one that came before its approval.
+fn task_binding_checks(tx: &Transaction<'_>, value: &Value) -> rusqlite::Result<Vec<Diagnostic>> {
+    let Some((task, revision)) = validator::owner_done_binding(value) else {
+        return Ok(Vec::new());
+    };
+    let row: Option<(String, String, i64)> = tx
+        .query_row(
+            "SELECT kind, state, revision FROM task WHERE id=?1",
+            [&task],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let refused = match row {
+        None => Some(("unknown_task", format!("no task {task:?}"))),
+        Some((kind, _, _)) if kind != "task" => Some((
+            "unsupported_task",
+            format!("{task:?} is not an ordinary task (a suggestion or an incident)"),
+        )),
+        Some((_, state, _)) if state != "todo" => {
+            Some(("task_not_todo", format!("{task:?} is {state}, not to do")))
+        }
+        Some((_, _, current)) if u64::try_from(current).ok() != Some(revision) => Some((
+            "task_revision_changed",
+            format!(
+                "{task:?} is at revision {current}, not {revision}: it changed since it was read"
+            ),
+        )),
+        Some(_) => None,
+    };
+    Ok(refused
+        .map(|(code, message)| vec![diagnostic(code, "/subscribe/0", &message)])
+        .unwrap_or_default())
+}
+
 fn workflow_exists(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
     Ok(tx
         .query_row("SELECT 1 FROM workflow WHERE id=?1", [id], |_| Ok(()))
@@ -351,6 +388,9 @@ fn checked(
     let mut errors = validate(bytes, &catalogue, &tools);
     if errors.is_empty() {
         errors = engine_checks(&value, &catalogue, host, now_ms);
+    }
+    if errors.is_empty() {
+        errors = task_binding_checks(tx, &value)?;
     }
     if !errors.is_empty() {
         return Ok(Err(errors));

@@ -15,6 +15,7 @@ mod guard;
 pub mod history;
 pub mod kanban;
 pub mod notes;
+pub mod owner_done;
 pub mod ports;
 pub mod run;
 pub mod settings;

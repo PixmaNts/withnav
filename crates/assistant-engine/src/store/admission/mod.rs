@@ -181,6 +181,70 @@ fn resolve_identity(
     Ok(Outcome::NewIdentity)
 }
 
+/// The checks of the admission boundary that need the open store: the database file is still
+/// the one opened, and the disk keeps its floor.
+#[derive(Clone)]
+pub(super) struct Boundary {
+    #[cfg(unix)]
+    identity: Result<super::disk::real::DatabaseIdentity, String>,
+    #[cfg(not(unix))]
+    path: Arc<std::path::PathBuf>,
+    probe: Arc<dyn DiskProbe>,
+}
+
+/// Admits `events` at `now` in `tx`, a transaction its caller owns and commits: the boundary's
+/// identity and disk checks, then identity resolution and fan-out, each event with its runs.
+/// `Ok(Err(_))` writes nothing of the events; the caller decides whether its own writes still
+/// commit.
+pub(super) fn admit_within(
+    tx: &Transaction<'_>,
+    boundary: &Boundary,
+    proof: &SourceProof,
+    events: &[ParsedEvent],
+    now: i64,
+    policy: &dyn Policy,
+) -> rusqlite::Result<Result<Vec<Admission<String>>, BatchError>> {
+    // Low space blocks the whole admission boundary, including retries.
+    #[cfg(unix)]
+    let identity_check = || {
+        boundary
+            .identity
+            .as_ref()
+            .map_err(|error| {
+                std::io::Error::other(format!("open database identity unavailable: {error}"))
+            })?
+            .check(tx)
+    };
+    #[cfg(unix)]
+    if let Err(error) = identity_check() {
+        return Ok(Err(BatchError::DiskFloor(DiskFloor::Unavailable(error))));
+    }
+    #[cfg(unix)]
+    let measured_path = boundary
+        .identity
+        .as_ref()
+        .expect("checked identity")
+        .original_path();
+    #[cfg(not(unix))]
+    let measured_path = boundary.path.as_path();
+    let floor = DiskFloor::check(boundary.probe.as_ref(), measured_path);
+    #[cfg(unix)]
+    if let Err(error) = identity_check() {
+        return Ok(Err(BatchError::DiskFloor(DiskFloor::Unavailable(error))));
+    }
+    if !floor.is_sufficient() {
+        return Ok(Err(BatchError::DiskFloor(floor)));
+    }
+    apply_batch(tx, proof, events, now, policy)
+        .and_then(|outcomes| {
+            outcomes
+                .iter()
+                .map(|outcome| api_outcome(outcome).ok_or(rusqlite::Error::InvalidQuery))
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map(Ok)
+}
+
 impl Store {
     pub(super) async fn admit_batch<F>(
         &self,
@@ -210,56 +274,35 @@ impl Store {
     where
         F: FnOnce(&[Admission<String>]) + Send + 'static,
     {
-        #[cfg(not(unix))]
-        let path = self.path.clone();
-        #[cfg(unix)]
-        let identity = self.disk_identity.clone();
+        let boundary = self.admission_boundary_with_probe(probe);
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,
                 Err(error) => return Ok(Err(BatchError::Clock(error))),
             };
-            // Low space blocks the whole admission boundary, including retries.
-            #[cfg(unix)]
-            let identity_check = || {
-                identity
-                    .as_ref()
-                    .map_err(|error| {
-                        std::io::Error::other(format!(
-                            "open database identity unavailable: {error}"
-                        ))
-                    })?
-                    .check(tx)
-            };
-            #[cfg(unix)]
-            if let Err(error) = identity_check() {
-                return Ok(Err(BatchError::DiskFloor(DiskFloor::Unavailable(error))));
-            }
-            #[cfg(unix)]
-            let measured_path = identity.as_ref().expect("checked identity").original_path();
-            #[cfg(not(unix))]
-            let measured_path = path.as_path();
-            let floor = DiskFloor::check(probe.as_ref(), measured_path);
-            #[cfg(unix)]
-            if let Err(error) = identity_check() {
-                return Ok(Err(BatchError::DiskFloor(DiskFloor::Unavailable(error))));
-            }
-            if !floor.is_sufficient() {
-                return Ok(Err(BatchError::DiskFloor(floor)));
-            }
-            apply_batch(tx, &proof, &events, now, policy.as_ref())
-                .and_then(|outcomes| {
-                    outcomes
-                        .iter()
-                        .map(|outcome| api_outcome(outcome).ok_or(rusqlite::Error::InvalidQuery))
-                        .collect::<rusqlite::Result<Vec<_>>>()
-                })
-                .map(Ok)
+            admit_within(tx, &boundary, &proof, &events, now, policy.as_ref())
         })
         .await
         .map_err(BatchError::Store)?
         .map(|outcomes| acknowledge(&outcomes))
     }
+
+    /// What an admission made inside a transaction another write owns checks, as
+    /// [`Store::admit_batch`] does: the open database's identity and the disk floor.
+    pub(super) fn admission_boundary(&self) -> Boundary {
+        self.admission_boundary_with_probe(Arc::new(super::disk::real::FilesystemProbe))
+    }
+
+    fn admission_boundary_with_probe(&self, probe: Arc<dyn DiskProbe>) -> Boundary {
+        Boundary {
+            #[cfg(unix)]
+            identity: self.disk_identity.clone(),
+            #[cfg(not(unix))]
+            path: self.path.clone(),
+            probe,
+        }
+    }
+
     #[cfg(test)]
     async fn admit_identity(
         &self,

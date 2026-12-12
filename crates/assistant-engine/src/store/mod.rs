@@ -31,6 +31,7 @@ pub(crate) mod effects;
 pub(crate) mod kanban;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod m1_fixture;
+pub(crate) mod mail_intake;
 mod migrations;
 pub(crate) mod missions;
 pub(crate) mod notes;

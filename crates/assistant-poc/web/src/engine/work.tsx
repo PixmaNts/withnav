@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react"
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react"
 import { AlarmIcon, ArrowCounterClockwiseIcon, ArrowLeftIcon, CheckIcon, KanbanIcon, ListBulletsIcon, PencilSimpleIcon, PlusIcon, QuotesIcon, WarningIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -19,10 +19,11 @@ import { TimersPanel } from "./reminder-views"
 import { evidenceOf, isDelegated } from "./linked-work"
 import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
 import { nameOf } from "./persona"
+import { TaskWaitDialog } from "./task-wait"
 import { WorkBoard } from "./work-board"
 import {
   KIND_FR, PartyMark, STATES, partyInline, STATE_HINT, StateBadge, assigneeValue, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
-  stateFr, taskHref, todayDay,
+  canStartWait, manualWait, stateFr, taskHref, todayDay,
 } from "./task-words"
 
 type Props = { tasks: EngineTask[]; at: Date; reread: () => void; onSignedOut: () => void }
@@ -321,6 +322,13 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const [errors, setErrors] = useState<FieldErrors>({})
   const [notice, setNotice] = useState<Notice>(null)
   const [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
+  const [wait, setWait] = useState<EngineTask | null>(null)
+  const next = useRef<HTMLElement>(null)
+  const focusNext = useRef(false)
+  useEffect(() => {
+    if (focusNext.current) { next.current?.focus(); focusNext.current = false }
+  }, [detail])
   const personas = usePersonaIds(onSignedOut)
   const load = useCallback(async () => {
     try {
@@ -352,11 +360,15 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   )
   const task = detail.task
   const can = editable(task)
+  const held = manualWait(task)
+  const unavailable = busy || !!notice?.stale
   const value = { ...draftOf(task), ...edits }
   const patch = patchOf(task, edits)
   const dirty = Object.keys(patch).length > 0
 
   const write = async (body: TaskPatch, done: (t: EngineTaskDetail) => string) => {
+    if (inFlight.current || notice?.stale) return false
+    inFlight.current = true
     setBusy(true)
     setErrors({})
     try {
@@ -367,20 +379,25 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
       return true
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return false }
-      if (e instanceof EngineError && e.code === "task_changed") setNotice({ tone: "bad", stale: true, text: "La tâche a changé depuis sa lecture : rien n’a été écrit. Vos modifications sont gardées ; relisez la tâche, puis enregistrez de nouveau." })
+      if (e instanceof EngineError && (e.status === 412 || e.code === "task_changed")) setNotice({ tone: "bad", stale: true, text: "La tâche a changé depuis sa lecture : rien n’a été écrit. Vos modifications sont gardées ; relisez la tâche, puis enregistrez de nouveau." })
       else if (e instanceof EngineError && e.code === "invalid") { setErrors(fieldErrors(e)); setNotice({ tone: "bad", text: "Modification refusée : corrigez les champs signalés. Rien n’a été écrit." }) }
       else if (e instanceof EngineError && e.code === "transition_refused") setNotice({ tone: "bad", text: `Refusé : ${e.fields[0]?.message ?? "cette tâche ne se modifie pas ici"}.` })
       else if (e instanceof EngineError && e.unknown) setNotice({ tone: "bad", stale: true, text: "Résultat inconnu : la modification a peut-être été enregistrée. Relisez la tâche avant de recommencer." })
       else setNotice({ tone: "bad", text: `Non enregistré : ${e instanceof EngineError ? e.code ?? e.message : String(e)}.` })
       return false
-    } finally { setBusy(false) }
+    } finally { inFlight.current = false; setBusy(false) }
   }
   const save = async () => {
     const ok = await write(patch, () => `Enregistré : ${Object.keys(patch).map((k) => FIELD_FR[k] ?? k).join(", ")}.`)
     if (ok) { setEdits({}); setEditing(false) }
   }
   const move = (state: "todo" | "done" | "cancelled") => write({ state }, (t) => `« ${t.title} » : ${stateFr(t.state).toLowerCase()}.`)
-  const reload = async () => { setNotice(null); await load() }
+  const reload = async () => {
+    if (inFlight.current) return
+    inFlight.current = true
+    setBusy(true)
+    try { await load(); setNotice(null) } finally { inFlight.current = false; setBusy(false) }
+  }
   const set = (k: keyof Draft) => (v: string) => setEdits((e) => ({ ...e, [k]: v }))
   const parent = task.parent_id ? tasks.find((t) => t.id === task.parent_id) : undefined
   const delegated = isDelegated(task)
@@ -416,16 +433,16 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
       {notice && (
         <div role={notice.tone === "bad" ? "alert" : "status"} className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2", notice.tone === "ok" ? "bg-tint text-accent-text" : "border border-destructive/40 bg-destructive/6 text-destructive")}>
           <span className="min-w-0 flex-[1_1_16rem] [overflow-wrap:anywhere]">{notice.text}</span>
-          {notice.stale && <Button size="sm" variant="outline" data-action="task-reload" onClick={() => void reload()}><ArrowCounterClockwiseIcon aria-hidden />Relire la tâche</Button>}
+          {notice.stale && <Button size="sm" variant="outline" disabled={busy} data-action="task-reload" onClick={() => void reload()}><ArrowCounterClockwiseIcon aria-hidden />Relire la tâche</Button>}
         </div>
       )}
 
       <div className="grid gap-4 @3xl:grid-cols-[minmax(0,1fr)_18rem]">
         <div className="flex min-w-0 flex-col gap-4">
-          <section aria-labelledby="t-next" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
+          <section ref={next} tabIndex={-1} aria-labelledby="t-next" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
             <dl className="m-0 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 @max-[30rem]:grid-cols-1">
               <dt id="t-next" className="text-muted-foreground">Prochaine étape</dt><dd className="m-0 font-medium">{nextMove(task).who}</dd>
-              <dt className="text-muted-foreground">État</dt><dd className="m-0">{STATE_HINT[task.state] ?? stateFr(task.state)}</dd>
+              <dt className="text-muted-foreground">État</dt><dd className="m-0">{held ? "Attente manuelle" : task.state === "waiting" ? "Attente automatique : un reçu, une date ou une réponse." : STATE_HINT[task.state] ?? stateFr(task.state)}</dd>
               {delegated && <><dt className="text-muted-foreground">Délégation</dt><dd className="m-0" data-section="delegation-note">Le Coordinateur a confié ce but à {partyFr(task.assignee)}, dont un tour a tourné dans sa propre conversation, sans vous. Une tâche simplement attribuée, elle, ne démarre aucun travail.</dd></>}
               {mission && (
                 <><dt className="text-muted-foreground">Mission</dt><dd className="m-0" data-section="mission-note">
@@ -434,16 +451,18 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                 </dd></>
               )}
               {task.block_reason && <><dt className="text-muted-foreground">Bloquée parce que</dt><dd className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
-              {task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}
+              {held ? <><dt className="text-muted-foreground">Motif de l’attente</dt><dd data-section="wait-reason" className="m-0 [overflow-wrap:anywhere]">{task.wait_reason}</dd></>
+                : task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}
               {task.wake_reason && <><dt className="text-muted-foreground">Réveillée par</dt><dd className="m-0 [overflow-wrap:anywhere]">{task.wake_reason}</dd></>}
               {task.expires_at && <><dt className="text-muted-foreground">Expire</dt><dd className="m-0">{dateTimeFr(task.expires_at)}, sans rappel</dd></>}
             </dl>
-            {can ? (
+            {can || held ? (
               <div className="flex flex-wrap gap-2 border-t pt-3">
-                {(task.state === "todo" || task.state === "blocked") && <Button disabled={busy} data-action="task-finish" onClick={() => void move("done")}><CheckIcon aria-hidden />Terminer</Button>}
-                {task.state !== "todo" && <Button variant="outline" disabled={busy} data-action="task-reopen" onClick={() => void move("todo")}><ArrowCounterClockwiseIcon aria-hidden />{isClosed(task) || task.state === "failure" ? "Rouvrir" : "Remettre à faire"}</Button>}
-                {task.state !== "cancelled" && task.state !== "done" && <Button variant="ghost" disabled={busy} data-action="task-cancel" onClick={() => void move("cancelled")}><XIcon aria-hidden />Annuler la tâche</Button>}
-                {!editing && <Button variant="ghost" className="ml-auto" disabled={busy} data-action="task-edit" onClick={() => setEditing(true)}><PencilSimpleIcon aria-hidden />Modifier</Button>}
+                {(task.state === "todo" || task.state === "blocked" || held) && <Button disabled={unavailable} data-action="task-finish" onClick={() => void move("done")}><CheckIcon aria-hidden />Terminer</Button>}
+                {task.state !== "todo" && <Button variant="outline" disabled={unavailable} data-action="task-reopen" onClick={() => void move("todo")}><ArrowCounterClockwiseIcon aria-hidden />{isClosed(task) || task.state === "failure" ? "Rouvrir" : "Remettre à faire"}</Button>}
+                {(canStartWait(task) || held) && <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable} data-action={held ? "task-wait-edit" : "task-wait"} onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setWait(task) } }}>{held ? <PencilSimpleIcon aria-hidden /> : <AlarmIcon aria-hidden />}{held ? "Modifier le motif" : "Mettre en attente"}</Button>}
+                {task.state !== "cancelled" && task.state !== "done" && <Button variant="ghost" disabled={unavailable} data-action="task-cancel" onClick={() => void move("cancelled")}><XIcon aria-hidden />Annuler la tâche</Button>}
+                {can && !editing && <Button variant="ghost" className="ml-auto" disabled={unavailable} data-action="task-edit" onClick={() => setEditing(true)}><PencilSimpleIcon aria-hidden />Modifier</Button>}
               </div>
             ) : (
               <p className="m-0 border-t pt-3 text-meta text-muted-foreground">
@@ -493,7 +512,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
               </Field>
               {errors[""] && <p role="alert" className="m-0 text-destructive">{errors[""]}</p>}
               <div className="flex flex-wrap gap-2">
-                <Button type="submit" data-action="task-save" disabled={busy || !dirty}>{busy ? "Enregistrement…" : "Enregistrer"}</Button>
+                <Button type="submit" data-action="task-save" disabled={unavailable || !dirty}>{busy ? "Enregistrement…" : "Enregistrer"}</Button>
                 <Button type="button" variant="ghost" onClick={() => { setEdits({}); setErrors({}); setEditing(false) }}>Abandonner</Button>
                 {dirty && <span className="self-center text-meta text-muted-foreground">Modifié : {Object.keys(patch).map((k) => FIELD_FR[k] ?? k).join(", ")}</span>}
               </div>
@@ -545,6 +564,21 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           )}
         </aside>
       </div>
+      {wait && <TaskWaitDialog task={wait} onClose={(latest, stale) => {
+        setWait(null)
+        if (latest !== undefined) {
+          focusNext.current = true
+          setDetail(latest ? { status: "ready", task: latest } : { status: "missing" })
+          reread()
+        }
+        if (stale) setNotice({ tone: "bad", stale: true, text: "Relisez la tâche avant de la modifier de nouveau." })
+      }} onSignedOut={onSignedOut} onSaved={(saved) => {
+        setWait(null)
+        focusNext.current = true
+        setDetail({ status: "ready", task: saved })
+        setNotice({ tone: "ok", text: manualWait(wait) ? "Motif enregistré." : `« ${saved.title} » : mise en attente.` })
+        reread()
+      }} />}
     </article>
   )
 }

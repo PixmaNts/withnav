@@ -10,6 +10,7 @@ export type EngineTask = {
   kind: string
   category: string
   state: string
+  wait_reason?: string
   assignee: Party
   creator: Party
   due_at?: string
@@ -184,7 +185,7 @@ function task(v: unknown): EngineTask | null {
   return {
     id: v.id, title: v.title, description: str(v.description) ?? "", kind: str(v.kind) ?? "task", category: str(v.category) ?? "",
     state: v.state, assignee: party(v.assignee), creator: party(v.creator), due_at: str(v.due_at), expires_at: str(v.expires_at), parent_id: str(v.parent_id), source_label: str(v.source_label),
-    provenance: str(v.provenance) ?? "external", revision: typeof v.revision === "number" ? v.revision : 0,
+    wait_reason: str(v.wait_reason), provenance: str(v.provenance) ?? "external", revision: typeof v.revision === "number" ? v.revision : 0,
   }
 }
 
@@ -478,7 +479,9 @@ export async function getTask(id: string): Promise<EngineTaskDetail | null> {
 /** A new ordinary task, created by the owner: `assignee` is `owner` or `persona:<id>`; `due_at` a date YYYY-MM-DD. */
 export type NewTask = { title: string; category: string; description?: string; due_at?: string; assignee?: string }
 /** The fields an edit changes, and only those: `due_at: null` removes the due date. */
-export type TaskPatch = { title?: string; description?: string; category?: string; due_at?: string | null; assignee?: string; state?: "todo" | "done" | "cancelled" }
+export type TaskPatch = { title?: string; description?: string; category?: string; due_at?: string | null; assignee?: string } & (
+  { state?: "todo" | "done" | "cancelled"; waiting_for?: never } | { state: "waiting"; waiting_for: string }
+)
 
 /** A write's answer: the task, or the refusal with its code and each refused field (422 `invalid`). */
 async function taskWrite(path: string, method: string, body: unknown, revision?: number): Promise<EngineTaskDetail> {
@@ -514,7 +517,7 @@ export const createTask = (task: NewTask) => taskWrite("/api/v1/tasks", "POST", 
 
 /**
  * Changes exactly the fields of `patch` on `task`, at the revision the page shows. 412 `task_changed` when it moved
- * since, 409 `transition_refused` for a running or waiting task, a suggestion or an incident, 422 `invalid`.
+ * since, 409 `transition_refused` for a running or automatically waiting task, a suggestion or an incident, 422 `invalid`.
  */
 export const editTask = (task: { id: string; revision: number }, patch: TaskPatch) =>
   taskWrite(`/api/v1/tasks/${encodeURIComponent(task.id)}`, "PATCH", patch, task.revision)

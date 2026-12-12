@@ -30,7 +30,10 @@ function board(): Task[] {
     t("t-ext", { title: "Facture EDF", provenance: "external", source_label: "boîte familiale", state: "todo", assignee: { kind: "persona", id: "budget" } }),
   ]
 }
-const detailOf = (x: Task) => ({ ...x, required_rights: [], evidence: x.id === "t-blocked" ? ["mail:abc"] : [], ...(x.id === "t-blocked" ? { block_reason: "Il faut une photo d’identité récente." } : {}) })
+const detailOf = (x: Task) => ({ ...x, required_rights: [], evidence: x.id === "t-blocked" ? ["mail:abc"] : [],
+  ...(x.id === "t-blocked" ? { block_reason: "Il faut une photo d’identité récente." } : {}),
+  ...(x.wait_reason ? { waiting_for: { kind: "owner", reason: x.wait_reason } } : x.state === "waiting" ? { waiting_for: { kind: "receipt" } } : {}),
+})
 
 /** The host, with the board it serves and an override per request. */
 function host(override?: (c: Call, tasks: Task[]) => Reply | undefined) {
@@ -64,6 +67,10 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined) {
     if (found && (c.method === "PATCH" || c.method === "POST")) {
       if (c.headers["if-match"] !== `"${found.revision}"`) return json({ status: 412, body: { code: "task_changed", errors: [] } })
       const b = c.method === "POST" ? { state: "done" } : JSON.parse(c.body!)
+      if (b.state === "waiting") {
+        found.wait_reason = b.waiting_for
+        delete b.waiting_for
+      } else if (b.state) delete found.wait_reason
       if (b.assignee) b.assignee = b.assignee === "owner" ? { kind: "owner" } : { kind: "persona", id: b.assignee.slice(8) }
       if (b.due_at === null) { delete b.due_at; delete found.due_at }
       Object.assign(found, b, { revision: found.revision + 1 })
@@ -105,6 +112,19 @@ const dragTransfer = () => ({ setData: vi.fn(), effectAllowed: "none", dropEffec
 beforeEach(() => { location.hash = ""; Element.prototype.getAnimations ??= () => [] })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
+// jsdom has no native dialog methods. The browser pilot verifies top-layer, focus and Escape behavior.
+const dialogInvoker = new WeakMap<HTMLDialogElement, HTMLElement | null>()
+HTMLDialogElement.prototype.showModal ??= function () {
+  dialogInvoker.set(this, document.activeElement as HTMLElement | null)
+  this.open = true
+  this.querySelector("textarea")?.focus()
+}
+HTMLDialogElement.prototype.close ??= function () {
+  this.open = false
+  dialogInvoker.get(this)?.focus()
+  this.dispatchEvent(new Event("close"))
+}
+
 describe("Travail", () => {
   it("opens the four board columns by default, keeps genuine waits separate, and counts and filters by actor", async () => {
     const tasks = host((c) => c.path === "/api/v1/personas" ? { status: 200, body: { personas: [{ id: "budget" }, { id: "voyage" }, { id: "scout" }] } } : undefined)
@@ -144,14 +164,14 @@ describe("Travail", () => {
     expect(writes()).toEqual([])
   })
 
-  it("uses revision-checked drag and drop, refuses running and waiting, and ignores external drops", async () => {
+  it("uses revision-checked drag and drop, refuses running and holds outside todo, and ignores external drops", async () => {
     host()
     await open("taches")
     const transfer = dragTransfer()
     fireEvent.drop(column("closed"), { dataTransfer: { getData: () => "t-mine" } })
     expect(writes()).toEqual([])
-    for (const [id, hint] of [["running", /colonne des personas/], ["waiting", /ne se met pas en attente à la main/]] as const) {
-      fireEvent.dragStart(dragHandle("t-mine"), { dataTransfer: transfer })
+    for (const [task, id, hint] of [["t-mine", "running", /colonne des personas/], ["t-blocked", "waiting", /Seule une tâche à faire/]] as const) {
+      fireEvent.dragStart(dragHandle(task), { dataTransfer: transfer })
       fireEvent.dragOver(column(id), { dataTransfer: transfer })
       expect(within(column(id)).getByText(hint)).toBeTruthy()
       expect(transfer.dropEffect).toBe("none")
@@ -366,6 +386,149 @@ describe("Travail", () => {
     expect(await screen.findByRole("link", { name: "Payer la cantine" })).toBeTruthy()
     await go("taches/t-mine")
     expect([back().textContent, back().getAttribute("href")]).toEqual(["Retour à Aujourd’hui", "#aujourdhui"])
+  })
+})
+
+describe("Manual task waits", () => {
+  const waitDialog = () => screen.getByRole("dialog")
+  const reason = () => within(waitDialog()).getByLabelText("Motif de l’attente") as HTMLTextAreaElement
+  const writeReason = (value: string) => fireEvent.change(reason(), { target: { value } })
+  const submitReason = () => fireEvent.submit(within(waitDialog()).getByRole("form"))
+  const waitOnBoard = (id: string) => {
+    openMoves(id)
+    fireEvent.click(within(card(id)).getByRole("button", { name: "En attente : saisir un motif" }))
+  }
+  const sent = () => writes().map((c) => [c.headers["if-match"], JSON.parse(c.body!)])
+
+  it("puts a persona task on hold from the move menu, saves once, and edits its reason on the board", async () => {
+    host()
+    await open("taches")
+    waitOnBoard("t-team")
+    expect(document.activeElement).toBe(reason())
+    expect(writes()).toHaveLength(0)
+    for (const bad of ["   ", "retour\nprévu", "a\tb", "a\u2028b", "🙂".repeat(201)]) {
+      writeReason(bad)
+      submitReason()
+      expect(reason().getAttribute("aria-invalid")).toBe("true")
+    }
+    expect(writes()).toHaveLength(0)
+    writeReason(`  ${"🙂".repeat(200)}  `)
+    act(() => { submitReason(); submitReason() })
+    await settle()
+    expect(sent()).toEqual([['"0"', { state: "waiting", waiting_for: "🙂".repeat(200) }]])
+    expect(columnCards("waiting")).toContain("t-team")
+    expect(within(card("t-team")).getByText(/Attente manuelle/)).toBeTruthy()
+    expect(document.activeElement).toBe(within(card("t-team")).getByRole("link"))
+    fireEvent.click(within(card("t-team")).getByRole("button", { name: "Modifier le motif" }))
+    expect(reason().value).toBe("🙂".repeat(200))
+    writeReason("Relire les devis")
+    submitReason()
+    await settle()
+    expect(sent()[1]).toEqual(['"1"', { state: "waiting", waiting_for: "Relire les devis" }])
+    expect(within(card("t-team")).getByText(/Relire les devis/)).toBeTruthy()
+    openMoves("t-team")
+    fireEvent.click(within(card("t-team")).getByRole("button", { name: "À faire : remettre à faire" }))
+    await settle()
+    expect(sent()[2]).toEqual(['"2"', { state: "todo" }])
+    expect(columnCards("todo")).toContain("t-team")
+    expect(within(card("t-team")).queryByText(/Relire les devis/)).toBeNull()
+  })
+
+  it("opens the same dialog on drop and dismisses without writing from the button or native cancel", async () => {
+    host()
+    await open("taches")
+    const transfer = dragTransfer()
+    fireEvent.dragStart(dragHandle("t-mine"), { dataTransfer: transfer })
+    fireEvent.dragOver(column("waiting"), { dataTransfer: transfer })
+    expect(transfer.dropEffect).toBe("move")
+    fireEvent.drop(column("waiting"), { dataTransfer: transfer })
+    writeReason("Ne rien envoyer")
+    fireEvent.click(within(waitDialog()).getByRole("button", { name: "Annuler" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(document.activeElement).toBe(within(card("t-mine")).getByRole("link"))
+    waitOnBoard("t-mine")
+    expect(reason().value).toBe("")
+    // jsdom does not translate the Escape key into a dialog close request.
+    const box = waitDialog() as HTMLDialogElement
+    expect(fireEvent(box, new Event("cancel", { cancelable: true }))).toBe(true)
+    act(() => box.close())
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    expect(writes()).toEqual([])
+    expect(columnCards("todo")).toContain("t-mine")
+  })
+
+  it.each([['Remettre à faire', 'todo'], ['Terminer', 'done'], ['Annuler la tâche', 'cancelled']])("holds and edits in detail, then releases via %s", async (label, state) => {
+    host()
+    await open("taches/t-mine")
+    fireEvent.click(await screen.findByRole("button", { name: "Mettre en attente" }))
+    writeReason("Réponse de la mairie")
+    submitReason()
+    await settle()
+    expect(screen.getByText("Réponse de la mairie").getAttribute("data-section")).toBe("wait-reason")
+    fireEvent.click(screen.getByRole("button", { name: "Modifier le motif" }))
+    expect(reason().value).toBe("Réponse de la mairie")
+    writeReason("Deuxième réponse")
+    submitReason()
+    await settle()
+    fireEvent.click(screen.getByRole("button", { name: label }))
+    await settle()
+    expect(sent()).toEqual([
+      ['"3"', { state: "waiting", waiting_for: "Réponse de la mairie" }],
+      ['"4"', { state: "waiting", waiting_for: "Deuxième réponse" }],
+      ['"5"', { state }],
+    ])
+    expect(screen.queryByText("Deuxième réponse")).toBeNull()
+  })
+
+  it("keeps a stale edit draft, compares the latest reason and waits for an explicit retry", async () => {
+    const task = host().find((x) => x.id === "t-mine")!
+    Object.assign(task, { state: "waiting", wait_reason: "Ancien motif" })
+    await open("taches/t-mine")
+    fireEvent.click(screen.getByRole("button", { name: "Modifier le motif" }))
+    writeReason("Mon motif")
+    Object.assign(task, { revision: 4, wait_reason: "Motif enregistré ailleurs" })
+    submitReason()
+    await settle()
+    expect(within(waitDialog()).getByRole("alert").textContent).toMatch(/Rien n’a été écrit/)
+    expect(reason().value).toBe("Mon motif")
+    submitReason()
+    expect(writes()).toHaveLength(1)
+    fireEvent.click(within(waitDialog()).getByRole("button", { name: "Relire la tâche" }))
+    await settle()
+    expect(within(waitDialog()).getByText(/Motif actuel : Motif enregistré ailleurs/)).toBeTruthy()
+    expect(reason().value).toBe("Mon motif")
+    expect(writes()).toHaveLength(1)
+    submitReason()
+    await settle()
+    expect(sent()[1]).toEqual(['"4"', { state: "waiting", waiting_for: "Mon motif" }])
+  })
+
+  it("keeps the board draft but does not overwrite a new automatic wait, and excludes incidents and suggestions", async () => {
+    const tasks = host()
+    tasks.push(t("t-incident", { kind: "incident" }))
+    await open("taches")
+    expect(within(card("t-waiting")).getByText(/Attente automatique/)).toBeTruthy()
+    for (const id of ["t-waiting", "t-running", "t-sugg", "t-incident"]) {
+      expect(within(card(id)).queryByRole("button", { name: /Déplacer|Modifier le motif/ })).toBeNull()
+    }
+    waitOnBoard("t-mine")
+    writeReason("Motif conservé")
+    Object.assign(tasks.find((x) => x.id === "t-mine")!, { state: "waiting", revision: 4 })
+    submitReason()
+    await settle()
+    fireEvent.click(within(waitDialog()).getByRole("button", { name: "Relire la tâche" }))
+    await settle()
+    expect(within(waitDialog()).getByRole("status").textContent).toMatch(/Cette action n’est plus possible/)
+    expect(reason().value).toBe("Motif conservé")
+    submitReason()
+    expect(writes()).toHaveLength(1)
+    fireEvent.click(within(waitDialog()).getByRole("button", { name: "Annuler" }))
+    await waitFor(() => expect(columnCards("waiting")).toContain("t-mine"))
+    expect(within(card("t-mine")).queryByRole("button", { name: /Déplacer|Modifier le motif/ })).toBeNull()
+    await go("taches/t-waiting")
+    expect(await screen.findByText("kind : receipt")).toBeTruthy()
+    expect(screen.getByText(/Attente automatique/)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /Mettre en attente|Modifier le motif|Remettre à faire|Terminer|Annuler la tâche/ })).toBeNull()
   })
 })
 

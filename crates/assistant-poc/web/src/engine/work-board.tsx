@@ -3,13 +3,13 @@ import { ArrowsLeftRightIcon, CaretDownIcon, LockSimpleIcon, QuotesIcon } from "
 import { cn } from "cn"
 import { EngineError, editTask, editable, getTask, type EngineTask, type TaskPatch } from "./api"
 import { colorOf, nameOf } from "./persona"
-import { KIND_FR, StateBadge, dateFr, dayOf, dueSoon, isClosed, nextMove, partyFr, partyInline, stateFr, taskHref } from "./task-words"
+import { TaskWaitDialog } from "./task-wait"
+import { KIND_FR, StateBadge, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, partyFr, partyInline, stateFr, taskHref } from "./task-words"
 
 /**
  * Travail as a board, after the v4 design (docs/design/v4/Main.dc.html): four columns read from the engine's seven
  * states, a tag for who moves next, filters by person, drag and drop, and a « Déplacer… » menu for keyboard and touch.
- * A card only moves the way the owner may move a task (`PATCH /api/v1/tasks/{id}` at its revision): back to do, done
- * or cancelled. Nothing enters « En cours » by hand, and nothing is parked « En attente » by hand: the engine refuses both.
+ * All moves use a revision-checked task edit. Putting a task on hold requires a reason; automatic waits and running work stay locked.
  */
 
 type ColumnId = "todo" | "running" | "waiting" | "closed"
@@ -18,7 +18,7 @@ type Column = { id: ColumnId; name: string; hint: string; color: string; locked?
 const COLUMNS: Column[] = [
   { id: "todo", name: "À faire", hint: "À traiter ou à débloquer, par vous ou un persona.", color: "var(--wn-ac)" },
   { id: "running", name: "En cours", hint: "Un persona y travaille dans sa conversation.", color: "var(--nav)", locked: true },
-  { id: "waiting", name: "En attente", hint: "Attend un reçu, une date ou une réponse.", color: "var(--wn-or)" },
+  { id: "waiting", name: "En attente", hint: "Mise en attente par vous, ou en attente d’un événement.", color: "var(--wn-or)" },
   { id: "closed", name: "Fait", hint: "Terminé ou annulé.", color: "var(--wn-gr)" },
 ]
 /** How many closed cards show before « Tout afficher ». */
@@ -37,7 +37,7 @@ function actorOf(t: EngineTask): string {
   if (t.state === "failure" && editable(t)) return "owner"
   // The task list does not report who can unblock a persona's task. The detail may explain why it is blocked.
   if (t.state === "blocked" && t.assignee.kind !== "owner") return "blocked"
-  if (t.state === "waiting") return "event"
+  if (t.state === "waiting") return manualWait(t) ? "owner" : "event"
   return partyKey(t.assignee)
 }
 const partyKey = (p: EngineTask["assignee"]) => p.kind === "owner" ? "owner" : p.kind === "persona" && p.id ? `persona:${p.id}` : p.kind === "unassigned" ? "nobody" : `${p.kind}:${p.id ?? ""}`
@@ -65,14 +65,11 @@ function tagStyle(key: string): CSSProperties {
 /** One move the owner may make on a card: the column it lands in, and the state sent. */
 type Move = { to: ColumnId; state: NonNullable<TaskPatch["state"]>; label: string }
 
-/**
- * The owner's moves on a task, as its detail page offers them: finish what is to do or blocked, put back to do what is
- * not, cancel what is not over. A suggestion, an incident, or a running or waiting task has none: the engine refuses.
- */
 function movesFor(t: EngineTask): Move[] {
-  if (!editable(t)) return []
+  if (!editable(t) && !manualWait(t)) return []
   const moves: Move[] = []
-  if (t.state === "todo" || t.state === "blocked") moves.push({ to: "closed", state: "done", label: "Fait : terminer" })
+  if (canStartWait(t)) moves.push({ to: "waiting", state: "waiting", label: "En attente : saisir un motif" })
+  if (t.state === "todo" || t.state === "blocked" || manualWait(t)) moves.push({ to: "closed", state: "done", label: "Fait : terminer" })
   if (t.state !== "todo") moves.push({ to: "todo", state: "todo", label: isClosed(t) || t.state === "failure" ? "À faire : rouvrir" : "À faire : remettre à faire" })
   if (t.state !== "cancelled" && t.state !== "done") moves.push({ to: "closed", state: "cancelled", label: "Fait : annuler la tâche" })
   return moves
@@ -81,7 +78,7 @@ function movesFor(t: EngineTask): Move[] {
 function lockedReason(t: EngineTask): string | null {
   if (t.kind !== "task") return "Seules les tâches ordinaires se déplacent ici."
   if (t.state === "running") return "Cette tâche est liée à une conversation en cours."
-  if (t.state === "waiting") return "Cette tâche ne bouge qu’à l’arrivée de l’événement qu’elle attend."
+  if (t.state === "waiting" && !manualWait(t)) return "Attente automatique : cette tâche ne bouge qu’à l’arrivée de l’événement qu’elle attend."
   return null
 }
 
@@ -96,7 +93,7 @@ function refusalOf(t: EngineTask, to: ColumnId): string | null {
   const locked = lockedReason(t)
   if (locked) return locked
   if (to === "running") return "« En cours » est la colonne des personas : une tâche y entre quand un persona la prend dans sa conversation."
-  if (to === "waiting") return "Une tâche ne se met pas en attente à la main : un persona ou un workflow la met en attente d’un reçu, d’une date ou d’une réponse."
+  if (to === "waiting") return "Seule une tâche à faire peut être mise en attente."
   return "Une tâche échouée se remet à faire ou s’annule depuis « Déplacer… »."
 }
 
@@ -121,6 +118,7 @@ export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
   const inFlight = useRef(false)
   const [verify, setVerify] = useState(() => new Map<string, number>())
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [wait, setWait] = useState<EngineTask | null>(null)
   const [focus, setFocus] = useState<{ id: string; target: ColumnId; reread?: boolean } | null>(null)
   // A move or reread the server confirmed, shown until the board's next read carries that revision or a later one.
   const [saved, setSaved] = useState(() => new Map<string, EngineTask | null>())
@@ -165,6 +163,7 @@ export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
 
   const move = async (t: EngineTask, m: Move, restoreFocus = false) => {
     if (inFlight.current || needsRead(t)) return
+    if (m.state === "waiting") { setNotice(null); setWait(t); return }
     inFlight.current = true
     setBusy(t.id)
     setNotice(null)
@@ -193,7 +192,10 @@ export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
     const refused = refusalOf(drag, to)
     if (refused) { setNotice({ tone: "bad", text: refused }); return }
     const m = dropMove(drag, to)
-    if (m) void move(drag, m)
+    if (m) {
+      if (m.state === "waiting") Array.from(board.current?.querySelectorAll<HTMLAnchorElement>("[data-board-task-link]") ?? []).find((a) => a.dataset.boardTaskLink === drag.id)?.focus()
+      void move(drag, m)
+    }
   }
 
   return (
@@ -246,7 +248,7 @@ export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
                           setDrag(t)
                         }}
                         onDragEnd={() => { setDrag(null); setOver(null) }}
-                        onReread={() => void reload(t.id)} onMove={(m) => void move(t, m, true)} />
+                         onReread={() => void reload(t.id)} onMove={(m) => void move(t, m, true)} onEditWait={() => { setNotice(null); setWait(t) }} />
                     </li>
                   ))}
                 </ul>
@@ -263,6 +265,24 @@ export function WorkBoard({ tasks, personas, reread, onSignedOut }: Props) {
         })}
       </div>
       {tasks.length > 0 && <p className="m-0 text-meta text-muted-foreground"><span className="hidden [@media(pointer:fine)]:inline">Glissez une carte par sa poignée ou utilisez </span><span className="[@media(pointer:fine)]:hidden">Utilisez </span>« Déplacer… » pour changer son état.</p>}
+      {wait && <TaskWaitDialog task={wait} onClose={(latest, stale) => {
+        setWait(null)
+        if (latest !== undefined) setSaved((s) => new Map(s).set(wait.id, latest))
+        if (stale) {
+          setVerify((s) => new Map(s).set(wait.id, latest?.revision ?? wait.revision))
+          setNotice({ tone: "bad", text: "Relisez la tâche avant de la modifier de nouveau.", reread: wait.id })
+        }
+        if (latest !== undefined || stale) {
+          setFocus({ id: wait.id, target: columnOf(latest ?? wait), reread: stale })
+          reread()
+        }
+      }} onSignedOut={onSignedOut} onSaved={(savedTask) => {
+        setWait(null)
+        setSaved((s) => new Map(s).set(savedTask.id, savedTask))
+        setNotice({ tone: "ok", text: manualWait(wait) ? "Motif enregistré." : `« ${savedTask.title} » : mise en attente.` })
+        setFocus({ id: savedTask.id, target: "waiting" })
+        reread()
+      }} />}
     </div>
   )
 }
@@ -286,9 +306,9 @@ function Chip({ on, onClick, label, n, color, filter }: { on: boolean; onClick: 
   )
 }
 
-function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDragEnd, onReread, onMove }: {
+function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDragEnd, onReread, onMove, onEditWait }: {
   task: EngineTask; busy: boolean; unavailable: boolean; needsRead: boolean; dragging: boolean
-  onDragStart: (e: DragEvent) => void; onDragEnd: () => void; onReread: () => void; onMove: (m: Move) => void
+  onDragStart: (e: DragEvent) => void; onDragEnd: () => void; onReread: () => void; onMove: (m: Move) => void; onEditWait: () => void
 }) {
   const [menu, setMenu] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -324,6 +344,10 @@ function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDra
           className="hidden size-6 shrink-0 cursor-grab place-items-center rounded border text-muted-foreground select-none hover:text-foreground active:cursor-grabbing [@media(pointer:fine)]:grid"><ArrowsLeftRightIcon className="size-3.5" /></span>}
       </div>
       {!closed && flagged && !locked && <p className="m-0 text-xs leading-snug text-muted-foreground">{nextMove(task).who}</p>}
+      {manualWait(task) && <div className="rounded-md bg-muted px-2 py-1.5 text-xs leading-snug text-muted-foreground">
+        <p data-section="wait-reason" className="m-0 [overflow-wrap:anywhere]"><span className="font-medium text-foreground">Attente manuelle :</span> {task.wait_reason}</p>
+        {!needsRead && <button type="button" disabled={unavailable} data-action="board-wait-edit" onClick={(e) => { e.currentTarget.focus(); onEditWait() }} className="min-h-7 rounded-sm text-foreground underline underline-offset-4 @max-[40rem]:min-h-11 [@media(pointer:coarse)]:min-h-11">Modifier le motif</button>}
+      </div>}
       {locked && <p className="m-0 text-xs leading-snug text-muted-foreground">{locked}</p>}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
         <span className="min-w-0 flex-[1_1_5rem] [overflow-wrap:anywhere]">{[task.kind !== "task" && KIND_FR[task.kind], task.category, task.creator.kind === "workflow" && partyFr(task.creator), task.source_label].filter(Boolean).join(" · ") || "Sans catégorie"}</span>
@@ -340,7 +364,6 @@ function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDra
             <button key={m.state} type="button" data-move={m.state} aria-disabled={unavailable} onClick={() => { if (unavailable) return; toggle.current?.focus(); setMenu(false); onMove(m) }}
               className="min-h-8 rounded-md px-2 text-left text-xs text-foreground hover:bg-muted focus-visible:bg-muted @max-[40rem]:min-h-11">{m.label}</button>
           ))}
-          <p className="m-0 px-2 pt-0.5 text-[11px] leading-snug text-muted-foreground">Vous ne pouvez pas démarrer un persona ni mettre une tâche en attente depuis le tableau.</p>
       </div>
     </article>
   )

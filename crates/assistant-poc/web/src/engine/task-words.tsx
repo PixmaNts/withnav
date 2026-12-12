@@ -19,7 +19,7 @@ export const STATE_FR: Record<string, string> = {
 export const STATE_HINT: Record<string, string> = {
   todo: "Attend la personne à qui elle est confiée.",
   running: "Une conversation d’un persona la tient.",
-  waiting: "Attendue : un reçu, une date, une réponse.",
+  waiting: "Mise en attente par vous, ou en attente d’un événement.",
   blocked: "La raison dit ce qui manque et qui doit agir.",
   failure: "N’a pas abouti : vous pouvez la remettre à faire ou la fermer.",
   done: "Terminée.",
@@ -70,6 +70,9 @@ export const assigneeValue = (p: Party) => (p.kind === "persona" && p.id ? `pers
 /** The task is the owner's to act on now: an ordinary task to do, assigned to the owner. */
 export const ownerTodo = (t: EngineTask) => t.kind === "task" && t.state === "todo" && t.assignee.kind === "owner"
 
+export const canStartWait = (t: EngineTask) => t.kind === "task" && t.state === "todo"
+export const manualWait = (t: EngineTask) => t.kind === "task" && t.state === "waiting" && !!t.wait_reason
+
 /**
  * Who the task waits on, in the order the owner reads the board: the owner first, then what is stuck, then the team,
  * then what is merely expected, then what is over.
@@ -78,8 +81,9 @@ export function nextMove(t: EngineTask): { rank: number; who: string } {
   if (t.state === "done" || t.state === "cancelled") return { rank: 6, who: "—" }
   if (t.state === "failure") return { rank: 1, who: "Vous : la remettre à faire ou la fermer" }
   if (t.state === "blocked") return { rank: 1, who: t.assignee.kind === "owner" ? "Vous" : "Quelqu’un doit agir" }
-  if (t.assignee.kind === "owner") return { rank: 0, who: "Vous" }
+  if (manualWait(t)) return { rank: 0, who: "Vous : décider quand reprendre" }
   if (t.state === "waiting") return { rank: 4, who: "Un événement attendu" }
+  if (t.assignee.kind === "owner") return { rank: 0, who: "Vous" }
   if (t.state === "running") return { rank: 2, who: partyFr(t.assignee) }
   return { rank: 3, who: partyFr(t.assignee) }
 }

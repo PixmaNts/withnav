@@ -36,7 +36,7 @@ const detailOf = (x: Task) => ({ required_rights: [], evidence: x.id === "t-bloc
 })
 
 /** The host, with the board it serves and an override per request. */
-function host(override?: (c: Call, tasks: Task[]) => Reply | undefined) {
+function host(override?: (c: Call, tasks: Task[]) => Reply | undefined | Promise<Reply | undefined>) {
   const tasks = board()
   calls = []
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -48,10 +48,10 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined) {
     const json = (r: Reply) => new Response(r.body === undefined ? null : JSON.stringify(r.body), {
       status: r.status, headers: { "content-type": r.status >= 400 ? "application/problem+json" : "application/json", ...(r.etag ? { etag: r.etag } : {}) },
     })
-    const o = override?.(c, tasks)
+    const o = await override?.(c, tasks)
     if (o) return json(o)
     if (c.path === "/api/v1/session") return json({ status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } })
-    if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks.map(({ required_rights, evidence, result, block_reason, ...item }) => item), watermark: 0 } })
+    if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks.map(({ required_rights, evidence, result, block_reason, stoppable, ...item }) => item), watermark: 0 } })
     if (c.path.startsWith("/api/v1/cards?")) return json({ status: 200, body: { items: [], watermark: 0 } })
     if (c.path === "/api/v1/personas") return json({ status: 200, body: { personas: ["coordinator", "budget", "ops", "shopper"].map((id) => ({ id })) } })
     if (c.path === "/api/v1/tasks" && c.method === "POST") {
@@ -644,6 +644,132 @@ describe("Explicit task launch", () => {
     }
     expect(startCalls()).toHaveLength(1)
   })
+})
+
+describe("Travail, task stop", () => {
+  const path = "/api/v1/tasks/t-running"
+  const stopCalls = () => calls.filter((c) => c.path.endsWith("/stop"))
+  const stopButton = () => screen.queryByRole("button", { name: "Arrêter" })
+  const confirmation = () => {
+    fireEvent.click(stopButton()!)
+    return within(screen.getByRole("dialog", { name: "Arrêter la tâche ?" }))
+  }
+
+  it("requires a running task and literal true in detail, not a board snapshot or task ownership", async () => {
+    const tasks = host((c, tasks) => c.path.startsWith("/api/v1/tasks?")
+      ? { status: 200, body: { items: tasks.map((item) => ({ ...item, stoppable: true })), watermark: 0 } } : undefined)
+    const task = tasks.find((t) => t.id === "t-running")!
+    await open("taches")
+    expect(stopButton()).toBeNull()
+    expect(calls.filter((c) => c.path === path)).toHaveLength(0)
+    expect(within(card(task.id)).getByRole("link", { name: task.title }).getAttribute("href")).toBe("#taches/t-running")
+    await go("taches/t-running")
+    expect(stopButton()).toBeNull()
+    task.stoppable = "true"
+    fireEvent.click(screen.getByRole("button", { name: "Relire la tâche" }))
+    await settle()
+    expect(stopButton()).toBeNull()
+    task.stoppable = true
+    await waitFor(() => expect(stopButton()).not.toBeNull(), { timeout: 2600 })
+    const box = confirmation()
+    expect(box.getByText("L’arrêt n’annulera pas les actions déjà effectuées.")).toBeTruthy()
+    expect(document.activeElement).toBe(box.getByRole("button", { name: "Continuer la tâche" }))
+    fireEvent.click(box.getByRole("button", { name: "Continuer la tâche" }))
+    expect(document.activeElement).toBe(stopButton())
+    const staleBox = confirmation()
+    delete task.stoppable
+    await waitFor(() => expect((staleBox.getByRole("button", { name: "Arrêter la tâche" }) as HTMLButtonElement).disabled).toBe(true), { timeout: 5000 })
+    fireEvent.click(staleBox.getByRole("button", { name: "Fermer" }))
+    expect(stopButton()).toBeNull()
+    tasks.find((t) => t.id === "t-done")!.stoppable = true
+    await go("taches/t-done")
+    expect(stopButton()).toBeNull()
+    expect(stopCalls()).toEqual([])
+  }, 9000)
+
+  it.each(["cancelled", "done"] as const)("uses the start capability, requests once, and follows the %s outcome", async (outcome) => {
+    const task = host((c, tasks) => {
+      const item = tasks.find((t) => t.id === "t-running")!
+      if (c.path === `${path}/start`) {
+        Object.assign(item, { state: "running", revision: 8, stoppable: true })
+        return { status: 202, body: detailOf(item), etag: '"8"' }
+      }
+      if (c.path === `${path}/stop`) return { status: 202, body: detailOf(item), etag: '"8"' }
+    }).find((t) => t.id === "t-running")!
+    const evidence = "conversation:shopper/01ARZ3NDEKTSV4RRFFQ69G5FAW"
+    Object.assign(task, { state: "todo", revision: 7, result: { answer: "Réponse originale." }, evidence: [evidence] })
+    await open("taches/t-running")
+    fireEvent.click(await screen.findByRole("button", { name: "Lancer" }))
+    fireEvent.click(within(screen.getByRole("dialog", { name: /Lancer avec/ })).getByRole("button", { name: "Lancer" }))
+    await screen.findByRole("button", { name: "Arrêter" })
+    const confirm = confirmation().getByRole("button", { name: "Arrêter la tâche" })
+    act(() => { fireEvent.click(confirm); fireEvent.click(confirm) })
+    expect(await screen.findByText(/^Arrêt demandé/)).toBeTruthy()
+    expect(screen.queryByText("Annulée", { exact: true })).toBeNull()
+    expect(stopButton()).toBeNull()
+    expect(stopCalls()).toEqual([{ method: "POST", path: `${path}/stop`, body: null,
+      headers: { "if-match": '"8"', "x-assistant-request": "1" } }])
+    fireEvent.click(screen.getByRole("button", { name: "Relire la tâche" }))
+    await settle()
+    expect(stopButton()).toBeNull()
+    delete task.stoppable
+    Object.assign(task, { state: outcome, revision: 9, ...(outcome === "done" ? { result: { answer: "Dernière réponse." } } : { block_reason: "The owner requested a stop." }) })
+    expect(await screen.findByText(outcome === "done" ? "Dernière réponse." : "Annulée", {}, { timeout: 2600 })).toBeTruthy()
+    if (outcome === "cancelled") {
+      expect(screen.getByText("Réponse originale.")).toBeTruthy()
+      expect(screen.getByText("Arrêtée à votre demande.")).toBeTruthy()
+      expect(screen.queryByText("Bloquée parce que")).toBeNull()
+    }
+    expect(screen.getByRole("link", { name: "Conversation de Shopper" }).getAttribute("href")).toBe(`#${evidence.replace(":", "/")}`)
+    expect(screen.queryByRole("region", { name: "Échec" })).toBeNull()
+    expect(screen.queryByText(/^Arrêt demandé/)).toBeNull()
+    expect(stopCalls()).toHaveLength(1)
+  })
+
+  it("does not replace a completion read while the stop response is in flight", async () => {
+    let acknowledge!: (reply: Reply) => void
+    const response = new Promise<Reply>((resolve) => { acknowledge = resolve })
+    const task = host((c) => c.path === `${path}/stop` ? response : undefined).find((t) => t.id === "t-running")!
+    Object.assign(task, { revision: 8, stoppable: true })
+    await open("taches/t-running")
+    fireEvent.click(confirmation().getByRole("button", { name: "Arrêter la tâche" }))
+    const receipt = detailOf(task)
+    Object.assign(task, { state: "done", revision: 9, result: { answer: "Terminée avant la réponse HTTP." } })
+    expect(await screen.findByText("Terminée avant la réponse HTTP.", {}, { timeout: 2600 })).toBeTruthy()
+    await act(async () => acknowledge({ status: 202, body: receipt, etag: '"8"' }))
+    expect(screen.getByText("Terminée avant la réponse HTTP.")).toBeTruthy()
+    expect(screen.queryByText(/^Arrêt demandé/)).toBeNull()
+    expect(stopCalls()).toHaveLength(1)
+  })
+
+  it.each([[409, /ne peut plus être arrêtée/], [412, /a changé/], [null, /Résultat inconnu/], [200, /Résultat inconnu/]] as const)(
+    "rereads after stop response %s without resending", async (status, message) => {
+      let offline = false
+      const task = host((c) => {
+        if (c.path === `${path}/stop`) {
+          if (status === null) { offline = true; throw new TypeError("network unavailable") }
+          return { status }
+        }
+        if (c.path === path && offline) throw new TypeError("network unavailable")
+      }).find((t) => t.id === "t-running")!
+      Object.assign(task, { revision: 8, stoppable: true })
+      await open("taches/t-running")
+      fireEvent.click(confirmation().getByRole("button", { name: "Arrêter la tâche" }))
+      expect(await screen.findByText(message)).toBeTruthy()
+      expect(stopButton()).toBeNull()
+      if (offline) {
+        fireEvent.click(screen.getByRole("button", { name: "Relire la tâche" }))
+        expect(await screen.findByText(/Impossible de relire la tâche/)).toBeTruthy()
+        expect(stopButton()).toBeNull()
+        offline = false
+      }
+      delete task.stoppable
+      Object.assign(task, { state: "cancelled", revision: 9, result: { error: "The owner requested a stop." } })
+      fireEvent.click(screen.getByRole("button", { name: "Relire la tâche" }))
+      expect(await screen.findByRole("region", { name: "Motif de l’annulation" })).toBeTruthy()
+      expect(screen.queryByRole("region", { name: "Échec" })).toBeNull()
+      expect(stopCalls()).toHaveLength(1)
+    })
 })
 
 describe("Travail, refus du serveur", () => {

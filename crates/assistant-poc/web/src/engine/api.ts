@@ -24,6 +24,7 @@ export type EngineTask = {
 export type EngineTaskDetail = EngineTask & {
   required_rights: string[]
   evidence: string[]
+  stoppable?: true
   data?: unknown
   result?: unknown
   waiting_for?: unknown
@@ -459,12 +460,13 @@ export async function getRun(id: string): Promise<RunDetail | null> {
   return body && runDetail(body)
 }
 
-function taskDetail(v: unknown): EngineTaskDetail | null {
+function taskDetail(v: unknown, readStop = false): EngineTaskDetail | null {
   const t = task(v)
   if (!t || !isObject(v)) return null
   return {
     ...t, required_rights: strings(v.required_rights), evidence: strings(v.evidence), data: v.data, result: v.result,
     waiting_for: v.waiting_for, block_reason: str(v.block_reason), wake_reason: str(v.wake_reason),
+    ...(readStop && v.stoppable === true && Number.isSafeInteger(v.revision) && t.revision >= 0 ? { stoppable: true } : {}),
   }
 }
 
@@ -472,8 +474,8 @@ function taskDetail(v: unknown): EngineTaskDetail | null {
 export async function getTask(id: string, signal?: AbortSignal): Promise<EngineTaskDetail | null> {
   const body = await getOne(`/api/v1/tasks/${encodeURIComponent(id)}`, signal)
   if (!body) return null
-  const detail = taskDetail(body)
-  if (!detail) throw new EngineError(200, "réponse illisible")
+  const detail = taskDetail(body, true)
+  if (!detail || detail.id !== id) throw new EngineError(200, "réponse illisible")
   return detail
 }
 
@@ -500,7 +502,7 @@ async function taskWrite(path: string, method: string, body: unknown, revision?:
   }
   const parsed: unknown = await response.json().catch(() => null)
   if (response.ok) {
-    const detail = taskDetail(parsed)
+    const detail = taskDetail(parsed, startedId !== undefined)
     if (detail && (startedId === undefined || (response.status === 202 && detail.id === startedId && detail.state === "running"
       && detail.revision > (revision ?? -1) && response.headers.get("etag") === `"${detail.revision}"`))) return detail
     const unreadable = new EngineError(response.status, "réponse illisible")
@@ -529,6 +531,28 @@ export const editTask = (task: { id: string; revision: number }, patch: TaskPatc
 
 export const startTask = (task: EngineTaskDetail) =>
   taskWrite(`/api/v1/tasks/${encodeURIComponent(task.id)}/start`, "POST", undefined, task.revision, task.id)
+
+export const canStopTask = (task: EngineTaskDetail) => task.state === "running" && task.stoppable === true
+
+/** The receipt is not a task outcome. Only a subsequent task read can settle it. */
+export async function stopTask(task: EngineTaskDetail): Promise<void> {
+  if (!canStopTask(task)) throw new EngineError(409, "transition_refused")
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/tasks/${encodeURIComponent(task.id)}/stop`, {
+      method: "POST", credentials: "same-origin", redirect: "error", signal: AbortSignal.timeout(15_000),
+      headers: { "x-assistant-request": "1", "if-match": `"${task.revision}"` },
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  if (response.status === 202) return
+  const error = new EngineError(response.status, await problemCode(response))
+  error.unknown = response.ok || response.status >= 500
+  throw error
+}
 
 /** Whether the owner may edit `t` here: an ordinary task that is neither running nor waiting. */
 export const editable = (t: EngineTask) => t.kind === "task" && t.state !== "running" && t.state !== "waiting"

@@ -107,10 +107,15 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
 }
 
 /** Follow a visible running task for the host's turn budget, with time for opening and recording it. */
-export function TaskTurnWatch({ task, onRead, onSignedOut }: {
-  task: EngineTask; onRead: (task: EngineTaskDetail | null) => void; onSignedOut: () => void
+export function TaskTurnWatch({ task, onRead, onSignedOut, watchStoppable }: {
+  task: EngineTask & Pick<EngineTaskDetail, "stoppable">; onRead: (task: EngineTaskDetail | null) => void; onSignedOut: () => void
+  watchStoppable?: boolean
 }) {
-  const publish = useEffectEvent(onRead)
+  const publish = useEffectEvent((fresh: EngineTaskDetail | null) => {
+    // The live stop handle can disappear without a persisted task revision change.
+    if (!fresh || fresh.revision > task.revision
+      || (watchStoppable && fresh.revision === task.revision && fresh.stoppable !== task.stoppable)) onRead(fresh)
+  })
   const signOut = useEffectEvent(onSignedOut)
   const { id, revision } = task
   useEffect(() => {
@@ -121,10 +126,8 @@ export function TaskTurnWatch({ task, onRead, onSignedOut }: {
       try {
         const fresh = await getTask(id, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]))
         if (controller.signal.aborted) return
-        if (!fresh || (fresh.id === id && fresh.revision > revision)) {
-          publish(fresh)
-          if (fresh?.state !== "running") return
-        }
+        publish(fresh)
+        if (!fresh || (fresh.revision > revision && fresh.state !== "running")) return
       } catch (e) {
         if (e instanceof EngineError && e.status === 401 && !controller.signal.aborted) { signOut(); return }
       }

@@ -13,7 +13,7 @@ import {
   type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, WorkflowCanvas } from "./workflow-canvas"
-import { definitionSteps, layoutGraph, objectValue, portsOf, runTrace, type ObjectValue, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, portsOf, runTrace, takenFrom, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import "./workflows.css"
 
@@ -208,6 +208,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
   const definitionInfo = definitionLoad.status === "ready" && definitionLoad.data?.version === w.active_version ? definitionLoad.data : null
   const definition = definitionInfo?.definition
   const steps = useMemo(() => definitionSteps(definition), [definition])
+  const places = useMemo(() => definitionPlaces(definition), [definition])
   const layout = useMemo(() => w.graph ? layoutGraph(w.graph, steps, positions) : undefined, [w.graph, steps, positions])
   const move = (id: string, point: Point) => {
     const next = new Map(positions).set(id, point)
@@ -289,10 +290,10 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
           </TabsContent>
           <TabsContent value="steps" className="wf-pane wf-copy" data-view="steps">
             {w.sentence && <p className="mb-4 text-meta text-muted-foreground [overflow-wrap:anywhere]">{w.sentence}</p>}
-            {w.graph ? <Steps id={w.id} graph={w.graph} steps={steps} onSelect={selectNode} selected={selected} /> : <p>{unavailable(w)}</p>}
+            {w.graph ? <Steps id={w.id} graph={w.graph} steps={steps} places={places} onSelect={selectNode} selected={selected} /> : <p>{unavailable(w)}</p>}
           </TabsContent>
           <TabsContent value="runs" className="wf-pane wf-copy" data-view="runs">
-            <History workflow={w.id} load={history} retry={() => void readHistory()} onSignedOut={onSignedOut} show={(id) => { setRunId(id); setView("canvas") }} />
+            <History workflow={w} load={history} retry={() => void readHistory()} onSignedOut={onSignedOut} show={(id) => { setRunId(id); setView("canvas") }} />
           </TabsContent>
           <TabsContent value="file" className="wf-pane wf-copy" data-view="file">
             <h2 className="wf-cap mb-2 !p-0">Définition active · JSON</h2>
@@ -324,7 +325,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
         </div>
       </article>
       <aside ref={inspector} aria-label="Inspecteur du workflow" tabIndex={-1} className="wf-inspector" data-section="workflow-inspector">
-        <Inspector workflow={w} definition={definition} persona={persona} steps={steps} selected={selected} onSelect={selectNode}
+        <Inspector workflow={w} definition={definition} persona={persona} steps={steps} places={places} selected={selected} onSelect={selectNode}
           clear={clearSelection} trace={trace} run={run} latestRun={latestRun} />
         {invoices && <div className="wf-invoice"><InvoiceForm workflow={w.id} onSent={() => { refresh(); void readHistory(true); if (runId) void readRun(true) }} onSignedOut={onSignedOut} /></div>}
       </aside>
@@ -336,23 +337,36 @@ function ChangeLink({ id }: { id: string }) {
   return <a className="wf-change" data-action="workflow-change" href={coordinatorHref(id)}><ChatCircleIcon aria-hidden className="size-4 shrink-0" />Modifier avec le Coordinateur</a>
 }
 
-function Steps({ id, graph, steps, selected, onSelect }: { id: string; graph: WorkflowGraph; steps: Map<string, ObjectValue>; selected: string | null; onSelect: (id: string) => void }) {
+/** Where a step sits, in words: the branch holding it, or the branching step it follows whatever was chosen. */
+function placeWords(place: Place | undefined, kinds: Map<string, string>) {
+  if (!place) return null
+  if (place.within.length) return `Dans ${place.within.map(({ step, branch }) => `${step} › ${branchWords(kinds.get(step), branch)}`).join(" › ")}`
+  return place.after ? `Après ${place.after}, quelle que soit la branche` : null
+}
+
+function Steps({ id, graph, steps, places, selected, onSelect }: { id: string; graph: WorkflowGraph; steps: Map<string, ObjectValue>; places: Map<string, Place>; selected: string | null; onSelect: (id: string) => void }) {
+  const kinds = new Map(graph.nodes.map((node) => [node.id, node.kind]))
   return (
     <ol aria-label={`Graphe de ${id}`} className="m-0 flex list-none flex-col p-0">
       {graph.nodes.map((node, i) => {
-        const branches = graph.edges.filter((e) => e.to === node.id && e.label).map((e) => e.label)
+        const branches = graph.edges.filter((e) => e.to === node.id && e.label)
+          .map((e) => kinds.get(e.from) === "if" ? branchWords("if", e.label!) : `si ${e.label}`)
         const last = i === graph.nodes.length - 1
         const kind = kindOf(node.kind)
+        const place = places.get(node.id)
+        const where = placeWords(place, kinds)
         return (
-          <li key={node.id} data-node-kind={node.kind} className="grid grid-cols-[1.75rem_minmax(0,1fr)] gap-3">
+          <li key={node.id} data-node-kind={node.kind} data-depth={place?.within.length || undefined} className="grid grid-cols-[1.75rem_minmax(0,1fr)] gap-3"
+            style={place?.within.length ? { marginInlineStart: `${Math.min(place.within.length, 4) * 1.25}rem` } : undefined}>
             <span aria-hidden className="flex flex-col items-center">
               <span className={cn("mt-1 grid size-6 place-items-center rounded-full border text-[10px] font-semibold", node.kind === "trigger" ? "border-primary bg-tint text-accent-text" : "bg-card text-muted-foreground")}>{i + 1}</span>
               {!last && <span className="w-px flex-1 bg-border" />}
             </span>
-            <button type="button" data-step-id={node.id} aria-label={`${kind.label} : ${nodeTitle(node)}${branches.length ? ` · si ${branches.join(" ou ")}` : ""}`}
+            <button type="button" data-step-id={node.id} aria-label={`${kind.label} : ${nodeTitle(node)}${branches.length ? ` · ${branches.join(" ou ")}` : ""}`}
               aria-pressed={selected === node.id} onClick={() => onSelect(node.id)} className="wf-step">
-              <span className={cn("wf-kind", kind.tone)}><kind.icon aria-hidden />{kind.label}{branches.length > 0 && <> · si {branches.join(" ou ")}</>}</span>
+              <span className={cn("wf-kind", kind.tone)}><kind.icon aria-hidden />{kind.label}{branches.length > 0 && <> · {branches.join(" ou ")}</>}</span>
               <span className="font-medium">{nodeTitle(node)}</span>
+              {where && <span data-step-place className="text-meta text-muted-foreground">{where}</span>}
               <span className="text-meta text-muted-foreground">{nodeDescription(node, steps.get(node.id))}</span>
             </button>
           </li>
@@ -366,8 +380,8 @@ const EFFECT_STATE: Record<string, string> = {
   intent: "prévu", dispatching: "en cours d’envoi", sent: "parti", failed: "échoué", refused: "refusé", unknown: "issue inconnue",
 }
 
-function Inspector({ workflow: w, definition, steps, persona, selected, onSelect, clear, trace, run, latestRun }: {
-  workflow: WorkflowDetail; definition?: ObjectValue; steps: Map<string, ObjectValue>; persona?: string; selected: string | null
+function Inspector({ workflow: w, definition, steps, places, persona, selected, onSelect, clear, trace, run, latestRun }: {
+  workflow: WorkflowDetail; definition?: ObjectValue; steps: Map<string, ObjectValue>; places: Map<string, Place>; persona?: string; selected: string | null
   onSelect: (id: string, toggle?: boolean) => void; clear: () => void; trace: RunTrace; run?: RunDetail; latestRun?: RunItem
 }) {
   const node = w.graph?.nodes.find((item) => item.id === selected)
@@ -383,6 +397,8 @@ function Inspector({ workflow: w, definition, steps, persona, selected, onSelect
   const effects = node && trace && run ? run.effects.filter((effect) => effect.node_id === node.id) : []
   const names = writes ? Object.keys(writes) : []
   const values = node && trace && run ? run.outputs.filter((output) => names.includes(output.name)) : []
+  const taken = node && takenFrom(trace, node.id)
+  const where = node && placeWords(places.get(node.id), new Map(w.graph?.nodes.map((item) => [item.id, item.kind])))
   return (
     <>
       <div className="wf-inspector-head">
@@ -396,6 +412,10 @@ function Inspector({ workflow: w, definition, steps, persona, selected, onSelect
           <p className="m-0 text-muted-foreground">{nodeDescription(node, step)}</p>
           <Part title="Réglages">
             {node.kind === "trigger" ? <Facts rows={[["Événements", triggerFr(w)]]} />
+              : node.kind === "if" && typeof step?.if === "string" ? <>
+                <Facts rows={[["Condition", <code className="font-mono">{step.if}</code>]]} />
+                <p className="m-0 text-muted-foreground">Vraie : la branche « si vrai » s’exécute. Fausse : la branche « sinon ». Si la condition ne peut pas être évaluée, l’exécution échoue ; elle ne compte pas comme fausse.</p>
+              </>
               : creation ? <>
                 <Facts rows={[
                   ["Destinataire", creation.assignee === "owner" ? "Vous" : String(creation.assignee ?? "—")],
@@ -407,11 +427,18 @@ function Inspector({ workflow: w, definition, steps, persona, selected, onSelect
                 : settings !== undefined ? <SettingJson value={settings} />
                   : <p className="m-0 text-muted-foreground">Les réglages ne sont pas fournis par ce moteur.</p>}
           </Part>
+          {where && <Part title="Place dans le workflow"><p data-step-place className="m-0">{where}</p></Part>}
           <Part title="Mène à">
-            {ports.length ? <ul className="m-0 list-none space-y-1 p-0">{ports.map((port, i) => <li key={i} className="flex items-baseline gap-2">
-              <code className="font-mono text-muted-foreground">{port.label}</code><span aria-hidden>→</span>
-              {port.to !== undefined ? <button type="button" className="text-left text-accent-text underline underline-offset-2" onClick={() => onSelect(port.to!, false)}>{port.to}</button> : "Fin du chemin"}
-            </li>)}</ul> : <p className="m-0 text-muted-foreground">Aucune étape suivante.</p>}
+            {ports.length ? <ul className="m-0 list-none space-y-1 p-0">{ports.map((port, i) => {
+              const words = branchWords(node.kind, port.label)
+              const route = !taken ? undefined : port.edge === taken ? "taken" : "skipped"
+              return <li key={i} data-port-label={port.label} data-route={route} className="flex flex-wrap items-baseline gap-x-2">
+                {words !== port.label && <span>{words}</span>}
+                <code className="font-mono text-muted-foreground">{port.label}</code><span aria-hidden>→</span>
+                {port.to !== undefined ? <button type="button" className="text-left text-accent-text underline underline-offset-2" onClick={() => onSelect(port.to!, false)}>{port.to}</button> : "Fin du chemin"}
+                {route && <Pill tone={route === "taken" ? "ok" : "muted"}>{route === "taken" ? "Prise" : "Non prise"}</Pill>}
+              </li>
+            })}</ul> : <p className="m-0 text-muted-foreground">Aucune étape suivante.</p>}
           </Part>
           {status && <Part title="Dans l’exécution affichée">
             <p className="m-0">{status}.</p>
@@ -438,7 +465,7 @@ function Inspector({ workflow: w, definition, steps, persona, selected, onSelect
           {inputs?.length ? <ul className="m-0 flex list-none flex-wrap gap-1 p-0">{inputs.map((input, i) => <li key={i}><Pill className="font-mono">{input}</Pill></li>)}</ul>
             : <p className="m-0 text-muted-foreground">{inputs ? "Aucun droit déclaré dans la définition." : "Les droits déclarés ne sont pas fournis par ce moteur."}</p>}
         </Part>
-        {!node && run && <Part title="Exécution affichée"><Run run={run} /></Part>}
+        {!node && run && <Part title="Exécution affichée"><Run run={run} workflow={w} /></Part>}
         <p className="m-0 border-t pt-3 text-muted-foreground">Le Coordinateur prépare les propositions. Rien ne s’active sans votre accord.</p>
       </div>
     </>
@@ -451,21 +478,21 @@ function SettingJson({ value }: { value: unknown }) {
 
 /** One workflow's runs, newest first; each opens its path, outputs and effects on demand. */
 function History({ workflow, load, retry, onSignedOut, show }: {
-  workflow: string; load: Load<Awaited<ReturnType<typeof recentRuns>>>; retry: () => void; onSignedOut: () => void; show: (id: string) => void
+  workflow: WorkflowDetail; load: Load<Awaited<ReturnType<typeof recentRuns>>>; retry: () => void; onSignedOut: () => void; show: (id: string) => void
 }) {
   return (
-    <section aria-label={`Historique de ${workflow}`} className="flex flex-col gap-2">
+    <section aria-label={`Historique de ${workflow.id}`} className="flex flex-col gap-2">
       <p className="m-0 text-meta text-muted-foreground">Une exécution explique un passage ; le travail qu’elle a créé se trouve dans Travail.</p>
       {load.status === "ready" && load.data.more && <p className="m-0 text-meta text-muted-foreground">Les {HISTORY_RUNS} dernières exécutions, d’autres existent.</p>}
       {load.status === "loading" ? <Loading rows={1} label="Lecture de l’historique" />
         : load.status === "error" ? <Failed error={load.error} retry={() => void retry()} />
           : load.data.runs.length === 0 ? <p className="m-0 rounded-xl border border-dashed px-4 py-3 text-muted-foreground">Aucune exécution.</p>
-            : <ol className="m-0 list-none divide-y overflow-hidden rounded-xl border bg-card p-0">{load.data.runs.map((r) => <li key={r.id}><RunRow run={r} onSignedOut={onSignedOut} show={show} /></li>)}</ol>}
+            : <ol className="m-0 list-none divide-y overflow-hidden rounded-xl border bg-card p-0">{load.data.runs.map((r) => <li key={r.id}><RunRow run={r} workflow={workflow} onSignedOut={onSignedOut} show={show} /></li>)}</ol>}
     </section>
   )
 }
 
-function RunRow({ run, onSignedOut, show }: { run: RunItem; onSignedOut: () => void; show: (id: string) => void }) {
+function RunRow({ run, workflow, onSignedOut, show }: { run: RunItem; workflow: WorkflowDetail; onSignedOut: () => void; show: (id: string) => void }) {
   const [open, setOpen] = useState(false)
   const [detail, setDetail] = useState<Load<RunDetail | null> | null>(null)
   const toggle = () => {
@@ -491,14 +518,17 @@ function RunRow({ run, onSignedOut, show }: { run: RunItem; onSignedOut: () => v
           {!detail || detail.status === "loading" ? <p className="m-0 text-meta text-muted-foreground">Lecture de l’exécution…</p>
             : detail.status === "error" ? <p role="alert" className="m-0 text-meta text-destructive">Exécution illisible : {detail.error}.</p>
               : detail.data === null ? <p className="m-0 text-meta text-muted-foreground">Le moteur n’a plus cette exécution.</p>
-                : <><Run run={detail.data} /><Button size="sm" variant="outline" className="mt-3" data-action="run-on-canvas" onClick={() => show(run.id)}>Afficher sur le canevas</Button></>}
+                : <><Run run={detail.data} workflow={workflow} /><Button size="sm" variant="outline" className="mt-3" data-action="run-on-canvas" onClick={() => show(run.id)}>Afficher sur le canevas</Button></>}
         </div>
       )}
     </div>
   )
 }
 
-function Run({ run }: { run: RunDetail }) {
+function Run({ run, workflow }: { run: RunDetail; workflow: WorkflowDetail }) {
+  // Branches are named only for a run of the active version, whose graph is the one shown.
+  const trace = runTrace(workflow.graph, workflow, run)
+  const kinds = new Map(workflow.graph?.nodes.map((node) => [node.id, node.kind]))
   const outputs = (
     <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
       {run.outputs.map((o) => [<dt key={`${o.name}-n`} className="font-mono">{o.name}</dt>, <dd key={`${o.name}-v`} className="m-0 [overflow-wrap:anywhere]"><code className="font-mono">{JSON.stringify(o.value)}</code></dd>])}
@@ -513,8 +543,14 @@ function Run({ run }: { run: RunDetail }) {
       </p>
       <Part title="Chemin">
         <ol className="m-0 flex list-none flex-col gap-0.5 p-0">
-          {run.path.map((s) => <li key={`${s.node_id}-${s.iteration}`}><code className="font-mono">{s.node_id}</code>{s.iteration > 0 && <> (tour {s.iteration})</>}{s.duration_ms !== undefined && <span className="text-muted-foreground"> · {s.duration_ms} ms</span>}</li>)}
+          {run.path.map((s) => {
+            const taken = kinds.get(s.node_id) === "if" ? takenFrom(trace, s.node_id) : undefined
+            return <li key={`${s.node_id}-${s.iteration}`}><code className="font-mono">{s.node_id}</code>{s.iteration > 0 && <> (tour {s.iteration})</>}
+              {taken?.label && <span data-branch-taken={taken.label}> · {branchWords("if", taken.label)}</span>}
+              {s.duration_ms !== undefined && <span className="text-muted-foreground"> · {s.duration_ms} ms</span>}</li>
+          })}
           {run.truncated && <li className="text-muted-foreground">… chemin tronqué</li>}
+          {trace?.stopped && <li data-run-stopped={trace.stopped} className="text-destructive">Arrêt à <code className="font-mono">{trace.stopped}</code>{kinds.get(trace.stopped) === "if" && " : aucune branche prise"}</li>}
         </ol>
       </Part>
       {run.outputs.length > 0 && <Part title="Sorties">{external ? <Observed label="Valeurs calculées à partir d’un événement externe" compact>{outputs}</Observed> : outputs}</Part>}

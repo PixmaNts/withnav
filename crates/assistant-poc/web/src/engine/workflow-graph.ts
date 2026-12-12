@@ -5,6 +5,17 @@ export type ObjectValue = Record<string, unknown>
 export const objectValue = (value: unknown): ObjectValue | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as ObjectValue : undefined
 
+/** The blocks a step branches into, by branch name, in the order the engine draws them. */
+function armsOf(step: ObjectValue): [string, unknown][] {
+  if ("if" in step) return [["then", step.then], ["else", step.else]]
+  const ask = objectValue(step.ask)
+  const find = objectValue(step.find_tasks)
+  const arms = [objectValue(objectValue(step.decide)?.answers), objectValue(ask?.on_answer)].flatMap((branches) => Object.entries(branches ?? {}))
+  if (ask && "on_refused" in ask) arms.push(["on_refused", ask.on_refused])
+  if (find) arms.push(...["none", "one", "several"].filter((key) => key in find).map((key): [string, unknown] => [key, find[key]]))
+  return arms
+}
+
 export function definitionSteps(definition: ObjectValue | undefined) {
   const byId = new Map<string, ObjectValue>()
   const block = (steps: unknown) => {
@@ -13,27 +24,45 @@ export function definitionSteps(definition: ObjectValue | undefined) {
       const step = objectValue(value)
       if (!step || typeof step.id !== "string") continue
       byId.set(step.id, step)
-      const ask = objectValue(step.ask)
-      const find = objectValue(step.find_tasks)
-      for (const branches of [objectValue(objectValue(step.decide)?.answers), objectValue(ask?.on_answer)]) {
-        Object.values(branches ?? {}).forEach(block)
-      }
-      for (const branch of [ask?.on_refused, find?.none, find?.one, find?.several]) block(branch)
+      for (const [, arm] of armsOf(step)) block(arm)
     }
   }
   block(definition?.steps)
   return byId
 }
 
+/**
+ * Where a step sits in the definition: the branches that contain it, outermost first, and the
+ * branching step it follows in its own block, whichever branch that step took.
+ */
+export type Place = { within: { step: string; branch: string }[]; after?: string }
+export function definitionPlaces(definition: ObjectValue | undefined) {
+  const places = new Map<string, Place>()
+  const block = (steps: unknown, within: Place["within"]) => {
+    if (!Array.isArray(steps)) return
+    let previous: ObjectValue | undefined
+    for (const value of steps) {
+      const step = objectValue(value)
+      if (!step || typeof step.id !== "string") continue
+      const arms = armsOf(step)
+      places.set(step.id, { within, after: previous && armsOf(previous).length ? previous.id as string : undefined })
+      for (const [branch, arm] of arms) block(arm, [...within, { step: step.id, branch }])
+      previous = step
+    }
+  }
+  block(definition?.steps, [])
+  return places
+}
+
+const IF_BRANCH: Record<string, string> = { then: "si vrai", else: "sinon" }
+/** A branch as the owner reads it: an `if` step's `then` and `else` in words, any other branch by its own name. */
+export const branchWords = (kind: string | undefined, branch: string) => kind === "if" ? IF_BRANCH[branch] ?? branch : branch
+
 type Port = { label: string; to?: string; edge?: GraphEdge }
 export function portsOf(node: GraphNode, edges: GraphEdge[], step: ObjectValue | undefined): Port[] {
   const ports: Port[] = edges.filter((edge) => edge.from === node.id).map((edge) => ({ label: edge.label ?? "Suite", to: edge.to, edge }))
-  const ask = objectValue(step?.ask)
-  const find = objectValue(step?.find_tasks)
-  const branches = [Object.keys(objectValue(objectValue(step?.decide)?.answers) ?? {}), Object.keys(objectValue(ask?.on_answer) ?? {})].flat()
-  if (ask && "on_refused" in ask) branches.push("on_refused")
-  if (find) branches.push(...["none", "one", "several"].filter((key) => key in find))
-  for (const label of branches) if (!ports.some((port) => port.label === label)) ports.push({ label })
+  // A branch with no step and nothing after it has no edge: it still shows, as the end of the path.
+  for (const [label] of step ? armsOf(step) : []) if (!ports.some((port) => port.label === label)) ports.push({ label })
   return ports
 }
 
@@ -138,7 +167,17 @@ export function runTrace(graph: WorkflowGraph | undefined, workflow: WorkflowDet
     // Checkpoints alone cannot say which port was taken when two branch labels share a target.
     if (candidates?.length === 1) wires.add(candidates[0])
   }
-  return { reached, wires }
+  // A failed run stops at the step after its last checkpoint; name it only when one edge leads there.
+  let stopped: string | undefined
+  const last = path.at(-1)
+  if (["failed", "timed_out"].includes(run.state) && !run.truncated && last) {
+    const next = graph.edges.filter((edge) => edge.from === last)
+    if (next.length === 1 && !reached.has(next[0].to)) stopped = next[0].to
+  }
+  return { reached, wires, stopped }
 }
+
+/** The edge a run took out of `node`, when its checkpoints show it. */
+export const takenFrom = (trace: RunTrace, node: string) => trace && [...trace.wires].find((edge) => edge.from === node)
 
 export type RunTrace = ReturnType<typeof runTrace>

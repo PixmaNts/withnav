@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react"
-import { BellIcon, CheckIcon, ClockIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlusIcon, QuestionIcon } from "@phosphor-icons/react"
+import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlusIcon, QuestionIcon, WarningCircleIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
 import type { GraphNode, RunDetail } from "./api"
-import { CARD_WIDTH, cardPosition, layoutGraph, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenFrom, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 
 const KINDS = new Map([
   ["trigger", { label: "Déclencheur", icon: LightningIcon, tone: "text-info", idle: "Démarre l’exécution" }],
   ["task", { label: "Créer", icon: PlusIcon, tone: "text-ok", idle: "Crée une tâche" }],
   ["output", { label: "Sortie", icon: ListBulletsIcon, tone: "text-accent-text", idle: "Écrit des valeurs" }],
+  ["if", { label: "Condition", icon: ArrowsSplitIcon, tone: "text-accent-text", idle: "Choisit une suite" }],
   ["decide", { label: "Décider", icon: DiamondIcon, tone: "text-accent-text", idle: "Choisit une branche" }],
   ["ask", { label: "Vous demander", icon: QuestionIcon, tone: "text-warn", idle: "Attend votre réponse" }],
   ["find_tasks", { label: "Chercher", icon: MagnifyingGlassIcon, tone: "text-sub", idle: "Cherche des tâches" }],
@@ -37,9 +38,17 @@ export function nodeDescription(node: GraphNode, step: ObjectValue | undefined) 
 
 export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail | undefined) {
   if (!trace || !run) return null
+  if (trace.stopped === node.id) {
+    const where = run.state === "timed_out" ? "Délai dépassé à cette étape" : "Échec à cette étape"
+    return node.kind === "if" ? `${where} : aucune branche prise` : where
+  }
   if (!trace.reached.has(node.id)) return run.truncated ? "Non visible dans le chemin enregistré" : "Pas dans le chemin enregistré"
   const last = run.path.at(-1)
   if (last?.node_id === node.id && ["running", "waiting"].includes(run.state)) return "Dernière étape enregistrée"
+  if (node.kind === "if") {
+    const taken = takenFrom(trace, node.id)
+    return taken?.label ? `Branche prise : ${branchWords(node.kind, taken.label)}` : "Branche non visible dans le chemin enregistré"
+  }
   return node.kind === "trigger" ? "Événement reçu" : "Étape enregistrée"
 }
 
@@ -137,12 +146,14 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
           const kind = kindOf(node.kind)
           const status = nodeRunStatus(node, trace, run)
           const reached = trace?.reached.has(node.id)
+          const stopped = trace?.stopped === node.id
+          const taken = takenFrom(trace, node.id)
           const last = reached && run?.path.at(-1)?.node_id === node.id && ["waiting", "running"].includes(run.state)
           const duration = run?.path.findLast((step) => step.node_id === node.id)?.duration_ms
           const title = nodeTitle(node)
           return (
             <button key={node.id} type="button" aria-pressed={selected === node.id} aria-label={`${kind.label} : ${title}${status ? `. ${status}` : ""}`}
-              data-node-id={node.id} data-node-kind={node.kind} data-trace={last ? "last" : reached ? "reached" : trace ? "off" : undefined}
+              data-node-id={node.id} data-node-kind={node.kind} data-trace={stopped ? "stopped" : last ? "last" : reached ? "reached" : trace ? "off" : undefined}
               aria-describedby={movable ? "wf-move-help" : undefined}
               data-movable={movable} data-dragging={preview?.id === node.id}
               onPointerDown={(event) => start(event, node)} onPointerMove={track}
@@ -160,13 +171,18 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
                 <span className="line-clamp-2 text-[11.5px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">{nodeDescription(node, steps.get(node.id))}</span>
               </span>
               <span className="wf-node-strip">
-                {reached && <CheckIcon aria-hidden className="size-3 shrink-0" />}
+                {stopped ? <WarningCircleIcon aria-hidden className="size-3 shrink-0" /> : reached && <CheckIcon aria-hidden className="size-3 shrink-0" />}
                 <span title={status ?? kind.idle} className="truncate">{status ?? kind.idle}</span>
                 {reached && duration !== undefined && <span className="ml-auto shrink-0 font-mono">{duration} ms</span>}
               </span>
-              {node.ports.map((port, i) => <span key={i} className="wf-port" data-taken={!!port.edge && trace?.wires.has(port.edge)}>
-                <span className="truncate" title={port.label}>{port.label}</span>{port.to !== undefined && <i aria-hidden />}
-              </span>)}
+              {node.ports.map((port, i) => {
+                const words = branchWords(node.kind, port.label)
+                const route = !taken ? undefined : port.edge === taken ? "taken" : "skipped"
+                return <span key={i} className="wf-port" data-port-label={port.label} data-route={route} data-taken={!!port.edge && trace?.wires.has(port.edge)}>
+                  {route === "taken" && <CheckIcon aria-hidden className="size-3 shrink-0" />}
+                  <span className="truncate" title={words === port.label ? port.label : `${words} (${port.label})`}>{words}</span>{port.to !== undefined && <i aria-hidden />}
+                </span>
+              })}
             </button>
           )
         })}

@@ -187,6 +187,11 @@
 .wf-node-strip:last-child, .wf-port:last-child { border-radius: 0 0 8px 8px; }
 .wf-port { position: relative; flex: 0 0 23px; justify-content: flex-end; font-family: var(--font-mono); }
 .wf-port[data-taken='true'] { color: var(--wn-at); }
+.wf-port[data-route='taken'] { font-weight: 600; }
+.wf-port[data-route='skipped'] { opacity: .55; text-decoration: line-through; }
+.wf-node[data-node-kind='if'] .wf-node-body > :last-child { font-family: var(--font-mono); font-size: 11px; }
+.wf-node[data-trace='stopped'] { outline-color: var(--destructive); }
+.wf-node[data-trace='stopped'] .wf-node-strip { background: color-mix(in srgb, var(--destructive) 10%, transparent); color: var(--destructive); font-weight: 600; }
 
 .wf-runbar, .wf-inspector-head {
   display: flex;

@@ -160,6 +160,7 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
     };
     errors.extend(declarations::check(&[], &projected, &[], &[], &catalogue));
     errors.extend(clock_subscription(&document));
+    errors.extend(owner_done_subscription(&document));
     let initial_scope = event_scope(&subscriptions, context);
     let mut ids = HashSet::new();
     let mut writes = BTreeMap::new();
@@ -916,6 +917,92 @@ fn clock_subscription(document: &Value) -> Vec<shape::Diagnostic> {
                 }
             }
             (false, None) => {}
+        }
+    }
+    errors
+}
+
+/// The event kind a subscription names one task for: one wake of the workflow when the owner
+/// finishes that task, to do at the revision named, by marking it done.
+pub const KANBAN_OWNER_DONE: &str = "kanban.owner_done@1";
+
+/// The longest task id a `kanban.owner_done@1` subscription names; the engine's ids are far
+/// shorter, so a longer one is a mistake, never a task.
+pub const MAX_TASK_ID: usize = 128;
+
+/// The task and the revision it has before the owner finishes it, of `definition`'s
+/// `kanban.owner_done@1` subscription, when it has exactly that one subscription with both.
+pub fn owner_done_binding(definition: &Value) -> Option<(String, u64)> {
+    let [subscription] = definition["subscribe"].as_array()?.as_slice() else {
+        return None;
+    };
+    if subscription["event"] != KANBAN_OWNER_DONE {
+        return None;
+    }
+    let task = subscription["task_id"]
+        .as_str()
+        .filter(|task| valid_task_id(task))?;
+    let revision = subscription["revision"]
+        .as_u64()
+        .filter(|revision| i64::try_from(*revision).is_ok())?;
+    Some((task.to_owned(), revision))
+}
+
+fn valid_task_id(task: &str) -> bool {
+    !task.is_empty() && task.len() <= MAX_TASK_ID && !task.chars().any(char::is_control)
+}
+
+/// A `kanban.owner_done@1` subscription is the workflow's only one and names its task and the
+/// revision that task has before it is finished; no other subscription names a task. Whether
+/// the task is still to do at that revision is the engine's check: it holds the board.
+fn owner_done_subscription(document: &Value) -> Vec<shape::Diagnostic> {
+    let mut errors = Vec::new();
+    let subscriptions = document["subscribe"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    for (i, subscription) in subscriptions.iter().enumerate() {
+        let path = format!("/subscribe/{i}");
+        if subscription["event"] != KANBAN_OWNER_DONE {
+            for key in ["task_id", "revision"] {
+                if subscription.get(key).is_some() {
+                    errors.push(diag(
+                        "unexpected_task",
+                        &ptr(&path, key),
+                        None,
+                        "only a kanban.owner_done@1 subscription names a task and its revision",
+                    ));
+                }
+            }
+            continue;
+        }
+        if !subscription["task_id"].as_str().is_some_and(valid_task_id) {
+            errors.push(diag(
+                "invalid_task_binding",
+                &ptr(&path, "task_id"),
+                None,
+                &format!(
+                    "a kanban.owner_done@1 subscription names one task by its id, 1 to {MAX_TASK_ID} bytes"
+                ),
+            ));
+        }
+        if !subscription["revision"]
+            .as_u64()
+            .is_some_and(|revision| i64::try_from(revision).is_ok())
+        {
+            errors.push(diag(
+                "invalid_task_binding",
+                &ptr(&path, "revision"),
+                None,
+                "a kanban.owner_done@1 subscription names the revision the task has before it is finished",
+            ));
+        }
+        if subscriptions.len() != 1 {
+            errors.push(diag(
+                "task_binding_not_alone",
+                &path,
+                None,
+                "a workflow woken by the owner finishing a task has no other subscription",
+            ));
         }
     }
     errors

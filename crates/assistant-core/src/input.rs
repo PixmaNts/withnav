@@ -12,20 +12,24 @@ pub enum Error {
     Invalid(&'static str),
 }
 
-/// The most fractional-second digits an event or clock time may carry: nanoseconds, the finest
-/// the parser keeps. A longer fraction would be cut short and the instant read earlier than
-/// written, so it is refused.
+/// The most fractional-second digits a clock instant may carry: nanoseconds, the finest the
+/// parser keeps. A longer fraction would be cut short and the instant read earlier than written.
 const MAX_FRACTION_DIGITS: usize = 9;
 
-/// `text` as an RFC 3339 instant: `T` (or `t`) between date and time, where the parser would
-/// also take other separators, `Z` or an explicit offset, at most nanosecond precision. The one
-/// reading of an event's time and of a workflow's clock instant, so a time the proposal takes is
-/// one the admission takes.
-pub fn instant(text: &str) -> Option<OffsetDateTime> {
-    let bytes = text.as_bytes();
-    if !matches!(bytes.get(10), Some(b'T' | b't')) {
+/// `text` as an event time: RFC 3339 with `T` (or `t`) between date and time, where the parser
+/// would also take other separators, and `Z` or an explicit offset. Every event is admitted by
+/// this reading, whatever its precision: external senders already rely on it.
+pub fn event_time(text: &str) -> Option<OffsetDateTime> {
+    if !matches!(text.as_bytes().get(10), Some(b'T' | b't')) {
         return None;
     }
+    OffsetDateTime::parse(text, &Rfc3339).ok()
+}
+
+/// `text` as a workflow's clock instant: an [`event_time`], since its occurrence is admitted as an
+/// event, with at most nanosecond precision, so the instant waited for is the one written.
+pub fn instant(text: &str) -> Option<OffsetDateTime> {
+    let bytes = text.as_bytes();
     if bytes.get(19) == Some(&b'.')
         && bytes[20..]
             .iter()
@@ -35,7 +39,7 @@ pub fn instant(text: &str) -> Option<OffsetDateTime> {
     {
         return None;
     }
-    OffsetDateTime::parse(text, &Rfc3339).ok()
+    event_time(text)
 }
 
 /// `text` (see [`instant`]) in Unix milliseconds, rounded up: an instant between two
@@ -70,7 +74,7 @@ pub fn parse(bytes: &[u8]) -> Result<(Envelope<Value>, Canonical), Error> {
     let id = string("id")?;
     let kind = string("kind")?;
     let occurred = string("occurred")?;
-    if instant(occurred).is_none() {
+    if event_time(occurred).is_none() {
         return Err(Error::Invalid("invalid RFC 3339 event time"));
     }
     let (name, version) = kind
@@ -125,6 +129,9 @@ mod tests {
         ] {
             assert_eq!(instant_ms(refused), None, "{refused}");
         }
+        // An event's time keeps any precision the parser takes, as before clock instants.
+        assert!(event_time("1970-01-01T00:00:01.0000000001Z").is_some());
+        assert!(event_time("1970-01-01 00:00:01Z").is_none());
     }
 
     #[test]

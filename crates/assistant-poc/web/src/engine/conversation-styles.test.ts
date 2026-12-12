@@ -31,4 +31,11 @@ describe("the Conversation tab's token bridge", () => {
     expect(colours.length).toBeGreaterThan(3)
     expect(colours.filter((name) => !onHost.has(name) && !fromPage.has(name))).toEqual([])
   })
+
+  it("finds every token in each of the eight palettes the picker offers, so the chat follows any of them", () => {
+    for (const family of ["moss", "tide", "ayu", "nord"]) for (const mode of ["light", "dark"]) {
+      const block = declared(themes.match(new RegExp(`\\[data-theme="${family}-${mode}"\\]\\{([^}]*)\\}`))?.[1] ?? "")
+      expect([...fromPage].filter((name) => !block.has(name)), `${family}-${mode}`).toEqual([])
+    }
+  })
 })

@@ -8,8 +8,18 @@
     <title>Assistant WithNav — prototype</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ccircle cx=%228%22 cy=%228%22 r=%226%22 fill=%22%23429c5a%22/%3E%3C/svg%3E" />
     <script>
-      // Moss follows the system light or dark preference before the first paint.
-      document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "moss-dark" : "moss-light"
+      // The kept theme (src/theme.ts) before the first paint: Moss following the system unless the browser kept another.
+      (function () {
+        var family = "moss", mode = "system"
+        try {
+          var kept = JSON.parse(localStorage.getItem("assistant.theme") || "{}") || {}
+          if (["moss", "tide", "ayu", "nord"].indexOf(kept.family) >= 0) family = kept.family
+          if (["system", "light", "dark"].indexOf(kept.mode) >= 0) mode = kept.mode
+        } catch (e) {}
+        var dark = mode === "dark" || (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches)
+        document.documentElement.dataset.theme = family + (dark ? "-dark" : "-light")
+        document.documentElement.style.colorScheme = dark ? "dark" : "light"
+      })()
     </script>
   </head>
   <body class="style-nova">

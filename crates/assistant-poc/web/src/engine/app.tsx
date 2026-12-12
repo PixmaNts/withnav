@@ -11,6 +11,7 @@ import { EngineWork } from "./work"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 import { EnginePersonas } from "./personas"
+import { ThemePicker } from "../theme-picker"
 
 /**
  * The engine host's screens, in the design reference's order. Mail reading is not served by the engine, so it has no
@@ -78,6 +79,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
         <div className="px-2 pt-1"><Brand /></div>
         <NavList screen={screen} open={open} />
         <div className="mt-auto flex flex-col gap-1 border-t pt-2 text-meta text-muted-foreground">
+          <ThemePicker />
           <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => void refresh()} disabled={busy}>
             <ArrowClockwiseIcon aria-hidden className={cn(busy && "animate-spin motion-reduce:animate-none")} />{busy ? "Actualisation…" : "Actualiser"}
           </Button>
@@ -90,6 +92,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
         <header aria-label="En-tête de l’écran étroit" className="hidden h-12 shrink-0 items-center gap-1 border-b bg-sidebar px-3 pt-[env(safe-area-inset-top)] max-[760px]:flex">
           <Brand />
           <span className="ml-auto" />
+          <ThemePicker compact side="bottom" />
           <Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={busy} aria-label="Actualiser">
             <ArrowClockwiseIcon aria-hidden className={cn(busy && "animate-spin motion-reduce:animate-none")} />
           </Button>

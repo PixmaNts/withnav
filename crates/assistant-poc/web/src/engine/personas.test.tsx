@@ -37,6 +37,8 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
       { id: "reminders", whole: false, whole_allowed: true, tools: [tool("timers_read", false), tool("timer_create", false), tool("timer_cancel", false)] },
       // Introspection: the Coordinator's alone, granted to none by default.
       { id: "introspection", whole: false, whole_allowed: coordinator, tools: ["personas_list", "models_list", "mcp_servers"].map((n) => coordinator ? tool(n, false) : tool(n, false, false, `${n} reads the host, granted to the Coordinator only`)) },
+      // Delegation: the Coordinator's alone, by name, granted to none by default.
+      { id: "delegation", whole: false, whole_allowed: false, tools: [coordinator ? tool("persona_delegate", false) : tool("persona_delegate", false, false, "persona_delegate delegates to a persona, granted to the Coordinator only")] },
       { id: "workflows", whole: false, whole_allowed: coordinator, tools: coordinator ? [tool("workflows_read", true), tool("workflow_propose", false)] : [engineOnly("workflows_read")] },
       { id: "system", whole: false, whole_allowed: false, tools: [tool("todo", false), tool("request_secret", false, false, "request_secret is never granted to a persona")] },
     ],
@@ -230,6 +232,7 @@ describe("Personas", () => {
         { group: "tasks", whole: false, granted: [] },
         { group: "reminders", whole: false, granted: [] },
         { group: "introspection", whole: false, granted: [] },
+        { group: "delegation", whole: false, granted: [] },
         { group: "workflows", whole: false, granted: [] },
         { group: "system", whole: false, granted: [] },
       ],
@@ -421,6 +424,28 @@ describe("Personas", () => {
     fireEvent.change(screen.getByLabelText("Accès"), { target: { value: "read-only" } })
     expect(shell.querySelector('[data-status="inactive"]')?.textContent).toBe("Inactif : en lecture seule, bash est retiré au persona.")
     expect(screen.getByText(/Lecture seule retire au persona les outils de l’assistant qui écrivent \(fichiers, tâches…\) et bash/)).toBeTruthy()
+  })
+
+  it("grants the Coordinator persona_delegate by name only, apart from the task tool, and keeps it from the others", async () => {
+    host()
+    await open("personas/coordinator")
+    const deleg = await screen.findByRole("group", { name: "Délégation" })
+    expect(within(deleg).getByText("Confier un but au tour d’un autre persona")).toBeTruthy()
+    expect(deleg.querySelector('[data-section="delegation-group-note"]')?.textContent).toMatch(/nouvelle conversation à lui.*sans vous.*ce qui demande votre accord bloque la délégation.*Ce n’est pas l’outil task \(un sous-agent\), ni une simple attribution de tâche, qui ne démarre rien\./)
+    expect(box(deleg, "persona_delegate").getAttribute("aria-checked")).toBe("false")
+    fireEvent.click(box(deleg, "persona_delegate"))
+    expect(within(deleg).getByText("Par outil · 1 sur 1")).toBeTruthy()
+    expect(box(group("Agentique"), "task").getAttribute("aria-checked")).toBe("false")
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    const tools = lastEdit().tools
+    expect(tools.find((g: { group: string }) => g.group === "delegation")).toEqual({ group: "delegation", whole: false, granted: ["persona_delegate"] })
+    expect(tools.find((g: { group: string }) => g.group === "agentic")).toEqual({ group: "agentic", whole: false, granted: ["skill"] })
+    cleanup()
+    await open("personas/shopper")
+    const other = await screen.findByRole("group", { name: "Délégation" })
+    expect(within(other).getByText("Réservé au Coordinateur")).toBeTruthy()
+    expect(within(other).getAllByText(/délègue à un persona, réservé au Coordinateur/).length).toBeGreaterThan(0)
   })
 
   it("promotes a native group to whole when its last missing tool is ticked, where the persona may hold it whole", async () => {

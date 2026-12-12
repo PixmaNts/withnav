@@ -16,6 +16,7 @@ import { Loading, Observed } from "../ui"
 import { EngineError, createTask, editTask, editable, getTask, type EngineTask, type EngineTaskDetail, type TaskPatch } from "./api"
 import { listPersonas } from "./conversation-client"
 import { TimersPanel } from "./reminder-views"
+import { evidenceOf, isDelegated } from "./linked-work"
 import { nameOf } from "./persona"
 import {
   KIND_FR, PartyMark, STATES, partyInline, STATE_HINT, StateBadge, assigneeValue, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
@@ -347,6 +348,10 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const reload = async () => { setNotice(null); await load() }
   const set = (k: keyof Draft) => (v: string) => setEdits((e) => ({ ...e, [k]: v }))
   const parent = task.parent_id ? tasks.find((t) => t.id === task.parent_id) : undefined
+  const delegated = isDelegated(task)
+  // A delegated turn's result is `{answer}`: the persona's text, shown as such rather than as data.
+  const answer = task.result && typeof task.result === "object" && !Array.isArray(task.result) && Object.keys(task.result).length === 1
+    && typeof (task.result as { answer?: unknown }).answer === "string" ? (task.result as { answer: string }).answer : null
 
   return (
     <article aria-labelledby="task-title" data-task-id={task.id} className="@container mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 @3xl:p-6">
@@ -356,6 +361,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           <h1 id="task-title" className={cn("m-0 font-heading text-title font-semibold tracking-tight [overflow-wrap:anywhere]", task.state === "cancelled" && "text-muted-foreground line-through")}>{task.title}</h1>
           <StateBadge state={task.state} />
           {task.kind !== "task" && <Badge variant="outline">{KIND_FR[task.kind] ?? task.kind}</Badge>}
+          {delegated && <Badge variant="outline" data-section="delegated-badge">Délégation</Badge>}
         </div>
         <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-meta text-muted-foreground">
           <span className="inline-flex items-center gap-1.5"><PartyMark party={task.assignee} />Pour {partyInline(task.assignee)}</span>
@@ -379,6 +385,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
             <dl className="m-0 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 @max-[30rem]:grid-cols-1">
               <dt id="t-next" className="text-muted-foreground">Prochaine étape</dt><dd className="m-0 font-medium">{nextMove(task).who}</dd>
               <dt className="text-muted-foreground">État</dt><dd className="m-0">{STATE_HINT[task.state] ?? stateFr(task.state)}</dd>
+              {delegated && <><dt className="text-muted-foreground">Délégation</dt><dd className="m-0" data-section="delegation-note">Le Coordinateur a confié ce but à {partyFr(task.assignee)}, dont un tour a tourné dans sa propre conversation, sans vous. Une tâche simplement attribuée, elle, ne démarre aucun travail.</dd></>}
               {task.block_reason && <><dt className="text-muted-foreground">Bloquée parce que</dt><dd className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
               {task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}
               {task.wake_reason && <><dt className="text-muted-foreground">Réveillée par</dt><dd className="m-0 [overflow-wrap:anywhere]">{task.wake_reason}</dd></>}
@@ -464,23 +471,37 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
             ...(task.parent_id ? [["Tâche parente", <a key="p" href={taskHref(task.parent_id)} className="text-info">{parent?.title ?? task.parent_id}</a>] as [string, ReactNode]] : []),
             ["Identifiant", <span key="i" className="font-mono [overflow-wrap:anywhere]">{task.id} · rév. {task.revision}</span>],
           ]} />
+          {answer !== null && (
+            <section aria-label="Réponse" data-section="task-answer" className="flex flex-col gap-1.5">
+              <h2 className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Réponse</h2>
+              <Observed label={`Réponse de ${partyFr(task.assignee)}, son texte`}><span className="whitespace-pre-wrap">{answer}</span></Observed>
+            </section>
+          )}
           {task.evidence.length > 0 && (
             <section className="flex flex-col gap-1.5">
               <h2 className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Preuves</h2>
-              <ul className="m-0 flex list-none flex-col gap-1 p-0">{task.evidence.map((e) => <li key={e} className="rounded-md border bg-card px-2.5 py-1.5 font-mono [overflow-wrap:anywhere]">{e}</li>)}</ul>
+              <ul aria-label="Preuves" className="m-0 flex list-none flex-col gap-1 p-0">{task.evidence.map((e) => <li key={e} className="rounded-md border bg-card px-2.5 py-1.5 [overflow-wrap:anywhere]"><EvidenceLine entry={e} /></li>)}</ul>
             </section>
           )}
-          {(task.data !== undefined || task.result !== undefined) && (
+          {(task.data !== undefined || (task.result !== undefined && answer === null)) && (
             <details className="rounded-lg border bg-card px-3 py-2">
-              <summary className="cursor-pointer text-muted-foreground">Données {task.result !== undefined ? "et résultat" : ""}</summary>
+              <summary className="cursor-pointer text-muted-foreground">Données {task.result !== undefined && answer === null ? "et résultat" : ""}</summary>
               {task.data !== undefined && <pre className="mt-2 mb-0 overflow-auto font-mono text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(task.data, null, 2)}</pre>}
-              {task.result !== undefined && <pre className="mt-2 mb-0 overflow-auto font-mono text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(task.result, null, 2)}</pre>}
+              {task.result !== undefined && answer === null && <pre className="mt-2 mb-0 overflow-auto font-mono text-[11px] whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(task.result, null, 2)}</pre>}
             </details>
           )}
         </aside>
       </div>
     </article>
   )
+}
+
+/** One evidence entry as a reader sees it: the delegated conversation as a link, a tool by name, anything else as written. */
+function EvidenceLine({ entry }: { entry: string }) {
+  const e = evidenceOf(entry)
+  if (e.kind === "conversation") return <a href={`#conversation/${encodeURIComponent(e.persona)}/${encodeURIComponent(e.conversation)}`} data-action="evidence-conversation" className="text-info no-underline hover:underline">Conversation de {nameOf(e.persona)}</a>
+  if (e.kind === "tool") return <span>Outil utilisé : <code className="font-mono">{e.name}</code></span>
+  return <span className="font-mono">{e.text}</span>
 }
 
 const FIELD_FR: Record<string, string> = { title: "titre", category: "catégorie", description: "description", due_at: "échéance", assignee: "destinataire" }

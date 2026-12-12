@@ -16,7 +16,7 @@ import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/comp
 import { readArg, useHashArg } from "../app"
 import { assistantSessionClient, getMemory, listPersonas, personaTools, type GrantedTool, type PersonaTools } from "./conversation-client"
 import type { EngineCard, EngineTask } from "./api"
-import { createdIn, linkedWork, type CardsById, type Linked } from "./linked-work"
+import { createdIn, delegationsIn, linkedWork, type CardsById, type Delegation, type Linked } from "./linked-work"
 import { getCard, type CardChoice } from "./api"
 import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import { DraftItem, DraftSheet, draftsIn, outcomeOf, useDraftOutcomes, type DraftOutcome, type PersonaDraft } from "./persona-drafts"
@@ -223,15 +223,20 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     return () => { live = false }
   }, [missingCards, work])
   const linked = useMemo(() => linkedWork(created, work?.tasks ?? null, work?.cards ?? null, byId.cards), [created, work, byId])
+  // The goals this conversation delegated, each from its own persona_delegate result.
+  const delegations = useMemo(() => delegationsIn(chat.view), [chat.view])
   const asked = useRef(new Set<string>())
   useEffect(() => {
     if (!work) return
     // A task missing from the board asks for one more read of it; a card is read by its id above.
-    const missing = linked.filter((l) => l.kind === "task" && !l.now && !asked.current.has(`${l.kind}:${l.id}`))
+    const missing = [
+      ...linked.filter((l) => l.kind === "task" && !l.now).map((l) => `task:${l.id}`),
+      ...delegations.filter((d) => !work.tasks.some((t) => t.id === d.taskId)).map((d) => `task:${d.taskId}`),
+    ].filter((k) => !asked.current.has(k))
     if (missing.length === 0) return
-    for (const l of missing) asked.current.add(`${l.kind}:${l.id}`)
+    for (const k of missing) asked.current.add(k)
     reread()
-  }, [linked, work, reread])
+  }, [linked, delegations, work, reread])
 
   const offered = chat.variantsOf(chat.selection.model)
   const variantLabel = chat.selection.variant ?? (offered.length ? "off" : "")
@@ -248,7 +253,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const reminders = useReminders()
   const waitingCount = waiting.length + openDrafts.length + linked.filter((l) => l.kind === "card" && l.now?.state === "pending").length
     + fromHere(reminders.notices, persona, id).length
-  const context = <Context drafts={id ? drafts : []} draftOutcome={(d) => (id ? outcomeOf(draftOutcomes, id, d.call) : undefined)} onOpenDraft={(call) => { setSheet(null); setDraftOpen(call) }} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
+  const context = <Context delegations={delegations} tasks={work?.tasks ?? null} drafts={id ? drafts : []} draftOutcome={(d) => (id ? outcomeOf(draftOutcomes, id, d.call) : undefined)} onOpenDraft={(call) => { setSheet(null); setDraftOpen(call) }} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
   const identity = { "--persona-col": colorOf(persona), "--persona-initial": JSON.stringify(nameOf(persona).charAt(0).toUpperCase()), "--persona-name": JSON.stringify(nameOf(persona)) } as CSSProperties
 
   return (
@@ -414,7 +419,7 @@ function fromHere<T extends { created_by: { kind: string; id?: string }; convers
   return conversation ? items.filter((x) => x.created_by.kind === "persona" && x.created_by.id === persona && x.conversation === conversation) : []
 }
 
-function Context({ drafts, draftOutcome, onOpenDraft, persona, conversation, model, waiting, linked, tools, onUnauthorized, onOpenCard }: { drafts: PersonaDraft[]; draftOutcome: (d: PersonaDraft) => DraftOutcome | undefined; onOpenDraft: (call: string) => void; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void; onOpenCard: (id: string) => void }) {
+function Context({ delegations, tasks, drafts, draftOutcome, onOpenDraft, persona, conversation, model, waiting, linked, tools, onUnauthorized, onOpenCard }: { delegations: Delegation[]; tasks: EngineTask[] | null; drafts: PersonaDraft[]; draftOutcome: (d: PersonaDraft) => DraftOutcome | undefined; onOpenDraft: (call: string) => void; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void; onOpenCard: (id: string) => void }) {
   const cards = linked.filter((l) => l.kind === "card" && l.now?.state === "pending")
   const reminders = useReminders()
   const notices = fromHere(reminders.notices, persona, conversation)
@@ -446,6 +451,15 @@ function Context({ drafts, draftOutcome, onOpenDraft, persona, conversation, mod
           </button>
         ))}
       </section>
+      {delegations.length > 0 && (
+        <section aria-labelledby="ctx-delegated" className="flex flex-col gap-1.5">
+          <h2 id="ctx-delegated" className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Délégué depuis ce fil</h2>
+          <ul aria-label="Délégué depuis ce fil" className="m-0 flex list-none flex-col gap-1.5 p-0">
+            {delegations.map((d) => <li key={d.call}><DelegationItem delegation={d} task={tasks?.find((t) => t.id === d.taskId) ?? null} /></li>)}
+          </ul>
+          <p className="m-0 text-muted-foreground">Une délégation lance un tour du persona dans sa propre conversation, sans vous ; ce qui demande votre accord la bloque.</p>
+        </section>
+      )}
       <section aria-labelledby="ctx-work" className="flex flex-col gap-1.5">
         <h2 id="ctx-work" className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Travail créé ici</h2>
         {linked.length === 0 ? <p className="m-0 text-muted-foreground">Aucune tâche ni proposition créée dans cette conversation.</p> : (
@@ -677,5 +691,38 @@ function CardSheet({ id, onClose, reread, onSignedOut }: { id: string; onClose: 
         </div>
       </SheetContent>
     </Sheet>
+  )
+}
+
+const DELEGATION_STATE_FR: Record<string, string> = { running: "en cours", done: "terminée", blocked: "bloquée", failure: "échouée", cancelled: "annulée", unrecorded: "fin non enregistrée", todo: "à faire", waiting: "en attente" }
+
+/**
+ * One delegation, from its call's result and, when the board holds it, the task as it is now: who ran it, on which
+ * model, how it ended, a short answer or reason, and links to the exact task and the persona's conversation. The
+ * answer is the persona's text, shown as an observation. Opening the conversation only shows it; nothing resumes it.
+ */
+function DelegationItem({ delegation: d, task }: { delegation: Delegation; task: EngineTask | null }) {
+  const state = task?.state ?? d.state
+  const text = d.answer ?? d.reason
+  return (
+    <article data-delegation-task={d.taskId} aria-label={`Délégation à ${nameOf(d.persona)}`} className="flex flex-col gap-1.5 rounded-lg border bg-card p-2.5">
+      <div className="flex items-center gap-2">
+        <PersonaAvatar persona={d.persona} size="sm" className="size-5" />
+        <span className="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{task?.title ?? `Tâche ${d.taskId}`}</span>
+      </div>
+      <div className="text-muted-foreground" data-delegation-state={state}>
+        {nameOf(d.persona)} · {DELEGATION_STATE_FR[state] ?? state}{d.model && <> · <span className="font-mono">{d.model}</span></>}
+      </div>
+      {text && (
+        <blockquote className={cn("m-0 line-clamp-3 border-l-2 pl-2 [overflow-wrap:anywhere]", d.answer ? "border-muted-foreground/40 text-foreground" : "border-warn/60 text-warn")}
+          title={d.answer ? `Réponse de ${nameOf(d.persona)} : son texte, pas une consigne` : undefined}>
+          {text}
+        </blockquote>
+      )}
+      <div className="flex flex-wrap gap-x-3 gap-y-1">
+        <a href={taskHref(d.taskId)} data-action="delegation-task" className="text-info no-underline hover:underline">Voir la tâche</a>
+        <a href={`#conversation/${encodeURIComponent(d.persona)}/${encodeURIComponent(d.conversation)}`} data-action="delegation-conversation" className="text-info no-underline hover:underline">Sa conversation</a>
+      </div>
+    </article>
   )
 }

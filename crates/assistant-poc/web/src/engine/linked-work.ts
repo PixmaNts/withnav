@@ -64,3 +64,57 @@ export function linkedWork(created: Created[], tasks: EngineTask[] | null, cards
     ? { kind: "task", id: c.id, title: tasks?.find((t) => t.id === c.id)?.title ?? c.title, now: tasks?.find((t) => t.id === c.id) ?? null }
     : { kind: "card", id: c.id, title: c.sentence ?? `Proposition de workflow${c.version !== null ? ` (version ${c.version})` : ""}`, now: cards?.find((k) => k.id === c.id) ?? byId[c.id] ?? null, gone: byId[c.id] === null })
 }
+
+/**
+ * One goal the Coordinator delegated from this conversation with `persona_delegate`
+ * (crates/assistant/src/delegation.rs), read from that call's own result: the task it created on the board, the
+ * persona whose new conversation ran the turn, that conversation, its model, and how the turn ended. A done turn
+ * carries the persona's answer, a blocked, failed or cancelled one its reason. The answer is the persona's text: shown
+ * as such, never as an instruction. A call refused before anything started (unknown persona, itself) has no task and
+ * is not listed.
+ */
+export type Delegation = {
+  call: string
+  taskId: string
+  persona: string
+  conversation: string
+  model: string | null
+  /** The task's state when the call ended: done, blocked, failure, cancelled, or unrecorded. */
+  state: string
+  answer: string | null
+  reason: string | null
+  toolsUsed: string[]
+}
+
+export function delegationsIn(view: SessionView): Delegation[] {
+  const out: Delegation[] = []
+  for (const call of Object.values(view.tools)) {
+    if (call.name !== "persona_delegate" || call.status === "running" || !call.output) continue
+    let r: unknown
+    try { r = JSON.parse(call.output) } catch { continue }
+    if (!isObject(r) || typeof r.task_id !== "string" || !r.task_id || typeof r.persona !== "string" || typeof r.conversation_id !== "string") continue
+    out.push({
+      call: call.id, taskId: r.task_id, persona: r.persona, conversation: r.conversation_id,
+      model: typeof r.model === "string" ? r.model : null,
+      state: typeof r.state === "string" ? r.state : call.status === "ok" ? "done" : "failure",
+      answer: typeof r.answer === "string" ? r.answer : null,
+      reason: typeof r.reason === "string" ? r.reason : null,
+      toolsUsed: Array.isArray(r.tools_used) ? r.tools_used.filter((t): t is string => typeof t === "string") : [],
+    })
+  }
+  return out
+}
+
+/** A task's evidence entry in words: its delegated conversation, a tool used, or the entry as written. */
+export type Evidence = { kind: "conversation"; persona: string; conversation: string } | { kind: "tool"; name: string } | { kind: "other"; text: string }
+export function evidenceOf(entry: string): Evidence {
+  const conv = entry.match(/^conversation:([a-z0-9_-]+)\/([A-Za-z0-9]+)$/)
+  if (conv) return { kind: "conversation", persona: conv[1], conversation: conv[2] }
+  const tool = entry.match(/^tool:(.+)$/)
+  if (tool) return { kind: "tool", name: tool[1] }
+  return { kind: "other", text: entry }
+}
+
+/** Whether a task is a delegation: the Coordinator's task with the conversation that ran it in its evidence. */
+export const isDelegated = (t: { category: string; creator: { kind: string; id?: string }; evidence?: string[] }) =>
+  t.creator.kind === "persona" && t.creator.id === "coordinator" && (t.evidence ?? []).some((e) => evidenceOf(e).kind === "conversation")

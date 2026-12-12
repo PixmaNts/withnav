@@ -517,6 +517,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   shell: ["Shell", "Commandes générales avec bash"],
   tasks: ["Tâches", "Le tableau des tâches du moteur"],
   reminders: ["Rappels", "Lire, poser et arrêter des rappels pour vous"],
+  delegation: ["Délégation", "Confier un but au tour d’un autre persona"],
   introspection: ["Introspection", "Lire qui peut faire quoi, avec quel modèle, et rédiger des brouillons de persona"],
   workflows: ["Workflows", "Lire les workflows et exécutions, proposer un changement"],
   system: ["Système", "Les autres outils de l’assistant"],
@@ -532,6 +533,7 @@ function unavailableLabel(group: DefinitionGroup) {
 /** Why a tool cannot be granted, in French when the server's reason is one this page knows. */
 function reasonFr(reason: string | undefined) {
   if (!reason) return "indisponible"
+  if (/delegates to a persona, granted to the Coordinator only/.test(reason)) return "délègue à un persona, réservé au Coordinateur"
   if (/reads the host, granted to the Coordinator only/.test(reason)) return "lit la configuration de l’assistant, réservé au Coordinateur"
   if (/granted to the Coordinator only/.test(reason)) return "outil du moteur, réservé au Coordinateur"
   if (/never granted to a persona/.test(reason)) return "jamais accordé à un persona"
@@ -575,6 +577,11 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill }
         </ul>
       {group.id === "shell" && total > 0 && <OutsideNote kind="shell" granted={value.granted.includes("bash")} readOnly={!!readOnly} skill={!!skill} />}
       {group.id === "web" && total > 0 && <OutsideNote kind="web" granted={value.granted.includes("fetch")} readOnly={!!readOnly} skill={!!skill} />}
+      {group.id === "delegation" && total > 0 && (
+        <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground" data-section="delegation-group-note">
+          Avec <code className="font-mono">persona_delegate</code>, {nameOf(persona)} confie un but à un autre persona : un tour de celui-ci tourne tout de suite, dans une nouvelle conversation à lui, avec son modèle, sa mémoire et ses droits, mais sans vous. Il n’y a ni shell, ni fetch, ni écriture du moteur, et ce qui demande votre accord bloque la délégation. Le travail est une tâche du tableau, et la réponse revient dans la conversation. Ce n’est pas l’outil <code className="font-mono">task</code> (un sous-agent), ni une simple attribution de tâche, qui ne démarre rien.
+        </p>
+      )}
       {group.id === "tasks" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Une tâche que {nameOf(persona)} crée porte son nom comme auteur. <code className="font-mono">task_create</code> ne lui est offert que dans vos conversations, et seulement avec l’accès Complet.</p>}
       {group.id === "introspection" && (
         <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">

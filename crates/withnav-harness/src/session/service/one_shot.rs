@@ -5,16 +5,18 @@
 //!
 //! The turn holds no tool at all. Its registry is emptied after preparation (the build, the
 //! service and the host's hooks install tools there) and its own composition's ceiling admits
-//! none, so a tool call the model returns anyway is refused without a decision and the turn
-//! fails; the service's composition and every other session keep theirs. No local instructions,
-//! skills, scratch folder, goal, permission flow, compaction or safe boundary reaches it.
+//! none. A response that asks for a tool anyway cancels the turn's own token before any call
+//! is bound, looked up, asked or dispatched, and the turn fails; the service's composition and
+//! every other session keep theirs. No local instructions, skills, scratch folder, goal,
+//! permission flow, compaction or safe boundary reaches it.
 //!
 //! The request is the composition's contract, the agent's prompt with the host's `goal`, and
 //! one message carrying `data` as text that is not the Captain's. One model step, never
 //! continued nor retried, admitted like any work of the service (a closing service refuses it).
 //! A request over the model's input budget is refused before it is sent. Only a finished
 //! answer is returned: within the deadline (preparation included), not truncated, not blank,
-//! within the byte ceiling and, when the provider reports it, within the output limit.
+//! within the byte ceiling and, when the provider reports it, within the output ceiling: the
+//! strictest of the request's limit, the model's configured limit and its output reserve.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -66,6 +68,8 @@ pub enum OneShotError {
     ToolCall,
     /// The answer did not finish (cut at the output limit, or no finish reason).
     Incomplete,
+    /// The configured step limit (`WITHNAV_MAX_STEPS`) allows no model step: nothing was sent.
+    NoStep,
     Blank,
     TooLong,
 }
@@ -81,6 +85,7 @@ impl std::fmt::Display for OneShotError {
             Self::Provider => "the model provider failed the request",
             Self::ToolCall => "the model asked for a tool; the turn holds none",
             Self::Incomplete => "the answer did not finish",
+            Self::NoStep => "the configured step limit allows no model step",
             Self::Blank => "the answer is blank",
             Self::TooLong => "the answer is longer than allowed",
         })
@@ -131,8 +136,9 @@ impl Service {
                 None,
             )
             .await
-            .map_err(|error| {
-                tracing::warn!(%error, agent = turn.agent, "a one-shot turn could not be prepared");
+            .map_err(|_| {
+                // The error's text may quote configuration or provider answers: not logged.
+                tracing::warn!(agent = turn.agent, "a one-shot turn could not be prepared");
                 OneShotError::Unprepared
             })?;
         let mut actor = prepared.actor;
@@ -158,10 +164,24 @@ impl Service {
         // before anything is sent, never compacted.
         actor.input_budget = Some(prepared.limits.budget.input_budget);
         actor.watchdog_steps_left = None;
-        actor.max_steps = 1;
-        actor.max_tokens = Some(actor.max_tokens.map_or(turn.max_output_tokens, |max| {
-            max.min(turn.max_output_tokens)
-        }));
+        // One step at most; a stricter configured limit (`WITHNAV_MAX_STEPS=0`) stays.
+        actor.max_steps = actor.max_steps.min(1);
+        // The output ceiling is the strictest of the request's, the model's configured limit
+        // and the output reserve its budget was computed with; the provider's reported count is
+        // held to the same ceiling.
+        let ceiling = [
+            Some(turn.max_output_tokens),
+            actor.max_tokens,
+            Some(prepared.limits.budget.output_reserve),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(turn.max_output_tokens);
+        if ceiling == 0 {
+            return Err(OneShotError::Unprepared);
+        }
+        actor.max_tokens = Some(ceiling);
         actor.variant = prepared.selected.map(|(_, variant)| variant);
         actor.role = Some(prepared.role);
         actor.system_prompt = Some(turn.goal.to_owned());
@@ -171,22 +191,38 @@ impl Service {
             format!("{DATA_PREFACE}{}", turn.data),
             UserProvenance::Navigator,
         );
+        // A response that asks for a tool stops the turn at once: the loop is cancelled before
+        // it binds a call's target, looks a skill up, raises a question or dispatches anything,
+        // so every call is settled as interrupted and nothing runs.
+        let stop = actor.cancel.clone();
         let mut asked_tool = false;
         let outcome = run_agent(&mut actor, &mut |event| {
             if let crate::agent::run_loop::AgentEvent::Response(message) = event
                 && !message.tool_calls.is_empty()
             {
                 asked_tool = true;
+                stop.cancel();
             }
         })
         .await;
+        if asked_tool {
+            return Err(OneShotError::ToolCall);
+        }
         let message = match outcome {
-            Ok(RunOutcome::Done(message)) if !asked_tool => message,
+            Ok(RunOutcome::Done(message)) => message,
             Ok(RunOutcome::Interrupted) => return Err(OneShotError::Cancelled),
             Ok(RunOutcome::NeedsCompaction { .. }) => return Err(OneShotError::TooLarge),
+            Ok(RunOutcome::StepBudgetExhausted) => return Err(OneShotError::NoStep),
             Ok(_) => return Err(OneShotError::ToolCall),
             Err(error) => {
-                tracing::warn!(%error, agent = turn.agent, "a one-shot turn's request failed");
+                // Only the kind of failure: a provider's message may quote anything.
+                let kind = match &error {
+                    crate::error::AgentError::Provider(_) => "provider",
+                    crate::error::AgentError::Sse(_) => "stream",
+                    crate::error::AgentError::Config(_) => "configuration",
+                    _ => "other",
+                };
+                tracing::warn!(agent = turn.agent, kind, "a one-shot turn's request failed");
                 return Err(OneShotError::Provider);
             }
         };
@@ -202,7 +238,7 @@ impl Service {
             || message
                 .usage
                 .as_ref()
-                .is_some_and(|usage| usage.completion_tokens > turn.max_output_tokens)
+                .is_some_and(|usage| usage.completion_tokens > ceiling)
         {
             return Err(OneShotError::TooLong);
         }

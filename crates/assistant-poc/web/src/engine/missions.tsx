@@ -10,7 +10,7 @@ import { Pill } from "../ui"
 import { EngineError, createMission, listMissions, stopMission, type EngineMission, type NewMission } from "./api"
 import { PersonaAvatar, nameOf } from "./persona"
 import { AFTER_DUE_MS, REMINDERS_POLL_MS } from "./reminders"
-import { atFr, everyFr, inFr, timingOf, TimingFields, type TimingValue } from "./reminder-views"
+import { atFr, durationFr, everyFr, inFr, timingOfValue, TimingFields, type TimingValue } from "./reminder-views"
 import { stateFr, taskHref } from "./task-words"
 
 /**
@@ -73,18 +73,29 @@ const say = (e: unknown) => (e instanceof EngineError ? e.code ?? e.message : St
 const FIELD_FR: Record<string, string> = { persona: "Persona", goal: "But", title: "Titre", in_minutes: "Quand", at: "Quand", every_minutes: "Quand" }
 
 /** A mission as the form starts it: empty, or pre-filled (say from a conversation) for the owner to check and send. */
-export type MissionDraft = { persona?: string; goal?: string; title?: string; timing?: Partial<TimingValue> }
+export type MissionPrefill = { persona?: string; goal?: string; title?: string; timing?: Partial<TimingValue> }
+
+/**
+ * What became of one press of « Programmer la mission »: about to be sent, refused (nothing scheduled, the owner may
+ * correct and send again), scheduled, or sent without a readable answer (perhaps scheduled; never sent again).
+ */
+export type SendOutcome = { kind: "sending" } | { kind: "refused" } | { kind: "scheduled"; mission: EngineMission } | { kind: "unknown" }
+
+/** Each repetition's cost in words: « soit jusqu’à 96 tours par jour » under a day, nothing for longer periods. */
+const perDay = (every: number) => (every < 1440 ? `, soit jusqu’à ${Math.floor(1440 / every)} tours par jour` : "")
 
 /**
  * Scheduling a mission: the persona, the goal, an optional title, and when (once in some time or at a date, or every
  * some time). Nothing is chosen for the owner beyond « une fois, dans 4 h »: a repetition is only ever picked by hand.
  * The form says what each firing costs before it is sent; one click sends it once.
  */
-export function MissionForm({ personas, draft, onSignedOut, onScheduled }: {
+export function MissionForm({ personas, draft, onSignedOut, onScheduled, onOutcome, submitLabel = "Programmer la mission" }: {
   personas: string[]
-  draft?: MissionDraft
+  draft?: MissionPrefill
   onSignedOut: () => void
   onScheduled?: (m: EngineMission) => void
+  onOutcome?: (o: SendOutcome) => void
+  submitLabel?: string
 }) {
   const [persona, setPersona] = useState(draft?.persona ?? "")
   const [goal, setGoal] = useState(draft?.goal ?? "")
@@ -102,18 +113,21 @@ export function MissionForm({ personas, draft, onSignedOut, onScheduled }: {
     setDone(null)
     if (!persona) { setError("Choisissez le persona qui fera le travail."); return }
     if (!goal.trim()) { setError("Écrivez le but de la mission."); return }
-    const when = timingOf(timing.mode, timing.amount, timing.unit, timing.at)
+    const when = timingOfValue(timing)
     if (typeof when === "string") { setError(when); return }
     const request: NewMission = { persona, goal: goal.trim(), ...(title.trim() ? { title: title.trim() } : {}), ...when }
     setError(null)
     setBusy(true)
+    onOutcome?.({ kind: "sending" })
     try {
       const created = await createMission(request)
       setGoal("")
       setTitle("")
       setDone(`Mission programmée : « ${created.title} », ${nameOf(created.persona)}, ${created.kind === "every" && created.every_minutes ? `${everyFr(created.every_minutes).toLowerCase()}, ` : ""}premier tour ${atFr(created.next_due_at)}.`)
       onScheduled?.(created)
+      onOutcome?.({ kind: "scheduled", mission: created })
     } catch (err) {
+      onOutcome?.(err instanceof EngineError && err.unknown ? { kind: "unknown" } : { kind: "refused" })
       if (err instanceof EngineError && err.status === 401) { onSignedOut(); return }
       setError(err instanceof EngineError && err.code === "invalid"
         ? `Refusée : ${err.fields.map((f) => `${FIELD_FR[f.path] ?? f.path ?? ""}${f.path ? " — " : ""}${f.message}`).join(" ; ") || "valeurs invalides"}.`
@@ -145,18 +159,29 @@ export function MissionForm({ personas, draft, onSignedOut, onScheduled }: {
         <Textarea id="m-goal" maxLength={4000} rows={3} value={goal} placeholder="Vérifier ma liste de chaises et me dire laquelle a baissé" onChange={(e) => setGoal(e.currentTarget.value)} />
       </Field>
       <div className="grid gap-3 @min-[44rem]:grid-cols-[minmax(0,14rem)_auto] @min-[44rem]:items-end">
-        <TimingFields idPrefix="m" value={timing} onChange={setTiming} />
+        <TimingFields idPrefix="m" value={timing} onChange={setTiming} allowFirst />
       </div>
       <FieldDescription data-section="mission-cost">
         À chaque échéance, un vrai tour de {who} tourne en arrière-plan, sur son modèle, avec ses droits et sa mémoire, dans une nouvelle conversation à lui : il peut consommer des jetons.
-        {" "}{timing.mode === "every" ? "Toutes les périodes, jusqu’à ce que vous l’arrêtiez ; le premier tour vient après une période." : "Un seul tour."}
+        {" "}<span data-section="mission-repeat">{repeatFr(timing)}</span>
         {" "}Pas de shell, de fetch ni de question pendant le tour : ce qui demande votre accord le bloque. Il ne tourne que si l’assistant est lancé.
       </FieldDescription>
       {error && <FieldError role="alert">{error}</FieldError>}
       {done && <p role="status" className="m-0 text-meta text-accent-text">{done}</p>}
-      <Button type="submit" className="self-start @max-[40rem]:min-h-11 @max-[40rem]:w-full" disabled={busy} data-action="mission-create">{busy ? "Envoi…" : "Programmer la mission"}</Button>
+      <Button type="submit" className="self-start @max-[40rem]:min-h-11 @max-[40rem]:w-full" disabled={busy} data-action="mission-create">{busy ? "Envoi…" : submitLabel}</Button>
     </form>
   )
+}
+
+/** How often the turn runs, in words, the repetition and its first firing spelled out. */
+function repeatFr(t: TimingValue): string {
+  if (t.mode !== "every") return "Un seul tour."
+  const every = timingOfValue({ ...t, first: undefined })
+  const period = typeof every === "string" || !every.every_minutes ? "chaque période" : `toutes les ${durationFr(every.every_minutes)}${perDay(every.every_minutes)}`
+  const first = !t.first ? "le premier tour vient après une période"
+    : t.first.mode === "in" ? `le premier tour vient ${t.first.amount} ${t.first.unit === "h" ? "h" : "min"} après l’enregistrement`
+      : `le premier tour vient ${t.first.exactAt ? atFr(t.first.exactAt) : t.first.at && !Number.isNaN(Date.parse(t.first.at)) ? atFr(new Date(t.first.at).toISOString()) : "à la date choisie"}`
+  return `Tour répété ${period}, jusqu’à ce que vous l’arrêtiez ; ${first}.`
 }
 
 /** One mission: its title, persona, schedule, how its last firing went and a link to that task, and Arrêter. */

@@ -175,12 +175,62 @@ export function timerRequest(label: string, mode: Mode, amount: string, unit: Un
   return typeof timing === "string" ? timing : { label: text, ...timing }
 }
 
-export type TimingValue = { mode: Mode; amount: string; unit: Unit; at: string }
+/**
+ * The « Quand » controls' values. `exactAt` is an instant as it was given (RFC 3339 with its offset, seconds kept),
+ * sent as is until the owner edits the date. `first`, for a repetition only, is a first firing apart from the
+ * period: in some time or at a date, then every period.
+ */
+export type TimingValue = { mode: Mode; amount: string; unit: Unit; at: string; exactAt?: string; first?: FirstFiring }
+export type FirstFiring = { mode: "in" | "at"; amount: string; unit: Unit; at: string; exactAt?: string }
+
+/** An RFC 3339 instant with its offset, as the server reads one. */
+export const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
+
+/** An instant as a datetime-local field shows it, in this browser's zone, seconds kept when there are any. */
+export function localInput(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ""
+  const p = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}${d.getSeconds() ? `:${p(d.getSeconds())}` : ""}`
+}
+
+/** Minutes as the amount and unit fields show them: whole hours in hours, anything else in minutes. */
+export const amountOf = (minutes: number): { amount: string; unit: Unit } =>
+  minutes % 60 === 0 ? { amount: String(minutes / 60), unit: "h" } : { amount: String(minutes), unit: "min" }
+
+function instantOf(at: string, exactAt: string | undefined): { at: string } | string {
+  if (exactAt) {
+    const t = Date.parse(exactAt)
+    if (!RFC3339.test(exactAt) || Number.isNaN(t)) return "Choisissez une date et une heure."
+    return t <= Date.now() ? "Cette date est passée." : { at: exactAt }
+  }
+  const when = new Date(at)
+  if (!at || Number.isNaN(when.getTime())) return "Choisissez une date et une heure."
+  if (when.getTime() <= Date.now()) return "Cette date est passée."
+  return { at: when.toISOString() }
+}
+
+/** The timing for the « Quand » values, the exact instant and a separate first firing included, or why not. */
+export function timingOfValue(v: TimingValue): Timing | string {
+  if (v.mode === "at") return instantOf(v.at, v.exactAt)
+  const minutes = toMinutes(v.amount, v.unit)
+  if (minutes === null) return "Une durée entière en minutes, d’une minute à un an (par exemple 15 min ou 4 h)."
+  if (v.mode === "in") return { in_minutes: minutes }
+  if (!v.first) return { every_minutes: minutes }
+  if (v.first.mode === "at") {
+    const first = instantOf(v.first.at, v.first.exactAt)
+    return typeof first === "string" ? `Premier tour : ${first.charAt(0).toLowerCase()}${first.slice(1)}` : { ...first, every_minutes: minutes }
+  }
+  const delay = toMinutes(v.first.amount, v.first.unit)
+  return delay === null ? "Premier tour : une durée entière en minutes, d’une minute à un an." : { in_minutes: delay, every_minutes: minutes }
+}
 
 /** The « Quand » controls: once in some time, every some time, or once at a date; `idPrefix` keeps two forms apart. */
-export function TimingFields({ idPrefix, value, onChange }: { idPrefix: string; value: TimingValue; onChange: (v: TimingValue) => void }) {
+export function TimingFields({ idPrefix, value, onChange, allowFirst }: { idPrefix: string; value: TimingValue; onChange: (v: TimingValue) => void; allowFirst?: boolean }) {
   const { mode, amount, unit, at } = value
   const set = (patch: Partial<TimingValue>) => onChange({ ...value, ...patch })
+  const first = value.first
+  const setFirst = (patch: Partial<FirstFiring>) => set({ first: { mode: "in", amount: "1", unit: "h", at: "", ...first, ...patch } })
   return (
     <>
       <Field>
@@ -194,7 +244,8 @@ export function TimingFields({ idPrefix, value, onChange }: { idPrefix: string; 
       {mode === "at" ? (
         <Field>
           <FieldLabel htmlFor={`${idPrefix}-at`}>Date et heure</FieldLabel>
-          <Input id={`${idPrefix}-at`} type="datetime-local" value={at} onChange={(e) => set({ at: e.currentTarget.value })} />
+          <Input id={`${idPrefix}-at`} type="datetime-local" step={value.exactAt ? 1 : undefined} value={at} onChange={(e) => set({ at: e.currentTarget.value, exactAt: undefined })} />
+          {value.exactAt && <ExactInstant id={`${idPrefix}-at-exact`} iso={value.exactAt} />}
         </Field>
       ) : (
         <div className="flex items-end gap-2">
@@ -208,7 +259,48 @@ export function TimingFields({ idPrefix, value, onChange }: { idPrefix: string; 
           </NativeSelect>
         </div>
       )}
+      {allowFirst && mode === "every" && (
+        <div className="col-span-full flex flex-wrap items-end gap-3" data-section={`${idPrefix}-first`}>
+          <Field className="w-auto min-w-[12rem]">
+            <FieldLabel htmlFor={`${idPrefix}-first`}>Premier tour</FieldLabel>
+            <NativeSelect id={`${idPrefix}-first`} className="w-full" value={first?.mode ?? "period"}
+              onChange={(e) => { const v = e.currentTarget.value; if (v === "period") set({ first: undefined }); else setFirst({ mode: v as "in" | "at" }) }}>
+              <NativeSelectOption value="period">Après une période</NativeSelectOption>
+              <NativeSelectOption value="in">Dans…</NativeSelectOption>
+              <NativeSelectOption value="at">Le…</NativeSelectOption>
+            </NativeSelect>
+          </Field>
+          {first?.mode === "at" && (
+            <Field className="w-auto">
+              <FieldLabel htmlFor={`${idPrefix}-first-at`}>Date et heure du premier tour</FieldLabel>
+              <Input id={`${idPrefix}-first-at`} type="datetime-local" step={first.exactAt ? 1 : undefined} value={first.at} onChange={(e) => setFirst({ at: e.currentTarget.value, exactAt: undefined })} />
+              {first.exactAt && <ExactInstant id={`${idPrefix}-first-at-exact`} iso={first.exactAt} />}
+            </Field>
+          )}
+          {first?.mode === "in" && (
+            <div className="flex items-end gap-2">
+              <Field className="w-24">
+                <FieldLabel htmlFor={`${idPrefix}-first-amount`}>Dans</FieldLabel>
+                <Input id={`${idPrefix}-first-amount`} inputMode="decimal" value={first.amount} onChange={(e) => setFirst({ amount: e.currentTarget.value })} />
+              </Field>
+              <NativeSelect aria-label="Unité du premier tour" value={first.unit} onChange={(e) => setFirst({ unit: e.currentTarget.value as Unit })}>
+                <NativeSelectOption value="min">minutes</NativeSelectOption>
+                <NativeSelectOption value="h">heures</NativeSelectOption>
+              </NativeSelect>
+            </div>
+          )}
+        </div>
+      )}
     </>
+  )
+}
+
+/** The instant a field was filled with, as given: sent unchanged until the owner edits the date. */
+function ExactInstant({ id, iso }: { id: string; iso: string }) {
+  return (
+    <FieldDescription id={id} data-section="timing-exact">
+      Instant exact proposé : <span className="font-mono [overflow-wrap:anywhere]">{iso}</span> ({atFr(iso)}, heure de Paris). Envoyé tel quel tant que vous ne changez pas la date.
+    </FieldDescription>
   )
 }
 

@@ -102,6 +102,9 @@ pub struct DefinitionView {
     pub mcp: McpView,
     /// Fields the file holds but the running host does not apply yet: they need a restart.
     pub pending_restart: Vec<&'static str>,
+    /// Whether new conversations read the persona's remembered facts
+    /// (`/api/v1/personas/{persona}/memory`); off keeps them.
+    pub memory: bool,
     /// For a saved edit: the changed fields, by when they apply. Absent on a read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied: Option<Applied>,
@@ -208,6 +211,9 @@ pub struct DefinitionEdit {
     pub tools: Vec<GroupEdit>,
     /// The exact MCP grants, per server.
     pub mcp: Vec<ServerEdit>,
+    /// Turns the persona's memory on or off; absent keeps it as it is.
+    #[serde(default)]
+    pub memory: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -261,7 +267,7 @@ where
 }
 
 /// The fields of an edit, in the order they are reported.
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 8] = [
     "description",
     "role",
     "model",
@@ -269,6 +275,7 @@ const FIELDS: [&str; 7] = [
     "tools",
     "mcp",
     "root",
+    "memory",
 ];
 
 impl PersonaEditor {
@@ -505,6 +512,9 @@ impl PersonaEditor {
             };
             line(&mut header, "root", root);
         }
+        if edit.memory.unwrap_or(before.memory) {
+            header.push_str("memory: true\n");
+        }
         let text = format!("---\n{header}---\n{role}\n");
         if text.len() > withnav_harness::agent::definitions::MAX_FILE_BYTES {
             return Err(EditError::invalid(
@@ -567,6 +577,7 @@ impl PersonaEditor {
             tools: group_views(persona, definition),
             mcp: self.mcp_view(persona, definition, offers),
             pending_restart,
+            memory: definition.memory,
             applied,
         }
     }
@@ -889,6 +900,7 @@ fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
         "tools" => a.tools != b.tools || a.groups != b.groups || a.agent.tools != b.agent.tools,
         "mcp" => a.mcp != b.mcp || a.mcp_servers != b.mcp_servers,
         "root" => a.root != b.root,
+        "memory" => a.memory != b.memory,
         _ => false,
     }
 }

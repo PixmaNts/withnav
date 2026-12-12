@@ -17,6 +17,7 @@ mod handlers;
 mod limit;
 mod page;
 mod persona_definition;
+mod persona_memory;
 mod problem;
 mod serve;
 mod timers;
@@ -73,6 +74,8 @@ const EVENTS: &str = "/api/v1/personas/{persona}/conversations/{id}/events";
 const SKILLS: &str = "/api/v1/personas/{persona}/conversations/{id}/skills";
 const CONTEXT: &str = "/api/v1/personas/{persona}/conversations/{id}/context";
 const DEFINITION: &str = "/api/v1/personas/{persona}/definition";
+const MEMORY: &str = "/api/v1/personas/{persona}/memory";
+const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -105,6 +108,9 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/personas/{persona}/models", Class::Read),
     route("GET", DEFINITION, Class::Owner),
     route("PUT", DEFINITION, Class::Owner),
+    route("GET", MEMORY, Class::Owner),
+    route("POST", MEMORY, Class::Owner),
+    route("DELETE", FACT, Class::Owner),
     route("GET", CONVERSATIONS, Class::Read),
     route("POST", CONVERSATIONS, Class::Owner),
     route("GET", CONVERSATION, Class::Read),
@@ -243,6 +249,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/personas/{persona}/models") => get(conversations::models),
         ("GET", DEFINITION) => get(persona_definition::get),
         ("PUT", DEFINITION) => put(persona_definition::put),
+        ("GET", MEMORY) => get(persona_memory::list),
+        ("POST", MEMORY) => post(persona_memory::add),
+        ("DELETE", FACT) => delete(persona_memory::remove),
         ("GET", CONVERSATIONS) => get(conversations::list),
         ("POST", CONVERSATIONS) => post(conversations::create),
         ("GET", CONVERSATION) => get(conversations::get),

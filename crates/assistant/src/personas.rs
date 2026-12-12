@@ -326,6 +326,10 @@ pub struct Definition {
     /// both.
     pub mcp_servers: Vec<String>,
     pub root: Option<PathBuf>,
+    /// Whether the persona's new sessions read the facts the owner asked it to remember
+    /// ([`crate::persona_memory`]); off unless the header says `memory: true`. Off keeps the
+    /// facts.
+    pub memory: bool,
 }
 
 /// A definition, or a persona's root, the start refuses.
@@ -694,6 +698,12 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
         .map(serde_json::from_value)
         .transpose()
         .map_err(|e| refused("root", e.to_string()))?;
+    let memory: bool = extra
+        .remove("memory")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| refused("memory", e.to_string()))?
+        .unwrap_or(false);
     let mcp_servers: Vec<String> = extra
         .remove("mcp_servers")
         .map(serde_json::from_value)
@@ -710,7 +720,7 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
         return Err(refused(
             key,
             "not a persona header field; the fields are description, model, mode, access, \
-             tools, groups, mcp, mcp_servers and root"
+             tools, groups, mcp, mcp_servers, memory and root"
                 .into(),
         ));
     }
@@ -817,6 +827,7 @@ fn parse(persona: Persona, file: &Path, text: &str) -> Result<Definition, Defini
         mcp,
         mcp_servers,
         root,
+        memory,
     })
 }
 

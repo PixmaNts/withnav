@@ -30,6 +30,7 @@ pub mod pairing;
 pub mod persona_editor;
 pub mod persona_host;
 pub mod persona_mcp;
+pub mod persona_memory;
 pub mod personas;
 pub mod profile;
 pub mod web;

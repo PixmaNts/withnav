@@ -43,6 +43,7 @@ use crate::personas::{CONVERSATIONAL, Persona};
 pub struct Conversations {
     chats: std::sync::Arc<[Chat]>,
     editor: PersonaEditor,
+    memory: crate::persona_memory::PersonaMemory,
 }
 
 /// One persona's conversations.
@@ -72,6 +73,7 @@ impl Conversations {
         Self {
             chats,
             editor: host.editor(),
+            memory: host.memory(),
         }
     }
 
@@ -206,6 +208,15 @@ pub(super) fn served(
 ) -> Result<(Persona, PersonaEditor), Refused> {
     let found = chat(state, persona)?;
     Ok((found.persona, conversations(state)?.editor.clone()))
+}
+
+/// The persona the path names, among those served, and the handle on its remembered facts.
+pub(super) fn served_memory(
+    state: &HostState,
+    persona: &str,
+) -> Result<(Persona, crate::persona_memory::PersonaMemory), Refused> {
+    let found = chat(state, persona)?;
+    Ok((found.persona, conversations(state)?.memory.clone()))
 }
 
 /// The Owner class admits only the paired cookie; kept here too, so the owner's words can only

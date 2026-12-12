@@ -881,6 +881,12 @@ the later 0.6 scope, not this contract.
   `execute`, its static checks in `assistant-core`'s validator, and its admission in
   `store/definitions/`'s supported steps.
 
+- A persona's remembered facts: `crates/assistant/src/persona_memory.rs` over WithNav's
+  `memory::MemoryStore` (scope `Session("assistant-persona:<id>")`, owner-written only), routes in
+  `web/persona_memory.rs`, switch `memory:` in the definition. `HostCore::composition` appends the
+  bounded `<owner_memory>` block to the contract when the switch is on; every change refreshes the
+  persona service's composition for its next sessions.
+
 - The Coordinator's introspection tools (`personas_list`, `models_list`, `mcp_servers`) live in
   `crates/assistant/src/introspection.rs`: installed by the Coordinator service's `PersonaHooks`,
   they read `HostCore` through a weak reference filled once the host is built, and reuse the

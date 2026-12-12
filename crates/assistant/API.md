@@ -37,6 +37,9 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/runs/{id}` | Read | one run with its path, outputs and effects |
 | `GET /api/v1/personas` | Read | `{"personas": [{"id"}]}`: the personas served, in roster order (`coordinator`, `budget`, `ops`, `shopper`) |
 | `GET /api/v1/personas/{persona}/tools` | Read | `{persona, tools: [{name, kind, server?, tool?, server_state?}]}`: the grants of its definition as the model names them; for an MCP grant, its server and original tool name and the server's state (`ready`, `starting`, `failed`, `disabled`, or `not_declared`: granted but unavailable). Reads no conversation |
+| `GET /api/v1/personas/{persona}/memory?q=` | Owner | `{persona, enabled, facts: [{id, text, created_at}]}`: the facts the owner asked the persona to remember, active ones only, newest first; with `q`, those containing it (any case). `enabled` is the definition's memory switch. The bearer gets `403 owner_only` |
+| `POST /api/v1/personas/{persona}/memory` | Owner | `{"text"}`, 1 to 1000 characters: one fact, kept in WithNav's memory register under the persona's own scope. `201` with the fact; `422 invalid`; `503 memory_unavailable` |
+| `DELETE /api/v1/personas/{persona}/memory/{id}` | Owner | removes the fact from what the persona's next conversations read (invalidated in the register, its versions kept; earlier conversations keep what they saw). `200` with the fact and `"removed": true`; `404` for another persona's fact or one already removed |
 | `GET /api/v1/personas/{persona}/models` | Read | the model catalogue, as `nav`'s `GET /v1/models` |
 | `GET /api/v1/personas/{persona}/conversations` | Read | the persona's root conversations, newest activity first, as `nav`'s list rows |
 | `POST /api/v1/personas/{persona}/conversations` | Owner | `{"model"?, "variant"?}` starts one, `{"resume": "<id>"}` resumes a stopped one under its id; `{session_id, root_actor_id, actor_state}` |

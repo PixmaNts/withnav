@@ -186,6 +186,13 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/personas/{persona}/models", Class::Read),
         ("GET", "/api/v1/personas/{persona}/definition", Class::Owner),
         ("PUT", "/api/v1/personas/{persona}/definition", Class::Owner),
+        ("GET", "/api/v1/personas/{persona}/memory", Class::Owner),
+        ("POST", "/api/v1/personas/{persona}/memory", Class::Owner),
+        (
+            "DELETE",
+            "/api/v1/personas/{persona}/memory/{id}",
+            Class::Owner,
+        ),
         (
             "GET",
             "/api/v1/personas/{persona}/conversations",

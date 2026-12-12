@@ -224,6 +224,16 @@ its history. A revoked grant reaches every conversation's next action. The MCP
 grants and the root apply at the next start: the answer's `applied`
 lists the saved fields under `new_conversations` or `restart`.
 
+The view's `memory` and a `PUT`'s optional `memory` (absent keeps it) are the persona's memory
+switch, written `memory: true` in its file and off when absent. On, the persona's new
+conversations (and resumed ones, and children) read the facts the owner asked it to remember
+(`/api/v1/personas/<persona>/memory`, see `API.md`) at the end of their first system message, in
+an `<owner_memory>` block of at most 50 facts and 8000 characters marked as the owner's
+information; a conversation already running keeps what it started with. Off, the facts stay and
+nothing reads them. Facts are kept in WithNav's memory register (`data/withnav.db`) under a scope
+of the persona's own, keyed by its id, never by its folder; nothing is gathered from
+conversations, and no other persona or nav session reads them.
+
 An MCP server is granted by name or whole. The view's `mcp.servers[]` holds `granted` (the exact
 names), `whole`, and `offered`: every tool the server offers now, granted or not, or `null` when
 it cannot be reached. A `PUT`'s `mcp` is `[{"server", "whole"?, "tools"}]`; without `whole` a

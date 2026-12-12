@@ -146,6 +146,12 @@ pub(crate) struct HostCore {
     pub(crate) edits: tokio::sync::Mutex<()>,
     /// What the declared MCP servers offer, for the owner's editor; started at its first read.
     pub(crate) catalog: tokio::sync::Mutex<Option<crate::persona_editor::Catalog>>,
+    /// WithNav's memory register (`data/withnav.db`), where the owner's facts for each persona
+    /// are kept; `None` when it could not be opened.
+    pub(crate) memory: Option<Arc<withnav_harness::memory::MemoryStore>>,
+    /// Each persona's active remembered facts, newest first, as its next sessions read them
+    /// when its memory is on. Refreshed by every change made through [`crate::persona_memory`].
+    pub(crate) facts: std::sync::RwLock<BTreeMap<Persona, Vec<String>>>,
 }
 
 impl PersonaHost {
@@ -286,6 +292,23 @@ impl PersonaHost {
             )?;
             services.insert(persona, service);
         }
+        let memory = match withnav_harness::memory::MemoryStore::open(&dirs.data_dir) {
+            Ok(store) => Some(Arc::new(store)),
+            Err(error) => {
+                tracing::warn!(%error, "the personas' memory is unavailable");
+                None
+            }
+        };
+        let facts = CONVERSATIONAL
+            .into_iter()
+            .map(|persona| {
+                let facts = memory
+                    .as_deref()
+                    .map(|store| crate::persona_memory::active_facts(store, persona))
+                    .unwrap_or_default();
+                (persona, facts)
+            })
+            .collect();
         let core = Arc::new(HostCore {
             dirs: dirs.clone(),
             live,
@@ -299,8 +322,15 @@ impl PersonaHost {
             boundary: boundary.map(std::path::Path::to_path_buf),
             edits: tokio::sync::Mutex::new(()),
             catalog: tokio::sync::Mutex::new(None),
+            memory,
+            facts: std::sync::RwLock::new(facts),
         });
         let _ = introspected.set(Arc::downgrade(&core));
+        // No session runs yet: each service starts with its persona's remembered facts.
+        let live = core.live.current();
+        for (&persona, service) in &core.services {
+            service.replace_composition(core.composition(&live, persona));
+        }
         Ok(Self { core })
     }
 
@@ -316,6 +346,11 @@ impl PersonaHost {
     /// Where the definitions in effect are read.
     pub fn live_roster(&self) -> Arc<LiveRoster> {
         Arc::clone(&self.core.live)
+    }
+
+    /// The owner's remembered facts of this host's personas.
+    pub fn memory(&self) -> crate::persona_memory::PersonaMemory {
+        crate::persona_memory::PersonaMemory::new(Arc::clone(&self.core))
     }
 
     /// The editor of this host's persona definitions.
@@ -433,13 +468,27 @@ impl PersonaHost {
 
 impl HostCore {
     /// `persona`'s composition from `roster`, with the host's grants and file confinement.
+    /// With its memory on, the contract carries the persona's remembered facts after its role.
     pub(crate) fn composition(&self, roster: &Roster, persona: Persona) -> Arc<HostComposition> {
-        service_composition(
+        let host = service_composition(
             roster,
             persona,
             Arc::clone(&self.grants),
             self.files.get(&persona).cloned(),
-        )
+        );
+        if !roster.definition(persona).is_some_and(|d| d.memory) {
+            return host;
+        }
+        let facts = self.facts.read().unwrap_or_else(|e| e.into_inner());
+        let Some(block) = facts
+            .get(&persona)
+            .and_then(|facts| crate::persona_memory::block(persona, facts))
+        else {
+            return host;
+        };
+        let mut host = (*host).clone();
+        host.contract = Arc::from(format!("{}\n\n{block}", host.contract));
+        Arc::new(host)
     }
 }
 

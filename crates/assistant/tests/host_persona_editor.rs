@@ -1619,3 +1619,169 @@ async fn who_can_call_follows_the_running_services() {
     assert!(support::calls(&mcp).await.is_empty());
     host.personas.close().await;
 }
+
+impl Host {
+    async fn facts(&self, persona: &str, query: &str) -> Value {
+        let response = self
+            .read(&format!("/api/v1/personas/{persona}/memory{query}"))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        json_body(response).await
+    }
+
+    /// The system text of a new conversation of `persona`'s first request.
+    async fn system_of_new(&self, persona: &str) -> String {
+        let id = self.create(persona).await;
+        request_parts(&self.turn(persona, &id, "Bonjour").await).0
+    }
+
+    async fn set_memory(&self, persona: &str, on: bool) -> Value {
+        let mut edit = edit_of(&self.definition_of(persona).await);
+        edit["memory"] = json!(on);
+        self.save(persona, &edit).await
+    }
+}
+
+// Given Budget and Shopper, and a fact the owner asks Budget to remember
+// When the owner turns Budget's memory on, starts conversations, restarts, searches, turns it off
+//   and on, makes an unrelated edit, and removes the fact, through Shopper's route first
+// Then the fact reaches a new Budget conversation's request only while the memory is on, never
+//   Shopper's; it survives the restart; search finds it; off keeps it listed; an edit without
+//   the switch keeps it on; Shopper cannot remove it, Budget's removal takes it out of the next
+//   request; the bearer never reads the facts
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_tells_a_persona_what_to_remember() {
+    const FACT: &str = "Le plafond des courses est de 412 euros par mois";
+    let host = Host::new().await;
+    assert_eq!(host.definition().await["memory"], false);
+    let added = host
+        .owner(
+            "POST",
+            "/api/v1/personas/budget/memory",
+            &json!({"text": FACT}),
+        )
+        .await;
+    assert_eq!(added.status(), StatusCode::CREATED);
+    let fact = json_body(added).await;
+    let id = fact["id"].as_str().unwrap().to_owned();
+    assert_eq!(fact["text"], FACT);
+    let listed = host.facts("budget", "").await;
+    assert_eq!(
+        (
+            listed["enabled"].as_bool(),
+            listed["facts"].as_array().unwrap().len()
+        ),
+        (Some(false), 1)
+    );
+    assert!(
+        host.facts("shopper", "").await["facts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let bearer = format!("Bearer {TOKEN}");
+    let refused = host
+        .send(
+            "GET",
+            "/api/v1/personas/budget/memory",
+            "",
+            &[("authorization", &bearer)],
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    for bad in [json!({"text": "  "}), json!({"text": "x".repeat(1001)})] {
+        let response = host
+            .owner("POST", "/api/v1/personas/budget/memory", &bad)
+            .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert!(
+        !host.system_of_new("budget").await.contains("412"),
+        "memory is off by default"
+    );
+
+    let saved = host.set_memory("budget", true).await;
+    assert_eq!(saved["applied"]["new_conversations"], json!(["memory"]));
+    let text =
+        std::fs::read_to_string(definition_file(&host.dirs.personas_dir, Persona::Budget)).unwrap();
+    assert!(text.contains("memory: true"), "{text}");
+    let system = host.system_of_new("budget").await;
+    assert!(
+        system.contains("owner_memory") && system.contains("412 euros"),
+        "{system}"
+    );
+    assert!(!host.system_of_new("shopper").await.contains("412"));
+
+    let host = host.restart().await;
+    assert!(host.system_of_new("budget").await.contains("412 euros"));
+    assert_eq!(
+        host.facts("budget", "?q=COURSES").await["facts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        host.facts("budget", "?q=vacances").await["facts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    host.set_memory("budget", false).await;
+    assert!(!host.system_of_new("budget").await.contains("412"));
+    assert_eq!(
+        host.facts("budget", "").await["facts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    host.set_memory("budget", true).await;
+    let mut unrelated = edit_of(&host.definition().await);
+    unrelated["description"] = json!("Budget du foyer");
+    host.save("budget", &unrelated).await;
+    assert_eq!(host.definition().await["memory"], true);
+    assert!(host.system_of_new("budget").await.contains("412 euros"));
+
+    let wrong = host
+        .owner(
+            "DELETE",
+            &format!("/api/v1/personas/shopper/memory/{id}"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(wrong.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        host.facts("budget", "").await["facts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let removed = host
+        .owner(
+            "DELETE",
+            &format!("/api/v1/personas/budget/memory/{id}"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(removed.status(), StatusCode::OK);
+    assert_eq!(json_body(removed).await["removed"], true);
+    assert!(
+        host.facts("budget", "").await["facts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!host.system_of_new("budget").await.contains("412"));
+    let again = host
+        .owner(
+            "DELETE",
+            &format!("/api/v1/personas/budget/memory/{id}"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(again.status(), StatusCode::NOT_FOUND);
+    host.personas.close().await;
+}

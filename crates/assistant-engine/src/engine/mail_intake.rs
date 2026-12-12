@@ -6,8 +6,9 @@
 use std::time::SystemTime;
 
 use super::{Engine, EngineError};
+use crate::store::mail_intake::ExtractionOutcome;
 pub use crate::store::mail_intake::{
-    Awaiting, IntakeCounts, IntakeEntry, IntakeState, Quarantined, Recorded, Screened,
+    Awaiting, Extracted, IntakeCounts, IntakeEntry, IntakeState, Quarantined, Recorded, Screened,
 };
 
 fn millis(at: SystemTime) -> i64 {
@@ -121,6 +122,61 @@ impl Engine {
                 millis(self.clock.now()),
             )
             .await?)
+    }
+
+    /// Records that a whole poll of `source_id` went through: only then is its health checked.
+    pub async fn mail_intake_succeeded(&self, source_id: &str) -> Result<(), EngineError> {
+        Ok(self
+            .store
+            .mail_intake_succeeded(source_id.to_owned(), millis(self.clock.now()))
+            .await?)
+    }
+
+    /// Records what extraction made of the clean message `message_id` of `source_id`, received
+    /// at `received_at` (RFC 3339): `invoice` admitted as one `mail.invoice@1` event, with its
+    /// runs, in the same transaction, or `None`, not an invoice (no event). The caller drains
+    /// the runs.
+    ///
+    /// # Errors
+    /// [`EngineError::Invalid`] for an invoice field out of bounds; nothing written.
+    pub async fn mail_extracted(
+        &self,
+        source_id: &str,
+        message_id: &str,
+        received_at: &str,
+        invoice: Option<&crate::mail_events::Invoice>,
+    ) -> Result<Extracted, EngineError> {
+        let outcome = match invoice {
+            None => ExtractionOutcome::NotInvoice,
+            Some(invoice) => {
+                let reference = crate::store::mail_intake::message_ref(source_id, message_id);
+                let bytes = invoice
+                    .event(&reference, received_at)
+                    .map_err(EngineError::Invalid)?;
+                let event = crate::admission::ParsedEvent::parse(&bytes)
+                    .map_err(|_| EngineError::Store("an invoice event did not parse".into()))?;
+                let kind = crate::mail_events::kind_definition().map_err(EngineError::Store)?;
+                ExtractionOutcome::Invoice {
+                    event: Box::new(event),
+                    kind,
+                }
+            }
+        };
+        Ok(self
+            .store
+            .mail_extracted(
+                source_id.to_owned(),
+                message_id.to_owned(),
+                outcome,
+                millis(self.clock.now()),
+            )
+            .await?)
+    }
+
+    /// Installs the `mail.invoice@1` kind if absent.
+    pub(crate) async fn install_mail_kind(&self) -> Result<(), EngineError> {
+        let kind = crate::mail_events::kind_definition().map_err(EngineError::Store)?;
+        Ok(self.store.install_mail_kind(kind).await?)
     }
 
     /// The owner's view of `source_id`'s intake; `None` before its first poll.

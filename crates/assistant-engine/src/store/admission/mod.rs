@@ -134,6 +134,22 @@ fn apply_batch(
         .collect()
 }
 
+/// Admits `event` inside the caller's transaction `tx`, as [`Store::admit_batch`] admits one
+/// event: the caller commits it together with its own writes, or nothing.
+pub(super) fn admit_in(
+    tx: &Transaction<'_>,
+    proof: &SourceProof,
+    event: &ParsedEvent,
+    now: i64,
+    policy: &dyn Policy,
+) -> rusqlite::Result<Admission<String>> {
+    let outcomes = apply_batch(tx, proof, std::slice::from_ref(event), now, policy)?;
+    outcomes
+        .first()
+        .and_then(api_outcome)
+        .ok_or(rusqlite::Error::InvalidQuery)
+}
+
 fn release_held(
     tx: &Transaction<'_>,
     workflow_id: &str,

@@ -65,13 +65,50 @@ impl DecisionFilter {
     /// One model served on a literal loopback address. The error names the rule, never a
     /// configured value; nothing is sent.
     pub fn from_alias(config_dir: &Path, alias: &str, threshold: f64) -> Result<Self, String> {
+        let endpoint = LoopbackEndpoint::resolve(config_dir, alias, ApiKind::SystemOne, "filter")?;
+        let client = LoopbackDecision {
+            url: format!("{}/systemone", endpoint.base),
+            endpoint,
+        };
+        Ok(Self::new(Arc::new(client), threshold))
+    }
+}
+
+/// One model of the assistant's `models.json` served on a literal loopback address, reached
+/// with a client of its own: no proxy, no redirect followed, a short deadline. The mail
+/// filter's and the mail extractor's: the owner's mail never leaves the machine for them.
+pub(crate) struct LoopbackEndpoint {
+    /// The provider's base URL, without its trailing slash.
+    pub(crate) base: String,
+    pub(crate) model: String,
+    key: String,
+    headers: Vec<(String, String)>,
+    http: reqwest::Client,
+}
+
+impl LoopbackEndpoint {
+    /// The model `alias` of `config_dir/models.json`, which must use `api` and be served on a
+    /// literal loopback address. The error names `what` and the rule, never a configured
+    /// value; nothing is sent.
+    pub(crate) fn resolve(
+        config_dir: &Path,
+        alias: &str,
+        api: ApiKind,
+        what: &str,
+    ) -> Result<Self, String> {
         let models = ModelsConfig::load(&config_dir.join("models.json"))
-            .map_err(|_| "the filter's models.json cannot be read".to_owned())?;
+            .map_err(|_| format!("the {what}'s models.json cannot be read"))?;
         let resolved = models
             .resolve(alias)
-            .map_err(|_| "the filter's model is not in models.json".to_owned())?;
-        if resolved.model.api != ApiKind::SystemOne {
-            return Err("the filter's model must use the System One API".into());
+            .map_err(|_| format!("the {what}'s model is not in models.json"))?;
+        if resolved.model.api != api {
+            return Err(format!(
+                "the {what}'s model must use the {} API",
+                match api {
+                    ApiKind::SystemOne => "System One",
+                    _ => "chat",
+                }
+            ));
         }
         let base = reqwest::Url::parse(resolved.provider.base_url.trim_end_matches('/'))
             .ok()
@@ -79,9 +116,10 @@ impl DecisionFilter {
             .filter(|url| url.username().is_empty() && url.password().is_none())
             .filter(loopback)
             .ok_or_else(|| {
-                "the filter's model must be served on a literal loopback address (127.0.0.1 or \
-                 [::1]); the owner's mail never leaves the machine for it"
-                    .to_owned()
+                format!(
+                    "the {what}'s model must be served on a literal loopback address (127.0.0.1 \
+                     or [::1]); the owner's mail never leaves the machine for it"
+                )
             })?;
         let key = withnav_harness::provider::auth::resolve_key(
             config_dir,
@@ -92,17 +130,40 @@ impl DecisionFilter {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(SYSTEMONE_DEADLINE)
+            .timeout(SYSTEMONE_DEADLINE * 8)
             .build()
-            .map_err(|_| "the filter's HTTP client cannot be built".to_owned())?;
-        let client = LoopbackDecision {
-            url: format!("{}/systemone", base.as_str().trim_end_matches('/')),
+            .map_err(|_| format!("the {what}'s HTTP client cannot be built"))?;
+        Ok(Self {
+            base: base.as_str().trim_end_matches('/').to_owned(),
             model: resolved.model.model.clone(),
             key,
             headers: resolved.provider.headers.clone().into_iter().collect(),
             http,
-        };
-        Ok(Self::new(Arc::new(client), threshold))
+        })
+    }
+
+    /// POSTs `body` to `url`; the bytes of a 2xx answer, `None` for anything else (an error, a
+    /// redirect, an unreachable endpoint), never followed. Bounded to `max` bytes.
+    pub(crate) async fn post(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+        timeout: std::time::Duration,
+        max: usize,
+    ) -> Option<Vec<u8>> {
+        let mut request = self.http.post(url).timeout(timeout).json(body);
+        if !self.key.is_empty() {
+            request = request.bearer_auth(&self.key);
+        }
+        for (name, value) in &self.headers {
+            request = request.header(name, value);
+        }
+        let response = request.send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let bytes = response.bytes().await.ok()?;
+        (bytes.len() <= max).then(|| bytes.to_vec())
     }
 }
 
@@ -117,10 +178,7 @@ fn loopback(url: &reqwest::Url) -> bool {
 /// The System One wire call to a loopback endpoint, with no proxy and no redirect followed.
 struct LoopbackDecision {
     url: String,
-    model: String,
-    key: String,
-    headers: Vec<(String, String)>,
-    http: reqwest::Client,
+    endpoint: LoopbackEndpoint,
 }
 
 impl DecisionModel for LoopbackDecision {
@@ -131,29 +189,14 @@ impl DecisionModel for LoopbackDecision {
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<withnav_harness::provider::systemone::Answers, DecisionError>> {
         Box::pin(async move {
-            let mut request = self
-                .http
-                .post(&self.url)
-                .json(&json!({"model": self.model, "state": state, "questions": questions}));
-            if !self.key.is_empty() {
-                request = request.bearer_auth(&self.key);
-            }
-            for (name, value) in &self.headers {
-                request = request.header(name, value);
-            }
+            let body =
+                json!({"model": self.endpoint.model, "state": state, "questions": questions});
             let sent = tokio::select! {
                 () = cancel.cancelled() => return Err(DecisionError::Cancelled),
-                sent = request.send() => sent,
+                sent = self.endpoint.post(&self.url, &body, SYSTEMONE_DEADLINE, 1 << 20) => sent,
             };
-            let response = sent.map_err(|_| DecisionError::Unavailable)?;
             // A redirect is never followed: it is no answer.
-            if !response.status().is_success() {
-                return Err(DecisionError::Unavailable);
-            }
-            let bytes = response
-                .bytes()
-                .await
-                .map_err(|_| DecisionError::Unavailable)?;
+            let bytes = sent.ok_or(DecisionError::Unavailable)?;
             serde_json::from_slice::<DecisionResponse>(&bytes)
                 .map(|parsed| parsed.answers)
                 .map_err(|_| DecisionError::Invalid)

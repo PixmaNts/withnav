@@ -509,13 +509,31 @@ screened again at the next poll, and the health says `could_not_check` with
 
 A message set aside is finished: no workflow ever runs on it. The owner lists them at
 `GET /api/v1/mail/quarantine` (reference, dates, reason; no content, sender or subject) and
-dismisses one with `POST /api/v1/mail/quarantine/{ref}/dismiss`; nothing releases it. A clean
-message is not delivered anywhere yet: it waits for extraction, which the next slice adds, so
-the processing cursor never moves past it and the reader keeps reading it (no body is kept).
-Without a filter every message stays `awaiting_filter`.
+dismisses one with `POST /api/v1/mail/quarantine/{ref}/dismiss`; nothing releases it. Without a filter every message stays `awaiting_filter`.
 
-The cursor moves only past messages set aside before the first one not finished (awaiting the
-filter, or clean and awaiting extraction). No body is kept: the Thunderbird reader's window never
+A clean message waits for extraction. `"extractor": {"model": "<models.json alias>"}` (only
+beside the filter; without it clean messages simply wait, delivered nowhere) names a chat model
+(`"api": "chat"`, OpenAI-compatible `POST <base_url>/chat/completions`) whose provider is served
+on a literal loopback address, refused otherwise when `serve` starts; the same client as the
+filter's: no proxy, no redirect, no fallback. For each clean message read again with the content
+it was screened with, it sends one system instruction and the whole message, with no tool and no
+history, and takes only one of two exact JSON answers: `{"invoice": false}` or `{"invoice": true,
+"reference", "issuer", "amount_cents", "due_on"}` (bounded: reference 60, issuer 80 characters,
+amount 1 cent to 1 000 000 €, a real date or null). An invoice becomes one `mail.invoice@1` event
+(source `mail`, event id `mail-invoice:<message ref>`, time of reception, title built by the
+server, task label « facture reçue par mail »), admitted in the same transaction as the
+extraction record, the version-pinned runs of the approved, enabled workflows subscribed to that
+kind, and the cursor move; the runs are drained at once. A non-invoice is recorded with no
+event. An unavailable model, an empty, malformed or out-of-bounds answer is no extraction (never
+a non-invoice): the message and the ones after it stay awaiting, the health says
+`could_not_check` with `mail extractor: <fixed reason>`, and it is extracted again at the next
+poll. A message set aside, conflicting or too long is never extracted. Neither the answer nor
+the message is kept or logged; only the outcome (`invoice` with its event, or `not_invoice`).
+The health is `checked` (and `last_success_at` set) only once a poll was read, screened and
+extracted without failure.
+
+The cursor moves only past messages finished (set aside, or extracted) before the first one not
+finished (awaiting the filter, or clean and awaiting extraction). No body is kept: the Thunderbird reader's window never
 starts after the oldest message not finished (so it is read again, however old it gets; too many
 such messages end in its visible 1000-message window failure), and its first window starts at the
 floor (the whole backfill, even beyond its `overlap_days`), later ones never before it (so a

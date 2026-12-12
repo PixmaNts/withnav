@@ -26,6 +26,7 @@ pub mod grants;
 pub mod host;
 pub mod introspection;
 pub mod mail;
+pub mod mail_extractor;
 pub mod mail_filter;
 pub mod mail_intake;
 pub mod mailbox;

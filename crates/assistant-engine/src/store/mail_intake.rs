@@ -4,9 +4,16 @@
 //! stored: a message is read again from its folder until it is screened.
 #![allow(clippy::disallowed_macros)]
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
+use super::admission::{Policy, SourceProof, admit_in};
+use super::demo::{StoredDefinition, pinned_allowance_ms};
 use super::{Store, StoreError};
+use crate::admission::ParsedEvent;
+use assistant_api::input::Admission;
+
+/// A message not finished with: awaiting the filter, or clean and not extracted yet.
+const UNFINISHED: &str = "(state='awaiting_filter' OR (state='passed' AND NOT EXISTS (SELECT 1 FROM mail_extraction x WHERE x.source_id=mail_intake_message.source_id AND x.message_id=mail_intake_message.message_id)))";
 
 /// One message a poll read, reduced to what the ledger keeps.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +49,30 @@ pub struct IntakeState {
     /// When the oldest message not finished with was received: awaiting the filter, or passed
     /// and awaiting extraction. A reader keeps it inside its window.
     pub unfinished_since_ms: Option<i64>,
+    /// The clean messages not extracted yet, oldest position first.
+    pub extracting: Vec<Awaiting>,
+}
+
+/// What extraction made of a clean message.
+pub(crate) enum ExtractionOutcome {
+    /// An invoice: its `mail.invoice@1` event, the kind it is admitted under.
+    Invoice {
+        event: Box<ParsedEvent>,
+        kind: StoredDefinition,
+    },
+    NotInvoice,
+}
+
+/// What recording an extraction did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extracted {
+    /// Recorded; the invoice's event admission, when it was one.
+    Recorded { admission_id: Option<i64> },
+    /// The message was not a clean message awaiting extraction any more: nothing written.
+    NotPending,
+    /// An event with this message's reference was admitted with another content: nothing
+    /// written, the message stays awaiting.
+    Conflict,
 }
 
 /// A recorded message not screened yet.
@@ -89,6 +120,9 @@ pub struct IntakeCounts {
     pub set_aside: i64,
     /// Messages set aside the owner dismissed.
     pub dismissed: i64,
+    /// Clean messages extracted as an invoice (one event each), and as not an invoice.
+    pub invoices: i64,
+    pub not_invoices: i64,
     /// Messages read at least once with another content under their id.
     pub conflicts: i64,
 }
@@ -133,10 +167,24 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<Awaiting>>>()?;
             let unfinished_since_ms: Option<i64> = tx.query_row(
-                "SELECT min(received_at) FROM mail_intake_message WHERE source_id=?1 AND state IN ('awaiting_filter','passed')",
+                &format!("SELECT min(received_at) FROM mail_intake_message WHERE source_id=?1 AND {UNFINISHED}"),
                 [&source_id],
                 |r| r.get(0),
             )?;
+            let extracting = tx
+                .prepare(
+                    "SELECT message_id, digest, received_at FROM mail_intake_message m WHERE source_id=?1 AND state='passed'
+                     AND NOT EXISTS (SELECT 1 FROM mail_extraction x WHERE x.source_id=m.source_id AND x.message_id=m.message_id)
+                     ORDER BY position",
+                )?
+                .query_map([&source_id], |r| {
+                    Ok(Awaiting {
+                        message_id: r.get(0)?,
+                        digest: r.get(1)?,
+                        received_at_ms: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<Awaiting>>>()?;
             Ok(IntakeState {
                 cursor,
                 floor_ms,
@@ -144,13 +192,15 @@ impl Store {
                 received_ms,
                 awaiting,
                 unfinished_since_ms,
+                extracting,
             })
         })
         .await
     }
 
-    /// Records a successful poll of `source_id` at `now_ms`: each entry new (awaiting the
-    /// filter), a duplicate, or a conflict; the reader's `baseline`; a checked health.
+    /// Records what a poll of `source_id` read at `now_ms`: each entry new (awaiting the
+    /// filter), a duplicate, or a conflict, and the reader's `baseline`. The health is checked
+    /// only once screening and extraction went through ([`Store::mail_intake_succeeded`]).
     pub(crate) async fn mail_intake_record(
         &self,
         source_id: String,
@@ -188,16 +238,90 @@ impl Store {
                 }
             }
             tx.execute(
-                "UPDATE mail_intake SET baseline=COALESCE(?2,baseline), last_poll=?3, failures=0 WHERE source_id=?1",
+                "UPDATE mail_intake SET baseline=COALESCE(?2,baseline), last_poll=?3 WHERE source_id=?1",
                 params![source_id, baseline, now_ms],
+            )?;
+            Ok(recorded)
+        })
+        .await
+    }
+
+    /// Records that a whole poll went through at `now_ms`: read, recorded, screened and
+    /// extracted as far as configured. Only then is the health checked.
+    pub(crate) async fn mail_intake_succeeded(
+        &self,
+        source_id: String,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            tx.execute(
+                "UPDATE mail_intake SET last_poll=?2, failures=0 WHERE source_id=?1",
+                params![source_id, now_ms],
             )?;
             tx.execute(
                 "UPDATE source SET health='checked', last_success=?2, last_error=NULL WHERE id=?1",
                 params![source_id, now_ms],
             )?;
-            Ok(recorded)
+            Ok(())
         })
         .await
+    }
+
+    /// Records what extraction made of the clean message `message_id` at `now_ms`, in one
+    /// transaction with, for an invoice, its event's admission and runs, then moves the cursor.
+    pub(crate) async fn mail_extracted(
+        &self,
+        source_id: String,
+        message_id: String,
+        outcome: ExtractionOutcome,
+        now_ms: i64,
+    ) -> Result<Extracted, StoreError> {
+        self.write(move |tx| {
+            let pending: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM mail_intake_message m WHERE m.source_id=?1 AND m.message_id=?2 AND m.state='passed'
+                 AND NOT EXISTS (SELECT 1 FROM mail_extraction x WHERE x.source_id=m.source_id AND x.message_id=m.message_id))",
+                params![source_id, message_id],
+                |r| r.get(0),
+            )?;
+            if !pending {
+                return Ok(Extracted::NotPending);
+            }
+            let (label, admission_id) = match &outcome {
+                ExtractionOutcome::NotInvoice => ("not_invoice", None),
+                ExtractionOutcome::Invoice { event, kind } => {
+                    tx.execute(
+                        "INSERT INTO source(id,kind) VALUES (?1,'mail') ON CONFLICT(id) DO NOTHING",
+                        [crate::mail_events::SOURCE],
+                    )?;
+                    install_kind(tx, kind)?;
+                    let proof = SourceProof {
+                        source_id: crate::mail_events::SOURCE.into(),
+                        credential_id: crate::mail_events::SOURCE.into(),
+                        credential_version: 1,
+                        signed_at_seconds: None,
+                    };
+                    match admit_in(tx, &proof, event, now_ms, &MailPolicy)? {
+                        Admission::Admitted { admission_id } | Admission::Duplicate { admission_id } => {
+                            ("invoice", Some(admission_id))
+                        }
+                        Admission::Conflict => return Ok(Extracted::Conflict),
+                        _ => return Err(rusqlite::Error::InvalidQuery),
+                    }
+                }
+            };
+            tx.execute(
+                "INSERT INTO mail_extraction(source_id,message_id,extracted_at,outcome,admission_id) VALUES (?1,?2,?3,?4,?5)",
+                params![source_id, message_id, now_ms, label, admission_id],
+            )?;
+            advance_cursor(tx, &source_id)?;
+            Ok(Extracted::Recorded { admission_id })
+        })
+        .await
+    }
+
+    /// Installs the `mail.invoice@1` kind when absent.
+    pub(crate) async fn install_mail_kind(&self, kind: StoredDefinition) -> Result<(), StoreError> {
+        self.write(move |tx| install_kind(tx, &kind)).await
     }
 
     /// Records a failed poll: nothing read is kept, the cursor and baseline stay.
@@ -253,23 +377,7 @@ impl Store {
                     )?;
                 }
             }
-            let first_unfinished: Option<String> = tx.query_row(
-                "SELECT min(position) FROM mail_intake_message WHERE source_id=?1 AND state IN ('awaiting_filter','passed')",
-                [&source_id],
-                |r| r.get(0),
-            )?;
-            let finished: Option<String> = tx.query_row(
-                "SELECT max(position) FROM mail_intake_message WHERE source_id=?1 AND state='set_aside'
-                 AND (?2 IS NULL OR position < ?2)",
-                params![source_id, first_unfinished],
-                |r| r.get(0),
-            )?;
-            if let Some(position) = &finished {
-                tx.execute(
-                    "UPDATE source SET cursor=?2 WHERE id=?1 AND (cursor IS NULL OR cursor < ?2)",
-                    params![source_id, position],
-                )?;
-            }
+            advance_cursor(tx, &source_id)?;
             tx.query_row("SELECT cursor FROM source WHERE id=?1", [&source_id], |r| r.get(0))
         })
         .await
@@ -348,6 +456,14 @@ impl Store {
             else {
                 return Ok(None);
             };
+            let (invoices, not_invoices): (i64, i64) = tx.query_row(
+                "SELECT coalesce(sum(outcome='invoice'),0), coalesce(sum(outcome='not_invoice'),0)
+                 FROM mail_extraction WHERE source_id=?1",
+                [&source_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            counts.invoices = invoices;
+            counts.not_invoices = not_invoices;
             let (awaiting, passed, set_aside, conflicts, dismissed): (i64, i64, i64, i64, i64) = tx.query_row(
                 "SELECT coalesce(sum(state='awaiting_filter'),0), coalesce(sum(state='passed'),0),
                         coalesce(sum(state='set_aside'),0), coalesce(sum(conflicts>0),0),
@@ -386,4 +502,72 @@ fn review_ref(source_id: &str, message_id: &str) -> String {
         .take(12)
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Moves `source_id`'s processing cursor to the last finished message (set aside, or
+/// extracted) before the first one not finished, never back.
+fn advance_cursor(tx: &Transaction<'_>, source_id: &str) -> rusqlite::Result<()> {
+    let first_unfinished: Option<String> = tx.query_row(
+        &format!(
+            "SELECT min(position) FROM mail_intake_message WHERE source_id=?1 AND {UNFINISHED}"
+        ),
+        [source_id],
+        |r| r.get(0),
+    )?;
+    let finished: Option<String> = tx.query_row(
+        "SELECT max(position) FROM mail_intake_message m WHERE source_id=?1
+         AND (state='set_aside' OR EXISTS (SELECT 1 FROM mail_extraction x WHERE x.source_id=m.source_id AND x.message_id=m.message_id))
+         AND (?2 IS NULL OR position < ?2)",
+        params![source_id, first_unfinished],
+        |r| r.get(0),
+    )?;
+    if let Some(position) = &finished {
+        tx.execute(
+            "UPDATE source SET cursor=?2 WHERE id=?1 AND (cursor IS NULL OR cursor < ?2)",
+            params![source_id, position],
+        )?;
+    }
+    Ok(())
+}
+
+fn install_kind(tx: &Transaction<'_>, kind: &StoredDefinition) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
+         VALUES ('event_kind',?1,?2,?3,?4) ON CONFLICT DO NOTHING",
+        params![
+            kind.id,
+            crate::mail_events::KIND_VERSION,
+            kind.hash,
+            kind.text
+        ],
+    )?;
+    Ok(())
+}
+
+/// Admits the mail intake's events: every approved, enabled subscriber of their kind gets a
+/// version-pinned run (a disabled or paused one a held run), as for any source.
+struct MailPolicy;
+
+impl Policy for MailPolicy {
+    fn recheck(&self, _: &Transaction<'_>, proof: &SourceProof, _: i64) -> rusqlite::Result<bool> {
+        Ok(proof.source_id == crate::mail_events::SOURCE
+            && proof.credential_id == crate::mail_events::SOURCE
+            && proof.credential_version == 1)
+    }
+    fn accepts_new(
+        &self,
+        _: &Transaction<'_>,
+        _: &str,
+        _: &ParsedEvent,
+    ) -> rusqlite::Result<Vec<String>> {
+        Ok(vec![])
+    }
+    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
+        pinned_allowance_ms(tx, workflow)
+    }
+}
+
+/// The opaque reference of a message, as its review and its event name it.
+pub(crate) fn message_ref(source_id: &str, message_id: &str) -> String {
+    review_ref(source_id, message_id)
 }

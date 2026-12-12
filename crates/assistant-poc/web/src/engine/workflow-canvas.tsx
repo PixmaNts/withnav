@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react"
-import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, WarningCircleIcon } from "@phosphor-icons/react"
+import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, RobotIcon, WarningCircleIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
 import type { GraphNode, RunDetail } from "./api"
@@ -9,6 +9,7 @@ const KINDS = new Map([
   ["trigger", { label: "Déclencheur", icon: LightningIcon, tone: "text-info", idle: "Démarre l’exécution" }],
   ["task", { label: "Créer", icon: PlusIcon, tone: "text-ok", idle: "Crée une tâche" }],
   ["output", { label: "Sortie", icon: ListBulletsIcon, tone: "text-accent-text", idle: "Écrit des valeurs" }],
+  ["agent", { label: "Persona", icon: RobotIcon, tone: "text-accent-text", idle: "Demande une réponse au persona" }],
   ["tool", { label: "Outil MCP", icon: PlugsConnectedIcon, tone: "text-info", idle: "Appelle un outil MCP" }],
   ["if", { label: "Condition", icon: ArrowsSplitIcon, tone: "text-accent-text", idle: "Choisit une suite" }],
   ["decide", { label: "Décider", icon: DiamondIcon, tone: "text-accent-text", idle: "Choisit une branche" }],
@@ -50,6 +51,14 @@ export const TOOL_EFFECT: Record<string, string> = {
   unknown: "issue inconnue : l’appel a pu agir ; l’exécution est arrêtée et l’appel ne sera jamais renvoyé",
 }
 
+/** Why a run ended at a persona step without an answer, by its failure cause; the step itself records nothing. */
+const AGENT_FAILURE: Record<string, string> = {
+  failure: "l’étape a échoué (réponse vide, incomplète ou trop longue, ou données non transmises)",
+  outside_service_unavailable: "le persona n’a pas pu être joint",
+  revoked: "cette version ne s’exécute plus",
+  timeout: "délai dépassé",
+}
+
 /** The latest effect a run recorded at `node`, for a tool step. */
 export const toolEffect = (node: GraphNode, trace: RunTrace, run: RunDetail | undefined) =>
   node.kind === "tool" && trace && run ? run.effects.findLast((effect) => effect.node_id === node.id) : undefined
@@ -65,6 +74,10 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
     const words = TOOL_EFFECT[effect.state] ?? `appel : ${effect.state}`
     return words[0].toUpperCase() + words.slice(1)
   }
+  if (trace.stopped === node.id && node.kind === "agent") {
+    const cause = run.failure_cause && AGENT_FAILURE[run.failure_cause]
+    return `Aucune réponse enregistrée${run.state === "timed_out" ? " : délai dépassé" : cause ? ` : ${cause}` : ""}`
+  }
   if (trace.stopped === node.id) {
     const where = run.state === "timed_out" ? "Délai dépassé à cette étape" : "Échec à cette étape"
     return node.kind === "if" ? `${where} : aucune branche prise` : where
@@ -76,6 +89,7 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
     const taken = takenBranch(trace, node.id)
     return taken ? `Branche prise : ${branchWords(node.kind, taken)}` : "Branche non visible dans le chemin enregistré"
   }
+  if (node.kind === "agent") return "Réponse enregistrée"
   return node.kind === "trigger" ? "Événement reçu" : "Étape enregistrée"
 }
 

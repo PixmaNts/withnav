@@ -3,7 +3,7 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type CardChoice, type EngineCard, type McpCall } from "./api"
+import { EngineError, activatable, agentAsks, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type AgentAsk, type CardChoice, type EngineCard, type McpCall } from "./api"
 import { PersonaMark } from "./workflow-canvas"
 
 /**
@@ -75,6 +75,44 @@ export function McpCallFacts({ call }: { call: McpCall }) {
 /** What activating a workflow that calls MCP tools does and does not allow. */
 export const TOOL_LIMITS = "Activer autorise cette version à demander ces appels, rien d’autre. Cela ne donne pas l’outil au persona et ne crée aucune règle : à chaque exécution, le persona doit encore avoir l’outil et une règle écrite doit autoriser l’appel, sinon il est refusé et rien n’est envoyé. Si l’issue d’un appel est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé."
 
+/** One persona step as the card and the inspector show it: its fixed goal, the data sent, its ceilings and answer. */
+export function AgentAskFacts({ ask }: { ask: AgentAsk }) {
+  return (
+    <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
+      <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{ask.step}</dd>
+      <dt className="text-muted-foreground">Objectif fixe</dt><dd data-agent-goal className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{ask.goal}</dd>
+      <dt className="text-muted-foreground">Données envoyées</dt>
+      <dd data-agent-arguments className="m-0 [overflow-wrap:anywhere]">{ask.arguments.length ? ask.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucune"}</dd>
+      <dt className="text-muted-foreground">Tour</dt><dd className="m-0">un seul, sans outil</dd>
+      <dt className="text-muted-foreground">Plafonds</dt><dd data-agent-limits className="m-0">{ask.maxOutputTokens} jetons de réponse, {ask.timeoutS} s</dd>
+      <dt className="text-muted-foreground">Réponse</dt><dd className="m-0"><code className="font-mono">{ask.step}.answer</code> (texte)</dd>
+    </dl>
+  )
+}
+
+/** What a persona step does and does not get, and what it may cost. */
+export const AGENT_LIMITS = "Le persona répond en un seul tour, avec son rôle et le modèle configuré pour lui au moment de l’exécution. Il ne reçoit ni outil, ni historique de vos conversations, ni faits mémorisés : seulement l’objectif et les données ci-dessus. Aucune conversation n’est créée. Les plafonds bornent la longueur de la réponse et la durée, pas le coût total : chaque appel au modèle peut être facturé par le fournisseur, et un appel interrompu avant l’enregistrement de la réponse peut être refait."
+
+/** The persona steps a change card would activate, or why the page cannot show them. */
+function AgentRequest({ card }: { card: EngineCard }) {
+  if (!card.change) return null
+  const read = agentAsks(card.change.definition)
+  if (read?.asks.length === 0) return null
+  if (!read || !read.persona) {
+    return <p data-agent-check="unreadable" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Étape persona illisible : cette page ne peut pas montrer ce qu’elle demanderait, ni activer cette carte.</p>
+  }
+  return (
+    <section data-agent-check="ok" data-section="card-agent-steps" aria-label="Questions posées au persona" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Questions posées au persona</p>
+      <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Persona du workflow : <PersonaMark persona={read.persona} /></p>
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} /></li>)}
+      </ul>
+      <p className="m-0 text-meta text-muted-foreground">{AGENT_LIMITS}</p>
+    </section>
+  )
+}
+
 /** The MCP calls a change card asks for, or why the page cannot approve its rights. */
 function ToolRequest({ card }: { card: EngineCard }) {
   if (!card.change?.rights_delta) return null
@@ -116,6 +154,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <Additions text={change.definition} />
           <p className="m-0">Droits demandés : {rightsFr(change)}</p>
           <ToolRequest card={card} />
+          <AgentRequest card={card} />
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
           <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
         </>

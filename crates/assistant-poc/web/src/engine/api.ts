@@ -377,6 +377,56 @@ export function mcpCalls(definition: string): { persona?: string; calls: McpCall
   return malformed ? null : { persona: str(parsed.persona), calls }
 }
 
+/**
+ * One `agent` step: the workflow's persona is asked once, without tools, for a text answer saved as `<step>.answer`.
+ * `arguments` are the only data sent beside the fixed goal; the limits are ceilings, not a total cost.
+ */
+export type AgentAsk = { step: string; goal: string; arguments: [string, string][]; maxOutputTokens: number; timeoutS: number }
+
+/** An `agent` step as what it asks, or null when it is not in the one-turn, tool-free shape the engine runs. */
+export function agentAsk(step: unknown): AgentAsk | null {
+  if (!isObject(step) || typeof step.id !== "string") return null
+  const agent = step.agent
+  if (!isObject(agent) || typeof agent.goal !== "string" || !agent.goal.trim() || !isObject(agent.arguments)
+    || Object.values(agent.arguments).some((v) => typeof v !== "string") || !Array.isArray(agent.tools) || agent.tools.length !== 0
+    || agent.max_turns !== 1 || !Number.isSafeInteger(agent.max_output_tokens) || (agent.max_output_tokens as number) < 1
+    || !Number.isSafeInteger(agent.timeout_s) || (agent.timeout_s as number) < 1) return null
+  return { step: step.id, goal: agent.goal, arguments: Object.entries(agent.arguments).map(([k, v]) => [k, v as string]),
+    maxOutputTokens: agent.max_output_tokens as number, timeoutS: agent.timeout_s as number }
+}
+
+/** Every step of a definition's blocks, at any depth, each before the steps its branches hold. */
+function allSteps(steps: unknown, found: unknown[] = []): unknown[] {
+  for (const step of Array.isArray(steps) ? steps : []) {
+    found.push(step)
+    if (!isObject(step)) continue
+    const decide = isObject(step.decide) ? step.decide : undefined
+    const ask = isObject(step.ask) ? step.ask : undefined
+    const find = isObject(step.find_tasks) ? step.find_tasks : undefined
+    for (const arm of [step.then, step.else, ...Object.values(isObject(decide?.answers) ? decide.answers : {}),
+      ...Object.values(isObject(ask?.on_answer) ? ask.on_answer : {}), ask?.on_refused, find?.none, find?.one, find?.several]) allSteps(arm, found)
+  }
+  return found
+}
+
+/**
+ * The persona and `agent` steps of a definition, branches included; null when the text is not a definition or an agent
+ * step is not in the shape the engine runs, so the page cannot say what it would ask.
+ */
+export function agentAsks(definition: string): { persona?: string; asks: AgentAsk[] } | null {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return null }
+  if (!isObject(parsed)) return null
+  const asks: AgentAsk[] = []
+  for (const step of allSteps(parsed.steps)) {
+    if (!isObject(step) || !("agent" in step)) continue
+    const ask = agentAsk(step)
+    if (!ask) return null
+    asks.push(ask)
+  }
+  return { persona: str(parsed.persona), asks }
+}
+
 /** The right one MCP call asks for, as the card's `rights_delta` writes it. */
 export const mcpRight = (call: Pick<McpCall, "server" | "name">) => `mcp:${call.server}/${call.name}`
 
@@ -410,13 +460,19 @@ export function rightsCheck(c: EngineCard): RightsCheck {
 
 /**
  * Whether the page may offer Activer on `c`: a pending change card for a new workflow, with the server's rendering of
- * the exact version, a 64-digit binding, the approve option, and either no rights asked or exactly the MCP calls its
- * tool steps declare ([rightsCheck]).
+ * the exact version, a 64-digit binding, the approve option, either no rights asked or exactly the MCP calls its
+ * tool steps declare ([rightsCheck]), and every agent step readable so the card shows what it asks ([agentsReadable]).
  */
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
   && c.change.base_version === undefined && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && ["none", "tools"].includes(rightsCheck(c).kind)
+  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c)
+
+/** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */
+export function agentsReadable(c: EngineCard) {
+  const read = c.change && agentAsks(c.change.definition)
+  return !!read && (read.asks.length === 0 || !!read.persona)
+}
 
 /** Whether the owner can finish `t` from this page: a task to do or blocked (the server refuses any other state). */
 export const finishable = (t: EngineTask) => t.state === "todo" || t.state === "blocked"

@@ -9,11 +9,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
 import {
-  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, listWorkflows, recentRuns, submitDemoInvoice, toolCall,
+  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, listWorkflows, recentRuns, submitDemoInvoice, toolCall, agentAsk,
   type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
-import { McpCallFacts, TOOL_LIMITS } from "./cards"
+import { AGENT_LIMITS, AgentAskFacts, McpCallFacts, TOOL_LIMITS } from "./cards"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import "./workflows.css"
@@ -405,6 +405,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
   const values = node && trace && run ? run.outputs.filter((output) => names.includes(output.name)) : []
   const taken = node && takenBranch(trace, node.id)
   const call = node?.kind === "tool" ? toolCall(step) : null
+  const ask = node?.kind === "agent" ? agentAsk(step) : null
   const where = node && placeWords(places.get(node.id), new Map(w.graph?.nodes.map((item) => [item.id, item.kind])))
   return (
     <>
@@ -419,6 +420,11 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
           <p className="m-0 text-muted-foreground">{nodeDescription(node, step)}</p>
           <Part title="Réglages">
             {node.kind === "trigger" ? <Facts rows={[["Événements", triggerFr(w)]]} />
+              : ask ? <div data-section="agent-settings" className="flex flex-col gap-2">
+                {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Persona du workflow : <PersonaMark persona={persona} /></p>}
+                <AgentAskFacts ask={ask} />
+                <p className="m-0 text-muted-foreground">{AGENT_LIMITS}</p>
+              </div>
               : call ? <div data-section="tool-settings" className="flex flex-col gap-2">
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Au nom de <PersonaMark persona={persona} /></p>}
                 <McpCallFacts call={call} />
@@ -559,10 +565,11 @@ function Run({ run, workflow }: { run: RunDetail; workflow: WorkflowDetail }) {
             const taken = kinds.get(s.node_id) === "if" ? takenBranch(trace, s.node_id) : undefined
             return <li key={`${s.node_id}-${s.iteration}`}><code className="font-mono">{s.node_id}</code>{s.iteration > 0 && <> (tour {s.iteration})</>}
               {taken && <span data-branch-taken={taken}> · {branchWords("if", taken)}</span>}
+              {trace && kinds.get(s.node_id) === "agent" && <span data-agent-answered> · réponse enregistrée</span>}
               {s.duration_ms !== undefined && <span className="text-muted-foreground"> · {s.duration_ms} ms</span>}</li>
           })}
           {run.truncated && <li className="text-muted-foreground">… chemin tronqué</li>}
-          {trace?.stopped && <li data-run-stopped={trace.stopped} className="text-destructive">Arrêt à <code className="font-mono">{trace.stopped}</code>{kinds.get(trace.stopped) === "if" && " : aucune branche prise"}</li>}
+          {trace?.stopped && <li data-run-stopped={trace.stopped} className="text-destructive">Arrêt à <code className="font-mono">{trace.stopped}</code>{kinds.get(trace.stopped) === "if" && " : aucune branche prise"}{kinds.get(trace.stopped) === "agent" && " : aucune réponse enregistrée"}</li>}
         </ol>
       </Part>
       {run.outputs.length > 0 && <Part title="Sorties">{external ? <Observed label="Valeurs calculées à partir d’un événement externe" compact>{outputs}</Observed> : outputs}</Part>}

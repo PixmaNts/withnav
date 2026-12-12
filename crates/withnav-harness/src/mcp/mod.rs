@@ -691,6 +691,27 @@ impl McpManager {
             .collect()
     }
 
+    /// The one admitted server tool named exactly `original` on `server`, when its wire name is
+    /// unambiguous among the admitted tools: what [`Self::admitted_call`] then finds under that
+    /// wire name.
+    pub(crate) fn admitted_by_name(&self, server: &str, original: &str) -> Option<McpTool> {
+        let inventory = self.inventory();
+        let mut named = inventory.iter().filter(|tool| {
+            tool.kind == tool::Kind::Call && tool.server_id() == server && tool.original == original
+        });
+        let tool = named.next()?;
+        if named.next().is_some()
+            || inventory
+                .iter()
+                .filter(|other| other.wire == tool.wire)
+                .count()
+                != 1
+        {
+            return None;
+        }
+        Some(tool.clone())
+    }
+
     /// The one admitted server tool named exactly `original` on `server` whose wire name is
     /// `wire`, among the tools a session of this service is given: `None` when the server is not
     /// ready or does not admit that tool, and when another admitted tool takes the same wire

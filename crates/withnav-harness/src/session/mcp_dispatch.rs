@@ -105,7 +105,27 @@ fn gate(
     }
 }
 
+/// An MCP tool this service admits now, as a host names it for an unattended call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdmittedMcpTool {
+    /// Its name in a session (`mcp__<server>__<tool>`), what grants and rules name.
+    pub wire: String,
+    /// The input schema the server advertises, as a session's model is given it.
+    pub input_schema: Value,
+}
+
 impl Service {
+    /// The one MCP tool named exactly `tool` on `server` that this service admits now, when
+    /// its wire name is unambiguous; reading it sends nothing to the server.
+    pub fn admitted_mcp_tool(&self, server: &str, tool: &str) -> Option<AdmittedMcpTool> {
+        use crate::tools::Tool;
+        let admitted = self.mcp.admitted_by_name(server, tool)?;
+        Some(AdmittedMcpTool {
+            wire: admitted.name().to_owned(),
+            input_schema: admitted.schema(),
+        })
+    }
+
     /// Calls the MCP tool `call` names once, outside any conversation, if every check a
     /// session's call passes allows it now and a written `allow` rule approves it; see the
     /// module documentation. `Err` means nothing was sent. `cancel` interrupts the call.

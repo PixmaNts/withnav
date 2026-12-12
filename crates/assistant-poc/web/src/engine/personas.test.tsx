@@ -33,6 +33,8 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
       { id: "tasks", whole: coordinator, whole_allowed: true, tools: [tool("tasks_read", coordinator), tool("task_create", coordinator)] },
       // Reminders: grantable to any persona, held by none until the owner ticks them.
       { id: "reminders", whole: false, whole_allowed: true, tools: [tool("timers_read", false), tool("timer_create", false), tool("timer_cancel", false)] },
+      // Introspection: the Coordinator's alone, granted to none by default.
+      { id: "introspection", whole: false, whole_allowed: coordinator, tools: ["personas_list", "models_list", "mcp_servers"].map((n) => coordinator ? tool(n, false) : tool(n, false, false, `${n} reads the host, granted to the Coordinator only`)) },
       { id: "workflows", whole: false, whole_allowed: coordinator, tools: coordinator ? [tool("workflows_read", true), tool("workflow_propose", false)] : [engineOnly("workflows_read")] },
       { id: "system", whole: false, whole_allowed: false, tools: [tool("todo", false), tool("bash", false, false, "bash is never granted to a persona")] },
     ],
@@ -189,6 +191,7 @@ describe("Personas", () => {
         { group: "web", whole: false, granted: [] },
         { group: "tasks", whole: false, granted: [] },
         { group: "reminders", whole: false, granted: [] },
+        { group: "introspection", whole: false, granted: [] },
         { group: "workflows", whole: false, granted: [] },
         { group: "system", whole: false, granted: [] },
       ],
@@ -321,6 +324,28 @@ describe("Personas", () => {
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
     expect(lastEdit().tools.find((g: { group: string }) => g.group === "reminders")).toEqual({ group: "reminders", whole: false, granted: ["timers_read", "timer_create"] })
+  })
+
+  it("lets the Coordinator be granted Introspection, read-only, and keeps it from every other persona", async () => {
+    host()
+    await open("personas/coordinator")
+    const intro = await screen.findByRole("group", { name: "Introspection" })
+    expect(within(intro).getByText("Lire qui peut faire quoi, avec quel modèle")).toBeTruthy()
+    expect(within(intro).getByText(/En lecture seule .*ce que le service peut vraiment appeler.*ni autre conversation/)).toBeTruthy()
+    fireEvent.click(box(intro, "models_list"))
+    expect(within(intro).getByText("Sélection · 1 sur 3")).toBeTruthy()
+    fireEvent.click(box(intro, /Introspection/))
+    expect(within(intro).getByText("Groupe entier")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    expect(lastEdit().tools.find((g: { group: string }) => g.group === "introspection")).toEqual({ group: "introspection", whole: true, granted: [] })
+    cleanup()
+    await open("personas/shopper")
+    const other = await screen.findByRole("group", { name: "Introspection" })
+    expect(within(other).getByText("Réservé au Coordinateur")).toBeTruthy()
+    expect(within(other).getByText(/ne s’accordent qu’à lui/)).toBeTruthy()
+    for (const b of within(other).getAllByRole("checkbox")) expect(b.hasAttribute("disabled") || b.getAttribute("aria-disabled") === "true" || b.hasAttribute("data-disabled")).toBe(true)
+    expect(within(other).getAllByText(/lit la configuration de l’assistant, réservé au Coordinateur/)).toHaveLength(3)
   })
 
   it("promotes a native group to whole when its last missing tool is ticked, where the persona may hold it whole", async () => {

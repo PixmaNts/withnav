@@ -489,6 +489,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   web: ["Web", "Accès direct au réseau"],
   tasks: ["Tâches", "Le tableau des tâches du moteur"],
   reminders: ["Rappels", "Lire, poser et arrêter des rappels pour vous"],
+  introspection: ["Introspection", "Lire qui peut faire quoi, avec quel modèle"],
   workflows: ["Workflows", "Lire les workflows et exécutions, proposer un changement"],
   system: ["Système", "Les autres outils de l’assistant"],
 }
@@ -503,6 +504,7 @@ function unavailableLabel(group: DefinitionGroup) {
 /** Why a tool cannot be granted, in French when the server's reason is one this page knows. */
 function reasonFr(reason: string | undefined) {
   if (!reason) return "indisponible"
+  if (/reads the host, granted to the Coordinator only/.test(reason)) return "lit la configuration de l’assistant, réservé au Coordinateur"
   if (/granted to the Coordinator only/.test(reason)) return "outil du moteur, réservé au Coordinateur"
   if (/never granted to a persona/.test(reason)) return "jamais accordé à un persona"
   if (/^unknown tool/.test(reason)) return "outil inconnu de cette version"
@@ -550,6 +552,13 @@ function GroupCard({ persona, group, value, invalid, onChange }: { persona: stri
         </ul>
       )}
       {group.id === "tasks" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Une tâche que {nameOf(persona)} crée porte son nom comme auteur. <code className="font-mono">task_create</code> ne lui est offert que dans vos conversations, et seulement avec l’accès Complet.</p>}
+      {group.id === "introspection" && (
+        <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">
+          {total > 0
+            ? "En lecture seule : la description, l’accès, les droits en vigueur et le modèle de chaque persona, les modèles du catalogue, et pour chaque serveur MCP ce qui est accordé à côté de ce que le service peut vraiment appeler (un outil accordé peut être injoignable). Ni rôle, ni chemin, ni adresse, ni autre conversation ; aucun outil MCP n’est appelé."
+            : "Réservé au Coordinateur : ces lectures de la configuration de l’assistant ne s’accordent qu’à lui."}
+        </p>
+      )}
       {group.id === "reminders" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Un rappel posé par {nameOf(persona)} vous prévient dans Aujourd’hui et dans sa conversation ; il ne réveille pas {nameOf(persona)} et ne lance rien. Il ne pose ou n’arrête un rappel que dans vos conversations, avec l’accès Complet, et seulement les siens ; quand une carte vous le demande, elle ne propose jamais « Toujours ».</p>}
       {state === "some" && group.whole_allowed && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Sélection : un outil ajouté plus tard à {name} ne sera pas accordé tant que vous ne le cochez pas. Cocher tous ses outils accorde le groupe entier.</p>}
       {value.whole && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Groupe entier : un outil ajouté plus tard à {name} sera accordé aussi. Décocher un outil passe le groupe en sélection.</p>}

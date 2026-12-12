@@ -529,6 +529,32 @@ describe("engine host", () => {
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
+  it.each([
+    ["the card read again by its id", { status: 200, body: { ...CARDS[0], id: "card-9", state: "approved", answer: "approve", surface: "web" } }, "Carte · approuvée"],
+    ["no such card", { status: 404, problem: "not_found" }, "Carte · introuvable dans le moteur"],
+    ["an unreadable card", { status: 500, problem: "internal" }, "Carte · état pas encore lu"],
+  ] as const)("says what became of a proposal no longer pending from %s, never guessing", async (_, reply, words) => {
+    const host = conversationHost(engineHost({ paired: true }))
+    serve((c) => {
+      if (c.path === "/api/v1/cards/card-9") return reply as Reply
+      if (c.path === "/api/v1/personas/coordinator/conversations/c1/events") return { status: 200, sse: [
+        ...EVENTS,
+        frame(5, "turn.start", { turn_id: "t2" }),
+        frame(6, "tool.pre_call", { turn_id: "t2", tool_call_id: "k1", name: "workflow_propose", args: {} }),
+        frame(7, "tool.post_call", { turn_id: "t2", tool_call_id: "k1", name: "workflow_propose", status: "ok", output: JSON.stringify({ result: { card_id: "card-9", version: 1, sentence: "Le workflow du matin" } }) }),
+      ].join("") }
+      return host(c)
+    })
+    await open("conversation/coordinator/c1")
+    const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
+    const work = await within(context).findByRole("list", { name: "Travail créé dans cette conversation" })
+    await waitFor(() => expect(within(work).getByRole("link").textContent).toBe(`Le workflow du matin${words}`))
+    expect(context.textContent).not.toMatch(/plus en attente/)
+    // Read by its id only, the other pending card untouched, and nothing written.
+    expect(calls.filter((c) => c.path.startsWith("/api/v1/cards/")).map((c) => c.path).every((p) => p === "/api/v1/cards/card-9")).toBe(true)
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
+  })
+
   it("says a conversation that created nothing has no linked work", async () => {
     serve(conversationHost())
     await open("conversation/coordinator/c1")

@@ -51,10 +51,16 @@ export function createdIn(view: SessionView): Created[] {
 /** One created item with what the last engine read says of it now; `now` is absent when that read does not list it. */
 export type Linked =
   | { kind: "task"; id: string; title: string; now: EngineTask | null }
-  | { kind: "card"; id: string; title: string; now: EngineCard | null }
+  | { kind: "card"; id: string; title: string; now: EngineCard | null; gone?: boolean }
 
-export function linkedWork(created: Created[], tasks: EngineTask[] | null, cards: EngineCard[] | null): Linked[] {
+/**
+ * A card read again by its id when the pending list no longer holds it: the card as it is now, or `null` when the
+ * engine has no such card. Absent when it was not read (yet, or the read failed): its state is then unknown.
+ */
+export type CardsById = Record<string, EngineCard | null>
+
+export function linkedWork(created: Created[], tasks: EngineTask[] | null, cards: EngineCard[] | null, byId: CardsById = {}): Linked[] {
   return created.map((c) => c.kind === "task"
     ? { kind: "task", id: c.id, title: tasks?.find((t) => t.id === c.id)?.title ?? c.title, now: tasks?.find((t) => t.id === c.id) ?? null }
-    : { kind: "card", id: c.id, title: c.sentence ?? `Proposition de workflow${c.version !== null ? ` (version ${c.version})` : ""}`, now: cards?.find((k) => k.id === c.id) ?? null })
+    : { kind: "card", id: c.id, title: c.sentence ?? `Proposition de workflow${c.version !== null ? ` (version ${c.version})` : ""}`, now: cards?.find((k) => k.id === c.id) ?? byId[c.id] ?? null, gone: byId[c.id] === null })
 }

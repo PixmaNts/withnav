@@ -16,7 +16,8 @@ import { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle } from "@/comp
 import { readArg, useHashArg } from "../app"
 import { assistantSessionClient, listPersonas, personaTools, type GrantedTool, type PersonaTools } from "./conversation-client"
 import type { EngineCard, EngineTask } from "./api"
-import { createdIn, linkedWork, type Linked } from "./linked-work"
+import { createdIn, linkedWork, type CardsById, type Linked } from "./linked-work"
+import { getCard } from "./api"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf, openConversation } from "./persona"
 import { taskHref } from "./task-words"
 import { useReminders } from "./reminders"
@@ -200,11 +201,27 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   // The work this conversation created, as its own tool results name it; a new id the last engine read does not hold
   // yet asks for one more read, once.
   const created = useMemo(() => createdIn(chat.view), [chat.view])
-  const linked = useMemo(() => linkedWork(created, work?.tasks ?? null, work?.cards ?? null), [created, work])
+  // A proposal answered or expired leaves the pending list: it is read again by its id, once per engine read, so the
+  // context says what became of it instead of guessing.
+  const [byId, setById] = useState<{ work: EngineWork; cards: CardsById }>({ work: null, cards: {} })
+  const missingCards = useMemo(() => created.filter((c) => c.kind === "card" && !work?.cards.some((k) => k.id === c.id)).map((c) => c.id), [created, work])
+  useEffect(() => {
+    if (!work || missingCards.length === 0) return
+    let live = true
+    void Promise.all(missingCards.map((id) => getCard(id).then((card) => [id, card] as const, () => null))).then((read) => {
+      if (!live) return
+      const cards: CardsById = {}
+      for (const r of read) if (r) cards[r[0]] = r[1]
+      setById({ work, cards })
+    })
+    return () => { live = false }
+  }, [missingCards, work])
+  const linked = useMemo(() => linkedWork(created, work?.tasks ?? null, work?.cards ?? null, byId.cards), [created, work, byId])
   const asked = useRef(new Set<string>())
   useEffect(() => {
     if (!work) return
-    const missing = linked.filter((l) => !l.now && !asked.current.has(`${l.kind}:${l.id}`))
+    // A task missing from the board asks for one more read of it; a card is read by its id above.
+    const missing = linked.filter((l) => l.kind === "task" && !l.now && !asked.current.has(`${l.kind}:${l.id}`))
     if (missing.length === 0) return
     for (const l of missing) asked.current.add(`${l.kind}:${l.id}`)
     reread()
@@ -366,7 +383,8 @@ const CARD_STATE_FR: Record<string, string> = { pending: "à décider", approved
 /** A linked item's state as the last engine read gives it; never guessed when that read does not hold it. */
 function linkedState(l: Linked) {
   if (l.kind === "task") return l.now ? `Tâche · ${TASK_STATE_FR[l.now.state] ?? l.now.state}` : "Tâche · état à relire dans Travail"
-  return l.now ? `Carte · ${CARD_STATE_FR[l.now.state] ?? l.now.state}` : "Carte · plus en attente, voir Aujourd’hui"
+  if (l.now) return `Carte · ${CARD_STATE_FR[l.now.state] ?? l.now.state}`
+  return l.gone ? "Carte · introuvable dans le moteur" : "Carte · état pas encore lu"
 }
 
 /**

@@ -521,6 +521,7 @@ const GROUP_FR: Record<string, [string, string]> = {
   delegation: ["Délégation", "Confier un but au tour d’un autre persona"],
   missions: ["Missions", "Préparer vos missions programmées et les lire, sans rien programmer"],
   introspection: ["Introspection", "Lire qui peut faire quoi, avec quel modèle, et rédiger des brouillons de persona"],
+  workflow_notes: ["Notes vers un workflow", "Lancer un workflow approuvé sur une de vos notes ; accordé à part, au Coordinateur seul"],
   workflows: ["Workflows", "Lire les workflows et exécutions, proposer un changement"],
   system: ["Système", "Les autres outils de l’assistant"],
 }

@@ -846,6 +846,13 @@ the later 0.6 scope, not this contract.
   (`assistant_poc_store::Times`). New prototype capabilities go in their own
   `assistant-poc-*` crate.
 
+- The personas are the roster's (`Roster::personas`): the four built-in ones (`Persona` variants,
+  their files written from `assets/personas` when absent) and every other `<id>.md` the owner
+  added (`Persona::Custom`, id checked by `Persona::custom`). Anything iterating personas reads the
+  roster, never `CONVERSATIONAL` (the built-ins alone); the Coordinator's privileges are checked
+  with `Persona::is_coordinator`. A new persona's file is checked and written by
+  `PersonaEditor::validate_new`/`create` and runs from the next start.
+
 - A conversational persona's definition is its `.md` file, read by `personas.rs`
   (`Roster`, native tool groups); the owner's web editor (`crates/assistant/src/persona_editor.rs`,
   routes in `web/persona_definition.rs`) writes that file and installs the result through

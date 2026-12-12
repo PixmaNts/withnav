@@ -155,8 +155,20 @@ terms are sent to the configured adapter.
 
 ## Personas
 
-The Coordinator, Budget, Ops and Shopper each run in their own session service, over their own
-conversation database `data/personas/<persona>.db`, with their own contract and tool ceiling.
+The Coordinator, Budget, Ops and Shopper, and every persona the owner adds, each run in their own
+session service, over their own conversation database `data/personas/<persona>.db`, with their own
+contract and tool ceiling.
+
+A persona is added by writing `config/personas/<id>.md` in the same format; it is read at the next
+start. `<id>` is a WithNav agent id (lowercase letters, digits, `-` and `_`, at most 64) that is
+not a built-in persona's, not `assistant`, `mail-extraction`, `build` or `plan`, and not a name
+nav reserves or maps to another agent (`explore`, `librarian`, `review`, `oracle`, `explorer`,
+`vigie`, `lux`, `mousse`); the file must be a regular file, not a link. At most 16 personas run.
+An added persona gets its own root, conversations, memory and task assignment
+(`persona:<id>`), and is edited like the others. It may hold any tool a non-Coordinator persona
+may hold: never the workflow tools nor the introspection group. The host's
+`PersonaEditor::validate_new` and `PersonaEditor::create` check and write such a definition
+(never over an existing file) for an owner-approved proposal; no route creates one.
 
 Each is an agent, defined by `config/personas/<persona>.md` in nav's agent file format (read by
 the harness's own parser), which the owner edits by hand (applied at the next start) or from the
@@ -186,7 +198,7 @@ Coordinator alone `tasks` and `workflows`), including tools a later version adds
 `mcp` the MCP tools as server and original tool name pairs; `root` is the
 folder its sessions work in, `<persona_roots>/<persona>` by default. The start is refused, naming
 the file and the field, for an unknown header key, a malformed header, an empty body, a `.md` file
-of no persona, an invalid MCP pair, a tool name the harness's sessions are never offered (a typo)
+whose name cannot name a persona (see above), an invalid MCP pair, a tool name the harness's sessions are never offered (a typo)
 or an engine tool outside `coordinator.md` (the editor's `intent` and `reveal` are such unknown
 names: the harness never offers them to a persona's sessions), a granted tool no persona may hold
 (`bash`, `fetch`, `request_secret`, `project_group_add`, `project_group_remove`,

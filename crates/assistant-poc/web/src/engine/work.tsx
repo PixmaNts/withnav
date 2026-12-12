@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react"
-import { AlarmIcon, ArrowCounterClockwiseIcon, ArrowLeftIcon, CheckIcon, KanbanIcon, ListBulletsIcon, PencilSimpleIcon, PlusIcon, QuotesIcon, WarningIcon, XIcon } from "@phosphor-icons/react"
+import { AlarmIcon, ArrowCounterClockwiseIcon, ArrowLeftIcon, CheckIcon, KanbanIcon, ListBulletsIcon, PencilSimpleIcon, PlayIcon, PlusIcon, QuotesIcon, WarningIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -19,11 +19,12 @@ import { TimersPanel } from "./reminder-views"
 import { evidenceOf, isDelegated } from "./linked-work"
 import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
 import { nameOf } from "./persona"
+import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskWaitDialog } from "./task-wait"
 import { WorkBoard } from "./work-board"
 import {
   KIND_FR, PartyMark, STATES, partyInline, STATE_HINT, StateBadge, assigneeValue, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
-  canStartWait, manualWait, stateFr, taskHref, todayDay,
+  canLaunch, canStartWait, manualWait, ownerPersonaTask, stateFr, taskHref, todayDay,
 } from "./task-words"
 
 type Props = { tasks: EngineTask[]; at: Date; reread: () => void; onSignedOut: () => void }
@@ -324,11 +325,14 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const [busy, setBusy] = useState(false)
   const inFlight = useRef(false)
   const [wait, setWait] = useState<EngineTask | null>(null)
+  const [start, setStart] = useState<EngineTaskDetail | null>(null)
   const next = useRef<HTMLElement>(null)
+  const reloadButton = useRef<HTMLButtonElement>(null)
   const focusNext = useRef(false)
   useEffect(() => {
     if (focusNext.current) { next.current?.focus(); focusNext.current = false }
   }, [detail])
+  useEffect(() => { if (notice?.stale) reloadButton.current?.focus() }, [notice?.stale])
   const personas = usePersonaIds(onSignedOut)
   const load = useCallback(async () => {
     try {
@@ -409,6 +413,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
     && typeof (task.result as { error?: unknown }).error === "string" ? (task.result as { error: string }).error : null
   const mission = task.category === "mission" && task.creator.kind === "owner" ? missionIdOf(task) : null
   const ranIn = task.evidence.map(evidenceOf).find((e) => e.kind === "conversation")
+  const following = ownerPersonaTask(task) && task.state === "running" && !mission
 
   return (
     <article aria-labelledby="task-title" data-task-id={task.id} className="@container mx-auto flex w-full max-w-5xl flex-col gap-4 p-4 @3xl:p-6">
@@ -433,7 +438,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
       {notice && (
         <div role={notice.tone === "bad" ? "alert" : "status"} className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2", notice.tone === "ok" ? "bg-tint text-accent-text" : "border border-destructive/40 bg-destructive/6 text-destructive")}>
           <span className="min-w-0 flex-[1_1_16rem] [overflow-wrap:anywhere]">{notice.text}</span>
-          {notice.stale && <Button size="sm" variant="outline" disabled={busy} data-action="task-reload" onClick={() => void reload()}><ArrowCounterClockwiseIcon aria-hidden />Relire la tâche</Button>}
+          {notice.stale && <Button ref={reloadButton} size="sm" variant="outline" disabled={busy} data-action="task-reload" onClick={() => void reload()}><ArrowCounterClockwiseIcon aria-hidden />Relire la tâche</Button>}
         </div>
       )}
 
@@ -450,14 +455,17 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                   {ranIn?.kind === "conversation" && <>{" "}<a href={`#conversation/${encodeURIComponent(ranIn.persona)}/${encodeURIComponent(ranIn.conversation)}`} data-action="mission-conversation" className="text-info no-underline hover:underline">Ouvrir sa conversation</a></>}
                 </dd></>
               )}
-              {task.block_reason && <><dt className="text-muted-foreground">Bloquée parce que</dt><dd className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
+              {task.block_reason && <><dt className="text-muted-foreground">{task.state === "failure" ? "Échouée parce que" : "Bloquée parce que"}</dt><dd data-section="task-block-reason" className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
               {held ? <><dt className="text-muted-foreground">Motif de l’attente</dt><dd data-section="wait-reason" className="m-0 [overflow-wrap:anywhere]">{task.wait_reason}</dd></>
                 : task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}
               {task.wake_reason && <><dt className="text-muted-foreground">Réveillée par</dt><dd className="m-0 [overflow-wrap:anywhere]">{task.wake_reason}</dd></>}
               {task.expires_at && <><dt className="text-muted-foreground">Expire</dt><dd className="m-0">{dateTimeFr(task.expires_at)}, sans rappel</dd></>}
+              {following && <><dt className="text-muted-foreground">Exécution</dt><dd className="m-0" data-section="task-turn-running">{partyFr(task.assignee)} travaille en arrière-plan. Le résultat apparaîtra ici.</dd></>}
             </dl>
             {can || held ? (
               <div className="flex flex-wrap gap-2 border-t pt-3">
+                {canLaunch(task, personas) && <Button variant="outline" className="min-h-11 sm:min-h-8" data-action="task-start" disabled={unavailable || editing}
+                  onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setStart(task) } }}><PlayIcon aria-hidden />Lancer</Button>}
                 {(task.state === "todo" || task.state === "blocked" || held) && <Button disabled={unavailable} data-action="task-finish" onClick={() => void move("done")}><CheckIcon aria-hidden />Terminer</Button>}
                 {task.state !== "todo" && <Button variant="outline" disabled={unavailable} data-action="task-reopen" onClick={() => void move("todo")}><ArrowCounterClockwiseIcon aria-hidden />{isClosed(task) || task.state === "failure" ? "Rouvrir" : "Remettre à faire"}</Button>}
                 {(canStartWait(task) || held) && <Button variant="outline" className="min-h-11 sm:min-h-8" disabled={unavailable} data-action={held ? "task-wait-edit" : "task-wait"} onClick={(e) => { if (!inFlight.current) { e.currentTarget.focus(); setWait(task) } }}>{held ? <PencilSimpleIcon aria-hidden /> : <AlarmIcon aria-hidden />}{held ? "Modifier le motif" : "Mettre en attente"}</Button>}
@@ -524,6 +532,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
               ? <Observed label={task.source_label ? `Description lue dans ${task.source_label}` : "Description lue dans une source externe"}><span className="whitespace-pre-wrap">{task.description}</span></Observed>
               : <section aria-label="Description" className="rounded-xl border bg-card p-4 whitespace-pre-wrap [overflow-wrap:anywhere]">{task.description}</section>
           )}
+          {following && <Button type="button" variant="outline" className="self-start" data-action="task-turn-refresh" disabled={busy} onClick={() => void reload()}><ArrowCounterClockwiseIcon aria-hidden />Relire la tâche</Button>}
         </div>
 
         <aside aria-label="Détails de la tâche" className="flex min-w-0 flex-col gap-4 text-meta">
@@ -578,6 +587,24 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
         setDetail({ status: "ready", task: saved })
         setNotice({ tone: "ok", text: manualWait(wait) ? "Motif enregistré." : `« ${saved.title} » : mise en attente.` })
         reread()
+      }} />}
+      {start && <TaskStartDialog task={start} detail={start} personas={personas} onSignedOut={onSignedOut} onClose={(_, verifyStart) => {
+        setStart(null)
+        if (verifyStart) setNotice({ tone: "bad", stale: true, text: "Relisez la tâche avant une nouvelle action." })
+      }} onStarted={(running) => {
+        setStart(null)
+        focusNext.current = true
+        setDetail({ status: "ready", task: running })
+        setNotice({ tone: "ok", text: `« ${running.title} » : lancement accepté.` })
+        reread()
+      }} />}
+      {following && <TaskTurnWatch task={task} onSignedOut={onSignedOut} onRead={(fresh) => {
+        setDetail((current) => current.status !== "ready" || current.task.revision > (fresh?.revision ?? task.revision) ? current
+          : fresh ? { status: "ready", task: fresh } : { status: "missing" })
+        if (fresh && fresh.state !== "running") {
+          setNotice({ tone: "ok", text: `« ${fresh.title} » : ${stateFr(fresh.state).toLowerCase()}.` })
+          reread()
+        }
       }} />}
     </article>
   )

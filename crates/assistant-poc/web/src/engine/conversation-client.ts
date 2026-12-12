@@ -69,9 +69,10 @@ async function request<T>(onUnauthorized: () => void, method: string, path: stri
  * The engine writes a permission card allows once only (`WRITES` in crates/assistant/src/engine_tools.rs): the server
  * answers a lasting decision on them `409 permission_once_only`, since an Always rule would let every later write pass
  * without the owner. Their cards therefore do not offer Always. A file write's card offers Always only when the server
- * sent it an Always label (a file in the persona's root), and is shown as it came.
+ * sent it an Always label (a file in the persona's root), and is shown as it came. bash and fetch reach past the
+ * persona's files; the server refuses a lasting decision on them the same way (`OUTSIDE_TOOLS` in personas.rs).
  */
-export const ONCE_ONLY_TOOLS: readonly string[] = ["task_create", "workflow_propose", "timer_create", "timer_cancel"]
+export const ONCE_ONLY_TOOLS: readonly string[] = ["task_create", "workflow_propose", "timer_create", "timer_cancel", "bash", "fetch"]
 
 /** One SSE line, with Always removed from the card of a once-only tool; any other line as it came. */
 function withoutAlways(line: string): string {

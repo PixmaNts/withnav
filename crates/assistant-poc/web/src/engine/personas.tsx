@@ -319,11 +319,12 @@ function Editor({ persona, onUnauthorized }: { persona: string; onUnauthorized: 
             <NativeSelectOption value="full">Complet</NativeSelectOption>
             <NativeSelectOption value="read-only">Lecture seule</NativeSelectOption>
           </NativeSelect>
-          <FieldDescription>Lecture seule retire au persona les outils de l’assistant qui écrivent (fichiers, tâches…). Elle ne change rien à ce que fait un outil MCP coché : n’accordez que ceux dont vous acceptez l’effet.</FieldDescription>
+          <FieldDescription>Lecture seule retire au persona les outils de l’assistant qui écrivent (fichiers, tâches…) et bash. Elle ne change rien à ce que fait un outil MCP coché : n’accordez que ceux dont vous acceptez l’effet.</FieldDescription>
         </Field>
         <div className="flex flex-col gap-2.5">
           {view.tools.map((g) => (
             <GroupCard key={g.id} persona={persona} group={g} value={draft.groups[g.id] ?? { whole: false, granted: [] }}
+              readOnly={draft.access === "read-only"} skill={!!draft.groups.agentic && (draft.groups.agentic.whole || draft.groups.agentic.granted.includes("skill"))}
               invalid={notice?.kind === "invalid" && notice.field === `/tools/${g.id}`}
               onChange={(gd) => edit((d) => ({ ...d, groups: { ...d.groups, [g.id]: gd } }))} />
           ))}
@@ -512,7 +513,8 @@ function RightsCount({ view, draft }: { view: DefinitionView; draft: Draft }) {
 const GROUP_FR: Record<string, [string, string]> = {
   files: ["Fichiers", "Lire et écrire dans le dossier de travail"],
   agentic: ["Agentique", "Questions, compétences, sous-agents"],
-  web: ["Web", "Accès direct au réseau"],
+  web: ["Web", "Lire une adresse http(s) avec fetch"],
+  shell: ["Shell", "Commandes générales avec bash"],
   tasks: ["Tâches", "Le tableau des tâches du moteur"],
   reminders: ["Rappels", "Lire, poser et arrêter des rappels pour vous"],
   introspection: ["Introspection", "Lire qui peut faire quoi, avec quel modèle, et rédiger des brouillons de persona"],
@@ -537,7 +539,7 @@ function reasonFr(reason: string | undefined) {
   return reason
 }
 
-function GroupCard({ persona, group, value, invalid, onChange }: { persona: string; group: DefinitionGroup; value: { whole: boolean; granted: string[] }; invalid: boolean; onChange: (v: { whole: boolean; granted: string[] }) => void }) {
+function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill }: { persona: string; group: DefinitionGroup; value: { whole: boolean; granted: string[] }; invalid: boolean; onChange: (v: { whole: boolean; granted: string[] }) => void; readOnly?: boolean; skill?: boolean }) {
   const [name, desc] = GROUP_FR[group.id] ?? [group.id, ""]
   const grantable = group.tools.filter((t) => t.available)
   const state = groupState(group, value)
@@ -558,12 +560,7 @@ function GroupCard({ persona, group, value, invalid, onChange }: { persona: stri
         {total > 0 ? <span className="ml-auto"><StatePill state={!group.whole_allowed && state === "all" ? "some" : state} label={pill} /></span>
           : <span className="ml-auto text-meta text-muted-foreground">{unavailableLabel(group)}</span>}
       </div>
-      {group.id === "web" ? (
-        <p className="m-0 border-t px-3 py-2.5 text-meta text-muted-foreground">
-          <code className="font-mono">fetch</code> atteint n’importe quelle adresse sans votre relecture : aucun persona ne le reçoit. La recherche web est un outil de serveur MCP, accordé serveur par serveur plus bas.
-        </p>
-      ) : (
-        <ul aria-label={name} className="m-0 grid list-none gap-x-2 gap-y-0.5 border-t p-0 px-3 py-2 @min-[40rem]:grid-cols-3">
+      <ul aria-label={name} className="m-0 grid list-none gap-x-2 gap-y-0.5 border-t p-0 px-3 py-2 @min-[40rem]:grid-cols-3">
           {group.tools.map((t) => {
             const on = t.available && (value.whole || value.granted.includes(t.name))
             const id = `${headId}-${t.name}`
@@ -576,7 +573,8 @@ function GroupCard({ persona, group, value, invalid, onChange }: { persona: stri
             )
           })}
         </ul>
-      )}
+      {group.id === "shell" && total > 0 && <OutsideNote kind="shell" granted={value.granted.includes("bash")} readOnly={!!readOnly} skill={!!skill} />}
+      {group.id === "web" && total > 0 && <OutsideNote kind="web" granted={value.granted.includes("fetch")} readOnly={!!readOnly} skill={!!skill} />}
       {group.id === "tasks" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Une tâche que {nameOf(persona)} crée porte son nom comme auteur. <code className="font-mono">task_create</code> ne lui est offert que dans vos conversations, et seulement avec l’accès Complet.</p>}
       {group.id === "introspection" && (
         <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">
@@ -588,7 +586,29 @@ function GroupCard({ persona, group, value, invalid, onChange }: { persona: stri
       {group.id === "reminders" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Un rappel posé par {nameOf(persona)} vous prévient dans Aujourd’hui et dans sa conversation ; il ne réveille pas {nameOf(persona)} et ne lance rien. Il ne pose ou n’arrête un rappel que dans vos conversations, avec l’accès Complet, et seulement les siens ; quand une carte vous le demande, elle ne propose jamais « Toujours ».</p>}
       {state === "some" && group.whole_allowed && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Sélection : un outil ajouté plus tard à {name} ne sera pas accordé tant que vous ne le cochez pas. Cocher tous ses outils accorde le groupe entier.</p>}
       {value.whole && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Groupe entier : un outil ajouté plus tard à {name} sera accordé aussi. Décocher un outil passe le groupe en sélection.</p>}
-      {group.tools.some((t) => !t.available) && group.id !== "web" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Les outils barrés ne s’accordent pas : {[...new Set(group.tools.filter((t) => !t.available).map((t) => reasonFr(t.reason)))].join(" ; ")}.</p>}
+      {group.tools.some((t) => !t.available) && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Les outils barrés ne s’accordent pas : {[...new Set(group.tools.filter((t) => !t.available).map((t) => reasonFr(t.reason)))].join(" ; ")}.</p>}
+    </div>
+  )
+}
+
+/**
+ * What granting bash or fetch means, and what the current draft makes of it. Both are granted by name only, to no
+ * persona by default, and run only in the owner's own conversations through WithNav's permission flow.
+ */
+function OutsideNote({ kind, granted, readOnly, skill }: { kind: "shell" | "web"; granted: boolean; readOnly: boolean; skill: boolean }) {
+  const flow = "Seulement dans vos conversations, par le circuit d’autorisation habituel de WithNav : l’appel peut passer, être refusé ou vous être demandé ; une carte ne propose alors que « Une fois » ou « Refuser », jamais « Toujours »."
+  return (
+    <div data-section={`${kind}-note`} className="flex flex-col gap-1 px-3 pb-2.5 text-meta text-muted-foreground">
+      {kind === "shell" ? <>
+        <p className="m-0"><code className="font-mono">bash</code> exécute des commandes générales avec votre compte utilisateur. Il démarre dans le dossier du persona sans y être enfermé, et ce n’est pas un bac à sable ; Python passe par lui (<code className="font-mono">python3</code>). Les identifiants de l’assistant ne lui sont pas transmis.</p>
+        <p className="m-0">{flow}</p>
+        <p className="m-0">La compétence python est fournie avec bash ; pour qu’il la charge, cochez aussi <code className="font-mono">skill</code> dans Agentique.</p>
+        {granted && readOnly && <p className="m-0 font-medium text-warn" data-status="inactive">Inactif : en lecture seule, bash est retiré au persona.</p>}
+        {granted && !readOnly && !skill && <p className="m-0 text-warn" data-status="no-skill">skill n’est pas coché : bash marche, mais la compétence python ne sera pas chargée.</p>}
+      </> : <>
+        <p className="m-0"><code className="font-mono">fetch</code> lit une adresse http(s), réseau local compris. La recherche web est un outil de serveur MCP, accordé serveur par serveur plus bas.</p>
+        <p className="m-0">{flow}</p>
+      </>}
     </div>
   )
 }

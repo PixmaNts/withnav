@@ -28,7 +28,9 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
     tools: [
       { id: "files", whole: false, whole_allowed: true, tools: ["read", "grep", "glob", "write", "edit"].map((n) => tool(n, true)) },
       { id: "agentic", whole: false, whole_allowed: true, tools: [tool("ask", false), tool("skill", coordinator), tool("task", false)] },
-      { id: "web", whole: false, whole_allowed: false, tools: [tool("fetch", false, false, "fetch is never granted to a persona")], note: "fetch reaches any address… MCP" },
+      // fetch and bash: grantable by name, held by no persona by default, never by a whole group.
+      { id: "web", whole: false, whole_allowed: false, tools: [tool("fetch", false)], note: "fetch reads any http(s) address…" },
+      { id: "shell", whole: false, whole_allowed: false, tools: [tool("bash", false)], note: "bash runs any command…" },
       // The task board may be granted to any persona, by command or whole; none holds it by default but the Coordinator.
       { id: "tasks", whole: coordinator, whole_allowed: true, tools: [tool("tasks_read", coordinator), tool("task_create", coordinator)] },
       // Reminders: grantable to any persona, held by none until the owner ticks them.
@@ -36,7 +38,7 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
       // Introspection: the Coordinator's alone, granted to none by default.
       { id: "introspection", whole: false, whole_allowed: coordinator, tools: ["personas_list", "models_list", "mcp_servers"].map((n) => coordinator ? tool(n, false) : tool(n, false, false, `${n} reads the host, granted to the Coordinator only`)) },
       { id: "workflows", whole: false, whole_allowed: coordinator, tools: coordinator ? [tool("workflows_read", true), tool("workflow_propose", false)] : [engineOnly("workflows_read")] },
-      { id: "system", whole: false, whole_allowed: false, tools: [tool("todo", false), tool("bash", false, false, "bash is never granted to a persona")] },
+      { id: "system", whole: false, whole_allowed: false, tools: [tool("todo", false), tool("request_secret", false, false, "request_secret is never granted to a persona")] },
     ],
     // As the host serves them: `offered` in the server's own order, granted or not; null while it cannot be reached.
     mcp: coordinator
@@ -163,15 +165,18 @@ describe("Personas", () => {
     // A selection of every file tool is a selection, not the whole group.
     expect(within(group("Fichiers")).getByText("Sélection · 5 sur 5")).toBeTruthy()
     expect(box(group("Fichiers"), /Fichiers/).getAttribute("aria-checked")).toBe("mixed")
-    // fetch is shown, never grantable; web search is MCP's.
+    // fetch and bash are offered by name, none ticked; web search is MCP's.
+    expect(box(group("Web"), "fetch").getAttribute("aria-checked")).toBe("false")
+    expect(box(group("Shell"), "bash").getAttribute("aria-checked")).toBe("false")
     expect(within(group("Web")).getByText(/recherche web est un outil de serveur MCP/)).toBeTruthy()
+    expect(screen.queryByText(/aucun persona ne le reçoit/)).toBeNull()
     // The engine's groups belong to the Coordinator.
     // The task board is Shopper's to be granted, nothing granted yet; the workflow tools stay the Coordinator's.
     expect(within(group("Tâches")).getByText("Aucun")).toBeTruthy()
     expect(box(group("Tâches"), "tasks_read").getAttribute("aria-checked")).toBe("false")
     expect(within(group("Tâches")).getByText(/ne lui est offert que dans vos conversations, et seulement avec l’accès Complet/)).toBeTruthy()
     expect(within(group("Workflows")).getByText("Réservé au Coordinateur")).toBeTruthy()
-    expect(box(group("Système"), "bash").hasAttribute("disabled") || box(group("Système"), "bash").getAttribute("aria-disabled") === "true").toBe(true)
+    expect(box(group("Système"), "request_secret").hasAttribute("disabled") || box(group("Système"), "request_secret").getAttribute("aria-disabled") === "true").toBe(true)
     // Every tool a server offers, granted or not, then a granted name it no longer offers; one box per server.
     const searx = within(screen.getByRole("list", { name: "Serveur MCP searxng" }))
     expect(searx.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["searxng_news", "searxng_web_search", "web_url_read", "old_searchplus proposé"])
@@ -221,6 +226,7 @@ describe("Personas", () => {
         { group: "files", whole: false, granted: ["read", "grep", "glob", "write", "edit"] },
         { group: "agentic", whole: false, granted: [] },
         { group: "web", whole: false, granted: [] },
+        { group: "shell", whole: false, granted: [] },
         { group: "tasks", whole: false, granted: [] },
         { group: "reminders", whole: false, granted: [] },
         { group: "introspection", whole: false, granted: [] },
@@ -379,6 +385,42 @@ describe("Personas", () => {
     expect(within(other).getByText(/ne s’accordent qu’à lui/)).toBeTruthy()
     for (const b of within(other).getAllByRole("checkbox")) expect(b.hasAttribute("disabled") || b.getAttribute("aria-disabled") === "true" || b.hasAttribute("data-disabled")).toBe(true)
     expect(within(other).getAllByText(/lit la configuration de l’assistant, réservé au Coordinateur/)).toHaveLength(3)
+  })
+
+  it("grants bash and fetch one by one, ticking nothing else, and says what they do", async () => {
+    host()
+    await open("personas/shopper")
+    const shell = await screen.findByRole("group", { name: "Shell" })
+    expect(within(shell).getByText(/avec votre compte utilisateur\. Il démarre dans le dossier du persona sans y être enfermé/)).toBeTruthy()
+    expect(within(shell).getByText(/ne propose alors que « Une fois » ou « Refuser », jamais « Toujours »/)).toBeTruthy()
+    fireEvent.click(box(shell, "bash"))
+    expect(within(shell).getByText("Par outil · 1 sur 1")).toBeTruthy()
+    // The python skill needs skill, which is not ticked for the owner.
+    expect(shell.querySelector('[data-status="no-skill"]')?.textContent).toMatch(/la compétence python ne sera pas chargée/)
+    expect(box(group("Agentique"), "skill").getAttribute("aria-checked")).toBe("false")
+    fireEvent.click(box(group("Web"), "fetch"))
+    expect(within(group("Web")).getByText(/réseau local compris/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
+    await settle()
+    const tools = lastEdit().tools
+    expect(tools.find((g: { group: string }) => g.group === "shell")).toEqual({ group: "shell", whole: false, granted: ["bash"] })
+    expect(tools.find((g: { group: string }) => g.group === "web")).toEqual({ group: "web", whole: false, granted: ["fetch"] })
+    // Nothing else moved: the other grants go back as read.
+    expect(tools.find((g: { group: string }) => g.group === "agentic")).toEqual({ group: "agentic", whole: false, granted: [] })
+    expect(tools.find((g: { group: string }) => g.group === "files")).toEqual({ group: "files", whole: false, granted: ["read", "grep", "glob", "write", "edit"] })
+    expect(lastEdit().mcp).toEqual([{ server: "searxng", whole: false, tools: ["searxng_web_search", "old_search"] }, { server: "docs", whole: true, tools: [] }, { server: "thunderbird", whole: false, tools: ["list_mail"] }])
+  })
+
+  it("says a granted bash is inactive under read-only access, and loads python with skill", async () => {
+    host()
+    await open("personas/coordinator")
+    const shell = await screen.findByRole("group", { name: "Shell" })
+    fireEvent.click(box(shell, "bash"))
+    // The Coordinator has skill: nothing to warn about.
+    expect(shell.querySelector('[data-status]')).toBeNull()
+    fireEvent.change(screen.getByLabelText("Accès"), { target: { value: "read-only" } })
+    expect(shell.querySelector('[data-status="inactive"]')?.textContent).toBe("Inactif : en lecture seule, bash est retiré au persona.")
+    expect(screen.getByText(/Lecture seule retire au persona les outils de l’assistant qui écrivent \(fichiers, tâches…\) et bash/)).toBeTruthy()
   })
 
   it("promotes a native group to whole when its last missing tool is ticked, where the persona may hold it whole", async () => {

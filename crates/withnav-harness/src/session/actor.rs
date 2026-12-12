@@ -85,6 +85,7 @@ fn build_actor_with_policy(
     client_cache: Arc<crate::provider::openai::ClientCache>,
 ) -> AgentActor {
     let tool_context = ToolContext {
+        process_env: None,
         secrets: None,
         binding: None,
         workspace: workspace.to_path_buf(),

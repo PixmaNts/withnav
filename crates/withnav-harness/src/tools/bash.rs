@@ -95,6 +95,9 @@ async fn run_bash(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(env) = &cx.process_env {
+        launcher.env_clear().envs(env.iter());
+    }
     // The Captain's secrets, as environment variables: the command line itself never names
     // a value, so neither the decision table nor the events see one.
     if let Some(secrets) = &cx.secrets {
@@ -275,6 +278,7 @@ mod tests {
 
     fn ctx(root: &Path) -> ToolContext {
         ToolContext {
+            process_env: None,
             secrets: None,
             binding: None,
             workspace: root.to_path_buf(),
@@ -392,6 +396,42 @@ mod tests {
         assert_eq!(
             join_reader(&mut reader).await.len(),
             DEFAULT_MAX_OUTPUT_BYTES * 2
+        );
+    }
+
+    // Given the test process's environment, which holds CARGO_MANIFEST_DIR
+    // When a command runs with the host's environment, then with an explicit one
+    // Then the first sees the variable and the second only what it was given
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn an_explicit_environment_replaces_the_hosts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let command = "printf '%s|%s' \"${CARGO_MANIFEST_DIR:-absent}\" \"${ONLY:-none}\"";
+        let inherited = run_bash(
+            command,
+            &ctx(tmp.path()),
+            CancellationToken::new(),
+            5000,
+            200,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !inherited.output.contains("absent|"),
+            "{}",
+            inherited.output
+        );
+        let mut cx = ctx(tmp.path());
+        let mut env = crate::mcp::config::base_env();
+        env.insert("ONLY".into(), "given".into());
+        cx.process_env = Some(std::sync::Arc::new(env));
+        let explicit = run_bash(command, &cx, CancellationToken::new(), 5000, 200)
+            .await
+            .unwrap();
+        assert!(
+            explicit.output.contains("absent|given"),
+            "{}",
+            explicit.output
         );
     }
 

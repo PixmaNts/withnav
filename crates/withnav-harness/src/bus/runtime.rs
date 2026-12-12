@@ -3942,6 +3942,7 @@ mod tests {
         AgentActor::new(
             registry_all(),
             ToolContext {
+                process_env: None,
                 secrets: None,
                 binding: None,
                 workspace: ws.clone(),

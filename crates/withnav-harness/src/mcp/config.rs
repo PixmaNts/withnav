@@ -301,9 +301,12 @@ fn sorted_secrets(mut secrets: Vec<String>) -> Vec<String> {
     secrets
 }
 
-pub fn child_env(config: &ServerConfig) -> Result<(BTreeMap<String, String>, Vec<String>), String> {
+/// The host's environment variables a child process may inherit: where programs, the home and
+/// temporary folders are and the locale, never anything else (a credential the host was given
+/// by its environment stays with it).
+pub fn base_env() -> BTreeMap<String, String> {
     #[cfg(unix)]
-    let mut env: BTreeMap<_, _> = std::env::vars()
+    let env: BTreeMap<_, _> = std::env::vars()
         .filter(|(key, _)| {
             matches!(key.as_str(), "PATH" | "HOME" | "LANG" | "TMPDIR")
                 || key.starts_with("LC_")
@@ -311,9 +314,14 @@ pub fn child_env(config: &ServerConfig) -> Result<(BTreeMap<String, String>, Vec
         })
         .collect();
     #[cfg(windows)]
-    let mut env: BTreeMap<_, _> = std::env::vars()
+    let env: BTreeMap<_, _> = std::env::vars()
         .filter(|(key, _)| windows_child_variable(key))
         .collect();
+    env
+}
+
+pub fn child_env(config: &ServerConfig) -> Result<(BTreeMap<String, String>, Vec<String>), String> {
+    let mut env = base_env();
     let mut secrets = vec![];
     for (key, value) in &config.env {
         let parts = std::cell::RefCell::new(vec![]);

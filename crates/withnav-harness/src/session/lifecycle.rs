@@ -398,6 +398,7 @@ mod tests {
         AgentActor::new(
             Registry::new(),
             ToolContext {
+                process_env: None,
                 secrets: None,
                 binding: None,
                 workspace: std::env::temp_dir(),

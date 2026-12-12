@@ -1277,6 +1277,7 @@ mod tests {
             registry.register(Box::new(tool));
         }
         let cx = crate::tools::ToolContext {
+            process_env: None,
             secrets: None,
             binding: None,
             workspace: std::env::temp_dir(),

@@ -2348,6 +2348,7 @@ mod tests {
         let mut actor = AgentActor::new(
             registry,
             ToolContext {
+                process_env: None,
                 secrets: None,
                 binding: None,
                 workspace: ws.clone(),

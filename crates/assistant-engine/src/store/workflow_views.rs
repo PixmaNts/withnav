@@ -61,20 +61,48 @@ pub(crate) struct RunRecord {
     pub(crate) effects: Vec<RunEffect>,
 }
 
+/// The task an active version's `kanban.owner_done@1` subscription names, or NULL. A stored
+/// definition that is not JSON (legacy rows exist) reads as NULL instead of failing the whole
+/// list: SQLite's CASE evaluates its THEN only once json_valid held.
+macro_rules! owner_done_task {
+    () => {
+        "(CASE WHEN json_valid(v.definition) THEN CASE
+           WHEN json_extract(v.definition,'$.subscribe[0].event')='kanban.owner_done@1'
+             AND json_type(v.definition,'$.subscribe[0].revision')='integer'
+           THEN json_extract(v.definition,'$.subscribe[0].task_id') END END)"
+    };
+}
+
+/// The revision that subscription names, or NULL, read as [`owner_done_task`] is.
+macro_rules! owner_done_revision {
+    () => {
+        "(CASE WHEN json_valid(v.definition) THEN CASE
+           WHEN json_extract(v.definition,'$.subscribe[0].event')='kanban.owner_done@1'
+             AND json_type(v.definition,'$.subscribe[0].revision')='integer'
+           THEN json_extract(v.definition,'$.subscribe[0].revision') END END)"
+    };
+}
+
 // Creation sequences are row ids, as for tasks and cards: workflows and runs are never deleted
 // and the store never runs a plain VACUUM, so the order of a page never changes.
-const WORKFLOW_COLUMNS: &str = "w.rowid,w.id,w.state,w.mode,w.active_version,w.failure_streak,v.content_hash,v.definition,w.persona_id,
+const WORKFLOW_COLUMNS: &str = concat!(
+    "w.rowid,w.id,w.state,w.mode,w.active_version,w.failure_streak,v.content_hash,v.definition,w.persona_id,
     (SELECT r.id FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
        WHERE e.source_id='clock' AND e.event_id='once:' || w.id || ':' || w.active_version),
     (SELECT r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
        WHERE e.source_id='clock' AND e.event_id='once:' || w.id || ':' || w.active_version),
     (SELECT r.id || char(31) || r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
-       WHERE e.source_id='kanban' AND e.event_id='owner_done:' || json_extract(v.definition,'$.subscribe[0].task_id')
-         || ':' || (json_extract(v.definition,'$.subscribe[0].revision') + 1)
-         AND json_extract(v.definition,'$.subscribe[0].event')='kanban.owner_done@1'),
-    (SELECT t.kind='task' AND t.state='todo' AND t.revision=json_extract(v.definition,'$.subscribe[0].revision')
-       FROM task t WHERE t.id=json_extract(v.definition,'$.subscribe[0].task_id')
-         AND json_extract(v.definition,'$.subscribe[0].event')='kanban.owner_done@1')";
+       WHERE e.source_id='kanban' AND e.event_id='owner_done:' || ",
+    owner_done_task!(),
+    " || ':' || (",
+    owner_done_revision!(),
+    " + 1)),
+    (SELECT t.kind='task' AND t.state='todo' AND t.revision=",
+    owner_done_revision!(),
+    " FROM task t WHERE t.id=",
+    owner_done_task!(),
+    ")"
+);
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
     ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
 const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust";

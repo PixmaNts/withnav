@@ -70,7 +70,9 @@ fn abort(reason: String) -> rusqlite::Error {
 /// The workflows the owner's finishing of `task`, to do at `before`, wakes now: enabled at an
 /// active version whose one subscription is `kanban.owner_done@1` naming that task at that
 /// revision, with their persona not paused. A disabled workflow or a paused persona is not
-/// woken and gets no held run: the transition it missed is not replayed later.
+/// woken and gets no held run: the transition it missed is not replayed later. A stored
+/// definition that is not JSON is never read past `json_valid` (SQLite's CASE is lazy), so a
+/// legacy row cannot fail the owner's task write.
 fn eligible(tx: &Transaction<'_>, task: &str, before: i64) -> rusqlite::Result<Vec<String>> {
     tx.prepare(
         "SELECT w.id FROM workflow w
@@ -78,11 +80,13 @@ fn eligible(tx: &Transaction<'_>, task: &str, before: i64) -> rusqlite::Result<V
            JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
            LEFT JOIN persona p ON p.id=w.persona_id
          WHERE w.state='enabled' AND (p.state IS NULL OR p.state<>'paused')
-           AND json_array_length(v.definition,'$.subscribe')=1
-           AND json_extract(v.definition,'$.subscribe[0].event')=?1 || '@' || ?2
-           AND json_extract(v.definition,'$.subscribe[0].task_id')=?3
-           AND json_type(v.definition,'$.subscribe[0].revision')='integer'
-           AND json_extract(v.definition,'$.subscribe[0].revision')=?4
+           AND CASE WHEN json_valid(v.definition) THEN
+                 json_array_length(v.definition,'$.subscribe')=1
+                 AND json_extract(v.definition,'$.subscribe[0].event')=?1 || '@' || ?2
+                 AND json_extract(v.definition,'$.subscribe[0].task_id')=?3
+                 AND json_type(v.definition,'$.subscribe[0].revision')='integer'
+                 AND json_extract(v.definition,'$.subscribe[0].revision')=?4
+               END
          ORDER BY w.id",
     )?
     .query_map(params![KIND, KIND_VERSION, task, before], |r| r.get(0))?

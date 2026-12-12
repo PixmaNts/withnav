@@ -66,8 +66,10 @@ impl Engine {
                 message: format!("a definition takes at most {MAX_DEFINITION_BYTES} bytes"),
             }]));
         }
-        // The owner's notes are an approved kind in every home, before any proposal reads them.
+        // The owner's notes and the clock are approved kinds in every home, before any proposal
+        // reads them.
         self.install_owner_note().await?;
+        self.install_clock().await?;
         let now = self.clock.now();
         let ids = ProposalIds {
             change_id: fresh_id("change", now),
@@ -122,6 +124,9 @@ impl Engine {
             .store
             .answer_activating(answering, self.clock.clone(), self.host())
             .await?;
+        // Committed: a workflow activated now may wait for a clock instant the worker does not
+        // know yet.
+        self.clocks.notify_one();
         // The card as the answer's own transaction left it: no later read on this thread.
         let card = || {
             card.clone()

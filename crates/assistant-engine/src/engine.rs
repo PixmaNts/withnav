@@ -11,9 +11,9 @@ use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
 use assistant_api::web::{
-    CardItem, CardQuery, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT, Page, PathStep, RunDetail,
-    RunItem, RunQuery, TaskDetail, TaskItem, TaskQuery, WorkflowDefinition, WorkflowDetail,
-    WorkflowItem, WorkflowQuery,
+    CardItem, CardQuery, ClockWake, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT, Page, PathStep,
+    RunDetail, RunItem, RunQuery, TaskDetail, TaskItem, TaskQuery, WorkflowDefinition,
+    WorkflowDetail, WorkflowItem, WorkflowQuery,
 };
 use assistant_core::execution::RunState;
 use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
@@ -27,6 +27,7 @@ use crate::store::{
     workflow_views::{RunFilter, WorkflowFilter, WorkflowRow},
 };
 
+mod clock_wake;
 mod definitions;
 mod delegation;
 mod mail_intake;
@@ -121,6 +122,8 @@ pub struct Engine {
     missions: Arc<tokio::sync::Notify>,
     /// The host's MCP tools ([`Engine::set_tools`]); none until the host gives them.
     tools: Arc<RwLock<Option<Arc<dyn crate::ports::tools::PersonaTools>>>>,
+    /// Woken when a card is answered, so the clock worker reads the instants waiting again.
+    clocks: Arc<tokio::sync::Notify>,
     /// The host's personas for `agent` steps ([`Engine::set_agents`]); none until it gives them.
     agents: Arc<RwLock<Option<Arc<dyn crate::ports::agents::PersonaAgents>>>>,
 }
@@ -149,6 +152,7 @@ impl Engine {
             missions: Arc::new(tokio::sync::Notify::new()),
             tools: Arc::new(RwLock::new(None)),
             agents: Arc::new(RwLock::new(None)),
+            clocks: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -198,6 +202,11 @@ impl Engine {
     }
 
     /// What a definition is checked against of the host now.
+    /// The engine clock's time in Unix milliseconds (0 before 1970).
+    fn now_ms(&self) -> i64 {
+        crate::run::clock_ms(self.clock.as_ref()).unwrap_or(0)
+    }
+
     pub(crate) fn host(&self) -> crate::store::definitions::Host {
         crate::store::definitions::Host {
             personas: self.personas(),
@@ -305,11 +314,12 @@ impl Engine {
             return Err(EngineError::Invalid(errors));
         }
         let page = self.store.workflow_page(WorkflowFilter { after, limit })?;
+        let now_ms = self.now_ms();
         Ok(Page {
             items: page
                 .items
                 .into_iter()
-                .map(|row| workflow(row).item)
+                .map(|row| workflow(row, now_ms).item)
                 .collect(),
             next_cursor: page.next_cursor,
             watermark: page.watermark,
@@ -318,7 +328,11 @@ impl Engine {
 
     /// One workflow with the graph and declared outputs of its active version.
     pub fn workflow(&self, id: &str) -> Result<Option<WorkflowDetail>, EngineError> {
-        Ok(self.store.workflow_detail(id.to_owned())?.map(workflow))
+        let now_ms = self.now_ms();
+        Ok(self
+            .store
+            .workflow_detail(id.to_owned())?
+            .map(|row| workflow(row, now_ms)))
     }
 
     /// One workflow's active version as stored, with its persona: `None` when the workflow is
@@ -408,8 +422,9 @@ impl Engine {
     }
 }
 
-/// A workflow row as the API shows it; a definition that does not parse shows no sentence or graph.
-fn workflow(row: WorkflowRow) -> WorkflowDetail {
+/// A workflow row as the API shows it, at `now_ms`; a definition that does not parse shows no
+/// sentence or graph.
+fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
     let subscriptions: Vec<KindRef> = row
         .subscriptions
         .into_iter()
@@ -432,6 +447,25 @@ fn workflow(row: WorkflowRow) -> WorkflowDetail {
             subscriptions: subscriptions.clone(),
             failure_streak: row.failure_streak,
             persona: row.persona,
+            clock: parsed
+                .as_ref()
+                .and_then(|(_, definition)| {
+                    assistant_core::definitions::validator::clock_instant(definition)
+                })
+                .map(|(at, at_ms)| {
+                    let (run_id, run_state) = row.clock_run.clone().unzip();
+                    let state = match (&run_id, at_ms <= now_ms) {
+                        (Some(_), _) => "started",
+                        (None, true) => "due",
+                        (None, false) => "scheduled",
+                    };
+                    ClockWake {
+                        at,
+                        state: state.into(),
+                        run_id,
+                        run_state,
+                    }
+                }),
         },
         definition_hash: parsed.as_ref().map(|(hash, _)| hash.clone()),
         graph: parsed

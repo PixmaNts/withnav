@@ -138,6 +138,11 @@ fn block(
     ends
 }
 
+/// The instant of the definition's one clock subscription, as written.
+fn clock(definition: &Value) -> Option<String> {
+    assistant_core::definitions::validator::clock_instant(definition).map(|(at, _)| at)
+}
+
 /// The subscribed kinds as `kind@version`, joined by `separator`.
 fn kinds(subscriptions: &[KindRef], separator: &str) -> String {
     subscriptions
@@ -149,11 +154,15 @@ fn kinds(subscriptions: &[KindRef], separator: &str) -> String {
 
 /// The definition as a graph: the trigger, then every step, each edge labelled with its branch.
 pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
+    let label = match clock(definition) {
+        Some(at) => format!("{} : une fois, à {at}", kinds(subscriptions, ", ")),
+        None => kinds(subscriptions, ", "),
+    };
     let mut graph = Graph {
         nodes: vec![GraphNode {
             id: TRIGGER.into(),
             kind: "trigger".into(),
-            label: kinds(subscriptions, ", "),
+            label,
         }],
         edges: vec![],
     };
@@ -198,7 +207,9 @@ fn steps_sentence(block: &Value, persona: &str) -> String {
 /// The definition in one sentence: what starts it, then each step in order, a branch with both
 /// of its arms.
 pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String {
-    let trigger = if subscriptions.is_empty() {
+    let trigger = if let Some(at) = clock(definition) {
+        format!("Une fois, à {at}")
+    } else if subscriptions.is_empty() {
         "Quand un autre workflow l’appelle".to_owned()
     } else {
         format!("Quand un événement {} arrive", kinds(subscriptions, " ou "))

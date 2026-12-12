@@ -6,6 +6,7 @@
 
 mod admission;
 pub mod cards;
+pub mod clock;
 pub mod demo;
 pub mod dispatcher;
 pub mod effects;

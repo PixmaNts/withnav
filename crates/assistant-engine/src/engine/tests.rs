@@ -342,6 +342,7 @@ fn workflows_read_with_a_sentence_and_a_graph_from_their_pinned_definition() {
                     .into()
             ),
             failure_streak: 0,
+            clock: None,
         }
     );
     assert_eq!(

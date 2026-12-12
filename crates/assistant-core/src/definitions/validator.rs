@@ -159,6 +159,7 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
         priced_models: context.priced_models,
     };
     errors.extend(declarations::check(&[], &projected, &[], &[], &catalogue));
+    errors.extend(clock_subscription(&document));
     let initial_scope = event_scope(&subscriptions, context);
     let mut ids = HashSet::new();
     let mut writes = BTreeMap::new();
@@ -850,4 +851,76 @@ fn agent_turn(
             &format!("a timeout is 1 to {MAX_AGENT_TIMEOUT_S} seconds"),
         ));
     }
+}
+
+/// The event kind a subscription names an instant for: one wake of the workflow at `at`.
+pub const CLOCK_ONCE: &str = "clock.once@1";
+
+/// The instant of `definition`'s `clock.once@1` subscription, in Unix milliseconds, when it
+/// has exactly that one subscription with a valid instant.
+pub fn clock_instant(definition: &Value) -> Option<(String, i64)> {
+    let [subscription] = definition["subscribe"].as_array()?.as_slice() else {
+        return None;
+    };
+    if subscription["event"] != CLOCK_ONCE {
+        return None;
+    }
+    let at = subscription["at"].as_str()?;
+    let instant =
+        time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).ok()?;
+    Some((
+        at.to_owned(),
+        i64::try_from(instant.unix_timestamp_nanos() / 1_000_000).ok()?,
+    ))
+}
+
+/// A `clock.once@1` subscription is the workflow's only one and names its instant in RFC 3339
+/// with `Z` or an explicit offset; no other subscription names an instant. Whether the instant
+/// is still ahead is the engine's check: it knows the time.
+fn clock_subscription(document: &Value) -> Vec<shape::Diagnostic> {
+    let mut errors = Vec::new();
+    let subscriptions = document["subscribe"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    for (i, subscription) in subscriptions.iter().enumerate() {
+        let path = format!("/subscribe/{i}");
+        let clock = subscription["event"] == CLOCK_ONCE;
+        match (clock, subscription.get("at")) {
+            (false, Some(_)) => errors.push(diag(
+                "unexpected_instant",
+                &ptr(&path, "at"),
+                None,
+                "only a clock.once@1 subscription names an instant",
+            )),
+            (true, None) => errors.push(diag(
+                "missing_instant",
+                &path,
+                None,
+                "a clock.once@1 subscription names its instant in `at`",
+            )),
+            (true, Some(at)) => {
+                if at.as_str().is_none_or(|at| {
+                    time::OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339)
+                        .is_err()
+                }) {
+                    errors.push(diag(
+                        "invalid_instant",
+                        &ptr(&path, "at"),
+                        None,
+                        "an instant in RFC 3339 with Z or an explicit offset, such as 2026-12-15T08:00:00+01:00",
+                    ));
+                }
+                if subscriptions.len() != 1 {
+                    errors.push(diag(
+                        "clock_not_alone",
+                        &path,
+                        None,
+                        "a workflow woken by the clock has no other subscription",
+                    ));
+                }
+            }
+            (false, None) => {}
+        }
+    }
+    errors
 }

@@ -303,6 +303,24 @@ pub struct KindRef {
     pub version: u64,
 }
 
+/// When a workflow woken by the clock runs, as its approved version says, and where that stands.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ClockWake {
+    /// The instant as the approved version writes it: RFC 3339 with its own offset (or `Z`),
+    /// to be shown as written.
+    pub at: String,
+    /// `scheduled`: the instant is still ahead. `due`: it has come and no run started yet: the
+    /// host was off and catches up, or the workflow is not enabled or its persona is paused, in
+    /// which case it starts once that changes. `started`: its one run exists (`run_id`,
+    /// `run_state`).
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// The run's state, as in [`RunItem::state`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_state: Option<String>,
+}
+
 /// A workflow as its list shows it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowItem {
@@ -323,6 +341,9 @@ pub struct WorkflowItem {
     /// The persona the workflow runs as; absent when the engine has none recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona: Option<String>,
+    /// Its one clock instant, for a workflow subscribed to `clock.once@1`; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ClockWake>,
 }
 
 /// A workflow's active version as stored: the owner's read of its definition.

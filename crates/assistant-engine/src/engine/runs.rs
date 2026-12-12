@@ -34,7 +34,15 @@ impl Engine {
     /// end; returns how many runs finished. Called at `assistant serve` start and after each
     /// sample invoice: there is no background scheduler.
     pub async fn drain_runs(&self) -> Result<u64, EngineError> {
-        drive::drain(&self.store, self.clock.clone(), self.ports(), None, None).await
+        drive::drain(
+            &self.store,
+            self.clock.clone(),
+            self.ports(),
+            &drive::SOURCES,
+            None,
+            None,
+        )
+        .await
     }
 
     /// [`Engine::drain_runs`] for a host that has just started, then once more as soon as the
@@ -62,8 +70,18 @@ impl Engine {
 
     /// [`Engine::drain_runs`] after an admission: the event is stored whatever the drain does, so
     /// a drain error is logged and its runs stay queued for the next drain (0 finished).
+    /// Only the runs of notes and demonstration invoices: the clock's are its worker's.
     async fn drain_logged(&self) -> u64 {
-        self.drain_runs().await.unwrap_or_else(|error| {
+        drive::drain(
+            &self.store,
+            self.clock.clone(),
+            self.ports(),
+            &drive::EVENT_SOURCES,
+            None,
+            None,
+        )
+        .await
+        .unwrap_or_else(|error| {
             tracing::error!(%error, "draining runs after an admission failed; they stay queued");
             0
         })
@@ -79,6 +97,7 @@ impl Engine {
             &self.store,
             self.clock.clone(),
             self.ports(),
+            &drive::SOURCES,
             Some(before_finish),
             None,
         )
@@ -95,6 +114,7 @@ impl Engine {
             &self.store,
             self.clock.clone(),
             self.ports(),
+            &drive::SOURCES,
             None,
             Some(before_step),
         )

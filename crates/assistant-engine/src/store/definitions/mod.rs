@@ -220,9 +220,34 @@ fn validate(bytes: &[u8], catalogue: &Catalogue, tools: &[DescribedTool]) -> Vec
 
 /// The checks the validator cannot make: the linked persona is one the host runs, and a
 /// workflow that creates tasks is subscribed to exactly one approved synthetic kind.
-fn engine_checks(value: &Value, catalogue: &Catalogue, host: &Host) -> Vec<Diagnostic> {
+/// The longest a workflow may wait for its clock instant: a year.
+const MAX_CLOCK_WAIT_MS: i64 = 366 * 24 * 60 * 60 * 1_000;
+
+fn engine_checks(
+    value: &Value,
+    catalogue: &Catalogue,
+    host: &Host,
+    now_ms: i64,
+) -> Vec<Diagnostic> {
     let personas = &host.personas;
     let mut errors = Vec::new();
+    // A clock instant is checked against the time of the transaction that stores or activates
+    // the version: never one already past, so nothing runs because a card waited.
+    if let Some((_, at_ms)) = validator::clock_instant(value) {
+        if at_ms <= now_ms {
+            errors.push(diagnostic(
+                "instant_passed",
+                "/subscribe/0/at",
+                "the instant has passed: give a later one",
+            ));
+        } else if at_ms - now_ms > MAX_CLOCK_WAIT_MS {
+            errors.push(diagnostic(
+                "instant_too_far",
+                "/subscribe/0/at",
+                "the instant is more than a year away",
+            ));
+        }
+    }
     let persona = value["persona"].as_str().unwrap_or_default();
     if !personas.iter().any(|known| known == persona) {
         errors.push(diagnostic(
@@ -285,6 +310,7 @@ fn checked(
     tx: &Transaction<'_>,
     bytes: &[u8],
     host: &Host,
+    now_ms: i64,
 ) -> rusqlite::Result<Result<(Value, assistant_core::canonical::Canonical), Vec<Diagnostic>>> {
     let (value, canonical) = match definitions::parse(bytes) {
         Ok(parsed) => parsed,
@@ -324,7 +350,7 @@ fn checked(
     let tools = described_tools(&value, host);
     let mut errors = validate(bytes, &catalogue, &tools);
     if errors.is_empty() {
-        errors = engine_checks(&value, &catalogue, host);
+        errors = engine_checks(&value, &catalogue, host, now_ms);
     }
     if !errors.is_empty() {
         return Ok(Err(errors));
@@ -392,14 +418,18 @@ fn propose(
     rules: &CardRules,
     host: &Host,
 ) -> rusqlite::Result<Proposed> {
-    let (value, canonical) = match checked(tx, bytes, host)? {
+    let (created_ms, expires_ms) =
+        cards::deadline_ms(clock.now(), false, &rules.quiet, rules.zone.as_ref()).map_err(abort)?;
+    let (value, canonical) = match checked(tx, bytes, host, created_ms)? {
         Ok(parsed) => parsed,
         Err(errors) => return Ok(Proposed::Invalid(errors)),
     };
+    // A card for a clock workflow expires at its instant at the latest: approved later, the
+    // version would wake for an instant already gone.
+    let expires_ms =
+        validator::clock_instant(&value).map_or(expires_ms, |(_, at_ms)| expires_ms.min(at_ms));
     let id = value["id"].as_str().unwrap_or_default().to_owned();
     let hash = hex(&canonical.sha256);
-    let (created_ms, expires_ms) =
-        cards::deadline_ms(clock.now(), false, &rules.quiet, rules.zone.as_ref()).map_err(abort)?;
     // A pending card past its deadline is expired first, so it is neither reused nor replaced:
     // an expired card counts as a refusal.
     tx.execute(
@@ -539,6 +569,7 @@ fn still_valid(
     tx: &Transaction<'_>,
     change: &ChangeRow,
     host: &Host,
+    now_ms: i64,
 ) -> rusqlite::Result<Option<Value>> {
     if change.target_kind != TARGET
         || change.base_version.is_some()
@@ -546,7 +577,7 @@ fn still_valid(
     {
         return Ok(None);
     }
-    let Ok((value, canonical)) = checked(tx, change.definition.as_bytes(), host)? else {
+    let Ok((value, canonical)) = checked(tx, change.definition.as_bytes(), host, now_ms)? else {
         return Ok(None);
     };
     let request = new_workflow_request(&change.target_id, &change.proposed_hash, &value);
@@ -582,7 +613,7 @@ fn answer(
         withdraw(tx, &answering.card_id, "stale_base")?;
         return Ok(Answered::StaleBase);
     }
-    let Some(definition) = still_valid(tx, &change, host)? else {
+    let Some(definition) = still_valid(tx, &change, host, now_ms)? else {
         withdraw(tx, &answering.card_id, "invalidated")?;
         return Ok(Answered::Invalidated);
     };

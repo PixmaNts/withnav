@@ -20,6 +20,7 @@ pub(crate) mod card_fixture;
 pub(crate) mod cards;
 pub(crate) mod checkpoint;
 pub(crate) mod claim;
+pub(crate) mod clock;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod crash_fixture;
 pub(crate) mod definitions;

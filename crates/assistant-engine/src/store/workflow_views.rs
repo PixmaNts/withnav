@@ -42,6 +42,8 @@ pub(crate) struct WorkflowRow {
     pub(crate) definition: Option<(String, String)>,
     /// The persona the workflow is linked to, when recorded.
     pub(crate) persona: Option<String>,
+    /// The run its active version's clock instant started, with its state, once admitted.
+    pub(crate) clock_run: Option<(String, String)>,
 }
 
 /// A run with what its detail shows.
@@ -55,7 +57,11 @@ pub(crate) struct RunRecord {
 
 // Creation sequences are row ids, as for tasks and cards: workflows and runs are never deleted
 // and the store never runs a plain VACUUM, so the order of a page never changes.
-const WORKFLOW_COLUMNS: &str = "w.rowid,w.id,w.state,w.mode,w.active_version,w.failure_streak,v.content_hash,v.definition,w.persona_id";
+const WORKFLOW_COLUMNS: &str = "w.rowid,w.id,w.state,w.mode,w.active_version,w.failure_streak,v.content_hash,v.definition,w.persona_id,
+    (SELECT r.id FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
+       WHERE e.source_id='clock' AND e.event_id='once:' || w.id || ':' || w.active_version),
+    (SELECT r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
+       WHERE e.source_id='clock' AND e.event_id='once:' || w.id || ':' || w.active_version)";
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
     ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
 const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust";
@@ -83,6 +89,9 @@ fn workflow_row(row: &Row<'_>) -> rusqlite::Result<WorkflowRow> {
         subscriptions: vec![],
         definition: hash.zip(text),
         persona: row.get(8)?,
+        clock_run: row
+            .get::<_, Option<String>>(9)?
+            .zip(row.get::<_, Option<String>>(10)?),
     })
 }
 

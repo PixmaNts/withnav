@@ -58,8 +58,16 @@ const COORDINATOR: &str = "coordinator";
 /// Expired claims looked at per drain and source; these runs are a handful.
 const EXPIRED_BATCH: u32 = 64;
 
-/// The sources whose runs this driver claims: their events' payloads are built by the server.
-const SOURCES: [&str; 2] = [DEMO_SOURCE, crate::notes::SOURCE];
+/// The sources whose runs this driver claims: their events' payloads are built by the server,
+/// or carry none (the clock).
+pub(crate) const SOURCES: [&str; 3] = [DEMO_SOURCE, crate::notes::SOURCE, crate::clock::SOURCE];
+
+/// The sources an owner's note or a demonstration invoice is followed by a drain of: never the
+/// clock's, whose runs its own worker drives.
+pub(crate) const EVENT_SOURCES: [&str; 2] = [DEMO_SOURCE, crate::notes::SOURCE];
+
+/// The clock worker's source alone.
+pub(crate) const CLOCK_SOURCES: [&str; 1] = [crate::clock::SOURCE];
 
 /// Called with a run id after its last checkpoint and before `finish_run`. Returning `false`
 /// stops the drain there, leaving the run claimed, as a process that died at that point would
@@ -71,16 +79,16 @@ pub(crate) type BeforeFinish = dyn Fn(&str) -> bool + Send + Sync;
 /// tests).
 pub(crate) type BeforeStep = dyn Fn(&str, &str) -> bool + Send + Sync;
 
-/// The runs a drain claims: those an event from one of [`SOURCES`] started, one at a time per
+/// The runs a drain claims: those an event from one of its sources started, one at a time per
 /// workflow. Every other run stays queued for its own worker.
-struct DemoWork;
+struct DemoWork(&'static [&'static str]);
 
 impl Limits for DemoWork {
     fn parallel_limit(&self, _: &str) -> Option<u32> {
         Some(1)
     }
     fn claims_source(&self, source: Option<&str>) -> bool {
-        source.is_some_and(|source| SOURCES.contains(&source))
+        source.is_some_and(|source| self.0.contains(&source))
     }
 }
 
@@ -92,8 +100,6 @@ fn run_error(error: RunError) -> EngineError {
     store_error(format!("run: {error:?}"))
 }
 
-/// Requeue the expired claims of supported runs, then drive every queued supported run to its
-/// end; returns how many runs it finished. The hooks stop the drain at a chosen point (tests).
 /// What the host gave the engine to run steps with: its MCP tools and its personas.
 #[derive(Clone, Default)]
 pub(crate) struct HostPorts {
@@ -101,19 +107,23 @@ pub(crate) struct HostPorts {
     pub(crate) agents: Option<Arc<dyn PersonaAgents>>,
 }
 
+/// Requeue the expired claims of the runs `sources` started, then drive every queued one of them
+/// to its end; returns how many runs it finished. The hooks stop the drain at a chosen point
+/// (tests).
 pub(crate) async fn drain(
     store: &Store,
     clock: Arc<dyn Clock>,
     ports: HostPorts,
+    sources: &'static [&'static str],
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<u64, EngineError> {
     let mut expired = Vec::new();
-    for source in SOURCES {
+    for source in sources {
         // Another source's expired claim belongs to its own recovery.
         expired.extend(
             store
-                .expired_runs(EXPIRED_BATCH, Some(source), clock.clone())
+                .expired_runs(EXPIRED_BATCH, Some(*source), clock.clone())
                 .await
                 .map_err(run_error)?,
         );
@@ -148,7 +158,12 @@ pub(crate) async fn drain(
     }
     let mut finished = 0;
     while let Some(claimed) = store
-        .claim_next(OWNER.into(), LEASE_MS, clock.clone(), Arc::new(DemoWork))
+        .claim_next(
+            OWNER.into(),
+            LEASE_MS,
+            clock.clone(),
+            Arc::new(DemoWork(sources)),
+        )
         .await
         .map_err(run_error)?
     {
@@ -699,6 +714,33 @@ async fn call_tool(
             "no time is left in the run's allowance or the claim's lease",
         );
     };
+    // A cancellation asked for or a paused persona stops the run before anything is recorded
+    // or sent, as before an agent turn; the version and its right are checked again with the
+    // call's record.
+    let generation = token.stored_generation().map_err(run_error)?;
+    match store.pinned_at(
+        token.run_id().to_owned(),
+        token.owner().to_owned(),
+        generation,
+        at.next_node.clone(),
+        at.iteration,
+        now,
+    )? {
+        Pinned::Stale => return Ok(ToolStep::Lost),
+        Pinned::CancelRequested => {
+            return refuse(FinishOutcome::Cancelled, "the owner cancelled the run");
+        }
+        Pinned::PersonaPaused => {
+            return refuse(FinishOutcome::Revoked, "the workflow's persona is paused");
+        }
+        Pinned::Withdrawn => {
+            return refuse(
+                FinishOutcome::Revoked,
+                "the workflow is no longer enabled at this run's version",
+            );
+        }
+        Pinned::Ready => {}
+    }
     let server = call.tool["server"].as_str().unwrap_or_default();
     let name = call.tool["name"].as_str().unwrap_or_default();
     let effect_id = format!("tool:{}:{}:{}", token.run_id(), at.next_node, at.iteration);

@@ -87,6 +87,9 @@ pub async fn serve(
             }
         }
     });
+    // The clock's workflows, each woken once at its approved instant, caught up from engine.db
+    // after a stop; its own task, so a slow run never delays a reminder or a mission.
+    let clock = tokio::spawn(engine.clone().run_clock());
     let missions = tokio::spawn(personas.run_missions(engine));
     let intake = intake.map(|intake| {
         eprintln!("mail intake: polling the configured folder (read only)");
@@ -97,6 +100,7 @@ pub async fn serve(
         tokio::spawn(channel.run())
     });
     let stop_drain = startup_drain.abort_handle();
+    let stop_clock = clock.abort_handle();
     let url = config
         .public_origin
         .clone()
@@ -112,6 +116,7 @@ pub async fn serve(
         // Before the personas close: a drain still running would otherwise find their tools
         // gone. A call it leaves recorded as dispatching is recovered at the next start.
         stop_drain.abort();
+        stop_clock.abort();
         // An open event stream ends only with its session: closing them first lets the
         // listener drain instead of waiting on the browsers.
         personas.close().await;

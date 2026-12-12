@@ -89,12 +89,26 @@ fn parse(content: &str) -> Result<Option<Invoice>, FilterFailure> {
     if content.is_empty() || content.chars().count() > MAX_CONTENT_CHARS {
         return Err(INVALID);
     }
-    let answer: Answer = serde_json::from_str(content).map_err(|_| INVALID)?;
+    let object: serde_json::Map<String, Value> =
+        serde_json::from_str(content).map_err(|_| INVALID)?;
+    // Exactly the keys of one of the two answers: a non-invoice carrying any invoice field
+    // (even null) may be a payable message misread, and an invoice must state `due_on`, a
+    // date or an explicit null.
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    let exact = match object.get("invoice") {
+        Some(Value::Bool(false)) => keys == ["invoice"],
+        Some(Value::Bool(true)) => {
+            keys == ["amount_cents", "due_on", "invoice", "issuer", "reference"]
+        }
+        _ => false,
+    };
+    if !exact {
+        return Err(INVALID);
+    }
+    let answer: Answer = serde_json::from_value(Value::Object(object)).map_err(|_| INVALID)?;
     if !answer.invoice {
-        return match (&answer.reference, &answer.issuer, answer.amount_cents) {
-            (None, None, None) => Ok(None),
-            _ => Err(INVALID),
-        };
+        return Ok(None);
     }
     match (answer.reference, answer.issuer, answer.amount_cents) {
         (Some(reference), Some(issuer), Some(amount_cents)) => Ok(Some(Invoice {
@@ -161,6 +175,14 @@ mod tests {
             (invoice.reference.as_str(), invoice.amount_cents),
             ("F-1", 8200)
         );
+        assert_eq!(invoice.due_on, None);
+        let dated = parse(
+            r#"{"due_on": "2027-01-02", "amount_cents": 1, "issuer": "E", "reference": "F", "invoice": true}"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(dated.due_on.as_deref(), Some("2027-01-02"));
+        assert_eq!(parse(" {\"invoice\":false}\n"), Ok(None));
         for bad in [
             "",
             "   ",
@@ -170,6 +192,16 @@ mod tests {
             r#"{"invoice": true, "reference": "F", "issuer": "E", "amount_cents": "82"}"#,
             r#"{"invoice": true, "reference": "F", "issuer": "E", "amount_cents": 8, "note": "x"}"#,
             r#"{"invoice": false} trailing"#,
+            r#"{"invoice": false, "due_on": "2027-01-02"}"#,
+            r#"{"invoice": false, "due_on": null}"#,
+            r#"{"invoice": false, "reference": null, "issuer": null, "amount_cents": null}"#,
+            r#"{"invoice": false, "invoice_note": "x"}"#,
+            r#"{"invoice": true, "reference": "F", "issuer": "E", "amount_cents": 8}"#,
+            r#"{"invoice": true, "reference": null, "issuer": "E", "amount_cents": 8, "due_on": null}"#,
+            r#"{"invoice": true, "reference": "F", "issuer": "E", "amount_cents": 8, "due_on": 20270102}"#,
+            r#"{"invoice": "false"}"#,
+            r#"{"invoice": null}"#,
+            r#"[{"invoice": false}]"#,
         ] {
             assert_eq!(parse(bad), Err(INVALID), "{bad}");
         }

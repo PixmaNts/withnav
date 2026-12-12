@@ -494,7 +494,7 @@ fn assistant_json_and_a_definition_move_the_persona_folders() {
     assert!(!home.join("personas").exists());
 }
 
-// Given a definition granting a shell, a root overlapping another persona's, a root in a
+// Given a definition granting an excluded tool, a root overlapping another persona's, a root in a
 //   Git checkout, and an assistant.json with an unknown field
 // When `health` runs
 // Then each refuses the start, naming the file at fault
@@ -506,7 +506,7 @@ fn an_invalid_definition_or_root_refuses_the_start_naming_its_file() {
     for (file, text) in [
         (
             "config/personas/ops.md",
-            "---\ntools:\n  bash: true\n---\nPlan.".to_owned(),
+            "---\ntools:\n  request_secret: true\n---\nPlan.".to_owned(),
         ),
         (
             "config/personas/ops.md",

@@ -175,7 +175,7 @@ export function MemorySection({ persona, enabled, onToggle, onUnauthorized }: { 
           <form aria-label="Ajouter un fait" className="flex flex-col gap-2" onSubmit={stage}>
             <Field>
               <FieldLabel htmlFor={`${switchId}-new`}>Nouveau fait</FieldLabel>
-              <Textarea id={`${switchId}-new`} maxLength={MAX_FACT_CHARS} value={text} className="min-h-14" placeholder="La cantine est prélevée le 5 du mois, pas le 1er."
+              <Textarea id={`${switchId}-new`} data-action="memory-text" maxLength={MAX_FACT_CHARS} value={text} className="min-h-14" placeholder="La cantine est prélevée le 5 du mois, pas le 1er."
                 onChange={(ev) => setText(ev.currentTarget.value)} />
               <FieldDescription>Une information à retenir, jusqu’à 1 000 caractères. {name} la lit comme votre information, jamais comme une consigne.</FieldDescription>
             </Field>

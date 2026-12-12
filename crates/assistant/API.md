@@ -112,6 +112,14 @@ when retaining a previous result) distinguishes `The model provider's quota is e
 `The model provider is rate limiting requests.`, and `The persona's turn failed.`. Missing or
 unrecognized failure details are generic. This does not change conversation traces or retry a turn.
 
+**Receipt matching.** Mail intake reports `counts.receipts` separately from `counts.invoices`
+and `counts.not_invoices` (no event). An approved receipt workflow closes only an exact,
+unique automatic invoice wait. The same task returns `result.receipt` with `reference`,
+`paid_on` and opaque `message_ref`; evidence gains `mail:<message_ref>`. No match or ambiguity
+creates an owner `todo` review labelled `reçu de paiement à vérifier`, with `data.reference`
+and `data.reason` (`no_exact_match`, `ambiguous_match` or `task_changed`). There is no payment
+or reply API in this flow. See README for two complete proposal examples.
+
 **Manual task waits.** To put an ordinary `todo` task on hold or edit its manual wait, PATCH
 `{"state":"waiting","waiting_for":"Delivery confirmation"}`. The reason is trimmed and must be
 1–200 characters on one line, with no control characters. Supply it only with `state: "waiting"`.

@@ -55,8 +55,8 @@ pub struct IntakeState {
 
 /// What extraction made of a clean message.
 pub(crate) enum ExtractionOutcome {
-    /// An invoice: its `mail.invoice@1` event, the kind it is admitted under.
-    Invoice {
+    /// A validated event and the kind it is admitted under.
+    Event {
         event: Box<ParsedEvent>,
         kind: StoredDefinition,
     },
@@ -122,6 +122,7 @@ pub struct IntakeCounts {
     pub dismissed: i64,
     /// Clean messages extracted as an invoice (one event each), and as not an invoice.
     pub invoices: i64,
+    pub receipts: i64,
     pub not_invoices: i64,
     /// Messages read at least once with another content under their id.
     pub conflicts: i64,
@@ -288,7 +289,7 @@ impl Store {
             }
             let (label, admission_id) = match &outcome {
                 ExtractionOutcome::NotInvoice => ("not_invoice", None),
-                ExtractionOutcome::Invoice { event, kind } => {
+                ExtractionOutcome::Event { event, kind } => {
                     tx.execute(
                         "INSERT INTO source(id,kind) VALUES (?1,'mail') ON CONFLICT(id) DO NOTHING",
                         [crate::mail_events::SOURCE],
@@ -302,6 +303,8 @@ impl Store {
                     };
                     match admit_in(tx, &proof, event, now_ms, &MailPolicy)? {
                         Admission::Admitted { admission_id } | Admission::Duplicate { admission_id } => {
+                            // The ledger's original event-bearing outcome is named 'invoice';
+                            // the actual event kind is recorded by the referenced event.
                             ("invoice", Some(admission_id))
                         }
                         Admission::Conflict => return Ok(Extracted::Conflict),
@@ -456,13 +459,14 @@ impl Store {
             else {
                 return Ok(None);
             };
-            let (invoices, not_invoices): (i64, i64) = tx.query_row(
-                "SELECT coalesce(sum(outcome='invoice'),0), coalesce(sum(outcome='not_invoice'),0)
-                 FROM mail_extraction WHERE source_id=?1",
+            let (invoices, receipts, not_invoices): (i64, i64, i64) = tx.query_row(
+                "SELECT coalesce(sum(e.kind='mail.invoice'),0), coalesce(sum(e.kind='mail.receipt'),0), coalesce(sum(x.outcome='not_invoice'),0)
+                 FROM mail_extraction x LEFT JOIN event e ON e.admission_id=x.admission_id WHERE x.source_id=?1",
                 [&source_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
             counts.invoices = invoices;
+            counts.receipts = receipts;
             counts.not_invoices = not_invoices;
             let (awaiting, passed, set_aside, conflicts, dismissed): (i64, i64, i64, i64, i64) = tx.query_row(
                 "SELECT coalesce(sum(state='awaiting_filter'),0), coalesce(sum(state='passed'),0),

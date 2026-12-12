@@ -148,6 +148,10 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
         context,
         checker: &checker,
         scope: &initial_scope,
+        receipt_kind: match subscriptions.as_slice() {
+            [(kind, _)] => Some(*kind),
+            _ => None,
+        },
     };
     walk(
         &document["steps"],
@@ -231,6 +235,7 @@ struct Walker<'a> {
     context: &'a Context<'a>,
     checker: &'a N0Checker,
     scope: &'a scope::Scope,
+    receipt_kind: Option<&'a str>,
 }
 
 fn walk(
@@ -466,6 +471,17 @@ fn task_create(
     errors: &mut Vec<shape::Diagnostic>,
 ) {
     let title_path = ptr(path, "title");
+    if let Some(action) = create.get("receipt") {
+        let expected = if action == "wait" {
+            "mail.invoice@1"
+        } else {
+            "mail.receipt@1"
+        };
+        if walker.receipt_kind != Some(expected) {
+            errors.push(diag("receipt_subscription", &ptr(path, "receipt"), Some(id),
+                "receipt wait requires only mail.invoice@1; receipt match requires only mail.receipt@1"));
+        }
+    }
     let title = scope::Expression {
         text: create["title"].as_str().unwrap_or_default(),
         path: &title_path,

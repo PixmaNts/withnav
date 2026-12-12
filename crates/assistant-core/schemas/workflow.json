@@ -72,7 +72,8 @@
                 "assignee": { "const": "owner" },
                 "title": { "type": "string", "minLength": 1 },
                 "category": { "type": "string", "minLength": 1 },
-                "data": { "type": "object", "additionalProperties": { "type": "string" } }
+                "data": { "type": "object", "additionalProperties": { "type": "string" } },
+                "receipt": { "enum": ["wait", "match"] }
               }
             }
           }

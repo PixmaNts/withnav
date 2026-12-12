@@ -32,6 +32,7 @@ mod delegation;
 mod waiting;
 pub(in crate::store) use delegation::start_locked;
 pub(crate) use delegation::{DelegationClose, OWNER_TASK_LOCK};
+pub(super) use waiting::match_receipt;
 
 fn index_waiting(
     tx: &Transaction<'_>,

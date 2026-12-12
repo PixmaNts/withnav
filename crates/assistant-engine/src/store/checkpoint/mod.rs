@@ -33,6 +33,8 @@ pub(crate) struct Checkpoint {
 pub(crate) struct NodeTask {
     pub(crate) create: CreateTask,
     pub(crate) external_text: bool,
+    /// Validated receipt event; the creation is the review fallback, not a second task.
+    pub(crate) receipt: Option<serde_json::Value>,
 }
 
 /// One declared workflow output a node wrote. The run supplies its workflow, admission sequence
@@ -112,14 +114,19 @@ impl Store {
     /// Refusals distinguish an expired/superseded fence from an iteration mismatch.
     pub(crate) async fn checkpoint(
         &self,
-        request: Checkpoint,
+        mut request: Checkpoint,
         clock: Arc<dyn Clock>,
     ) -> std::result::Result<CheckpointOutcome, CheckpointError> {
         let generation = request
             .token
             .stored_generation()
             .map_err(CheckpointError::Run)?;
-        let task = match request.task.clone() {
+        let receipt = request.task.as_ref().and_then(|task| task.receipt.clone());
+        let category = request
+            .task
+            .as_ref()
+            .map(|task| task.create.task.category.clone());
+        let mut task = match request.task.take() {
             None => None,
             Some(task) => match super::kanban::check_task(task.create, task.external_text) {
                 Ok(checked) => Some(checked),
@@ -133,7 +140,7 @@ impl Store {
             };
             // The task first, and only under a live fence: a refused task writes nothing, so the
             // run keeps its position; a created one commits with the position or not at all.
-            if let Some(task) = &task {
+            if task.is_some() {
                 let fenced: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM run WHERE id=?1 AND state='running' AND claim_owner=?2
                        AND claim_generation=?3 AND claim_expiry>?4 AND iteration=?5
@@ -142,9 +149,26 @@ impl Store {
                     |row| row.get(0),
                 )?;
                 if fenced {
-                    match super::kanban::insert_task(tx, task)? {
-                        CreateResult::Created => {}
-                        refused => return Ok(Ok(CheckpointOutcome::TaskRefused(refused))),
+                    if let Some(receipt) = &receipt {
+                        let category = category.as_deref().ok_or(rusqlite::Error::InvalidQuery)?;
+                        match super::kanban::match_receipt(tx, category, receipt)? {
+                            Ok(id) => {
+                                task = None;
+                                request.result = serde_json::json!({"matched_task_id":id}).to_string();
+                            }
+                            Err(reason) => {
+                                if let Some(task) = &mut task {
+                                    task.receipt_review(&receipt["reference"], reason);
+                                }
+                                request.result = serde_json::json!({"review":reason}).to_string();
+                            }
+                        }
+                    }
+                    if let Some(task) = &task {
+                        match super::kanban::insert_task(tx, task)? {
+                            CreateResult::Created => {}
+                            refused => return Ok(Ok(CheckpointOutcome::TaskRefused(refused))),
+                        }
                     }
                 }
             }

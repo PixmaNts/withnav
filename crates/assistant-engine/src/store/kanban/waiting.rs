@@ -7,6 +7,85 @@ use assistant_core::n0::{eval, value::Value};
 use std::collections::BTreeMap;
 use time::OffsetDateTime;
 
+/// Matches only the dedicated invoice wait key. Lookup, revision fence and receipt evidence
+/// share the workflow checkpoint transaction, so no other receipt can interleave.
+pub(in crate::store) fn match_receipt(
+    tx: &Transaction<'_>,
+    category: &str,
+    fields: &serde_json::Value,
+) -> rusqlite::Result<Result<String, &'static str>> {
+    use assistant_core::n0::{schema, syntax};
+    use serde_json::json;
+    let invalid = |_| rusqlite::Error::InvalidQuery;
+    let shape = schema::from_schema(&json!({"type":"object", "additionalProperties":false,
+        "required":["receipt_reference","issuer","amount_cents"], "properties": {
+            "receipt_reference":{"type":"string"}, "issuer":{"type":"string"}, "amount_cents":{"type":"string"}
+        }})).map_err(invalid)?;
+    let key = fields["reference"]
+        .as_str()
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let evidence = format!(
+        "mail:{}",
+        fields["message_ref"]
+            .as_str()
+            .ok_or(rusqlite::Error::InvalidQuery)?
+    );
+    if let Some(id) = tx
+        .query_row(
+            "SELECT task_id FROM task_receipt WHERE evidence=?1 LIMIT 1",
+            [&evidence],
+            |row| row.get(0),
+        )
+        .optional()?
+    {
+        // Even if two approved workflows subscribe to this event, the same receipt cannot
+        // close a second task. The next receipt message has its own evidence reference.
+        return Ok(Ok(id));
+    }
+    let match_fields = json!({"receipt_reference":key,"issuer":fields["issuer"],"amount_cents":fields["amount_cents"].to_string()});
+    let expression = syntax::parse("waiting_for.receipt_reference == fields.receipt_reference and waiting_for.issuer == fields.issuer and waiting_for.amount_cents == fields.amount_cents", &syntax::Limits::default())
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let validated = ValidatedMatch::new(expression, shape.clone(), shape, &match_fields)
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    let (id, revision) = match find_waiting(
+        tx,
+        category,
+        ("receipt_reference", key),
+        &validated,
+        OffsetDateTime::UNIX_EPOCH,
+    )? {
+        Matches::None => return Ok(Err("no_exact_match")),
+        Matches::Several => return Ok(Err("ambiguous_match")),
+        Matches::One { id, revision } => (id, revision),
+    };
+    let status = apply_state_update(
+        tx,
+        StateUpdate {
+            task_id: id.clone(),
+            expected_revision: revision,
+            target: TaskState::Done,
+            actor: Actor::Workflow,
+        },
+    )?;
+    if !matches!(status, UpdateResult::Applied { .. }) {
+        return Ok(Err("task_changed"));
+    }
+    let receipt =
+        json!({"reference":key,"paid_on":fields["paid_on"],"message_ref":fields["message_ref"]});
+    tx.execute(
+        "INSERT INTO task_receipt(task_id,evidence) VALUES (?1,?2)",
+        params![id, evidence],
+    )?;
+    tx.execute(
+        "UPDATE task SET waiting_for=NULL, evidence=json_insert(evidence,'$[#]',?2),
+               result=CASE WHEN result IS NULL THEN json_object('receipt',json(?3))
+                 WHEN json_type(result)='object' THEN json_set(result,'$.receipt',json(?3))
+                 ELSE json_object('previous',json(result),'receipt',json(?3)) END WHERE id=?1",
+        params![id, evidence, receipt.to_string()],
+    )?;
+    Ok(Ok(id))
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Matches {
     None,
@@ -32,7 +111,8 @@ pub(crate) fn find_waiting(
     while let Some(row) = rows.next()? {
         seen += 1;
         if seen > MAX_CANDIDATES {
-            return Err(rusqlite::Error::InvalidQuery);
+            // Cannot prove uniqueness without reading the rest of this bucket.
+            return Ok(Matches::Several);
         }
         let waiting: String = row.get(2)?;
         let waiting: serde_json::Value = serde_json::from_str(&waiting).map_err(|e| {

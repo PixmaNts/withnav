@@ -151,6 +151,7 @@ pub(super) async fn status(State(state): State<HostState>) -> Response {
             "set_aside": counts.set_aside,
             "dismissed": counts.dismissed,
             "invoices": counts.invoices,
+            "receipts": counts.receipts,
             "not_invoices": counts.not_invoices,
             "conflicts": counts.conflicts,
         }

@@ -144,19 +144,28 @@ impl Engine {
         source_id: &str,
         message_id: &str,
         received_at: &str,
-        invoice: Option<&crate::mail_events::Invoice>,
+        extracted: Option<&crate::mail_events::ExtractedMail>,
     ) -> Result<Extracted, EngineError> {
-        let outcome = match invoice {
+        use crate::mail_events::{self, ExtractedMail};
+        let outcome = match extracted {
             None => ExtractionOutcome::NotInvoice,
-            Some(invoice) => {
+            Some(extracted) => {
                 let reference = crate::store::mail_intake::message_ref(source_id, message_id);
-                let bytes = invoice
-                    .event(&reference, received_at)
-                    .map_err(EngineError::Invalid)?;
+                let (bytes, kind) = match extracted {
+                    ExtractedMail::Invoice(invoice) => (
+                        invoice.event(&reference, received_at),
+                        mail_events::kind_definition(),
+                    ),
+                    ExtractedMail::Receipt(receipt) => (
+                        receipt.event(&reference, received_at),
+                        mail_events::receipt_kind_definition(),
+                    ),
+                };
+                let bytes = bytes.map_err(EngineError::Invalid)?;
                 let event = crate::admission::ParsedEvent::parse(&bytes)
                     .map_err(|_| EngineError::Store("an invoice event did not parse".into()))?;
-                let kind = crate::mail_events::kind_definition().map_err(EngineError::Store)?;
-                ExtractionOutcome::Invoice {
+                let kind = kind.map_err(EngineError::Store)?;
+                ExtractionOutcome::Event {
                     event: Box::new(event),
                     kind,
                 }
@@ -176,7 +185,9 @@ impl Engine {
     /// Installs the `mail.invoice@1` kind if absent.
     pub(crate) async fn install_mail_kind(&self) -> Result<(), EngineError> {
         let kind = crate::mail_events::kind_definition().map_err(EngineError::Store)?;
-        Ok(self.store.install_mail_kind(kind).await?)
+        let receipt = crate::mail_events::receipt_kind_definition().map_err(EngineError::Store)?;
+        self.store.install_mail_kind(kind).await?;
+        Ok(self.store.install_mail_kind(receipt).await?)
     }
 
     /// The owner's view of `source_id`'s intake; `None` before its first poll.

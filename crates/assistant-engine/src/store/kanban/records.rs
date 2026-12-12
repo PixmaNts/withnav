@@ -42,6 +42,17 @@ pub(in crate::store) struct CheckedTask {
     external_text: bool,
 }
 
+impl CheckedTask {
+    pub(in crate::store) fn receipt_review(
+        &mut self,
+        reference: &serde_json::Value,
+        reason: &'static str,
+    ) {
+        self.task.source_label = Some(crate::mail_events::RECEIPT_LABEL.into());
+        self.task.data = Some(serde_json::json!({"reference": reference, "reason": reason}));
+    }
+}
+
 /// Check `input` against the rules that need no stored state: who may create what, and the
 /// fields a new task must or must not have. The caller supplies authenticated creator identity;
 /// no request body may choose it.

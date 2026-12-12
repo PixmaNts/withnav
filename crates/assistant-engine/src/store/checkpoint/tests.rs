@@ -765,6 +765,7 @@ fn node_task(id: &str, title: &str) -> NodeTask {
         linked_persona: "budget".into(),
     };
     NodeTask {
+        receipt: None,
         create: CreateTask {
             task: Task {
                 id: id.into(),

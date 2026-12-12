@@ -7,6 +7,15 @@ use crate::ports::clock::Clock;
 use crate::run::clock_ms;
 use std::sync::Arc;
 
+/// What a delegated task's lock owner starts with, before its session's id: it tells a
+/// delegation's lock from a dispatcher reservation's (a bare session id) in the task row
+/// itself, so recovery never needs another table to recognise one.
+const LOCK_PREFIX: &str = "delegation:";
+
+fn lock_owner(session_id: &str) -> String {
+    format!("{LOCK_PREFIX}{session_id}")
+}
+
 /// How a delegated turn ended, as the task records it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DelegationClose {
@@ -59,7 +68,7 @@ impl Store {
             let next = revision.checked_add(1).ok_or(rusqlite::Error::InvalidQuery)?;
             let changed = tx.execute(
                 "UPDATE task SET state='running',lock_owner=?1,lock_expiry=?2,last_lock_generation=?3,revision=?4 WHERE id=?5 AND state='todo' AND revision=?6",
-                params![session_id, expiry, stored, next, task_id, revision],
+                params![lock_owner(&session_id), expiry, stored, next, task_id, revision],
             )?;
             Ok((changed == 1).then_some(generation))
         })
@@ -78,7 +87,7 @@ impl Store {
             let revision: Option<i64> = tx
                 .query_row(
                     "SELECT revision FROM task WHERE id=?1 AND state='running' AND lock_owner=?2 AND last_lock_generation=?3",
-                    params![close.task_id, close.session_id, generation],
+                    params![close.task_id, lock_owner(&close.session_id), generation],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -114,23 +123,43 @@ impl Store {
         .await
     }
 
-    /// Fails every delegated task whose lock expired without being closed (the host stopped
-    /// during its turn), as the system: a running task nobody holds would stay running for
-    /// ever, since neither the owner nor the dispatcher moves one. A dispatcher reservation's
-    /// task is the dispatcher's recovery's, never touched here.
-    pub(crate) async fn fail_expired_delegations(
+    /// Fails, as the system, every delegated task still running: called by the engine's
+    /// exclusive owner before any delegation of its own can start, it finds only delegations a
+    /// stopped host left running, whatever their lease. Only a delegation's lock
+    /// ([`LOCK_PREFIX`]) is matched: a dispatcher's running task and every other task are left
+    /// as they are. Returns how many were failed.
+    pub(crate) async fn fail_interrupted_delegations(
         &self,
         reason: String,
-        clock: Arc<dyn Clock>,
     ) -> Result<usize, StoreError> {
         self.write(move |tx| {
-            let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
             if !may_transition(Actor::System, TaskState::Running, TaskState::Failure) {
                 return Ok(0);
             }
             tx.execute(
-                "UPDATE task SET state='failure',lock_owner=NULL,lock_expiry=NULL,result=?1,ever_terminal=1,revision=revision+1 WHERE state='running' AND kind='task' AND lock_expiry<?2 AND NOT EXISTS(SELECT 1 FROM dispatcher_reservation r WHERE r.task_id=task.id)",
-                params![serde_json::json!({"error": reason}).to_string(), now],
+                "UPDATE task SET state='failure',lock_owner=NULL,lock_expiry=NULL,result=?1,ever_terminal=1,revision=revision+1 WHERE state='running' AND kind='task' AND substr(lock_owner,1,?2)=?3",
+                params![
+                    serde_json::json!({"error": reason}).to_string(),
+                    i64::try_from(LOCK_PREFIX.len()).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                    LOCK_PREFIX
+                ],
+            )
+        })
+        .await
+    }
+
+    /// Sets task `task_id` running under `session_id`'s lock, already expired, as a dispatcher
+    /// reservation leaves it: a running task recovery of delegations must leave alone.
+    #[cfg(test)]
+    pub(crate) async fn run_as_dispatched(
+        &self,
+        task_id: String,
+        session_id: String,
+    ) -> Result<usize, StoreError> {
+        self.write(move |tx| {
+            tx.execute(
+                "UPDATE task SET state='running',lock_owner=?1,lock_expiry=1,last_lock_generation=1,revision=revision+1 WHERE id=?2 AND state='todo'",
+                params![session_id, task_id],
             )
         })
         .await

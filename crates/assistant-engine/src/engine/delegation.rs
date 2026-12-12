@@ -54,8 +54,7 @@ const INTERRUPTED: &str = "the assistant stopped before the delegated turn ended
 
 impl Engine {
     /// Creates `task` as persona `creator`'s, assigned to the persona that runs it, and starts
-    /// it under `session_id`'s lock for `lease`. Tasks of earlier delegations whose lock
-    /// expired unclosed are failed first.
+    /// it under `session_id`'s lock for `lease`.
     ///
     /// # Errors
     /// [`EngineError::Invalid`] for a field [`Engine::create_task`] refuses; nothing written.
@@ -73,9 +72,6 @@ impl Engine {
                 "a delegated task is assigned to a persona",
             )]));
         }
-        self.store
-            .fail_expired_delegations(INTERRUPTED.into(), self.clock.clone())
-            .await?;
         let created = self.create_task(creator, task, now).await?;
         let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
         let generation = self
@@ -92,6 +88,18 @@ impl Engine {
             .task(&created.item.id)?
             .ok_or_else(|| EngineError::Store("a started task could not be read back".into()))?;
         Ok(DelegatedTask { task, generation })
+    }
+
+    /// Fails every delegated task left running by a host that stopped during its turn, with a
+    /// reason saying so, and returns how many. A delegation lives only inside its host's tool
+    /// call and the engine is opened by one process at a time, so the host calls this once
+    /// it opened the engine and before it serves: no delegation of its own runs yet, and none
+    /// of a previous process can still finish. Nothing is run again.
+    pub async fn fail_interrupted_delegations(&self) -> Result<usize, EngineError> {
+        Ok(self
+            .store
+            .fail_interrupted_delegations(INTERRUPTED.into())
+            .await?)
     }
 
     /// Records `end` on the delegated task `task_id`, if `session_id` still holds its lock at
@@ -220,13 +228,12 @@ mod tests {
         assert_eq!(again, None, "a closed task is never closed twice");
     }
 
-    // Given delegated tasks blocked, failed and cancelled, an owner's own todo task assigned to
-    //   Shopper, and a delegation whose lease expired unclosed
-    // When each is closed and a new delegation starts
-    // Then each ends in its kanban state with its reason; the expired one fails; the owner's
-    //   task is untouched
+    // Given delegated tasks blocked, failed and cancelled, and an owner's own todo task
+    //   assigned to Shopper
+    // When each is closed
+    // Then each ends in its kanban state with its reason; the owner's task is untouched
     #[tokio::test]
-    async fn each_end_takes_its_kanban_transition_and_expired_ones_fail() {
+    async fn each_end_takes_its_kanban_transition() {
         let (_dir, engine) = engine();
         let owners = engine
             .create_owner_task(goal(), SystemTime::now())
@@ -276,32 +283,122 @@ mod tests {
                 assert_eq!(closed.block_reason.as_deref(), Some("allow search"));
             }
         }
-        let expired = engine
-            .start_delegated_task(
-                "coordinator",
-                goal(),
-                "old",
-                Duration::from_millis(1),
-                SystemTime::now(),
-            )
+        let untouched = engine.task(&owners.item.id).unwrap().unwrap();
+        assert_eq!(untouched, owners);
+    }
+
+    /// The engine at `path` once the one before it let go of the file.
+    async fn reopen(path: &std::path::Path) -> Engine {
+        for _ in 0..100 {
+            match Engine::open(path) {
+                Err(EngineError::InUse(_)) => tokio::time::sleep(Duration::from_millis(50)).await,
+                opened => {
+                    let engine = opened.unwrap();
+                    engine.set_personas(["coordinator", "shopper"]);
+                    return engine;
+                }
+            }
+        }
+        panic!("engine.db stayed in use");
+    }
+
+    // Given a host that stopped with one delegation within its lease and one past it still
+    //   running, an owner's todo task and a task a dispatcher left running under a bare
+    //   session id
+    // When the engine is reopened and the interrupted delegations are failed, twice
+    // Then both delegations fail, as the system, with the reason; the late close of the first
+    //   is refused; the second pass changes nothing; the owner's and the dispatcher's tasks are
+    //   untouched; a delegation started afterwards runs and closes as usual
+    #[tokio::test]
+    async fn a_restart_fails_the_delegations_it_interrupted_only() {
+        let (dir, engine) = engine();
+        let path = dir.path().join("engine.db");
+        let pending = engine
+            .create_owner_task(goal(), SystemTime::now())
+            .await
+            .unwrap();
+        let dispatched = engine
+            .create_owner_task(goal(), SystemTime::now())
+            .await
+            .unwrap();
+        let start = |session: &'static str, lease| {
+            let engine = engine.clone();
+            async move {
+                engine
+                    .start_delegated_task("coordinator", goal(), session, lease, SystemTime::now())
+                    .await
+                    .unwrap()
+            }
+        };
+        let live = start("s-live", Duration::from_secs(3600)).await;
+        let lapsed = start("s-lapsed", Duration::from_millis(1)).await;
+        engine
+            .store
+            .run_as_dispatched(dispatched.item.id.clone(), "01JDISPATCHED".into())
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
-        engine
+        engine.close();
+
+        let engine = reopen(&path).await;
+        let dispatched = engine.task(&dispatched.item.id).unwrap().unwrap();
+        assert_eq!(engine.fail_interrupted_delegations().await.unwrap(), 2);
+        for started in [&live, &lapsed] {
+            let failed = engine.task(&started.task.item.id).unwrap().unwrap();
+            assert_eq!(failed.item.state, "failure");
+            assert_eq!(failed.result, Some(json!({"error": INTERRUPTED})));
+            assert_eq!(failed.item.revision, started.task.item.revision + 1);
+        }
+        let late = engine
+            .close_delegated_task(
+                &live.task.item.id,
+                "s-live",
+                live.generation,
+                DelegationEnd::Done {
+                    answer: "late".into(),
+                    evidence: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(late, None, "a failed delegation is never closed again");
+        let revisions = |engine: &Engine| {
+            [&live, &lapsed].map(|s| engine.task(&s.task.item.id).unwrap().unwrap().item.revision)
+        };
+        let before = revisions(&engine);
+        assert_eq!(engine.fail_interrupted_delegations().await.unwrap(), 0);
+        assert_eq!(revisions(&engine), before);
+        assert_eq!(engine.task(&pending.item.id).unwrap().unwrap(), pending);
+        assert_eq!(
+            engine.task(&dispatched.item.id).unwrap().unwrap(),
+            dispatched
+        );
+        assert_eq!(dispatched.item.state, "running");
+
+        let next = engine
             .start_delegated_task(
                 "coordinator",
                 goal(),
-                "new",
+                "s-next",
                 Duration::from_secs(60),
                 SystemTime::now(),
             )
             .await
             .unwrap();
-        let failed = engine.task(&expired.task.item.id).unwrap().unwrap();
-        assert_eq!(failed.item.state, "failure");
-        assert_eq!(failed.result, Some(json!({"error": INTERRUPTED})));
-        let untouched = engine.task(&owners.item.id).unwrap().unwrap();
-        assert_eq!(untouched, owners);
+        let closed = engine
+            .close_delegated_task(
+                &next.task.item.id,
+                "s-next",
+                next.generation,
+                DelegationEnd::Done {
+                    answer: "ok".into(),
+                    evidence: vec![],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.item.state, "done");
     }
 
     // Given a delegation naming the owner as its assignee

@@ -28,6 +28,17 @@ pub async fn serve(
     // path had become in between.
     dirs.check_apart_from_withnav()?;
     let engine = Engine::open(dirs.engine_db())?;
+    // engine.db is this process's alone, and a delegation lives only inside the tool call of
+    // the host that ran it: one still running now was cut off when a previous server stopped.
+    // It is failed with that reason, never run again. Before the personas start, so no
+    // delegation of this server is running yet.
+    match engine.fail_interrupted_delegations().await {
+        Ok(0) => {}
+        Ok(failed) => eprintln!("failed {failed} delegations a previous server left running"),
+        Err(error) => {
+            tracing::error!(%error, "failing interrupted delegations at start failed; serving anyway");
+        }
+    }
     // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
     // run now. Only demonstration runs are driven, so a home without them does nothing here.
     // A run that cannot be driven is left queued for the next drain: it never keeps the owner

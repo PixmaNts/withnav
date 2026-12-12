@@ -143,7 +143,8 @@ target, running under the target conversation while the turn runs, then `done` w
 `result: {"answer"}`, `blocked` with `block_reason`, `failure` or `cancelled` with
 `result: {"error"}`; its `evidence` is `conversation:<persona>/<id>` and `tool:<name>` per tool the
 turn started. A task already on the board is never started by it; a delegation left running by a
-stopped assistant is failed at the next delegation. The tool's result is
+stopped assistant is failed when `assistant serve` next starts (`result: {"error": "the assistant
+stopped before the delegated turn ended"}`), never run again. The tool's result is
 `{"task_id", "state", "persona", "conversation_id", "model", "tools_used", "delegated_from",
 "answer"|"reason"}`, an error (`delegation_blocked`, `delegation_failed`) unless done; a missing,
 not running or self target is refused (`unknown_persona`, `not_served`, `self_delegation`) before

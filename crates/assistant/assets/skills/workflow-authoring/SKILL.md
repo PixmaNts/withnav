@@ -87,7 +87,7 @@ In a demo home, « Une tâche pour chaque facture »:
 - N0 expressions read `now` (the event's time, for example `dates.hour(now)`) and, in a workflow subscribed to exactly one kind that declares a payload (`owner.note@1`, `demo.invoice@1`), `event.payload.<field>`. N0 has no string concatenation: use `event.payload.subject` for a readable title. `subject` is built by the server for the demonstration kind only; a real event kind will not carry one.
 - Numbers are integers; keys appear once.
 
-The `agent` and MCP `tool` steps are described below. Other steps such as task update, decide, ask, native tool and schedule are refused: say so plainly, never approximate them with another action.
+The `agent`, `decide` and MCP `tool` steps are described below. Other steps such as task update, ask, native tool and schedule are refused: say so plainly, never approximate them with another action.
 
 For example, to create a task only when the note text is exactly `urgent`, replace `outputs` and `steps` in the note workflow above with these fields:
 
@@ -161,6 +161,32 @@ for example `dates.hour(now)` in an integer output. There is no `event.payload`.
 authorized MCP tool if the workflow needs data. Do not add a `task` step to a clock workflow
 or send it an owner note. Read `clock` in `workflows_read` and check the actual run with
 `runs_read` before reporting success. A missed instant is caught up once on return.
+
+## Make a bounded decision
+
+Use `decide` to select one declared branch with a configured System One model. Confirm the
+fixed question, the specific data expressions sent to the model and each branch with the owner.
+The default is `omniroute/openrouter/typesafe/jev-1.14`; an explicit model must resolve to a
+configured System One model. For example, in a workflow subscribed to `owner.note@1`:
+
+```json
+{"id":"triage","decide":{"question":"Does the supplied text require prompt attention?",
+  "arguments":{"text":"event.payload.text"},
+  "answers":{"yes":[{"id":"urgent","output":{"outcome":"'yes'"}}],
+             "no":[{"id":"routine","output":{"outcome":"'no'"}}],
+             "unsure":[{"id":"uncertain","output":{"outcome":"'unsure'"}}]}}}
+```
+
+Declare `outcome` as a string in the workflow's `outputs`. An explicit `model` is a sibling of
+`decide`, not inside it. `arguments` maps up to eight names to scalar N0 expressions; only their
+evaluated JSON values are sent as data, separately from the fixed question. Keep unrelated note
+fields out. `unsure` is required: it is a choice made by the model, not a confidence threshold.
+The owner decides what happens in that branch. A later step may read `triage.decision`.
+
+Explain before proposing that each execution calls a model and may incur charges. The assistant
+does not currently know the provider's actual price or calculate a cost budget. Token counts may
+be unavailable, including a reported zero or an invalid response. A committed decision is reused
+after restart; an interrupted call before its checkpoint may be repeated and billed again.
 
 ## Ask the workflow's persona for one answer
 

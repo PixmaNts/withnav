@@ -170,6 +170,13 @@ A workflow item: `id`, `state` (`enabled`, `disabled`, `invalid`), `mode`, `acti
 the definition's nested blocks: a `trigger` node (id `event`), one node per step named by its
 executor, and edges labelled with the branch they follow.
 
+For a committed `decide` node, a run path item may include `decision`, the selected branch name
+validated against that run's pinned definition, and `usage` with known `input_tokens` and
+`output_tokens`. Unknown counts are omitted or null; they must not be read as zero. A failed
+decision has no `decision`; its usage is available only when the model client returned it. The
+run path never includes the projected inputs or free-form model response. These counts are not
+a calculated monetary cost.
+
 For `clock.once@1`, both list and detail include `clock` with `at` (the approved RFC 3339
 timestamp, including its original offset) and `state`. `scheduled` means the instant is ahead;
 `due` means it has passed without a run yet, including during catch-up or while the workflow

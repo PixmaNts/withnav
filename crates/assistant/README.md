@@ -169,6 +169,14 @@ can act even if its response is unusable. If the outcome is uncertain, the engin
 and opens an incident rather than sending the call again. See the
 [MCP step contract](assets/skills/workflow-authoring/SKILL.md#call-an-mcp-tool).
 
+An approved `decide` step asks a configured System One model a fixed question and follows one of
+its declared branches, including `unsure`. The workflow selects which scalar data expressions
+to send; it does not send the entire event or a persona conversation. `unsure` is a model choice,
+not a locally applied confidence threshold. The run can show the recorded branch and available
+token counts. Price and actual cost are not calculated; unavailable token counts remain unknown.
+An interrupted call before checkpointing can be repeated and billed again. See the
+[decision example](assets/skills/workflow-authoring/SKILL.md#make-a-bounded-decision).
+
 An `agent` step asks the workflow's own persona for one bounded text answer. It uses that
 persona's role and model, but no tools, remembered facts or existing conversation. The model
 receives the approved goal and the values selected by the step's argument expressions. No new

@@ -8,6 +8,8 @@ export const objectValue = (value: unknown): ObjectValue | undefined =>
 /** The blocks a step branches into, by branch name, in the order the engine draws them. */
 function armsOf(step: ObjectValue): [string, unknown][] {
   if ("if" in step) return [["then", step.then], ["else", step.else]]
+  const loop = objectValue(step.loop)
+  if (loop) return [["each", loop.do]]
   const ask = objectValue(step.ask)
   const find = objectValue(step.find_tasks)
   const arms = [objectValue(objectValue(step.decide)?.answers), objectValue(ask?.on_answer)].flatMap((branches) => Object.entries(branches ?? {}))

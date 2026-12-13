@@ -13,7 +13,7 @@ import {
   type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
-import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS } from "./cards"
+import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, LOOP_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS } from "./cards"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import "./workflows.css"
@@ -416,7 +416,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
               : detail.status === "loading" ? "Lecture de l’exécution…"
                 : !run ? "Le moteur n’a plus cette exécution."
                   : <>{!trace && <>Ce chemin ne peut pas être affiché sur le canevas de la version active. </>}
-                    {run.path.length ? <>Chemin : <code>{run.path.map((s) => s.node_id).join(" › ")}{run.truncated && " › …"}</code></> : "Aucune étape enregistrée."}</>}
+                    {run.path.length ? <>Chemin : <code>{run.path.map((s) => `${s.node_id}${s.iteration > 0 ? ` (tour ${s.iteration})` : ""}`).join(" › ")}{run.truncated && " › …"}</code></> : "Aucune étape enregistrée."}</>}
           </div>}
         </div>
       </article>
@@ -540,6 +540,14 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
                 <Facts rows={[["Condition", <code className="font-mono">{step.if}</code>]]} />
                 <p className="m-0 text-muted-foreground">Vraie : la branche « si vrai » s’exécute. Fausse : la branche « sinon ». Si la condition ne peut pas être évaluée, l’exécution échoue ; elle ne compte pas comme fausse.</p>
               </>
+              : node.kind === "loop" && step?.loop && typeof step.loop === "object" ? (() => {
+                const loop = step.loop as Record<string, unknown>
+                const body = Array.isArray(loop.do) ? loop.do : []
+                return <div data-section="loop-settings" className="flex flex-col gap-2">
+                  <Facts rows={[["Parcourt", <code className="font-mono">{String(loop.over ?? "—")}</code>], ["Maximum", `${String(loop.max ?? "—")} éléments`], ["Élément courant", <code className="font-mono">{String(loop.as ?? "—")}</code>], ["Corps", `${body.length} ${body.length === 1 ? "étape" : "étapes"}`]]} />
+                  <p className="m-0 text-muted-foreground">{LOOP_LIMITS}</p>
+                </div>
+              })()
               : creation ? <>
                 <Facts rows={[
                   ["Destinataire", creation.assignee === "owner" ? "Vous" : String(creation.assignee ?? "—")],
@@ -667,9 +675,10 @@ function Run({ run, workflow }: { run: RunDetail; workflow: WorkflowDetail }) {
       </p>
       <Part title="Chemin">
         <ol className="m-0 flex list-none flex-col gap-0.5 p-0">
-          {run.path.map((s) => {
-            const taken = kinds.get(s.node_id) === "if" ? takenBranch(trace, s.node_id) : undefined
-            return <li key={`${s.node_id}-${s.iteration}`}><code className="font-mono">{s.node_id}</code>{s.iteration > 0 && <> (tour {s.iteration})</>}
+           {run.path.map((s, index) => {
+             const taken = kinds.get(s.node_id) === "if" ? takenBranch(trace, s.node_id) : undefined
+             const repeated = run.path.filter((entry) => entry.node_id === s.node_id).length > 1
+             return <li key={`${s.node_id}-${s.iteration}-${index}`} data-path-node={s.node_id} data-iteration={s.iteration}><code className="font-mono">{s.node_id}</code>{(repeated || s.iteration > 0) && <> (itération {s.iteration + 1})</>}
               {taken && <span data-branch-taken={taken}> · {branchWords("if", taken)}</span>}
               {trace && kinds.get(s.node_id) === "agent" && <span data-agent-answered> · réponse enregistrée</span>}
               {s.duration_ms !== undefined && <span className="text-muted-foreground"> · {s.duration_ms} ms</span>}</li>

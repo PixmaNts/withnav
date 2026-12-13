@@ -133,6 +133,46 @@ function ClockRequest({ card }: { card: EngineCard }) {
 /** What a start on the owner's completion of one task does and does not do; shown before activation and on the workflow. */
 export const OWNER_DONE_LIMITS = "Une seule exécution, quand vous faites passer cette tâche de « À faire » à « Fait », par le bouton Terminer ou en déplaçant sa carte, depuis cette révision. Toute modification de la tâche avant cela rend la règle caduque, et la rouvrir ne la réarme pas. Si le workflow est désactivé ou son persona en pause au moment où vous la terminez, l’occasion est perdue : elle n’est pas rattrapée. Il n’y a pas de commande pour annuler cette attente. Ce déclencheur ne transmet pas le contenu de la tâche et ne donne aucun droit de la lire."
 
+export const LOOP_LIMITS = "Une seule boucle par workflow, avec un corps exécuté séquentiellement. Le nombre d’itérations ne dépasse jamais la limite indiquée. Après la boucle, les résultats du corps sont disponibles sous forme de listes ordonnées. Chaque étape de création de tâche dans le corps crée une tâche pour chaque élément parcouru."
+
+function LoopRequest({ card }: { card: EngineCard }) {
+  if (!card.change) return null
+  let definition: unknown
+  try { definition = JSON.parse(card.change.definition) } catch { return null }
+  if (!definition || typeof definition !== "object") return null
+  const loops: { id: string; loop: Record<string, unknown> }[] = []
+  const visit = (block: unknown) => {
+    if (!Array.isArray(block)) return
+    for (const raw of block) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue
+      const step = raw as Record<string, unknown>
+      if (step.loop && typeof step.loop === "object" && !Array.isArray(step.loop)) loops.push({ id: String(step.id ?? ""), loop: step.loop as Record<string, unknown> })
+      visit(step.then); visit(step.else)
+      const loop = step.loop && typeof step.loop === "object" ? step.loop as Record<string, unknown> : undefined
+      if (loop) visit(loop.do)
+    }
+  }
+  visit((definition as Record<string, unknown>).steps)
+  if (!loops.length) return null
+  if (loops.length !== 1) return <p data-loop-check="unreadable" className="m-0 text-meta text-destructive">Boucle illisible : cette page ne peut pas vérifier les limites de chaque boucle, ni activer cette carte.</p>
+  const { id, loop } = loops[0]
+  const body = Array.isArray(loop.do) ? loop.do : null
+  if (typeof loop.over !== "string" || !Number.isSafeInteger(loop.max) || typeof loop.as !== "string" || !body?.length) {
+    return <p data-loop-check="unreadable" className="m-0 text-meta text-destructive">Boucle illisible : cette page ne peut pas vérifier ses limites, ni activer cette carte.</p>
+  }
+  return <section data-section="card-loop" aria-label="Boucle sur une liste" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
+    <p className="m-0 font-medium">Boucle sur une liste</p>
+    <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
+      <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono">{id}</dd>
+      <dt className="text-muted-foreground">Parcourt</dt><dd className="m-0"><code className="font-mono">{loop.over}</code></dd>
+      <dt className="text-muted-foreground">Maximum</dt><dd className="m-0">{String(loop.max)} éléments</dd>
+      <dt className="text-muted-foreground">Élément courant</dt><dd className="m-0"><code className="font-mono">{loop.as}</code></dd>
+      <dt className="text-muted-foreground">Corps</dt><dd className="m-0">{body.length} {body.length === 1 ? "étape" : "étapes"}</dd>
+    </dl>
+    <p className="m-0 text-meta text-muted-foreground">{LOOP_LIMITS}</p>
+  </section>
+}
+
 /** The task link of a workflow started on its completion: its exact id, opening the task where the owner reads it. */
 export function OwnerDoneTask({ task, revision }: { task: string; revision: number }) {
   return <>
@@ -218,6 +258,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <ClockRequest card={card} />
           <OwnerDoneRequest card={card} />
           <WebhookRequest card={card} />
+          <LoopRequest card={card} />
           <ToolRequest card={card} />
           <AgentRequest card={card} />
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>

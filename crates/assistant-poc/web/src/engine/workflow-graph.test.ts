@@ -34,6 +34,13 @@ describe("workflow canvas graph", () => {
     expect(moved.height).toBeGreaterThan(600 + 135)
     expect(moved.wires.map(({ edge }) => edge)).toEqual(baseline.wires.map(({ edge }) => edge))
   })
+  it("keeps loop body steps nested and indented in definition navigation", () => {
+    const steps = definitionSteps({ steps: [{ id: "each", loop: { over: "items", max: 3, as: "item", do: [
+      { id: "create", task: { create: { title: "item" } } },
+    ] } }] })
+    expect(steps.get("create")?.task).toBeDefined()
+    expect(layoutGraph({ nodes: [{ id: "each", kind: "loop", label: "repeat" }, { id: "create", kind: "task", label: "create" }], edges: [{ from: "each", to: "create", label: "each" }] }, steps).nodes.map((node) => node.id)).toEqual(["each", "create"])
+  })
   it("routes branches to their real targets and keeps a join after all predecessors", () => {
     const definition = { steps: [{ id: "choice", decide: { answers: { yes: [{ id: "write", output: { matched: "True" } }], no: [], unsure: [], stop: [] } } }] }
     const steps = definitionSteps(definition)
@@ -54,5 +61,12 @@ describe("workflow canvas graph", () => {
     expect(runTrace(graph, w, { ...run, definition_version: 1 })).toBeUndefined()
     expect(runTrace(graph, w, { ...run, path: [] })?.reached).toEqual(new Set(["event"]))
     expect(runTrace(graph, w, { ...run, path: [], event_kind: undefined })?.reached.size).toBe(0)
+  })
+  it("retains iteration indexes in repeated loop checkpoints", () => {
+    const loopGraph: WorkflowGraph = { nodes: [{ id: "each", kind: "loop", label: "repeat" }, { id: "created", kind: "task", label: "create" }], edges: [{ from: "each", to: "created", label: "each" }] }
+    const workflow: WorkflowDetail = { ...w, graph: loopGraph }
+    const trace = runTrace(loopGraph, workflow, { ...run, path: [{ node_id: "each", iteration: 0 }, { node_id: "created", iteration: 0 }, { node_id: "created", iteration: 1 }] })!
+    expect([...trace.reached]).toEqual(["each", "created"])
+    expect(trace.wires).toContain(loopGraph.edges[0])
   })
 })

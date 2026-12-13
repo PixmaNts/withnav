@@ -106,6 +106,7 @@
 .wf-wires path { fill: none; stroke: var(--muted-foreground); stroke-width: 1.25; }
 .wf-wires path[data-trace='taken'] { stroke: var(--wn-ac); stroke-width: 2.4; }
 .wf-wires path[data-trace='off'] { opacity: .5; stroke-dasharray: 4 4; }
+.wf-wires path[data-loop-edge='iteration'] { stroke-dasharray: 5 3; }
 
 .wf-node {
   position: absolute;

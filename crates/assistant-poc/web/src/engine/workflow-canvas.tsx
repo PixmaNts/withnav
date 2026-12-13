@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react"
-import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, RobotIcon, WarningCircleIcon } from "@phosphor-icons/react"
+import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, RobotIcon, WarningCircleIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
 import type { GraphNode, RunDetail } from "./api"
@@ -12,6 +12,7 @@ const KINDS = new Map([
   ["agent", { label: "Persona", icon: RobotIcon, tone: "text-accent-text", idle: "Demande une réponse au persona" }],
   ["tool", { label: "Outil MCP", icon: PlugsConnectedIcon, tone: "text-info", idle: "Appelle un outil MCP" }],
   ["if", { label: "Condition", icon: ArrowsSplitIcon, tone: "text-accent-text", idle: "Choisit une suite" }],
+  ["loop", { label: "Boucle", icon: ArrowCounterClockwiseIcon, tone: "text-info", idle: "Répète pour chaque élément" }],
   ["decide", { label: "Décider", icon: DiamondIcon, tone: "text-accent-text", idle: "Choisit une branche" }],
   ["ask", { label: "Vous demander", icon: QuestionIcon, tone: "text-warn", idle: "Attend votre réponse" }],
   ["find_tasks", { label: "Chercher", icon: MagnifyingGlassIcon, tone: "text-sub", idle: "Cherche des tâches" }],
@@ -36,6 +37,11 @@ export function nodeDescription(node: GraphNode, step: ObjectValue | undefined) 
   if (node.kind === "trigger" && node.label.startsWith("kanban.owner_done@1")) return "Tâche : une seule exécution quand vous la terminez"
   if (node.kind === "trigger") return node.label.startsWith("clock.once@1") ? "Horloge : une seule exécution à cet instant"
     : node.label ? "Événement auquel le workflow est abonné" : "Ne démarre pas sur un événement"
+  if (node.kind === "loop") {
+    const loop = objectValue(step?.loop)
+    const count = Array.isArray(loop?.do) ? loop.do.length : 0
+    return `Pour chaque élément de ${String(loop?.over ?? "?")}, répète ${count} ${count === 1 ? "étape" : "étapes"} (maximum ${String(loop?.max ?? "?")})`
+  }
   const question = objectValue(step?.[node.kind])?.question
   return typeof question === "string" ? question : node.label
 }
@@ -185,7 +191,7 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
       <div aria-label={`Graphe de ${id}`} className="wf-world" style={{ width, height, transform: `scale(${zoom})` }}>
         <svg aria-hidden className="wf-wires" width={width} height={height}>
           {wires.map(({ edge, d }, i) => <path key={i} d={d} data-edge-from={edge.from} data-edge-to={edge.to}
-            data-edge-label={edge.label} data-trace={trace?.wires.has(edge) ? "taken" : trace ? "off" : undefined} />)}
+            data-edge-label={edge.label} data-loop-edge={edge.label === "each" ? "iteration" : undefined} data-trace={trace?.wires.has(edge) ? "taken" : trace ? "off" : undefined} />)}
         </svg>
         {nodes.map((node) => {
           const kind = kindOf(node.kind)

@@ -616,13 +616,14 @@ function DecisionFacts({ step, decision, branches, run }: { step?: ObjectValue; 
   const validInputs = rawInputs === undefined || (objectValue(rawInputs) !== undefined && Object.values(objectValue(rawInputs)!).every((value) => typeof value === "string"))
   const paths = validInputs ? Object.entries(objectValue(rawInputs) ?? {}).map(([name, expression]) => `${name} ← ${expression as string}`) : []
   const model = decision?.model
+  const decisionModel = step?.model
   const question = decision?.question
   const usable = !!decision && validInputs && typeof question === "string" && question.trim() !== ""
     && !!branches && Object.keys(branches).length >= 2 && Object.keys(branches).every((key) => /^[a-z][a-z0-9_-]*$/.test(key))
   const selected = step ? recordedDecision(run, step.id as string, branches) : undefined
   return <div data-section="decision-settings" className="flex flex-col gap-2">
     {!usable ? <p role="alert" className="m-0 text-destructive">Réglage de décision incomplet ou illisible : impossible de décrire cette décision sans risque de tromper.</p> : <>
-      <Facts rows={[["Modèle", typeof model === "string" && model.trim() ? <code className="font-mono">{model}</code> : "Modèle par défaut du moteur (nom non exposé ici)"], ["Question", <span>{question as string}</span>]]} />
+      <Facts rows={[["Modèle", typeof decisionModel === "string" && decisionModel.trim() ? <code className="font-mono">{decisionModel}</code> : "Modèle par défaut du moteur"], ["Question", <span>{question as string}</span>]]} />
       <Part title="Informations explicitement transmises">
         {paths.length ? <ul className="m-0 list-disc pl-5">{paths.map((path, i) => <li key={`${path}-${i}`}><code className="font-mono">{path}</code></li>)}</ul> : <p className="m-0 text-muted-foreground">Aucune expression sélectionnée.</p>}
       </Part>

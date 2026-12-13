@@ -2,7 +2,7 @@
 import { createRef } from "react"
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, rightsCheck, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { activatable, decisions, rightsCheck, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
 import { answerAndDescribe, CardView } from "./cards"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
@@ -23,6 +23,13 @@ const definition = {
     { id: "reference", output: { reference: "event.payload.reference" } },
   ],
 }
+const decideDefinition = (model: string | undefined, args: unknown = { text: "event.payload.text" }) => ({
+  ...definition,
+  steps: [{ id: "choose", ...(model ? { model } : {}), decide: { question: "Which category?", ...(args !== null ? { arguments: args } : {}), answers: {
+    keep: [{ id: "nested", ...(model ? { model } : {}), decide: { question: "Keep which item?", answers: { yes: [], no: [], unsure: [] } } }],
+    skip: [], unsure: [],
+  } } }],
+})
 const RIGHTS = ["mcp:fixture/lookup", "mcp:fixture/notify"]
 const cardWith = (added: string[], extra: { removed?: string[]; request?: string[]; definition?: unknown } = {}): EngineCard => {
   const delta = { added, removed: extra.removed ?? [] }
@@ -87,6 +94,51 @@ describe("a change card asking for MCP calls", () => {
     expect(screen.getByText("Droits demandés : ajoute mcp:fixture/lookup, mcp:fixture/notify")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Activer fixture-note version 1" }))
     expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-mcp" }), "approve")
+  })
+
+  it("shows explicit and normalized default decision models, declared data, branches and cost limits", () => {
+    const explicit = cardWith([], { definition: decideDefinition("vendor/other-model") })
+    const answer = vi.fn(async () => {})
+    const { container, rerender } = render(<CardView card={explicit} onAnswer={answer} />)
+    const section = container.querySelector<HTMLElement>('[data-section="card-decision"]')!
+    expect(section.textContent).toContain("vendor/other-model")
+    expect(section.textContent).toContain("text = event.payload.text")
+    expect(section.textContent).toContain("keep · skip · unsure")
+    expect(section.textContent).toContain("choix explicite du modèle")
+    expect(section.textContent).toContain("prix, le coût réel et tout budget financier sont indisponibles")
+    expect(section.querySelectorAll("[data-decision-step]")).toHaveLength(2)
+    expect(activatable(explicit)).toBe(true)
+    expect(decisions(JSON.stringify(decideDefinition(undefined)))?.[0]).toMatchObject({ model: "omniroute/openrouter/typesafe/jev-1.14", defaultModel: true })
+    const normalizedDefault = decideDefinition("omniroute/openrouter/typesafe/jev-1.14")
+    rerender(<CardView card={cardWith([], { definition: normalizedDefault })} onAnswer={answer} />)
+    expect(container.querySelector('[data-decision-model]')?.textContent).toContain("modèle par défaut")
+  })
+
+  it.each([
+    ["malformed arguments", { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: [], answers: { yes: [], no: [], unsure: [] } } }] }],
+    ["malformed branches", { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: {}, answers: { yes: [], no: [] } } }] }],
+  ])("blocks approval for %s", (_, invalidDefinition) => {
+    const card = cardWith([], { definition: invalidDefinition })
+    const { container } = render(<CardView card={card} onAnswer={async () => {}} />)
+    expect(activatable(card)).toBe(false)
+    expect(container.querySelector('[data-decision-check="unreadable"]')).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
+  })
+
+  it("renders decision cards as a responsive single-column detail list", () => {
+    const { container } = render(<CardView card={cardWith([], { definition: decideDefinition("vendor/model") })} onAnswer={async () => {}} />)
+    const section = container.querySelector('[data-section="card-decision"]')!
+    expect(section.className).toContain("flex-col")
+    expect(section.querySelector("dl")?.className).toContain("minmax(0,1fr)")
+  })
+
+  it("treats omitted arguments as no projected data and uses the normalized default model", () => {
+    const card = cardWith([], { definition: { ...decideDefinition("omniroute/openrouter/typesafe/jev-1.14"), steps: [{ id: "choose", decide: { question: "Q?", answers: { yes: [], no: [], unsure: [] } } }] } })
+    const { container } = render(<CardView card={card} onAnswer={async () => {}} />)
+    const section = container.querySelector<HTMLElement>('[data-section="card-decision"]')!
+    expect(section.textContent).toContain("aucun argument déclaré")
+    expect(section.textContent).toContain("modèle par défaut")
+    expect(activatable(card)).toBe(true)
   })
 
   it("says why a mismatched card cannot be approved and offers no Activer", () => {

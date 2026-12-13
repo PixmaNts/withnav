@@ -122,6 +122,7 @@ export class EngineError extends Error {
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
+const objectValue = (v: unknown): Record<string, unknown> | undefined => isObject(v) ? v : undefined
 const str = (v: unknown) => (typeof v === "string" ? v : undefined)
 
 async function problemCode(response: Response): Promise<string | null> {
@@ -444,6 +445,7 @@ export function mcpCalls(definition: string): { persona?: string; calls: McpCall
  * `arguments` are the only data sent beside the fixed goal; the limits are ceilings, not a total cost.
  */
 export type AgentAsk = { step: string; goal: string; arguments: [string, string][]; maxOutputTokens: number; timeoutS: number }
+export type DecisionSpec = { step: string; model: string; defaultModel: boolean; question: string; arguments: [string, string][]; branches: string[] }
 
 /** An `agent` step as what it asks, or null when it is not in the one-turn, tool-free shape the engine runs. */
 export function agentAsk(step: unknown): AgentAsk | null {
@@ -489,6 +491,55 @@ export function agentAsks(definition: string): { persona?: string; asks: AgentAs
   return { persona: str(parsed.persona), asks }
 }
 
+const DEFAULT_DECISION_MODEL = "omniroute/openrouter/typesafe/jev-1.14"
+const DECISION_BRANCH = /^[a-z][a-z0-9_]*$/
+const DECISION_INPUT = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/
+
+/** All decision nodes, including nested branches; null means the approval cannot explain them safely. */
+export function decisions(definition: string): DecisionSpec[] | null {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return null }
+  if (!isObject(parsed) || !Array.isArray(parsed.steps)) return null
+  const fillDefaults = (block: unknown) => {
+    if (!Array.isArray(block)) return
+    for (const raw of block) {
+      if (!isObject(raw)) continue
+      const decide = objectValue(raw.decide)
+      const arms = [raw.then, raw.else, ...Object.values(decide?.answers ?? {}), ...Object.values(objectValue(raw.ask)?.on_answer ?? {}), objectValue(raw.ask)?.on_refused,
+        objectValue(raw.loop)?.do, objectValue(raw.find_tasks)?.none, objectValue(raw.find_tasks)?.one, objectValue(raw.find_tasks)?.several]
+      for (const arm of arms) fillDefaults(arm)
+    }
+  }
+  fillDefaults(parsed.steps)
+  const found: DecisionSpec[] = []
+  let malformed = false
+  const visit = (block: unknown) => {
+    if (!Array.isArray(block)) return
+    for (const raw of block) {
+      if (!isObject(raw)) { malformed = true; continue }
+      const decide = isObject(raw.decide) ? raw.decide : undefined
+      if ("decide" in raw) {
+        const answers = decide && isObject(decide.answers) ? decide.answers : undefined
+        const question = decide?.question
+        const model = raw.model === undefined ? DEFAULT_DECISION_MODEL : raw.model
+        const args = decide?.arguments
+        const branches = answers ? Object.keys(answers) : []
+        const validArguments = (args === undefined || isObject(args)) && Object.entries(objectValue(args) ?? {}).every(([name, expression]) => /^[a-z][a-z0-9_]{0,31}$/.test(name) && typeof expression === "string" && DECISION_INPUT.test(expression))
+        const hasArguments = args === undefined || (isObject(args) && Object.keys(args).length > 0)
+        if (!decide || typeof raw.id !== "string" || !raw.id || typeof question !== "string" || !question.trim()
+          || typeof model !== "string" || !model.trim() || !answers || branches.length < 2
+          || !branches.includes("unsure") || branches.some((name) => !DECISION_BRANCH.test(name)) || !validArguments || !hasArguments) malformed = true
+        else found.push({ step: raw.id, model, defaultModel: model === DEFAULT_DECISION_MODEL, question, arguments: Object.entries(objectValue(args) ?? {}).map(([name, expression]) => [name, expression as string]), branches })
+      }
+      const arms = [raw.then, raw.else, ...Object.values(decide?.answers ?? {}), ...Object.values(objectValue(raw.ask)?.on_answer ?? {}), objectValue(raw.ask)?.on_refused,
+        objectValue(raw.loop)?.do, objectValue(raw.find_tasks)?.none, objectValue(raw.find_tasks)?.one, objectValue(raw.find_tasks)?.several]
+      for (const arm of arms) if (arm !== undefined) visit(arm)
+    }
+  }
+  visit(parsed.steps)
+  return malformed ? null : found
+}
+
 /** The right one MCP call asks for, as the card's `rights_delta` writes it. */
 export const mcpRight = (call: Pick<McpCall, "server" | "name">) => `mcp:${call.server}/${call.name}`
 
@@ -528,7 +579,7 @@ export function rightsCheck(c: EngineCard): RightsCheck {
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
   && c.change.base_version === undefined && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && clockAt(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
+  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && clockAt(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
 
 /** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */
 export function agentsReadable(c: EngineCard) {

@@ -3,7 +3,7 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, clockAt, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type AgentAsk, type CardChoice, type EngineCard, type McpCall } from "./api"
+import { EngineError, activatable, agentAsks, decisions, clockAt, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type AgentAsk, type CardChoice, type EngineCard, type McpCall } from "./api"
 import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
 
@@ -93,6 +93,42 @@ export function AgentAskFacts({ ask }: { ask: AgentAsk }) {
 
 /** What a persona step does and does not get, and what it may cost. */
 export const AGENT_LIMITS = "Le persona répond en un seul tour, avec son rôle et le modèle configuré pour lui au moment de l’exécution. Il ne reçoit ni outil, ni historique de vos conversations, ni faits mémorisés : seulement l’objectif et les données ci-dessus. Aucune conversation n’est créée. Les plafonds bornent la longueur de la réponse et la durée, pas le coût total : chaque appel au modèle peut être facturé par le fournisseur, et un appel interrompu avant l’enregistrement de la réponse peut être refait."
+
+export const DECIDE_LIMITS = "« unsure » est un choix explicite du modèle, pas un score de confiance ni un seuil automatique. L’appel au modèle peut être facturé. Le prix, le coût réel et tout budget financier sont indisponibles ici ; choisir le modèle ne fixe pas de budget."
+
+function DecisionRequest({ card }: { card: EngineCard }) {
+  if (!card.change) return null
+  const parsed = decisions(card.change.definition)
+  const hasDecision = (() => {
+    try {
+      const root: unknown = JSON.parse(card.change!.definition)
+      const scan = (items: unknown): boolean => Array.isArray(items) && items.some((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return false
+        const step = item as Record<string, unknown>
+        const decide = step.decide && typeof step.decide === "object" ? step.decide as Record<string, unknown> : undefined
+        const answers = decide?.answers && typeof decide.answers === "object" ? Object.values(decide.answers) : []
+        return "decide" in step || scan(step.then) || scan(step.else) || answers.some(scan)
+      })
+      return !!root && typeof root === "object" && scan((root as Record<string, unknown>).steps)
+    } catch { return false }
+  })()
+  if (!hasDecision) return null
+  if (!parsed) return <p role="alert" data-decision-check="unreadable" className="m-0 text-meta text-destructive">Décision illisible : cette page ne peut pas vérifier son modèle, sa question, ses données ou ses branches. Cette carte ne peut pas être activée.</p>
+  if (!parsed.length) return null
+  return <section data-section="card-decision" aria-label="Décision du modèle" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <p className="m-0 font-medium">Décision du modèle</p>
+    <ul className="m-0 flex list-none flex-col gap-3 p-0">{parsed.map((decision) => <li key={decision.step} data-decision-step={decision.step} className="border-t pt-2 first:border-t-0 first:pt-0">
+      <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-meta">
+        <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{decision.step}</dd>
+        <dt className="text-muted-foreground">Modèle</dt><dd data-decision-model className="m-0 font-mono [overflow-wrap:anywhere]">{decision.defaultModel ? `${decision.model} (modèle par défaut)` : decision.model}</dd>
+        <dt className="text-muted-foreground">Question fixe</dt><dd className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{decision.question}</dd>
+        <dt className="text-muted-foreground">Données envoyées</dt><dd data-decision-arguments className="m-0 [overflow-wrap:anywhere]">{decision.arguments.length ? decision.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucune (aucun argument déclaré)"}</dd>
+        <dt className="text-muted-foreground">Branches possibles</dt><dd data-decision-branches className="m-0 [overflow-wrap:anywhere]">{decision.branches.join(" · ")}</dd>
+      </dl>
+    </li>)}</ul>
+    <p className="m-0 text-meta text-muted-foreground">{DECIDE_LIMITS}</p>
+  </section>
+}
 
 /** What a one-time clock start does and does not do; shown before activation and on the workflow. */
 export const CLOCK_LIMITS = "Une seule exécution à l’heure indiquée. Si l’assistant est arrêté à cette heure, le workflow démarre une seule fois à son retour. Pas de récurrence. Une fois activée, cette planification ne s’annule pas. Une pause du persona ou une désactivation du workflow reporte le départ sans l’annuler. L’échéance doit être fixée dans les 366 prochains jours."
@@ -259,6 +295,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <OwnerDoneRequest card={card} />
           <WebhookRequest card={card} />
           <LoopRequest card={card} />
+          <DecisionRequest card={card} />
           <ToolRequest card={card} />
           <AgentRequest card={card} />
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>

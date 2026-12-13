@@ -117,6 +117,130 @@ fn admitted(outcome: WebhookEvent) -> i64 {
     }
 }
 
+// A test-only control row is ignored by admission and the real webhook worker's claim. This
+// characterizes the absence of a connected pause barrier, not a delivered pause feature.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn synthetic_pause_control_is_ignored_by_webhook_admission_and_claim() {
+    let (_dir, clock, engine) = approved_home(&wake_workflow("relance", 1)).await;
+    engine.store.execute_batch_for_test(
+        "CREATE TABLE candidate_pause (workflow_id TEXT PRIMARY KEY, paused INTEGER NOT NULL CHECK(paused IN (0,1))) STRICT;
+         INSERT INTO candidate_pause VALUES ('relance', 1);".into(),
+    ).await;
+    let body = event("e-1", "2026-12-09T09:00:00Z");
+    let id = admitted(send(&engine, VERIFIER, &body).await);
+    assert_eq!(
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM event"),
+        "1"
+    );
+    let runs = runs_of(&engine, "relance");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "queued");
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM run r JOIN workflow w ON w.id=r.workflow_id WHERE r.workflow_id='relance' AND r.definition_version IS NOT NULL AND r.definition_version=w.active_version"
+        ),
+        "1"
+    );
+    assert_eq!(
+        send(&engine, VERIFIER, &body).await,
+        WebhookEvent::Duplicate { admission_id: id }
+    );
+    assert_eq!(
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM event"),
+        "1"
+    );
+    assert_eq!(runs_of(&engine, "relance"), runs);
+
+    let run_id = runs[0].0.clone();
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = stopped.clone();
+    let hook = move |id: &str, step: &str| {
+        assert_eq!(id, run_id);
+        assert_eq!(step, "stamp");
+        observed.store(true, std::sync::atomic::Ordering::SeqCst);
+        false
+    };
+    assert_eq!(
+        crate::workers::drive::drain(
+            &engine.store,
+            Arc::new(clock),
+            engine.ports(),
+            &crate::workers::drive::WEBHOOK_SOURCES,
+            None,
+            Some(&hook),
+        )
+        .await
+        .unwrap(),
+        0
+    );
+    assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(paused AS TEXT) FROM candidate_pause WHERE workflow_id='relance'"
+        ),
+        "1"
+    );
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM run WHERE workflow_id='relance' AND state='running' AND claim_owner='engine-driver' AND claim_generation>0 AND claim_expiry IS NOT NULL AND next_node='stamp'"
+        ),
+        "1"
+    );
+}
+
+// A persona paused in a separate temporary home has an existing, distinct admission behavior.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paused_persona_webhook_admission_remains_held_without_version() {
+    let (_dir, clock, engine) = approved_home(&wake_workflow("relance", 1)).await;
+    engine
+        .store
+        .execute_batch_for_test("UPDATE persona SET state='paused' WHERE id='budget';".into())
+        .await;
+    assert_eq!(
+        text(&engine, "SELECT state FROM persona WHERE id='budget'"),
+        "paused"
+    );
+    admitted(send(&engine, VERIFIER, &event("e-1", "2026-12-09T09:00:00Z")).await);
+    assert_eq!(
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM event"),
+        "1"
+    );
+    let runs = runs_of(&engine, "relance");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "held");
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM run WHERE workflow_id='relance' AND state='held' AND definition_version IS NULL AND claim_owner IS NULL"
+        ),
+        "1"
+    );
+    assert_eq!(
+        crate::workers::drive::drain(
+            &engine.store,
+            Arc::new(clock),
+            engine.ports(),
+            &crate::workers::drive::WEBHOOK_SOURCES,
+            None,
+            None,
+        )
+        .await
+        .unwrap(),
+        0
+    );
+    assert_eq!(runs_of(&engine, "relance"), runs);
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM run WHERE workflow_id='relance' AND state='held' AND definition_version IS NULL AND claim_owner IS NULL"
+        ),
+        "1"
+    );
+}
+
 // Given a home where no webhook source was ever provisioned
 // When a workflow subscribing to webhook.wake@1 is proposed and an event is sent
 // Then the proposal is refused (the kind is not approved) and the event is unauthorized, with

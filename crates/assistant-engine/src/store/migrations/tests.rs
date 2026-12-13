@@ -1,6 +1,8 @@
 use super::*;
 use crate::store::{Store, StoreError, open_writer};
 
+mod pause_candidate_tests;
+
 const V1: Migration = Migration {
     version: 1,
     sql: include_str!("fixtures/001-example.sql"),

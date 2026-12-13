@@ -180,7 +180,9 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
     }
     for step in &steps {
         if let Some(name) = step.pointer("/loop/as").and_then(Value::as_str)
-            && (!blocks::readable(name) || steps.iter().any(|other| other["id"] == name))
+            && (!blocks::readable(name)
+                || crate::n0::check::RESERVED.contains(&name)
+                || steps.iter().any(|other| other["id"] == name))
         {
             errors.push(diag(
                 "invalid_loop_binding",

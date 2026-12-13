@@ -18,8 +18,7 @@ use super::schema::Type;
 use super::syntax::{CmpOp, Expr, Function, KEYWORDS, Kind, Logic};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Names the parser resolves itself, so a visible result cannot take them: CPython would read
-/// the result where N0 calls the function.
+/// Names unavailable as bindings for expressions and workflow loop variables.
 pub const RESERVED: &[&str] = &[
     "len", "abs", "round", "str", "int", "any", "all", "dates", "now", "is_set",
 ];
@@ -33,7 +32,10 @@ pub struct Scope {
 
 impl Scope {
     pub fn new(results: BTreeMap<String, Type>) -> Result<Self, Diagnostic> {
-        if let Some(name) = results.keys().find(|n| RESERVED.contains(&n.as_str())) {
+        if let Some(name) = results
+            .keys()
+            .find(|n| n.as_str() != "is_set" && RESERVED.contains(&n.as_str()))
+        {
             let message = format!("a visible result cannot be named `{name}`: N0 reserves it");
             return Err(Diagnostic::new(
                 Code::ReservedName,
@@ -786,7 +788,7 @@ mod tests {
 
     #[test]
     fn n0_scope_refuses_reserved_names_and_types_results() {
-        for name in RESERVED {
+        for name in RESERVED.iter().filter(|name| **name != "is_set") {
             let names = BTreeMap::from([((*name).to_owned(), Type::Int)]);
             assert_eq!(
                 Scope::new(names).unwrap_err().code,

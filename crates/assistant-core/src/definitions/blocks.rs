@@ -43,6 +43,7 @@ pub fn all(block: &Value) -> Vec<&Value> {
 /// Whether a step's id can name its result in an expression: an identifier N0 gives no meaning
 /// of its own. A step named like a keyword or a built-in (`now`, `len`, `dates`, ...) stays valid,
 /// but its result is not readable, so the built-in keeps its meaning in every workflow.
+/// `is_set` is an exception: call syntax is distinct from a result's field access.
 pub fn readable(id: &str) -> bool {
     let mut bytes = id.bytes();
     bytes
@@ -50,7 +51,7 @@ pub fn readable(id: &str) -> bool {
         .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
         && bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
         && !KEYWORDS.contains(&id)
-        && !check::RESERVED.contains(&id)
+        && (id == "is_set" || !check::RESERVED.contains(&id))
 }
 
 /// The type of `step`'s committed result as the steps after it read it under its id, or `None`

@@ -40,6 +40,35 @@ pub(super) fn started(submitted: NoteSubmitted) -> NoteRun {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn is_set_step_result_and_is_set_function_coexist() {
+    let (_dir, _clock, engine) = fresh();
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "legacy-is-set", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"task_id": {"type":"string"}, "present": {"type":"boolean"}},
+        "steps": [
+            {"id":"is_set", "task":{"create":{"assignee":"owner", "title":"event.payload.text", "category":"notes", "data":{}}}},
+            {"id":"record", "output":{"task_id":"is_set.task_id", "present":"is_set(event.payload.items)"}}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    let run = started(
+        engine
+            .run_owner_note("legacy-is-set", "ref", "note", Some(vec!["x".into()]))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    let (_, outputs) = route(&engine, &run.run_id);
+    assert!(outputs.contains(&(
+        "task_id".into(),
+        json!(format!("run:{}:is_set:0", run.run_id))
+    )));
+    assert!(outputs.contains(&("present".into(), json!(true))));
+}
+
 /// The run's committed path and its outputs, by name.
 pub(super) fn route(engine: &Engine, run_id: &str) -> (Vec<String>, Vec<(String, Value)>) {
     let detail = engine.run(run_id).unwrap().unwrap();

@@ -815,6 +815,99 @@ async fn failed_batch_rolls_back_events_and_skips_callback() {
 }
 
 #[tokio::test]
+async fn batch_preserves_input_order_and_commits_duplicate_and_conflict_outcomes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
+        .unwrap();
+    db.execute_batch("CREATE TABLE fixture_credentials(id TEXT, version INTEGER, source_id TEXT, active INTEGER, accepts_new INTEGER); INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO fixture_credentials VALUES('key',1,'s',1,1);").unwrap();
+    let store = Store::start_writer(path.clone(), db, 4).unwrap();
+    let changed = CHANGED;
+    let fresh = br#"{"id":"fresh","kind":"mail.received@1","occurred":"2026-12-03T13:02:00Z","payload":{}}"#;
+    let acknowledged = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let saved = acknowledged.clone();
+    store
+        .admit_batch_with_probe(
+            proof(),
+            vec![
+                ParsedEvent::parse(EVENT).unwrap(),
+                ParsedEvent::parse(SAME).unwrap(),
+                ParsedEvent::parse(changed).unwrap(),
+                ParsedEvent::parse(fresh).unwrap(),
+            ],
+            Arc::new(TestClock(AtomicI64::new(1_000_000))),
+            Arc::new(TestPolicy),
+            Arc::new(Plenty),
+            move |outcomes| *saved.lock().unwrap() = outcomes.to_vec(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        *acknowledged.lock().unwrap(),
+        vec![
+            Admission::Admitted { admission_id: 1 },
+            Admission::Duplicate { admission_id: 1 },
+            Admission::Conflict,
+            Admission::Admitted { admission_id: 2 },
+        ]
+    );
+    let db = open_reader(&path).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT (SELECT count(*) FROM event),(SELECT count(*) FROM event_conflict)",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        )
+        .unwrap(),
+        (2, 1)
+    );
+}
+
+#[tokio::test]
+async fn batch_rolls_back_prior_event_when_later_run_insert_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
+        .unwrap();
+    db.execute_batch("CREATE TABLE fixture_credentials(id TEXT, version INTEGER, source_id TEXT, active INTEGER, accepts_new INTEGER); INSERT INTO source(id,kind) VALUES('s','webhook'); INSERT INTO fixture_credentials VALUES('key',1,'s',1,1); INSERT INTO definition_version VALUES ('event_kind','mail.received',1,'fixture','{}'),('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO subscription(kind,kind_version,workflow_id) VALUES ('mail.received',1,'wf'); CREATE TRIGGER fail_second_run BEFORE INSERT ON run WHEN NEW.event_admission_id=2 BEGIN SELECT RAISE(ABORT, 'injected late run failure'); END;").unwrap();
+    let store = Store::start_writer(path.clone(), db, 4).unwrap();
+    let later = br#"{"id":"later","kind":"mail.received@1","occurred":"2026-12-03T13:02:00Z","payload":{}}"#;
+    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = called.clone();
+    let result = store
+        .admit_batch_with_probe(
+            proof(),
+            vec![
+                ParsedEvent::parse(EVENT).unwrap(),
+                ParsedEvent::parse(later).unwrap(),
+            ],
+            Arc::new(TestClock(AtomicI64::new(1_000_000))),
+            Arc::new(TestPolicy),
+            Arc::new(Plenty),
+            move |_| flag.store(true, Ordering::SeqCst),
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(!called.load(Ordering::SeqCst));
+    let db = open_reader(&path).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT (SELECT count(*) FROM event),(SELECT count(*) FROM run)",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        )
+        .unwrap(),
+        (0, 0)
+    );
+}
+
+#[tokio::test]
 async fn admission_sequence_survives_deleting_newest_event() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");

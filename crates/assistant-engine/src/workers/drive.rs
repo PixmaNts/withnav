@@ -686,6 +686,34 @@ async fn drive(
                 .await;
             };
             let model = located.step["model"].as_str().unwrap_or_default();
+            let arguments = match decide.get("arguments") {
+                Some(value) => value.as_object().and_then(|arguments| {
+                    arguments
+                        .iter()
+                        .map(|(name, expression)| {
+                            Some((name.clone(), evaluate(expression, &reading.env())?))
+                        })
+                        .collect::<Option<Map<String, Value>>>()
+                }),
+                None => Some(Map::new()),
+            };
+            let Some(state) = arguments
+                .map(|args| Value::Object(args).to_string())
+                .filter(|data| data.len() <= MAX_AGENT_DATA_BYTES)
+            else {
+                return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+            };
+            let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+            if expires_at.saturating_sub(now) <= LEASE_MARGIN_MS + 60_000 {
+                expires_at = match store
+                    .renew_claim(token.clone(), LEASE_MS, clock.clone())
+                    .await
+                {
+                    Ok(expiry) => expiry,
+                    Err(RunError::StaleClaim) => return Ok(Driven::Lost),
+                    Err(error) => return Err(run_error(error)),
+                };
+            }
             let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
             let elapsed = clock
                 .monotonic_now()
@@ -742,6 +770,7 @@ async fn drive(
             let request = DecideRequest {
                 model: model.to_owned(),
                 question: decide["question"].as_str().unwrap_or_default().to_owned(),
+                state,
                 answers: names.clone(),
                 bounds: OutputBounds {
                     max_tokens: std::num::NonZeroU32::new(64).unwrap(),
@@ -786,7 +815,31 @@ async fn drive(
                             FinishOutcome::InvalidModelResponse
                         }
                     };
-                    return finish(store, &token, outcome, &at, clock, None).await;
+                    let elapsed = clock
+                        .monotonic_now()
+                        .checked_duration_since(started)
+                        .ok_or_else(|| run_error(RunError::InvalidClock))?;
+                    let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+                    let result = json!({"model":model,"usage":{"input_tokens":call.usage.input_tokens,"output_tokens":call.usage.output_tokens},"elapsed_ms":call.elapsed.as_millis().min(u128::from(u64::MAX)) as u64,"error":format!("{error:?}")}).to_string();
+                    return match store
+                        .finish_run_with_result(
+                            token.clone(),
+                            outcome,
+                            (at.next_node.clone(), at.iteration),
+                            COORDINATOR.into(),
+                            clock,
+                            Some((
+                                result,
+                                elapsed_ms,
+                                at.remaining_ms.saturating_sub(elapsed_ms),
+                            )),
+                        )
+                        .await
+                    {
+                        Ok(()) => Ok(Driven::Finished),
+                        Err(RunError::StaleClaim | RunError::InvalidTransition) => Ok(Driven::Lost),
+                        Err(error) => Err(run_error(error)),
+                    };
                 }
             };
             next = blocks::first(&answers[name]).or(next);

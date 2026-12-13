@@ -150,6 +150,7 @@
           "type": "object", "additionalProperties": false, "required": ["question", "answers"],
           "properties": {
             "question": { "type": "string", "minLength": 1 },
+            "arguments": { "type": "object", "additionalProperties": { "type": "string" } },
             "answers": { "type": "object", "required": ["unsure"], "additionalProperties": { "$ref": "#/$defs/block" } }
           }
         }

@@ -44,6 +44,8 @@ pub struct OutputBounds {
 pub struct DecideRequest {
     pub model: String,
     pub question: String,
+    /// JSON object of approved projected data, separate from the question.
+    pub state: String,
     /// Ordered choices, excluding the separate `unsure` outcome.
     pub answers: Vec<String>,
     pub bounds: OutputBounds,
@@ -147,6 +149,7 @@ mod tests {
         let request = DecideRequest {
             model: "decision".into(),
             question: "Receipt?".into(),
+            state: "{}".into(),
             answers: vec!["yes".into(), "no".into()],
             bounds: bounds(),
             timeout: Duration::from_secs(10),

@@ -68,6 +68,27 @@ impl Store {
         coordinator: String,
         clock: Arc<dyn Clock>,
     ) -> Result<(), RunError> {
+        self.finish_run_with_result(
+            token,
+            outcome,
+            (expected_node, iteration),
+            coordinator,
+            clock,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn finish_run_with_result(
+        &self,
+        token: ClaimToken,
+        outcome: FinishOutcome,
+        position: (String, i64),
+        coordinator: String,
+        clock: Arc<dyn Clock>,
+        result: Option<(String, i64, i64)>,
+    ) -> Result<(), RunError> {
+        let (expected_node, iteration) = position;
         if coordinator.is_empty() {
             return Err(RunError::InvalidTransition);
         }
@@ -80,6 +101,11 @@ impl Store {
                 return Ok(Err(match live { None => RunError::StaleClaim, Some((node,current,_)) if node.as_deref()!=Some(expected_node.as_str()) || current!=iteration => RunError::IterationMismatch, Some(_) => RunError::InvalidTransition }));
             };
             if outcome == FinishOutcome::Cancelled && cancel_requested == 0 { return Ok(Err(RunError::InvalidTransition)); }
+            if result.is_some() && cancel_requested != 0 { return Ok(Err(RunError::InvalidTransition)); }
+            if let Some((result, duration_ms, remaining_ms)) = result {
+                tx.execute("INSERT INTO node_result (run_id,node_id,iteration,result,duration_ms) VALUES (?1,?2,?3,?4,?5)", params![token.run_id(), expected_node, iteration, result, duration_ms])?;
+                tx.execute("UPDATE run SET remaining_allowance_ms=?1 WHERE id=?2", params![remaining_ms, token.run_id()])?;
+            }
             let streak = if state == "invalid" || streak >= 3 { Streak::Invalid } else { match streak { 0 => Streak::Zero, 1 => Streak::One, 2 => Streak::Two, _ => return Err(rusqlite::Error::InvalidQuery) } };
             let decision = failure_streak::finish(streak, outcome.category());
             let next = match decision.streak { Streak::Zero => 0, Streak::One => 1, Streak::Two => 2, Streak::Invalid => 3 };

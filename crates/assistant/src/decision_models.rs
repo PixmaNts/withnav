@@ -65,7 +65,7 @@ impl Models for HostModels {
                 let response = client
                     .decide(
                         DecisionRequest {
-                            state: "",
+                            state: &request.state,
                             questions: &questions,
                         },
                         &cancel,
@@ -160,6 +160,7 @@ mod tests {
             .decide(DecideRequest {
                 model: assistant_core::definitions::DEFAULT_DECISION_MODEL.into(),
                 question: "Choose".into(),
+                state: "{\"text\":\"outside data\"}".into(),
                 answers: vec!["first".into()],
                 bounds: OutputBounds {
                     max_tokens: NonZeroU32::new(64).unwrap(),
@@ -174,6 +175,8 @@ mod tests {
         assert_eq!(requests.len(), 1);
         let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
         assert_eq!(body["model"], "openrouter/typesafe/jev-1.14");
+        assert_eq!(body["state"], "{\"text\":\"outside data\"}");
+        assert_eq!(body["questions"]["decision"]["instructions"], "Choose");
         assert_eq!(body["questions"]["decision"]["criteria"]["first"], "first");
     }
 
@@ -195,6 +198,7 @@ mod tests {
                 .decide(DecideRequest {
                     model: assistant_core::definitions::DEFAULT_DECISION_MODEL.into(),
                     question: "Choose".into(),
+                    state: "{}".into(),
                     answers: vec!["first".into()],
                     bounds: OutputBounds {
                         max_tokens: NonZeroU32::new(64).unwrap(),

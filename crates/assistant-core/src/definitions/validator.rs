@@ -565,6 +565,16 @@ fn walk(
             };
             let node_path = ptr(&location, key);
             if key == "decide" {
+                if let Some(arguments) = node.get("arguments").and_then(Value::as_object) {
+                    model_arguments(
+                        walker,
+                        arguments,
+                        &ptr(&node_path, "arguments"),
+                        id,
+                        "decide",
+                        errors,
+                    );
+                }
                 let question = node["question"].as_str().unwrap_or_default();
                 if question.trim().is_empty() || question.chars().count() > 500 {
                     errors.push(diag(
@@ -982,16 +992,48 @@ fn agent_turn(
     }
     let arguments_path = ptr(path, "arguments");
     let arguments = agent["arguments"].as_object().expect("schema checked");
+    model_arguments(walker, arguments, &arguments_path, id, "agent", errors);
+    let within = |key: &str, max: i64| agent[key].as_i64().is_some_and(|n| (1..=max).contains(&n));
+    if !within("max_output_tokens", MAX_AGENT_OUTPUT_TOKENS) {
+        errors.push(diag(
+            "agent_limit_bounds",
+            &ptr(path, "max_output_tokens"),
+            Some(id),
+            &format!("an output limit is 1 to {MAX_AGENT_OUTPUT_TOKENS} tokens"),
+        ));
+    }
+    if !within("timeout_s", MAX_AGENT_TIMEOUT_S) {
+        errors.push(diag(
+            "agent_limit_bounds",
+            &ptr(path, "timeout_s"),
+            Some(id),
+            &format!("a timeout is 1 to {MAX_AGENT_TIMEOUT_S} seconds"),
+        ));
+    }
+}
+
+fn model_arguments(
+    walker: &Walker<'_>,
+    arguments: &serde_json::Map<String, Value>,
+    arguments_path: &str,
+    id: &str,
+    kind: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
     if arguments.len() > MAX_AGENT_ARGUMENTS {
         errors.push(diag(
-            "agent_arguments_too_many",
-            &arguments_path,
+            if kind == "agent" {
+                "agent_arguments_too_many"
+            } else {
+                "decide_arguments_too_many"
+            },
+            arguments_path,
             Some(id),
-            &format!("an agent step projects at most {MAX_AGENT_ARGUMENTS} arguments"),
+            &format!("a {kind} step projects at most {MAX_AGENT_ARGUMENTS} arguments"),
         ));
     }
     for (name, expression) in arguments {
-        let argument_path = ptr(&arguments_path, name);
+        let argument_path = ptr(arguments_path, name);
         let valid_name = name.len() <= MAX_TASK_DATA_NAME
             && !name.is_empty()
             && name
@@ -1000,7 +1042,11 @@ fn agent_turn(
                 .all(|(i, b)| b.is_ascii_lowercase() || b == b'_' || (i > 0 && b.is_ascii_digit()));
         if !valid_name {
             errors.push(diag(
-                "invalid_agent_argument_name",
+                if kind == "agent" {
+                    "invalid_agent_argument_name"
+                } else {
+                    "invalid_decide_argument_name"
+                },
                 &argument_path,
                 Some(id),
                 "an argument name is lowercase letters, digits and _, at most 32 characters",
@@ -1019,29 +1065,12 @@ fn agent_turn(
             Err(error) => errors.push(error),
             Ok(Some(value)) if scalar(&value) => {}
             Ok(_) => errors.push(diag(
-                "agent_argument_type",
+                if kind == "agent" { "agent_argument_type" } else { "decide_argument_type" },
                 &argument_path,
                 Some(id),
-                "an agent argument is one value (text, number, truth value), never a date, object or list",
+                "an argument is one value (text, number, truth value), never a date, object or list",
             )),
         }
-    }
-    let within = |key: &str, max: i64| agent[key].as_i64().is_some_and(|n| (1..=max).contains(&n));
-    if !within("max_output_tokens", MAX_AGENT_OUTPUT_TOKENS) {
-        errors.push(diag(
-            "agent_limit_bounds",
-            &ptr(path, "max_output_tokens"),
-            Some(id),
-            &format!("an output limit is 1 to {MAX_AGENT_OUTPUT_TOKENS} tokens"),
-        ));
-    }
-    if !within("timeout_s", MAX_AGENT_TIMEOUT_S) {
-        errors.push(diag(
-            "agent_limit_bounds",
-            &ptr(path, "timeout_s"),
-            Some(id),
-            &format!("a timeout is 1 to {MAX_AGENT_TIMEOUT_S} seconds"),
-        ));
     }
 }
 

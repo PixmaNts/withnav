@@ -149,6 +149,7 @@ struct ModelState {
     decisions: VecDeque<ModelCall<Decision>>,
     completions: VecDeque<ModelCall<Value>>,
     decision_calls: usize,
+    decision_requests: Vec<DecideRequest>,
     completion_calls: usize,
 }
 
@@ -162,6 +163,9 @@ impl ScriptedModels {
     pub fn counts(&self) -> (usize, usize) {
         let state = self.state.lock().unwrap();
         (state.decision_calls, state.completion_calls)
+    }
+    pub fn decision_requests(&self) -> Vec<DecideRequest> {
+        self.state.lock().unwrap().decision_requests.clone()
     }
 }
 
@@ -177,10 +181,11 @@ impl Models for ScriptedModels {
     fn supports(&self, model: &str) -> bool {
         model == assistant_core::definitions::DEFAULT_DECISION_MODEL
     }
-    fn decide(&self, _: DecideRequest) -> ModelFuture<'_, Decision> {
+    fn decide(&self, request: DecideRequest) -> ModelFuture<'_, Decision> {
         Box::pin(async move {
             let mut state = self.state.lock().unwrap();
             state.decision_calls += 1;
+            state.decision_requests.push(request);
             state.decisions.pop_front().unwrap_or_else(unscripted)
         })
     }
@@ -342,6 +347,7 @@ mod tests {
         let decide = DecideRequest {
             model: "m".into(),
             question: "q".into(),
+            state: "{}".into(),
             answers: vec![],
             bounds,
             timeout: Duration::from_secs(1),

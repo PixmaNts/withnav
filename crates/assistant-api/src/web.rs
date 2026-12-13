@@ -520,6 +520,9 @@ pub struct PathStep {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<ModelUsage>,
+    /// Validated declared branch for a completed decision node, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
 }
 
 /// A declared output a run wrote, with its schema-typed value.

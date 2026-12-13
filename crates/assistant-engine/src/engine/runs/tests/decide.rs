@@ -60,6 +60,7 @@ async fn decide_takes_branch_and_exposes_answer_or_unsure() {
         };
         let detail = engine.run(&run_id).unwrap().unwrap();
         assert_eq!(detail.item.state, "succeeded");
+        assert_eq!(detail.path[0].decision.as_deref(), Some(expected));
         let usage = detail.path[0].usage.as_ref().expect("decision usage");
         assert_eq!(
             (usage.input_tokens, usage.output_tokens),
@@ -171,6 +172,7 @@ async fn decide_projects_only_declared_note_fields_and_executes_unsure_branch() 
         let detail = engine.run(&run.run_id).unwrap().unwrap();
         assert_eq!(detail.item.state, "succeeded");
         let public_history = serde_json::to_string(&detail).unwrap();
+        assert_eq!(detail.path[0].decision.as_deref(), Some("unsure"));
         assert!(!public_history.contains(text));
         assert!(!public_history.contains(reference));
         assert!(
@@ -303,6 +305,7 @@ async fn decide_out_of_range_fails_without_branch() {
     };
     let detail = engine.run(&run.run_id).unwrap().unwrap();
     assert_eq!(detail.item.state, "failed");
+    assert_eq!(detail.path[0].decision, None);
     assert_eq!(
         detail.item.failure_cause.as_deref(),
         Some("invalid_response")
@@ -344,6 +347,123 @@ async fn decide_failed_call_preserves_known_and_unknown_usage() {
     );
     let usage = detail.path[0].usage.as_ref().unwrap();
     assert_eq!((usage.input_tokens, usage.output_tokens), (Some(42), None));
+}
+
+struct LateFailure(ControlledClock);
+impl crate::ports::models::Models for LateFailure {
+    fn supports(&self, model: &str) -> bool {
+        model == assistant_core::definitions::DEFAULT_DECISION_MODEL
+    }
+    fn decide(
+        &self,
+        _: crate::ports::models::DecideRequest,
+    ) -> crate::ports::models::ModelFuture<'_, Decision> {
+        Box::pin(async {
+            self.0.advance(Duration::from_secs(11));
+            ModelCall {
+                result: Err(crate::ports::models::ModelError::InvalidResponse),
+                usage: Usage {
+                    input_tokens: Some(42),
+                    output_tokens: None,
+                },
+                elapsed: Duration::from_secs(11),
+            }
+        })
+    }
+    fn complete(
+        &self,
+        _: crate::ports::models::CompleteRequest,
+    ) -> crate::ports::models::ModelFuture<'_, Value> {
+        Box::pin(async {
+            ModelCall {
+                result: Err(crate::ports::models::ModelError::Unavailable),
+                usage: Usage::default(),
+                elapsed: Duration::ZERO,
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decide_failed_after_allowance_commits_usage_and_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    engine.set_models(Arc::new(LateFailure(clock)));
+    let mut definition = workflow();
+    definition["limits"]["allowance_s"] = json!(10);
+    propose(&engine, &definition, true).await;
+    let submitted = engine
+        .run_owner_note("tri", "late", "hello", None)
+        .await
+        .unwrap();
+    let run = match submitted {
+        crate::engine::runs::NoteSubmitted::Started(run) => run,
+        other => panic!("{other:?}"),
+    };
+    let detail = engine.run(&run.run_id).unwrap().unwrap();
+    assert_eq!(detail.item.state, "failed");
+    assert_eq!(
+        detail.item.failure_cause.as_deref(),
+        Some("invalid_response")
+    );
+    assert_eq!(detail.path.len(), 1);
+    assert_eq!(detail.path[0].decision, None);
+    assert_eq!(
+        detail.path[0].usage.as_ref().unwrap().input_tokens,
+        Some(42)
+    );
+    assert!(detail.outputs.is_empty() && invoice_tasks(&engine).is_empty());
+    assert_eq!(
+        engine
+            .store
+            .text_for_test("SELECT CAST(remaining_allowance_ms AS TEXT) FROM run")
+            .unwrap(),
+        "0"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decide_history_distinguishes_empty_branches_before_convergence() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let models = models(&engine, Decision::Answer(0));
+    models.push_decision(ModelCall {
+        result: Ok(Decision::Answer(1)),
+        usage: Usage::default(),
+        elapsed: Duration::ZERO,
+    });
+    let mut definition = workflow();
+    definition["steps"][0]["decide"]["answers"]["first"] = json!([]);
+    propose(&engine, &definition, true).await;
+    for (reference, expected) in [("first-run", "first"), ("second-run", "second")] {
+        let submitted = engine
+            .run_owner_note("tri", reference, "PRIVATE-NOTE-CONTENT", None)
+            .await
+            .unwrap();
+        let run = match submitted {
+            crate::engine::runs::NoteSubmitted::Started(run) => run,
+            other => panic!("{other:?}"),
+        };
+        let detail = engine.run(&run.run_id).unwrap().unwrap();
+        assert_eq!(detail.item.state, "succeeded");
+        assert_eq!(
+            detail
+                .path
+                .iter()
+                .map(|step| step.node_id.as_str())
+                .collect::<Vec<_>>(),
+            ["triage", "keep"]
+        );
+        assert_eq!(detail.path[0].decision.as_deref(), Some(expected));
+        assert_eq!(detail.path[1].decision, None);
+        assert!(
+            !serde_json::to_string(&detail)
+                .unwrap()
+                .contains("PRIVATE-NOTE-CONTENT")
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

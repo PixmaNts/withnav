@@ -9,6 +9,7 @@ pub struct NodeHistory {
     pub iteration: u64,
     pub duration_ms: Option<u64>,
     pub usage: Option<assistant_api::web::ModelUsage>,
+    pub decision: Option<String>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -48,6 +49,7 @@ mod tests {
             iteration: 2,
             duration_ms: Some(12),
             usage: None,
+            decision: None,
         }];
         let result = project(RunState::Failed, nodes.clone(), 1);
         assert_eq!(
@@ -67,6 +69,7 @@ mod tests {
             iteration,
             duration_ms: None,
             usage: None,
+            decision: None,
         });
         let result = project(RunState::Running, nodes, 2);
         assert_eq!(result.nodes.len(), 2);
@@ -80,6 +83,7 @@ mod tests {
                 iteration: 0,
                 duration_ms: None,
                 usage: None,
+                decision: None,
             }],
             0,
         );

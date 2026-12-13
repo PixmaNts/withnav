@@ -439,6 +439,7 @@ impl Engine {
                     iteration: node.iteration,
                     duration_ms: node.duration_ms,
                     usage: node.usage,
+                    decision: node.decision,
                 })
                 .collect(),
             truncated: history.truncated,

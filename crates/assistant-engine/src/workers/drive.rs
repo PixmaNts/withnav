@@ -831,7 +831,7 @@ async fn drive(
                             Some((
                                 result,
                                 elapsed_ms,
-                                at.remaining_ms.saturating_sub(elapsed_ms),
+                                at.remaining_ms.saturating_sub(elapsed_ms).max(0),
                             )),
                         )
                         .await

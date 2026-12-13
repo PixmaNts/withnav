@@ -261,18 +261,21 @@ impl Store {
                 .prepare("SELECT node_id,iteration,duration_ms,result FROM node_result WHERE run_id=?1 ORDER BY rowid LIMIT ?2")?
                 .query_map(params![id, nodes], |row| {
                     let node_id: String = row.get(0)?;
-                    let is_decide = definition.as_ref().and_then(|v| assistant_core::definitions::blocks::locate(&v["steps"], &node_id)).is_some_and(|s| s.step.get("decide").is_some());
-                    let usage = if is_decide {
-                        row.get::<_, Option<String>>(3)?.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).and_then(|result| {
-                            let usage = result.get("usage")?.as_object()?;
-                            Some(ModelUsage { input_tokens: usage.get("input_tokens").and_then(serde_json::Value::as_u64), output_tokens: usage.get("output_tokens").and_then(serde_json::Value::as_u64) })
-                        })
-                    } else { None };
+                    let decide = definition.as_ref().and_then(|v| assistant_core::definitions::blocks::locate(&v["steps"], &node_id)).and_then(|s| s.step.get("decide"));
+                    let result = if decide.is_some() { row.get::<_, Option<String>>(3)?.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) } else { None };
+                    let usage = result.as_ref().and_then(|result| {
+                        let usage = result.get("usage")?.as_object()?;
+                        Some(ModelUsage { input_tokens: usage.get("input_tokens").and_then(serde_json::Value::as_u64), output_tokens: usage.get("output_tokens").and_then(serde_json::Value::as_u64) })
+                    });
+                    let decision = result.as_ref().and_then(|r| r.get("decision")).and_then(serde_json::Value::as_str)
+                        .filter(|name| decide.and_then(|d| d.get("answers")).and_then(serde_json::Value::as_object).is_some_and(|a| a.contains_key(*name)))
+                        .map(str::to_owned);
                     Ok(NodeHistory {
                         node_id,
                         iteration: unsigned(row, 1)?,
                         duration_ms: optional_unsigned(row, 2)?,
                         usage,
+                        decision,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

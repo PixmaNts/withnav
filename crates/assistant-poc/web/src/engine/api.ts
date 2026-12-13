@@ -493,7 +493,6 @@ export function agentAsks(definition: string): { persona?: string; asks: AgentAs
 
 const DEFAULT_DECISION_MODEL = "omniroute/openrouter/typesafe/jev-1.14"
 const DECISION_BRANCH = /^[a-z][a-z0-9_]*$/
-const DECISION_EXPRESSION_MAX = 4096
 
 /** All decision nodes, including nested branches; null means the approval cannot explain them safely. */
 export function decisions(definition: string): DecisionSpec[] | null {
@@ -525,11 +524,10 @@ export function decisions(definition: string): DecisionSpec[] | null {
         const args = decide?.arguments
         const branches = answers ? Object.keys(answers) : []
         const validArguments = (args === undefined || isObject(args)) && Object.entries(objectValue(args) ?? {}).every(([name, expression]) => /^[a-z][a-z0-9_]{0,31}$/.test(name)
-          && typeof expression === "string" && expression.trim().length > 0 && expression.length <= DECISION_EXPRESSION_MAX)
-        const hasArguments = args === undefined || (isObject(args) && Object.keys(args).length > 0)
+          && typeof expression === "string" && expression.trim().length > 0)
         if (!decide || typeof raw.id !== "string" || !raw.id || typeof question !== "string" || !question.trim()
           || typeof model !== "string" || !model.trim() || !answers || branches.length < 2
-          || !branches.includes("unsure") || branches.some((name) => !DECISION_BRANCH.test(name)) || !validArguments || !hasArguments) malformed = true
+          || !branches.includes("unsure") || branches.some((name) => !DECISION_BRANCH.test(name)) || !validArguments) malformed = true
         else found.push({ step: raw.id, model, defaultModel: model === DEFAULT_DECISION_MODEL, question, arguments: Object.entries(objectValue(args) ?? {}).map(([name, expression]) => [name, expression as string]), branches })
       }
       const arms = [raw.then, raw.else, ...Object.values(decide?.answers ?? {}), ...Object.values(objectValue(raw.ask)?.on_answer ?? {}), objectValue(raw.ask)?.on_refused,

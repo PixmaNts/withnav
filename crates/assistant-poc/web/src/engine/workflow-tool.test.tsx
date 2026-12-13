@@ -141,6 +141,21 @@ describe("a change card asking for MCP calls", () => {
     expect(activatable(card)).toBe(true)
   })
 
+  it("accepts empty arguments and long nonempty expressions without parsing N0 in the browser", () => {
+    const empty = { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: {}, answers: { yes: [], no: [], unsure: [] } } }] }
+    const emptyCard = cardWith([], { definition: empty })
+    const { container, rerender } = render(<CardView card={emptyCard} onAnswer={async () => {}} />)
+    expect(activatable(emptyCard)).toBe(true)
+    expect(container.querySelector('[data-decision-arguments]')?.textContent).toContain("aucun argument déclaré")
+    const expression = `dates.hour(${"now.".repeat(1300)}now)`
+    const long = { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: { derived: expression }, answers: { yes: [], no: [], unsure: [] } } }] }
+    const longCard = cardWith([], { definition: long })
+    rerender(<CardView card={longCard} onAnswer={async () => {}} />)
+    expect(activatable(longCard)).toBe(true)
+    expect(container.querySelector('[data-decision-arguments]')?.textContent).toContain(expression)
+    expect(container.querySelector('[data-decision-arguments] script')).toBeNull()
+  })
+
   it("displays valid N0 literal and function expressions as text", () => {
     const expressive = { ...decideDefinition("vendor/model", { level: "'HIGH'", hour: "dates.hour(now)" }),
       steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: { level: "'HIGH'", hour: "dates.hour(now)" }, answers: { yes: [], no: [], unsure: [] } } }] }

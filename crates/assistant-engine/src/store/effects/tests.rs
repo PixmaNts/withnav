@@ -13,6 +13,7 @@ async fn begin_and_settle_share_fence_and_atomic_checkpoint() {
     let writer = open_writer(&path).unwrap();
     for sql in [
         include_str!("../migrations/event_workflow_run.sql"),
+        include_str!("../migrations/workflow_pause_control.sql"),
         include_str!("../migrations/node_effect_output.sql"),
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/effect_checkpoint.sql"),
@@ -160,6 +161,7 @@ async fn verifiable_recovery_fences_old_worker_and_records_safe_outcomes() {
         let writer = open_writer(&path).unwrap();
         for sql in [
             include_str!("../migrations/event_workflow_run.sql"),
+            include_str!("../migrations/workflow_pause_control.sql"),
             include_str!("../migrations/node_effect_output.sql"),
             include_str!("../migrations/definition_grant_settings.sql"),
             include_str!("../migrations/effect_checkpoint.sql"),
@@ -241,6 +243,7 @@ async fn idempotent_reclaim_reuses_effect_key_and_failure_is_fenced() {
     let writer = open_writer(&path).unwrap();
     for sql in [
         include_str!("../migrations/event_workflow_run.sql"),
+        include_str!("../migrations/workflow_pause_control.sql"),
         include_str!("../migrations/node_effect_output.sql"),
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/effect_checkpoint.sql"),
@@ -391,6 +394,7 @@ async fn timed_out_effect_recovery_never_resumes_run() {
         let writer = open_writer(&path).unwrap();
         for sql in [
             include_str!("../migrations/event_workflow_run.sql"),
+            include_str!("../migrations/workflow_pause_control.sql"),
             include_str!("../migrations/node_effect_output.sql"),
             include_str!("../migrations/definition_grant_settings.sql"),
             include_str!("../migrations/task.sql"),
@@ -470,6 +474,7 @@ async fn recovery_driver_fences_late_verifier_and_stops_on_negative() {
     let writer = open_writer(&path).unwrap();
     for sql in [
         include_str!("../migrations/event_workflow_run.sql"),
+        include_str!("../migrations/workflow_pause_control.sql"),
         include_str!("../migrations/node_effect_output.sql"),
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/effect_checkpoint.sql"),
@@ -571,6 +576,7 @@ async fn dropped_verifier_can_be_reclaimed_after_store_reopen() {
     let writer = open_writer(&path).unwrap();
     for sql in [
         include_str!("../migrations/event_workflow_run.sql"),
+        include_str!("../migrations/workflow_pause_control.sql"),
         include_str!("../migrations/node_effect_output.sql"),
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/effect_checkpoint.sql"),
@@ -657,6 +663,7 @@ async fn pending_verifier_is_bounded_by_monotonic_deadline() {
     let writer = open_writer(&path).unwrap();
     for sql in [
         include_str!("../migrations/event_workflow_run.sql"),
+        include_str!("../migrations/workflow_pause_control.sql"),
         include_str!("../migrations/node_effect_output.sql"),
         include_str!("../migrations/definition_grant_settings.sql"),
         include_str!("../migrations/effect_checkpoint.sql"),

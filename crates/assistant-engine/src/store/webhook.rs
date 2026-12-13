@@ -9,13 +9,15 @@
 
 use std::sync::Arc;
 
-use assistant_api::input::Admission;
 use assistant_api::web::Diagnostic;
 use assistant_core::definitions::validator;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
-use super::admission::{BatchError, Boundary, Policy, SourceProof, admit_within};
+use super::admission::{
+    Boundary, Outcome as Identity, Policy, SourceProof, check_boundary, persist_new,
+    resolve_identity,
+};
 use super::demo::{StoredDefinition, pinned_allowance_ms};
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
@@ -273,6 +275,85 @@ fn provision_refusal(
     })
 }
 
+/// How many runs of a paused workflow may be not yet finished (held, queued, running or
+/// waiting, whatever started them) before a new webhook event is refused for now. A provisional
+/// bound, not measured: it caps what a resume can start at once. Runs already above it are kept,
+/// never removed; only new admissions are refused.
+const PAUSED_BACKLOG_LIMIT: i64 = 100;
+
+/// The pause control of `workflow`: `None` without a row (the workflow's earlier behavior), else
+/// whether it is paused and its admission watermark.
+fn pause_control(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<(bool, i64)>> {
+    tx.query_row(
+        "SELECT paused, admission_watermark FROM workflow_pause_control WHERE workflow_id=?1",
+        [workflow],
+        |r| Ok((r.get::<_, i64>(0)? == 1, r.get(1)?)),
+    )
+    .optional()
+}
+
+/// Stores a new event of a paused workflow as one queued run pinned to its active version, its
+/// claim kept back by the pause, and advances the watermark that dates admissions made during
+/// the pause. Refused for now, with nothing written, when the backlog is full or the workflow
+/// cannot pin a run (not enabled, no active version): a paused workflow never gains a held run
+/// without a version. Any failure after a write is an error, so the caller's transaction rolls
+/// the event, its run and the watermark back together.
+fn admit_paused(
+    tx: &Transaction<'_>,
+    proof: &SourceProof,
+    event: &ParsedEvent,
+    now: i64,
+    policy: &WebhookPolicy,
+    watermark: i64,
+) -> rusqlite::Result<Outcome> {
+    let backlog: i64 = tx.query_row(
+        "SELECT count(*) FROM run WHERE workflow_id=?1 AND state IN ('held','queued','running','waiting')",
+        [&policy.workflow],
+        |r| r.get(0),
+    )?;
+    if backlog >= PAUSED_BACKLOG_LIMIT {
+        return Ok(Outcome::Unavailable);
+    }
+    let active: Option<i64> = tx
+        .query_row(
+            "SELECT active_version FROM workflow WHERE id=?1 AND state='enabled'",
+            [&policy.workflow],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(active) = active else {
+        return Ok(Outcome::Unavailable);
+    };
+    let allowance = policy.allowance_ms(tx, &policy.workflow)?;
+    if allowance < 0 {
+        return Err(rusqlite::Error::IntegralValueOutOfRange(0, allowance));
+    }
+    let id = persist_new(tx, proof, event, now, policy, false)?;
+    let (runs, pinned): (i64, i64) = tx.query_row(
+        "SELECT count(*), count(*) FILTER (WHERE workflow_id=?2 AND state='queued'
+           AND definition_version=?3 AND claim_owner IS NULL)
+         FROM run WHERE event_admission_id=?1",
+        params![id, policy.workflow, active],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if (runs, pinned) != (1, 1) {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    let next = watermark
+        .checked_add(1)
+        .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, watermark))?;
+    let changed = tx.execute(
+        "UPDATE workflow_pause_control SET admission_watermark=?1
+         WHERE workflow_id=?2 AND paused=1 AND admission_watermark=?3",
+        params![next, policy.workflow, watermark],
+    )?;
+    if changed != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    Ok(Outcome::Admitted(id))
+}
+
 fn admit_webhook_within(
     tx: &Transaction<'_>,
     boundary: &Boundary,
@@ -297,20 +378,24 @@ fn admit_webhook_within(
         verifier,
         workflow: configuration.workflow,
     };
-    Ok(
-        match admit_within(tx, boundary, &proof, &[event], now, &policy)? {
-            Ok(outcomes) => match outcomes.into_iter().next() {
-                Some(Admission::Admitted { admission_id }) => Outcome::Admitted(admission_id),
-                Some(Admission::Duplicate { admission_id }) => Outcome::Duplicate(admission_id),
-                Some(Admission::Conflict) => Outcome::Conflict,
-                Some(Admission::Invalid { errors }) => Outcome::Invalid(errors),
-                Some(Admission::Unauthorized) | None => Outcome::Unauthorized,
-            },
-            Err(BatchError::Store(_) | BatchError::Clock(_) | BatchError::DiskFloor(_)) => {
-                Outcome::Unavailable
+    // The disk floor and database identity come first, before duplicates are resolved.
+    if check_boundary(tx, boundary).is_err() {
+        return Ok(Outcome::Unavailable);
+    }
+    Ok(match resolve_identity(tx, &proof, &event, now, &policy)? {
+        Identity::Unauthorized => Outcome::Unauthorized,
+        Identity::InvalidNew(errors) => Outcome::Invalid(errors),
+        Identity::Duplicate(id) => Outcome::Duplicate(id),
+        Identity::Conflict(_) => Outcome::Conflict,
+        Identity::NewIdentity => match pause_control(tx, &policy.workflow)? {
+            Some((true, watermark)) => admit_paused(tx, &proof, &event, now, &policy, watermark)?,
+            None | Some((false, _)) => {
+                Outcome::Admitted(persist_new(tx, &proof, &event, now, &policy, true)?)
             }
         },
-    )
+        // Identity resolution never stores; reaching this would mean it did.
+        Identity::Admitted(_) => return Err(rusqlite::Error::InvalidQuery),
+    })
 }
 
 impl Store {

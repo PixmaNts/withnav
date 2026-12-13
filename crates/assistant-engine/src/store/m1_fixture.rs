@@ -55,6 +55,7 @@ pub(crate) fn seed(path: &Path) {
     let writer = open_writer(path).unwrap();
     for sql in [
         include_str!("migrations/event_workflow_run.sql"),
+        include_str!("migrations/workflow_pause_control.sql"),
         include_str!("migrations/node_effect_output.sql"),
         include_str!("migrations/definition_grant_settings.sql"),
         include_str!("migrations/task.sql"),

@@ -51,7 +51,7 @@ pub(super) trait Policy: Send + Sync {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Outcome {
+pub(super) enum Outcome {
     Unauthorized,
     InvalidNew(Vec<String>),
     NewIdentity,
@@ -75,12 +75,16 @@ fn api_outcome(outcome: &Outcome) -> Option<Admission<String>> {
     }
 }
 
-fn persist_new(
+/// Stores `event` and one run per workflow it routes to. A paused persona holds its workflow's
+/// run unless `persona_pause_holds` is false: a paused webhook workflow keeps its new event as a
+/// run pinned to the active version, which its claim barrier keeps from starting.
+pub(super) fn persist_new(
     tx: &Transaction<'_>,
     proof: &SourceProof,
     event: &ParsedEvent,
     now: i64,
     policy: &dyn Policy,
+    persona_pause_holds: bool,
 ) -> rusqlite::Result<i64> {
     let (kind, version) = event.kind();
     let payload = serde_json::to_string(&event.envelope().payload)
@@ -102,7 +106,9 @@ fn persist_new(
         let state: String = row.get(1)?;
         let version: Option<i64> = row.get(2)?;
         let persona: Option<String> = row.get(3)?;
-        let held = state != "enabled" || persona.as_deref() == Some("paused") || version.is_none();
+        let held = state != "enabled"
+            || (persona_pause_holds && persona.as_deref() == Some("paused"))
+            || version.is_none();
         let allowance = if held {
             None
         } else {
@@ -126,7 +132,7 @@ fn apply_batch(
         .map(|event| {
             let result = resolve_identity(tx, proof, event, now, policy)?;
             if result == Outcome::NewIdentity {
-                persist_new(tx, proof, event, now, policy).map(Outcome::Admitted)
+                persist_new(tx, proof, event, now, policy, true).map(Outcome::Admitted)
             } else {
                 Ok(result)
             }
@@ -145,7 +151,7 @@ fn release_held(
     tx.execute("UPDATE run SET state='queued', definition_version=(SELECT active_version FROM workflow WHERE id=run.workflow_id), remaining_allowance_ms=?1 WHERE workflow_id=?2 AND state='held' AND EXISTS (SELECT 1 FROM workflow w LEFT JOIN persona p ON p.id=w.persona_id WHERE w.id=run.workflow_id AND w.state='enabled' AND w.active_version IS NOT NULL AND (w.persona_id IS NULL OR p.state='enabled')) AND EXISTS (SELECT 1 FROM event e JOIN subscription s ON s.kind=e.kind AND s.kind_version=e.kind_version AND s.workflow_id=run.workflow_id WHERE e.admission_id=run.event_admission_id)", params![allowance_ms,workflow_id])
 }
 
-fn resolve_identity(
+pub(super) fn resolve_identity(
     tx: &Transaction<'_>,
     proof: &SourceProof,
     event: &ParsedEvent,
@@ -204,7 +210,22 @@ pub(super) fn admit_within(
     now: i64,
     policy: &dyn Policy,
 ) -> rusqlite::Result<Result<Vec<Admission<String>>, BatchError>> {
-    // Low space blocks the whole admission boundary, including retries.
+    if let Err(error) = check_boundary(tx, boundary) {
+        return Ok(Err(error));
+    }
+    apply_batch(tx, proof, events, now, policy)
+        .and_then(|outcomes| {
+            outcomes
+                .iter()
+                .map(|outcome| api_outcome(outcome).ok_or(rusqlite::Error::InvalidQuery))
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map(Ok)
+}
+
+/// The boundary's identity and disk checks, made before any identity is resolved: low space
+/// blocks the whole admission boundary, retries and duplicates included.
+pub(super) fn check_boundary(tx: &Transaction<'_>, boundary: &Boundary) -> Result<(), BatchError> {
     #[cfg(unix)]
     let identity_check = || {
         boundary
@@ -217,7 +238,7 @@ pub(super) fn admit_within(
     };
     #[cfg(unix)]
     if let Err(error) = identity_check() {
-        return Ok(Err(BatchError::DiskFloor(DiskFloor::Unavailable(error))));
+        return Err(BatchError::DiskFloor(DiskFloor::Unavailable(error)));
     }
     #[cfg(unix)]
     let measured_path = boundary
@@ -230,19 +251,12 @@ pub(super) fn admit_within(
     let floor = DiskFloor::check(boundary.probe.as_ref(), measured_path);
     #[cfg(unix)]
     if let Err(error) = identity_check() {
-        return Ok(Err(BatchError::DiskFloor(DiskFloor::Unavailable(error))));
+        return Err(BatchError::DiskFloor(DiskFloor::Unavailable(error)));
     }
     if !floor.is_sufficient() {
-        return Ok(Err(BatchError::DiskFloor(floor)));
+        return Err(BatchError::DiskFloor(floor));
     }
-    apply_batch(tx, proof, events, now, policy)
-        .and_then(|outcomes| {
-            outcomes
-                .iter()
-                .map(|outcome| api_outcome(outcome).ok_or(rusqlite::Error::InvalidQuery))
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .map(Ok)
+    Ok(())
 }
 
 impl Store {
@@ -293,7 +307,7 @@ impl Store {
         self.admission_boundary_with_probe(Arc::new(super::disk::real::FilesystemProbe))
     }
 
-    fn admission_boundary_with_probe(&self, probe: Arc<dyn DiskProbe>) -> Boundary {
+    pub(super) fn admission_boundary_with_probe(&self, probe: Arc<dyn DiskProbe>) -> Boundary {
         Boundary {
             #[cfg(unix)]
             identity: self.disk_identity.clone(),

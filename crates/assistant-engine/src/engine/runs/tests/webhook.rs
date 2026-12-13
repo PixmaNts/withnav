@@ -11,6 +11,8 @@ use crate::engine::{WebhookEvent, WebhookProvisioned, WebhookStop};
 use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
 
+mod pause;
+
 /// The verifier of the token the tests' source is provisioned with; the engine never sees a
 /// token, only this digest.
 const VERIFIER: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -154,8 +156,8 @@ async fn webhook_insert_failure_rolls_back_event_and_run_before_retry() {
     }
 }
 
-// A test-only control row is ignored by admission and the real webhook worker's claim. This
-// characterizes the absence of a connected pause barrier, not a delivered pause feature.
+// A table that is not the registered pause control is ignored by admission and the real webhook
+// worker's claim: only `workflow_pause_control` is a barrier (see the `pause` module).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn synthetic_pause_control_is_ignored_by_webhook_admission_and_claim() {
     let (_dir, clock, engine) = approved_home(&wake_workflow("relance", 1)).await;

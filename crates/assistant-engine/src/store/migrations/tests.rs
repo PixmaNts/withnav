@@ -487,3 +487,102 @@ fn version_12_records_only_the_withdrawal_reason_it_can_know() {
         .unwrap();
     assert!(violations.is_empty(), "{violations:?}");
 }
+
+fn rows(db: &Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
+    let mut statement = db.prepare(sql).unwrap();
+    let columns = statement.column_count();
+    statement
+        .query_map([], |row| (0..columns).map(|i| row.get(i)).collect())
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn legacy_pause_rows(db: &Connection) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
+    [
+        "SELECT * FROM workflow ORDER BY id",
+        "SELECT * FROM source ORDER BY id",
+        "SELECT * FROM event ORDER BY admission_id",
+        "SELECT * FROM run ORDER BY id",
+    ]
+    .into_iter()
+    .map(|sql| rows(db, sql))
+    .collect()
+}
+
+// Given a home at version 18 holding a webhook event, a legacy held run without a version and a
+//   queued run
+// When the registered upgrade runs, then runs again after a reopen
+// Then version 19 adds only the empty pause table, every earlier row is byte-identical, the
+//   pre-upgrade backup still reads as version 18 with the same rows, the second run changes
+//   nothing, and no foreign key is broken
+#[test]
+fn version_19_adds_an_empty_pause_table_and_keeps_every_earlier_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    let eighteen = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 18)
+        .expect("migration 18 is registered");
+    assert_eq!(MIGRATIONS.last().unwrap().version, 19);
+    apply(&mut db, &path, &MIGRATIONS[..=eighteen]).unwrap();
+    db.execute_batch(
+        "INSERT INTO definition_version VALUES ('workflow', 'w', 1, 'hash', '{}');
+         INSERT INTO workflow (id, mode, state, active_version) VALUES ('w', 'parallel', 'enabled', 1);
+         INSERT INTO source (id, kind) VALUES ('webhook', 'webhook');
+         INSERT INTO event (source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
+           VALUES ('webhook','old','webhook.wake',1,'external','old',42,1,'hash-old','{}');
+         INSERT INTO run (id,event_admission_id,workflow_id,state,admission_sequence)
+           VALUES ('legacy-held',1,'w','held',1);
+         INSERT INTO run (id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
+           VALUES ('queued',  'w',1,'queued',2,1000);",
+    )
+    .unwrap();
+    let before = legacy_pause_rows(&db);
+
+    migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 19);
+    assert_eq!(legacy_pause_rows(&db), before);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM workflow_pause_control", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let backup_path = sidecar(&path, ".pre-migration-18-to-19.db");
+    let backup =
+        Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(version(&backup), 18);
+    assert_eq!(legacy_pause_rows(&backup), before);
+    assert!(
+        backup
+            .prepare("SELECT 1 FROM workflow_pause_control")
+            .is_err()
+    );
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+
+    drop(db);
+    let mut reopened = open_writer(&path).unwrap();
+    migrate(&mut reopened, &path).unwrap();
+    assert_eq!(version(&reopened), 19);
+    assert_eq!(legacy_pause_rows(&reopened), before);
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+    let violations: Vec<String> = reopened
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(violations.is_empty(), "{violations:?}");
+    for refused in [
+        "INSERT INTO workflow_pause_control(workflow_id) VALUES ('absent')",
+        "INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('w',2)",
+        "INSERT INTO workflow_pause_control(workflow_id,revision) VALUES ('w',-1)",
+        "INSERT INTO workflow_pause_control(workflow_id,admission_watermark) VALUES ('w',-1)",
+    ] {
+        assert!(reopened.execute(refused, []).is_err(), "{refused}");
+    }
+}

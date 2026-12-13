@@ -68,6 +68,9 @@ fn seeded_database(path: &std::path::Path) -> Connection {
         .execute_batch(include_str!("../migrations/event_workflow_run.sql"))
         .unwrap();
     writer
+        .execute_batch(include_str!("../migrations/workflow_pause_control.sql"))
+        .unwrap();
+    writer
         .execute_batch(include_str!("../migrations/node_effect_output.sql"))
         .unwrap();
     writer

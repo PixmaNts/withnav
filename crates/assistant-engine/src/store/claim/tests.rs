@@ -37,6 +37,7 @@ fn fixture() -> (tempfile::TempDir, Store) {
     let db = open_writer(&path).unwrap();
     for sql in [
         include_str!("../migrations/event_workflow_run.sql"),
+        include_str!("../migrations/workflow_pause_control.sql"),
         include_str!("../migrations/node_effect_output.sql"),
         include_str!("../migrations/definition_grant_settings.sql"),
     ] {
@@ -511,4 +512,66 @@ async fn expired_claims_are_listed_by_source() {
         store.expired_runs(5, None, clock).await.unwrap(),
         ["r1", "r2"]
     );
+}
+
+// Given a webhook run whose workflow names a persona that does not exist, with an open pause
+//   control row, and a mail run and an eventless run of a workflow whose control row is paused
+// When runs are claimed, then the first workflow's control row is removed
+// Then the webhook run is kept back while its control row exists (a missing persona blocks like
+//   a paused one), the mail and eventless runs are claimed as before since the barrier only
+//   concerns webhook runs, and without a row the webhook run is claimed as it always was
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_pause_barrier_holds_only_webhook_runs_of_controlled_workflows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    for sql in [
+        include_str!("../migrations/event_workflow_run.sql"),
+        include_str!("../migrations/workflow_pause_control.sql"),
+        include_str!("../migrations/node_effect_output.sql"),
+        include_str!("../migrations/definition_grant_settings.sql"),
+    ] {
+        db.execute_batch(sql).unwrap();
+    }
+    // A dangling persona id cannot be written with foreign keys on; it stands for a row the
+    // engine did not write.
+    db.execute_batch(r#"
+        PRAGMA foreign_keys=OFF;
+        INSERT INTO definition_version VALUES ('workflow','ghosted',1,'fixture','{}'),('workflow','free',1,'fixture','{}');
+        INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('ghosted','ghost','parallel','enabled',1);
+        PRAGMA foreign_keys=ON;
+        INSERT INTO workflow(id,mode,state,active_version) VALUES ('free','parallel','enabled',1);
+        INSERT INTO source(id,kind) VALUES ('webhook','webhook'),('mail','mail');
+        INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash)
+          VALUES (1,'webhook','e1','k',1,'external','2026-12-01T00:00:00Z',1,1,'h'),(2,'mail','e2','k',1,'external','2026-12-01T00:00:00Z',1,2,'h');
+        INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
+          VALUES ('hook',1,'ghosted',1,'queued',1,100),('mail',2,'free',1,'queued',2,100),('bare',NULL,'free',1,'queued',3,100);
+        INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('ghosted',0),('free',1);
+    "#).unwrap();
+    let store = Store::start_writer(path, db, 8).unwrap();
+    let clock = Arc::new(Time(AtomicI64::new(10)));
+    let mut claimed = Vec::new();
+    while let Some(run) = store
+        .claim_next("w".into(), 10, clock.clone(), Arc::new(Limit))
+        .await
+        .unwrap()
+    {
+        claimed.push(run.token.run_id().to_owned());
+    }
+    assert_eq!(claimed, ["mail", "bare"]);
+    store
+        .write(|tx| {
+            tx.execute(
+                "DELETE FROM workflow_pause_control WHERE workflow_id='ghosted'",
+                [],
+            )
+        })
+        .await
+        .unwrap();
+    let run = store
+        .claim_next("w".into(), 10, clock, Arc::new(Limit))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.token.run_id(), "hook");
 }

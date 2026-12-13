@@ -18,8 +18,10 @@ const FAIL: Migration = Migration {
 
 fn base(path: &Path) -> Connection {
     let mut db = open_writer(path).unwrap();
-    assert_eq!(MIGRATIONS.last().unwrap().version, 18);
-    apply(&mut db, path, MIGRATIONS).unwrap();
+    // The candidate replays its own v19 on a home left at the last version before it.
+    let before_pause = MIGRATIONS.iter().position(|m| m.version == 19).unwrap();
+    assert_eq!(MIGRATIONS[before_pause - 1].version, 18);
+    apply(&mut db, path, &MIGRATIONS[..before_pause]).unwrap();
     db.execute_batch(
         "INSERT INTO definition_version VALUES ('workflow', 'w', 1, 'hash', '{}');
          INSERT INTO workflow (id, mode, state, active_version) VALUES ('w', 'queued', 'enabled', 1);

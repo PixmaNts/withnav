@@ -13,6 +13,8 @@ fn fixture() -> (tempfile::TempDir, Store, Connection, Connection) {
         .unwrap();
     db.execute_batch(include_str!("../migrations/event_workflow_run.sql"))
         .unwrap();
+    db.execute_batch(include_str!("../migrations/workflow_pause_control.sql"))
+        .unwrap();
     let configuration = Configuration {
         kind: kind_ref(),
         generation: 1,
@@ -142,4 +144,95 @@ fn webhook_transaction_rolls_back_event_after_run_insert_failure() {
     tx.rollback().unwrap();
     assert_eq!(count(&reader, "event"), 0);
     assert_eq!(count(&reader, "run"), 0);
+}
+
+/// A filesystem below the admission floor.
+struct Full;
+
+impl crate::store::disk::DiskProbe for Full {
+    fn sample(&self, _: &std::path::Path) -> std::io::Result<crate::store::disk::DiskSample> {
+        Ok(crate::store::disk::DiskSample {
+            database_bytes: 1,
+            available_bytes: 0,
+        })
+    }
+}
+
+// Given a paused workflow whose backlog is full, with one event admitted before it filled
+// When that event is resent on a disk below the floor, then on a sufficient disk, then a new one
+// Then the floor answers first (unavailable, nothing written), the resend is then a duplicate,
+//   and the new event is refused for now: no event, no run and the watermark unchanged
+#[test]
+fn a_full_paused_backlog_keeps_the_disk_floor_before_duplicates() {
+    let (_dir, store, mut writer, reader) = fixture();
+    let boundary = store.admission_boundary();
+    let tx = writer
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let Outcome::Admitted(id) = admit_webhook_within(
+        &tx,
+        &boundary,
+        VERIFIER.into(),
+        event("2026-12-09T09:00:00Z"),
+        &SystemClock,
+    )
+    .unwrap() else {
+        panic!("not admitted")
+    };
+    tx.execute_batch(
+        "INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('relance',1);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<99)
+         INSERT INTO run(id,workflow_id,state,admission_sequence) SELECT 'old-'||i,'relance','held',i FROM n;",
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let full = store.admission_boundary_with_probe(Arc::new(Full));
+    let tx = writer
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(
+        admit_webhook_within(
+            &tx,
+            &full,
+            VERIFIER.into(),
+            event("2026-12-09T09:00:00Z"),
+            &SystemClock
+        )
+        .unwrap(),
+        Outcome::Unavailable
+    );
+    assert_eq!(
+        admit_webhook_within(
+            &tx,
+            &boundary,
+            VERIFIER.into(),
+            event("2026-12-09T09:00:00Z"),
+            &SystemClock
+        )
+        .unwrap(),
+        Outcome::Duplicate(id)
+    );
+    let other = ParsedEvent::parse(
+        serde_json::json!({"id":"e-2", "kind":"webhook.wake@1", "occurred":"2026-12-09T09:00:00Z", "payload":{}})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        admit_webhook_within(&tx, &boundary, VERIFIER.into(), other, &SystemClock).unwrap(),
+        Outcome::Unavailable
+    );
+    tx.commit().unwrap();
+    assert_eq!(count(&reader, "event"), 1);
+    assert_eq!(count(&reader, "run"), 100);
+    assert_eq!(
+        reader
+            .query_row(
+                "SELECT admission_watermark FROM workflow_pause_control",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
 }

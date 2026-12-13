@@ -117,6 +117,43 @@ fn admitted(outcome: WebhookEvent) -> i64 {
     }
 }
 
+// This exercises the current admission transaction, not a workflow pause barrier.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn webhook_insert_failure_rolls_back_event_and_run_before_retry() {
+    for table in ["event", "run"] {
+        let (_dir, _clock, engine) = approved_home(&wake_workflow("relance", 1)).await;
+        engine
+            .store
+            .execute_batch_for_test(format!(
+                "CREATE TRIGGER fail_admission BEFORE INSERT ON {table} \
+                 BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"
+            ))
+            .await;
+        let body = event("e-1", "2026-12-09T09:00:00Z");
+        assert!(engine.admit_webhook(VERIFIER, &body).await.is_err());
+        assert_eq!(
+            text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM event"),
+            "0"
+        );
+        assert!(runs_of(&engine, "relance").is_empty());
+
+        engine
+            .store
+            .execute_batch_for_test("DROP TRIGGER fail_admission;".into())
+            .await;
+        let id = admitted(send(&engine, VERIFIER, &body).await);
+        assert_eq!(
+            send(&engine, VERIFIER, &body).await,
+            WebhookEvent::Duplicate { admission_id: id }
+        );
+        assert_eq!(
+            text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM event"),
+            "1"
+        );
+        assert_eq!(runs_of(&engine, "relance").len(), 1);
+    }
+}
+
 // A test-only control row is ignored by admission and the real webhook worker's claim. This
 // characterizes the absence of a connected pause barrier, not a delivered pause feature.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -619,7 +619,7 @@ async fn the_owner_stops_the_source_for_good_and_no_answer_holds_the_token() {
         assert!(
             !answer.contains(SOURCE_TOKEN),
             "the answer contains the source token{}",
-            redacted(&answer)
+            redacted(answer)
         );
         assert!(
             !answer.contains(&verifier),
@@ -817,7 +817,7 @@ fn file_names(folder: &Path) -> Vec<String> {
 /// short prefix, so a failure message still identifies which value leaked.
 fn redacted(value: &str) -> String {
     let mut prefix: String = value.chars().take(4).collect();
-    prefix.push_str("…");
+    prefix.push('…');
     format!(
         " [len={}, prefix={prefix:?}, redacted]",
         value.chars().count()

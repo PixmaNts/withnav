@@ -141,6 +141,18 @@ describe("a change card asking for MCP calls", () => {
     expect(activatable(card)).toBe(true)
   })
 
+  it("displays valid N0 literal and function expressions as text", () => {
+    const expressive = { ...decideDefinition("vendor/model", { level: "'HIGH'", hour: "dates.hour(now)" }),
+      steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: { level: "'HIGH'", hour: "dates.hour(now)" }, answers: { yes: [], no: [], unsure: [] } } }] }
+    const card = cardWith([], { definition: expressive })
+    const { container } = render(<CardView card={card} onAnswer={async () => {}} />)
+    const section = container.querySelector<HTMLElement>('[data-section="card-decision"]')!
+    expect(section.textContent).toContain("level = 'HIGH'")
+    expect(section.textContent).toContain("hour = dates.hour(now)")
+    expect(section.querySelector("script")).toBeNull()
+    expect(activatable(card)).toBe(true)
+  })
+
   it("says why a mismatched card cannot be approved and offers no Activer", () => {
     render(<CardView card={cardWith(["mcp:fixture/lookup"])} onAnswer={async () => {}} />)
     expect(document.querySelector('[data-rights-check="mismatch"]')?.textContent).toContain("ne correspondent pas")

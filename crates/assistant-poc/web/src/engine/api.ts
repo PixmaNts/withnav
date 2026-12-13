@@ -493,7 +493,7 @@ export function agentAsks(definition: string): { persona?: string; asks: AgentAs
 
 const DEFAULT_DECISION_MODEL = "omniroute/openrouter/typesafe/jev-1.14"
 const DECISION_BRANCH = /^[a-z][a-z0-9_]*$/
-const DECISION_INPUT = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/
+const DECISION_EXPRESSION_MAX = 4096
 
 /** All decision nodes, including nested branches; null means the approval cannot explain them safely. */
 export function decisions(definition: string): DecisionSpec[] | null {
@@ -524,7 +524,8 @@ export function decisions(definition: string): DecisionSpec[] | null {
         const model = raw.model === undefined ? DEFAULT_DECISION_MODEL : raw.model
         const args = decide?.arguments
         const branches = answers ? Object.keys(answers) : []
-        const validArguments = (args === undefined || isObject(args)) && Object.entries(objectValue(args) ?? {}).every(([name, expression]) => /^[a-z][a-z0-9_]{0,31}$/.test(name) && typeof expression === "string" && DECISION_INPUT.test(expression))
+        const validArguments = (args === undefined || isObject(args)) && Object.entries(objectValue(args) ?? {}).every(([name, expression]) => /^[a-z][a-z0-9_]{0,31}$/.test(name)
+          && typeof expression === "string" && expression.trim().length > 0 && expression.length <= DECISION_EXPRESSION_MAX)
         const hasArguments = args === undefined || (isObject(args) && Object.keys(args).length > 0)
         if (!decide || typeof raw.id !== "string" || !raw.id || typeof question !== "string" || !question.trim()
           || typeof model !== "string" || !model.trim() || !answers || branches.length < 2

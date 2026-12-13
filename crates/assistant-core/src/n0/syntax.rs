@@ -186,7 +186,7 @@ const DATES: &[Entry] = &[
     ("weekday", Function::DatesWeekday, 1),
     ("hour", Function::DatesHour, 1),
 ];
-const CALLS: &str = "calls are limited to len, abs, round, str, int, any, all, the string methods \
+const CALLS: &str = "calls are limited to is_set, len, abs, round, str, int, any, all, the string methods \
     lower, upper, startswith, endswith, and dates.day, dates.days_between, dates.weekday, dates.hour";
 
 pub(crate) const KEYWORDS: &[&str] = &[
@@ -725,6 +725,15 @@ impl Parser<'_> {
     fn call(&mut self, callee: Expr) -> Parsed {
         self.bump();
         let start = callee.span;
+        if matches!(&callee.kind, Kind::Name(name) if name == "is_set") {
+            let argument = self.expr()?;
+            let span = start.to(self.expect_op(")")?);
+            let none = node(Kind::None, span);
+            return Ok(node(
+                Kind::Compare(Box::new(argument), vec![(CmpOp::IsNot, none)]),
+                span,
+            ));
+        }
         let (entry, receiver) = match callee.kind {
             Kind::Name(n) if n == "any" || n == "all" => return self.quantifier(n == "all", start),
             Kind::Name(n) => (BUILTINS.iter().find(|e| e.0 == n), None),
@@ -796,7 +805,9 @@ impl Parser<'_> {
         };
         // The callee of `len(t)` or `dates.day(t)` is resolved while parsing, so a loop variable
         // with that name would make CPython call the element while N0 calls the builtin.
-        if BUILTINS.iter().any(|e| e.0 == var) || ["any", "all", "dates"].contains(&var.as_str()) {
+        if BUILTINS.iter().any(|e| e.0 == var)
+            || ["any", "all", "dates", "is_set"].contains(&var.as_str())
+        {
             let message = format!("`{var}` names a function; choose another loop name");
             return Err(Diagnostic::new(Code::Name, message, token.span));
         }

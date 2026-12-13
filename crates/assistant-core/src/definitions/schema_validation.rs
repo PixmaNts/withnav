@@ -73,6 +73,7 @@ fn check(
         "maxItems",
         "uniqueItems",
         "minimum",
+        "maximum",
         "minProperties",
     ];
     if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
@@ -213,6 +214,11 @@ fn check(
         && value.as_f64().is_some_and(|v| v < minimum)
     {
         errors.push(error(path, "number is below minimum"));
+    }
+    if let Some(maximum) = object.get("maximum").and_then(Value::as_f64)
+        && value.as_f64().is_some_and(|v| v > maximum)
+    {
+        errors.push(error(path, "number is above maximum"));
     }
 }
 

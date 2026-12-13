@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Names the parser resolves itself, so a visible result cannot take them: CPython would read
 /// the result where N0 calls the function.
 pub const RESERVED: &[&str] = &[
-    "len", "abs", "round", "str", "int", "any", "all", "dates", "now",
+    "len", "abs", "round", "str", "int", "any", "all", "dates", "now", "is_set",
 ];
 
 /// The names an expression may read, with their declared types. `now`, the trigger time, is

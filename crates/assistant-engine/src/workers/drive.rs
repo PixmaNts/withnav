@@ -53,6 +53,7 @@ use crate::workers::checkpoint::{self, CompletedNode};
 /// run well within the lease: its steps are local and immediate.
 const OWNER: &str = "engine-driver";
 pub(crate) const LEASE_MS: i64 = 60_000;
+const LOOP_BODY_ESTIMATE_MS: i64 = 30_000;
 const COORDINATOR: &str = "coordinator";
 
 /// Expired claims looked at per drain and source; these runs are a handful.
@@ -224,6 +225,8 @@ struct Reading {
     triggering_time: i64,
     event: Option<value::Value>,
     results: BTreeMap<String, value::Value>,
+    loop_items: Option<Vec<value::Value>>,
+    loop_results: BTreeMap<String, BTreeMap<i64, value::Value>>,
 }
 
 impl Reading {
@@ -238,10 +241,20 @@ impl Reading {
     /// Record `node`'s committed `result`, typed as the definition declares its result; a step
     /// without a readable result, or a result that does not decode, is left out, so an expression
     /// reading it fails its step instead of reading something else.
-    fn record(&mut self, definition: &Value, node: &str, result: &Value) {
+    fn record(&mut self, definition: &Value, node: &str, iteration: i64, result: &Value) {
         let Some(located) = blocks::locate(&definition["steps"], node) else {
             return;
         };
+        let loop_step = blocks::all(&definition["steps"])
+            .into_iter()
+            .find(|s| s.get("loop").is_some());
+        if located.step.get("loop").is_some() {
+            self.loop_items = result
+                .get("items")
+                .and_then(Value::as_array)
+                .and_then(|items| items.iter().map(json_value).collect::<Option<Vec<_>>>());
+            return;
+        }
         let outputs = definition["outputs"]
             .as_object()
             .cloned()
@@ -253,7 +266,18 @@ impl Reading {
         // that float, never refused like outside integer text.
         match value::Value::from_committed_json(result, &ty) {
             Ok(value) => {
-                self.results.insert(node.to_owned(), value);
+                if loop_step.is_some_and(|step| {
+                    blocks::all(&step["loop"]["do"])
+                        .iter()
+                        .any(|body| body["id"] == node)
+                }) {
+                    self.loop_results
+                        .entry(node.to_owned())
+                        .or_default()
+                        .insert(iteration, value);
+                } else {
+                    self.results.insert(node.to_owned(), value);
+                }
             }
             Err(error) => tracing::warn!(
                 step = node,
@@ -262,6 +286,65 @@ impl Reading {
             ),
         }
     }
+
+    fn loop_scope(&mut self, step: &Value, iteration: i64, active: bool) -> bool {
+        let body = &step["loop"]["do"];
+        for node in blocks::all(body) {
+            let Some(id) = node["id"].as_str() else {
+                return false;
+            };
+            let rows = self.loop_results.get(id);
+            let value = if active {
+                rows.and_then(|rows| rows.get(&iteration)).cloned()
+            } else {
+                Some(value::Value::List(
+                    rows.into_iter().flat_map(|r| r.values().cloned()).collect(),
+                ))
+            };
+            if let Some(value) = value {
+                self.results.insert(id.to_owned(), value);
+            } else {
+                self.results.remove(id);
+            }
+        }
+        let Some(binding) = step["loop"]["as"].as_str() else {
+            return false;
+        };
+        if active {
+            let Some(item) = usize::try_from(iteration)
+                .ok()
+                .and_then(|i| self.loop_items.as_ref()?.get(i))
+                .cloned()
+            else {
+                return false;
+            };
+            self.results.insert(binding.to_owned(), item);
+        } else {
+            self.results.remove(binding);
+        }
+        true
+    }
+}
+
+fn json_value(json: &Value) -> Option<value::Value> {
+    Some(match json {
+        Value::Null => value::Value::None,
+        Value::Bool(v) => value::Value::Bool(*v),
+        Value::Number(n) => n
+            .as_i64()
+            .map(value::Value::Int)
+            .or_else(|| n.as_f64().map(value::Value::Float))?,
+        Value::String(v) => value::Value::Str(v.clone()),
+        Value::Array(items) => {
+            value::Value::List(items.iter().map(json_value).collect::<Option<_>>()?)
+        }
+        Value::Object(fields) => value::Value::Object(
+            fields
+                .iter()
+                .map(|(k, v)| Some((k.clone(), json_value(v)?)))
+                .collect::<Option<_>>()?,
+        ),
+    })
 }
 
 /// Read `context`'s event: its time, and its payload decoded against the approved kind's payload
@@ -291,6 +374,8 @@ fn reading(context: &StepContext) -> Option<Reading> {
         triggering_time,
         event,
         results: BTreeMap::new(),
+        loop_items: None,
+        loop_results: BTreeMap::new(),
     })
 }
 
@@ -430,7 +515,8 @@ async fn drive(
     before_step: Option<&BeforeStep>,
 ) -> Result<Driven, EngineError> {
     let token = claimed.token;
-    let mut run = match checkpoint::resume(store, &token, claimed.expires_at, clock.clone()).await {
+    let mut expires_at = claimed.expires_at;
+    let mut run = match checkpoint::resume(store, &token, expires_at, clock.clone()).await {
         Ok(run) => run,
         Err(RunError::StaleClaim) => return Ok(Driven::Lost),
         Err(error) => return Err(run_error(error)),
@@ -462,12 +548,15 @@ async fn drive(
     };
     // A resumed run reads what its earlier steps committed, never a recomputation: a task step
     // before the stop is not run again to learn its task's id.
-    for (node, result) in store.node_results(token.run_id().to_owned())? {
+    for (node, iteration, result) in store.node_results(token.run_id().to_owned())? {
         if let Ok(result) = serde_json::from_str::<Value>(&result) {
-            reading.record(&definition, &node, &result);
+            reading.record(&definition, &node, iteration, &result);
         }
     }
     let steps = &definition["steps"];
+    let loop_step = blocks::all(steps)
+        .into_iter()
+        .find(|step| step.get("loop").is_some());
     loop {
         let at = position(&run)?;
         // Every step, and the end, waits on the owner's cancellation: a run cancelled once
@@ -490,31 +579,66 @@ async fn drive(
             // turn and a tool call refuse then, under the same rules as before.
             Pinned::PersonaPaused | Pinned::Withdrawn | Pinned::Ready => {}
         }
+        if at.remaining_ms <= 0 {
+            return finish(store, &token, FinishOutcome::TimedOut, &at, clock, None).await;
+        }
         if at.next_node == END_NODE {
             break;
         }
         let Some(located) = blocks::locate(steps, &at.next_node) else {
             return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
         };
+        let started = clock.monotonic_now();
         if let Some(hook) = before_step
             && !hook(token.run_id(), &at.next_node)
         {
             return Ok(Driven::Stopped);
+        }
+        let work_elapsed = clock
+            .monotonic_now()
+            .checked_duration_since(started)
+            .unwrap_or_default();
+        if work_elapsed.as_millis() >= u128::try_from(at.remaining_ms).unwrap_or(0) {
+            return finish(store, &token, FinishOutcome::TimedOut, &at, clock, None).await;
+        }
+        if let Some(loop_step) = loop_step {
+            let body = &loop_step["loop"]["do"];
+            let in_body = blocks::all(body)
+                .iter()
+                .any(|step| step["id"] == at.next_node);
+            if reading.loop_items.is_some() {
+                if !reading.loop_scope(loop_step, at.iteration, in_body) {
+                    return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+                }
+                if in_body
+                    && blocks::first(body) == Some(at.next_node.as_str())
+                    && expires_at
+                        .saturating_sub(crate::run::clock_ms(clock.as_ref()).map_err(run_error)?)
+                        <= LOOP_BODY_ESTIMATE_MS
+                {
+                    expires_at = match store
+                        .renew_claim(token.clone(), LEASE_MS, clock.clone())
+                        .await
+                    {
+                        Ok(expiry) => expiry,
+                        Err(RunError::StaleClaim) => return Ok(Driven::Lost),
+                        Err(error) => return Err(run_error(error)),
+                    };
+                }
+            }
         }
         if let Some(tool) = located.step.get("tool") {
             let call = ToolCall {
                 tool,
                 next_node: located.then.unwrap_or(END_NODE).to_owned(),
                 persona: origin.persona,
-                expires_at: claimed.expires_at,
+                expires_at,
             };
             let tools = ports.tools.as_deref();
             match call_tool(store, &token, &at, call, &reading, tools, clock.clone()).await? {
                 ToolStep::Committed(result) => {
-                    reading.record(&definition, &at.next_node, &result);
-                    run = match checkpoint::resume(store, &token, claimed.expires_at, clock.clone())
-                        .await
-                    {
+                    reading.record(&definition, &at.next_node, at.iteration, &result);
+                    run = match checkpoint::resume(store, &token, expires_at, clock.clone()).await {
                         Ok(run) => run,
                         Err(RunError::StaleClaim) => return Ok(Driven::Lost),
                         Err(error) => return Err(run_error(error)),
@@ -529,13 +653,12 @@ async fn drive(
                 ToolStep::Lost => return Ok(Driven::Lost),
             }
         }
-        let started = clock.monotonic_now();
         let mut answered = None;
         if let Some(agent) = located.step.get("agent") {
             let turn = AgentTurn {
                 agent,
                 persona: origin.persona,
-                expires_at: claimed.expires_at,
+                expires_at,
             };
             let agents = ports.agents.as_deref();
             match ask_agent(store, &token, &at, turn, &reading, agents, clock.clone()).await? {
@@ -547,31 +670,75 @@ async fn drive(
             }
         }
         let mut next = located.then;
-        let done = match located.step.get("if") {
-            _ if answered.is_some() => answered
-                .take()
-                .map(|answer| (json!({"answer": answer}), vec![], None)),
-            Some(expression) => match condition(expression, &reading.env()) {
-                Ok(value) => {
-                    let taken = blocks::branch(value);
-                    next = blocks::first(&located.step[taken]).or(next);
-                    Some((json!({"condition": value, "branch": taken}), vec![], None))
+        let mut next_iteration = u64::try_from(at.iteration).unwrap_or_default();
+        let done = if let Some(loop_def) = located.step.get("loop") {
+            match evaluate(&loop_def["over"], &reading.env()) {
+                Some(Value::Array(mut items)) => {
+                    let Some(max) = loop_def["max"]
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|n| (1..=100).contains(n))
+                    else {
+                        return finish(store, &token, FinishOutcome::Failed, &at, clock, None)
+                            .await;
+                    };
+                    items.truncate(max);
+                    if !items.is_empty() {
+                        next = blocks::first(&loop_def["do"]);
+                    }
+                    next_iteration = 0;
+                    Some((json!({"items": items}), vec![], None))
                 }
-                Err(reason) => {
-                    tracing::warn!(
-                        run_id = token.run_id(),
-                        step = %at.next_node,
-                        %reason,
-                        "an if step's condition has no truth value; the run fails there"
-                    );
-                    None
-                }
-            },
-            None => execute(located.step, &reading, &origin, at.iteration),
+                _ => None,
+            }
+        } else {
+            match located.step.get("if") {
+                _ if answered.is_some() => answered
+                    .take()
+                    .map(|answer| (json!({"answer": answer}), vec![], None)),
+                Some(expression) => match condition(expression, &reading.env()) {
+                    Ok(value) => {
+                        let taken = blocks::branch(value);
+                        next = blocks::first(&located.step[taken]).or(next);
+                        Some((json!({"condition": value, "branch": taken}), vec![], None))
+                    }
+                    Err(reason) => {
+                        tracing::warn!(
+                            run_id = token.run_id(),
+                            step = %at.next_node,
+                            %reason,
+                            "an if step's condition has no truth value; the run fails there"
+                        );
+                        None
+                    }
+                },
+                None => execute(located.step, &reading, &origin, at.iteration),
+            }
         };
         let Some((result, outputs, task)) = done else {
             return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
         };
+        if let Some(loop_step) = loop_step
+            && next == loop_step["id"].as_str()
+            && blocks::all(&loop_step["loop"]["do"])
+                .iter()
+                .any(|step| step["id"] == at.next_node)
+        {
+            let Some(items) = reading.loop_items.as_ref() else {
+                return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+            };
+            next_iteration = next_iteration.saturating_add(1);
+            if usize::try_from(next_iteration)
+                .ok()
+                .is_some_and(|i| i < items.len())
+            {
+                next = blocks::first(&loop_step["loop"]["do"]);
+            } else {
+                next = blocks::locate(steps, loop_step["id"].as_str().unwrap_or_default())
+                    .and_then(|l| l.then);
+                next_iteration = 0;
+            }
+        }
         let next_node = next.unwrap_or(END_NODE).to_owned();
         let committed = checkpoint::checkpoint(
             store,
@@ -581,7 +748,7 @@ async fn drive(
                 node_id: at.next_node.clone(),
                 result: result.to_string(),
                 next_node,
-                next_iteration: u64::try_from(at.iteration).unwrap_or_default(),
+                next_iteration,
                 outputs,
                 task,
             },
@@ -590,14 +757,12 @@ async fn drive(
         )
         .await;
         match committed {
-            Ok(()) => reading.record(&definition, &at.next_node, &result),
+            Ok(()) => reading.record(&definition, &at.next_node, at.iteration, &result),
             Err(RunError::StaleClaim) => return Ok(Driven::Lost),
             // The task was refused (already there, or against the task rules): the run kept its
             // position, which is read again under the fence before the run ends as failed.
             Err(RunError::TaskRefused) => {
-                run = match checkpoint::resume(store, &token, claimed.expires_at, clock.clone())
-                    .await
-                {
+                run = match checkpoint::resume(store, &token, expires_at, clock.clone()).await {
                     Ok(run) => run,
                     Err(RunError::StaleClaim) => return Ok(Driven::Lost),
                     Err(error) => return Err(run_error(error)),

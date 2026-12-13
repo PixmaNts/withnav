@@ -46,14 +46,17 @@ impl Store {
 }
 
 impl Store {
-    /// The results `run_id`'s committed steps recorded, as `(node id, result JSON)`, in commit
+    /// The results `run_id`'s committed steps recorded, as `(node id, iteration, result JSON)`, in commit
     /// order. A result cleared by retention is left out.
-    pub(crate) fn node_results(&self, run_id: String) -> Result<Vec<(String, String)>, StoreError> {
+    pub(crate) fn node_results(
+        &self,
+        run_id: String,
+    ) -> Result<Vec<(String, i64, String)>, StoreError> {
         self.read(move |tx| {
             tx.prepare(
-                "SELECT node_id, result FROM node_result WHERE run_id=?1 AND result IS NOT NULL ORDER BY rowid",
+                "SELECT node_id, iteration, result FROM node_result WHERE run_id=?1 AND result IS NOT NULL ORDER BY rowid",
             )?
-            .query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map([run_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect()
         })
     }

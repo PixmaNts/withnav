@@ -21,6 +21,8 @@ pub fn branch(condition: bool) -> &'static str {
 pub fn arms(step: &Value) -> Vec<(&'static str, &Value)> {
     if step.get("if").is_some() {
         vec![("then", &step["then"]), ("else", &step["else"])]
+    } else if step.get("loop").is_some() {
+        vec![("do", &step["loop"]["do"])]
     } else {
         vec![]
     }
@@ -114,7 +116,12 @@ fn locate_in<'a>(block: &'a Value, id: &str, after: Option<&'a str>) -> Option<L
             return Some(Located { step, then });
         }
         for (_, arm) in arms(step) {
-            if let Some(found) = locate_in(arm, id, then) {
+            let after_arm = if step.get("loop").is_some() {
+                step.get("id").and_then(Value::as_str)
+            } else {
+                then
+            };
+            if let Some(found) = locate_in(arm, id, after_arm) {
                 return Some(found);
             }
         }

@@ -9,10 +9,11 @@ use serde_json::Value;
 const TRIGGER: &str = "event";
 
 /// The step executors the workflow schema defines a shape for; any other step is `unknown`.
-const EXECUTORS: [&str; 8] = [
+const EXECUTORS: [&str; 9] = [
     "output",
     "task",
     "if",
+    "loop",
     "tool",
     "agent",
     "decide",
@@ -53,6 +54,14 @@ fn label(step: &Value, persona: &str) -> String {
     if let Some(condition) = step.get("if") {
         return format!("si {}", condition.as_str().unwrap_or("?"));
     }
+    if let Some(loop_def) = step.get("loop") {
+        return format!(
+            "boucle sur {} (maximum {}, {} étapes)",
+            loop_def["over"].as_str().unwrap_or("?"),
+            loop_def["max"],
+            loop_def["do"].as_array().map_or(0, Vec::len)
+        );
+    }
     if let Some(create) = step.pointer("/task/create") {
         return format!(
             "tâche « {} » ({})",
@@ -86,6 +95,7 @@ fn arms(step: &Value) -> Vec<(String, &Value)> {
             ("then".into(), &step["then"]),
             ("else".into(), &step["else"]),
         ],
+        "loop" => vec![("do".into(), &step["loop"]["do"])],
         "decide" => named(&step["decide"]["answers"]),
         "ask" => {
             let mut arms = named(&step["ask"]["on_answer"]);
@@ -217,6 +227,12 @@ fn steps_sentence(block: &Value, persona: &str) -> String {
             "task" => format!("vous crée une {}", label(step, persona)),
             "tool" => format!("appelle l’{}", label(step, persona)),
             "agent" => format!("demande au {}", label(step, persona)),
+            "loop" => format!(
+                "répète sur {} (maximum {} éléments) : {}",
+                step["loop"]["over"].as_str().unwrap_or("?"),
+                step["loop"]["max"],
+                steps_sentence(&step["loop"]["do"], persona)
+            ),
             "if" => {
                 let arm = |name: &str| match steps_sentence(&step[name], persona) {
                     text if text.is_empty() => "rien".to_owned(),

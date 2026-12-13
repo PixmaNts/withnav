@@ -31,7 +31,7 @@ use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
 
 /// The step executors a proposed workflow may use: those the engine runs today.
-const SUPPORTED_STEPS: &[&str] = &["output", "task", "if", "tool", "agent"];
+const SUPPORTED_STEPS: &[&str] = &["output", "task", "if", "tool", "agent", "loop"];
 const TARGET: &str = "workflow";
 
 /// The ids a new proposal takes if it records anything.

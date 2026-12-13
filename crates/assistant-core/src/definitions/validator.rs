@@ -34,7 +34,7 @@ pub struct Tool<'a> {
 }
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 5] = ["output", "task", "if", "tool", "agent"];
+const CHECKED_EXECUTORS: [&str; 6] = ["output", "task", "if", "tool", "agent", "loop"];
 
 /// The longest goal an `agent` step gives its persona, in characters.
 pub const MAX_AGENT_GOAL: usize = 2_000;
@@ -164,6 +164,32 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
     errors.extend(webhook_subscription(&document));
     let initial_scope = event_scope(&subscriptions, context);
     let mut ids = HashSet::new();
+    let steps = blocks::all(&document["steps"]);
+    if steps
+        .iter()
+        .filter(|step| step.get("loop").is_some())
+        .count()
+        > 1
+    {
+        errors.push(diag(
+            "multiple_loops",
+            "/steps",
+            None,
+            "only one loop is supported",
+        ));
+    }
+    for step in &steps {
+        if let Some(name) = step.pointer("/loop/as").and_then(Value::as_str)
+            && (!blocks::readable(name) || steps.iter().any(|other| other["id"] == name))
+        {
+            errors.push(diag(
+                "invalid_loop_binding",
+                "/steps",
+                step["id"].as_str(),
+                "loop binding must be a non-reserved identifier distinct from every step id",
+            ));
+        }
+    }
     let mut writes = BTreeMap::new();
     let output_schemas = document["outputs"].as_object().expect("schema checked");
     let checker = N0Checker {
@@ -288,6 +314,47 @@ fn expose(
     }
 }
 
+fn narrow_condition(visible: &mut scope::Scope, condition: &str) {
+    fn path(expr: &syntax::Expr) -> Option<Vec<String>> {
+        match &expr.kind {
+            syntax::Kind::Name(name) => Some(vec![name.clone()]),
+            syntax::Kind::Attribute(base, name) => {
+                let mut parts = path(base)?;
+                parts.push(name.clone());
+                Some(parts)
+            }
+            _ => None,
+        }
+    }
+    fn narrow(ty: &mut schema::Type, parts: &[String]) {
+        if parts.is_empty() {
+            if let schema::Type::Optional(inner) = ty {
+                *ty = *inner.clone();
+            }
+        } else if let schema::Type::Object(fields) = ty
+            && let Some(next) = fields.get_mut(&parts[0])
+        {
+            narrow(next, &parts[1..]);
+        }
+    }
+    let Ok(ast) = syntax::parse(condition, &syntax::Limits::default()) else {
+        return;
+    };
+    let syntax::Kind::Compare(left, comparisons) = &ast.kind else {
+        return;
+    };
+    let [(syntax::CmpOp::IsNot, right)] = comparisons.as_slice() else {
+        return;
+    };
+    if !matches!(right.kind, syntax::Kind::None) {
+        return;
+    }
+    let Some(parts) = path(left) else { return };
+    if let Some(scope::Type::N0(ty)) = parts.first().and_then(|name| visible.get_mut(name)) {
+        narrow(ty, &parts[1..]);
+    }
+}
+
 /// Check `block`'s steps in order. Each step reads what `outer` sees plus the results of the
 /// earlier steps of this block; what this block's steps expose ends with it, so a result written
 /// inside an arm is never readable after the branch.
@@ -317,6 +384,7 @@ fn walk(
             "find_tasks",
             "task",
             "if",
+            "loop",
             "tool",
             "agent",
         ] {
@@ -421,6 +489,59 @@ fn walk(
                 errors,
             );
         }
+        if let Some(loop_def) = step.get("loop") {
+            let loop_path = ptr(&location, "loop");
+            let expr_path = ptr(&loop_path, "over");
+            let expression = scope::Expression {
+                text: loop_def["over"].as_str().unwrap_or_default(),
+                path: &expr_path,
+                step_id: id,
+                kind: scope::ExpressionKind::Value,
+            };
+            let item = match checked(walker, &expression) {
+                Ok(Some(schema::Type::List(item))) => Some(*item),
+                Err(error) => {
+                    errors.push(error);
+                    None
+                }
+                _ => {
+                    errors.push(diag(
+                        "loop_over_type",
+                        &expr_path,
+                        Some(id),
+                        "loop over must be a non-optional list",
+                    ));
+                    None
+                }
+            };
+            let mut body_scope = visible.clone();
+            let binding = loop_def["as"].as_str().unwrap_or_default();
+            if body_scope.contains_key(binding) {
+                errors.push(diag(
+                    "invalid_loop_binding",
+                    &ptr(&loop_path, "as"),
+                    Some(id),
+                    "loop binding shadows a visible name",
+                ));
+            }
+            if let Some(item) = item {
+                body_scope.insert(binding.to_owned(), scope::Type::N0(item));
+            }
+            let body_walker = Walker {
+                context,
+                checker: outer.checker,
+                scope: &body_scope,
+            };
+            walk(
+                &loop_def["do"],
+                &ptr(&loop_path, "do"),
+                &body_walker,
+                ids,
+                &mut writes.clone(),
+                output_schemas,
+                errors,
+            );
+        }
         for key in ["decide", "ask", "find_tasks"] {
             let Some(node) = step.get(key).and_then(Value::as_object) else {
                 continue;
@@ -516,19 +637,27 @@ fn walk(
                 step_id: id,
                 kind: scope::ExpressionKind::Condition,
             };
-            if let Err(d) = checked(walker, &expr) {
-                errors.push(d);
-            }
+            let condition_valid = match checked(walker, &expr) {
+                Err(d) => {
+                    errors.push(d);
+                    false
+                }
+                Ok(_) => true,
+            };
             // The condition's value is committed before either arm runs: both arms read it.
             let mut inside = visible.clone();
             expose(&mut inside, step, output_schemas);
-            let arms = Walker {
-                context,
-                checker: outer.checker,
-                scope: &inside,
-            };
             let mut arm_writes = Vec::new();
             for name in ["then", "else"] {
+                let mut arm_scope = inside.clone();
+                if name == "then" && condition_valid {
+                    narrow_condition(&mut arm_scope, condition.as_str().unwrap_or_default());
+                }
+                let arms = Walker {
+                    context,
+                    checker: outer.checker,
+                    scope: &arm_scope,
+                };
                 let mut arm = writes.clone();
                 walk(
                     &step[name],
@@ -542,6 +671,18 @@ fn walk(
                 arm_writes.push(arm);
             }
             join(writes, &arm_writes);
+        }
+        if let Some(body) = step.pointer("/loop/do").and_then(Value::as_array) {
+            for body_step in body {
+                if let Some(ty) = blocks::result_type(body_step, output_schemas)
+                    && let Some(name) = body_step["id"].as_str()
+                {
+                    visible.insert(
+                        name.into(),
+                        scope::Type::N0(schema::Type::List(Box::new(ty))),
+                    );
+                }
+            }
         }
         expose(&mut visible, step, output_schemas);
     }

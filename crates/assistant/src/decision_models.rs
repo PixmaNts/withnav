@@ -176,4 +176,39 @@ mod tests {
         assert_eq!(body["model"], "openrouter/typesafe/jev-1.14");
         assert_eq!(body["questions"]["decision"]["criteria"]["first"], "first");
     }
+
+    #[tokio::test]
+    async fn missing_or_zero_systemone_counts_are_unknown_not_zero() {
+        for usage in [
+            json!(null),
+            json!({}),
+            json!({"input_tokens": 7}),
+            json!({"input_tokens": 0, "output_tokens": 0}),
+        ] {
+            let server = MockServer::start().await;
+            let dir = tempfile::tempdir().unwrap();
+            let catalog = json!({"providers":{"omniroute":{"base_url":server.uri()}},"models":{"omniroute/openrouter/typesafe/jev-1.14":{"provider":"omniroute","model":"openrouter/typesafe/jev-1.14","api":"systemone"}}});
+            std::fs::write(dir.path().join("models.json"), catalog.to_string()).unwrap();
+            withnav_harness::provider::auth::set_key(dir.path(), "omniroute", "test-key").unwrap();
+            Mock::given(method("POST")).and(path("/systemone")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"answers":{"decision":{"type":"choice","choice":"unsure","probabilities":{"first":0.2,"unsure":0.8},"confidence":0.8}},"usage":usage}))).mount(&server).await;
+            let result = HostModels::new(dir.path().to_owned())
+                .decide(DecideRequest {
+                    model: assistant_core::definitions::DEFAULT_DECISION_MODEL.into(),
+                    question: "Choose".into(),
+                    answers: vec!["first".into()],
+                    bounds: OutputBounds {
+                        max_tokens: NonZeroU32::new(64).unwrap(),
+                        max_bytes: NonZeroUsize::new(16_384).unwrap(),
+                    },
+                    timeout: std::time::Duration::from_secs(2),
+                })
+                .await;
+            assert_eq!(result.result, Ok(Decision::Unsure));
+            assert_eq!(
+                result.usage.input_tokens,
+                usage["input_tokens"].as_u64().filter(|n| *n != 0)
+            );
+            assert_eq!(result.usage.output_tokens, None);
+        }
+    }
 }

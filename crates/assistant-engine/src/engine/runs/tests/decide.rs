@@ -200,6 +200,7 @@ async fn decide_argument_errors_never_call_the_model() {
     for arguments in [
         json!({"bad":"event.payload"}),
         json!({"bad":"missing.field"}),
+        json!({"bad":"event.payload.missing"}),
         json!({"bad-name":"event.payload.text"}),
         json!({"a":"1","b":"1","c":"1","d":"1","e":"1","f":"1","g":"1","h":"1","i":"1"}),
     ] {

@@ -912,6 +912,48 @@ async fn expired_allowance_never_commits_a_task_while_waiting_for_writer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_checkpoint_refuses_when_step_consumes_its_last_millisecond() {
+    use crate::workers::checkpoint::{self as worker, CompletedNode};
+    let dir = tempfile::tempdir().unwrap();
+    let store = claimed_store(&dir.path().join("engine.db")).await;
+    let clock = Arc::new(crate::test_support::clock::ControlledClock::new(
+        UNIX_EPOCH + Duration::from_millis(10),
+    ));
+    let token = ClaimToken::new("run".into(), "worker".into(), 1).unwrap();
+    let mut run = worker::resume(&store, &token, 100, clock.clone())
+        .await
+        .unwrap();
+    let started = clock.monotonic_now();
+    clock.advance(Duration::from_millis(49));
+    let task = node_task("evaluated", "evaluated");
+    clock.advance(Duration::from_millis(1));
+    assert_eq!(
+        worker::checkpoint(
+            &store,
+            &mut run,
+            &token,
+            CompletedNode {
+                node_id: "first".into(),
+                result: "{}".into(),
+                next_node: "$end".into(),
+                next_iteration: 0,
+                outputs: vec![],
+                task: Some(task),
+            },
+            started,
+            clock,
+        )
+        .await,
+        Err(RunError::AllowanceExhausted)
+    );
+    assert_eq!(task_count(&store).as_deref(), Some("0:0"));
+    assert_eq!(
+        store.text_for_test("SELECT next_node || ':' || (SELECT count(*) FROM node_result) FROM run WHERE id='run'").as_deref(),
+        Some("first:0")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn task_checkpoint_charges_time_waiting_for_the_writer() {
     use crate::workers::checkpoint::{self as worker, CompletedNode};
     let dir = tempfile::tempdir().unwrap();

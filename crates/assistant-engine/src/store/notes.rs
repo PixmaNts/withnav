@@ -88,7 +88,10 @@ impl Store {
             )?;
             tx.execute(
                 "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
-                 VALUES ('event_kind',?1,?2,?3,?4) ON CONFLICT DO NOTHING",
+                 VALUES ('event_kind',?1,?2,?3,?4)
+                 ON CONFLICT(target_kind,target_id,version) DO UPDATE SET
+                 content_hash=excluded.content_hash, definition=excluded.definition
+                 WHERE definition_version.content_hash != excluded.content_hash",
                 params![kind.id, KIND_VERSION, kind.hash, kind.text],
             )?;
             Ok(())

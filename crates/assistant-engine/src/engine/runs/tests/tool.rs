@@ -159,7 +159,7 @@ async fn a_tool_answer_picks_the_branch_and_the_output() {
     ] {
         let run = started(
             engine
-                .run_owner_note("stock", reference, item)
+                .run_owner_note("stock", reference, item, None)
                 .await
                 .unwrap(),
         );
@@ -272,7 +272,7 @@ async fn a_refused_or_unusable_call_fails_the_run_visibly() {
     for (reference, item) in [("R-1", "refuse"), ("R-2", "carton")] {
         let run = started(
             engine
-                .run_owner_note("stock", reference, item)
+                .run_owner_note("stock", reference, item, None)
                 .await
                 .unwrap(),
         );
@@ -296,7 +296,7 @@ async fn a_refused_or_unusable_call_fails_the_run_visibly() {
         .await;
     let run = started(
         engine
-            .run_owner_note("stock", "R-3", "lampe")
+            .run_owner_note("stock", "R-3", "lampe", None)
             .await
             .unwrap(),
     );
@@ -321,7 +321,8 @@ async fn admit(
     text: &str,
 ) {
     engine.install_owner_note().await.unwrap();
-    let bytes = crate::notes::event(workflow, reference, text, "2026-12-09T09:00:00Z").unwrap();
+    let bytes =
+        crate::notes::event(workflow, reference, text, None, "2026-12-09T09:00:00Z").unwrap();
     let event = ParsedEvent::parse(&bytes).unwrap();
     engine
         .store
@@ -372,7 +373,7 @@ async fn an_uncertain_call_is_never_sent_again() {
     propose(&engine, &stock_workflow("stock"), true).await;
     let run = started(
         engine
-            .run_owner_note("stock", "U-1", "doubt")
+            .run_owner_note("stock", "U-1", "doubt", None)
             .await
             .unwrap(),
     );
@@ -437,7 +438,7 @@ async fn withheld_or_unreachable_calls_never_invalidate_the_workflow() {
     ] {
         let run = started(
             engine
-                .run_owner_note("stock", &format!("W-{index}"), item)
+                .run_owner_note("stock", &format!("W-{index}"), item, None)
                 .await
                 .unwrap(),
         );
@@ -461,7 +462,7 @@ async fn withheld_or_unreachable_calls_never_invalidate_the_workflow() {
     for index in 6..9 {
         let run = started(
             engine
-                .run_owner_note("stock", &format!("W-{index}"), "lampe")
+                .run_owner_note("stock", &format!("W-{index}"), "lampe", None)
                 .await
                 .unwrap(),
         );

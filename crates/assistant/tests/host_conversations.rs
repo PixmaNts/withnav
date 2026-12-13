@@ -3705,7 +3705,7 @@ async fn an_approved_workflow_calls_its_personas_mcp_tool() {
     for (reference, text, found) in [("N-1", "lamp", true), ("N-2", "chair", false)] {
         let run = run_of(
             host.engine
-                .run_owner_note("recherche", reference, text)
+                .run_owner_note("recherche", reference, text, None)
                 .await
                 .unwrap(),
         );
@@ -3735,7 +3735,7 @@ async fn an_approved_workflow_calls_its_personas_mcp_tool() {
     for (reference, text) in [("N-3", "desk"), ("N-4", "sofa"), ("N-5", "shelf")] {
         let refused = run_of(
             host.engine
-                .run_owner_note("recherche", reference, text)
+                .run_owner_note("recherche", reference, text, None)
                 .await
                 .unwrap(),
         );
@@ -3845,7 +3845,7 @@ async fn a_tool_step_right_after_a_restart_waits_for_its_server() {
         .await;
     let NoteSubmitted::Started(run) = host
         .engine
-        .run_owner_note("recherche", "N-1", "lamp")
+        .run_owner_note("recherche", "N-1", "lamp", None)
         .await
         .unwrap()
     else {

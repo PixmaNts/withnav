@@ -126,7 +126,12 @@ async fn an_agent_answer_picks_the_branch_and_the_output() {
         ("A-1", "Une fuite d'eau", true, "urgent", "flag"),
         ("A-2", "Acheter du pain", false, "ordinary", "calm"),
     ] {
-        let run = started(engine.run_owner_note("tri", reference, note).await.unwrap());
+        let run = started(
+            engine
+                .run_owner_note("tri", reference, note, None)
+                .await
+                .unwrap(),
+        );
         assert_eq!(run.state.as_deref(), Some("succeeded"), "{note}");
         let (path, outputs) = route(&engine, &run.run_id);
         assert_eq!(path, ["classify", "route", branch, "keep"]);
@@ -246,7 +251,7 @@ async fn an_agent_turn_without_an_answer_fails_its_run_visibly() {
     for index in 0..3 {
         let run = started(
             engine
-                .run_owner_note("tri", &format!("U-{index}"), "Le service est cassé")
+                .run_owner_note("tri", &format!("U-{index}"), "Le service est cassé", None)
                 .await
                 .unwrap(),
         );
@@ -267,7 +272,7 @@ async fn an_agent_turn_without_an_answer_fails_its_run_visibly() {
     );
     let run = started(
         engine
-            .run_owner_note("tri", "U-9", "Prends un outil")
+            .run_owner_note("tri", "U-9", "Prends un outil", None)
             .await
             .unwrap(),
     );
@@ -296,7 +301,8 @@ async fn admit(
     text: &str,
 ) {
     engine.install_owner_note().await.unwrap();
-    let bytes = crate::notes::event(workflow, reference, text, "2026-12-09T09:00:00Z").unwrap();
+    let bytes =
+        crate::notes::event(workflow, reference, text, None, "2026-12-09T09:00:00Z").unwrap();
     let event = ParsedEvent::parse(&bytes).unwrap();
     engine
         .store
@@ -342,7 +348,7 @@ async fn a_cut_off_turn_is_asked_again_by_the_next_claim() {
     propose(&engine, &classify_workflow("tri"), true).await;
     let run = started(
         engine
-            .run_owner_note("tri", "C-1", "stop puis fuite")
+            .run_owner_note("tri", "C-1", "stop puis fuite", None)
             .await
             .unwrap(),
     );
@@ -412,7 +418,7 @@ async fn a_late_answer_times_the_run_out() {
     let started_at = std::time::Instant::now();
     let run = started(
         engine
-            .run_owner_note("tri", "T-1", "Un message lent")
+            .run_owner_note("tri", "T-1", "Un message lent", None)
             .await
             .unwrap(),
     );

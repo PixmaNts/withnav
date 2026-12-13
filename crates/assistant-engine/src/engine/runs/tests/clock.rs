@@ -167,7 +167,8 @@ async fn the_clock_wakes_only_the_workflows_whose_instant_came() {
         "steps": [{"id": "seen", "output": {"seen": "True"}}]
     });
     approved(&engine, &note).await;
-    let bytes = crate::notes::event("note", "N-1", "Bonjour", "2026-12-09T09:00:00Z").unwrap();
+    let bytes =
+        crate::notes::event("note", "N-1", "Bonjour", None, "2026-12-09T09:00:00Z").unwrap();
     engine
         .store
         .admit_owner_note(

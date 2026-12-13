@@ -12,7 +12,7 @@ Help the owner specify a recurring process and propose it as a new workflow. Nev
 Ask concise grouped questions, then follow up only on what is still unclear:
 
 1. **Trigger:** which event starts it? Read the workflows the engine already has with `workflows_read`. A workflow can only subscribe to an event kind the engine has approved. In every home:
-   - `owner.note@1`: one note the owner writes and asks you to send to one named workflow (`workflow_run_note`, see below). Its payload has `reference` (the owner's reference for the note, 1 to 80 characters) and `text` (one line, 1 to 200 characters).
+- `owner.note@1`: one note the owner writes and asks you to send to one named workflow (`workflow_run_note`, see below). Its payload has `reference` (the owner's reference for the note, 1 to 80 characters), `text` (one line, 1 to 200 characters), and optional `items` (0 to 20 strings, each 1 to 200 characters).
 
    - `clock.once@1`: one automatic start at a specified instant, with no business payload. See **Schedule one run** below.
    - `kanban.owner_done@1`: one start when the owner marks a specific task done at the agreed revision. See **Wait for the owner to finish a task** below.
@@ -215,10 +215,10 @@ Proposing the same definition again returns the same pending card; a changed def
 
 ## After activation
 
-- A workflow subscribed to `owner.note@1` runs only when you send it a note with `workflow_run_note {workflow, reference, text}`, a tool the owner grants you by name in Personas (group « workflow_notes »). Send one only when the owner asks you to send that note to that workflow, in their own words; never on your own, never for every message. Steps:
+- A workflow subscribed to `owner.note@1` runs only when you send it a note with `workflow_run_note {workflow, reference, text, items?}`, a tool the owner grants you by name in Personas (group « workflow_notes »). Send one only when the owner asks you to send that note to that workflow, in their own words; never on your own, never for every message. Steps:
   1. Check with `workflows_read` that the workflow is listed and enabled; before the owner's approval the call is refused (`workflow_unavailable`).
   2. Call `workflow_run_note` with the workflow's id, a reference the owner gives or agrees to (for example the date and a short word), and the note's text.
-  3. Report the result: `outcome` (`started`, or `duplicate` for the same workflow, reference and text sent before, which runs nothing again), `run_id`, `run_state` and `task_ids`. Say a task was created only when `task_ids` lists it. The same reference with another text is refused (`note_conflict`): ask the owner for another reference.
+  3. Report the result: `outcome` (`started`, or `duplicate` for the same workflow, reference, text and items sent before, which runs nothing again), `run_id`, `run_state` and `task_ids`. Say a task was created only when `task_ids` lists it. The same reference with different text or items is refused (`note_conflict`): ask the owner for another reference. Omitted items differ from an empty list.
   Only the named workflow runs, even when others subscribe to `owner.note@1`. Its task shows the label « note du propriétaire ».
 
 - A workflow subscribed to `demo.invoice@1` runs each time the owner sends a sample invoice (Workflows screen, « Envoyer une facture d'exemple (synthétique) »): one run per invoice, and its task appears in Tâches with the label « facture d’exemple (synthétique) ». Sending the same invoice again does nothing.

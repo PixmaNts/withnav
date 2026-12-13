@@ -115,18 +115,18 @@ sessions whatever another definition grants.
 
 Every home (demo or not) has the approved event kind `owner.note@1`, installed with the owner
 source at the first proposal or note: a closed payload the server builds, `{"reference"` (1 to
-80 characters), `"text"` (one line, 1 to 200)`}`, its tasks labelled « note du propriétaire ». A
+80 characters), `"text"` (one line, 1 to 200), optional `"items"` (0 to 20 strings, each 1 to 200 characters)`}`, its tasks labelled « note du propriétaire ». A
 workflow subscribed to it is proposed and activated like any other (`workflow_propose`, the
 owner's approval of its card). It runs only when the Coordinator calls `workflow_run_note
-{workflow, reference, text}` (the `workflow_notes` group, the Coordinator's alone, by name, none
+{workflow, reference, text, items?}` (the `workflow_notes` group, the Coordinator's alone, by name, none
 by default; only in the owner's own conversations, through the permission flow, a card for it
 allowing that one call): the note becomes one `owner.note@1` event with id
 `owner-note:<workflow>:<reference>`, admitted for that workflow alone (no other subscriber runs)
 if it is enabled at an active version, subscribed to the kind and its persona not paused, then
 driven at once, independently of the clock worker. The result is `{"outcome": "started"|"duplicate", "workflow",
 "reference", "run_id", "run_state", "task_ids", "source": "owner.note@1"}`; the same workflow,
-reference and text again is a duplicate of the first run (across restarts: the event keeps its
-first time), the same reference with another text `note_conflict`, a workflow that takes no note
+reference, text and items again is a duplicate of the first run (across restarts: the event keeps its
+first time), the same reference with different text or items is `note_conflict`, a workflow that takes no note
 `workflow_unavailable` with the reason, a field out of bounds `invalid_note`. The run is
 `GET /api/v1/runs/{run_id}`, its tasks `GET /api/v1/tasks/{id}`; a task's title and data from a
 note are outside text.

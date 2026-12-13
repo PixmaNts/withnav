@@ -84,7 +84,7 @@ async fn a_note_runs_exactly_the_branch_its_condition_selects() {
 
     let urgent = started(
         engine
-            .run_owner_note("tri", "N-1", "URGENT : fuite d'eau")
+            .run_owner_note("tri", "N-1", "URGENT : fuite d'eau", None)
             .await
             .unwrap(),
     );
@@ -105,7 +105,7 @@ async fn a_note_runs_exactly_the_branch_its_condition_selects() {
 
     let routine = started(
         engine
-            .run_owner_note("tri", "N-2", "Acheter du pain")
+            .run_owner_note("tri", "N-2", "Acheter du pain", None)
             .await
             .unwrap(),
     );
@@ -139,7 +139,7 @@ async fn a_condition_that_fails_at_run_time_fails_the_run_instead_of_reading_fal
     propose(&engine, &triage_workflow("tri", condition), true).await;
     let failed = started(
         engine
-            .run_owner_note("tri", "R", "urgent ou pas")
+            .run_owner_note("tri", "R", "urgent ou pas", None)
             .await
             .unwrap(),
     );
@@ -152,7 +152,7 @@ async fn a_condition_that_fails_at_run_time_fails_the_run_instead_of_reading_fal
 
     let fine = started(
         engine
-            .run_owner_note("tri", "R-2", "urgent ou pas")
+            .run_owner_note("tri", "R-2", "urgent ou pas", None)
             .await
             .unwrap(),
     );
@@ -167,6 +167,7 @@ async fn admit(engine: &Engine, clock: &ControlledClock, workflow: &str, referen
         workflow,
         reference,
         "Urgent : rappeler",
+        None,
         "2026-12-09T09:00:00Z",
     )
     .unwrap();
@@ -332,7 +333,7 @@ async fn later_steps_read_the_committed_task_id() {
     propose(&engine, &reuse_workflow("suivi"), true).await;
     let run = started(
         engine
-            .run_owner_note("suivi", "S-1", "Relancer le devis")
+            .run_owner_note("suivi", "S-1", "Relancer le devis", None)
             .await
             .unwrap(),
     );
@@ -460,7 +461,7 @@ async fn a_committed_large_float_is_read_by_the_next_step() {
     propose(&engine, &large_number_workflow("grand"), true).await;
     let run = started(
         engine
-            .run_owner_note("grand", "G-1", "Calculer")
+            .run_owner_note("grand", "G-1", "Calculer", None)
             .await
             .unwrap(),
     );

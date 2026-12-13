@@ -24,6 +24,8 @@ pub const LABEL: &str = "note du propriétaire";
 pub const MAX_REFERENCE: usize = 80;
 /// A task title's limit: a note's text can title its task as it is.
 pub const MAX_TEXT: usize = assistant_core::kanban::MAX_TITLE;
+pub const MAX_ITEMS: usize = 20;
+pub const MAX_ITEM_TEXT: usize = 200;
 
 /// The payload schema of `owner.note@1`: closed, both fields required and bounded.
 fn payload_schema() -> Value {
@@ -33,7 +35,8 @@ fn payload_schema() -> Value {
         "required": ["reference", "text"],
         "properties": {
             "reference": {"type": "string", "minLength": 1, "maxLength": MAX_REFERENCE},
-            "text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT}
+            "text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT},
+            "items": {"type": "array", "maxItems": MAX_ITEMS, "items": {"type": "string", "minLength": 1, "maxLength": MAX_ITEM_TEXT}}
         }
     })
 }
@@ -75,6 +78,7 @@ pub(crate) fn event(
     workflow: &str,
     reference: &str,
     text: &str,
+    items: Option<&[String]>,
     occurred: &str,
 ) -> Result<Vec<u8>, Vec<Diagnostic>> {
     let mut errors = Vec::new();
@@ -92,14 +96,37 @@ pub(crate) fn event(
             format!("1 to {MAX_TEXT} characters on one line"),
         ));
     }
-    let (Some(reference), Some(text)) = (reference_ok, text_ok) else {
+    let items = items.map(|items| {
+        if items.len() > MAX_ITEMS {
+            errors.push(invalid("items", format!("at most {MAX_ITEMS} items")));
+        }
+        items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                let value = bounded(item, MAX_ITEM_TEXT);
+                if value.is_none() {
+                    errors.push(invalid(
+                        &format!("items[{index}]"),
+                        format!("1 to {MAX_ITEM_TEXT} characters on one line"),
+                    ));
+                }
+                value
+            })
+            .collect::<Vec<_>>()
+    });
+    let (Some(reference), Some(text), true) = (reference_ok, text_ok, errors.is_empty()) else {
         return Err(errors);
     };
+    let mut payload = json!({"reference": reference, "text": text});
+    if let Some(items) = items {
+        payload["items"] = json!(items);
+    }
     Ok(json!({
         "id": event_id(workflow, &reference),
         "kind": format!("{KIND}@{KIND_VERSION}"),
         "occurred": occurred,
-        "payload": {"reference": reference, "text": text}
+        "payload": payload
     })
     .to_string()
     .into_bytes())
@@ -115,6 +142,7 @@ mod tests {
             "wf-a",
             " R-1 ",
             " Rappeler le plombier ",
+            None,
             "2026-12-09T09:00:00Z",
         )
         .unwrap();
@@ -122,11 +150,32 @@ mod tests {
         assert_eq!(event["id"], "owner-note:wf-a:R-1");
         assert_eq!(event["kind"], "owner.note@1");
         assert_eq!(event["payload"]["text"], "Rappeler le plombier");
+        assert!(event["payload"].get("items").is_none());
         let schema = assistant_core::n0::schema::from_schema(&payload_schema()).unwrap();
         assistant_core::n0::value::Value::from_json(&event["payload"], &schema).unwrap();
-        let errors = super::event("wf", "", "a\nb", "2026-12-09T09:00:00Z").unwrap_err();
+        let errors = super::event("wf", "", "a\nb", None, "2026-12-09T09:00:00Z").unwrap_err();
         let paths: Vec<&str> = errors.iter().map(|d| d.path.as_str()).collect();
         assert_eq!(paths, ["reference", "text"]);
-        assert!(super::event("wf", "r", &"x".repeat(MAX_TEXT + 1), "t").is_err());
+        assert!(super::event("wf", "r", &"x".repeat(MAX_TEXT + 1), None, "t").is_err());
+    }
+
+    #[test]
+    fn items_are_bounded_and_optional() {
+        let time = "2026-12-09T09:00:00Z";
+        for items in [vec![], vec!["x".repeat(200); 20]] {
+            let bytes = event("wf", "r", "note", Some(&items), time).unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                value["payload"]["items"].as_array().unwrap().len(),
+                items.len()
+            );
+        }
+        for items in [
+            vec![String::new()],
+            vec!["x".repeat(201)],
+            vec!["x".into(); 21],
+        ] {
+            assert!(event("wf", "r", "note", Some(&items), time).is_err());
+        }
     }
 }

@@ -521,7 +521,7 @@ async fn a_task_created_by_a_workflow_with_a_long_id_can_be_bound() {
     propose(&engine, &notes, true).await;
     assert!(matches!(
         engine
-            .run_owner_note(&creator, "R-1", "Relancer")
+            .run_owner_note(&creator, "R-1", "Relancer", None)
             .await
             .unwrap(),
         crate::engine::NoteSubmitted::Started(_)

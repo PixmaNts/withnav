@@ -518,7 +518,7 @@ async fn an_owner_note_runs_the_named_workflow_once() {
     propose(&engine, &note_workflow("notes-c"), false).await;
 
     let NoteSubmitted::Started(first) = engine
-        .run_owner_note("notes-a", "R-1", "Rappeler le plombier")
+        .run_owner_note("notes-a", "R-1", "Rappeler le plombier", None)
         .await
         .unwrap()
     else {
@@ -539,19 +539,31 @@ async fn an_owner_note_runs_the_named_workflow_once() {
     assert_eq!(task.data, Some(json!({"reference": "R-1"})));
 
     let again = engine
-        .run_owner_note("notes-a", " R-1 ", "Rappeler le plombier")
+        .run_owner_note("notes-a", " R-1 ", "Rappeler le plombier", None)
         .await
         .unwrap();
     assert_eq!(again, NoteSubmitted::Duplicate(first.clone()));
     assert_eq!(
         engine
-            .run_owner_note("notes-a", "R-1", "Autre chose")
+            .run_owner_note(
+                "notes-a",
+                "R-1",
+                "Rappeler le plombier",
+                Some(vec!["one".into()])
+            )
+            .await
+            .unwrap(),
+        NoteSubmitted::Conflict
+    );
+    assert_eq!(
+        engine
+            .run_owner_note("notes-a", "R-1", "Autre chose", None)
             .await
             .unwrap(),
         NoteSubmitted::Conflict
     );
     let NoteSubmitted::Started(second) = engine
-        .run_owner_note("notes-b", "R-1", "Autre chose")
+        .run_owner_note("notes-b", "R-1", "Autre chose", None)
         .await
         .unwrap()
     else {
@@ -562,20 +574,25 @@ async fn an_owner_note_runs_the_named_workflow_once() {
         ("notes-c", "no approved workflow"),
         ("nope", "no approved workflow"),
     ] {
-        let NoteSubmitted::Refused(reason) =
-            engine.run_owner_note(workflow, "R-9", "x").await.unwrap()
+        let NoteSubmitted::Refused(reason) = engine
+            .run_owner_note(workflow, "R-9", "x", None)
+            .await
+            .unwrap()
         else {
             panic!("{workflow} took a note");
         };
         assert!(reason.contains(expected), "{reason}");
     }
     assert!(matches!(
-        engine.run_owner_note("notes-a", "R-2", "").await,
+        engine.run_owner_note("notes-a", "R-2", "", None).await,
         Err(EngineError::Invalid(_))
     ));
     let tasks = engine.tasks(&TaskQuery::default()).unwrap().items.len();
     assert_eq!(tasks, 2);
 
+    engine.store.execute_batch_for_test(
+        "UPDATE definition_version SET definition=json_remove(definition,'$.payload.properties.items'), content_hash='old-kind' WHERE target_kind='event_kind' AND target_id='owner.note' AND version=1".into(),
+    ).await;
     engine.close();
     let mut reopened = Engine::open_with_clock(&path, Arc::new(clock.clone()));
     for _ in 0..100 {
@@ -590,7 +607,7 @@ async fn an_owner_note_runs_the_named_workflow_once() {
     clock.advance(Duration::from_secs(3600));
     assert_eq!(
         engine
-            .run_owner_note("notes-a", "R-1", "Rappeler le plombier")
+            .run_owner_note("notes-a", "R-1", "Rappeler le plombier", None)
             .await
             .unwrap(),
         NoteSubmitted::Duplicate(first)
@@ -599,6 +616,9 @@ async fn an_owner_note_runs_the_named_workflow_once() {
         engine.tasks(&TaskQuery::default()).unwrap().items.len(),
         tasks
     );
+    let schema = engine.store.text_for_test("SELECT definition FROM definition_version WHERE target_kind='event_kind' AND target_id='owner.note' AND version=1").unwrap();
+    let kind: Value = serde_json::from_str(&schema).unwrap();
+    assert_eq!(kind["payload"]["properties"]["items"]["maxItems"], 20);
 }
 
 mod agent;

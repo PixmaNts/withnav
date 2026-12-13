@@ -201,6 +201,7 @@ impl Engine {
         workflow: &str,
         reference: &str,
         text: &str,
+        items: Option<Vec<String>>,
     ) -> Result<NoteSubmitted, EngineError> {
         self.install_owner_note().await?;
         if let Some(reason) = self.store.note_refusal(workflow.to_owned())? {
@@ -219,7 +220,7 @@ impl Engine {
                 })
                 .ok_or_else(|| EngineError::Store("the clock is out of range".into()))?,
         };
-        let bytes = crate::notes::event(workflow, reference, text, &occurred)
+        let bytes = crate::notes::event(workflow, reference, text, items.as_deref(), &occurred)
             .map_err(EngineError::Invalid)?;
         let event = ParsedEvent::parse(&bytes)
             .map_err(|_| EngineError::Store("a note did not parse".into()))?;

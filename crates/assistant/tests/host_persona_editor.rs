@@ -4432,7 +4432,7 @@ async fn an_approved_agent_step_asks_the_persona_once_per_note() {
     ] {
         let NoteSubmitted::Started(run) = host
             .engine
-            .run_owner_note("quel-objet", reference, note)
+            .run_owner_note("quel-objet", reference, note, None)
             .await
             .unwrap()
         else {

@@ -97,6 +97,25 @@ export const AGENT_LIMITS = "Le persona répond en un seul tour, avec son rôle 
 /** What a one-time clock start does and does not do; shown before activation and on the workflow. */
 export const CLOCK_LIMITS = "Une seule exécution à l’heure indiquée. Si l’assistant est arrêté à cette heure, le workflow démarre une seule fois à son retour. Pas de récurrence. Une fois activée, cette planification ne s’annule pas. Une pause du persona ou une désactivation du workflow reporte le départ sans l’annuler. L’échéance doit être fixée dans les 366 prochains jours."
 
+export const WEBHOOK_LIMITS = "Le signal ne contient aucune donnée métier et aucun contenu n’est transmis au workflow. Chaque événement admis réveille le workflow une fois. Arrêter la source empêche les admissions futures ; les exécutions déjà admises peuvent se terminer. Aucun minuteur système n’est créé."
+
+function WebhookRequest({ card }: { card: EngineCard }) {
+  if (!card.change) return null
+  let definition: unknown
+  try { definition = JSON.parse(card.change.definition) } catch { return null }
+  if (!definition || typeof definition !== "object" || !Array.isArray((definition as { subscribe?: unknown }).subscribe)) return null
+  const found = (definition as { subscribe: unknown[] }).subscribe.filter((item) => item && typeof item === "object" && (item as { event?: unknown }).event === "webhook.wake@1") as Record<string, unknown>[]
+  if (!found.length) return null
+  const binding = found.length === 1 && typeof found[0].source === "string" && Number.isSafeInteger(found[0].generation)
+    ? { source: found[0].source, generation: found[0].generation as number } : null
+  if (!binding) return <p data-webhook-check="unreadable" className="m-0 text-meta text-destructive">Association de la source illisible : cette page ne peut pas vérifier ce que ce workflow recevrait, ni activer cette carte.</p>
+  return <section data-section="card-webhook" aria-label="Départ sur événement webhook" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
+    <p className="m-0 font-medium">Départ sur événement webhook</p>
+    <p className="m-0">Source <code className="font-mono">{binding.source}</code>, génération <code className="font-mono">{binding.generation}</code> · workflow <code className="font-mono">{card.change.target_id}</code>.</p>
+    <p className="m-0 text-meta text-muted-foreground">{WEBHOOK_LIMITS}</p>
+  </section>
+}
+
 /** When a clock workflow would start, as its definition writes it, or why the page cannot say. */
 function ClockRequest({ card }: { card: EngineCard }) {
   const at = card.change && clockAt(card.change.definition)
@@ -198,6 +217,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <p className="m-0">Droits demandés : {rightsFr(change)}</p>
           <ClockRequest card={card} />
           <OwnerDoneRequest card={card} />
+          <WebhookRequest card={card} />
           <ToolRequest card={card} />
           <AgentRequest card={card} />
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
@@ -234,8 +254,10 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
     if (answered.state === "approved" && card.change) {
       const at = clockAt(card.change.definition)
       const done = ownerDoneBinding(card.change.definition)
+      const webhook = webhookBinding(card.change.definition)
       return { text: at ? `${name} est activé : il tournera une fois, à ${at}.`
-        : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : subscribesToInvoices(card.change.definition)
+        : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : webhook
+        ? `${name} est activé : il tournera à chaque événement admis de la source webhook.` : subscribesToInvoices(card.change.definition)
         ? `${name} est activé : il tournera à chaque facture d’exemple envoyée depuis Workflows.`
         : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow: card.change.target_id }
     }
@@ -258,6 +280,16 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
     const now = e instanceof EngineError && e.card ? ` La carte est maintenant ${cardStateFr(e.card)}.` : ""
     return { text: `Réponse non prise en compte pour ${name} : ${why ?? describe(e)}.${now}`, bad: true }
   }
+}
+
+function webhookBinding(definition: string): { source: string; generation: number } | null {
+  try {
+    const parsed: unknown = JSON.parse(definition)
+    if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { subscribe?: unknown }).subscribe)) return null
+    const found = (parsed as { subscribe: unknown[] }).subscribe.filter((item) => item && typeof item === "object" && (item as { event?: unknown }).event === "webhook.wake@1") as Record<string, unknown>[]
+    return found.length === 1 && typeof found[0].source === "string" && Number.isSafeInteger(found[0].generation)
+      ? { source: found[0].source, generation: found[0].generation as number } : null
+  } catch { return null }
 }
 
 /** The outcome of an answer, with a link to the activated workflow when there is one. */

@@ -60,6 +60,39 @@ export type EngineCard = {
   expires_at: string
   change?: CardChange
 }
+
+export type WebhookStatus = {
+  status: "unprovisioned" | "stopped" | "awaiting_approval" | "listener_ineligible" | "accepting" | string
+  configured: boolean
+  listener_eligible: boolean
+  accepting: boolean
+  webhook?: { source: string; kind: string; generation: number; workflow: string; state: string; approved: boolean }
+}
+
+export async function getWebhookStatus(): Promise<WebhookStatus> {
+  const body = await getOne("/api/v1/sources/webhook")
+  if (!body || typeof body.status !== "string" || typeof body.configured !== "boolean"
+    || typeof body.listener_eligible !== "boolean" || typeof body.accepting !== "boolean") throw new EngineError(200, "réponse illisible")
+  const source = isObject(body.webhook) && typeof body.webhook.source === "string" && typeof body.webhook.kind === "string"
+    && Number.isSafeInteger(body.webhook.generation) && typeof body.webhook.workflow === "string"
+    && typeof body.webhook.state === "string" && typeof body.webhook.approved === "boolean"
+    ? { source: body.webhook.source, kind: body.webhook.kind, generation: body.webhook.generation as number, workflow: body.webhook.workflow, state: body.webhook.state, approved: body.webhook.approved }
+    : undefined
+  return { status: body.status, configured: body.configured, listener_eligible: body.listener_eligible, accepting: body.accepting, webhook: source }
+}
+
+export async function stopWebhook(generation: number): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch("/api/v1/sources/webhook/stop", { method: "POST", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ generation }) })
+  } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
+  if (!response.ok) {
+    const error = new EngineError(response.status, await problemCode(response))
+    error.unknown = response.status >= 500
+    throw error
+  }
+}
 export type Page<T> = { items: T[]; next_cursor?: string; watermark: number }
 
 /**

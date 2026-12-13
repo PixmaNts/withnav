@@ -9,8 +9,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
 import {
-  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, listWorkflows, recentRuns, submitDemoInvoice, toolCall, agentAsk,
-  type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
+  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, recentRuns, submitDemoInvoice, toolCall, agentAsk,
+  type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS } from "./cards"
@@ -62,6 +62,7 @@ function Failed({ error, retry }: { error: string; retry: () => void }) {
 export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => void; cards: EngineCard[] }) {
   const id = useHashArg()
   const [load, retry] = useRead(listWorkflows, onSignedOut)
+  const [webhook, readWebhook] = useRead(getWebhookStatus, onSignedOut)
   const all = load.status === "ready" ? load.data : []
   const selected = id || (all.find((w) => w.state === "enabled") ?? all[0])?.id
   const container = useRef<HTMLDivElement>(null)
@@ -80,6 +81,7 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
     <div className="wf-shell" data-screen="workflows">
       <div ref={container} className="wf-layout">
         <div className="wf-rail">
+          <WebhookSourceStatus load={webhook} retry={() => void readWebhook(true)} onSignedOut={onSignedOut} />
           {wide ? <WorkflowList load={load} retry={retry} cards={cards} selected={selected} /> : <details className="wf-roster-narrow" open={!selected}>
             <summary>Workflows{all.length > 0 && <span className="ml-2 num text-muted-foreground">{all.length}</span>}</summary>
             <WorkflowList load={load} retry={retry} cards={cards} selected={selected} onNavigate={(e) => { e.currentTarget.closest("details")?.removeAttribute("open") }} />
@@ -100,6 +102,42 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
       </div>
     </div>
   )
+}
+
+const WEBHOOK_STATE: Record<string, string> = {
+  unprovisioned: "Aucune source préparée. Les événements webhook ne sont pas reçus.",
+  stopped: "Source arrêtée. Aucun nouvel événement ne sera admis.",
+  awaiting_approval: "Source préparée ; le workflow associé n’a pas encore été approuvé.",
+  listener_ineligible: "Workflow approuvé, mais l’adresse d’écoute ne permet pas de recevoir ces événements.",
+  accepting: "La source accepte les événements.",
+}
+
+function WebhookSourceStatus({ load, retry, onSignedOut }: { load: Load<WebhookStatus>; retry: () => void; onSignedOut: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState("")
+  const source = load.status === "ready" ? load.data.webhook : undefined
+  const stop = async () => {
+    if (!source || !window.confirm("Arrêter cette source webhook ? Les exécutions déjà admises pourront se terminer.")) return
+    setBusy(true); setNote("")
+    try { await stopWebhook(source.generation); setNote("Source arrêtée."); retry() }
+    catch (error) {
+      if (error instanceof EngineError && error.status === 401) { onSignedOut(); return }
+      setNote(`Arrêt non confirmé : ${describe(error)}. Relisez le statut avant de réessayer.`)
+      retry()
+    } finally { setBusy(false) }
+  }
+  return <section data-section="webhook-source" aria-label="Source webhook" className="mx-2 mb-3 flex flex-col gap-2 rounded-xl border bg-card p-3">
+    <h2 className="m-0 text-meta font-semibold">Source webhook</h2>
+    {load.status === "loading" ? <p className="m-0 text-meta text-muted-foreground">Lecture du statut…</p>
+      : load.status === "error" ? <p className="m-0 text-meta text-destructive">Statut indisponible : {load.error}.</p>
+        : <>
+          <p data-webhook-status={load.data.status} className="m-0 text-meta">{WEBHOOK_STATE[load.data.status] ?? "État de la source inconnu."}</p>
+          {source && <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">Source <code className="font-mono">{source.source}</code> · génération <code className="font-mono">{source.generation}</code> · workflow <code className="font-mono">{source.workflow}</code>.</p>}
+          {load.data.status === "listener_ineligible" && <p className="m-0 text-meta text-muted-foreground">Le serveur doit écouter en boucle locale, sans origine publique.</p>}
+        </>}
+    {source && load.status === "ready" && <Button size="sm" variant="outline" data-action="webhook-stop" disabled={!load.data.accepting || busy} onClick={() => void stop()}>{busy ? "Arrêt…" : "Arrêter la source"}</Button>}
+    <p role="status" className="m-0 text-meta text-muted-foreground">{note}</p>
+  </section>
 }
 
 const WORKFLOW_STATE: Record<string, string> = { enabled: "Actif", disabled: "Désactivé", invalid: "Invalide" }

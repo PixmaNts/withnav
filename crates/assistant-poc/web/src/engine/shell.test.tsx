@@ -4,12 +4,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 
 /**
  * The engine page's v4 shell (docs/design/v4): the nav on top by default and movable, the setting kept in the browser,
- * the conversation docked beside the other screens on the thread the owner is in, the mail intake's honest summary,
+ * the conversation docked beside the other screens on the thread the owner is in,
  * and a workflow's « Change it » link preparing, never sending, a message. A fake host serves synthetic data only.
  */
 type Call = { method: string; path: string; body: string | null }
 let calls: Call[] = []
-let intake: { status: number; body?: unknown } = { status: 200, body: { configured: false } }
 
 const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-12T08:00:00Z", payload })}\n\n`
 const EVENTS = (marker: string) => [
@@ -32,7 +31,6 @@ function host() {
     const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": status >= 400 ? "application/problem+json" : "application/json" } })
     const p = url.pathname
     if (p === "/api/v1/session") return json(200, { via: "cookie" })
-    if (p === "/api/v1/mail/intake") return json(intake.status, intake.body ?? { code: "not_found" })
     if (p === "/api/v1/tasks" || p === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
     if (p === "/api/v1/timers") return json(200, { timers: [] })
     if (p === "/api/v1/notices") return json(200, { notices: [] })
@@ -82,14 +80,13 @@ beforeEach(() => {
   location.hash = ""
   localStorage.clear()
   history.replaceState(null, "")
-  intake = { status: 200, body: { configured: false } }
   Element.prototype.getAnimations ??= () => []
   media()
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("the v4 shell", () => {
-  it("puts the nav on top by default, with the five screens, and keeps a moved nav for the next load", async () => {
+  it("puts the nav on top by default, with the five screens, and keeps a moved nav for the next load without mail status UI or polling", async () => {
     host()
     await open("taches")
     expect(shell().getAttribute("data-nav")).toBe("top")
@@ -97,11 +94,15 @@ describe("the v4 shell", () => {
     expect(nav.getAttribute("data-section")).toBe("nav-bar")
     expect(within(nav).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas"])
     expect(within(nav).getByRole("link", { name: /Travail/ }).getAttribute("aria-current")).toBe("page")
+    expect(document.querySelector('[data-section="sources-summary"]')).toBeNull()
+    expect(calls.filter((c) => c.path === "/api/v1/mail/intake")).toEqual([])
     fireEvent.click(within(nav).getByRole("button", { name: /^Thème/ }))
     const left = await waitFor(() => { const r = [...document.querySelectorAll<HTMLElement>('[data-section="layout-nav"] [role="radio"]')].find((x) => x.tagName !== "INPUT" && x.textContent === "Gauche"); expect(r).toBeTruthy(); return r! })
     fireEvent.click(left)
     expect(shell().getAttribute("data-nav")).toBe("left")
     expect(screen.getByRole("navigation", { name: "Écrans" }).getAttribute("data-section")).toBe("nav-side")
+    expect(document.querySelector('[data-section="sources-summary"]')).toBeNull()
+    expect(calls.filter((c) => c.path === "/api/v1/mail/intake")).toEqual([])
     expect(JSON.parse(localStorage.getItem("assistant.layout")!)).toEqual({ nav: "left", dock: false })
     cleanup()
     await open("taches")
@@ -215,30 +216,6 @@ describe("the v4 shell", () => {
     expect(dock()).toBeNull()
     expect(hosts()).toHaveLength(0)
     expect(screen.getByRole("navigation", { name: "Onglets" })).toBeTruthy()
-  })
-})
-
-describe("the sources summary", () => {
-  it.each([
-    [{ status: 200, body: { configured: false } }, "Courrier entrant : non configuré", "idle"],
-    [{ status: 200, body: { configured: true, health: "checked", last_success_at: "2026-12-12T08:12:00Z", consecutive_failures: 0 } }, "Courrier entrant : relevé à 09:12", "ok"],
-    [{ status: 200, body: { configured: true, health: "could_not_check", consecutive_failures: 3, last_error: "mail filter: timeout" } }, "1 source n’a pas pu être relevée", "bad"],
-    [{ status: 200, body: { configured: true, health: "not_polled_yet", consecutive_failures: 0 } }, "Courrier entrant : pas encore relevé", "idle"],
-  ])("says what the mail intake reports (%j)", async (reply, text, tone) => {
-    intake = reply
-    host()
-    await open("taches")
-    const s = await waitFor(() => { const el = document.querySelector<HTMLElement>('[data-section="sources-summary"]'); expect(el).toBeTruthy(); return el! })
-    expect(s.textContent).toBe(text)
-    expect(s.getAttribute("data-tone")).toBe(tone)
-  })
-
-  it("shows no summary where the host has no intake route or keeps it from this browser", async () => {
-    intake = { status: 404 }
-    host()
-    await open("taches")
-    expect(calls.some((c) => c.path === "/api/v1/mail/intake")).toBe(true)
-    expect(document.querySelector('[data-section="sources-summary"]')).toBeNull()
   })
 })
 

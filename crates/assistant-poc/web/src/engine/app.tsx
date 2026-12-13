@@ -14,7 +14,6 @@ import { EnginePersonas } from "./personas"
 import { ThemePicker } from "../theme-picker"
 import { setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
-import { summaryFr, useSources, type SourceStatus, type SourceTone } from "./sources"
 import "./shell.css"
 
 /**
@@ -53,7 +52,6 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const screen = useEngineScreen()
   const [load, setLoad] = useState<Load>({ status: "loading" })
   const [busy, setBusy] = useState(false)
-  const [reads, setReads] = useState(0)
   const [chatWaiting, setChatWaiting] = useState(0)
   const refresh = useCallback(async () => {
     setBusy(true)
@@ -89,18 +87,17 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const fullChat = screen === "conversation"
   const chatVisible = dockOn || fullChat
   const badges = { open, chatWaiting: chatVisible ? chatWaiting : 0 }
-  const sources = useSources(reads, onSignedOut)
   useFollowConversation()
   const chatHref = threadHref(useCurrentThread())
   const work = load.status === "ready" ? load.data : null
-  const reload = () => { setReads((n) => n + 1); void refresh() }
+  const reload = () => { void refresh() }
   const tools: Tools = { busy, refresh: reload, signOut: () => void signOut(), error: load.status === "ready" ? load.error : null }
   const side = layout.nav === "left" || layout.nav === "right"
   return (
     <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-section="shell">
       {side
-        ? <SideNav at={layout.nav as "left" | "right"} screen={screen} {...badges} chatHref={chatHref} sources={sources} dock={layout.dock} tools={tools} />
-        : <BarNav at={layout.nav as "top" | "bottom"} screen={screen} {...badges} chatHref={chatHref} sources={sources} dock={layout.dock} tools={tools} />}
+        ? <SideNav at={layout.nav as "left" | "right"} screen={screen} {...badges} chatHref={chatHref} dock={layout.dock} tools={tools} />
+        : <BarNav at={layout.nav as "top" | "bottom"} screen={screen} {...badges} chatHref={chatHref} dock={layout.dock} tools={tools} />}
       {/* Below 761 px the nav is hidden: its refresh and sign-out live here instead. */}
       <header aria-label="En-tête de l’écran étroit" className="wn-narrow flex h-12 shrink-0 items-center gap-1 border-b bg-sidebar px-3 pt-[env(safe-area-inset-top)]">
         <Brand />
@@ -123,13 +120,12 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
 }
 
 type Tools = { busy: boolean; refresh: () => void; signOut: () => void; error: string | null }
-type NavProps = { screen: EngineScreen; open: number; chatWaiting: number; chatHref: string; sources: SourceStatus[] | null; dock: boolean; tools: Tools }
+type NavProps = { screen: EngineScreen; open: number; chatWaiting: number; chatHref: string; dock: boolean; tools: Tools }
 
 function Brand() {
   return <span className="flex items-center gap-2"><span className="size-2.5 rounded-full bg-nav" aria-hidden /><span className="font-heading font-semibold">Assistant</span></span>
 }
 
-const DOT: Record<SourceTone, string> = { ok: "bg-ok", bad: "bg-warn", idle: "bg-muted-foreground/50" }
 
 /** The docked chat's switch: on, the conversation stays beside every other screen. */
 function DockToggle({ on, className }: { on: boolean; className?: string }) {
@@ -141,19 +137,13 @@ function DockToggle({ on, className }: { on: boolean; className?: string }) {
   )
 }
 
-/** The nav as a bar, on top (the default) or at the bottom: brand, screens and badges, sources, chat beside, settings. */
-function BarNav({ at, screen, open, chatWaiting, chatHref, sources, dock, tools }: NavProps & { at: "top" | "bottom" }) {
+/** The nav as a bar, on top (the default) or at the bottom: brand, screens and badges, chat beside, settings. */
+function BarNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavProps & { at: "top" | "bottom" }) {
   return (
     <nav aria-label="Écrans" data-section="nav-bar" className={cn("wn-nav items-center gap-1 bg-sidebar px-3", at === "top" ? "border-b" : "border-t")}>
       <span className="shrink-0 pr-3 pl-1"><Brand /></span>
       <NavList screen={screen} open={open} chatWaiting={chatWaiting} chatHref={chatHref} variant="bar" />
       <span className="ml-auto" />
-      {sources?.map((s) => (
-        <span key={s.name} data-section="sources-summary" data-tone={s.tone} title={`${s.name} : ${s.detail}`}
-          className="inline-flex min-w-0 items-center gap-1.5 truncate px-2 text-meta whitespace-nowrap text-muted-foreground max-[1180px]:sr-only">
-          <span aria-hidden className={cn("size-2 shrink-0 rounded-full", DOT[s.tone])} />{summaryFr(s)}
-        </span>
-      ))}
       {tools.error && <span role="status" title={`Dernière lecture échouée : ${tools.error}. L’écran montre l’état lu avant.`} className="max-w-48 truncate px-2 text-meta text-destructive">Lecture échouée</span>}
       <DockToggle on={dock} />
       <ThemePicker compact layout side={at === "top" ? "bottom" : "top"} />
@@ -165,23 +155,12 @@ function BarNav({ at, screen, open, chatWaiting, chatHref, sources, dock, tools 
   )
 }
 
-/** The nav as a column, left or right: brand, screens, sources, chat beside and settings at the foot. */
-function SideNav({ at, screen, open, chatWaiting, chatHref, sources, dock, tools }: NavProps & { at: "left" | "right" }) {
+/** The nav as a column, left or right: brand, screens, chat beside and settings at the foot. */
+function SideNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavProps & { at: "left" | "right" }) {
   return (
     <nav aria-label="Écrans" data-section="nav-side" className={cn("wn-nav flex-col gap-3 overflow-auto bg-sidebar p-2.5", at === "left" ? "border-r" : "border-l")}>
       <div className="px-2 pt-1"><Brand /></div>
       <NavList screen={screen} open={open} chatWaiting={chatWaiting} chatHref={chatHref} variant="side" />
-      {sources && sources.length > 0 && (
-        <section aria-label="Sources" data-section="sources-summary" className="flex flex-col gap-1">
-          <h2 className="m-0 px-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Sources</h2>
-          {sources.map((s) => (
-            <div key={s.name} data-tone={s.tone} title={s.detail} className="flex items-start gap-2 px-2 py-1 text-meta">
-              <span aria-hidden className={cn("mt-1.5 size-2 shrink-0 rounded-full", DOT[s.tone])} />
-              <span className="min-w-0"><span className="block [overflow-wrap:anywhere]">{s.name}</span><span className={cn("block", s.tone === "bad" ? "text-warn" : "text-muted-foreground")}>{s.short}</span></span>
-            </div>
-          ))}
-        </section>
-      )}
       <div className="mt-auto flex flex-col gap-1 border-t pt-2 text-meta text-muted-foreground">
         <DockToggle on={dock} className="mb-1 w-full justify-start" />
         <ThemePicker layout side={at === "left" ? "right" : "left"} />

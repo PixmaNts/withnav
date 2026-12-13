@@ -1,7 +1,7 @@
 //! SQLite candidate only: these helpers are not the engine's admission or claim paths.
 
 use super::*;
-use rusqlite::{Transaction, TransactionBehavior, params, types::Value};
+use rusqlite::{Transaction, TransactionBehavior, types::Value};
 
 const BASE: Migration = Migration {
     version: 18,
@@ -75,7 +75,7 @@ fn control(db: &Connection) -> (i64, i64, i64) {
 // Only this candidate CAS increments the revision; the schema does not enforce monotonicity
 // against arbitrary SQL writers. The bound prevents SQLite integer promotion on overflow.
 fn cas(db: &Connection, expected: i64, paused: bool) -> rusqlite::Result<usize> {
-    db.execute("UPDATE workflow_pause_control SET paused=?1, revision=revision+1 WHERE workflow_id='w' AND revision=?2 AND revision < 9223372036854775807", params![paused, expected])
+    db.execute("UPDATE workflow_pause_control SET paused=?1, revision=revision+1 WHERE workflow_id='w' AND revision=?2 AND revision < 9223372036854775807", (paused, expected))
 }
 
 // Synthetic admission, not a call to the engine admission implementation. Duplicates are
@@ -86,11 +86,11 @@ fn candidate_admit(
     run_id: &str,
     sequence: i64,
 ) -> rusqlite::Result<bool> {
-    let inserted = tx.execute("INSERT INTO event (source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash) VALUES ('s',?1,'webhook',1,'external','new',43,?2,'hash-new') ON CONFLICT(source_id,event_id) DO NOTHING", params![event_id,sequence])?;
+    let inserted = tx.execute("INSERT INTO event (source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash) VALUES ('s',?1,'webhook',1,'external','new',43,?2,'hash-new') ON CONFLICT(source_id,event_id) DO NOTHING", (event_id, sequence))?;
     if inserted == 0 {
         return Ok(false);
     }
-    tx.execute("INSERT INTO run (id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms) VALUES (?1,last_insert_rowid(),'w',1,'queued',?2,1000)", params![run_id,sequence])?;
+    tx.execute("INSERT INTO run (id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms) VALUES (?1,last_insert_rowid(),'w',1,'queued',?2,1000)", (run_id, sequence))?;
     let updated = tx.execute("UPDATE workflow_pause_control SET admission_watermark=admission_watermark+1 WHERE workflow_id='w' AND admission_watermark < 9223372036854775807", [])?;
     if updated != 1 {
         return Err(rusqlite::Error::InvalidQuery);

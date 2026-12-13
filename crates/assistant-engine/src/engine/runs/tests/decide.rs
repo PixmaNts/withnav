@@ -44,7 +44,7 @@ async fn decide_takes_branch_and_exposes_answer_or_unsure() {
         assert!(
             change.sentence.contains("Which category?")
                 && change.sentence.contains("unsure")
-                && change.sentence.contains("prix et coût non disponibles")
+                && change.sentence.contains("prix et coût indisponibles")
         );
         engine
             .answer_card(&card.id, &card.binding, "approve", Surface::Web)
@@ -420,7 +420,7 @@ async fn decide_accepts_another_resolved_model_and_never_applies_jevs_price_to_i
         panic!("known model refused")
     };
     let sentence = &card.change.as_ref().unwrap().sentence;
-    assert!(sentence.contains("other/model") && sentence.contains("prix et coût non disponibles"));
+    assert!(sentence.contains("other/model") && sentence.contains("prix et coût indisponibles"));
     assert!(!sentence.contains("0,042"));
 }
 

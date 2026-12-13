@@ -234,7 +234,7 @@ fn steps_sentence(block: &Value, persona: &str) -> String {
                 }).collect::<Vec<_>>().join(" ; ");
                 let model = step["model"].as_str().unwrap_or("?");
                 let arguments = step["decide"]["arguments"].as_object().map(|args| args.iter().map(|(name, value)| format!("{name} = {}", value.as_str().unwrap_or("?"))).collect::<Vec<_>>().join(", ")).filter(|s| !s.is_empty()).unwrap_or_else(|| "aucune".into());
-                format!("décision « {} » par {model} (données : {arguments} ; prix et coût non disponibles) : {branches}", step["decide"]["question"].as_str().unwrap_or("?"))
+                format!("décision « {} » par {model} (données : {arguments} ; prix et coût indisponibles) : {branches}", step["decide"]["question"].as_str().unwrap_or("?"))
             }
             "loop" => format!(
                 "répète sur {} (maximum {} éléments) : {}",
@@ -411,7 +411,7 @@ mod tests {
         );
         assert_eq!(
             sentence(&definition, &[]),
-            "Quand un autre workflow l’appelle : décision « q » par ? (données : aucune ; prix et coût non disponibles) : unsure : rien ; yes : écrit matched = True, puis écrit done = True."
+            "Quand un autre workflow l’appelle : décision « q » par ? (données : aucune ; prix et coût indisponibles) : unsure : rien ; yes : écrit matched = True, puis écrit done = True."
         );
     }
 }

@@ -10,11 +10,11 @@
 //! - monotone counters catch every write of their kind, even one undone since: the control's
 //!   revision (pause, resume), its admission watermark (admissions while paused), the latest
 //!   admission sequence of the workflow's runs (any admission, paused or not, even of a run
-//!   finished since), each listed run's claim generation (claims and expired-claim requeues),
+//!   finished since), each listed run's claim generation (new claims),
 //!   and the source's generation (replacement; a stopped source never becomes active again);
 //! - other facts are compared as read: workflow state, mode and active version with its hash,
 //!   subscriptions and binding, persona existence, state and version, source state, target and
-//!   approval, run states and cancellations, counts. A change undone before the confirmation
+//!   approval, run states and cancellations, counts. A requeued run changes class. A change undone before the confirmation
 //!   is not seen: a persona paused then enabled again, or a workflow disabled then enabled
 //!   again, at the same version, leaves the preview valid.
 //!

@@ -588,7 +588,7 @@ async fn a_queued_mode_workflow_resumes_its_backlog_in_order() {
 //   before the pause with a cancellation asked
 // When the owner previews a resume
 // Then the preview names the started run as such and the cancellation, always warns that
-//   rights and models are checked at each step, and holds neither the source's verifier, the
+//   existing runtime checks remain in force, and holds neither the source's verifier, the
 //   sender's event id nor the key
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_preview_names_started_runs_and_holds_no_private_data() {

@@ -501,6 +501,8 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
   const values = node && trace && run ? run.outputs.filter((output) => names.includes(output.name)) : []
   const taken = node && takenBranch(trace, node.id)
   const call = node?.kind === "tool" ? toolCall(step) : null
+  const decision = node?.kind === "decide" ? objectValue(step?.decide) : undefined
+  const decisionBranches = objectValue(decision?.answers)
   const ask = node?.kind === "agent" ? agentAsk(step) : null
   const where = node && placeWords(places.get(node.id), new Map(w.graph?.nodes.map((item) => [item.id, item.kind])))
   return (
@@ -531,6 +533,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
                 <AgentAskFacts ask={ask} />
                 <p className="m-0 text-muted-foreground">{AGENT_LIMITS}</p>
               </div>
+              : node.kind === "decide" ? <DecisionFacts step={step} decision={decision} branches={decisionBranches} run={run} />
               : call ? <div data-section="tool-settings" className="flex flex-col gap-2">
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Au nom de <PersonaMark persona={persona} /></p>}
                 <McpCallFacts call={call} />
@@ -606,6 +609,31 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
 
 function SettingJson({ value }: { value: unknown }) {
   return <pre className="m-0 whitespace-pre-wrap rounded-md border bg-card p-2 font-mono text-meta leading-relaxed [overflow-wrap:anywhere]">{JSON.stringify(value, null, 2)}</pre>
+}
+
+function DecisionFacts({ step, decision, branches, run }: { step?: ObjectValue; decision?: ObjectValue; branches?: ObjectValue; run?: RunDetail }) {
+  const rawInputs = decision?.arguments
+  const validInputs = rawInputs === undefined || (objectValue(rawInputs) !== undefined && Object.values(objectValue(rawInputs)!).every((value) => typeof value === "string"))
+  const paths = validInputs ? Object.entries(objectValue(rawInputs) ?? {}).map(([name, expression]) => `${name} ← ${expression as string}`) : []
+  const model = decision?.model
+  const question = decision?.question
+  const usable = !!decision && validInputs && typeof question === "string" && question.trim() !== ""
+    && !!branches && Object.keys(branches).length >= 2 && Object.keys(branches).every((key) => /^[a-z][a-z0-9_-]*$/.test(key))
+  const answer = run?.outputs.find((output) => output.name === `${String(step?.id ?? "")}.answer`)
+  const selected = answer && typeof answer.value === "string" ? answer.value : undefined
+  const decisionUsage = run?.path.filter((entry) => entry.node_id === step?.id).at(-1)?.usage
+  const usageCounts = decisionUsage ? [decisionUsage.input_tokens, decisionUsage.output_tokens].filter((value): value is number => value !== undefined) : []
+  return <div data-section="decision-settings" className="flex flex-col gap-2">
+    {!usable ? <p role="alert" className="m-0 text-destructive">Réglage de décision incomplet ou illisible : impossible de décrire cette décision sans risque de tromper.</p> : <>
+      <Facts rows={[["Modèle", typeof model === "string" && model.trim() ? <code className="font-mono">{model}</code> : "Modèle par défaut du moteur (nom non exposé ici)"], ["Question", <span>{question as string}</span>]]} />
+      <Part title="Informations explicitement transmises">
+        {paths.length ? <ul className="m-0 list-disc pl-5">{paths.map((path, i) => <li key={`${path}-${i}`}><code className="font-mono">{path}</code></li>)}</ul> : <p className="m-0 text-muted-foreground">Aucune expression sélectionnée.</p>}
+      </Part>
+      <Part title="Branches possibles"><ul className="m-0 list-disc pl-5">{Object.keys(branches!).map((branch) => <li key={branch}>{branch}{selected === branch && <strong> · branche choisie</strong>}</li>)}</ul></Part>
+      <p className="m-0 text-muted-foreground">« Je ne sais pas » est une réponse explicite du modèle si cette branche est prévue ; aucune confiance ni seuil générique n’est ajouté. Le modèle peut entraîner un coût. Le choix du modèle ne fixe pas de budget ; tarif et coût réel indisponibles.</p>
+      {run && <p className="m-0" data-decision-result>{selected ? `Réponse enregistrée : ${selected}.` : "Aucune réponse de décision enregistrée ; la branche choisie est inconnue."} Usage : {usageCounts.length ? `${usageCounts.join(" / ")} jetons déclarés par le modèle` : "inconnu (valeur absente ou nulle, pas zéro mesuré)"}. Aucun coût réel affiché.</p>}
+    </>}
+  </div>
 }
 
 /** One workflow's runs, newest first; each opens its path, outputs and effects on demand. */

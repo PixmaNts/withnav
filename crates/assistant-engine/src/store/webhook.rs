@@ -15,7 +15,7 @@ use assistant_core::definitions::validator;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
-use super::admission::{BatchError, Policy, SourceProof, admit_within};
+use super::admission::{BatchError, Boundary, Policy, SourceProof, admit_within};
 use super::demo::{StoredDefinition, pinned_allowance_ms};
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
@@ -273,6 +273,46 @@ fn provision_refusal(
     })
 }
 
+fn admit_webhook_within(
+    tx: &Transaction<'_>,
+    boundary: &Boundary,
+    verifier: String,
+    event: ParsedEvent,
+    clock: &dyn Clock,
+) -> rusqlite::Result<Outcome> {
+    let Some(configuration) = configuration(tx)? else {
+        return Ok(Outcome::Unauthorized);
+    };
+    let now = match crate::run::clock_ms(clock) {
+        Ok(now) => now,
+        Err(_) => return Ok(Outcome::Unavailable),
+    };
+    let proof = SourceProof {
+        source_id: SOURCE.into(),
+        credential_id: SOURCE.into(),
+        credential_version: configuration.generation,
+        signed_at_seconds: None,
+    };
+    let policy = WebhookPolicy {
+        verifier,
+        workflow: configuration.workflow,
+    };
+    Ok(
+        match admit_within(tx, boundary, &proof, &[event], now, &policy)? {
+            Ok(outcomes) => match outcomes.into_iter().next() {
+                Some(Admission::Admitted { admission_id }) => Outcome::Admitted(admission_id),
+                Some(Admission::Duplicate { admission_id }) => Outcome::Duplicate(admission_id),
+                Some(Admission::Conflict) => Outcome::Conflict,
+                Some(Admission::Invalid { errors }) => Outcome::Invalid(errors),
+                Some(Admission::Unauthorized) | None => Outcome::Unauthorized,
+            },
+            Err(BatchError::Store(_) | BatchError::Clock(_) | BatchError::DiskFloor(_)) => {
+                Outcome::Unavailable
+            }
+        },
+    )
+}
+
 impl Store {
     /// [`Store::provision_webhook`]'s refusal, read without writing: lets the offline command
     /// refuse before it mints or writes any token. The write checks again.
@@ -369,43 +409,10 @@ impl Store {
         clock: Arc<dyn Clock>,
     ) -> Result<Outcome, StoreError> {
         let boundary = self.admission_boundary();
-        self.write(move |tx| {
-            let Some(configuration) = configuration(tx)? else {
-                return Ok(Outcome::Unauthorized);
-            };
-            let now = match crate::run::clock_ms(clock.as_ref()) {
-                Ok(now) => now,
-                Err(_) => return Ok(Outcome::Unavailable),
-            };
-            let proof = SourceProof {
-                source_id: SOURCE.into(),
-                credential_id: SOURCE.into(),
-                credential_version: configuration.generation,
-                signed_at_seconds: None,
-            };
-            let policy = WebhookPolicy {
-                verifier,
-                workflow: configuration.workflow,
-            };
-            Ok(
-                match admit_within(tx, &boundary, &proof, &[event], now, &policy)? {
-                    Ok(outcomes) => match outcomes.into_iter().next() {
-                        Some(Admission::Admitted { admission_id }) => {
-                            Outcome::Admitted(admission_id)
-                        }
-                        Some(Admission::Duplicate { admission_id }) => {
-                            Outcome::Duplicate(admission_id)
-                        }
-                        Some(Admission::Conflict) => Outcome::Conflict,
-                        Some(Admission::Invalid { errors }) => Outcome::Invalid(errors),
-                        Some(Admission::Unauthorized) | None => Outcome::Unauthorized,
-                    },
-                    Err(BatchError::Store(_) | BatchError::Clock(_) | BatchError::DiskFloor(_)) => {
-                        Outcome::Unavailable
-                    }
-                },
-            )
-        })
-        .await
+        self.write(move |tx| admit_webhook_within(tx, &boundary, verifier, event, clock.as_ref()))
+            .await
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -914,3 +914,62 @@ fn a_served_loopback_host_admits_the_provisioned_event() {
     assert!(stored == before, "the binding is kept{}", redacted(&stored));
     assert_eq!(file_names(root.path()), ["home", "webhook.token"]);
 }
+
+/// One number read from the home's engine database by a second, test-only connection.
+fn engine_count(db: &rusqlite::Connection, sql: &str) -> i64 {
+    db.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+// Given an approved source whose workflow a test-only control row pauses (no product path writes
+//   one yet), with 99 legacy held runs: one short of the paused backlog bound
+// When an event's admission fails at COMMIT on a deferred foreign key, then the same event is
+//   sent again without the failure, then a second event, then the first again
+// Then the failed COMMIT answers 503 with Retry-After and leaves no event and the watermark
+//   unchanged; the retry is 202; the second event finds the backlog full and is 503 with
+//   Retry-After, nothing stored; the first again is still 202, a duplicate
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_full_backlog_or_a_failed_commit_answers_503_with_nothing_stored() {
+    let host = Host::new(loopback()).await;
+    provision_and_approve(&host.engine, "relance", SOURCE_TOKEN).await;
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON;
+         INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('relance',1);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<99)
+         INSERT INTO run(id,workflow_id,state,admission_sequence) SELECT 'old-'||i,'relance','held',i FROM n;
+         CREATE TABLE commit_parent(id INTEGER PRIMARY KEY);
+         CREATE TABLE commit_child(parent INTEGER REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER fail_commit AFTER UPDATE ON workflow_pause_control BEGIN INSERT INTO commit_child VALUES (1); END;",
+    )
+    .unwrap();
+    let watermark = "SELECT admission_watermark FROM workflow_pause_control";
+    let refused = |response: &Response| {
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "30");
+    };
+
+    refused(&host.post_event(SOURCE_TOKEN, &event("e-1")).await);
+    assert_eq!(engine_count(&db, "SELECT count(*) FROM event"), 0);
+    assert_eq!(engine_count(&db, "SELECT count(*) FROM commit_child"), 0);
+    assert_eq!(engine_count(&db, watermark), 0);
+
+    db.execute_batch("DROP TRIGGER fail_commit;").unwrap();
+    let response = host.post_event(SOURCE_TOKEN, &event("e-1")).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(engine_count(&db, watermark), 1);
+
+    refused(&host.post_event(SOURCE_TOKEN, &event("e-2")).await);
+    assert_eq!(engine_count(&db, "SELECT count(*) FROM event"), 1);
+    assert_eq!(
+        engine_count(
+            &db,
+            "SELECT count(*) FROM run WHERE workflow_id='relance' AND state IN ('held','queued','running','waiting')"
+        ),
+        100
+    );
+    assert_eq!(engine_count(&db, watermark), 1);
+    let response = host.post_event(SOURCE_TOKEN, &event("e-1")).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(body(response).await["duplicate"], json!(true));
+}

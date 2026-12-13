@@ -325,16 +325,16 @@ fn admit_paused(
     let Some(active) = active else {
         return Ok(Outcome::Unavailable);
     };
+    // Read before the insert so the stored run is checked against it: a run missing, silently
+    // dropped (a trigger's RAISE(IGNORE)) or stored with another allowance is an error, never an
+    // acknowledgement.
     let allowance = policy.allowance_ms(tx, &policy.workflow)?;
-    if allowance < 0 {
-        return Err(rusqlite::Error::IntegralValueOutOfRange(0, allowance));
-    }
     let id = persist_new(tx, proof, event, now, policy, false)?;
     let (runs, pinned): (i64, i64) = tx.query_row(
         "SELECT count(*), count(*) FILTER (WHERE workflow_id=?2 AND state='queued'
-           AND definition_version=?3 AND claim_owner IS NULL)
+           AND definition_version=?3 AND claim_owner IS NULL AND remaining_allowance_ms=?4)
          FROM run WHERE event_admission_id=?1",
-        params![id, policy.workflow, active],
+        params![id, policy.workflow, active, allowance],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     if (runs, pinned) != (1, 1) {

@@ -99,6 +99,14 @@ async fn a_paused_workflow_keeps_new_events_pinned_and_unclaimed_across_a_restar
     assert_eq!(text(&engine, PINNED_QUEUED), "1");
     assert_eq!(text(&engine, CONTROL), "1 0 1");
     assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(remaining_allowance_ms AS TEXT) FROM run WHERE workflow_id='relance'"
+        ),
+        "60000",
+        "the workflow's allowance_s of 60"
+    );
+    assert_eq!(
         send(&engine, VERIFIER, &body).await,
         WebhookEvent::Duplicate { admission_id: id }
     );
@@ -312,10 +320,10 @@ async fn the_paused_backlog_admits_at_most_one_hundred_runs() {
 }
 
 // Given a paused workflow
-// When the run insert, then the watermark update, fails inside the admission, and then the
-//   watermark is at its maximum
-// Then each attempt is an error with no event, no run and the watermark unchanged; after the
-//   failure is removed the same event is admitted once
+// When the run insert fails, is silently dropped (RAISE(IGNORE)), the watermark update fails,
+//   the COMMIT itself fails on a deferred foreign key, and then the watermark is at its maximum
+// Then each attempt is an error, never an acknowledgement, with no event, no run and the
+//   watermark unchanged; after the failure is removed the same event is admitted once
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failure_after_a_paused_write_rolls_back_event_run_and_watermark() {
     let (_dir, _clock, engine) = approved_home(&wake_workflow("relance", 1)).await;
@@ -323,7 +331,12 @@ async fn a_failure_after_a_paused_write_rolls_back_event_run_and_watermark() {
     let body = event("e-1", "2026-12-09T09:00:00Z");
     for trigger in [
         "CREATE TRIGGER fail_admission BEFORE INSERT ON run BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        "CREATE TRIGGER fail_admission BEFORE INSERT ON run BEGIN SELECT RAISE(IGNORE); END;",
         "CREATE TRIGGER fail_admission BEFORE UPDATE ON workflow_pause_control BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        // Every statement succeeds; the orphan row fails the deferred check at COMMIT.
+        "CREATE TABLE IF NOT EXISTS commit_parent(id INTEGER PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS commit_child(parent INTEGER REFERENCES commit_parent(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER fail_admission AFTER UPDATE ON workflow_pause_control BEGIN INSERT INTO commit_child VALUES (1); END;",
     ] {
         engine.store.execute_batch_for_test(trigger.into()).await;
         assert!(engine.admit_webhook(VERIFIER, &body).await.is_err());
@@ -335,6 +348,10 @@ async fn a_failure_after_a_paused_write_rolls_back_event_run_and_watermark() {
             .execute_batch_for_test("DROP TRIGGER fail_admission;".into())
             .await;
     }
+    assert_eq!(
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM commit_child"),
+        "0"
+    );
     engine
         .store
         .execute_batch_for_test(format!(

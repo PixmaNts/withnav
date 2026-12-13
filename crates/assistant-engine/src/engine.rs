@@ -417,7 +417,7 @@ impl Engine {
         })?)
     }
 
-    /// One run: its path in commit order (structure only), its outputs and its effects.
+    /// One run: its path and numeric usage in commit order, its outputs and its effects.
     pub fn run(&self, id: &str) -> Result<Option<RunDetail>, EngineError> {
         // One node past the bound, so the projection can say the path was cut.
         let Some(record) = self.store.run_detail(id.to_owned(), PATH_LIMIT + 1)? else {
@@ -438,6 +438,7 @@ impl Engine {
                     node_id: node.node_id,
                     iteration: node.iteration,
                     duration_ms: node.duration_ms,
+                    usage: node.usage,
                 })
                 .collect(),
             truncated: history.truncated,

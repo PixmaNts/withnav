@@ -28,11 +28,9 @@ impl HostModels {
 
 impl Models for HostModels {
     fn supports(&self, model: &str) -> bool {
-        model == assistant_core::definitions::DEFAULT_DECISION_MODEL
-            && self
-                .catalog()
-                .and_then(|c| c.resolve(model).ok())
-                .is_some_and(|m| m.model.api == ApiKind::SystemOne)
+        self.catalog()
+            .and_then(|c| c.resolve(model).ok())
+            .is_some_and(|m| m.model.api == ApiKind::SystemOne)
     }
 
     fn decide(&self, request: DecideRequest) -> ModelFuture<'_, Decision> {
@@ -81,9 +79,12 @@ impl Models for HostModels {
                         _ => ModelError::Unavailable,
                     })?;
                 if let Some(reported) = response.usage {
+                    // The shared System One decoder defaults missing fields to zero. A zero
+                    // therefore cannot be distinguished from an unreported count.
                     usage = Usage {
-                        input_tokens: Some(reported.input_tokens),
-                        output_tokens: Some(reported.output_tokens),
+                        input_tokens: (reported.input_tokens != 0).then_some(reported.input_tokens),
+                        output_tokens: (reported.output_tokens != 0)
+                            .then_some(reported.output_tokens),
                     };
                 }
                 if serde_json::to_vec(&response)
@@ -145,12 +146,16 @@ mod tests {
     async fn decision_model_uses_the_selected_systemone_endpoint_and_preserves_usage() {
         let server = MockServer::start().await;
         let dir = tempfile::tempdir().unwrap();
-        let catalog = json!({"providers":{"omniroute":{"base_url":server.uri(),"api_key_env":"ASSISTANT_DECIDE_TEST_KEY"}},"models":{"omniroute/openrouter/typesafe/jev-1.14":{"provider":"omniroute","model":"openrouter/typesafe/jev-1.14","api":"systemone"}}});
+        let catalog = json!({"providers":{"omniroute":{"base_url":server.uri(),"api_key_env":"ASSISTANT_DECIDE_TEST_KEY"}},"models":{"omniroute/openrouter/typesafe/jev-1.14":{"provider":"omniroute","model":"openrouter/typesafe/jev-1.14","api":"systemone"},"omniroute/another-decision":{"provider":"omniroute","model":"another-decision","api":"systemone"},"omniroute/chat":{"provider":"omniroute","model":"chat","api":"chat"}}});
         std::fs::write(dir.path().join("models.json"), catalog.to_string()).unwrap();
         // Use the provider auth store rather than changing this process's environment.
         withnav_harness::provider::auth::set_key(dir.path(), "omniroute", "test-key").unwrap();
         Mock::given(method("POST")).and(path("/systemone")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"answers":{"decision":{"type":"choice","choice":"first","probabilities":{"first":0.8,"unsure":0.2},"confidence":0.8}},"usage":{"input_tokens":7,"output_tokens":2}}))).mount(&server).await;
         let models = HostModels::new(dir.path().to_owned());
+        assert!(models.supports(assistant_core::definitions::DEFAULT_DECISION_MODEL));
+        assert!(!models.supports("omniroute/unknown"));
+        assert!(models.supports("omniroute/another-decision"));
+        assert!(!models.supports("omniroute/chat"));
         let answer = models
             .decide(DecideRequest {
                 model: assistant_core::definitions::DEFAULT_DECISION_MODEL.into(),

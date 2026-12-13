@@ -2,13 +2,13 @@
 //! read transaction with its change-log watermark, like the task and card pages ([`super::views`]).
 //!
 //! A run shows its path (node id, iteration, duration), its declared outputs and its effects with
-//! their outcome; never a node's input or result, nor the event's payload.
+//! their outcome and numeric model usage; never a node's input or result, nor the event's payload.
 #![allow(clippy::disallowed_macros)]
 
 use super::views::{instant, invalid, page};
 use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
-use assistant_api::web::{Page, Provenance, RunEffect, RunItem, RunOutput};
+use assistant_api::web::{ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput};
 use rusqlite::{OptionalExtension, Row, params, types::Type};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -250,13 +250,29 @@ impl Store {
             } else {
                 Provenance::Workflow
             };
+            // Only numeric usage from a pinned decision node is exposed; no model output or
+            // event data crosses this projection.
+            let definition: Option<String> = tx.query_row(
+                "SELECT d.definition FROM definition_version d JOIN run r ON d.target_kind='workflow' AND d.target_id=r.workflow_id AND d.version=r.definition_version WHERE r.id=?1",
+                [&id], |row| row.get(0),
+            ).optional()?;
+            let definition = definition.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok());
             let nodes = tx
-                .prepare("SELECT node_id,iteration,duration_ms FROM node_result WHERE run_id=?1 ORDER BY rowid LIMIT ?2")?
+                .prepare("SELECT node_id,iteration,duration_ms,result FROM node_result WHERE run_id=?1 ORDER BY rowid LIMIT ?2")?
                 .query_map(params![id, nodes], |row| {
+                    let node_id: String = row.get(0)?;
+                    let is_decide = definition.as_ref().and_then(|v| assistant_core::definitions::blocks::locate(&v["steps"], &node_id)).is_some_and(|s| s.step.get("decide").is_some());
+                    let usage = if is_decide {
+                        row.get::<_, Option<String>>(3)?.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()).and_then(|result| {
+                            let usage = result.get("usage")?.as_object()?;
+                            Some(ModelUsage { input_tokens: usage.get("input_tokens").and_then(serde_json::Value::as_u64), output_tokens: usage.get("output_tokens").and_then(serde_json::Value::as_u64) })
+                        })
+                    } else { None };
                     Ok(NodeHistory {
-                        node_id: row.get(0)?,
+                        node_id,
                         iteration: unsigned(row, 1)?,
                         duration_ms: optional_unsigned(row, 2)?,
+                        usage,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

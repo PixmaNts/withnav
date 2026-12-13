@@ -44,7 +44,8 @@ async fn decide_takes_branch_and_exposes_answer_or_unsure() {
         assert!(
             change.sentence.contains("Which category?")
                 && change.sentence.contains("unsure")
-                && change.sentence.contains("tarif du modèle")
+                && change.sentence.contains("0,042 $ par million de jetons")
+                && change.sentence.contains("13/12/2026")
         );
         engine
             .answer_card(&card.id, &card.binding, "approve", Surface::Web)
@@ -60,6 +61,11 @@ async fn decide_takes_branch_and_exposes_answer_or_unsure() {
         };
         let detail = engine.run(&run_id).unwrap().unwrap();
         assert_eq!(detail.item.state, "succeeded");
+        let usage = detail.path[0].usage.as_ref().expect("decision usage");
+        assert_eq!(
+            (usage.input_tokens, usage.output_tokens),
+            (Some(7), Some(2))
+        );
         assert_eq!(detail.outputs[0].value, json!(expected));
         assert_eq!(invoice_tasks(&engine).len(), task_count);
         assert_eq!(models.counts().0, 1);
@@ -177,7 +183,7 @@ async fn decide_resumes_after_checkpoint_without_another_call() {
 struct AdvancingModels(ControlledClock);
 impl crate::ports::models::Models for AdvancingModels {
     fn supports(&self, model: &str) -> bool {
-        model == assistant_core::definitions::DEFAULT_DECISION_MODEL
+        model == assistant_core::definitions::DEFAULT_DECISION_MODEL || model == "other/model"
     }
     fn decide(
         &self,
@@ -204,6 +210,26 @@ impl crate::ports::models::Models for AdvancingModels {
             }
         })
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decide_accepts_another_resolved_model_and_never_applies_jevs_price_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    engine.set_models(Arc::new(AdvancingModels(clock)));
+    let mut definition = workflow();
+    definition["steps"][0]["model"] = json!("other/model");
+    let Proposal::Proposed { card, .. } = engine
+        .propose_workflow(serde_json::to_vec(&definition).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("known model refused")
+    };
+    let sentence = &card.change.as_ref().unwrap().sentence;
+    assert!(sentence.contains("other/model") && sentence.contains("tarif de votre fournisseur"));
+    assert!(!sentence.contains("0,042"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

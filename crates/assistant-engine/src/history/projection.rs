@@ -2,12 +2,13 @@
 
 use assistant_core::execution::RunState;
 
-/// A node's structural metadata; no input or output is accepted here.
+/// A node's structural metadata and numeric model usage; no input or output is accepted here.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NodeHistory {
     pub node_id: String,
     pub iteration: u64,
     pub duration_ms: Option<u64>,
+    pub usage: Option<assistant_api::web::ModelUsage>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -46,6 +47,7 @@ mod tests {
             node_id: "extract".into(),
             iteration: 2,
             duration_ms: Some(12),
+            usage: None,
         }];
         let result = project(RunState::Failed, nodes.clone(), 1);
         assert_eq!(
@@ -64,6 +66,7 @@ mod tests {
             node_id: "node".into(),
             iteration,
             duration_ms: None,
+            usage: None,
         });
         let result = project(RunState::Running, nodes, 2);
         assert_eq!(result.nodes.len(), 2);
@@ -76,6 +79,7 @@ mod tests {
                 node_id: "n".into(),
                 iteration: 0,
                 duration_ms: None,
+                usage: None,
             }],
             0,
         );

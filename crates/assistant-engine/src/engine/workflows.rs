@@ -232,7 +232,11 @@ fn steps_sentence(block: &Value, persona: &str) -> String {
                     let text = steps_sentence(body, persona);
                     format!("{name} : {}", if text.is_empty() { "rien" } else { &text })
                 }).collect::<Vec<_>>().join(" ; ");
-                format!("décision « {} » par {} (coût par appel : selon le tarif du modèle) : {branches}", step["decide"]["question"].as_str().unwrap_or("?"), step["model"].as_str().unwrap_or("?"))
+                let model = step["model"].as_str().unwrap_or("?");
+                let price = if model == assistant_core::definitions::DEFAULT_DECISION_MODEL {
+                    "Coût par appel selon le tarif publié par OpenRouter pour ce modèle (0,042 $ par million de jetons en entrée, sortie gratuite au 13/12/2026) ; le tarif réel est celui de votre fournisseur."
+                } else { "Coût par appel selon le tarif de votre fournisseur." };
+                format!("décision « {} » par {model} ({price}) : {branches}", step["decide"]["question"].as_str().unwrap_or("?"))
             }
             "loop" => format!(
                 "répète sur {} (maximum {} éléments) : {}",
@@ -409,7 +413,7 @@ mod tests {
         );
         assert_eq!(
             sentence(&definition, &[]),
-            "Quand un autre workflow l’appelle : décision « q » par ? (coût par appel : selon le tarif du modèle) : unsure : rien ; yes : écrit matched = True, puis écrit done = True."
+            "Quand un autre workflow l’appelle : décision « q » par ? (Coût par appel selon le tarif de votre fournisseur.) : unsure : rien ; yes : écrit matched = True, puis écrit done = True."
         );
     }
 }

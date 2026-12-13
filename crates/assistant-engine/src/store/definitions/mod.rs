@@ -194,16 +194,27 @@ fn validate(
             calls: &[],
         })
         .collect();
+    let models = definitions::parse(bytes)
+        .ok()
+        .map(|(definition, _)| {
+            blocks::all(&definition["steps"])
+                .into_iter()
+                .filter_map(|step| {
+                    step.get("decide")?;
+                    let model = step.get("model")?.as_str()?;
+                    host.models
+                        .as_ref()
+                        .filter(|port| port.supports(model))
+                        .map(|_| model.to_owned())
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let models: Vec<&str> = models.iter().map(String::as_str).collect();
     let context = validator::Context {
         reserved_ids: &["event"],
         approved_kinds: &kinds,
-        priced_models: if host.models.as_ref().is_some_and(|models| {
-            models.supports(assistant_core::definitions::DEFAULT_DECISION_MODEL)
-        }) {
-            &[assistant_core::definitions::DEFAULT_DECISION_MODEL]
-        } else {
-            &[]
-        },
+        priced_models: &models,
         declared_tools: &[],
         authorized_tools: &[],
         known_inputs: &[],

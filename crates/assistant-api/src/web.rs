@@ -504,13 +504,22 @@ pub struct RunItem {
     pub failure_cause: Option<String>,
 }
 
-/// One finished node of a run's path. Its input and result are not shown.
+/// Token counts reported for a model call; missing counts remain unknown.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ModelUsage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// One finished node of a run's path. Its input and result are not shown.
 pub struct PathStep {
     pub node_id: String,
     pub iteration: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ModelUsage>,
 }
 
 /// A declared output a run wrote, with its schema-typed value.

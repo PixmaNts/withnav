@@ -302,6 +302,49 @@ No resource, MCP App or prompt is opened by a connection. The harness still chec
 call permissions: in a conversation the owner answers a permission card, as in nav. Search
 terms are sent to the configured adapter.
 
+## Webhook wake
+
+One source per home, `webhook`, wakes one workflow each time an external service signals an event,
+with no business data. The owner provisions it offline, while no server holds that home:
+
+```sh
+assistant --home <dir> webhook provision --workflow <new id> --token-file <new file> [--replace]
+```
+
+The command mints a 256-bit token and writes it to that new file, readable by its user alone
+(`0600`), in an existing folder outside the assistant's own folders, every persona's root and any
+Git checkout; an existing file and those folders are refused. `engine.db` keeps only the token's
+SHA-256, with the generation and the target. That file is the one handoff to the sending service:
+it stays out of the conversation and the logs, and nothing in the assistant shows the token again,
+so a lost one is replaced with `--replace`, which moves to the next generation and mints a new
+token. The target must be an id no workflow has yet: an existing workflow is never modified, so it
+could never be approved again. The command holds the engine's writer lock, so it is refused while
+`serve` holds the home.
+
+Nothing is admitted until the owner approves, by card, a new workflow whose only subscription
+names that source at that generation:
+
+```json
+"subscribe": [{"event": "webhook.wake@1", "source": "webhook", "generation": 1}]
+```
+
+The card says the workflow may start many times and that the signal carries no data. Each admitted
+event starts one run of it; the same event again is the same admission and starts nothing, and
+other content under an id already admitted is a conflict, recorded. The event holds an id, the time
+the sender says it happened and an empty payload, so a definition has no `event.payload`: a
+workflow that needs data reads it with a tool its approved version may call. A `task` step is
+refused, as on every kind that is not server-built. A `202` says the event is stored with its run,
+never that the run has finished.
+
+`POST /api/v1/events` is served only on a loopback listener with no public origin; elsewhere it
+answers `404` like an unmounted path, whatever is provisioned. It takes the source's own bearer
+token alone: the server's read token and the owner's browser cookie are no credential there, and
+that token opens no other route. The owner stops the source from the web
+(`POST /api/v1/sources/webhook/stop`), and the stop is persisted: a restart never undoes it, and
+after it the source acknowledges nothing, duplicates included, until a new offline provisioning at
+a new generation, with its own token and its own approval. Runs already admitted go on to their
+end. See [`API.md`](API.md) for the routes, bodies and status codes.
+
 ## Personas
 
 The Coordinator, Budget, Ops and Shopper, and every persona the owner adds, each run in their own

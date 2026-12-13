@@ -46,6 +46,9 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/workflows/{id}/definition` | Owner | the active version as stored: `{"definition": <the stored canonical JSON object>, "persona": "<persona>", "version": <n ≥ 1>}`. `404 not_found` for an unknown workflow, one without an active version, or a stored record that does not read back as the canonical JSON object its hash names (no partial definition). Read-only; the bearer gets `403 owner_only` |
 | `GET /api/v1/runs?workflow=&state=&cursor=&limit=` | Read | a page of runs |
 | `GET /api/v1/runs/{id}` | Read | one run with its path, outputs and effects |
+| `POST /api/v1/events` | Source | one data-free `webhook.wake@1` of the home's webhook source (README, Webhook wake): body exactly `{"id", "kind", "occurred", "payload": {}}`, `id` 1 to 128 visible ASCII characters, `kind` `webhook.wake@1`, `occurred` RFC 3339 in at most 64 characters, `payload` the empty object, no `evidence` and no other field; at most 1 KiB, `Content-Type: application/json` (a `charset=utf-8` parameter allowed, no content encoding). `202 {"admission_id", "duplicate"}`: the event is stored with its run (also when the same event is sent again: `duplicate` is then true and the id is the first admission's, nothing new); `409 conflict` for other content under an id already admitted, recorded; `422 invalid_event` for a well-formed envelope that is not a data-free wake, one diagnostic per reason; `400 malformed` for another body, an unknown field, or an id or a time out of bounds; `415 unsupported_media_type`; `413 too_large`; `401 unauthenticated` for no usable credential, which is also a stopped or replaced source and a workflow not approved yet; `404 not_found` when no source is provisioned, or on a listener that is not loopback-only without a public origin; `503 unavailable` with `Retry-After` when the admission boundary refuses for now. The run is driven outside the request, so `202` never says it finished |
+| `GET /api/v1/sources/webhook` | Read | the home's webhook source: `{"status", "configured", "listener_eligible", "accepting", "webhook"?}`. `status` is `unprovisioned` (no source: the event route answers `404`), `stopped`, `awaiting_approval` (no approval at this generation: `401`), `listener_ineligible` (this server listens beyond loopback or behind a public origin: `404`) or `accepting`; `webhook`, absent when none is provisioned, is `{"source": "webhook", "kind": "webhook.wake@1", "generation", "workflow", "state": "active"\|"stopped", "approved", "events"}` (`events`: admitted from every generation). Never the token or its verifier |
+| `POST /api/v1/sources/webhook/stop` | Owner | body `{"generation": n}` exactly, the generation the owner saw: no event is admitted and no duplicate acknowledged from then on, and a restart never undoes it. `200` with the same object as `GET`, also when already stopped at that generation; `409 generation_changed` when the source is at another generation; `404 not_found` when none is provisioned; `400 malformed` for any other body |
 | `GET /api/v1/personas` | Read | `{"personas": [{"id"}]}`: the personas served, in roster order (`coordinator`, `budget`, `ops`, `shopper`) |
 | `GET /api/v1/personas/{persona}/tools` | Read | `{persona, tools: [{name, kind, server?, tool?, server_state?}]}`: the grants of its definition as the model names them; for an MCP grant, its server and original tool name and the server's state (`ready`, `starting`, `failed`, `disabled`, or `not_declared`: granted but unavailable). Reads no conversation |
 | `PUT /api/v1/personas/{id}/definition` with `"revision": "new"` | Owner | creates persona `{id}` (no persona or file has it) from the same body as an edit, checked as an edit is, written once (never over a file that exists). `201` `{persona, file, revision, created: true, pending_restart: ["persona"]}`: served from the next start. `409 definition_exists` when the id is taken, `422 definition_invalid` (`/persona` for an id that cannot name a persona, e.g. `librarian`, which WithNav reads as its `vigie` agent) |
@@ -71,6 +74,10 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 - **Owner**: the paired browser cookie only; a bearer gets `403 owner_only`. Every non-`GET`
   also needs `X-Assistant-Request: 1` (else `403 csrf`) and exactly one `Origin` equal to the
   allowed origin (else `403 origin`, a missing `Origin` included).
+- **Source**: `POST /api/v1/events` alone, with the provisioned source's own bearer token, the
+  64 lowercase hex digits `webhook provision` wrote to its file. The read bearer and the browser
+  cookie are no credential there, and that token opens no other route. Its own budget of 120
+  requests per minute per client address applies (`429 rate_limited` with `Retry-After`).
 
 The allowed origin is `--public-origin` when set, else `http://<listen address>` plus
 `http://localhost:<port>` on a loopback address. A foreign `Origin` on the pairing exchange is
@@ -179,6 +186,24 @@ starting this workflow. It will not catch up or rearm. Only an owner `POST .../d
 run in the task transaction. If admission fails, the task update is rolled back too.
 The event carries no task contents. Reading the task still requires its own authorization.
 
+**Webhook source.** One source per home, `webhook`, provisioned offline by the owner for one new
+workflow: `assistant webhook provision --workflow <id> --token-file <new file> [--replace]` writes
+a 256-bit token to that new `0600` file, never to the terminal or a log, and keeps only its SHA-256
+in `engine.db` with the generation and the target (README, Webhook wake). Nothing is admitted until
+the owner approves, by card, a new workflow whose only subscription is
+`{"event": "webhook.wake@1", "source": "webhook", "generation": <n>}`: a proposal for another
+workflow id, another generation or a second subscription is refused (`source_target_mismatch`,
+`source_generation_changed`, `source_binding_not_alone`), and a source stopped or replaced since the
+card was read withdraws it (`invalidated`). Each admitted event starts one run of that workflow, and
+the event carries no business data: a definition reads `now` and any data through a tool its
+approved version may call, never an `event.payload`. A `task` step is refused, as on every kind that
+is not server-built. Sending the same event again is the same admission and starts nothing; other
+content under an id already admitted is a conflict, recorded. A `202` means the event is stored with
+its run, not that the run finished: `serve` drives it outside the request, after each admission and
+at start. The stop ends every acknowledgement, duplicates included, and survives a restart; runs
+already admitted go on. A replacement moves to the next generation and admits nothing until a new
+approval names it: the old token and the old approval stay dead.
+
 ```json
 {"id": "demo-releve-matin", "state": "enabled", "mode": "parallel", "active_version": 1,
   "subscriptions": [{"kind": "demo.reading", "version": 1}],
@@ -229,4 +254,6 @@ sessions and use the same code (`withnav-session-http`); only security differs:
 `{"status": 401, "title": "Unauthorized", "code": "unauthenticated"}`. Codes: `400 malformed`
 (bad JSON, an unknown body field or query parameter, a body over 2 MiB), `401 unauthenticated`, `403 owner_only`,
 `403 csrf`, `403 origin`, `404 not_found` (also for an id that is not UTF-8), `422 invalid` (with `errors: [{code, path,
-message}]`), `429 rate_limited`, `500 internal`. Every `/api/` answer is `Cache-Control: no-store`.
+message}]`), `429 rate_limited`, `500 internal`. The event route adds `409 conflict`,
+`413 too_large`, `415 unsupported_media_type`, `422 invalid_event` and `503 unavailable` (with
+`Retry-After`). Every `/api/` answer is `Cache-Control: no-store`.

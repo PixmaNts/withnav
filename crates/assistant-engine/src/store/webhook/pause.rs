@@ -5,20 +5,33 @@
 //! source, pause control and runs not finished, signed with HMAC-SHA256 under a key drawn at
 //! random when the engine opens and never stored, shown or logged. A confirmation reads the same
 //! facts again inside the writer transaction (`BEGIN IMMEDIATE`) and applies the transition only
-//! when the signature still verifies over them: any write that changed one of those facts since
-//! the preview (an admission during the pause, a claim, a stop or replacement of the source, a
-//! persona state, another pause or resume) makes it stale, and a confirmation of a token signed
-//! for another workflow, another action, before a restart, or before an earlier transition of
-//! the same revision never verifies.
+//! when the signature still verifies over them, so it is stale when an observed fact differs:
+//!
+//! - monotone counters catch every write of their kind, even one undone since: the control's
+//!   revision (pause, resume), its admission watermark (admissions while paused), the latest
+//!   admission sequence of the workflow's runs (any admission, paused or not, even of a run
+//!   finished since), each listed run's claim generation (claims and expired-claim requeues),
+//!   and the source's generation (replacement; a stopped source never becomes active again);
+//! - other facts are compared as read: workflow state, mode and active version with its hash,
+//!   subscriptions and binding, persona existence, state and version, source state, target and
+//!   approval, run states and cancellations, counts. A change undone before the confirmation
+//!   is not seen: a persona paused then enabled again, or a workflow disabled then enabled
+//!   again, at the same version, leaves the preview valid.
+//!
+//! A token signed for another workflow, another action, by an engine opened before a restart,
+//! or before an earlier transition of the same revision never verifies.
 //!
 //! Neither transition deletes, releases, re-pins or restarts a run, re-enables a source, or
 //! changes a persona. Nothing here reads the clock: a claim whose lease expired without a write
-//! is shown as started, which may continue or be recovered, never as finished. Rights,
-//! revocations and model availability are checked when each step runs and are not promised by
-//! a preview.
+//! is shown as started, which may continue or be recovered, never as finished. A confirmation
+//! says what was true when it committed, not what will be: the checks the engine already makes
+//! at its own boundaries (claim barrier, grants, cancellation, effect recovery) still apply when
+//! runs proceed, and rights, resources and models may change in between. This module adds no
+//! such check and removes none.
 //!
 //! The facts hold identifiers, versions, states and counts only: never the source's verifier,
-//! an event's sender id, payload or evidence, a run's inputs or an effect's content.
+//! an event's sender id, payload or evidence, a run's inputs or an effect's content. A preview's
+//! token is masked from its `Debug` output.
 
 use std::fmt;
 
@@ -177,7 +190,8 @@ pub(crate) enum Blocker {
         total: i64,
         limit: i64,
     },
-    /// The control's revision cannot advance.
+    /// The control's revision cannot advance far enough: a resume needs one more revision, and a
+    /// pause that would take the last one is refused so a paused workflow can always resume.
     RevisionExhausted,
 }
 
@@ -198,8 +212,9 @@ pub(crate) enum Warning {
     SourceNotBound,
     /// Pause: the persona is paused or missing already.
     PersonaUnavailable,
-    /// Rights, revocations and model availability are checked when each step runs, not here.
-    ChecksAtEachStep,
+    /// Not a promise about later: the engine's existing checks at their own boundaries still
+    /// apply as runs proceed, and rights, resources and model availability may change.
+    RuntimeChecksApply,
 }
 
 /// One read's facts, with what they mean for the asked transition.
@@ -227,11 +242,20 @@ pub(crate) struct PauseSnapshot {
 }
 
 /// A snapshot and, when the transition is allowed, the token that confirms exactly it.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct PausePreview {
     pub(crate) snapshot: PauseSnapshot,
     /// Lowercase hex of the tag; absent when a blocker refuses the transition.
     pub(crate) token: Option<String>,
+}
+
+impl fmt::Debug for PausePreview {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PausePreview")
+            .field("snapshot", &self.snapshot)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// What a confirmation came to.
@@ -239,11 +263,15 @@ pub(crate) struct PausePreview {
 pub(crate) enum Confirmed {
     /// Committed at this revision.
     Applied { revision: i64 },
-    /// The token does not confirm the facts read now: nothing written; the fresh preview.
-    Stale(PausePreview),
-    /// The facts still match but refuse the transition: nothing written.
-    Blocked(PausePreview),
+    /// The token does not confirm the facts read now: nothing written; the fresh preview. A
+    /// preview whose facts now refuse the transition is stale too: a token is only issued
+    /// without blockers, and blockers derive from the signed facts, so the fresh preview carries
+    /// them and no token.
+    Stale(Box<PausePreview>),
 }
+
+/// Fills a buffer with random bytes: [`getrandom::getrandom`] outside tests.
+pub(crate) type Random = fn(&mut [u8]) -> Result<(), getrandom::Error>;
 
 /// The secret that signs previews: random per opened engine, shared by its clones, never
 /// persisted, so a restart invalidates every token issued before it.
@@ -256,11 +284,12 @@ impl fmt::Debug for PauseKey {
 }
 
 impl PauseKey {
-    /// A fresh key from the operating system's random source.
-    pub(crate) fn generate() -> Result<Self, getrandom::Error> {
+    /// A fresh key from `random`, the operating system's source outside tests; `None` when it
+    /// fails, never a fixed or partial key.
+    pub(crate) fn generate(random: Random) -> Option<Self> {
         let mut key = [0u8; 32];
-        getrandom::getrandom(&mut key)?;
-        Ok(Self(key))
+        random(&mut key).ok()?;
+        Some(Self(key))
     }
 
     fn mac(&self, snapshot: &PauseSnapshot) -> Hmac<Sha256> {
@@ -656,7 +685,13 @@ fn snapshot(
             limit: TRANSITION_LIMIT,
         });
     }
-    if control.revision == i64::MAX {
+    // A pause takes one revision and the resume after it another: a pause is refused unless
+    // both fit, so no workflow is ever left paused with no revision to resume at.
+    let needed = match action {
+        PauseAction::Pause => 2,
+        PauseAction::Resume => 1,
+    };
+    if control.revision.checked_add(needed).is_none() {
         blockers.push(Blocker::RevisionExhausted);
     }
 
@@ -693,7 +728,7 @@ fn snapshot(
     if action == PauseAction::Pause && !persona_available {
         warnings.push(Warning::PersonaUnavailable);
     }
-    warnings.push(Warning::ChecksAtEachStep);
+    warnings.push(Warning::RuntimeChecksApply);
 
     Ok(PauseSnapshot {
         action,
@@ -771,11 +806,10 @@ impl Store {
     ) -> Result<Confirmed, StoreError> {
         self.write(move |tx| {
             let snapshot = snapshot(tx, &workflow, action)?;
-            if !key.verifies(&snapshot, &tag) {
-                return Ok(Confirmed::Stale(preview_of(snapshot, &key)));
-            }
-            if !snapshot.blockers.is_empty() {
-                return Ok(Confirmed::Blocked(preview_of(snapshot, &key)));
+            // Blockers derive from signed facts, so a verified token has none; checking both
+            // keeps a future fact outside the signature from ever applying a refused transition.
+            if !key.verifies(&snapshot, &tag) || !snapshot.blockers.is_empty() {
+                return Ok(Confirmed::Stale(Box::new(preview_of(snapshot, &key))));
             }
             Ok(Confirmed::Applied {
                 revision: apply(tx, &snapshot)?,

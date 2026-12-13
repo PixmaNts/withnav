@@ -4,8 +4,10 @@
 //! owner's authentication; nothing calls them outside tests yet.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use std::sync::Arc;
+
 use super::super::{Engine, EngineError};
-use crate::store::webhook::pause::{Confirmed, PauseAction, PausePreview, parse_token};
+use crate::store::webhook::pause::{Confirmed, PauseAction, PauseKey, PausePreview, parse_token};
 use crate::webhook::valid_workflow_id;
 
 /// What a confirmation came to.
@@ -13,16 +15,25 @@ use crate::webhook::valid_workflow_id;
 pub(crate) enum PauseConfirmed {
     /// Committed at this control revision.
     Applied { revision: i64 },
-    /// The facts changed since the token's preview, or the token was signed for another
-    /// workflow, action or engine run: nothing written; a fresh preview to show instead.
-    Stale(PausePreview),
-    /// The facts still refuse the transition: nothing written.
-    Blocked(PausePreview),
+    /// The observed facts changed since the token's preview, or the token was signed for another
+    /// workflow, action or engine run: nothing written; a fresh preview to show instead, with
+    /// its blockers and no token when the transition is refused now.
+    Stale(Box<PausePreview>),
     /// Not a token or not a workflow id: nothing read or written.
     Rejected,
 }
 
+/// Why a pause operation cannot run on this engine: it found no random source when it opened.
+/// Everything else in the engine works; pauses are refused rather than signed with a weak key.
+const NO_KEY: &str = "workflow pause is unavailable: no random source when the engine opened";
+
 impl Engine {
+    fn pause_key(&self) -> Result<&Arc<PauseKey>, EngineError> {
+        self.pause_key
+            .as_ref()
+            .ok_or_else(|| EngineError::Store(NO_KEY.into()))
+    }
+
     /// What pausing or resuming `workflow` would do now, and the token that confirms exactly
     /// that. A blocking read in one snapshot.
     pub(crate) fn workflow_pause_preview(
@@ -38,9 +49,8 @@ impl Engine {
                 message: "a workflow id is 1 to 128 visible ASCII characters".into(),
             }]));
         }
-        Ok(self
-            .store
-            .workflow_pause_preview(workflow, action, &self.pause_key)?)
+        let key = self.pause_key()?;
+        Ok(self.store.workflow_pause_preview(workflow, action, key)?)
     }
 
     /// Applies the transition `token` previewed, if the facts it signed are still those the
@@ -58,14 +68,10 @@ impl Engine {
         if !valid_workflow_id(workflow) {
             return Ok(PauseConfirmed::Rejected);
         }
+        let key = Arc::clone(self.pause_key()?);
         let confirmed = self
             .store
-            .confirm_workflow_pause(
-                workflow.to_owned(),
-                action,
-                tag,
-                std::sync::Arc::clone(&self.pause_key),
-            )
+            .confirm_workflow_pause(workflow.to_owned(), action, tag, key)
             .await?;
         Ok(match confirmed {
             Confirmed::Applied { revision } => {
@@ -75,7 +81,6 @@ impl Engine {
                 PauseConfirmed::Applied { revision }
             }
             Confirmed::Stale(preview) => PauseConfirmed::Stale(preview),
-            Confirmed::Blocked(preview) => PauseConfirmed::Blocked(preview),
         })
     }
 }

@@ -41,7 +41,7 @@ async fn transition(engine: &Engine, action: PauseAction) -> i64 {
 
 fn stale(confirmed: PauseConfirmed) -> PausePreview {
     match confirmed {
-        PauseConfirmed::Stale(preview) => preview,
+        PauseConfirmed::Stale(preview) => *preview,
         other => panic!("not stale: {other:?}"),
     }
 }
@@ -79,7 +79,7 @@ async fn a_previewed_pause_then_resume_holds_then_starts_the_backlog() {
         paused
             .snapshot
             .warnings
-            .contains(&Warning::ChecksAtEachStep)
+            .contains(&Warning::RuntimeChecksApply)
     );
     assert_eq!(
         confirm(&engine, PauseAction::Pause, &token(&paused)).await,
@@ -628,13 +628,197 @@ async fn a_preview_names_started_runs_and_holds_no_private_data() {
     for warning in [
         Warning::StartedMayContinue { runs: 1 },
         Warning::CancelRequested { runs: 1 },
-        Warning::ChecksAtEachStep,
+        Warning::RuntimeChecksApply,
     ] {
         assert!(resume.snapshot.warnings.contains(&warning), "{warning:?}");
     }
-    let shown = format!("{resume:?}");
-    for private in [VERIFIER, "sender-made-id", "payload"] {
-        assert!(!shown.contains(private), "{private} in {shown}");
+    let token = token(&resume);
+    let confirmed = confirm(&engine, PauseAction::Resume, &"0".repeat(64)).await;
+    for shown in [format!("{resume:?}"), format!("{confirmed:?}")] {
+        assert!(shown.contains("<redacted>"), "{shown}");
+        for private in [VERIFIER, "sender-made-id", "payload", token.as_str()] {
+            assert!(!shown.contains(private), "{private} in {shown}");
+        }
     }
-    assert_eq!(format!("{:?}", engine.pause_key), "PauseKey(..)");
+    assert_eq!(
+        format!("{:?}", engine.pause_key.as_ref().unwrap()),
+        "PauseKey(..)"
+    );
+}
+
+/// Sets the control row's revision directly, as no product path can: the overflow edge.
+async fn set_revision(engine: &Engine, paused: bool, revision: i64) {
+    let paused = i64::from(paused);
+    engine
+        .store
+        .execute_batch_for_test(format!(
+            "INSERT INTO workflow_pause_control(workflow_id,paused,revision) VALUES ('relance',{paused},{revision})
+             ON CONFLICT(workflow_id) DO UPDATE SET paused=excluded.paused, revision=excluded.revision;"
+        ))
+        .await;
+}
+
+// Given a control row one revision short of the maximum, then two short
+// When a pause is previewed and confirmed, then resumed, then paused again
+// Then a pause that would take the last revision is refused with no token and nothing
+//   written, a token of the earlier facts is stale; two short, pause and resume both fit and
+//   reach the maximum, after which a pause is refused again; a resume at the maximum is refused
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_never_takes_the_revision_a_resume_needs() {
+    let (_dir, _clock, engine) = approved_home(&wake_workflow(WORKFLOW, 1)).await;
+    set_revision(&engine, false, i64::MAX - 3).await;
+    let earlier = token(&preview(&engine, PauseAction::Pause));
+    set_revision(&engine, false, i64::MAX - 1).await;
+    let refused = preview(&engine, PauseAction::Pause);
+    assert_eq!(refused.snapshot.blockers, [Blocker::RevisionExhausted]);
+    assert_eq!(refused.token, None);
+    let fresh = stale(confirm(&engine, PauseAction::Pause, &earlier).await);
+    assert_eq!(fresh.snapshot.blockers, [Blocker::RevisionExhausted]);
+    assert_eq!(text(&engine, CONTROL), format!("0 {} 0", i64::MAX - 1));
+
+    set_revision(&engine, false, i64::MAX - 2).await;
+    assert_eq!(transition(&engine, PauseAction::Pause).await, i64::MAX - 1);
+    assert_eq!(transition(&engine, PauseAction::Resume).await, i64::MAX);
+    assert_eq!(
+        preview(&engine, PauseAction::Pause).snapshot.blockers,
+        [Blocker::RevisionExhausted]
+    );
+    set_revision(&engine, true, i64::MAX).await;
+    let resume = preview(&engine, PauseAction::Resume);
+    assert_eq!(resume.snapshot.blockers, [Blocker::RevisionExhausted]);
+    assert_eq!(resume.token, None);
+    assert_eq!(text(&engine, CONTROL), format!("1 {} 0", i64::MAX));
+}
+
+fn no_random(_: &mut [u8]) -> Result<(), getrandom::Error> {
+    Err(getrandom::Error::UNSUPPORTED)
+}
+
+// Given an engine opened while the random source fails
+// When the owner approves a webhook workflow, an event arrives and is driven, and a pause is
+//   previewed or confirmed
+// Then everything but the pause works; preview and confirmation are refused as unavailable,
+//   naming no key, and no control row is written
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_random_source_only_pause_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = Engine::open_with_random(
+        dir.path().join("engine.db"),
+        Arc::new(clock.clone()),
+        no_random,
+    )
+    .unwrap();
+    assert!(engine.pause_key.is_none());
+    engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+    assert_eq!(provision(&engine, WORKFLOW, VERIFIER, false).await, 1);
+    let card = propose(&engine, &wake_workflow(WORKFLOW, 1)).await;
+    assert!(matches!(
+        approve(&engine, &card).await,
+        crate::CardAnswered::Answered(_)
+    ));
+    admitted(send(&engine, VERIFIER, &event("e-1", "2026-12-09T09:00:00Z")).await);
+    assert_eq!(drain(&engine, &clock).await, 1);
+
+    let refused = engine.workflow_pause_preview(WORKFLOW, PauseAction::Pause);
+    assert!(
+        matches!(&refused, Err(EngineError::Store(m)) if m.contains("unavailable")),
+        "{:?}",
+        refused.err()
+    );
+    let confirmed = engine
+        .confirm_workflow_pause(WORKFLOW, PauseAction::Pause, &"0".repeat(64))
+        .await;
+    assert!(matches!(confirmed, Err(EngineError::Store(_))));
+    assert_eq!(text(&engine, CONTROL_ROWS), "0");
+}
+
+/// Holds the writer, then queues `first`, then `second`, each only once the previous one is
+/// counted in the writer's queue, and releases: the writer runs them in that order.
+async fn in_writer_order<A, B>(
+    engine: &Engine,
+    first: impl Future<Output = A> + Send + 'static,
+    second: impl Future<Output = B> + Send + 'static,
+) -> (A, B)
+where
+    A: Send + 'static,
+    B: Send + 'static,
+{
+    let before = engine.store.enqueued_for_test();
+    let (started, held) = tokio::sync::oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let store = engine.store.clone();
+    let hold = tokio::spawn(async move { store.hold_writer_for_test(started, gate).await });
+    held.await.unwrap();
+    engine.store.wait_enqueued_for_test(before).await;
+    let first = tokio::spawn(first);
+    engine.store.wait_enqueued_for_test(before + 1).await;
+    let second = tokio::spawn(second);
+    engine.store.wait_enqueued_for_test(before + 2).await;
+    assert_eq!(engine.store.enqueued_for_test(), before + 3);
+    release.send(()).unwrap();
+    hold.await.unwrap();
+    (first.await.unwrap(), second.await.unwrap())
+}
+
+// Given a paused workflow with one queued event and a resume preview
+// When a new event's admission enters the writer's queue before the resume's confirmation
+// Then the admission is stored under the pause (watermark 2) and the confirmation is stale,
+//   with a fresh preview listing both runs; nothing resumed and nothing is claimed; the fresh
+//   preview's own token then resumes both
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admission_queued_before_the_confirmation_stales_it() {
+    let (_dir, clock, engine) = approved_home(&wake_workflow(WORKFLOW, 1)).await;
+    transition(&engine, PauseAction::Pause).await;
+    let first = admitted(send(&engine, VERIFIER, &event("e-1", "2026-12-09T09:00:00Z")).await);
+    let resume = token(&preview(&engine, PauseAction::Resume));
+    let (a, b) = (engine.clone(), engine.clone());
+    let (admission, confirmed) = in_writer_order(
+        &engine,
+        async move { send(&a, VERIFIER, &event("e-2", "2026-12-09T09:00:00Z")).await },
+        async move { confirm(&b, PauseAction::Resume, &resume).await },
+    )
+    .await;
+    let second = admitted(admission);
+    let fresh = stale(confirmed);
+    assert_eq!(
+        run_ids(&fresh),
+        [
+            format!("event:{first}:relance"),
+            format!("event:{second}:relance")
+        ]
+    );
+    assert_eq!(text(&engine, CONTROL), "1 1 2");
+    assert_eq!(drain(&engine, &clock).await, 0);
+    assert_eq!(text(&engine, PINNED_QUEUED), "2");
+    assert_eq!(
+        confirm(&engine, PauseAction::Resume, &token(&fresh)).await,
+        PauseConfirmed::Applied { revision: 2 }
+    );
+    assert_eq!(drain(&engine, &clock).await, 2);
+}
+
+// Given a paused workflow with one queued event and a resume preview
+// When the resume's confirmation enters the writer's queue before a new event's admission
+// Then the resume commits first and the event is admitted the ordinary way: the watermark
+//   stays at 1, its run is queued and pinned like any other, and the drain runs both
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmation_queued_before_an_admission_applies_and_the_event_is_ordinary() {
+    let (_dir, clock, engine) = approved_home(&wake_workflow(WORKFLOW, 1)).await;
+    transition(&engine, PauseAction::Pause).await;
+    admitted(send(&engine, VERIFIER, &event("e-1", "2026-12-09T09:00:00Z")).await);
+    assert_eq!(text(&engine, CONTROL), "1 1 1");
+    let resume = token(&preview(&engine, PauseAction::Resume));
+    let (a, b) = (engine.clone(), engine.clone());
+    let (confirmed, admission) = in_writer_order(
+        &engine,
+        async move { confirm(&a, PauseAction::Resume, &resume).await },
+        async move { send(&b, VERIFIER, &event("e-2", "2026-12-09T09:00:00Z")).await },
+    )
+    .await;
+    assert_eq!(confirmed, PauseConfirmed::Applied { revision: 2 });
+    admitted(admission);
+    assert_eq!(text(&engine, CONTROL), "0 2 1");
+    assert_eq!(text(&engine, PINNED_QUEUED), "2");
+    assert_eq!(drain(&engine, &clock).await, 2);
 }

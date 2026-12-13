@@ -207,11 +207,11 @@ export function recordedDecision(run: RunDetail | undefined, node: string, branc
   return typeof choice === "string" && Object.hasOwn(branches ?? {}, choice) ? choice : undefined
 }
 
-/** Missing or null provider counts remain unknown; a genuine zero stays a reported zero. */
+/** The current System One decoder cannot distinguish a reported zero from a missing count. */
 export function decisionUsageWords(run: RunDetail | undefined, node: string) {
   const usage = run?.path.filter((entry) => entry.node_id === node).at(-1)?.usage
-  const counts = usage ? [usage.input_tokens, usage.output_tokens].filter((value): value is number => value !== undefined) : []
-  return counts.length ? `${counts.join(" / ")} jetons déclarés par le modèle` : "inconnu (valeur absente ou nulle, pas zéro mesuré)"
+  const count = (value: number | null | undefined) => value == null || value === 0 ? "inconnu" : `${value} jetons`
+  return `Entrée : ${count(usage?.input_tokens)} · Sortie : ${count(usage?.output_tokens)}`
 }
 
 /**

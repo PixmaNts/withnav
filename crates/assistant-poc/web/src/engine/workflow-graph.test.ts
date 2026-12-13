@@ -85,9 +85,14 @@ describe("workflow canvas graph", () => {
     expect(runTrace(converged, workflow, { ...run, state: "failed", path: [{ node_id: "choice", iteration: 0 }] })?.branches.has("choice")).toBe(false)
     expect(recordedDecision({ ...run, state: "failed", path: [{ node_id: "choice", iteration: 0 }] }, "choice", { yes: [], no: [], unsure: [] })).toBeUndefined()
   })
-  it("keeps missing and null usage unknown while preserving reported zero", () => {
-    expect(decisionUsageWords({ ...run, path: [{ node_id: "choice", iteration: 0 }] }, "choice")).toContain("inconnu")
-    expect(decisionUsageWords({ ...run, path: [{ node_id: "choice", iteration: 0, usage: { input_tokens: 0, output_tokens: 2 } }] }, "choice")).toContain("0 / 2")
+  it.each([
+    ["input known, output absent", { input_tokens: 9 }, "Entrée : 9 jetons · Sortie : inconnu"],
+    ["output known only", { output_tokens: 4 }, "Entrée : inconnu · Sortie : 4 jetons"],
+    ["both unknown", { input_tokens: 0, output_tokens: 0 }, "Entrée : inconnu · Sortie : inconnu"],
+    ["both known", { input_tokens: 9, output_tokens: 4 }, "Entrée : 9 jetons · Sortie : 4 jetons"],
+    ["null and missing", { input_tokens: null, output_tokens: undefined }, "Entrée : inconnu · Sortie : inconnu"],
+  ])("describes usage independently for %s", (_, usage, expected) => {
+    expect(decisionUsageWords({ ...run, path: [{ node_id: "choice", iteration: 0, usage } as RunDetail["path"][number]] }, "choice")).toBe(expected)
   })
   it("retains iteration indexes in repeated loop checkpoints", () => {
     const loopGraph: WorkflowGraph = { nodes: [{ id: "each", kind: "loop", label: "repeat" }, { id: "created", kind: "task", label: "create" }], edges: [{ from: "each", to: "created", label: "each" }] }

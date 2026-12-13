@@ -309,7 +309,7 @@ async fn workflow_propose_refuses_without_storing() {
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
     let propose = tool(Kind::WorkflowPropose, &engine);
     let output = json!({"id": "morning_check", "output": {"morning": "true"}});
-    let decide = json!({"id": "ask_model", "decide": {"model": "m", "question": "q", "answers": {"unsure": []}}});
+    let ask = json!({"id": "ask_owner", "ask": {"context": "'question'", "options": ["yes"], "on_answer": {"yes": []}, "on_refused": []}});
     let cases = [
         (json!({"definition": {"lang": 1}}), "invalid_arguments", ""),
         (
@@ -318,9 +318,9 @@ async fn workflow_propose_refuses_without_storing() {
             "parse",
         ),
         (
-            json!({"definition": proposal("m", json!([]), decide)}),
+            json!({"definition": proposal("m", json!([]), ask)}),
             "invalid_definition",
-            "unregistered_executor at /steps/0/decide (step ask_model)",
+            "unregistered_executor at /steps/0/ask (step ask_owner)",
         ),
         (
             json!({"definition": proposal("m", json!(["mail"]), output.clone())}),

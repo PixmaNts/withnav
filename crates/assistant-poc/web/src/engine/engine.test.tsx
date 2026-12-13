@@ -59,7 +59,11 @@ const CARDS = [{
   created_at: "2026-12-09T09:00:00Z", expires_at: "2099-12-09T10:00:00Z",
   change: {
     target_kind: "workflow", target_id: "matin", version: 2, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] },
-    affected_readers: [], sentence: SENTENCE, definition: '{\n  "id": "matin",\n  "kind": "workflow"\n}',
+    affected_readers: [], sentence: SENTENCE, definition: JSON.stringify({
+      lang: 1, kind: "workflow", id: "matin", persona: "budget", mode: "parallel", sensitivity: "private", inputs: [],
+      subscribe: [{ event: "demo.reading@1" }], limits: { allowance_s: 60 }, outputs: { morning: { type: "boolean" } },
+      steps: [{ id: "morning_check", output: { morning: "dates.hour(now) < 12" } }],
+    }, null, 2),
   },
 }]
 
@@ -1021,7 +1025,7 @@ describe("engine host", () => {
     expect(within(card).getByText(SENTENCE)).toBeTruthy()
     expect(within(card).getByText("nouveau workflow matin · version 2")).toBeTruthy()
     const lines = within(card).getByLabelText("Définition proposée (ajouts)").textContent
-    expect(lines).toBe('+ {+   "id": "matin",+   "kind": "workflow"+ }')
+    expect(lines).toBe(CARDS[0].change.definition.split("\n").map((line) => `+ ${line}`).join(""))
     expect(within(card).getByText("Droits demandés : aucun")).toBeTruthy()
     expect(within(card).getByText("416ded6f")).toBeTruthy()
     expect(within(card).getByRole("button", { name: "Activer matin version 2" })).toBeTruthy()
@@ -1132,6 +1136,16 @@ describe("engine host", () => {
     await open("aujourdhui")
     expect(await screen.findByText("Droits demandés : inconnus")).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
+  })
+
+  it("does not activate a card whose workflow definition is unreadable", async () => {
+    const host = engineHost({ paired: true })
+    const unreadable = { ...CARDS[0], change: { ...CARDS[0].change, definition: '{"id":"matin","kind":"workflow"}' } }
+    serve((c) => (c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [unreadable], watermark: 0 } } : host(c)))
+    await open("aujourdhui")
+    const card = await screen.findByRole("article", { name: "Carte à décider" })
+    expect(within(card).queryByRole("button", { name: /^Activer/ })).toBeNull()
+    expect(screen.getByText("Cette carte ne se règle pas encore depuis cette page.")).toBeTruthy()
   })
 
   it("reads only the pending cards for Today", async () => {

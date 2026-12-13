@@ -170,6 +170,9 @@ async fn decide_projects_only_declared_note_fields_and_executes_unsure_branch() 
         };
         let detail = engine.run(&run.run_id).unwrap().unwrap();
         assert_eq!(detail.item.state, "succeeded");
+        let public_history = serde_json::to_string(&detail).unwrap();
+        assert!(!public_history.contains(text));
+        assert!(!public_history.contains(reference));
         assert!(
             detail
                 .path

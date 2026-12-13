@@ -143,9 +143,8 @@ fn an_invalid_proposal_stores_nothing() {
     asks_rights["inputs"] = json!(["mail"]);
     let mut twice = definition("w", "dates.hour(now) < 12");
     twice["subscribe"] = json!([{"event": "demo.reading@1"}, {"event": "demo.reading@1"}]);
-    let mut decides = definition("w", "dates.hour(now) < 12");
-    decides["steps"] =
-        json!([{"id": "d", "decide": {"model": "m", "question": "q", "answers": {"unsure": []}}}]);
+    let mut asks = definition("w", "dates.hour(now) < 12");
+    asks["steps"] = json!([{"id": "a", "ask": {"context": "'question'", "options": ["yes"], "on_answer": {"yes": []}, "on_refused": []}}]);
     let cases: Vec<(Vec<u8>, &str)> = vec![
         (
             b"{\"lang\":1,\"kind\":\"workflow\",\"id\":\"a\",\"id\":\"b\"}".to_vec(),
@@ -154,7 +153,7 @@ fn an_invalid_proposal_stores_nothing() {
         (b"not json".to_vec(), "parse"),
         (bytes(&asks_rights), "unsupported_rights_delta"),
         (bytes(&twice), "duplicate_subscription"),
-        (bytes(&decides), "unregistered_executor"),
+        (bytes(&asks), "unregistered_executor"),
         (
             bytes(&definition("w", "event.payload.kwh > 1")),
             "event_schema_unavailable",

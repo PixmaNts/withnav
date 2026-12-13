@@ -298,15 +298,15 @@ async fn an_unsupported_branch_is_refused_before_any_card() {
     nested_task["steps"][0]["then"][0]["task"]["create"]["title"] = json!("'Relevé'");
     nested_task["steps"][0]["then"][0]["task"]["create"]["data"] = json!({});
     nested_task["steps"][1]["output"]["reference"] = json!("'R'");
-    let mut nested_decide = triage_workflow("b", URGENT);
-    nested_decide["steps"][0]["else"] = json!([{"id": "d", "decide": {
-        "model": "m", "question": "q", "answers": {"unsure": []}}}]);
+    let mut nested_ask = triage_workflow("b", URGENT);
+    nested_ask["steps"][0]["else"] = json!([{"id": "a", "ask": {
+        "context": "'question'", "options": ["yes"], "on_answer": {"yes": []}, "on_refused": []}}]);
     let not_bool = triage_workflow("c", "event.payload.text");
     let mut no_else = triage_workflow("d", URGENT);
     no_else["steps"][0].as_object_mut().unwrap().remove("else");
     for (workflow, code) in [
         (nested_task, "unsupported_task_source"),
-        (nested_decide, "unregistered_executor"),
+        (nested_ask, "unregistered_executor"),
         (not_bool, "n0."),
         (no_else, "schema"),
     ] {

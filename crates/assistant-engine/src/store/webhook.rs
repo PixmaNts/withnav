@@ -499,5 +499,6 @@ impl Store {
     }
 }
 
+pub(crate) mod pause;
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,786 @@
+//! The owner's pause and resume of a workflow woken only by the home's webhook source: what a
+//! preview shows, the key that signs it, and the transition its confirmation applies.
+//!
+//! A preview is one read transaction's facts about the workflow, its subscription, persona,
+//! source, pause control and runs not finished, signed with HMAC-SHA256 under a key drawn at
+//! random when the engine opens and never stored, shown or logged. A confirmation reads the same
+//! facts again inside the writer transaction (`BEGIN IMMEDIATE`) and applies the transition only
+//! when the signature still verifies over them: any write that changed one of those facts since
+//! the preview (an admission during the pause, a claim, a stop or replacement of the source, a
+//! persona state, another pause or resume) makes it stale, and a confirmation of a token signed
+//! for another workflow, another action, before a restart, or before an earlier transition of
+//! the same revision never verifies.
+//!
+//! Neither transition deletes, releases, re-pins or restarts a run, re-enables a source, or
+//! changes a persona. Nothing here reads the clock: a claim whose lease expired without a write
+//! is shown as started, which may continue or be recovered, never as finished. Rights,
+//! revocations and model availability are checked when each step runs and are not promised by
+//! a preview.
+//!
+//! The facts hold identifiers, versions, states and counts only: never the source's verifier,
+//! an event's sender id, payload or evidence, a run's inputs or an effect's content.
+
+use std::fmt;
+
+use hmac::{Hmac, KeyInit, Mac};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::Value;
+use sha2::Sha256;
+
+use super::{PAUSED_BACKLOG_LIMIT, approved, configuration};
+use crate::store::{Store, StoreError};
+use crate::webhook::{KIND, KIND_VERSION, SOURCE, SourceState};
+
+/// How many runs of the workflow not yet finished a transition accepts: the paused admission's
+/// own bound. Above it, both transitions are refused and every run is kept as it is.
+pub(crate) const TRANSITION_LIMIT: i64 = PAUSED_BACKLOG_LIMIT;
+
+/// The bytes of a preview token: an HMAC-SHA256 tag.
+pub(crate) const TOKEN_BYTES: usize = 32;
+
+/// Separates these signatures from any other use of the same key.
+const DOMAIN: &str = "withnav.assistant.workflow-pause.v1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PauseAction {
+    Pause,
+    Resume,
+}
+
+impl PauseAction {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+        }
+    }
+}
+
+/// The workflow row and the content hash of its active version.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct WorkflowFacts {
+    pub(crate) id: String,
+    pub(crate) state: String,
+    pub(crate) mode: String,
+    pub(crate) active_version: Option<i64>,
+    pub(crate) definition_hash: Option<String>,
+}
+
+/// One subscription row of the workflow.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SubscriptionFact {
+    pub(crate) kind: String,
+    pub(crate) kind_version: i64,
+    pub(crate) conditional: bool,
+}
+
+/// The persona the workflow names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PersonaFacts {
+    pub(crate) id: String,
+    pub(crate) exists: bool,
+    pub(crate) state: Option<String>,
+    pub(crate) version: Option<i64>,
+}
+
+/// The home's webhook source as its row holds it, without its verifier.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct SourceFacts {
+    pub(crate) state: SourceState,
+    pub(crate) generation: i64,
+    /// The source was provisioned for this workflow.
+    pub(crate) target_matches: bool,
+    /// This workflow's active version names the source at its current generation.
+    pub(crate) approved: bool,
+}
+
+/// The pause control row; an absent row reads as revision 0, watermark 0, not paused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ControlFacts {
+    pub(crate) present: bool,
+    pub(crate) paused: bool,
+    pub(crate) revision: i64,
+    pub(crate) watermark: i64,
+}
+
+/// What a run not finished is to a transition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RunClass {
+    /// Held without a version before any pause: no product path delivers it, and neither
+    /// transition does. Counted, never released.
+    LegacyHeld,
+    /// Queued and not claimed: waits while paused, may start once resumed.
+    Queued,
+    /// Running or waiting: claimed before (or without) a pause; may continue, finish, or be
+    /// recovered after its lease expires. Neither transition stops it.
+    Started,
+}
+
+impl RunClass {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::LegacyHeld => "legacy_held",
+            Self::Queued => "queued",
+            Self::Started => "started",
+        }
+    }
+}
+
+/// One run of the workflow not finished. Its id is `event:{admission}:{workflow}` for an event's
+/// run: the engine's admission number, never the sender's event id.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RunFact {
+    pub(crate) id: String,
+    pub(crate) sequence: i64,
+    pub(crate) version: Option<i64>,
+    pub(crate) class: RunClass,
+    pub(crate) cancel_requested: bool,
+    pub(crate) claim_generation: i64,
+    /// Started by an event of the home's webhook source.
+    pub(crate) webhook: bool,
+}
+
+/// Exact counts of the workflow's runs not finished, whether or not they are listed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct RunCounts {
+    pub(crate) total: i64,
+    pub(crate) legacy_held: i64,
+    pub(crate) queued: i64,
+    pub(crate) started: i64,
+    pub(crate) cancel_requested: i64,
+}
+
+/// Why a transition is refused now. Nothing is repaired: the owner sees why.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Blocker {
+    WorkflowMissing,
+    /// Disabled or invalid.
+    WorkflowNotEnabled,
+    NoActiveVersion,
+    /// The workflow is not subscribed to `webhook.wake@1` alone, bound to the home's source.
+    NotWebhookOnly,
+    /// Runs not finished pinned to another version than the active one.
+    VersionDrift {
+        runs: i64,
+    },
+    /// Queued or started runs of the workflow that no webhook event started: a pause would not
+    /// hold them back.
+    MixedOrigin {
+        runs: i64,
+    },
+    AlreadyPaused,
+    NotPaused,
+    /// Resume only: the persona is paused or missing, so the backlog could not start anyway.
+    PersonaUnavailable,
+    /// More runs not finished than a transition accepts; none was dropped to fit.
+    BacklogOverLimit {
+        total: i64,
+        limit: i64,
+    },
+    /// The control's revision cannot advance.
+    RevisionExhausted,
+}
+
+/// What the owner is told with a preview, transition allowed or not.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Warning {
+    /// Runs already started may still call tools, cost money, finish or be recovered.
+    StartedMayContinue { runs: i64 },
+    /// Legacy held runs stay held: neither transition delivers them.
+    LegacyHeldNotDelivered { runs: i64 },
+    /// Pause: queued runs wait. Resume: they may start, each on its pinned version.
+    QueuedRuns { runs: i64 },
+    /// Runs whose cancellation was asked; the cancellation stays in force.
+    CancelRequested { runs: i64 },
+    /// The source is stopped: no new event arrives, and a resume does not re-enable it.
+    SourceStopped,
+    /// No source, or one at another generation or for another workflow: no new event arrives.
+    SourceNotBound,
+    /// Pause: the persona is paused or missing already.
+    PersonaUnavailable,
+    /// Rights, revocations and model availability are checked when each step runs, not here.
+    ChecksAtEachStep,
+}
+
+/// One read's facts, with what they mean for the asked transition.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PauseSnapshot {
+    pub(crate) action: PauseAction,
+    pub(crate) workflow_id: String,
+    pub(crate) workflow: Option<WorkflowFacts>,
+    pub(crate) subscriptions: Vec<SubscriptionFact>,
+    /// The source and generation the active version names, when it names one.
+    pub(crate) binding: Option<(String, i64)>,
+    pub(crate) persona: Option<PersonaFacts>,
+    pub(crate) source: Option<SourceFacts>,
+    pub(crate) control: ControlFacts,
+    pub(crate) counts: RunCounts,
+    /// The admission sequence of the workflow's latest run, finished or not: any new admission
+    /// moves it, even one whose run finished before the confirmation, paused or not.
+    pub(crate) last_admission: Option<i64>,
+    /// Every run not finished, by admission order, when at most [`TRANSITION_LIMIT`]; empty above
+    /// it (the counts stay exact).
+    pub(crate) runs: Vec<RunFact>,
+    pub(crate) limit: i64,
+    pub(crate) blockers: Vec<Blocker>,
+    pub(crate) warnings: Vec<Warning>,
+}
+
+/// A snapshot and, when the transition is allowed, the token that confirms exactly it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PausePreview {
+    pub(crate) snapshot: PauseSnapshot,
+    /// Lowercase hex of the tag; absent when a blocker refuses the transition.
+    pub(crate) token: Option<String>,
+}
+
+/// What a confirmation came to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Confirmed {
+    /// Committed at this revision.
+    Applied { revision: i64 },
+    /// The token does not confirm the facts read now: nothing written; the fresh preview.
+    Stale(PausePreview),
+    /// The facts still match but refuse the transition: nothing written.
+    Blocked(PausePreview),
+}
+
+/// The secret that signs previews: random per opened engine, shared by its clones, never
+/// persisted, so a restart invalidates every token issued before it.
+pub(crate) struct PauseKey([u8; 32]);
+
+impl fmt::Debug for PauseKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PauseKey(..)")
+    }
+}
+
+impl PauseKey {
+    /// A fresh key from the operating system's random source.
+    pub(crate) fn generate() -> Result<Self, getrandom::Error> {
+        let mut key = [0u8; 32];
+        getrandom::getrandom(&mut key)?;
+        Ok(Self(key))
+    }
+
+    fn mac(&self, snapshot: &PauseSnapshot) -> Hmac<Sha256> {
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&self.0)
+            .expect("HMAC accepts a key of any length");
+        mac.update(&canonical(snapshot));
+        mac
+    }
+
+    fn sign(&self, snapshot: &PauseSnapshot) -> String {
+        hex(&self.mac(snapshot).finalize().into_bytes())
+    }
+
+    /// Whether `tag` signs exactly these facts; compared in constant time by the `hmac` crate.
+    fn verifies(&self, snapshot: &PauseSnapshot, tag: &[u8; TOKEN_BYTES]) -> bool {
+        self.mac(snapshot).verify_slice(tag).is_ok()
+    }
+}
+
+/// The tag a token encodes: exactly 64 lowercase hex digits, nothing else.
+pub(crate) fn parse_token(token: &str) -> Option<[u8; TOKEN_BYTES]> {
+    let bytes = token.as_bytes();
+    if bytes.len() != TOKEN_BYTES * 2 {
+        return None;
+    }
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut tag = [0u8; TOKEN_BYTES];
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (out, pair) in tag.iter_mut().zip(pairs) {
+        *out = (digit(pair[0])? << 4) | digit(pair[1])?;
+    }
+    Some(tag)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        text.push(char::from(DIGITS[usize::from(b >> 4)]));
+        text.push(char::from(DIGITS[usize::from(b & 0x0f)]));
+    }
+    text
+}
+
+/// Length-prefixed, tagged encoding of every fact the transition depends on, in a fixed order,
+/// so two different snapshots never encode alike. Blockers and warnings are derived from these
+/// facts and are not encoded.
+fn canonical(s: &PauseSnapshot) -> Vec<u8> {
+    let mut out = Vec::with_capacity(256 + s.runs.len() * 64);
+    let text = |out: &mut Vec<u8>, value: &str| {
+        out.extend_from_slice(&(value.len() as u64).to_be_bytes());
+        out.extend_from_slice(value.as_bytes());
+    };
+    let int = |out: &mut Vec<u8>, value: i64| out.extend_from_slice(&value.to_be_bytes());
+    let flag = |out: &mut Vec<u8>, value: bool| out.push(u8::from(value));
+    let opt_int = |out: &mut Vec<u8>, value: Option<i64>| match value {
+        None => out.push(0),
+        Some(v) => {
+            out.push(1);
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+    };
+    text(&mut out, DOMAIN);
+    text(&mut out, s.action.tag());
+    text(&mut out, &s.workflow_id);
+    match &s.workflow {
+        None => out.push(0),
+        Some(w) => {
+            out.push(1);
+            text(&mut out, &w.id);
+            text(&mut out, &w.state);
+            text(&mut out, &w.mode);
+            opt_int(&mut out, w.active_version);
+            match &w.definition_hash {
+                None => out.push(0),
+                Some(hash) => {
+                    out.push(1);
+                    text(&mut out, hash);
+                }
+            }
+        }
+    }
+    int(
+        &mut out,
+        i64::try_from(s.subscriptions.len()).unwrap_or(i64::MAX),
+    );
+    for sub in &s.subscriptions {
+        text(&mut out, &sub.kind);
+        int(&mut out, sub.kind_version);
+        flag(&mut out, sub.conditional);
+    }
+    match &s.binding {
+        None => out.push(0),
+        Some((source, generation)) => {
+            out.push(1);
+            text(&mut out, source);
+            int(&mut out, *generation);
+        }
+    }
+    match &s.persona {
+        None => out.push(0),
+        Some(p) => {
+            out.push(1);
+            text(&mut out, &p.id);
+            flag(&mut out, p.exists);
+            match &p.state {
+                None => out.push(0),
+                Some(state) => {
+                    out.push(1);
+                    text(&mut out, state);
+                }
+            }
+            opt_int(&mut out, p.version);
+        }
+    }
+    match &s.source {
+        None => out.push(0),
+        Some(source) => {
+            out.push(1);
+            text(&mut out, source.state.as_str());
+            int(&mut out, source.generation);
+            flag(&mut out, source.target_matches);
+            flag(&mut out, source.approved);
+        }
+    }
+    flag(&mut out, s.control.present);
+    flag(&mut out, s.control.paused);
+    int(&mut out, s.control.revision);
+    int(&mut out, s.control.watermark);
+    for count in [
+        s.counts.total,
+        s.counts.legacy_held,
+        s.counts.queued,
+        s.counts.started,
+        s.counts.cancel_requested,
+        s.limit,
+    ] {
+        int(&mut out, count);
+    }
+    opt_int(&mut out, s.last_admission);
+    int(&mut out, i64::try_from(s.runs.len()).unwrap_or(i64::MAX));
+    for run in &s.runs {
+        text(&mut out, &run.id);
+        int(&mut out, run.sequence);
+        opt_int(&mut out, run.version);
+        text(&mut out, run.class.tag());
+        flag(&mut out, run.cancel_requested);
+        int(&mut out, run.claim_generation);
+        flag(&mut out, run.webhook);
+    }
+    out
+}
+
+fn workflow_facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<WorkflowFacts>> {
+    tx.query_row(
+        "SELECT w.id, w.state, w.mode, w.active_version, v.content_hash FROM workflow w
+           LEFT JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id
+             AND v.version=w.active_version
+         WHERE w.id=?1",
+        [workflow],
+        |r| {
+            Ok(WorkflowFacts {
+                id: r.get(0)?,
+                state: r.get(1)?,
+                mode: r.get(2)?,
+                active_version: r.get(3)?,
+                definition_hash: r.get(4)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// The source and generation the active version's definition names, read as JSON here.
+fn binding(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<(String, i64)>> {
+    let definition: Option<String> = tx
+        .query_row(
+            "SELECT v.definition FROM workflow w
+               JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id
+                 AND v.version=w.active_version
+             WHERE w.id=?1",
+            [workflow],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(definition
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| assistant_core::definitions::validator::webhook_binding(&value)))
+}
+
+fn subscriptions(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<SubscriptionFact>> {
+    let mut statement = tx.prepare(
+        "SELECT kind, kind_version, condition IS NOT NULL FROM subscription
+         WHERE workflow_id=?1 ORDER BY kind, kind_version",
+    )?;
+    statement
+        .query_map([workflow], |r| {
+            Ok(SubscriptionFact {
+                kind: r.get(0)?,
+                kind_version: r.get(1)?,
+                conditional: r.get(2)?,
+            })
+        })?
+        .collect()
+}
+
+fn persona_facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<PersonaFacts>> {
+    tx.query_row(
+        "SELECT w.persona_id, p.id IS NOT NULL, p.state, p.active_version
+         FROM workflow w LEFT JOIN persona p ON p.id=w.persona_id
+         WHERE w.id=?1 AND w.persona_id IS NOT NULL",
+        [workflow],
+        |r| {
+            Ok(PersonaFacts {
+                id: r.get(0)?,
+                exists: r.get(1)?,
+                state: r.get(2)?,
+                version: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+}
+
+fn source_facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<SourceFacts>> {
+    let Some(configuration) = configuration(tx)? else {
+        return Ok(None);
+    };
+    Ok(Some(SourceFacts {
+        state: configuration.state,
+        generation: configuration.generation,
+        target_matches: configuration.workflow == workflow,
+        approved: approved(tx, workflow, configuration.generation)?,
+    }))
+}
+
+fn control_facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<ControlFacts> {
+    Ok(tx
+        .query_row(
+            "SELECT paused, revision, admission_watermark FROM workflow_pause_control
+             WHERE workflow_id=?1",
+            [workflow],
+            |r| {
+                Ok(ControlFacts {
+                    present: true,
+                    paused: r.get::<_, i64>(0)? == 1,
+                    revision: r.get(1)?,
+                    watermark: r.get(2)?,
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or(ControlFacts {
+            present: false,
+            paused: false,
+            revision: 0,
+            watermark: 0,
+        }))
+}
+
+const NOT_FINISHED: &str = "('held','queued','running','waiting')";
+
+fn run_counts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<RunCounts> {
+    tx.query_row(
+        &format!(
+            "SELECT count(*),
+               count(*) FILTER (WHERE state='held'),
+               count(*) FILTER (WHERE state='queued'),
+               count(*) FILTER (WHERE state IN ('running','waiting')),
+               count(*) FILTER (WHERE cancel_requested=1)
+             FROM run WHERE workflow_id=?1 AND state IN {NOT_FINISHED}"
+        ),
+        [workflow],
+        |r| {
+            Ok(RunCounts {
+                total: r.get(0)?,
+                legacy_held: r.get(1)?,
+                queued: r.get(2)?,
+                started: r.get(3)?,
+                cancel_requested: r.get(4)?,
+            })
+        },
+    )
+}
+
+fn run_facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<RunFact>> {
+    let mut statement = tx.prepare(&format!(
+        "SELECT r.id, r.admission_sequence, r.definition_version, r.state, r.cancel_requested,
+           r.claim_generation, e.source_id IS ?2
+         FROM run r LEFT JOIN event e ON e.admission_id=r.event_admission_id
+         WHERE r.workflow_id=?1 AND r.state IN {NOT_FINISHED}
+         ORDER BY r.admission_sequence, r.id"
+    ))?;
+    statement
+        .query_map(params![workflow, SOURCE], |r| {
+            let state: String = r.get(3)?;
+            Ok(RunFact {
+                id: r.get(0)?,
+                sequence: r.get(1)?,
+                version: r.get(2)?,
+                class: match state.as_str() {
+                    "held" => RunClass::LegacyHeld,
+                    "queued" => RunClass::Queued,
+                    _ => RunClass::Started,
+                },
+                cancel_requested: r.get::<_, i64>(4)? == 1,
+                claim_generation: r.get(5)?,
+                webhook: r.get(6)?,
+            })
+        })?
+        .collect()
+}
+
+/// Reads every fact the transition depends on, in the caller's transaction, and derives what
+/// refuses it and what the owner must be told.
+fn snapshot(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    action: PauseAction,
+) -> rusqlite::Result<PauseSnapshot> {
+    let workflow = workflow_facts(tx, workflow_id)?;
+    let subscriptions = subscriptions(tx, workflow_id)?;
+    let binding = binding(tx, workflow_id)?;
+    let persona = persona_facts(tx, workflow_id)?;
+    let source = source_facts(tx, workflow_id)?;
+    let control = control_facts(tx, workflow_id)?;
+    let counts = run_counts(tx, workflow_id)?;
+    let last_admission: Option<i64> = tx.query_row(
+        "SELECT max(admission_sequence) FROM run WHERE workflow_id=?1",
+        [workflow_id],
+        |r| r.get(0),
+    )?;
+    let runs = if counts.total <= TRANSITION_LIMIT {
+        run_facts(tx, workflow_id)?
+    } else {
+        Vec::new()
+    };
+    // Counted on every run, listed or not, so a backlog over the limit still names them.
+    let (drift, mixed): (i64, i64) = tx.query_row(
+        &format!(
+            "SELECT count(*) FILTER (WHERE r.state<>'held' AND r.definition_version IS NOT w.active_version),
+               count(*) FILTER (WHERE r.state<>'held' AND e.source_id IS NOT ?2)
+             FROM run r JOIN workflow w ON w.id=r.workflow_id
+               LEFT JOIN event e ON e.admission_id=r.event_admission_id
+             WHERE r.workflow_id=?1 AND r.state IN {NOT_FINISHED}"
+        ),
+        params![workflow_id, SOURCE],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+
+    let mut blockers = Vec::new();
+    match &workflow {
+        None => blockers.push(Blocker::WorkflowMissing),
+        Some(w) => {
+            if w.state != "enabled" {
+                blockers.push(Blocker::WorkflowNotEnabled);
+            }
+            if w.active_version.is_none() || w.definition_hash.is_none() {
+                blockers.push(Blocker::NoActiveVersion);
+            }
+            let only_webhook = matches!(
+                subscriptions.as_slice(),
+                [sub] if sub.kind == KIND && sub.kind_version == KIND_VERSION
+            );
+            let bound = binding.as_ref().is_some_and(|(source, _)| source == SOURCE);
+            if !only_webhook || !bound {
+                blockers.push(Blocker::NotWebhookOnly);
+            }
+        }
+    }
+    if drift > 0 {
+        blockers.push(Blocker::VersionDrift { runs: drift });
+    }
+    if mixed > 0 {
+        blockers.push(Blocker::MixedOrigin { runs: mixed });
+    }
+    let persona_available = persona
+        .as_ref()
+        .is_none_or(|p| p.exists && p.state.as_deref() == Some("enabled"));
+    match action {
+        PauseAction::Pause if control.paused => blockers.push(Blocker::AlreadyPaused),
+        PauseAction::Resume if !control.paused => blockers.push(Blocker::NotPaused),
+        PauseAction::Resume if !persona_available => blockers.push(Blocker::PersonaUnavailable),
+        _ => {}
+    }
+    if counts.total > TRANSITION_LIMIT {
+        blockers.push(Blocker::BacklogOverLimit {
+            total: counts.total,
+            limit: TRANSITION_LIMIT,
+        });
+    }
+    if control.revision == i64::MAX {
+        blockers.push(Blocker::RevisionExhausted);
+    }
+
+    let mut warnings = Vec::new();
+    if counts.started > 0 {
+        warnings.push(Warning::StartedMayContinue {
+            runs: counts.started,
+        });
+    }
+    if counts.legacy_held > 0 {
+        warnings.push(Warning::LegacyHeldNotDelivered {
+            runs: counts.legacy_held,
+        });
+    }
+    if counts.queued > 0 {
+        warnings.push(Warning::QueuedRuns {
+            runs: counts.queued,
+        });
+    }
+    if counts.cancel_requested > 0 {
+        warnings.push(Warning::CancelRequested {
+            runs: counts.cancel_requested,
+        });
+    }
+    let bound_generation = binding.as_ref().map(|(_, generation)| *generation);
+    match &source {
+        Some(s) if s.target_matches && Some(s.generation) == bound_generation => {
+            if s.state == SourceState::Stopped {
+                warnings.push(Warning::SourceStopped);
+            }
+        }
+        _ => warnings.push(Warning::SourceNotBound),
+    }
+    if action == PauseAction::Pause && !persona_available {
+        warnings.push(Warning::PersonaUnavailable);
+    }
+    warnings.push(Warning::ChecksAtEachStep);
+
+    Ok(PauseSnapshot {
+        action,
+        workflow_id: workflow_id.to_owned(),
+        workflow,
+        subscriptions,
+        binding,
+        persona,
+        source,
+        control,
+        counts,
+        last_admission,
+        runs,
+        limit: TRANSITION_LIMIT,
+        blockers,
+        warnings,
+    })
+}
+
+fn preview_of(snapshot: PauseSnapshot, key: &PauseKey) -> PausePreview {
+    let token = snapshot.blockers.is_empty().then(|| key.sign(&snapshot));
+    PausePreview { snapshot, token }
+}
+
+/// Writes the transition the snapshot allows, guarded by the control as the snapshot read it:
+/// a row changed since is an error that rolls the transaction back.
+fn apply(tx: &Transaction<'_>, s: &PauseSnapshot) -> rusqlite::Result<i64> {
+    let revision = s.control.revision;
+    let next = revision
+        .checked_add(1)
+        .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, revision))?;
+    let changed = match (s.action, s.control.present) {
+        (PauseAction::Pause, false) => tx.execute(
+            "INSERT INTO workflow_pause_control(workflow_id,paused,revision,admission_watermark)
+             VALUES (?1,1,?2,0)",
+            params![s.workflow_id, next],
+        )?,
+        (PauseAction::Pause, true) => tx.execute(
+            "UPDATE workflow_pause_control SET paused=1, revision=?2
+             WHERE workflow_id=?1 AND paused=0 AND revision=?3 AND admission_watermark=?4",
+            params![s.workflow_id, next, revision, s.control.watermark],
+        )?,
+        (PauseAction::Resume, _) => tx.execute(
+            "UPDATE workflow_pause_control SET paused=0, revision=?2
+             WHERE workflow_id=?1 AND paused=1 AND revision=?3 AND admission_watermark=?4",
+            params![s.workflow_id, next, revision, s.control.watermark],
+        )?,
+    };
+    if changed != 1 {
+        return Err(rusqlite::Error::QueryReturnedNoRows);
+    }
+    Ok(next)
+}
+
+impl Store {
+    /// The facts a transition of `workflow` depends on, read in one snapshot, and the token that
+    /// confirms them when nothing refuses it. A blocking read.
+    pub(crate) fn workflow_pause_preview(
+        &self,
+        workflow: &str,
+        action: PauseAction,
+        key: &PauseKey,
+    ) -> Result<PausePreview, StoreError> {
+        self.read(|tx| Ok(preview_of(snapshot(tx, workflow, action)?, key)))
+    }
+
+    /// Applies the transition when `tag` signs the facts the writer transaction reads now and
+    /// nothing refuses it; otherwise writes nothing and returns the fresh preview.
+    pub(crate) async fn confirm_workflow_pause(
+        &self,
+        workflow: String,
+        action: PauseAction,
+        tag: [u8; TOKEN_BYTES],
+        key: std::sync::Arc<PauseKey>,
+    ) -> Result<Confirmed, StoreError> {
+        self.write(move |tx| {
+            let snapshot = snapshot(tx, &workflow, action)?;
+            if !key.verifies(&snapshot, &tag) {
+                return Ok(Confirmed::Stale(preview_of(snapshot, &key)));
+            }
+            if !snapshot.blockers.is_empty() {
+                return Ok(Confirmed::Blocked(preview_of(snapshot, &key)));
+            }
+            Ok(Confirmed::Applied {
+                revision: apply(tx, &snapshot)?,
+            })
+        })
+        .await
+    }
+}

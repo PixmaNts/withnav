@@ -18,6 +18,10 @@ tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tracing.workspace = true
 thiserror.workspace = true
 time = { workspace = true, features = ["formatting", "parsing"] }
+# Workflow pause previews are signed with HMAC-SHA256 under a key drawn per open engine.
+hmac = "0.13"
+sha2.workspace = true
+getrandom = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["fs"] }

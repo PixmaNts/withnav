@@ -16,6 +16,8 @@ use crate::webhook::{
 };
 use crate::workers::drive;
 
+pub(crate) mod pause;
+
 /// The longest the worker sleeps between two drains.
 const MAX_SLEEP: Duration = Duration::from_secs(60);
 

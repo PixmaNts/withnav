@@ -135,6 +135,8 @@ pub struct Engine {
     owner_done: Arc<tokio::sync::Notify>,
     /// Woken after a webhook event is admitted, so the webhook worker drives its run.
     webhook: Arc<tokio::sync::Notify>,
+    /// Signs workflow pause previews; drawn at open and never stored, so a restart voids them.
+    pause_key: Arc<crate::store::webhook::pause::PauseKey>,
 }
 
 impl Engine {
@@ -149,6 +151,9 @@ impl Engine {
         path: impl AsRef<Path>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, EngineError> {
+        let pause_key = crate::store::webhook::pause::PauseKey::generate().map_err(|_| {
+            EngineError::Store("no random source for workflow pause previews".into())
+        })?;
         Ok(Self {
             store: Store::open(path)?,
             clock,
@@ -165,6 +170,7 @@ impl Engine {
             clocks: Arc::new(tokio::sync::Notify::new()),
             owner_done: Arc::new(tokio::sync::Notify::new()),
             webhook: Arc::new(tokio::sync::Notify::new()),
+            pause_key: Arc::new(pause_key),
         })
     }
 

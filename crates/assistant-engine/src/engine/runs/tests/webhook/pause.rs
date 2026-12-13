@@ -2,6 +2,8 @@
 //! writes a pause control row yet: each test writes it directly, as a future owner action would.
 
 use super::*;
+
+mod transitions;
 use crate::store::claim::Limits;
 use crate::workers::drive::{LEASE_MS, WEBHOOK_SOURCES};
 

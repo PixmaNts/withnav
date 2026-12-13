@@ -91,6 +91,8 @@ pub enum RunError {
     /// The task a step creates was refused (already there, or against the task rules): the run
     /// did not advance.
     TaskRefused,
+    /// The task step exhausted its active allowance before committing.
+    AllowanceExhausted,
     InvalidClock,
     StoreBusy,
     Store,

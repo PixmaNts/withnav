@@ -1,7 +1,7 @@
 //! Atomic, fenced checkpoint transactions and position reads.
 #![allow(clippy::disallowed_macros)] // SQL remains within the store boundary.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use rusqlite::{OptionalExtension, params};
 
@@ -26,6 +26,8 @@ pub(crate) struct Checkpoint {
     pub(crate) outputs: Vec<NodeOutput>,
     /// The task the node creates, inserted with its result or not at all.
     pub(crate) task: Option<NodeTask>,
+    /// Deadline and initial allowance, including writer queue and transaction time.
+    pub(crate) task_budget: Option<(Instant, i64)>,
 }
 
 /// A task a node creates. `external_text` marks a title or description taken from the event.
@@ -56,6 +58,7 @@ pub(crate) enum CheckpointOutcome {
     EffectInFlight,
     /// The node's task was refused; nothing was written and the run did not advance.
     TaskRefused(CreateResult),
+    AllowanceExhausted,
 }
 
 impl CheckpointOutcome {
@@ -66,6 +69,7 @@ impl CheckpointOutcome {
             Self::IterationMismatch => Err(RunError::IterationMismatch),
             Self::EffectInFlight => Err(RunError::InvalidTransition),
             Self::TaskRefused(_) => Err(RunError::TaskRefused),
+            Self::AllowanceExhausted => Err(RunError::AllowanceExhausted),
         }
     }
 }
@@ -133,6 +137,7 @@ impl Store {
             };
             // The task first, and only under a live fence: a refused task writes nothing, so the
             // run keeps its position; a created one commits with the position or not at all.
+            let mut task_savepoint = false;
             if let Some(task) = &task {
                 let fenced: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM run WHERE id=?1 AND state='running' AND claim_owner=?2
@@ -142,9 +147,17 @@ impl Store {
                     |row| row.get(0),
                 )?;
                 if fenced {
+                    if request.remaining_ms <= 0 || request.task_budget.is_some_and(|(deadline, _)| clock.monotonic_now() >= deadline) {
+                        return Ok(Ok(CheckpointOutcome::AllowanceExhausted));
+                    }
+                    tx.execute_batch("SAVEPOINT task_checkpoint")?;
+                    task_savepoint = true;
                     match super::kanban::insert_task(tx, task)? {
                         CreateResult::Created => {}
-                        refused => return Ok(Ok(CheckpointOutcome::TaskRefused(refused))),
+                        refused => {
+                            tx.execute_batch("ROLLBACK TO task_checkpoint; RELEASE task_checkpoint")?;
+                            return Ok(Ok(CheckpointOutcome::TaskRefused(refused)));
+                        }
                     }
                 }
             }
@@ -165,6 +178,9 @@ impl Store {
                 ],
             )?;
             if changed == 0 {
+                if task_savepoint {
+                    tx.execute_batch("ROLLBACK TO task_checkpoint; RELEASE task_checkpoint")?;
+                }
                 let iteration: Option<i64> = tx.query_row(
                     "SELECT iteration FROM run WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4",
                     params![request.token.run_id(), request.token.owner(), generation, now],
@@ -193,6 +209,23 @@ impl Store {
                      SELECT id,workflow_id,?2,?3,admission_sequence,definition_version,?4 FROM run WHERE id=?1",
                     params![request.token.run_id(), output.name, output.triggering_time, output.value],
                 )?;
+            }
+            if task_savepoint {
+                if let Some((deadline, budget)) = request.task_budget {
+                    let remaining = i64::try_from(deadline.saturating_duration_since(clock.monotonic_now()).as_millis()).unwrap_or(i64::MAX);
+                    if remaining == 0 {
+                        tx.execute_batch("ROLLBACK TO task_checkpoint; RELEASE task_checkpoint")?;
+                        return Ok(Ok(CheckpointOutcome::AllowanceExhausted));
+                    }
+                    let remaining = remaining.min(budget);
+                    tx.execute("UPDATE run SET remaining_allowance_ms=?1 WHERE id=?2", params![remaining, request.token.run_id()])?;
+                    tx.execute("UPDATE node_result SET duration_ms=?1 WHERE run_id=?2 AND node_id=?3 AND iteration=?4", params![budget - remaining, request.token.run_id(), request.node_id, request.iteration])?;
+                    if clock.monotonic_now() >= deadline {
+                        tx.execute_batch("ROLLBACK TO task_checkpoint; RELEASE task_checkpoint")?;
+                        return Ok(Ok(CheckpointOutcome::AllowanceExhausted));
+                    }
+                }
+                tx.execute_batch("RELEASE task_checkpoint")?;
             }
             Ok(Ok(CheckpointOutcome::Committed))
         })

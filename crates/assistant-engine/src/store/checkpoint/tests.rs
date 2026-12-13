@@ -40,6 +40,7 @@ fn request(owner: &str, generation: u64, node: &str, next: &str, remaining_ms: i
         duration_ms: None,
         outputs: vec![],
         task: None,
+        task_budget: None,
     }
 }
 
@@ -856,6 +857,155 @@ async fn a_task_commits_with_its_checkpoint() {
         .item;
     assert_eq!(item.provenance, assistant_api::web::Provenance::External);
     assert_eq!(item.creator.kind, "workflow");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expired_allowance_never_commits_a_task_while_waiting_for_writer() {
+    use crate::workers::checkpoint::{self as worker, CompletedNode};
+    let dir = tempfile::tempdir().unwrap();
+    let store = claimed_store(&dir.path().join("engine.db")).await;
+    let clock = Arc::new(crate::test_support::clock::ControlledClock::new(
+        UNIX_EPOCH + Duration::from_millis(10),
+    ));
+    let token = ClaimToken::new("run".into(), "worker".into(), 1).unwrap();
+    let mut run = worker::resume(&store, &token, 100, clock.clone())
+        .await
+        .unwrap();
+    let started = clock.monotonic_now();
+    let (entered, entered_rx) = tokio::sync::oneshot::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let blocker_store = store.clone();
+    let blocker = tokio::spawn(async move {
+        blocker_store
+            .hold_writer_for_test(entered, release_rx)
+            .await
+    });
+    entered_rx.await.unwrap();
+    let seen = store.enqueued_for_test();
+    let queued_store = store.clone();
+    let queued_clock = clock.clone();
+    let queued = tokio::spawn(async move {
+        worker::checkpoint(
+            &queued_store,
+            &mut run,
+            &token,
+            CompletedNode {
+                node_id: "first".into(),
+                result: "{}".into(),
+                next_node: "$end".into(),
+                next_iteration: 0,
+                outputs: vec![],
+                task: Some(node_task("late", "late")),
+            },
+            started,
+            queued_clock,
+        )
+        .await
+    });
+    store.wait_enqueued_for_test(seen).await;
+    clock.advance(Duration::from_millis(50));
+    release.send(()).unwrap();
+    blocker.await.unwrap();
+    assert_eq!(queued.await.unwrap(), Err(RunError::AllowanceExhausted));
+    assert_eq!(task_count(&store).as_deref(), Some("0:0"));
+    assert_eq!(store.text_for_test("SELECT next_node || ':' || (SELECT count(*) FROM node_result) FROM run WHERE id='run'").as_deref(), Some("first:0"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_checkpoint_charges_time_waiting_for_the_writer() {
+    use crate::workers::checkpoint::{self as worker, CompletedNode};
+    let dir = tempfile::tempdir().unwrap();
+    let store = claimed_store(&dir.path().join("engine.db")).await;
+    let clock = Arc::new(crate::test_support::clock::ControlledClock::new(
+        UNIX_EPOCH + Duration::from_millis(10),
+    ));
+    let token = ClaimToken::new("run".into(), "worker".into(), 1).unwrap();
+    let mut run = worker::resume(&store, &token, 100, clock.clone())
+        .await
+        .unwrap();
+    let started = clock.monotonic_now();
+    let (entered, entered_rx) = tokio::sync::oneshot::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let blocker_store = store.clone();
+    let blocker = tokio::spawn(async move {
+        blocker_store
+            .hold_writer_for_test(entered, release_rx)
+            .await
+    });
+    entered_rx.await.unwrap();
+    let seen = store.enqueued_for_test();
+    let queued_store = store.clone();
+    let queued_clock = clock.clone();
+    let queued = tokio::spawn(async move {
+        worker::checkpoint(
+            &queued_store,
+            &mut run,
+            &token,
+            CompletedNode {
+                node_id: "first".into(),
+                result: "{}".into(),
+                next_node: "$end".into(),
+                next_iteration: 0,
+                outputs: vec![],
+                task: Some(node_task("on-time", "on time")),
+            },
+            started,
+            queued_clock,
+        )
+        .await
+        .unwrap();
+        run.position().unwrap().remaining_ms
+    });
+    store.wait_enqueued_for_test(seen).await;
+    clock.advance(Duration::from_millis(20));
+    release.send(()).unwrap();
+    blocker.await.unwrap();
+    assert_eq!(queued.await.unwrap(), 30);
+    assert_eq!(task_count(&store).as_deref(), Some("1:1"));
+    assert_eq!(store.text_for_test("SELECT remaining_allowance_ms || ':' || (SELECT duration_ms FROM node_result WHERE run_id='run') FROM run WHERE id='run'").as_deref(), Some("30:20"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_is_rolled_back_when_budget_expires_inside_transaction() {
+    struct ExpiringClock {
+        base: crate::test_support::clock::ControlledClock,
+        checks: AtomicUsize,
+    }
+    impl Clock for ExpiringClock {
+        fn now(&self) -> SystemTime {
+            self.base.now()
+        }
+        fn wait_until(&self, deadline: SystemTime) -> Wait<'_> {
+            self.base.wait_until(deadline)
+        }
+        fn monotonic_now(&self) -> Instant {
+            if self.checks.fetch_add(1, Ordering::SeqCst) == 1 {
+                self.base.advance(Duration::from_millis(50));
+            }
+            self.base.monotonic_now()
+        }
+        fn wait_until_monotonic(&self, deadline: Instant) -> Wait<'_> {
+            self.base.wait_until_monotonic(deadline)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = claimed_store(&dir.path().join("engine.db")).await;
+    let base =
+        crate::test_support::clock::ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10));
+    let deadline = base.monotonic_now() + Duration::from_millis(50);
+    let clock = Arc::new(ExpiringClock {
+        base,
+        checks: AtomicUsize::new(0),
+    });
+    let mut checkpoint = request("worker", 1, "first", "$end", 50);
+    checkpoint.task = Some(node_task("expired", "expired"));
+    checkpoint.task_budget = Some((deadline, 50));
+    assert_eq!(
+        store.checkpoint(checkpoint, clock).await.unwrap(),
+        CheckpointOutcome::AllowanceExhausted
+    );
+    assert_eq!(task_count(&store).as_deref(), Some("0:0"));
+    assert_eq!(store.text_for_test("SELECT next_node || ':' || remaining_allowance_ms || ':' || (SELECT count(*) FROM node_result) FROM run WHERE id='run'").as_deref(), Some("first:50:0"));
 }
 
 // Given a claimed run at a task step

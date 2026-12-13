@@ -759,6 +759,15 @@ async fn drive(
         match committed {
             Ok(()) => reading.record(&definition, &at.next_node, at.iteration, &result),
             Err(RunError::StaleClaim) => return Ok(Driven::Lost),
+            Err(RunError::AllowanceExhausted) => {
+                run = match checkpoint::resume(store, &token, expires_at, clock.clone()).await {
+                    Ok(run) => run,
+                    Err(RunError::StaleClaim) => return Ok(Driven::Lost),
+                    Err(error) => return Err(run_error(error)),
+                };
+                let at = position(&run)?;
+                return finish(store, &token, FinishOutcome::TimedOut, &at, clock, None).await;
+            }
             // The task was refused (already there, or against the task rules): the run kept its
             // position, which is read again under the fence before the run ends as failed.
             Err(RunError::TaskRefused) => {

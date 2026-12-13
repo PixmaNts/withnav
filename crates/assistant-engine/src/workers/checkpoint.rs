@@ -73,12 +73,30 @@ pub(crate) async fn checkpoint(
         remaining_ms: position.remaining_ms,
         duration_ms: i64::try_from(elapsed_ms).ok(),
         outputs: completed.outputs,
+        task_budget: if completed.task.is_some() {
+            let remaining =
+                u64::try_from(current.remaining_ms).map_err(|_| RunError::InvalidTransition)?;
+            Some((
+                started
+                    .checked_add(std::time::Duration::from_millis(remaining))
+                    .ok_or(RunError::InvalidClock)?,
+                current.remaining_ms,
+            ))
+        } else {
+            None
+        },
         task: completed.task,
     };
+    let has_task = request.task.is_some();
     store
-        .checkpoint(request, clock)
+        .checkpoint(request, clock.clone())
         .await
         .map_err(RunError::from)?
         .into_run_result()?;
+    let position = if has_task {
+        store.checkpoint_position(token.clone(), clock).await?
+    } else {
+        position
+    };
     run.checkpoint_committed(token, position)
 }

@@ -14,6 +14,8 @@ pub mod validator;
 use crate::canonical::{self, Canonical};
 use serde_json::Value;
 
+pub const DEFAULT_DECISION_MODEL: &str = "omniroute/openrouter/typesafe/jev-1.14";
+
 #[derive(Debug)]
 pub enum Error {
     Json(serde_json::Error),
@@ -60,6 +62,36 @@ pub fn parse(bytes: &[u8]) -> Result<(Value, Canonical), Error> {
         object
             .entry("mode")
             .or_insert_with(|| Value::String("parallel".into()));
+        fn fill_models(block: &mut Value) {
+            for step in block.as_array_mut().into_iter().flatten() {
+                if let Some(step) = step.as_object_mut() {
+                    if step.contains_key("decide") {
+                        step.entry("model")
+                            .or_insert_with(|| Value::String(DEFAULT_DECISION_MODEL.into()));
+                        if let Some(answers) = step
+                            .get_mut("decide")
+                            .and_then(|d| d.get_mut("answers"))
+                            .and_then(Value::as_object_mut)
+                        {
+                            for branch in answers.values_mut() {
+                                fill_models(branch);
+                            }
+                        }
+                    }
+                    for key in ["then", "else"] {
+                        if let Some(branch) = step.get_mut(key) {
+                            fill_models(branch);
+                        }
+                    }
+                    if let Some(body) = step.get_mut("loop").and_then(|v| v.get_mut("do")) {
+                        fill_models(body);
+                    }
+                }
+            }
+        }
+        if let Some(steps) = object.get_mut("steps") {
+            fill_models(steps);
+        }
     }
     let canonical = canonical::encode(&value).map_err(Error::Json)?;
     Ok((value, canonical))

@@ -174,6 +174,9 @@ fn unscripted<T>() -> ModelCall<T> {
 }
 
 impl Models for ScriptedModels {
+    fn supports(&self, model: &str) -> bool {
+        model == assistant_core::definitions::DEFAULT_DECISION_MODEL
+    }
     fn decide(&self, _: DecideRequest) -> ModelFuture<'_, Decision> {
         Box::pin(async move {
             let mut state = self.state.lock().unwrap();

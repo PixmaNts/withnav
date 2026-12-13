@@ -30,6 +30,40 @@ pub struct WithNavDecisionClient {
     identity: ClientIdentity,
 }
 impl WithNavDecisionClient {
+    /// Build a client for one explicitly selected System One catalogue model.
+    pub fn for_model(
+        models: &crate::provider::config::ModelsConfig,
+        config: &Path,
+        name: &str,
+    ) -> anyhow::Result<Self> {
+        let resolved = models.resolve(name)?;
+        if resolved.model.api != crate::provider::config::ApiKind::SystemOne {
+            anyhow::bail!("model is not a System One model");
+        }
+        let key = crate::provider::auth::resolve_key(
+            config,
+            &resolved.provider_name,
+            resolved.provider.api_key_env.as_deref(),
+        )?;
+        let client = instinct_flow::SystemOneClient::new(
+            format!(
+                "{}/systemone",
+                resolved.provider.base_url.trim_end_matches('/')
+            )
+            .parse()?,
+            resolved.model.model,
+            key,
+            crate::provider::systemone::SYSTEMONE_DEADLINE,
+            resolved.provider.headers.into_iter().collect(),
+        )?;
+        Ok(Self {
+            client,
+            identity: ClientIdentity {
+                model: name.into(),
+                variant: None,
+            },
+        })
+    }
     /// Pins an already resolved Instinct assignment to a numeric-loopback, no-proxy transport.
     /// The caller must resolve the assignment from its own settings snapshot.
     pub fn local(

@@ -14,6 +14,7 @@ pub(crate) enum FinishOutcome {
     Succeeded,
     FailureBranch,
     Failed,
+    InvalidModelResponse,
     TimedOut,
     Cancelled,
     Revoked,
@@ -27,14 +28,17 @@ impl FinishOutcome {
             Self::Succeeded | Self::FailureBranch | Self::RevokedFailureBranch => "succeeded",
             Self::TimedOut => "timed_out",
             Self::Cancelled => "cancelled",
-            Self::Failed | Self::Revoked | Self::OutsideServiceUnavailable => "failed",
+            Self::Failed
+            | Self::InvalidModelResponse
+            | Self::Revoked
+            | Self::OutsideServiceUnavailable => "failed",
         }
     }
     fn category(self) -> CompletedRun {
         match self {
             Self::Succeeded => CompletedRun::Succeeded,
             Self::FailureBranch => CompletedRun::FailureBranch,
-            Self::Failed => CompletedRun::Failed,
+            Self::Failed | Self::InvalidModelResponse => CompletedRun::Failed,
             Self::TimedOut => CompletedRun::TimedOut,
             Self::Cancelled => CompletedRun::Cancelled,
             Self::Revoked | Self::RevokedFailureBranch => CompletedRun::Revoked,
@@ -44,6 +48,7 @@ impl FinishOutcome {
     fn cause(self) -> Option<&'static str> {
         match self {
             Self::Failed => Some("failure"),
+            Self::InvalidModelResponse => Some("invalid_response"),
             Self::TimedOut => Some("timeout"),
             Self::Revoked => Some("revoked"),
             Self::OutsideServiceUnavailable => Some("outside_service_unavailable"),

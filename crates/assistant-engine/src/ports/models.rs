@@ -93,6 +93,10 @@ pub type ModelFuture<'a, T> = Pin<Box<dyn Future<Output = ModelCall<T>> + Send +
 /// and schema before committing a result; an invalid index is an error, never
 /// `Unsure`. Schema validation and retry are not yet implemented here.
 pub trait Models: Send + Sync {
+    /// Whether the host has this decision model available in its catalogue.
+    fn supports(&self, _model: &str) -> bool {
+        false
+    }
     fn decide(&self, request: DecideRequest) -> ModelFuture<'_, Decision>;
     fn complete(&self, request: CompleteRequest) -> ModelFuture<'_, Value>;
 }

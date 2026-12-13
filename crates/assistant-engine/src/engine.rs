@@ -129,6 +129,7 @@ pub struct Engine {
     clocks: Arc<tokio::sync::Notify>,
     /// The host's personas for `agent` steps ([`Engine::set_agents`]); none until it gives them.
     agents: Arc<RwLock<Option<Arc<dyn crate::ports::agents::PersonaAgents>>>>,
+    models: Arc<RwLock<Option<Arc<dyn crate::ports::models::Models>>>>,
     /// Woken after the owner's task write commits, so the owner-completion worker drives the
     /// runs that write may have started.
     owner_done: Arc<tokio::sync::Notify>,
@@ -160,6 +161,7 @@ impl Engine {
             missions: Arc::new(tokio::sync::Notify::new()),
             tools: Arc::new(RwLock::new(None)),
             agents: Arc::new(RwLock::new(None)),
+            models: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
             owner_done: Arc::new(tokio::sync::Notify::new()),
             webhook: Arc::new(tokio::sync::Notify::new()),
@@ -203,11 +205,23 @@ impl Engine {
             .clone()
     }
 
+    pub fn set_models(&self, models: Arc<dyn crate::ports::models::Models>) {
+        *self.models.write().unwrap_or_else(|e| e.into_inner()) = Some(models);
+    }
+
+    fn models(&self) -> Option<Arc<dyn crate::ports::models::Models>> {
+        self.models
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// What the host gave the engine to run steps with now.
     pub(crate) fn ports(&self) -> crate::workers::drive::HostPorts {
         crate::workers::drive::HostPorts {
             tools: self.tools(),
             agents: self.agents(),
+            models: self.models(),
         }
     }
 
@@ -222,6 +236,7 @@ impl Engine {
             personas: self.personas(),
             tools: self.tools(),
             agents: self.agents(),
+            models: self.models(),
         }
     }
 

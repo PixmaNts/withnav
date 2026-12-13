@@ -185,6 +185,7 @@ pub(crate) fn seed_proposal(path: &Path) {
                     personas: vec!["budget".into()],
                     tools: None,
                     agents: None,
+                    models: None,
                 },
             )
             .await
@@ -235,6 +236,7 @@ pub(crate) fn proposal_child(path: &Path, stage: &str) {
                     personas: vec!["budget".into()],
                     tools: None,
                     agents: None,
+                    models: None,
                 },
             )
             .await

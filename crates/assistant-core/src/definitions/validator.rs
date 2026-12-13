@@ -34,7 +34,7 @@ pub struct Tool<'a> {
 }
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 6] = ["output", "task", "if", "tool", "agent", "loop"];
+const CHECKED_EXECUTORS: [&str; 7] = ["output", "task", "if", "tool", "agent", "loop", "decide"];
 
 /// The longest goal an `agent` step gives its persona, in characters.
 pub const MAX_AGENT_GOAL: usize = 2_000;
@@ -190,6 +190,21 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
                 step["id"].as_str(),
                 "loop binding must be a non-reserved identifier distinct from every step id",
             ));
+        }
+        if let Some(answers) = step.pointer("/decide/answers").and_then(Value::as_object) {
+            for name in answers.keys().filter(|name| name.as_str() != "unsure") {
+                if !blocks::readable(name)
+                    || crate::n0::check::RESERVED.contains(&name.as_str())
+                    || steps.iter().any(|other| other["id"] == *name)
+                {
+                    errors.push(diag(
+                        "invalid_answer_name",
+                        "/steps",
+                        step["id"].as_str(),
+                        "answer name must be a non-reserved identifier distinct from all step ids",
+                    ));
+                }
+            }
         }
     }
     let mut writes = BTreeMap::new();
@@ -550,12 +565,35 @@ fn walk(
             };
             let node_path = ptr(&location, key);
             if key == "decide" {
-                errors.push(diag(
-                    "model_budget_unspecified",
-                    &node_path,
-                    Some(id),
-                    "model budget syntax is not specified",
-                ));
+                let question = node["question"].as_str().unwrap_or_default();
+                if question.trim().is_empty() || question.chars().count() > 500 {
+                    errors.push(diag(
+                        "decide_question_bounds",
+                        &ptr(&node_path, "question"),
+                        Some(id),
+                        "question must contain 1 to 500 characters",
+                    ));
+                }
+                let count = node["answers"]
+                    .as_object()
+                    .map_or(0, |answers| answers.len());
+                if !(2..=5).contains(&count) {
+                    errors.push(diag(
+                        "decide_answer_count",
+                        &ptr(&node_path, "answers"),
+                        Some(id),
+                        "declare one to four answers and unsure",
+                    ));
+                }
+                let model = step["model"].as_str().unwrap_or_default();
+                if !context.priced_models.contains(&model) {
+                    errors.push(diag(
+                        "unavailable_model",
+                        &ptr(&location, "model"),
+                        Some(id),
+                        "decision model is not available",
+                    ));
+                }
             }
             if key == "find_tasks" {
                 let expression_path = ptr(&node_path, "where");
@@ -608,6 +646,15 @@ fn walk(
                     }
                 }
             }
+            let mut inside = visible.clone();
+            if key == "decide" {
+                expose(&mut inside, step, output_schemas);
+            }
+            let branch_walker = Walker {
+                context,
+                checker: outer.checker,
+                scope: &inside,
+            };
             let mut arm_writes = Vec::new();
             for (name, branch) in branches {
                 let base = if key == "decide" {
@@ -621,7 +668,7 @@ fn walk(
                 walk(
                     branch,
                     &ptr(&base, name),
-                    walker,
+                    &branch_walker,
                     ids,
                     &mut arm,
                     output_schemas,

@@ -18,11 +18,16 @@ pub fn branch(condition: bool) -> &'static str {
 }
 
 /// The blocks `step` contains, each with its name; empty for a step without arms.
-pub fn arms(step: &Value) -> Vec<(&'static str, &Value)> {
+pub fn arms(step: &Value) -> Vec<(&str, &Value)> {
     if step.get("if").is_some() {
         vec![("then", &step["then"]), ("else", &step["else"])]
     } else if step.get("loop").is_some() {
         vec![("do", &step["loop"]["do"])]
+    } else if let Some(answers) = step.pointer("/decide/answers").and_then(Value::as_object) {
+        answers
+            .iter()
+            .map(|(name, branch)| (name.as_str(), branch))
+            .collect()
     } else {
         vec![]
     }
@@ -71,6 +76,8 @@ pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema:
         BTreeMap::from([("condition".to_owned(), schema::Type::Bool)])
     } else if step.get("agent").is_some() {
         BTreeMap::from([("answer".to_owned(), schema::Type::Str)])
+    } else if step.get("decide").is_some() {
+        BTreeMap::from([("decision".to_owned(), schema::Type::Str)])
     } else if let Some(result) = step.pointer("/tool/result") {
         result
             .as_object()?

@@ -31,7 +31,7 @@ use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
 
 /// The step executors a proposed workflow may use: those the engine runs today.
-const SUPPORTED_STEPS: &[&str] = &["output", "task", "if", "tool", "agent", "loop"];
+const SUPPORTED_STEPS: &[&str] = &["output", "task", "if", "tool", "agent", "loop", "decide"];
 const TARGET: &str = "workflow";
 
 /// The ids a new proposal takes if it records anything.
@@ -96,6 +96,7 @@ pub(crate) struct Host {
     pub(crate) tools: Option<Arc<dyn PersonaTools>>,
     /// The personas it serves now, for `agent` steps (none when the host gave no port).
     pub(crate) agents: Option<Arc<dyn PersonaAgents>>,
+    pub(crate) models: Option<Arc<dyn crate::ports::models::Models>>,
 }
 
 /// A tool a definition's steps name, as the host describes it to the workflow's persona now.
@@ -172,7 +173,12 @@ fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
 
 /// The validator's diagnostics for `bytes` against the current catalogue. `event` is typed only
 /// from an approved synthetic kind's payload schema, never from a caller's claim.
-fn validate(bytes: &[u8], catalogue: &Catalogue, tools: &[DescribedTool]) -> Vec<Diagnostic> {
+fn validate(
+    bytes: &[u8],
+    catalogue: &Catalogue,
+    tools: &[DescribedTool],
+    host: &Host,
+) -> Vec<Diagnostic> {
     let kinds: Vec<&str> = catalogue.kinds.iter().map(String::as_str).collect();
     let event_schemas: Vec<(&str, &Value)> = catalogue
         .event_schemas
@@ -191,7 +197,13 @@ fn validate(bytes: &[u8], catalogue: &Catalogue, tools: &[DescribedTool]) -> Vec
     let context = validator::Context {
         reserved_ids: &["event"],
         approved_kinds: &kinds,
-        priced_models: &[],
+        priced_models: if host.models.as_ref().is_some_and(|models| {
+            models.supports(assistant_core::definitions::DEFAULT_DECISION_MODEL)
+        }) {
+            &[assistant_core::definitions::DEFAULT_DECISION_MODEL]
+        } else {
+            &[]
+        },
         declared_tools: &[],
         authorized_tools: &[],
         known_inputs: &[],
@@ -385,7 +397,7 @@ fn checked(
     }
     let catalogue = catalogue(tx)?;
     let tools = described_tools(&value, host);
-    let mut errors = validate(bytes, &catalogue, &tools);
+    let mut errors = validate(bytes, &catalogue, &tools, host);
     if errors.is_empty() {
         errors = engine_checks(&value, &catalogue, host, now_ms);
     }

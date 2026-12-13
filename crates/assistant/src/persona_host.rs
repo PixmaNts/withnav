@@ -366,6 +366,9 @@ impl PersonaHost {
         // hold the host weakly, so the engine never keeps it alive.
         engine.set_tools(crate::persona_tools::HostTools::new(&core));
         engine.set_agents(crate::persona_agents::HostAgents::new(&core));
+        engine.set_models(crate::decision_models::HostModels::new(
+            dirs.config_dir.clone(),
+        ));
         // No session runs yet: each service starts with its persona's remembered facts.
         let live = core.live.current();
         for (persona, service) in &core.services {

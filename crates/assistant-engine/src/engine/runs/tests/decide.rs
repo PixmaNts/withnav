@@ -1,0 +1,235 @@
+use super::*;
+use crate::ports::models::{Decision, ModelCall, Usage};
+use crate::test_support::ports::ScriptedModels;
+
+fn workflow() -> Value {
+    json!({"lang":1,"kind":"workflow","id":"tri","persona":"budget","mode":"parallel","sensitivity":"private","inputs":[],"subscribe":[{"event":"owner.note@1"}],"limits":{"allowance_s":60},"outputs":{"label":{"type":"string"}},"steps":[
+        {"id":"triage","decide":{"question":"Which category?","answers":{"first":[{"id":"branch_first","task":{"create":{"assignee":"owner","title":"'First'","category":"notes","data":{}}}}],"second":[],"unsure":[]}}},
+        {"id":"keep","output":{"label":"triage.decision"}}
+    ]})
+}
+
+fn models(engine: &Engine, answer: Decision) -> Arc<ScriptedModels> {
+    let models = Arc::new(ScriptedModels::default());
+    models.push_decision(ModelCall {
+        result: Ok(answer),
+        usage: Usage {
+            input_tokens: Some(7),
+            output_tokens: Some(2),
+        },
+        elapsed: Duration::from_millis(12),
+    });
+    engine.set_models(models.clone());
+    models
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decide_takes_branch_and_exposes_answer_or_unsure() {
+    for (answer, expected, task_count) in [
+        (Decision::Answer(0), "first", 1),
+        (Decision::Unsure, "unsure", 0),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = ControlledClock::new(morning());
+        let engine = open(&dir.path().join("engine.db"), &clock);
+        let models = models(&engine, answer);
+        let Proposal::Proposed { card, .. } = engine
+            .propose_workflow(serde_json::to_vec(&workflow()).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("workflow refused")
+        };
+        let change = card.change.as_ref().unwrap();
+        assert!(
+            change.sentence.contains("Which category?")
+                && change.sentence.contains("unsure")
+                && change.sentence.contains("tarif du modèle")
+        );
+        engine
+            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+            .await
+            .unwrap();
+        let submitted = engine
+            .run_owner_note("tri", "reference", "hello", None)
+            .await
+            .unwrap();
+        let run_id = match submitted {
+            crate::engine::runs::NoteSubmitted::Started(run) => run.run_id,
+            other => panic!("{other:?}"),
+        };
+        let detail = engine.run(&run_id).unwrap().unwrap();
+        assert_eq!(detail.item.state, "succeeded");
+        assert_eq!(detail.outputs[0].value, json!(expected));
+        assert_eq!(invoice_tasks(&engine).len(), task_count);
+        assert_eq!(models.counts().0, 1);
+        let result = engine
+            .store
+            .text_for_test("SELECT result FROM node_result WHERE node_id='triage'")
+            .unwrap();
+        let result: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(result["decision"], expected);
+        assert_eq!(result["usage"]["input_tokens"], 7);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decide_validation_rejects_bad_shapes_before_a_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    models(&engine, Decision::Unsure);
+    let mut cases = Vec::new();
+    let mut missing = workflow();
+    missing["steps"][0]["decide"]["answers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("unsure");
+    cases.push(missing);
+    let mut many = workflow();
+    many["steps"][0]["decide"]["answers"] = json!({"a":[],"b":[],"c":[],"d":[],"e":[],"unsure":[]});
+    cases.push(many);
+    let mut bad = workflow();
+    bad["steps"][0]["decide"]["answers"] = json!({"bad-name":[],"unsure":[]});
+    cases.push(bad);
+    let mut unknown = workflow();
+    unknown["steps"][0]["model"] = json!("missing/model");
+    cases.push(unknown);
+    let mut blank = workflow();
+    blank["steps"][0]["decide"]["question"] = json!("   ");
+    cases.push(blank);
+    let mut collision = workflow();
+    collision["steps"][0]["decide"]["answers"] = json!({"keep":[],"unsure":[]});
+    cases.push(collision);
+    let mut keyword = workflow();
+    keyword["steps"][0]["decide"]["answers"] = json!({"if":[],"unsure":[]});
+    cases.push(keyword);
+    let mut long = workflow();
+    long["steps"][0]["decide"]["question"] = json!("é".repeat(501));
+    cases.push(long);
+    for value in cases {
+        assert!(matches!(
+            engine
+                .propose_workflow(serde_json::to_vec(&value).unwrap())
+                .await
+                .unwrap(),
+            Proposal::Invalid(_)
+        ));
+    }
+    assert!(engine.cards(&Default::default()).unwrap().items.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decide_out_of_range_fails_without_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    models(&engine, Decision::Answer(20));
+    propose(&engine, &workflow(), true).await;
+    let submitted = engine
+        .run_owner_note("tri", "bad", "hello", None)
+        .await
+        .unwrap();
+    let run = match submitted {
+        crate::engine::runs::NoteSubmitted::Started(run) => run,
+        other => panic!("{other:?}"),
+    };
+    let detail = engine.run(&run.run_id).unwrap().unwrap();
+    assert_eq!(detail.item.state, "failed");
+    assert_eq!(
+        detail.item.failure_cause.as_deref(),
+        Some("invalid_response")
+    );
+    assert!(detail.path.is_empty() && detail.outputs.is_empty());
+    assert!(invoice_tasks(&engine).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decide_resumes_after_checkpoint_without_another_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let models = models(&engine, Decision::Unsure);
+    propose(&engine, &workflow(), true).await;
+    let bytes =
+        crate::notes::event("tri", "resume", "hello", None, "2026-12-09T09:00:00Z").unwrap();
+    let event = ParsedEvent::parse(&bytes).unwrap();
+    engine
+        .store
+        .admit_owner_note(event, "tri".into(), Arc::new(clock.clone()))
+        .await
+        .unwrap();
+    let stop = |_: &str, step: &str| step != "keep";
+    assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
+    let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
+    engine.close();
+    clock.advance(Duration::from_secs(90));
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    engine.set_models(models.clone());
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(
+        engine.run(&run.id).unwrap().unwrap().item.state,
+        "succeeded"
+    );
+    assert_eq!(models.counts().0, 1);
+}
+
+struct AdvancingModels(ControlledClock);
+impl crate::ports::models::Models for AdvancingModels {
+    fn supports(&self, model: &str) -> bool {
+        model == assistant_core::definitions::DEFAULT_DECISION_MODEL
+    }
+    fn decide(
+        &self,
+        _: crate::ports::models::DecideRequest,
+    ) -> crate::ports::models::ModelFuture<'_, Decision> {
+        Box::pin(async {
+            self.0.advance(Duration::from_secs(2));
+            ModelCall {
+                result: Ok(Decision::Unsure),
+                usage: Usage::default(),
+                elapsed: Duration::from_secs(2),
+            }
+        })
+    }
+    fn complete(
+        &self,
+        _: crate::ports::models::CompleteRequest,
+    ) -> crate::ports::models::ModelFuture<'_, Value> {
+        Box::pin(async {
+            ModelCall {
+                result: Err(crate::ports::models::ModelError::Unavailable),
+                usage: Usage::default(),
+                elapsed: Duration::ZERO,
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decide_debits_monotonic_elapsed_from_allowance() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    engine.set_models(Arc::new(AdvancingModels(clock.clone())));
+    propose(&engine, &workflow(), true).await;
+    let submitted = engine
+        .run_owner_note("tri", "time", "hello", None)
+        .await
+        .unwrap();
+    let run = match submitted {
+        crate::engine::runs::NoteSubmitted::Started(run) => run,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        engine.run(&run.run_id).unwrap().unwrap().item.state,
+        "succeeded"
+    );
+    assert_eq!(
+        engine
+            .store
+            .text_for_test("SELECT CAST(remaining_allowance_ms AS TEXT) FROM run")
+            .unwrap(),
+        "58000"
+    );
+}

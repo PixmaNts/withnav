@@ -118,6 +118,7 @@ fn run_error(error: RunError) -> EngineError {
 pub(crate) struct HostPorts {
     pub(crate) tools: Option<Arc<dyn PersonaTools>>,
     pub(crate) agents: Option<Arc<dyn PersonaAgents>>,
+    pub(crate) models: Option<Arc<dyn crate::ports::models::Models>>,
 }
 
 /// Requeue the expired claims of the runs `sources` started, then drive every queued one of them
@@ -671,7 +672,130 @@ async fn drive(
         }
         let mut next = located.then;
         let mut next_iteration = u64::try_from(at.iteration).unwrap_or_default();
-        let done = if let Some(loop_def) = located.step.get("loop") {
+        let done = if let Some(decide) = located.step.get("decide") {
+            use crate::ports::models::{DecideRequest, Decision, ModelError, OutputBounds};
+            let Some(models) = ports.models.as_deref() else {
+                return finish(
+                    store,
+                    &token,
+                    FinishOutcome::OutsideServiceUnavailable,
+                    &at,
+                    clock,
+                    None,
+                )
+                .await;
+            };
+            let model = located.step["model"].as_str().unwrap_or_default();
+            let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+            let elapsed = clock
+                .monotonic_now()
+                .checked_duration_since(started)
+                .unwrap_or_default();
+            let left = at
+                .remaining_ms
+                .saturating_sub(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
+            let budget = 60_000_i64.min(left).min(
+                expires_at
+                    .saturating_sub(now)
+                    .saturating_sub(LEASE_MARGIN_MS),
+            );
+            if budget <= 0 {
+                return finish(store, &token, FinishOutcome::TimedOut, &at, clock, None).await;
+            }
+            let answers = &decide["answers"];
+            let Some(branches) = answers.as_object() else {
+                return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+            };
+            if !models.supports(model) {
+                return finish(
+                    store,
+                    &token,
+                    FinishOutcome::OutsideServiceUnavailable,
+                    &at,
+                    clock,
+                    None,
+                )
+                .await;
+            }
+            match store.pinned_at(
+                token.run_id().to_owned(),
+                token.owner().to_owned(),
+                token.stored_generation().map_err(run_error)?,
+                at.next_node.clone(),
+                at.iteration,
+                now,
+            )? {
+                Pinned::Stale => return Ok(Driven::Lost),
+                Pinned::CancelRequested => {
+                    return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None).await;
+                }
+                Pinned::PersonaPaused | Pinned::Withdrawn => {
+                    return finish(store, &token, FinishOutcome::Revoked, &at, clock, None).await;
+                }
+                Pinned::Ready => {}
+            }
+            let names: Vec<String> = branches
+                .keys()
+                .filter(|name| name.as_str() != "unsure")
+                .cloned()
+                .collect();
+            let request = DecideRequest {
+                model: model.to_owned(),
+                question: decide["question"].as_str().unwrap_or_default().to_owned(),
+                answers: names.clone(),
+                bounds: OutputBounds {
+                    max_tokens: std::num::NonZeroU32::new(64).unwrap(),
+                    max_bytes: std::num::NonZeroUsize::new(16 * 1024).unwrap(),
+                },
+                timeout: std::time::Duration::from_millis(budget as u64),
+            };
+            let call = tokio::time::timeout(request.timeout, models.decide(request.clone())).await;
+            let call = match call {
+                Ok(call) => request.validate_decision(call),
+                Err(_) => {
+                    return finish(store, &token, FinishOutcome::TimedOut, &at, clock, None).await;
+                }
+            };
+            let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+            match store.pinned_at(
+                token.run_id().to_owned(),
+                token.owner().to_owned(),
+                token.stored_generation().map_err(run_error)?,
+                at.next_node.clone(),
+                at.iteration,
+                now,
+            )? {
+                Pinned::Stale => return Ok(Driven::Lost),
+                Pinned::CancelRequested => {
+                    return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None).await;
+                }
+                Pinned::PersonaPaused | Pinned::Withdrawn => {
+                    return finish(store, &token, FinishOutcome::Revoked, &at, clock, None).await;
+                }
+                Pinned::Ready => {}
+            }
+            let name = match call.result {
+                Ok(Decision::Answer(index)) => &names[index],
+                Ok(Decision::Unsure) => "unsure",
+                Err(error) => {
+                    tracing::warn!(run_id = token.run_id(), step = %at.next_node, ?error, "decision model failed");
+                    let outcome = match error {
+                        ModelError::Timeout => FinishOutcome::TimedOut,
+                        ModelError::Unavailable => FinishOutcome::OutsideServiceUnavailable,
+                        ModelError::InvalidResponse | ModelError::OutputTooLarge => {
+                            FinishOutcome::InvalidModelResponse
+                        }
+                    };
+                    return finish(store, &token, outcome, &at, clock, None).await;
+                }
+            };
+            next = blocks::first(&answers[name]).or(next);
+            Some((
+                json!({"decision":name,"model":model,"usage":{"input_tokens":call.usage.input_tokens,"output_tokens":call.usage.output_tokens},"elapsed_ms":call.elapsed.as_millis().min(u128::from(u64::MAX)) as u64}),
+                vec![],
+                None,
+            ))
+        } else if let Some(loop_def) = located.step.get("loop") {
             match evaluate(&loop_def["over"], &reading.env()) {
                 Some(Value::Array(mut items)) => {
                     let Some(max) = loop_def["max"]

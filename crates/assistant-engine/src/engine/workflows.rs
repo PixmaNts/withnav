@@ -227,6 +227,13 @@ fn steps_sentence(block: &Value, persona: &str) -> String {
             "task" => format!("vous crée une {}", label(step, persona)),
             "tool" => format!("appelle l’{}", label(step, persona)),
             "agent" => format!("demande au {}", label(step, persona)),
+            "decide" => {
+                let branches = named(&step["decide"]["answers"]).into_iter().map(|(name, body)| {
+                    let text = steps_sentence(body, persona);
+                    format!("{name} : {}", if text.is_empty() { "rien" } else { &text })
+                }).collect::<Vec<_>>().join(" ; ");
+                format!("décision « {} » par {} (coût par appel : selon le tarif du modèle) : {branches}", step["decide"]["question"].as_str().unwrap_or("?"), step["model"].as_str().unwrap_or("?"))
+            }
             "loop" => format!(
                 "répète sur {} (maximum {} éléments) : {}",
                 step["loop"]["over"].as_str().unwrap_or("?"),
@@ -402,7 +409,7 @@ mod tests {
         );
         assert_eq!(
             sentence(&definition, &[]),
-            "Quand un autre workflow l’appelle : étape decide « kind », puis écrit done = True."
+            "Quand un autre workflow l’appelle : décision « q » par ? (coût par appel : selon le tarif du modèle) : unsure : rien ; yes : écrit matched = True, puis écrit done = True."
         );
     }
 }

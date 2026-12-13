@@ -616,8 +616,16 @@ async fn the_owner_stops_the_source_for_good_and_no_answer_holds_the_token() {
     );
     let verifier = verifier(SOURCE_TOKEN);
     for answer in &answers {
-        assert!(!answer.contains(SOURCE_TOKEN), "{answer}");
-        assert!(!answer.contains(&verifier), "{answer}");
+        assert!(
+            !answer.contains(SOURCE_TOKEN),
+            "the answer contains the source token{}",
+            redacted(&answer)
+        );
+        assert!(
+            !answer.contains(&verifier),
+            "the answer contains the verifier{}",
+            redacted(&verifier)
+        );
     }
     host.engine.close();
     let mut stored = Vec::new();
@@ -762,10 +770,11 @@ fn provisioning_writes_the_token_to_a_new_private_file_only() {
     assert!(!inside.exists());
     let refused = provision(&home, "relance", &first, true);
     assert!(!refused.status.success());
-    assert_eq!(
-        std::fs::read_to_string(&first).unwrap(),
-        token,
-        "never overwritten"
+    let written = std::fs::read_to_string(&first).unwrap();
+    assert!(
+        written == token,
+        "the first token file was never overwritten{}",
+        redacted(&written)
     );
 
     let (mut child, _) = serve(&home);
@@ -781,7 +790,13 @@ fn provisioning_writes_the_token_to_a_new_private_file_only() {
     assert!(replaced.status.success(), "{replaced:?}");
     let report: Value = serde_json::from_slice(&replaced.stdout).unwrap();
     assert_eq!(report["generation"], 2);
-    assert_ne!(std::fs::read_to_string(&second).unwrap(), token);
+    let replaced = std::fs::read_to_string(&second).unwrap();
+    assert_ne!(
+        replaced,
+        token,
+        "the replacement minted a new token{}",
+        redacted(&replaced)
+    );
     assert_eq!(
         file_names(&tokens),
         ["webhook-1.token", "webhook-2.token"],
@@ -796,6 +811,17 @@ fn file_names(folder: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// Describes a string that may carry a secret without revealing it: length and a
+/// short prefix, so a failure message still identifies which value leaked.
+fn redacted(value: &str) -> String {
+    let mut prefix: String = value.chars().take(4).collect();
+    prefix.push_str("…");
+    format!(
+        " [len={}, prefix={prefix:?}, redacted]",
+        value.chars().count()
+    )
 }
 
 fn stored_configuration(home: &Path) -> String {
@@ -884,6 +910,7 @@ fn a_served_loopback_host_admits_the_provisioned_event() {
         String::from_utf8_lossy(&refused.stderr).contains("use a fresh workflow id"),
         "{refused:?}"
     );
-    assert_eq!(stored_configuration(&home), before, "the binding is kept");
+    let stored = stored_configuration(&home);
+    assert!(stored == before, "the binding is kept{}", redacted(&stored));
     assert_eq!(file_names(root.path()), ["home", "webhook.token"]);
 }

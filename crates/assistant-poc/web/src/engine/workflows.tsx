@@ -14,7 +14,7 @@ import {
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, LOOP_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS } from "./cards"
-import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import "./workflows.css"
 
@@ -619,10 +619,7 @@ function DecisionFacts({ step, decision, branches, run }: { step?: ObjectValue; 
   const question = decision?.question
   const usable = !!decision && validInputs && typeof question === "string" && question.trim() !== ""
     && !!branches && Object.keys(branches).length >= 2 && Object.keys(branches).every((key) => /^[a-z][a-z0-9_-]*$/.test(key))
-  const answer = run?.outputs.find((output) => output.name === `${String(step?.id ?? "")}.answer`)
-  const selected = answer && typeof answer.value === "string" ? answer.value : undefined
-  const decisionUsage = run?.path.filter((entry) => entry.node_id === step?.id).at(-1)?.usage
-  const usageCounts = decisionUsage ? [decisionUsage.input_tokens, decisionUsage.output_tokens].filter((value): value is number => value !== undefined) : []
+  const selected = step ? recordedDecision(run, step.id as string, branches) : undefined
   return <div data-section="decision-settings" className="flex flex-col gap-2">
     {!usable ? <p role="alert" className="m-0 text-destructive">Réglage de décision incomplet ou illisible : impossible de décrire cette décision sans risque de tromper.</p> : <>
       <Facts rows={[["Modèle", typeof model === "string" && model.trim() ? <code className="font-mono">{model}</code> : "Modèle par défaut du moteur (nom non exposé ici)"], ["Question", <span>{question as string}</span>]]} />
@@ -631,7 +628,7 @@ function DecisionFacts({ step, decision, branches, run }: { step?: ObjectValue; 
       </Part>
       <Part title="Branches possibles"><ul className="m-0 list-disc pl-5">{Object.keys(branches!).map((branch) => <li key={branch}>{branch}{selected === branch && <strong> · branche choisie</strong>}</li>)}</ul></Part>
       <p className="m-0 text-muted-foreground">« Je ne sais pas » est une réponse explicite du modèle si cette branche est prévue ; aucune confiance ni seuil générique n’est ajouté. Le modèle peut entraîner un coût. Le choix du modèle ne fixe pas de budget ; tarif et coût réel indisponibles.</p>
-      {run && <p className="m-0" data-decision-result>{selected ? `Réponse enregistrée : ${selected}.` : "Aucune réponse de décision enregistrée ; la branche choisie est inconnue."} Usage : {usageCounts.length ? `${usageCounts.join(" / ")} jetons déclarés par le modèle` : "inconnu (valeur absente ou nulle, pas zéro mesuré)"}. Aucun coût réel affiché.</p>}
+      {run && <p className="m-0" data-decision-result>{selected ? `Branche choisie : ${selected}.` : run.path.some((entry) => entry.node_id === step?.id) ? run.state === "failed" || run.state === "timed_out" ? "Exécution échouée sans branche de décision enregistrée ; branche inconnue." : "Décision atteinte, mais branche non consignée ; branche inconnue." : "Cette décision n’a pas été atteinte dans cette exécution."} Usage : {step ? decisionUsageWords(run, step.id as string) : "inconnu"}. Aucun coût réel affiché.</p>}
     </>}
   </div>
 }

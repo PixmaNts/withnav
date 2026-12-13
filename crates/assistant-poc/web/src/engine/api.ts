@@ -596,7 +596,7 @@ export type RunItem = {
   failure_cause?: string
 }
 export type RunDetail = RunItem & {
-  path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number } }[]
+  path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number }; decision?: string }[]
   truncated: boolean
   outputs: { name: string; value: unknown; triggering_time: string; provenance: string }[]
   effects: { node_id: string; iteration: number; attempt: number; class: string; state: string }[]
@@ -656,7 +656,11 @@ function runDetail(v: Record<string, unknown>): RunDetail | null {
   return {
     ...item,
     path: objects(v.path).map((s) => ({ node_id: str(s.node_id) ?? "", iteration: num(s.iteration) ?? 0, duration_ms: num(s.duration_ms),
-      usage: isObject(s.usage) ? { input_tokens: num(s.usage.input_tokens), output_tokens: num(s.usage.output_tokens) } : undefined })),
+      usage: isObject(s.usage) ? {
+        input_tokens: typeof s.usage.input_tokens === "number" && Number.isFinite(s.usage.input_tokens) ? s.usage.input_tokens : undefined,
+        output_tokens: typeof s.usage.output_tokens === "number" && Number.isFinite(s.usage.output_tokens) ? s.usage.output_tokens : undefined,
+      } : undefined,
+      decision: str(s.decision) })),
     truncated: v.truncated === true,
     outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", value: o.value, triggering_time: str(o.triggering_time) ?? "", provenance: str(o.provenance) ?? "external" })),
     effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "" })),

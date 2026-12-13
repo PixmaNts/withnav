@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { RunDetail, WorkflowDetail } from "./api"
-import { CARD_WIDTH, cardPosition, definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
+import { CARD_WIDTH, cardPosition, definitionSteps, layoutGraph, runTrace, recordedDecision, decisionUsageWords, type WorkflowGraph } from "./workflow-graph"
 
 const graph: WorkflowGraph = {
   nodes: [
@@ -61,6 +61,33 @@ describe("workflow canvas graph", () => {
     expect(runTrace(graph, w, { ...run, definition_version: 1 })).toBeUndefined()
     expect(runTrace(graph, w, { ...run, path: [] })?.reached).toEqual(new Set(["event"]))
     expect(runTrace(graph, w, { ...run, path: [], event_kind: undefined })?.reached.size).toBe(0)
+  })
+  it.each(["yes", "no", "unsure"])("uses the recorded decide branch %s even when branch edges converge", (decision) => {
+    const converged: WorkflowGraph = { nodes: [{ id: "choice", kind: "decide", label: "choice" }, { id: "join", kind: "output", label: "join" }],
+      edges: ["yes", "no", "unsure"].map((label) => ({ from: "choice", to: "join", label })) }
+    const workflow: WorkflowDetail = { ...w, graph: converged }
+    const trace = runTrace(converged, workflow, { ...run, path: [{ node_id: "choice", iteration: 0, decision }] })!
+    expect(trace.branches.get("choice")).toBe(decision)
+  })
+  it("keeps nested decisions independent, including identical branch names", () => {
+    const nested: WorkflowGraph = { nodes: [{ id: "outer", kind: "decide", label: "outer" }, { id: "inner", kind: "decide", label: "inner" }, { id: "join", kind: "output", label: "join" }],
+      edges: [{ from: "outer", to: "inner", label: "yes" }, { from: "inner", to: "join", label: "yes" }, { from: "inner", to: "join", label: "no" }] }
+    const workflow: WorkflowDetail = { ...w, graph: nested }
+    const trace = runTrace(nested, workflow, { ...run, path: [{ node_id: "outer", iteration: 0, decision: "yes" }, { node_id: "inner", iteration: 0, decision: "no" }] })!
+    expect([...trace.branches]).toEqual([["outer", "yes"], ["inner", "no"]])
+  })
+  it("does not infer an absent decision from ambiguous convergence or failed history", () => {
+    const converged: WorkflowGraph = { nodes: [{ id: "choice", kind: "decide", label: "choice" }, { id: "join", kind: "output", label: "join" }],
+      edges: ["yes", "no", "unsure"].map((label) => ({ from: "choice", to: "join", label })) }
+    const workflow: WorkflowDetail = { ...w, graph: converged }
+    const trace = runTrace(converged, workflow, { ...run, path: [{ node_id: "choice", iteration: 0 }, { node_id: "join", iteration: 0 }] })!
+    expect(trace.branches.has("choice")).toBe(false)
+    expect(runTrace(converged, workflow, { ...run, state: "failed", path: [{ node_id: "choice", iteration: 0 }] })?.branches.has("choice")).toBe(false)
+    expect(recordedDecision({ ...run, state: "failed", path: [{ node_id: "choice", iteration: 0 }] }, "choice", { yes: [], no: [], unsure: [] })).toBeUndefined()
+  })
+  it("keeps missing and null usage unknown while preserving reported zero", () => {
+    expect(decisionUsageWords({ ...run, path: [{ node_id: "choice", iteration: 0 }] }, "choice")).toContain("inconnu")
+    expect(decisionUsageWords({ ...run, path: [{ node_id: "choice", iteration: 0, usage: { input_tokens: 0, output_tokens: 2 } }] }, "choice")).toContain("0 / 2")
   })
   it("retains iteration indexes in repeated loop checkpoints", () => {
     const loopGraph: WorkflowGraph = { nodes: [{ id: "each", kind: "loop", label: "repeat" }, { id: "created", kind: "task", label: "create" }], edges: [{ from: "each", to: "created", label: "each" }] }

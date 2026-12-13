@@ -179,6 +179,14 @@ export function runTrace(graph: WorkflowGraph | undefined, workflow: WorkflowDet
   // The branch each step took, from the edge between two checkpoints.
   const branches = new Map<string, string>()
   for (const edge of wires) if (edge.label) branches.set(edge.from, edge.label)
+  // The engine records the validated decision choice on the decide checkpoint. It disambiguates
+  // converging empty branches without exposing the projected input or model response.
+  for (const checkpoint of run.path) {
+    if (typeof checkpoint.decision === "string" && graph.nodes.some((node) => node.id === checkpoint.node_id && node.kind === "decide")
+      && graph.edges.some((edge) => edge.from === checkpoint.node_id && edge.label === checkpoint.decision)) {
+      branches.set(checkpoint.node_id, checkpoint.decision)
+    }
+  }
   // An `if` with an empty `else` as the workflow's last step has no `else` edge: the engine leads
   // that branch straight to the end. A finished run whose last checkpoint is that `if` cannot have
   // taken `then`, whose first step would have been checkpointed, so it took `else`. Only a
@@ -192,6 +200,19 @@ export function runTrace(graph: WorkflowGraph | undefined, workflow: WorkflowDet
 
 /** The branch a run took out of `node`, when its checkpoints show it. */
 export const takenBranch = (trace: RunTrace, node: string) => trace?.branches.get(node)
+
+/** Only the engine's validated decision field can identify a decide branch on this path. */
+export function recordedDecision(run: RunDetail | undefined, node: string, branches: ObjectValue | undefined) {
+  const choice = run?.path.filter((entry) => entry.node_id === node).at(-1)?.decision
+  return typeof choice === "string" && Object.hasOwn(branches ?? {}, choice) ? choice : undefined
+}
+
+/** Missing or null provider counts remain unknown; a genuine zero stays a reported zero. */
+export function decisionUsageWords(run: RunDetail | undefined, node: string) {
+  const usage = run?.path.filter((entry) => entry.node_id === node).at(-1)?.usage
+  const counts = usage ? [usage.input_tokens, usage.output_tokens].filter((value): value is number => value !== undefined) : []
+  return counts.length ? `${counts.join(" / ")} jetons déclarés par le modèle` : "inconnu (valeur absente ou nulle, pas zéro mesuré)"
+}
 
 /**
  * The branch of `from` that `to` is the first step of, from the definition. An empty branch's

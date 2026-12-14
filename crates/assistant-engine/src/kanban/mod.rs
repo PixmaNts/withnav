@@ -126,6 +126,9 @@ pub struct TaskStepUpdate {
     pub expected_revision: Option<u64>,
     /// A short result to record on the task, or nothing to leave the stored one alone.
     pub result: Option<String>,
+    /// The persona the running workflow acts for. The store compares it with the task's recorded
+    /// creator, so a workflow may close only the task it created for that same persona.
+    pub acting_persona: String,
 }
 
 /// What a definition's find step looks a task up by: the literal fields it names, each matched

@@ -312,6 +312,7 @@ fn apply_task_update(
             actor: assistant_core::kanban::Actor::Workflow,
         },
         None,
+        Some(&update.acting_persona),
     )?;
     match applied {
         UpdateResult::Applied { revision } => {

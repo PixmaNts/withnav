@@ -1128,6 +1128,7 @@ fn moving(task_id: &str, target: assistant_core::kanban::TaskState) -> TaskStepU
         target,
         expected_revision: None,
         result: None,
+        acting_persona: "budget".into(),
     }
 }
 
@@ -1198,11 +1199,37 @@ async fn a_task_update_whose_revision_moved_writes_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_update_the_domain_forbids_writes_nothing() {
+async fn a_workflow_closes_the_todo_task_it_created_for_its_persona() {
     use assistant_core::kanban::TaskState;
     let dir = tempfile::tempdir().unwrap();
-    // A todo task: only the owner moves one from there, and this update comes from a workflow.
+    // `claimed_store_with_task` records a `workflow` creator linked to `budget`, and the
+    // update acts for that same persona.
     let store = claimed_store_with_task(&dir.path().join("engine.db"), "todo").await;
+    let mut checkpoint = request("worker", 1, "first", "second", 40);
+    checkpoint.task_update = Some(moving("t1", TaskState::Done));
+    assert_eq!(
+        store.checkpoint(checkpoint, clock_at(99)).await.unwrap(),
+        CheckpointOutcome::Committed
+    );
+    assert_eq!(
+        store
+            .text_for_test("SELECT state || ':' || revision FROM task WHERE id='t1'")
+            .as_deref(),
+        Some("done:1")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_cannot_close_a_todo_task_an_owner_created() {
+    use assistant_core::kanban::TaskState;
+    let dir = tempfile::tempdir().unwrap();
+    let store = claimed_store_with_task(&dir.path().join("engine.db"), "todo").await;
+    // The same task, but created by the owner: the close loses its only basis.
+    store
+        .execute_batch_for_test(
+            "UPDATE task SET creator_kind='owner', creator_id=NULL WHERE id='t1'".into(),
+        )
+        .await;
     let mut checkpoint = request("worker", 1, "first", "second", 40);
     checkpoint.task_update = Some(moving("t1", TaskState::Done));
     assert_eq!(
@@ -1214,6 +1241,48 @@ async fn a_task_update_the_domain_forbids_writes_nothing() {
             .text_for_test("SELECT state || ':' || revision FROM task WHERE id='t1'")
             .as_deref(),
         Some("todo:0")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_cannot_close_a_todo_task_another_workflow_linked_to_another_persona() {
+    use assistant_core::kanban::TaskState;
+    let dir = tempfile::tempdir().unwrap();
+    let store = claimed_store_with_task(&dir.path().join("engine.db"), "todo").await;
+    store
+        .execute_batch_for_test("UPDATE task SET creator_id='ops' WHERE id='t1'".into())
+        .await;
+    let mut checkpoint = request("worker", 1, "first", "second", 40);
+    checkpoint.task_update = Some(moving("t1", TaskState::Done));
+    assert_eq!(
+        store.checkpoint(checkpoint, clock_at(99)).await.unwrap(),
+        CheckpointOutcome::TaskUpdateRefused(TaskUpdateRefusal::TransitionRefused)
+    );
+    assert_eq!(
+        store
+            .text_for_test("SELECT state || ':' || revision FROM task WHERE id='t1'")
+            .as_deref(),
+        Some("todo:0")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_update_the_domain_forbids_writes_nothing() {
+    use assistant_core::kanban::TaskState;
+    let dir = tempfile::tempdir().unwrap();
+    // A blocked task: no workflow may move one from there.
+    let store = claimed_store_with_task(&dir.path().join("engine.db"), "blocked").await;
+    let mut checkpoint = request("worker", 1, "first", "second", 40);
+    checkpoint.task_update = Some(moving("t1", TaskState::Todo));
+    assert_eq!(
+        store.checkpoint(checkpoint, clock_at(99)).await.unwrap(),
+        CheckpointOutcome::TaskUpdateRefused(TaskUpdateRefusal::TransitionRefused)
+    );
+    assert_eq!(
+        store
+            .text_for_test("SELECT state || ':' || revision FROM task WHERE id='t1'")
+            .as_deref(),
+        Some("blocked:0")
     );
 }
 

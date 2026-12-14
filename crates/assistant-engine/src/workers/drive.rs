@@ -452,7 +452,7 @@ fn execute(
         });
     }
     if step.pointer("/task/update").is_some() {
-        return update_step(step.get("task")?, &env);
+        return update_step(step.get("task")?, &env, origin.persona);
     }
     let create = step.pointer("/task/create")?.as_object()?;
     if create.get("assignee")? != "owner" {
@@ -555,7 +555,7 @@ fn find_step(store: &Store, find: &Value, env: &eval::Env) -> Result<Vec<String>
 /// A step that moves an existing task: the target id and state are expressions over what the
 /// steps before it committed, so a definition closes the invoice a search or a decision named.
 /// `None` when the id or the state is not text, or the state is not one the domain has.
-fn update_step(update: &Value, env: &eval::Env) -> Option<StepDone> {
+fn update_step(update: &Value, env: &eval::Env, acting_persona: &str) -> Option<StepDone> {
     let task_id = match evaluate(update.get("update")?, env)? {
         Value::String(id) if !id.trim().is_empty() && fits(&id, MAX_TITLE) => id,
         _ => return None,
@@ -587,6 +587,7 @@ fn update_step(update: &Value, env: &eval::Env) -> Option<StepDone> {
             target: TaskState::from_name(&state)?,
             expected_revision,
             result,
+            acting_persona: acting_persona.to_owned(),
         }),
     })
 }

@@ -6,7 +6,9 @@ use super::{Store, StoreError};
 use crate::kanban::{
     StateUpdate, TaskFields, TaskFind, UpdateResult, owner_wait_reason, valid_owner_wait_reason,
 };
-use assistant_core::kanban::{Actor, Assignee, TaskState, may_transition, task::next_revision};
+use assistant_core::kanban::{
+    Actor, Assignee, Creator, TaskState, may_transition, may_transition_as, task::next_revision,
+};
 use rusqlite::{OptionalExtension, Transaction, params};
 
 /// Insert a coordinator incident within its owning domain transaction.
@@ -78,7 +80,7 @@ impl Store {
                 return Ok(UpdateResult::Refused);
             }
             let id = update.task_id.clone();
-            let result = apply_state_update_inner(tx, update, Some(&waiting_for))?;
+            let result = apply_state_update_inner(tx, update, Some(&waiting_for), None)?;
             if matches!(result, UpdateResult::Applied { .. }) {
                 index_waiting(tx, &id, &waiting_for)?;
             }
@@ -278,7 +280,7 @@ impl Store {
 /// This partial operation rejects running session/recovery writes even when a
 /// caller has checked a fence. Future fenced operations must replace that check.
 fn apply_state_update(tx: &Transaction<'_>, update: StateUpdate) -> rusqlite::Result<UpdateResult> {
-    apply_state_update_inner(tx, update, None)
+    apply_state_update_inner(tx, update, None, None)
 }
 
 /// The one state-transition write both the owner's and the workflow's paths use: it reads the
@@ -288,15 +290,16 @@ pub(super) fn apply_state_update_inner(
     tx: &Transaction<'_>,
     update: StateUpdate,
     waiting: Option<&serde_json::Value>,
+    acting_persona: Option<&str>,
 ) -> rusqlite::Result<UpdateResult> {
-    let row: Option<(String, i64)> = tx
+    let row: Option<(String, i64, String, Option<String>)> = tx
         .query_row(
-            "SELECT state, revision FROM task WHERE id=?1",
+            "SELECT state, revision, creator_kind, creator_id FROM task WHERE id=?1",
             [&update.task_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?;
-    let Some((state, current)) = row else {
+    let Some((state, current, creator_kind, creator_id)) = row else {
         return Ok(UpdateResult::Missing);
     };
     let current =
@@ -313,12 +316,17 @@ pub(super) fn apply_state_update_inner(
     let Some(from) = parse_state(&state) else {
         return Err(rusqlite::Error::InvalidQuery);
     };
+    // A creator kind the schema allows but the domain has no variant for means the row is
+    // corrupt; refuse it rather than guess a creator the transition rules would read.
+    let Some(creator) = Creator::from_stored(&creator_kind, creator_id) else {
+        return Err(rusqlite::Error::InvalidQuery);
+    };
     if update.target == TaskState::Running
         || update.target == TaskState::Blocked
         || (update.target == TaskState::Waiting && waiting.is_none())
         || (from == TaskState::Running
             && matches!(update.actor, Actor::AssignedPersona | Actor::Recovery))
-        || !may_transition(update.actor, from, update.target)
+        || !may_transition_as(update.actor, from, update.target, &creator, acting_persona)
     {
         return Ok(UpdateResult::Refused);
     }

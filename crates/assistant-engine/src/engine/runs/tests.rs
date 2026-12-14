@@ -631,29 +631,18 @@ mod owner_done;
 mod tool;
 mod webhook;
 
-/// The invoice workflow plus a step that tries to close the task it just created.
-fn closing_workflow() -> Value {
-    json!({
-        "lang": 1, "kind": "workflow", "id": "tache-par-facture", "persona": "budget",
-        "mode": "parallel", "sensitivity": "private", "inputs": [],
-        "subscribe": [{"event": "demo.invoice@1"}], "limits": {"allowance_s": 60}, "outputs": {},
-        "steps": [
-            {"id": "invoice_task", "task": {"create": {
-                "assignee": "owner", "title": "event.payload.subject", "category": "factures",
-                "data": {"reference": "event.payload.reference"}
-            }}},
-            {"id": "close", "task": {"update": "invoice_task.task_id", "state": "'done'"}}
-        ]
-    })
-}
-
-// Given a workflow that creates an owner task and then asks to close it
+// Given a workflow that creates an owner task, finds it by its own category, then closes it
 // When the owner sends a sample invoice
-// Then the run fails at the close step, the task stays to do and keeps the revision it was
-//   created with, and the run's last node result names the refused transition
+// Then the run succeeds, the close names the found id, and the task is done at the revision the
+//   close wrote
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_update_the_domain_forbids_leaves_the_task_and_names_the_refusal() {
-    let home = demo_home(closing_workflow()).await;
+async fn a_workflow_closes_the_todo_task_it_created_and_found() {
+    let home = demo_home(steps_workflow(json!([
+        create_step("created", "closable-cat"),
+        {"id": "found", "task": {"find": {"category": "'closable-cat'", "state": "'todo'"}}},
+        {"id": "close", "task": {"update": "found.task_id", "state": "'done'"}}
+    ])))
+    .await;
     let engine = &home.engine;
     let submitted = engine
         .submit_demo_invoice(&invoice("F-2026-009", "EDF", 8200))
@@ -671,23 +660,21 @@ async fn a_task_update_the_domain_forbids_leaves_the_task_and_names_the_refusal(
     );
     let tasks = invoice_tasks(engine);
     assert_eq!(tasks.len(), 1);
-    assert_eq!(tasks[0].state, "todo");
-    let runs = invoice_runs(engine);
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].1, "failed");
+    assert_eq!(tasks[0].state, "done");
+    assert_eq!(invoice_runs(engine)[0].1, "succeeded");
+    let kept = engine
+        .store
+        .text_for_test("SELECT state || ':' || revision FROM task WHERE id LIKE 'run:%'")
+        .unwrap();
+    assert_eq!(kept, "done:1");
     let result = engine
         .store
         .text_for_test("SELECT result FROM node_result WHERE node_id='close'")
         .unwrap();
     assert!(
-        result.contains("task_transition_refused"),
-        "the failure names the refusal: {result}"
+        result.contains(&tasks[0].id),
+        "the close's result names the task it moved: {result}"
     );
-    let kept = engine
-        .store
-        .text_for_test("SELECT state || ':' || revision FROM task WHERE id LIKE 'run:%'")
-        .unwrap();
-    assert_eq!(kept, "todo:0");
 }
 
 /// A workflow of `steps` on the demonstration invoice event.

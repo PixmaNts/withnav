@@ -31,6 +31,24 @@ pub enum Creator {
     WorkflowFailure,
 }
 
+impl Creator {
+    /// The creator the store records as `creator_kind` and `creator_id`; `None` for a kind this
+    /// domain has no creator for, or for a kind that needs an id the row does not carry.
+    pub fn from_stored(kind: &str, id: Option<String>) -> Option<Self> {
+        Some(match kind {
+            "owner" => Self::Owner,
+            "persona" => Self::Persona(id?),
+            "workflow" => Self::Workflow {
+                linked_persona: id?,
+            },
+            "watchdog" => Self::Watchdog,
+            "effect_recovery" => Self::EffectRecovery,
+            "workflow_failure" => Self::WorkflowFailure,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskKind {
     Task,
@@ -160,6 +178,30 @@ pub fn may_transition(actor: Actor, from: TaskState, to: TaskState) -> bool {
     }
 }
 
+/// [`may_transition`], widened by the one move a workflow needs to close a task it opened itself:
+/// *todo* to *done*, and only when the task's creator is that same workflow acting for the
+/// persona it recorded at creation. A task the owner, a persona or another workflow created stays
+/// out of reach, and every other actor keeps [`may_transition`]'s answer. `acting_persona` is the
+/// persona the workflow is running for; `None` when the caller has none to compare.
+pub fn may_transition_as(
+    actor: Actor,
+    from: TaskState,
+    to: TaskState,
+    creator: &Creator,
+    acting_persona: Option<&str>,
+) -> bool {
+    if may_transition(actor, from, to) {
+        return true;
+    }
+    actor == Actor::Workflow
+        && from == TaskState::Todo
+        && to == TaskState::Done
+        && matches!(
+            (creator, acting_persona),
+            (Creator::Workflow { linked_persona }, Some(persona)) if linked_persona == persona
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,5 +312,114 @@ mod tests {
             TaskState::Todo,
             "coord"
         ));
+    }
+
+    #[test]
+    fn workflow_closes_only_the_todo_task_it_created_for_its_persona() {
+        let own = Creator::Workflow {
+            linked_persona: "budget".into(),
+        };
+        let other = Creator::Workflow {
+            linked_persona: "ops".into(),
+        };
+        // The plain matrix keeps `todo -> done` closed to a workflow; only the creator-aware
+        // form opens it, and only for the workflow that created the task for the persona it
+        // still runs for.
+        assert!(!may_transition(
+            Actor::Workflow,
+            TaskState::Todo,
+            TaskState::Done
+        ));
+        assert!(may_transition_as(
+            Actor::Workflow,
+            TaskState::Todo,
+            TaskState::Done,
+            &own,
+            Some("budget")
+        ));
+        // Another workflow, the owner, or a persona created this task: no move.
+        assert!(!may_transition_as(
+            Actor::Workflow,
+            TaskState::Todo,
+            TaskState::Done,
+            &other,
+            Some("budget")
+        ));
+        assert!(!may_transition_as(
+            Actor::Workflow,
+            TaskState::Todo,
+            TaskState::Done,
+            &Creator::Owner,
+            Some("budget")
+        ));
+        assert!(!may_transition_as(
+            Actor::Workflow,
+            TaskState::Todo,
+            TaskState::Done,
+            &Creator::Persona("budget".into()),
+            Some("budget")
+        ));
+        // No acting persona to compare, or a persona other than the creator's: no move.
+        assert!(!may_transition_as(
+            Actor::Workflow,
+            TaskState::Todo,
+            TaskState::Done,
+            &own,
+            None
+        ));
+        assert!(!may_transition_as(
+            Actor::Workflow,
+            TaskState::Todo,
+            TaskState::Done,
+            &own,
+            Some("ops")
+        ));
+        // The widening is one pair in one direction: a workflow gains no other move.
+        assert!(!may_transition_as(
+            Actor::Workflow,
+            TaskState::Done,
+            TaskState::Todo,
+            &own,
+            Some("budget")
+        ));
+        assert!(!may_transition_as(
+            Actor::Workflow,
+            TaskState::Blocked,
+            TaskState::Todo,
+            &own,
+            Some("budget")
+        ));
+        // `waiting -> done` is unchanged for a workflow, whether or not it created the task.
+        assert!(may_transition_as(
+            Actor::Workflow,
+            TaskState::Waiting,
+            TaskState::Done,
+            &Creator::Owner,
+            Some("budget")
+        ));
+        // No other actor gains the close: the widening is keyed on the workflow actor.
+        for actor in [
+            Actor::Owner,
+            Actor::Coordinator,
+            Actor::AssignedPersona,
+            Actor::Dispatcher,
+            Actor::Recovery,
+            Actor::Creator,
+            Actor::Persona,
+            Actor::System,
+            Actor::SuggestionExpiry,
+        ] {
+            assert_eq!(
+                may_transition_as(
+                    actor,
+                    TaskState::Todo,
+                    TaskState::Done,
+                    &own,
+                    Some("budget")
+                ),
+                may_transition(actor, TaskState::Todo, TaskState::Done),
+                "{actor:?} must not gain the todo-to-done close"
+            );
+        }
     }
 }

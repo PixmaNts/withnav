@@ -426,6 +426,29 @@ async fn only_the_owner_with_csrf_and_a_strict_body_reaches_the_transition() {
             "resume",
             json!({"preview_token": good, "acknowledge": PAUSE_ACK}).to_string(),
         ),
+        // Positional arrays, a non-object root, and fields given twice.
+        ("pause", json!([good, PAUSE_ACK]).to_string()),
+        ("pause", format!(" \n[\"{good}\", \"{PAUSE_ACK}\"]")),
+        ("pause", json!(good).to_string()),
+        ("pause", "null".to_owned()),
+        (
+            "pause",
+            format!(
+                r#"{{"preview_token":"{good}","preview_token":"{good}","acknowledge":"{PAUSE_ACK}"}}"#
+            ),
+        ),
+        (
+            "pause",
+            format!(
+                r#"{{"preview_token":"{good}","acknowledge":"{RESUME_ACK}","acknowledge":"{PAUSE_ACK}"}}"#
+            ),
+        ),
+        (
+            "pause",
+            format!(
+                r#"{{"preview_token":"{good}","acknowledge":"{PAUSE_ACK}","acknowledge":"{PAUSE_ACK}"}}"#
+            ),
+        ),
     ] {
         let response = host.confirm_body("relance", action, &body).await;
         assert_eq!(
@@ -456,7 +479,18 @@ async fn only_the_owner_with_csrf_and_a_strict_body_reaches_the_transition() {
         .await,
         "not_found"
     );
-    // HEAD and other methods are not mounted.
+    // HEAD and other methods are not mounted: axum would otherwise answer HEAD with the GET.
+    for (path, headers) in [
+        (get, vec![cookie]),
+        (pause, vec![cookie, csrf, ("origin", ORIGIN)]),
+        (
+            "/api/v1/workflows/relance/resume",
+            vec![cookie, csrf, ("origin", ORIGIN)],
+        ),
+    ] {
+        let response = host.send("HEAD", path, "", &headers).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "HEAD {path}");
+    }
     assert_eq!(
         code(
             host.send("PUT", pause, &request, &[cookie, csrf, ("origin", ORIGIN)])
@@ -788,4 +822,34 @@ async fn a_store_fault_answers_503_without_detail() {
     assert_eq!(write.status(), StatusCode::SERVICE_UNAVAILABLE);
     let write = text(write).await;
     assert!(!write.contains("workflow_pause_control"), "{write}");
+}
+
+// Given a synthetic home whose pause control is paused at a revision and watermark above 2^53
+// When the resume is previewed and confirmed
+// Then the preview carries them as exact decimal strings and the confirmation commits the next
+//   revision, exact too
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revisions_above_two_to_the_53_stay_exact_on_the_wire() {
+    let host = Host::new().await;
+    provision_and_approve(&host.engine).await;
+    let revision: i64 = (1 << 53) + 1;
+    let watermark: i64 = (1 << 53) + 3;
+    host.db()
+        .execute(
+            "INSERT INTO workflow_pause_control(workflow_id,paused,revision,admission_watermark)
+             VALUES ('relance',1,?1,?2)",
+            [revision, watermark],
+        )
+        .unwrap();
+    let preview = host.preview("resume").await;
+    assert_eq!(
+        preview["control"],
+        json!({"paused": true, "revision": "9007199254740993", "watermark": "9007199254740995"})
+    );
+    let applied = host.confirm("resume", &token(&preview)).await;
+    assert_eq!(applied.status(), StatusCode::OK);
+    assert_eq!(
+        body(applied).await,
+        json!({"revision": "9007199254740994", "paused": false})
+    );
 }

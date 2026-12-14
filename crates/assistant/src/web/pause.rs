@@ -92,6 +92,16 @@ pub(super) async fn resume(
     confirm(state, id, body, WorkflowPauseAction::Resume).await
 }
 
+/// The body's first JSON token opens an object. A derived struct otherwise also deserializes
+/// from a positional array (`["<token>", "<ack>"]`), which the contract does not accept; checked
+/// on the bytes rather than through `serde_json::Value`, whose map keeps one of two duplicate
+/// keys silently.
+fn json_object(body: &[u8]) -> bool {
+    body.iter()
+        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+        == Some(&b'{')
+}
+
 /// `{"preview_token", "acknowledge"}` with the endpoint's acknowledgement: `200
 /// {"revision","paused"}` once committed; `400 malformed` for any other body; `404`; `409
 /// already_paused`, `not_paused` or `preview_changed` with nothing written (read the preview
@@ -108,6 +118,10 @@ async fn confirm(
     let Ok(body) = body else {
         return problem::malformed();
     };
+    if !json_object(&body) {
+        return problem::malformed();
+    }
+    // A derived struct also rejects a field given twice.
     let Ok(WorkflowPauseRequest {
         preview_token,
         acknowledge,

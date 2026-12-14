@@ -309,12 +309,13 @@ async fn a_missed_occurrence_follows_the_chosen_policy() {
         ]
     );
     assert!(occurrences(&engine, "skip").is_empty());
-    engine.wake_due_crons().await.unwrap();
-    assert!(
-        occurrences(&engine, "skip").is_empty(),
-        "skipped stays skipped"
-    );
+    assert_eq!(runs_of(&engine, "once").len(), 1);
+    assert_eq!(runs_of(&engine, "all").len(), 3);
+    assert!(runs_of(&engine, "skip").is_empty());
+    engine.close();
 
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
     clock.advance(Duration::from_secs(3 * 60));
     engine.wake_due_crons().await.unwrap();
     assert_eq!(
@@ -330,6 +331,41 @@ async fn a_missed_occurrence_follows_the_chosen_policy() {
         ),
         "7"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_durable_skip_is_not_an_event_or_run_even_if_the_clock_moves_back() {
+    let (dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    approved(
+        &engine,
+        &cron_workflow("skip", "*/5 * * * *", "UTC", Some("skip")),
+    )
+    .await;
+    engine.close();
+    clock.advance(Duration::from_secs(18 * 60));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    engine.close();
+
+    // At 09:16 the old 09:15 occurrence looks on time unless the skipped window survived.
+    let clock = ControlledClock::new(at("2026-12-09T09:16:00Z"));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert!(occurrences(&engine, "skip").is_empty());
+    assert!(runs_of(&engine, "skip").is_empty());
+    let view = cron_of(&engine, "skip");
+    assert_eq!(
+        (view.last, view.last_run_id, view.last_run_state),
+        (None, None, None)
+    );
+    engine
+        .store
+        .execute_batch_for_test("UPDATE persona SET state='paused' WHERE id='budget'".into())
+        .await;
+    assert_eq!(cron_of(&engine, "skip").waiting, 0);
+    clock.advance(Duration::from_secs(4 * 60));
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(cron_of(&engine, "skip").waiting, 1);
 }
 
 // Given a workflow every five minutes that takes every missed occurrence, its engine closed

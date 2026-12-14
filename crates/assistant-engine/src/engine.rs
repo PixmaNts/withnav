@@ -576,6 +576,7 @@ fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> 
     let since_ms = [
         row.cron_activated_ms,
         last.map(|last| last.unix_timestamp() * 1_000),
+        row.cron_skipped_through_ms,
     ]
     .into_iter()
     .flatten()

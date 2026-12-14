@@ -6,9 +6,8 @@
 //!
 //! What a scan admits for one schedule is [`assistant_core::time::cron::Cron::due`]: the
 //! occurrences after the last one handled. That last one is the greatest of the version's
-//! receipts (the ids of the events already admitted), else the approval of the version, so a
-//! restart recomputes what it missed from the database alone; within one process it is also the
-//! cutoff of the previous scan, which lets `skip` stay skipped without storing anything. While
+//! receipts (the ids of the events already admitted), the approval of the version, and the
+//! private skipped-window cursor. Within one process it also includes the previous scan. While
 //! the workflow is not enabled at the version that names the occurrences, or its persona is
 //! paused, nothing is admitted and nothing is forgotten: they are admitted, by the workflow's
 //! catch-up policy, once that changes. The occurrence's id is the receipt, so a second worker,
@@ -18,6 +17,7 @@ use std::time::Duration;
 
 use assistant_api::input::Admission;
 use assistant_core::time::cron::{Schedule, occurrence_text, policy_name};
+use assistant_core::time::schedule::CatchUp;
 use serde_json::Value;
 use time::OffsetDateTime;
 
@@ -75,11 +75,16 @@ impl Engine {
             .unwrap_or_else(|e| e.into_inner())
             .get(&key)
             .copied();
-        [pending.activated_ms, receipt, remembered]
-            .into_iter()
-            .flatten()
-            .max()
-            .unwrap_or(cutoff)
+        [
+            pending.activated_ms,
+            receipt,
+            pending.skipped_through_ms,
+            remembered,
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(cutoff)
     }
 
     fn cron_handled_until(&self, pending: &PendingCron, cutoff: i64) {
@@ -121,7 +126,7 @@ impl Engine {
             };
             if due.missed > 1 {
                 let policy = policy_name(schedule.catch_up);
-                if due.overflow {
+                if due.overflow && schedule.catch_up != CatchUp::Skip {
                     tracing::warn!(
                         workflow = %pending.workflow,
                         version = pending.version,
@@ -141,6 +146,12 @@ impl Engine {
                 }
             }
             let mut taken = true;
+            if schedule.catch_up == CatchUp::Skip && due.missed != 0 && due.runs.is_empty() {
+                taken = self
+                    .store
+                    .skip_cron_window(pending.workflow.clone(), pending.version, cutoff)
+                    .await?;
+            }
             for occurrence in due.runs {
                 let Some(due_ms) = ms_of(occurrence) else {
                     taken = false;

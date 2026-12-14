@@ -13,8 +13,7 @@
 //! the admission's uniqueness keeps: the same occurrence of the same version is never admitted
 //! twice, whoever wakes for it, however late, and across a restart. The event carries no data;
 //! its time (`now` in the workflow's expressions) is the occurrence itself, never the time it
-//! was caught up at. What was missed while the host was off is read back from the last such
-//! receipt, so nothing else is stored.
+//! was caught up at. Skipped windows have no receipt and are tracked separately by the worker.
 
 use assistant_core::time::cron::{Cron, Schedule, occurrence_text};
 use serde_json::{Value, json};

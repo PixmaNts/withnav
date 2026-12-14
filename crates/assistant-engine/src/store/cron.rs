@@ -2,9 +2,7 @@
 //! the approved workflows that wait for their occurrences, and the admission of one occurrence
 //! for the one workflow version that names it, through the real admission transaction.
 //!
-//! Nothing here keeps a schedule's progress: the last occurrence a version admitted is the
-//! greatest of its event ids, which sort by instant, and the version's activation is the
-//! approving card's application time. What was missed is what lies between them and now.
+//! An admitted occurrence has an event receipt; a skipped window has only a private cursor.
 #![allow(clippy::disallowed_macros)]
 
 use std::sync::{Arc, Mutex};
@@ -31,6 +29,20 @@ pub(crate) struct PendingCron {
     pub(crate) activated_ms: Option<i64>,
     /// The id of the last occurrence admitted for this version.
     pub(crate) last_event: Option<String>,
+    /// The cutoff of the last scan that skipped a window without admitting an occurrence.
+    pub(crate) skipped_through_ms: Option<i64>,
+}
+
+fn takes_cron(tx: &Transaction<'_>, workflow: &str, version: i64) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow w
+           JOIN subscription s ON s.workflow_id=w.id AND s.kind=?2 AND s.kind_version=?3
+           LEFT JOIN persona p ON p.id=w.persona_id
+         WHERE w.id=?1 AND w.state='enabled' AND w.active_version=?4
+           AND (p.state IS NULL OR p.state<>'paused'))",
+        params![workflow, KIND, KIND_VERSION, version],
+        |r| r.get(0),
+    )
 }
 
 /// Admits one occurrence of `workflow`'s version `version`, for that workflow alone, never
@@ -61,15 +73,7 @@ impl Policy for CronPolicy {
         _: &str,
         _: &ParsedEvent,
     ) -> rusqlite::Result<Vec<String>> {
-        let takes: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM workflow w
-               JOIN subscription s ON s.workflow_id=w.id AND s.kind=?2 AND s.kind_version=?3
-               LEFT JOIN persona p ON p.id=w.persona_id
-             WHERE w.id=?1 AND w.state='enabled' AND w.active_version=?4
-               AND (p.state IS NULL OR p.state<>'paused'))",
-            params![self.workflow, KIND, KIND_VERSION, self.version],
-            |r| r.get(0),
-        )?;
+        let takes = takes_cron(tx, &self.workflow, self.version)?;
         Ok(if takes {
             Vec::new()
         } else {
@@ -123,10 +127,13 @@ impl Store {
                     (SELECT MAX(e.event_id) FROM event e WHERE e.source_id=?3
                        AND e.event_id > 'cron:' || w.id || ':' || w.active_version || ':'
                        AND e.event_id < 'cron:' || w.id || ':' || w.active_version || ';'
-                       AND length(e.event_id) = length('cron:' || w.id || ':' || w.active_version || ':') + 20)
+                       AND length(e.event_id) = length('cron:' || w.id || ':' || w.active_version || ':') + 20),
+                    CAST(k.value AS INTEGER)
                  FROM workflow w
                  JOIN subscription s ON s.workflow_id=w.id AND s.kind=?1 AND s.kind_version=?2
                  JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
+                 LEFT JOIN kv_entry k ON k.owner_kind='cron.skip' AND k.owner_id=w.id
+                    AND k.key=CAST(w.active_version AS TEXT)
                  ORDER BY w.id",
             )?
             .query_map(params![KIND, KIND_VERSION, SOURCE], |r| {
@@ -136,10 +143,36 @@ impl Store {
                     definition: r.get(2)?,
                     activated_ms: r.get(3)?,
                     last_event: r.get(4)?,
+                    skipped_through_ms: r.get(5)?,
                 })
             })?
             .collect()
         })
+    }
+
+    /// Records a skipped window, only if the schedule still takes occurrences.
+    pub(crate) async fn skip_cron_window(
+        &self,
+        workflow: String,
+        version: i64,
+        cutoff: i64,
+    ) -> Result<bool, StoreError> {
+        self.write(move |tx| {
+            if !takes_cron(tx, &workflow, version)? {
+                return Ok(false);
+            }
+            let value = cutoff.to_string();
+            tx.execute(
+                "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
+                 VALUES ('cron.skip',?1,?2,length(?3),?3)
+                 ON CONFLICT(owner_kind,owner_id,key) DO UPDATE
+                 SET size=excluded.size, value=excluded.value
+                 WHERE CAST(excluded.value AS INTEGER) > CAST(kv_entry.value AS INTEGER)",
+                params![workflow, version.to_string(), value],
+            )?;
+            Ok(true)
+        })
+        .await
     }
 
     /// Admits `occurrence` of `workflow`'s version `version`, due at `due_ms`: one

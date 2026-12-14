@@ -115,6 +115,10 @@ function PausePanel({ id, onSignedOut, sourceKey }: { id: string; onSignedOut: (
   const alive = useRef(true)
   const reread = useRef<HTMLButtonElement>(null)
   const sequence = useRef(0)
+  // Each owner gesture or confirmation outcome takes the next turn; a note is written only by the latest turn, so an
+  // older success arriving late can never replace a newer warning (an unknown outcome above all).
+  const noteTurn = useRef(0)
+  const claimNote = () => ++noteTurn.current
   const reload = useCallback(async (quiet = false): Promise<PausePreview | null | undefined> => {
     const mine = ++sequence.current
     if (!quiet) setRead({ status: "loading" })
@@ -138,14 +142,14 @@ function PausePanel({ id, onSignedOut, sourceKey }: { id: string; onSignedOut: (
   useEffect(() => {
     const before = seenSource.current
     seenSource.current = sourceKey
-    // The first source read is not a change; a later different one is.
-    if (before === undefined || sourceKey === undefined || before === sourceKey || sending.current) return
-    void reload(true)
+    if (before === sourceKey || sending.current) return
+    // Not quiet: until the new preview arrives the source state is unknown, never the old one presumed.
+    void reload()
   }, [sourceKey, reload])
 
   const openDialog = (action: PauseAction) => {
     if (sending.current) return
-    setNote(null); setDialogNotice(null)
+    claimNote(); setNote(null); setDialogNotice(null)
     dialogOpen.current = true
     setDialog(action)
   }
@@ -158,6 +162,7 @@ function PausePanel({ id, onSignedOut, sourceKey }: { id: string; onSignedOut: (
   const submit = async (preview: PausePreview) => {
     if (sending.current) return
     sending.current = true
+    claimNote()
     setBusy(true); setDialogNotice(null); setNote(null)
     let applied: Applied | null = null
     let failure: unknown = null
@@ -169,8 +174,9 @@ function PausePanel({ id, onSignedOut, sourceKey }: { id: string; onSignedOut: (
     if (applied) {
       dialogOpen.current = false
       setDialog(null)
+      const turn = claimNote()
       const after = await reload(true)
-      if (!alive.current) return
+      if (!alive.current || turn !== noteTurn.current) return
       const words = applied.paused ? "Pause enregistrée" : "Reprise enregistrée"
       setNote(after === undefined
         ? { kind: "unread", text: `${words} (révision ${applied.revision}), mais l’état actuel n’a pas pu être relu. Relisez avant toute autre action.` }
@@ -182,6 +188,7 @@ function PausePanel({ id, onSignedOut, sourceKey }: { id: string; onSignedOut: (
     // The dialog, when still open, reads its preview again; otherwise the panel does and keeps the notice.
     // The panel keeps the notice whatever the dialog does next: a native close may come after this answer and would
     // otherwise take the only copy with it.
+    claimNote()
     setNote(notice)
     if (dialogOpen.current) setDialogNotice(notice)
     else void reload(true)
@@ -199,7 +206,10 @@ function PausePanel({ id, onSignedOut, sourceKey }: { id: string; onSignedOut: (
         {state === "active" && <Pill icon={<PlayIcon aria-hidden />}>Workflow pas en pause</Pill>}
       </div>
       {read.status === "loading" ? <p className="m-0 text-muted-foreground">Lecture de l’état de pause…</p>
-        : read.status === "error" ? <p className="m-0 text-destructive">État de pause illisible : {read.error}. Aucune action n’est proposée.</p>
+        : read.status === "error" ? <>
+          <p className="m-0 text-destructive">État de pause illisible : {read.error}. Aucune action n’est proposée.</p>
+          <p data-pause-source="unknown" className="m-0 text-warn">Source webhook : état inconnu tant que l’aperçu n’a pas pu être relu.</p>
+        </>
           : read.status === "missing" ? <p className="m-0 text-muted-foreground">Ce moteur ne connaît pas ce workflow : aucune pause possible.</p>
             : !readable ? <p data-pause-unreadable className="m-0 text-destructive">Le moteur signale une condition que cette page ne sait pas lire ({preview!.unknown.join(", ")}) : aucune action n’est proposée.</p>
               : <>
@@ -215,7 +225,7 @@ function PausePanel({ id, onSignedOut, sourceKey }: { id: string; onSignedOut: (
           disabled={busy} onClick={() => openDialog(preview.action)}>
           {preview.action === "pause" ? <><PauseIcon aria-hidden />Mettre en pause…</> : <><PlayIcon aria-hidden />Reprendre…</>}
         </Button>}
-        <Button ref={reread} size="sm" variant="ghost" data-action="pause-reread" disabled={read.status === "loading" || busy} onClick={() => { setNote(null); void reload() }}>
+        <Button ref={reread} size="sm" variant="ghost" data-action="pause-reread" disabled={read.status === "loading" || busy} onClick={() => { claimNote(); setNote(null); void reload() }}>
           <ArrowClockwiseIcon aria-hidden />Relire
         </Button>
       </div>

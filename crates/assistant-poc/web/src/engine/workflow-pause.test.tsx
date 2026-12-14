@@ -580,3 +580,104 @@ describe("review follow-ups", () => {
     vi.restoreAllMocks()
   })
 })
+
+describe("late answers and source stops", () => {
+  const pausedPreview = preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null })
+
+  it("an older success whose re-read returns late never replaces a newer unknown outcome", async () => {
+    const lateRead = deferred()
+    let holdNext = false
+    let paused = false
+    route = (c) => {
+      if (c.method === "POST" && c.path.endsWith("/pause")) { paused = true; holdNext = true; return json({ revision: "1", paused: true }) }
+      if (c.method === "POST" && c.path.endsWith("/resume")) throw new TypeError("network")
+      if (c.path === `/api/v1/workflows/${ENC}/pause?action=pause`) {
+        if (holdNext) { holdNext = false; return lateRead.promise }
+        return json(paused ? pausedPreview : preview("pause"))
+      }
+      if (c.path === `/api/v1/workflows/${ENC}/pause?action=resume`) return json(preview("resume"))
+      return new Response(null, { status: 404 })
+    }
+    await mount()
+    // 1. The pause succeeds; its re-read is held.
+    await open("pause")
+    await acknowledgeAndConfirm()
+    expect(dialog()).toBeNull()
+    expect(q('[data-pause-notice="done"]')).toBeNull()
+    // 2. A newer manual re-read shows the paused workflow.
+    fireEvent.click(q('[data-action="pause-reread"]')!)
+    await settle()
+    expect(panel().dataset.pauseState).toBe("paused")
+    // 3. The resume's answer is lost.
+    await open("resume")
+    await acknowledgeAndConfirm()
+    expect(q('[data-pause-notice="unknown"]')).toBeTruthy()
+    fireEvent.click(q('[data-action="pause-cancel"]')!)
+    await settle()
+    // 4. The first re-read finally answers.
+    const before = calls.length
+    await act(async () => { lateRead.resolve(json(pausedPreview)) })
+    await settle()
+    expect(panel().querySelector('[data-pause-notice="unknown"]')!.textContent).toContain("on ne sait pas si l’action a été appliquée")
+    expect(document.body.textContent).not.toContain("Pause enregistrée")
+    expect(posts()).toHaveLength(2)
+    expect(calls.slice(before).every((c) => c.method === "GET")).toBe(true)
+  })
+
+  function page(stopped: () => boolean, sourceRead: () => Response, previewRead: () => Response) {
+    vi.spyOn(window, "confirm").mockReturnValue(true)
+    window.location.hash = `#workflows/${ENC}`
+    const detail = { ...webhookOnly, outputs: [], graph: { nodes: [{ id: "event", kind: "trigger", label: "webhook.wake@1" }], edges: [] } }
+    let first = true
+    route = (c) => {
+      if (c.path.startsWith("/api/v1/workflows?")) return json({ items: [webhookOnly], watermark: 0 })
+      if (c.path === `/api/v1/workflows/${ENC}`) return json(detail)
+      if (c.path === "/api/v1/sources/webhook/stop") { sourceStop(); return new Response(null, { status: 204 }) }
+      if (c.path === "/api/v1/sources/webhook") {
+        if (first) { first = false; return json({ status: "accepting", configured: true, listener_eligible: true, accepting: true,
+          webhook: { source: "webhook", kind: "webhook.wake@1", generation: 1, workflow: ID, state: "active", approved: true } }) }
+        return sourceRead()
+      }
+      if (c.path === `/api/v1/workflows/${ENC}/pause?action=pause`) return stopped() ? previewRead() : json(preview("pause"))
+      if (c.path.startsWith("/api/v1/runs?")) return json({ items: [], watermark: 0 })
+      return new Response(null, { status: 404 })
+    }
+    let sourceStop = () => {}
+    return { onStop: (f: () => void) => { sourceStop = f } }
+  }
+
+  it("after a stop whose status re-read fails, the panel reads its preview again and shows the source stopped", async () => {
+    let stopped = false
+    const p = page(() => stopped, () => new Response(null, { status: 503 }),
+      () => json(preview("pause", { source: { state: "stopped", generation: "1", target_matches: true, approved: true }, warnings: [{ code: "source_stopped", runs: null }] })))
+    p.onStop(() => { stopped = true })
+    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    await settle(); await settle()
+    expect(q("[data-pause-source]")!.dataset.pauseSource).toBe("active")
+    fireEvent.click(q('[data-action="webhook-stop"]')!)
+    await settle(); await settle(); await settle()
+    expect(q('[data-section="webhook-source"]')!.textContent).toContain("Statut indisponible")
+    expect(q("[data-pause-source]")!.dataset.pauseSource).toBe("stopped")
+    window.location.hash = ""
+    vi.restoreAllMocks()
+  })
+
+  it("after a stop, a failed preview re-read says the source is unknown, never active", async () => {
+    let stopped = false
+    const p = page(() => stopped, () => new Response(null, { status: 503 }), () => new Response(null, { status: 503 }))
+    p.onStop(() => { stopped = true })
+    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    await settle(); await settle()
+    fireEvent.click(q('[data-action="webhook-stop"]')!)
+    await settle(); await settle(); await settle()
+    expect(panel().dataset.pauseState).toBe("error")
+    expect(q("[data-pause-source]")!.dataset.pauseSource).toBe("unknown")
+    expect(panel().textContent).not.toContain("configurée active")
+    expect(q('[data-action="pause-open"]')).toBeNull()
+    const reads = calls.filter((c) => c.path.includes("/pause?")).length
+    await settle(); await settle()
+    expect(calls.filter((c) => c.path.includes("/pause?")).length).toBe(reads)
+    window.location.hash = ""
+    vi.restoreAllMocks()
+  })
+})

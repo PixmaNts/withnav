@@ -66,7 +66,10 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
   const [webhook, readWebhook] = useRead(getWebhookStatus, onSignedOut)
   const all = load.status === "ready" ? load.data : []
   const selected = id || (all.find((w) => w.state === "enabled") ?? all[0])?.id
-  const sourceKey = webhook.status === "ready" ? `${webhook.data.status}:${webhook.data.accepting}:${webhook.data.webhook?.generation ?? ""}:${webhook.data.webhook?.state ?? ""}` : undefined
+  // Bumped once the owner's stop of the source has answered, whatever the status re-read then says (it may fail): the
+  // pause panel reads its own preview again rather than keep showing the source as it was. No polling.
+  const [sourceTurn, setSourceTurn] = useState(0)
+  const sourceKey = String(sourceTurn)
   const container = useRef<HTMLDivElement>(null)
   const [wide, setWide] = useState(true)
   useLayoutEffect(() => {
@@ -83,7 +86,7 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
     <div className="wf-shell" data-screen="workflows">
       <div ref={container} className="wf-layout">
         <div className="wf-rail">
-          <WebhookSourceStatus load={webhook} retry={() => void readWebhook(true)} onSignedOut={onSignedOut} />
+          <WebhookSourceStatus load={webhook} retry={() => void readWebhook(true)} onSignedOut={onSignedOut} onStopAnswered={() => setSourceTurn((n) => n + 1)} />
           {wide ? <WorkflowList load={load} retry={retry} cards={cards} selected={selected} /> : <details className="wf-roster-narrow" open={!selected}>
             <summary>Workflows{all.length > 0 && <span className="ml-2 num text-muted-foreground">{all.length}</span>}</summary>
             <WorkflowList load={load} retry={retry} cards={cards} selected={selected} onNavigate={(e) => { e.currentTarget.closest("details")?.removeAttribute("open") }} />
@@ -114,18 +117,18 @@ const WEBHOOK_STATE: Record<string, string> = {
   accepting: "La source accepte les événements.",
 }
 
-function WebhookSourceStatus({ load, retry, onSignedOut }: { load: Load<WebhookStatus>; retry: () => void; onSignedOut: () => void }) {
+function WebhookSourceStatus({ load, retry, onSignedOut, onStopAnswered }: { load: Load<WebhookStatus>; retry: () => void; onSignedOut: () => void; onStopAnswered: () => void }) {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState("")
   const source = load.status === "ready" ? load.data.webhook : undefined
   const stop = async () => {
     if (!source || !window.confirm("Arrêter cette source webhook ? Les exécutions déjà admises pourront se terminer.")) return
     setBusy(true); setNote("")
-    try { await stopWebhook(source.generation); setNote("Source arrêtée."); retry() }
+    try { await stopWebhook(source.generation); setNote("Source arrêtée."); retry(); onStopAnswered() }
     catch (error) {
       if (error instanceof EngineError && error.status === 401) { onSignedOut(); return }
       setNote(`Arrêt non confirmé : ${describe(error)}. Relisez le statut avant de réessayer.`)
-      retry()
+      retry(); onStopAnswered()
     } finally { setBusy(false) }
   }
   return <section data-section="webhook-source" aria-label="Source webhook" className="mx-2 mb-3 flex flex-col gap-2 rounded-xl border bg-card p-3">

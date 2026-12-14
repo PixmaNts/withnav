@@ -8,3 +8,15 @@ publish = false
 
 [dependencies]
 assistant-api = { path = "../assistant-api" }
+# Monty 1.7.0 is the pinned N1 interpreter (see docs/adr/0021). It brings her own
+# copy of the Python standard library subset and no C dependency.
+monty = "1.7.0"
+# Monty's allocator: turns `ResourceLimits::max_memory` into a real ceiling and a
+# refusal from the kernel into `OOM_EXIT_CODE` instead of an indistinguishable abort.
+monty-alloc = { version = "1.7.0", features = ["exit-code"] }
+monty-types = "1.7.0"
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"

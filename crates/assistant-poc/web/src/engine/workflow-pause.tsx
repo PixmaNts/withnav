@@ -66,14 +66,18 @@ const BLOCKER: Record<string, (n: number | null, limit: number) => string> = {
 const CLASS: Record<string, string> = { legacy_held: "Retenue sans version", queued: "En file", started: "Démarrée" }
 
 /** The workflow's pause control, for a workflow woken by the webhook source alone; nothing for any other trigger. */
-export function WorkflowPause({ workflow, onSignedOut }: { workflow: WorkflowItem; onSignedOut: () => void }) {
+/**
+ * `sourceKey` changes when the page reads a different webhook source state (for example after the owner stops it):
+ * the panel then reads its preview again instead of keeping a stale snapshot. No polling.
+ */
+export function WorkflowPause({ workflow, onSignedOut, sourceKey }: { workflow: WorkflowItem; onSignedOut: () => void; sourceKey?: string }) {
   const eligibility = pauseEligibility(workflow)
   if (eligibility === "none") return null
   if (eligibility === "mixed") return <section data-section="workflow-pause" data-pause-state="unavailable" aria-label="Pause des webhooks" className="wf-pause">
     <h2 className="wf-cap !p-0">Pause des webhooks</h2>
     <p className="m-0 text-muted-foreground">Indisponible : ce workflow a d’autres déclencheurs que la source webhook.</p>
   </section>
-  return <PausePanel id={workflow.id} onSignedOut={onSignedOut} />
+  return <PausePanel id={workflow.id} onSignedOut={onSignedOut} sourceKey={sourceKey} />
 }
 
 type Notice = { kind: "stale" | "unknown" | "refused"; text: string }
@@ -94,10 +98,11 @@ function sourceState(p: PausePreview): { key: string; text: string } {
   if (p.source.state === "stopped") return { key: "stopped", text: "Source webhook arrêtée : aucun nouvel événement n’est admis. Reprendre le workflow ne la rouvre pas." }
   if (!p.source.target_matches || !p.source.approved || p.warnings.some((w) => w.code === "source_not_bound"))
     return { key: "not_bound", text: "Source webhook non liée à la version active de ce workflow : aucun nouvel événement ne lui arrive." }
-  return { key: "active", text: "Source webhook active : elle admet de nouveaux événements pour ce workflow." }
+  // Configured active and bound does not prove events get in: the listener may be ineligible or the host down.
+  return { key: "active", text: "Source webhook configurée active pour ce workflow. La réception effective dépend du service et de son état courant (voir « Source webhook »)." }
 }
 
-function PausePanel({ id, onSignedOut }: { id: string; onSignedOut: () => void }) {
+function PausePanel({ id, onSignedOut, sourceKey }: { id: string; onSignedOut: () => void; sourceKey?: string }) {
   const [read, setRead] = useState<Read>({ status: "loading" })
   const [note, setNote] = useState<{ kind: string; text: string } | null>(null)
   const [dialog, setDialog] = useState<PauseAction | null>(null)
@@ -129,6 +134,14 @@ function PausePanel({ id, onSignedOut }: { id: string; onSignedOut: () => void }
     void reload()
     return () => { sequence.current += 1; alive.current = false }
   }, [reload])
+  const seenSource = useRef(sourceKey)
+  useEffect(() => {
+    const before = seenSource.current
+    seenSource.current = sourceKey
+    // The first source read is not a change; a later different one is.
+    if (before === undefined || sourceKey === undefined || before === sourceKey || sending.current) return
+    void reload(true)
+  }, [sourceKey, reload])
 
   const openDialog = (action: PauseAction) => {
     if (sending.current) return
@@ -167,8 +180,11 @@ function PausePanel({ id, onSignedOut }: { id: string; onSignedOut: () => void }
     }
     const notice = noticeFor(failure)
     // The dialog, when still open, reads its preview again; otherwise the panel does and keeps the notice.
+    // The panel keeps the notice whatever the dialog does next: a native close may come after this answer and would
+    // otherwise take the only copy with it.
+    setNote(notice)
     if (dialogOpen.current) setDialogNotice(notice)
-    else { setNote(notice); void reload(true) }
+    else void reload(true)
   }
 
   const preview = read.status === "ready" ? read.preview : undefined

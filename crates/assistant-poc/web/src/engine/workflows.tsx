@@ -66,6 +66,7 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
   const [webhook, readWebhook] = useRead(getWebhookStatus, onSignedOut)
   const all = load.status === "ready" ? load.data : []
   const selected = id || (all.find((w) => w.state === "enabled") ?? all[0])?.id
+  const sourceKey = webhook.status === "ready" ? `${webhook.data.status}:${webhook.data.accepting}:${webhook.data.webhook?.generation ?? ""}:${webhook.data.webhook?.state ?? ""}` : undefined
   const container = useRef<HTMLDivElement>(null)
   const [wide, setWide] = useState(true)
   useLayoutEffect(() => {
@@ -88,7 +89,7 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
             <WorkflowList load={load} retry={retry} cards={cards} selected={selected} onNavigate={(e) => { e.currentTarget.closest("details")?.removeAttribute("open") }} />
           </details>}
         </div>
-        {selected ? <WorkflowPage key={selected} id={selected} wide={wide} onSignedOut={onSignedOut} /> : (
+        {selected ? <WorkflowPage key={selected} id={selected} wide={wide} onSignedOut={onSignedOut} sourceKey={sourceKey} /> : (
           <section className="wf-empty">
             <h1 className="font-heading text-title font-semibold">Workflows</h1>
             {load.status === "loading" ? <Loading rows={2} label="Lecture des workflows" />
@@ -257,7 +258,7 @@ const INITIAL_ZOOM = 0.85
 const runLabel = (run: RunItem) => `${RUN_STATE[run.state] ?? run.state}${run.occurred_at ? ` · ${dateFr(run.occurred_at)}` : ` · ${run.id}`}`
 const unavailable = (w: WorkflowDetail) => w.active_version === undefined ? "Aucune version active : rien à lire." : "La définition de la version active est illisible : rien à montrer."
 
-function WorkflowPage({ id, wide, onSignedOut }: { id: string; wide: boolean; onSignedOut: () => void }) {
+function WorkflowPage({ id, wide, onSignedOut, sourceKey }: { id: string; wide: boolean; onSignedOut: () => void; sourceKey?: string }) {
   const loadOne = useCallback(() => getWorkflow(id), [id])
   const [load, read] = useRead(loadOne, onSignedOut)
   useEffect(() => { document.getElementById("contenu")?.scrollTo?.({ top: 0 }) }, [id])
@@ -265,10 +266,10 @@ function WorkflowPage({ id, wide, onSignedOut }: { id: string; wide: boolean; on
   if (load.status === "error") return <section className="wf-empty"><Failed error={load.error} retry={() => void read()} /></section>
   if (!load.data) return <section className="wf-empty"><p role="alert" className="m-0">Le moteur n’a pas de workflow « {id} ».</p></section>
   const layoutKey = positionKey(id, load.data.active_version, load.data.definition_hash)
-  return <WorkflowStudio key={layoutKey ?? id} workflow={load.data} layoutKey={layoutKey} wide={wide} onSignedOut={onSignedOut} refresh={() => void read(true)} />
+  return <WorkflowStudio key={layoutKey ?? id} workflow={load.data} layoutKey={layoutKey} wide={wide} onSignedOut={onSignedOut} sourceKey={sourceKey} refresh={() => void read(true)} />
 }
 
-function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: { workflow: WorkflowDetail; layoutKey: string | null; wide: boolean; onSignedOut: () => void; refresh: () => void }) {
+function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, refresh }: { workflow: WorkflowDetail; layoutKey: string | null; wide: boolean; onSignedOut: () => void; sourceKey?: string; refresh: () => void }) {
   const [view, setView] = useState<Tab>()
   const tab = view ?? (wide ? "canvas" : "steps")
   const [zoom, setZoom] = useState(INITIAL_ZOOM)
@@ -424,7 +425,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
       <aside ref={inspector} aria-label="Inspecteur du workflow" tabIndex={-1} className="wf-inspector" data-section="workflow-inspector">
         <Inspector workflow={w} definition={definition} persona={persona} steps={steps} places={places} selected={selected} onSelect={selectNode}
           clear={clearSelection} trace={trace} run={run} latestRun={latestRun} onShowRun={showRun} />
-        <WorkflowPause workflow={w} onSignedOut={onSignedOut} />
+        <WorkflowPause workflow={w} onSignedOut={onSignedOut} sourceKey={sourceKey} />
         {invoices && <div className="wf-invoice"><InvoiceForm workflow={w.id} onSent={() => { refresh(); void readHistory(true); if (runId) void readRun(true) }} onSignedOut={onSignedOut} /></div>}
       </aside>
     </>

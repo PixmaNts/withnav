@@ -83,7 +83,8 @@ export function parsePausePreview(body: unknown, action: PauseAction, id: string
   const limit = body.limit as number
   const runs: PauseRun[] = []
   // The server's 64-bit integers arrive as decimal text and stay text: never through Number, which rounds above 2^53.
-  // A run's version is not tied to its class here: the engine reads it from a nullable column for every state.
+  // A legacy held run has no version (held before any pause); a queued or started one runs on its pinned version.
+  // Either the other way round is a snapshot this page cannot explain, whatever the counts say.
   const listed = { legacy_held: 0, queued: 0, started: 0, cancel_requested: 0 }
   const ids = new Set<string>()
   for (const r of body.runs) {
@@ -91,6 +92,7 @@ export function parsePausePreview(body: unknown, action: PauseAction, id: string
       || !(r.version === null || (typeof r.version === "string" && INTEGER.test(r.version)))
       || !(r.class === "legacy_held" || r.class === "queued" || r.class === "started") || typeof r.cancel_requested !== "boolean"
       || typeof r.claim_generation !== "string" || !INTEGER.test(r.claim_generation)) return null
+    if ((r.class === "legacy_held") !== (r.version === null)) return null
     if (ids.has(r.id)) return null
     ids.add(r.id)
     listed[r.class] += 1

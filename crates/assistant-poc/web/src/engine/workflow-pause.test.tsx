@@ -489,9 +489,9 @@ describe("a complete list must agree with its counts", () => {
   const paused = preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null })
   const counts = { total: 2, legacy_held: 0, queued: 2, started: 0, cancel_requested: 0 }
 
-  it("accepts what the engine emits: a held run with a version, a queued one without, 64-bit sequences kept as text", () => {
+  it("accepts what the engine emits: held without version, queued and started on one, 64-bit sequences kept as text", () => {
     const body = preview("resume", { counts: { total: 3, legacy_held: 1, queued: 1, started: 1, cancel_requested: 1 },
-      runs: [run(1, "legacy_held", "3"), { ...run(2, "queued", null), sequence: "9223372036854775807" }, { ...run(3, "started", "1"), cancel_requested: true, claim_generation: "4" }] })
+      runs: [run(1, "legacy_held", null), { ...run(2, "queued", "1"), sequence: "9223372036854775807" }, { ...run(3, "started", "1"), cancel_requested: true, claim_generation: "4" }] })
     const parsed = parsePausePreview(body, "resume", ID)!
     expect(parsed).not.toBeNull()
     expect(parsed.runs[1].sequence).toBe("9223372036854775807")
@@ -502,6 +502,9 @@ describe("a complete list must agree with its counts", () => {
     ["classes that do not add up", { counts, runs: [run(1), run(2, "started")] }],
     ["cancellations that do not add up", { counts, runs: [run(1), { ...run(2), cancel_requested: true }] }],
     ["a sequence that is not an integer", { counts, runs: [run(1), { ...run(2), sequence: "2.5" }] }],
+    ["a queued run without a version", { counts, runs: [run(1), run(2, "queued", null)] }],
+    ["a started run without a version", { counts: { total: 2, legacy_held: 0, queued: 1, started: 1, cancel_requested: 0 }, runs: [run(1), run(2, "started", null)] }],
+    ["a legacy held run with a version", { counts: { total: 2, legacy_held: 1, queued: 1, started: 0, cancel_requested: 0 }, runs: [run(1, "legacy_held", "1"), run(2)] }],
   ] as const) {
     it(`refuses ${name}, even with a well-formed token, and offers only a re-read`, async () => {
       expect(parsePausePreview(preview("resume", over), "resume", ID)).toBeNull()
@@ -513,4 +516,67 @@ describe("a complete list must agree with its counts", () => {
       expect(posts()).toHaveLength(0)
     })
   }
+})
+
+describe("review follow-ups", () => {
+  it("keeps the unknown outcome on the panel when the POST fails before the native close event", async () => {
+    const pending = deferred()
+    host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }),
+      post: () => pending.promise })
+    await mount()
+    await open("resume")
+    await acknowledgeAndConfirm()
+    // The browser is closing the dialog, but its close event has not fired yet when the answer is lost.
+    await act(async () => { pending.reject(new TypeError("network")) })
+    await settle()
+    expect(dialog()).toBeTruthy()
+    expect(dialog()!.querySelector('[data-pause-notice="unknown"]')).toBeTruthy()
+    act(() => { dialog()!.dispatchEvent(new Event("close")) })
+    await settle()
+    expect(dialog()).toBeNull()
+    expect(panel().querySelector('[data-pause-notice="unknown"]')!.textContent).toContain("on ne sait pas si l’action a été appliquée")
+    expect(document.body.textContent).not.toContain("Reprise enregistrée")
+    expect(posts()).toHaveLength(1)
+  })
+
+  it("never claims that an active, bound source receives events", async () => {
+    host({})
+    await mount()
+    const line = q('[data-pause-source="active"]')!.textContent!
+    expect(line).toContain("configurée active")
+    expect(line).toContain("dépend du service et de son état courant")
+    expect(line).not.toMatch(/admet|accepte|reçoit/)
+  })
+
+  it("reads the preview again once the owner stops the source from the same page, without polling", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true)
+    window.location.hash = `#workflows/${ENC}`
+    let stopped = false
+    const detail = { ...webhookOnly, outputs: [], graph: { nodes: [{ id: "event", kind: "trigger", label: "webhook.wake@1" }], edges: [] } }
+    const source = () => ({ status: stopped ? "stopped" : "accepting", configured: true, listener_eligible: true, accepting: !stopped,
+      webhook: { source: "webhook", kind: "webhook.wake@1", generation: 1, workflow: ID, state: stopped ? "stopped" : "active", approved: true } })
+    route = (c) => {
+      if (c.path.startsWith("/api/v1/workflows?")) return json({ items: [webhookOnly], watermark: 0 })
+      if (c.path === `/api/v1/workflows/${ENC}`) return json(detail)
+      if (c.path === "/api/v1/sources/webhook/stop") { stopped = true; return new Response(null, { status: 204 }) }
+      if (c.path === "/api/v1/sources/webhook") return json(source())
+      if (c.path === `/api/v1/workflows/${ENC}/pause?action=pause`) return json(preview("pause", stopped
+        ? { source: { state: "stopped", generation: "1", target_matches: true, approved: true }, warnings: [{ code: "source_stopped", runs: null }] } : {}))
+      if (c.path.startsWith("/api/v1/runs?")) return json({ items: [], watermark: 0 })
+      return new Response(null, { status: 404 })
+    }
+    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    await settle(); await settle()
+    expect(q("[data-pause-source]")!.dataset.pauseSource).toBe("active")
+    const reads = () => calls.filter((c) => c.path.includes("/pause?")).length
+    const before = reads()
+    fireEvent.click(q('[data-action="webhook-stop"]')!)
+    await settle(); await settle(); await settle()
+    expect(q("[data-pause-source]")!.dataset.pauseSource).toBe("stopped")
+    expect(reads()).toBe(before + 1)
+    await settle(); await settle()
+    expect(reads()).toBe(before + 1)
+    window.location.hash = ""
+    vi.restoreAllMocks()
+  })
 })

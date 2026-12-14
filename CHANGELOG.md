@@ -8,6 +8,14 @@ requests land in `develop`.
 
 ### Added
 
+- `assistant-n1-worker` runs one N1 transform in its own process against Monty 1.7.0: one JSON
+  task on stdin, one JSON reply on stdout, with the clock and unseeded entropy configured away and
+  each refusal proven by a test. Computation, memory and reply ceilings are enforced by
+  `setrlimit`, Monty's allocator ceiling and a parent wall deadline that kills and reaps the child,
+  so a loop, a crash or a flooded pipe never reaches the caller. The language is Monty's subset,
+  not Python. Not yet wired to any workflow step, and there is no OS namespace isolation; the
+  crate's README and ADR 0021 state both limits plainly.
+
 ### Changed
 
 - The workspace's minimum Rust version is 1.98, up from 1.89: the N1 transform worker links

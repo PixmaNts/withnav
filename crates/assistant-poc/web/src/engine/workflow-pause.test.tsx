@@ -113,6 +113,17 @@ describe("pausing a webhook-only workflow", () => {
     expect(location.href).not.toContain(TOKEN_A)
   })
 
+  it("keeps a revision above 2^53 exact, as text", async () => {
+    const big = "9007199254740993"
+    const paused = preview("pause", { control: { paused: true, revision: big, watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null })
+    host({ post: () => new Response(`{"revision":"${big}","paused":true}`, { status: 200, headers: { "content-type": "application/json" } }) })
+    await mount()
+    await open("pause")
+    host({ pause: paused, post: () => new Response(`{"revision":"${big}","paused":true}`, { status: 200, headers: { "content-type": "application/json" } }) })
+    await acknowledgeAndConfirm()
+    expect(q('[data-pause-notice="done"]')!.textContent).toContain(`révision ${big}`)
+  })
+
   it("keeps the dialog dismissable without sending anything", async () => {
     host({ post: () => json({ revision: "1", paused: true }) })
     await mount()

@@ -178,7 +178,9 @@ the candidate ids in the run's last node result. `update` names its task and tar
 optionally the `revision` it read and a `result` to record; the stored revision is read and the
 transition written in the node's own checkpoint, so a task that moved is refused as
 `task_revision_changed` and a move the board forbids as `task_transition_refused`, either with the
-task and the run's position unchanged. A definition that closes the task a later event answers:
+task and the run's position unchanged. A workflow may close a `todo` task it created itself for
+its own persona, but not one the owner or another workflow created. A definition that closes the
+task a later event answers:
 
 ```json
 {

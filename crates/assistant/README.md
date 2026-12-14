@@ -185,8 +185,10 @@ literal text and exposes the id of the one task it matches: no match stops the r
 `task_not_found`, and two or more stop it as `task_ambiguous` with the candidates listed, because
 a read never picks a task. `update` names its task and target state, and exposes `task_id` and
 `state` to later steps; the board's own transition rules apply, so a workflow may close a
-`waiting` task or send it back to `todo`, and any other move stops the run as
-`task_transition_refused` with the task unchanged. A refused lookup or transition writes nothing.
+`waiting` task or send it back to `todo`, close a `todo` task it created itself for its own
+persona, and any other move stops the run as `task_transition_refused` with the task unchanged.
+A task the owner or another workflow created stays out of reach. A refused lookup or transition
+writes nothing.
 See the [task-step example](assets/skills/workflow-authoring/SKILL.md#close-the-task-a-receipt-answers).
 
 An MCP `tool` step calls an exact server and tool through the workflow persona's running service,

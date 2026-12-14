@@ -87,7 +87,7 @@ In a demo home, « Une tâche pour chaque facture »:
   - `task`: exactly one of three shapes, never two in one step.
     - `{"create": {...}}` creates one task for the owner. `assignee` is always `owner`. `title` is an N0 expression giving text (at most 200 characters when evaluated). `category` is a literal of 1 to 64 characters. `data` maps up to 8 field names (lowercase, digits, `_`) to N0 expressions that each give one value (text, number, true/false), never the whole payload. A workflow with a `create` step subscribes to exactly one of `owner.note@1` or, in a demo home, `demo.invoice@1`.
     - `{"find": {"state": ..., "assignee": ..., "category": ...}}` looks one ordinary task up. Each field is an N0 expression giving literal text, written in apostrophes (`"'todo'"`), and at least one is required. `state` is a state the board has; `assignee` is `owner`, `unassigned`, or a persona id; `category` is the task's category as written. Exactly one match exposes that task's id under the step's id as `task_id`; no match fails the run as `task_not_found`, several fail it as `task_ambiguous` with the candidates listed, and `find` never chooses one, creates one, or writes.
-    - `{"update": ..., "state": ..., "revision": ..., "result": ...}` moves the task the first field names. `update` is an N0 expression giving the task id, usually a `find` step's `task_id` or an earlier step's result. `state` is the target state as literal text. `revision` is optional: the number the definition read; a task that moved since is refused as `task_revision_changed` rather than written. `result` is optional short text recorded on the task. The step's id exposes `task_id` and `state` to the steps after it. The store applies the transition rules of the board: a workflow may move a `waiting` task to `done` or back to `todo`, and nothing else. Any other transition is refused as `task_transition_refused`, with the task left as it was.
+    - `{"update": ..., "state": ..., "revision": ..., "result": ...}` moves the task the first field names. `update` is an N0 expression giving the task id, usually a `find` step's `task_id` or an earlier step's result. `state` is the target state as literal text. `revision` is optional: the number the definition read; a task that moved since is refused as `task_revision_changed` rather than written. `result` is optional short text recorded on the task. The step's id exposes `task_id` and `state` to the steps after it. The store applies the transition rules of the board: a workflow may move a `waiting` task to `done` or back to `todo`, close a `todo` task it created itself for its own persona, and nothing else. Any other transition is refused as `task_transition_refused`, with the task left as it was.
 - N0 expressions read `now` (the event's time, for example `dates.hour(now)`) and, in a workflow subscribed to exactly one kind that declares a payload (`owner.note@1`, `demo.invoice@1`), `event.payload.<field>`. N0 has no string concatenation: use `event.payload.subject` for a readable title. `subject` is built by the server for the demonstration kind only; a real event kind will not carry one.
 - Numbers are integers; keys appear once.
 
@@ -147,8 +147,10 @@ task.
 Tell the owner what happens when the lookup is not one task. No match fails the run as
 `task_not_found`; two or more fail it as `task_ambiguous` and list the candidates, so nothing is
 guessed and no second task is made. The transition rules are the board's: a workflow may close a
-`waiting` task or send it back to `todo`, and any other move fails as `task_transition_refused`
-with the task unchanged. A run that fails this way writes no task, output or position.
+`waiting` task or send it back to `todo`, close a `todo` task **it created itself for its own
+persona**, and any other move fails as `task_transition_refused` with the task unchanged. A task
+the owner or another workflow created stays out of reach. A run that fails this way writes no
+task, output or position.
 
 ## Wait for the owner to finish a task
 

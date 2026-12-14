@@ -6,6 +6,15 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Added
+
+- Workflows can start on a recurring schedule: a `clock.cron@1` subscription with a five-field
+  expression, a zone (`Europe/Paris` or `UTC`) and a catch-up policy (`once`, `all` up to 24
+  occurrences, or `skip`). An occurrence is the event `cron:<workflow>:<version>:<UTC instant>`,
+  so a restart does not replay it, and nothing new is stored: missed occurrences come from the
+  last receipt. Changes of time never skip or repeat an occurrence. The workflow view shows the
+  schedule in plain French, the zone, the next occurrence and the catch-up state.
+
 ## [0.9.0] - 2026-12-08
 
 ### Changed

@@ -138,6 +138,26 @@ recurrence or separate schedule cancellation. If the service is down at that ins
 catches up once on return. A paused persona or disabled workflow postpones the start until
 the same approved version is eligible. No OS timer or owner message is needed.
 
+For a recurring run, the Coordinator proposes a `clock.cron@1` subscription:
+`{"event":"clock.cron@1","expression":"0 14 * * *","timezone":"Europe/Paris","catch_up":"once"}`.
+`expression` has five fields (minute, hour, day of month, month, day of week; `*`, lists, ranges
+and steps; a day of month and a day of week both restricted match either, as in cron). There is no seconds
+field: six fields, an out-of-range value, names or macros, or an expression that never occurs
+is refused with a diagnostic before any card, so no schedule is faster than one minute. `timezone` is `Europe/Paris` or `UTC` (the only zone rules this build carries).
+`catch_up` is `once` (default: one run for the latest occurrence missed while the service was
+down), `all` (every missed occurrence, at most 24) or `skip` (nothing missed runs). Past 24
+missed occurrences `all` runs once for the latest and the service logs a warning. An occurrence
+within two minutes of its time is on time and always runs. Wall times that do not exist at the
+spring change run once, at the change; wall times that exist twice at the autumn change run once,
+at the first; an expression matching every hour (`0 * * * *`, `*/5 * * * *`) follows real time
+through both changes. An occurrence is the event `cron:<workflow>:<version>:<UTC instant>` (for
+example `cron:daily:1:2026-12-15T13:00:00Z`) and its admission receipt is what keeps a restart
+from replaying it; no schedule table exists, the missed occurrences are derived from the last
+receipt, or from the activation of the version when there is none. A paused persona or disabled
+workflow holds its occurrences, which the catch-up policy admits once it is eligible again. `now`
+is the occurrence, not the time the run happens. The workflow view shows the schedule in plain
+French, the zone, the next occurrence, the catch-up policy and the last run.
+
 The clock supplies no business data. `now` refers to the scheduled instant, not the time of
 catch-up. A step can fetch data through an approved MCP tool. See the
 [clock trigger](assets/skills/workflow-authoring/SKILL.md#schedule-one-run) for the format.

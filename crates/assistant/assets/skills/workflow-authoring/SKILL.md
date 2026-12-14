@@ -15,6 +15,7 @@ Ask concise grouped questions, then follow up only on what is still unclear:
 - `owner.note@1`: one note the owner writes and asks you to send to one named workflow (`workflow_run_note`, see below). Its payload has `reference` (the owner's reference for the note, 1 to 80 characters), `text` (one line, 1 to 200 characters), and optional `items` (0 to 20 strings, each 1 to 200 characters).
 
    - `clock.once@1`: one automatic start at a specified instant, with no business payload. See **Schedule one run** below.
+   - `clock.cron@1`: one automatic start at each occurrence of a schedule, with no business payload. See **Schedule recurring runs** below.
    - `kanban.owner_done@1`: one start when the owner marks a specific task done at the agreed revision. See **Wait for the owner to finish a task** below.
    - `webhook.wake@1`: one start each time an external service signals an event, with no business data. The owner provisions the source offline and tells you its id and generation; a workflow can only subscribe to that exact pair. See **Wake on a webhook signal** below.
 
@@ -161,6 +162,28 @@ for example `dates.hour(now)` in an integer output. There is no `event.payload`.
 authorized MCP tool if the workflow needs data. Do not add a `task` step to a clock workflow
 or send it an owner note. Read `clock` in `workflows_read` and check the actual run with
 `runs_read` before reporting success. A missed instant is caught up once on return.
+
+## Schedule recurring runs
+
+Confirm the schedule, the time zone and what to do about occurrences missed while the assistant
+is stopped. Use a single subscription, for example
+`"subscribe":[{"event":"clock.cron@1","expression":"0 14 * * *","timezone":"Europe/Paris","catch_up":"once"}]`.
+`expression` has five fields: minute, hour, day of month, month, day of week. Every five
+minutes is `*/5 * * * *`, every hour `0 * * * *`, every day at 14:00 `0 14 * * *`. Nothing
+faster than one minute is accepted, and an invalid or never-occurring expression is refused
+with a diagnostic. `timezone` is `Europe/Paris` or `UTC`. `catch_up` is `once` (default: one
+run for the latest missed occurrence), `all` (each missed occurrence, up to 24, then one run for
+the latest) or `skip` (missed occurrences do not run). The occurrence is the event
+`cron:<workflow>:<version>:<UTC instant>`; a restart does not replay it. A wall time that does
+not exist at the spring change runs once at the change; one that exists twice at the autumn
+change runs once, at the first.
+
+Use `now` for the occurrence, not for the time the run happens. There is no `event.payload`;
+do not add a `task` step, which needs an owner note. The schedule
+cannot be cancelled separately after activation; disable the workflow to stop it. A paused
+persona or disabled workflow holds the occurrences and applies the catch-up policy when it
+is eligible again. Read `cron` in `workflows_read` (schedule, next occurrence, last run) and
+check the actual run with `runs_read` before reporting success.
 
 ## Make a bounded decision
 

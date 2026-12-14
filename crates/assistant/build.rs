@@ -9,6 +9,11 @@ fn copy_files(source: &Path, destination: &Path) -> std::io::Result<()> {
             std::fs::create_dir_all(&target)?;
             copy_files(&entry.path(), &target)?;
         } else if file_type.is_file() {
+            // Watching the directory alone is not enough: a checkout that rewrites a file in place
+            // can leave the directory timestamp unchanged, and a shared target dir then keeps last
+            // build's staged copy. A stale bundle was embedded and served that way on
+            // 2026-12-14, so every asset is named to cargo directly.
+            println!("cargo:rerun-if-changed={}", entry.path().display());
             std::fs::copy(entry.path(), target)?;
         }
     }

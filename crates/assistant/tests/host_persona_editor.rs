@@ -3636,17 +3636,20 @@ const OWNER_ID: i64 = 4242;
 
 /// A local fake of the Bot API: `getUpdates` answers whatever `updates` holds, whatever the
 /// offset (the channel must skip what it handled), except offset -1, the latest one alone, as
-/// the Bot API does; every `sendMessage` text is kept.
+/// the Bot API does; every `sendMessage` is kept, and answers 429 as long as `throttled` says so.
 struct FakeBot {
     server: MockServer,
     updates: Arc<std::sync::Mutex<Vec<Value>>>,
+    throttled: Arc<std::sync::Mutex<std::collections::VecDeque<u64>>>,
 }
 
 impl FakeBot {
     async fn start() -> Self {
         let server = MockServer::start().await;
         let updates: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+        let throttled: Arc<std::sync::Mutex<std::collections::VecDeque<u64>>> = Arc::default();
         let listed = Arc::clone(&updates);
+        let scripted = Arc::clone(&throttled);
         Mock::given(method("POST"))
             .respond_with(move |request: &wiremock::Request| {
                 if request.url.path().ends_with("/getUpdates") {
@@ -3656,13 +3659,23 @@ impl FakeBot {
                         result = result.split_off(result.len().saturating_sub(1));
                     }
                     ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": result}))
+                } else if let Some(wait) = scripted.lock().unwrap().pop_front() {
+                    ResponseTemplate::new(429).set_body_json(json!({
+                        "ok": false, "error_code": 429,
+                        "description": format!("Too Many Requests: retry after {wait}"),
+                        "parameters": {"retry_after": wait}
+                    }))
                 } else {
                     ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}))
                 }
             })
             .mount(&server)
             .await;
-        Self { server, updates }
+        Self {
+            server,
+            updates,
+            throttled,
+        }
     }
 
     /// Replaces what `getUpdates` answers.
@@ -3670,8 +3683,13 @@ impl FakeBot {
         *self.updates.lock().unwrap() = updates;
     }
 
-    /// Every text sent to the chat, in order.
-    async fn sent(&self) -> Vec<String> {
+    /// The next `sendMessage` calls answer 429 with these `retry_after` seconds, one each.
+    fn throttle(&self, waits: &[u64]) {
+        *self.throttled.lock().unwrap() = waits.iter().copied().collect();
+    }
+
+    /// Every `sendMessage` received (chat, topic, text), in order, the throttled ones too.
+    async fn deliveries(&self) -> Vec<(i64, Option<i64>, String)> {
         self.server
             .received_requests()
             .await
@@ -3680,8 +3698,23 @@ impl FakeBot {
             .filter(|r| r.url.path().ends_with("/sendMessage"))
             .map(|r| {
                 let body: Value = serde_json::from_slice(&r.body).unwrap();
-                assert_eq!(body["chat_id"], OWNER_ID);
-                body["text"].as_str().unwrap().to_owned()
+                (
+                    body["chat_id"].as_i64().unwrap(),
+                    body["message_thread_id"].as_i64(),
+                    body["text"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// Every text sent to the owner's private chat, in order.
+    async fn sent(&self) -> Vec<String> {
+        self.deliveries()
+            .await
+            .into_iter()
+            .map(|(chat, topic, text)| {
+                assert_eq!((chat, topic), (OWNER_ID, None));
+                text
             })
             .collect()
     }
@@ -3718,6 +3751,27 @@ fn owners(id: i64, text: &str) -> Value {
     update(id, OWNER_ID, OWNER_ID, "private", text)
 }
 
+/// The forum supergroup of the deployment this gateway is built for.
+const FORUM: i64 = -1_005_630_361_013;
+
+/// Update `id`: `from` writes `text` in the forum, in topic `topic` (the General topic when
+/// `None`).
+fn forum_update(id: i64, from: i64, topic: Option<i64>, text: &str) -> Value {
+    let mut message = update(id, from, FORUM, "supergroup", text);
+    if let Some(topic) = topic {
+        message["message"]["is_topic_message"] = json!(true);
+        message["message"]["message_thread_id"] = json!(topic);
+    }
+    message
+}
+
+/// The owner's private chat and a forum whose topics 3, 5 and 7 are Budget's, Ops' and
+/// Shopper's.
+fn forum_file() -> Value {
+    json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+           "forum": {"chat_id": FORUM, "topics": {"3": "budget", "5": "ops", "7": "shopper"}}})
+}
+
 use std::time::SystemTime;
 
 impl Host {
@@ -3745,12 +3799,59 @@ impl Host {
             .count()
     }
 
-    fn thread(&self) -> Option<String> {
-        let state: Value = serde_json::from_slice(
+    fn state(&self) -> Value {
+        serde_json::from_slice(
             &std::fs::read(self.dirs.data_dir.join("telegram-state.json")).unwrap(),
         )
+        .unwrap()
+    }
+
+    /// The private chat's active thread.
+    fn thread(&self) -> Option<String> {
+        self.state()["threads"]["private"]["session"]
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    /// The active thread of each place, by key: the persona and the session.
+    fn threads(&self) -> std::collections::BTreeMap<String, (String, String)> {
+        self.state()["threads"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, thread)| {
+                (
+                    key.clone(),
+                    (
+                        thread["persona"].as_str().unwrap().to_owned(),
+                        thread["session"].as_str().unwrap().to_owned(),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    fn telegram_file(&self, config: &Value) {
+        std::fs::write(
+            self.dirs.config_dir.join("telegram.json"),
+            config.to_string(),
+        )
         .unwrap();
-        state["thread"].as_str().map(str::to_owned)
+    }
+
+    /// The channel, given the engine to announce failures from.
+    fn notifying_channel(&self, bot: &FakeBot) -> assistant::telegram::TelegramChannel {
+        self.channel(bot).with_engine(self.engine.clone())
+    }
+
+    /// The conversations `persona` lists, as the web app reads them.
+    async fn conversations(&self, persona: &str) -> String {
+        json_body(
+            self.read(&format!("/api/v1/personas/{persona}/conversations"))
+                .await,
+        )
+        .await
+        .to_string()
     }
 }
 
@@ -3785,6 +3886,10 @@ async fn telegram_is_off_unless_the_owner_opts_in() {
         "{refused}"
     );
     for bad in [
+        json!({"owner_user_id": OWNER_ID}),
+        json!({"owner_user_id": OWNER_ID, "forum": {"chat_id": 5}}),
+        json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+               "notify": {"enabled": true, "max_per_hour": 0}}),
         json!({"owner_user_id": OWNER_ID, "chat_id": -100}),
         json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID, "token": BOT_TOKEN}),
         json!({"owner_user_id": 0, "chat_id": 0}),
@@ -3796,6 +3901,30 @@ async fn telegram_is_off_unless_the_owner_opts_in() {
             .unwrap_err();
         assert!(!error.contains(BOT_TOKEN), "{error}");
     }
+    // A topic that names a persona this host does not run is refused, saying which and what
+    // runs; mail extraction is never a conversation partner.
+    for unknown in ["comptable", "mail-extraction"] {
+        let mut file = forum_file();
+        file["forum"]["topics"]["5"] = json!(unknown);
+        host.telegram_file(&file);
+        let error = host
+            .personas
+            .telegram_at(Some(BOT_TOKEN.into()), &bot.server.uri(), Duration::ZERO)
+            .unwrap_err();
+        assert!(error.contains(unknown), "{error}");
+        assert!(
+            error.contains("topic 5") && error.contains("coordinator"),
+            "{error}"
+        );
+        assert!(!error.contains(BOT_TOKEN), "{error}");
+    }
+    host.telegram_file(&forum_file());
+    assert!(
+        host.personas
+            .telegram_at(Some(BOT_TOKEN.into()), &bot.server.uri(), Duration::ZERO)
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(bot.requests().await, 0);
     host.personas.close().await;
 }
@@ -3961,6 +4090,423 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
     for request in host.provider.received_requests().await.unwrap() {
         assert!(!String::from_utf8_lossy(&request.body).contains("fake-bot-token"));
     }
+    host.personas.close().await;
+}
+
+use tokio::task::JoinSet;
+
+/// What the model answers a plain message: one `sendMessage` to `chat`, in `topic` when given.
+fn done(chat: i64, topic: Option<i64>) -> (i64, Option<i64>, String) {
+    (chat, topic, "done".to_owned())
+}
+
+// Given the owner's private chat and a forum whose topics 3, 5 and 7 are Budget's, Ops' and
+//   Shopper's, a fake Bot API and a scripted model
+// When the owner writes in topics 3 and 7, in the General topic and in the private chat, while
+//   an undeclared topic, another user in the forum, a forwarded message, a stranger's private
+//   message and another group write too; then in topic 3 again and as a reply in General;
+//   /new in topic 3; a new message there; and, after a restart, one in topic 5
+// Then each message reaches its place's persona and is answered in its topic; each place has a
+//   thread of its own (the private chat's and General's, both the Coordinator's, are two); the
+//   ignored ones reach no model and get no answer; topic 3's thread goes on; a reply in General
+//   is not taken for the topic of the message it answers; /new closes only its own thread,
+//   which the web app still lists, and the next message there starts another; nothing is
+//   handled twice across the restart; the token is in no state file or message
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_forum_topic_talks_to_its_persona_in_a_thread_of_its_own() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&forum_file());
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 0);
+
+    let mut forwarded = forum_update(106, OWNER_ID, Some(3), "Transféré du forum");
+    forwarded["message"]["forward_date"] = json!(1);
+    bot.queue(vec![
+        forum_update(100, OWNER_ID, Some(3), "Budget un"),
+        forum_update(101, OWNER_ID, Some(7), "Shopper un"),
+        forum_update(102, OWNER_ID, None, "General un"),
+        forum_update(103, OWNER_ID, Some(9), "Topic inconnu"),
+        forum_update(104, 999, Some(3), "Intrus du forum"),
+        forwarded,
+        owners(107, "Privé un"),
+        update(108, 999, 999, "private", "Intrus privé"),
+        update(109, OWNER_ID, -500, "supergroup", "Autre groupe"),
+    ]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 4);
+    for ignored in ["Topic inconnu", "Intrus", "Transféré", "Autre groupe"] {
+        assert_eq!(host.asked(ignored).await, 0, "{ignored}");
+    }
+    for answered in ["Budget un", "Shopper un", "General un", "Privé un"] {
+        assert_eq!(host.asked(answered).await, 1, "{answered}");
+    }
+    let mut delivered = bot.deliveries().await;
+    delivered.sort();
+    assert_eq!(
+        delivered,
+        [
+            done(FORUM, None),
+            done(FORUM, Some(3)),
+            done(FORUM, Some(7)),
+            done(OWNER_ID, None)
+        ]
+    );
+    let threads = host.threads();
+    assert_eq!(
+        threads.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["forum:general", "forum:topic:3", "forum:topic:7", "private"]
+    );
+    let persona_of = |key: &str| threads[key].0.as_str();
+    assert_eq!(persona_of("forum:topic:3"), "budget");
+    assert_eq!(persona_of("forum:topic:7"), "shopper");
+    assert_eq!(persona_of("forum:general"), "coordinator");
+    assert_eq!(persona_of("private"), "coordinator");
+    let session = |key: &str| threads[key].1.clone();
+    assert_ne!(session("forum:general"), session("private"));
+    let (budget, shopper, coordinator) = (
+        host.conversations("budget").await,
+        host.conversations("shopper").await,
+        host.conversations("coordinator").await,
+    );
+    assert!(budget.contains(&session("forum:topic:3")), "{budget}");
+    assert!(!budget.contains(&session("forum:topic:7")));
+    assert!(shopper.contains(&session("forum:topic:7")), "{shopper}");
+    for key in ["forum:general", "private"] {
+        assert!(coordinator.contains(&session(key)), "{key}: {coordinator}");
+    }
+    assert!(!coordinator.contains(&session("forum:topic:3")));
+
+    let mut in_general = forum_update(121, OWNER_ID, None, "Réponse dans General");
+    in_general["message"]["message_thread_id"] = json!(5);
+    bot.queue(vec![
+        forum_update(120, OWNER_ID, Some(3), "Budget deux"),
+        in_general,
+    ]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 2);
+    assert_eq!(host.asked("Budget deux").await, 1);
+    assert_eq!(host.asked("Réponse dans General").await, 1);
+    let after = host.threads();
+    assert_eq!(after["forum:topic:3"].1, session("forum:topic:3"));
+    assert_eq!(after["forum:general"].1, session("forum:general"));
+    assert!(
+        !after.contains_key("forum:topic:5"),
+        "no thread for a reply"
+    );
+    let delivered = bot.deliveries().await;
+    assert_eq!(delivered.len(), 6);
+    assert_eq!(delivered[4..].iter().filter(|d| d.1 == Some(3)).count(), 1);
+    assert_eq!(delivered[4..].iter().filter(|d| d.1.is_none()).count(), 1);
+
+    bot.queue(vec![forum_update(130, OWNER_ID, Some(3), "/new")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    let closed = bot.deliveries().await.pop().unwrap();
+    assert_eq!((closed.0, closed.1), (FORUM, Some(3)));
+    assert!(closed.2.starts_with("Conversation closed"), "{}", closed.2);
+    let threads = host.threads();
+    assert!(!threads.contains_key("forum:topic:3"));
+    for kept in ["forum:general", "forum:topic:7", "private"] {
+        assert!(threads.contains_key(kept), "{kept}");
+    }
+    assert!(
+        host.conversations("budget")
+            .await
+            .contains(&session("forum:topic:3")),
+        "the closed thread stays in the web app"
+    );
+    bot.queue(vec![forum_update(131, OWNER_ID, Some(3), "Budget trois")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    assert_ne!(host.threads()["forum:topic:3"].1, session("forum:topic:3"));
+
+    let host = host.restart().await;
+    assert_eq!(
+        host.channel(&bot).poll_once().await.unwrap(),
+        0,
+        "handled once"
+    );
+    assert_eq!(
+        host.asked("Budget trois").await,
+        1,
+        "no second model call after the restart"
+    );
+    bot.queue(vec![forum_update(140, OWNER_ID, Some(5), "Ops un")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    assert_eq!(host.threads()["forum:topic:5"].0, "ops");
+
+    let state = std::fs::read_to_string(host.dirs.data_dir.join("telegram-state.json")).unwrap();
+    assert!(!state.contains(BOT_TOKEN), "{state}");
+    for (_, _, text) in bot.deliveries().await {
+        assert!(!text.contains(BOT_TOKEN));
+    }
+    host.personas.close().await;
+}
+
+// Given a forum with the Coordinator in General and Budget in topic 3, and a scripted model
+// When the owner's request to the Coordinator stops on a permission card and the owner writes
+//   "oui" in the same topic
+// Then the card is never answered from Telegram and the owner is told, in that topic, that the
+//   conversation waits for a card in the web app and what to do there
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_while_a_card_waits_is_answered_with_what_to_do() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&forum_file());
+    host.channel(&bot).poll_once().await.unwrap();
+    bot.queue(vec![forum_update(10, OWNER_ID, None, "call tasks_read {}")]);
+    host.channel(&bot).poll_once().await.unwrap();
+    let waiting = bot.deliveries().await.pop().unwrap();
+    assert_eq!((waiting.0, waiting.1), (FORUM, None));
+    assert!(
+        waiting
+            .2
+            .contains("Waiting for your approval of tasks_read"),
+        "{}",
+        waiting.2
+    );
+    bot.queue(vec![forum_update(11, OWNER_ID, None, "oui")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    let told = bot.deliveries().await.pop().unwrap();
+    assert_eq!((told.0, told.1), (FORUM, None));
+    for needed in [
+        "Not delivered",
+        "permission card",
+        "web app",
+        "approve or refuse",
+    ] {
+        assert!(told.2.contains(needed), "{needed}: {}", told.2);
+    }
+    assert_eq!(host.asked("oui").await, 0, "no text answers a card");
+    host.personas.close().await;
+}
+
+// Given a model slow enough that a turn is still running when the owner writes again
+// When the owner writes in topic 3, and while that turn runs writes in topic 3 again and in
+//   topic 5
+// Then the channel reads on while the turn runs (it is not stuck behind it); the second message
+//   of topic 3 is told it is not delivered because the previous one is still being worked on,
+//   and never reaches the model; topic 5 is served at once; both turns are answered in their
+//   topics
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_turn_never_leaves_the_channel_deaf() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(reply().set_delay(Duration::from_millis(1500)))
+        .mount(&provider)
+        .await;
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(provider, None).await;
+    host.telegram_file(&forum_file());
+    let channel = host.channel(&bot);
+    channel.poll_once().await.unwrap();
+
+    bot.queue(vec![forum_update(10, OWNER_ID, Some(3), "Long un")]);
+    let mut jobs = JoinSet::new();
+    let started = std::time::Instant::now();
+    assert_eq!(channel.poll_detached(&mut jobs).await.unwrap(), 1);
+    assert!(
+        started.elapsed() < Duration::from_millis(1000),
+        "the channel waited for the turn"
+    );
+    bot.queue(vec![
+        forum_update(11, OWNER_ID, Some(3), "Long deux"),
+        forum_update(12, OWNER_ID, Some(5), "Autre topic"),
+    ]);
+    assert_eq!(channel.poll_detached(&mut jobs).await.unwrap(), 2);
+    while jobs.join_next().await.is_some() {}
+
+    let delivered = bot.deliveries().await;
+    let in_topic = |topic: i64| -> Vec<&str> {
+        delivered
+            .iter()
+            .filter(|d| d.1 == Some(topic))
+            .map(|d| d.2.as_str())
+            .collect()
+    };
+    let three = in_topic(3);
+    assert_eq!(three.len(), 2, "{three:?}");
+    assert!(three[0].starts_with("Not delivered") && three[0].contains("still being worked on"));
+    assert_eq!(three[1], "Noté.");
+    assert_eq!(in_topic(5), ["Noté."]);
+    assert_eq!(host.asked("Long deux").await, 0);
+    assert_eq!(host.asked("Long un").await, 1);
+    assert_eq!(host.asked("Autre topic").await, 1);
+    host.personas.close().await;
+}
+
+// Given the owner's private chat and a fake Bot API that refuses sendMessage with 429
+// When one answer is refused twice and then accepted; one is refused three times; one is
+//   accepted at once; and one is refused with a wait of an hour
+// Then the first is delivered after two retries, the second is dropped after three attempts and
+//   its turn is not run again, the third needs one attempt, and the last is not retried or
+//   waited for; the channel stays in step: every message was read once and answered at most once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_throttled_answer_is_retried_a_few_times_and_then_dropped() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
+    host.channel(&bot).poll_once().await.unwrap();
+
+    bot.throttle(&[0, 0]);
+    bot.queue(vec![owners(10, "Un")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    assert_eq!(bot.sent().await.len(), 3, "two refusals, then delivered");
+
+    bot.throttle(&[0, 0, 0]);
+    bot.queue(vec![owners(11, "Deux")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    assert_eq!(bot.sent().await.len(), 6, "three attempts, then dropped");
+    assert_eq!(host.asked("Deux").await, 1, "the turn ran once");
+
+    bot.queue(vec![owners(12, "Trois")]);
+    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
+    assert_eq!(bot.sent().await.len(), 7);
+
+    bot.throttle(&[3600]);
+    bot.queue(vec![owners(13, "Quatre")]);
+    let polled = tokio::time::timeout(Duration::from_secs(10), host.channel(&bot).poll_once())
+        .await
+        .expect("a long wait is not waited for");
+    assert_eq!(polled.unwrap(), 1);
+    assert_eq!(bot.sent().await.len(), 8, "one attempt");
+
+    for text in ["Un", "Deux", "Trois", "Quatre"] {
+        assert_eq!(host.asked(text).await, 1, "{text}");
+    }
+    let state = std::fs::read_to_string(host.dirs.data_dir.join("telegram-state.json")).unwrap();
+    assert!(!state.contains(BOT_TOKEN));
+    host.personas.close().await;
+}
+
+/// A workflow that fails at its first step for a one-character reference (it divides by zero),
+/// and writes nothing else.
+fn dividing_workflow() -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": "tri", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"matched": {"type": "boolean"}},
+        "steps": [
+            {"id": "triage", "if": "1 // (len(event.payload.reference) - 1) >= 0",
+             "then": [{"id": "yes", "output": {"matched": "True"}}],
+             "else": [{"id": "no", "output": {"matched": "False"}}]}
+        ]
+    })
+}
+
+impl Host {
+    /// Proposes `workflow` and approves its card, as the owner does in the web app.
+    async fn activate(&self, workflow: &Value) {
+        let assistant_engine::Proposal::Proposed { card, .. } = self
+            .engine
+            .propose_workflow(serde_json::to_vec(workflow).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("the workflow is refused");
+        };
+        self.engine
+            .answer_card(
+                &card.id,
+                &card.binding,
+                "approve",
+                assistant_engine::cards::Surface::Web,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// A run of [`dividing_workflow`] that succeeds (a longer reference), so the failures around
+    /// it are never three in a row, which would invalidate the workflow.
+    async fn succeeding_run(&self, reference: &str) {
+        let submitted = self
+            .engine
+            .run_owner_note("tri", reference, "Note privée à ne jamais répéter", None)
+            .await
+            .unwrap();
+        let assistant_engine::NoteSubmitted::Started(run) = submitted else {
+            panic!("not started: {submitted:?}");
+        };
+        assert_eq!(run.state.as_deref(), Some("succeeded"), "{reference}");
+    }
+
+    /// A run of [`dividing_workflow`] that fails, started by an owner's note of private text.
+    async fn failing_run(&self, reference: &str) {
+        let submitted = self
+            .engine
+            .run_owner_note("tri", reference, "Note privée à ne jamais répéter", None)
+            .await
+            .unwrap();
+        let assistant_engine::NoteSubmitted::Started(run) = submitted else {
+            panic!("not started: {submitted:?}");
+        };
+        assert_eq!(run.state.as_deref(), Some("failed"), "{reference}");
+    }
+}
+
+// Given the private chat with notify on and at most 2 messages an hour, a workflow that fails
+//   once before the channel first starts, and the channel given the engine
+// When the channel polls; a run fails; it polls again; two more runs fail one after the other,
+//   with a new channel for the last poll
+// Then nothing is said at the first start (what failed before is not news); each new failure is
+//   announced once, in one line with the workflow id and the cause and none of the note's text;
+//   past the hour's two messages the third waits, a new channel included
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_run_is_announced_once_within_the_hourly_bound() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 2}}));
+    host.activate(&dividing_workflow()).await;
+    host.failing_run("A").await;
+
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty(), "old failures are not news");
+
+    host.succeeding_run("ok-B").await;
+    host.failing_run("B").await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0], "Run failed: tri (cause: failure).");
+    assert!(!sent[0].contains("privée") && !sent[0].contains(BOT_TOKEN));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1, "announced once");
+
+    host.succeeding_run("ok-C").await;
+    host.failing_run("C").await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 2);
+
+    host.succeeding_run("ok-D").await;
+    host.failing_run("D").await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 2, "over the hour's bound it waits");
+    let state = std::fs::read_to_string(host.dirs.data_dir.join("telegram-state.json")).unwrap();
+    assert!(!state.contains(BOT_TOKEN));
+    host.personas.close().await;
+}
+
+// Given a workflow that fails and the channel given the engine, with no notify setting, then
+//   with notify present but disabled
+// When runs fail and the channel polls
+// Then nothing is ever announced
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failures_are_not_announced_unless_the_file_turns_notify_on() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.activate(&dividing_workflow()).await;
+    let silent = [
+        json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}),
+        json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+               "notify": {"enabled": false, "max_per_hour": 5}}),
+        json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID, "notify": {"max_per_hour": 5}}),
+    ];
+    for (n, file) in silent.iter().enumerate() {
+        host.telegram_file(file);
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+        host.failing_run(&format!("{n}")).await;
+        host.notifying_channel(&bot).poll_once().await.unwrap();
+    }
+    assert!(bot.sent().await.is_empty(), "{:?}", bot.sent().await);
     host.personas.close().await;
 }
 

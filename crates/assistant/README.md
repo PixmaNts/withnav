@@ -21,8 +21,8 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's two; `python` with `bash`), rewritten at each start. |
 | `personas/<persona>/` (`~/.assistant/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
-| `config/telegram.json` | Optional: opts the owner's private Telegram chat with the Coordinator in (see Telegram). |
-| `data/telegram-state.json` | The Telegram channel's next update and active thread; never the bot token. |
+| `config/telegram.json` | Optional: opts the owner's Telegram places in (private chat with the Coordinator, forum topics with their personas) and the failure notifications (see Telegram). |
+| `data/telegram-state.json` | The Telegram channel's next update, active thread of each place and announced failures; never the bot token. |
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
 | `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
@@ -523,42 +523,83 @@ assignments, `default_agent`, which each roster names as an alias of the persona
 `config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
 `assistant` agent's.
 
-The owner's words reach a persona through the web host's conversations, and the Coordinator also
-through the owner's private Telegram chat when opted in (below). The work.db message queue, its
-web Ask and its Telegram topics were removed with the proof-of-concept loop.
+The owner's words reach a persona through the web host's conversations, and through the owner's
+Telegram places when opted in (below: the private chat for the Coordinator, forum topics for their
+personas). The proof-of-concept loop's work.db message queue, its web Ask and its topic-per-ask
+Telegram routing were removed with it.
 
 ## Telegram
 
-Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram. To turn
-it on, write the owner's numeric Telegram user id, which is also the private chat's id:
+Off by default: without `config/telegram.json`, `assistant serve` never contacts Telegram. The file
+names the owner and where they write: their private chat with the bot, a forum supergroup, or both.
+Every field but `owner_user_id` is optional, though one of `chat_id` and `forum` is required:
 
 ```json
-{"owner_user_id": 123456789, "chat_id": 123456789}
+{
+  "owner_user_id": 123456789,
+  "chat_id": 123456789,
+  "forum": {
+    "chat_id": -1001234567890,
+    "topics": {"3": "budget", "5": "ops", "7": "shopper"}
+  },
+  "notify": {"enabled": true, "max_per_hour": 6}
+}
 ```
 
-and start `serve` with the bot token in `ASSISTANT_TELEGRAM_BOT_TOKEN` (never in a file; `serve`
-refuses to start with the file and no token). Nothing else may be in the file. While `serve`
-runs, it long-polls the Bot API and answers in that chat only: a message counts when it comes
-from that user, in that private chat, written by a person (not a bot, not forwarded, not through
-a bot); every other message, group or user is ignored without an answer. Text only.
+- `owner_user_id`: the owner's numeric Telegram user id, positive.
+- `chat_id`: the private chat with the bot, which is the Coordinator's. It equals `owner_user_id`
+  (a private chat's id is the user's id). The first version's file, these two fields alone, still
+  works as it was.
+- `forum.chat_id`: the forum supergroup's id, a negative number (`-100…`); the bot must be in it
+  (an administrator, or with privacy mode off, to read the topics' messages). `forum.topics` maps a
+  topic's id (a whole number above 1, the number in the topic's link) to the id of the persona it
+  talks to: a built-in one or one the owner added. A persona this host does not run (or mail
+  extraction) is refused at start, naming the topic and the personas that run. The General topic
+  has no id of its own and is always the Coordinator's; it need not be listed.
+- `notify`: failure notifications to the owner's private chat, off unless `"enabled": true`.
+  `max_per_hour` (1 to 60, default 6) bounds the messages per hour.
 
-The owner's message goes to the Coordinator exactly as from the web app (same service, grants,
-permission flow and owner source). Telegram keeps one active conversation of its own, started by
-its first message and continued by the next ones, across restarts. `/new` stops it and starts
-afresh at the next message: the stopped one stays in the web app's conversation list, where it
-can be resumed and continued, never again from Telegram. The active one is listed in the web app
-too. While it waits on a permission card or a question, or still runs, a Telegram message is not
-delivered (the chat says so): answer the card in the web app; no Telegram text answers a card.
-A turn not done within 5 minutes is said to be still working, its answer then in the web app.
-Long answers come in parts of at most 4000 characters.
+Nothing else may be in the file. `serve` refuses to start with the file and no token, and the bot
+token comes only from `ASSISTANT_TELEGRAM_BOT_TOKEN`, never from a file. While `serve` runs, it
+long-polls the Bot API and answers only the owner: a message counts when it comes from that
+user, in the private chat or in the forum, written by a person (not a bot, not forwarded, not
+through a bot). Anything else (another user, another chat, a topic the file does not declare) is
+ignored without an answer. Text only.
+
+The owner's message goes to the persona of the place it was written in (the Coordinator in the
+private chat and in General, the topic's persona in a topic) exactly as from the web app: same
+service, grants, permission flow and owner source. Each place keeps one active conversation of its
+own, started by its first message there and continued by the next ones, across restarts. `/new`
+stops the one of the place it is sent in and starts afresh at the next message there; the others
+go on. A stopped conversation stays in the web app's conversation list of its persona, where it
+can be resumed and continued, never again from Telegram. The active ones are listed there too. A
+topic pointed at another persona later starts a new conversation.
+
+A turn runs beside the polling, so a long one never stops other messages from being read. A
+message that cannot be delivered is answered with why: while the place's conversation waits on a
+permission card or a question, the chat says to open it in the web app and approve or refuse
+there (no Telegram text answers a card); while its earlier turn still runs, the chat says so. A
+turn not done within 5 minutes is said to be still working, its answer then in the web app. Long
+answers come in parts of at most 4000 characters. When the Bot API answers 429 to an answer, it is
+sent again after the wait the API names, three attempts at most; a wait over 30 seconds, or the
+third refusal, drops the answer (logged, without its text) and never runs the turn again.
+
+With `notify` on, the owner's private chat is told, in one line per event, when a workflow run
+failed or timed out (`Run failed: <workflow id> (cause: <cause>).`) and when an effect's outcome is
+unknown, an incident to resolve in the web app. A line holds an id and a cause, never message text,
+note text or any data. The events found at a poll go in one message of at most 10 lines (more are
+counted in a last line); once `max_per_hour` messages went out within the hour, new events wait
+and go together in the next one allowed. Each event is announced once, and what had already
+failed when notifications were first switched on is never announced.
 
 Each update is marked read in `data/telegram-state.json` before it is handled, so none is
-handled twice, a restart included; a message older than 10 minutes when read is not answered.
-Use a bot dedicated to the assistant: its first start (no state file yet) confirms the whole
-pending queue through its latest update (`getUpdates` with `offset: -1`) and answers none of it,
-so whatever was sent to the bot before is dropped, never replayed. The channel polls only once
-`serve`'s listener is bound. The token is never written, logged or put in an
-error message. No voice, attachment, notification or inline button yet.
+handled twice, a restart included; a message older than 10 minutes when read is not answered (and
+gets no reply, so a long outage is never followed by a burst). Use a bot dedicated to the
+assistant: its first start (no state file yet) confirms the whole pending queue through its latest
+update (`getUpdates` with `offset: -1`) and answers none of it, so whatever was sent to the bot
+before is dropped, never replayed. The channel polls only once `serve`'s listener is bound. The
+token is never written, logged or put in an error message. No voice, attachment or inline button
+yet.
 
 ## Inbound mail
 

@@ -43,12 +43,14 @@ pub async fn serve(
     // the model `config.json` assigns to its agent unless a conversation picks one. This host
     // serves the owner's own conversations.
     let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
-    // The owner's Telegram chat, only when config/telegram.json opts in; the bot token comes
+    // The owner's Telegram places, only when config/telegram.json opts in; the bot token comes
     // from the environment and is never printed. Checked now, polled only once the listener is
     // bound, so a host that fails to start never reads or answers a Telegram message.
+    // The engine is given to it only to read failures from, when the file turns notifications on.
     let telegram = personas
         .telegram(std::env::var(crate::telegram::TOKEN_ENV).ok())
-        .map_err(anyhow::Error::msg)?;
+        .map_err(anyhow::Error::msg)?
+        .map(|channel| channel.with_engine(engine.clone()));
     // The inbound mail poller, only when config/mail-intake.json opts in; its reader starts
     // now, its first poll once the listener is bound.
     let intake = crate::mail_intake::MailIntake::from_config(&dirs.config_dir, &engine)
@@ -103,7 +105,7 @@ pub async fn serve(
         tokio::spawn(intake.run())
     });
     let telegram = telegram.map(|channel| {
-        eprintln!("Telegram: answering the owner's private chat");
+        eprintln!("Telegram: {}", channel.summary());
         tokio::spawn(channel.run())
     });
     let stop_drain = startup_drain.abort_handle();

@@ -6,6 +6,23 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Added
+
+- The assistant's Telegram channel serves a forum supergroup: each topic declared in
+  `config/telegram.json` talks to its persona in a conversation of its own, the General topic to
+  the Coordinator, and `/new` closes the conversation of the topic it is sent in. A topic naming a
+  persona the host does not run is refused at start.
+- Optional `notify` setting: the owner's private chat is told, one line per event and within an
+  hourly bound, when a workflow run failed or timed out or an effect's outcome is unknown. Off by
+  default; no message text or data in the lines.
+
+### Changed
+
+- The Telegram channel no longer waits for a turn to end before reading the next messages: a
+  message whose conversation still runs or waits on a permission card is answered with why and
+  what to do in the web app, and a `sendMessage` refused with 429 is retried after the wait the
+  Bot API names, three attempts at most.
+
 ## [0.9.0] - 2026-12-08
 
 ### Changed

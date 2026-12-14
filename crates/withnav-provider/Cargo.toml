@@ -2,7 +2,7 @@
 name = "withnav-provider"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.98"
 license = "MIT OR Apache-2.0"
 description = "Model access layer of WithNav: models.json catalogue, API keys, one HTTP client per endpoint, chat SSE, FIM and System One wire clients"
 

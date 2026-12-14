@@ -2,7 +2,7 @@
 name = "withnav-session-http"
 version.workspace = true
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.98"
 description = "The HTTP session operations shared by the hosts of the WithNav harness: request parsing, command construction, response bodies and the event stream"
 license = "MIT OR Apache-2.0"
 publish = false

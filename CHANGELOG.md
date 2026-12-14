@@ -8,6 +8,12 @@ requests land in `develop`.
 
 ### Added
 
+### Changed
+
+- The workspace's minimum Rust version is 1.98, up from 1.89: the N1 transform worker links
+  Monty 1.7.0, whose parser declares that floor. Everything else keeps building on the stable
+  channel the CI already uses.
+
 - The assistant's Telegram channel serves a forum supergroup: each topic declared in
   `config/telegram.json` talks to its persona in a conversation of its own, the General topic to
   the Coordinator, and `/new` closes the conversation of the topic it is sent in. A topic naming a

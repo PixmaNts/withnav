@@ -55,7 +55,7 @@ In a system flake, add this repository as an input and apply `overlays.default`.
 
 ## From source
 
-You need Rust 1.89 or later, and Node.js 18 or later for the extension.
+You need Rust 1.98 or later, and Node.js 18 or later for the extension.
 
 ```sh
 cargo build --release --bins

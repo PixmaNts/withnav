@@ -128,6 +128,15 @@ pub struct TaskStepUpdate {
     pub result: Option<String>,
 }
 
+/// What a definition's find step looks a task up by: the literal fields it names, each matched
+/// exactly. A query that names nothing is refused by the validator, never answered here.
+#[derive(Clone, Debug, Default)]
+pub struct TaskFind {
+    pub state: Option<String>,
+    pub assignee: Option<String>,
+    pub category: Option<String>,
+}
+
 /// Why a workflow step's task update wrote nothing. Each has a name the run log carries, so an
 /// operator can tell a lost race from a rule the definition broke.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

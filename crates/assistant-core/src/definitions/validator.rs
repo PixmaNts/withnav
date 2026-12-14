@@ -512,6 +512,17 @@ fn walk(
         {
             task_update(walker, task, &ptr(&location, "task"), id, errors);
         }
+        if step.pointer("/task/find").is_some()
+            && let Some(find) = step.pointer("/task/find").and_then(Value::as_object)
+        {
+            task_find(
+                walker,
+                find,
+                &ptr(&ptr(&location, "task"), "find"),
+                id,
+                errors,
+            );
+        }
         if let Some(loop_def) = step.get("loop") {
             let loop_path = ptr(&location, "loop");
             let expr_path = ptr(&loop_path, "over");
@@ -857,6 +868,46 @@ fn task_create(
                 Some(id),
                 "a task field holds one projected value (text, number, truth value), never a whole object or list",
             )),
+        }
+    }
+}
+
+/// Check a `task` step that looks one task up: each field it names is a text expression, so the
+/// driver never has to guess what a non-text value meant. The schema already refuses a find that
+/// names no field at all, because that would select the whole board.
+fn task_find(
+    walker: &Walker<'_>,
+    find: &serde_json::Map<String, Value>,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    for (name, expression) in find {
+        let field_path = ptr(path, name);
+        let checked_value = checked(
+            walker,
+            &scope::Expression {
+                text: expression.as_str().unwrap_or_default(),
+                path: &field_path,
+                step_id: id,
+                kind: scope::ExpressionKind::Value,
+            },
+        );
+        let accepted = match checked_value {
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
+            Ok(Some(schema::Type::Str | schema::Type::Enum(_))) => true,
+            Ok(_) => false,
+        };
+        if !accepted {
+            errors.push(diag(
+                "task_find_type",
+                &field_path,
+                Some(id),
+                "a find step matches on text: the expression must give a str, never None",
+            ));
         }
     }
 }

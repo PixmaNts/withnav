@@ -689,3 +689,111 @@ async fn a_task_update_the_domain_forbids_leaves_the_task_and_names_the_refusal(
         .unwrap();
     assert_eq!(kept, "todo:0");
 }
+
+/// A workflow of `steps` on the demonstration invoice event.
+fn steps_workflow(steps: Value) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": "tache-par-facture", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "demo.invoice@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": steps
+    })
+}
+
+fn create_step(node: &str, category: &str) -> Value {
+    json!({"id": node, "task": {"create": {
+        "assignee": "owner", "title": "event.payload.subject", "category": category,
+        "data": {"reference": "event.payload.reference"}
+    }}})
+}
+
+// Given a workflow that creates one task in a category of its own, then finds the task it names
+// When the owner sends a sample invoice
+// Then the run succeeds and the find step's result carries the id of that one task
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_find_step_that_matches_one_task_exposes_its_id() {
+    let home = demo_home(steps_workflow(json!([
+        create_step("created", "unique-cat"),
+        {"id": "found", "task": {"find": {"category": "'unique-cat'", "state": "'todo'"}}}
+    ])))
+    .await;
+    let engine = &home.engine;
+    engine
+        .submit_demo_invoice(&invoice("F-2026-101", "EDF", 8200))
+        .await
+        .unwrap();
+    let tasks = invoice_tasks(engine);
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(invoice_runs(engine)[0].1, "succeeded");
+    let result = engine
+        .store
+        .text_for_test("SELECT result FROM node_result WHERE node_id='found'")
+        .unwrap();
+    assert!(
+        result.contains(&tasks[0].id),
+        "the find's result names the task it found: {result} vs {}",
+        tasks[0].id
+    );
+}
+
+// Given the same workflow with a category no task carries
+// When the owner sends a sample invoice
+// Then the run fails at the find step, named task_not_found, and the task it created is untouched
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_find_step_that_matches_nothing_fails_under_its_own_name() {
+    let home = demo_home(steps_workflow(json!([
+        create_step("created", "unique-cat"),
+        {"id": "found", "task": {"find": {"category": "'absente'"}}}
+    ])))
+    .await;
+    let engine = &home.engine;
+    engine
+        .submit_demo_invoice(&invoice("F-2026-102", "EDF", 8200))
+        .await
+        .unwrap();
+    assert_eq!(invoice_runs(engine)[0].1, "failed");
+    let kept = engine
+        .store
+        .text_for_test("SELECT state || ':' || revision FROM task WHERE id LIKE 'run:%'")
+        .unwrap();
+    assert_eq!(kept, "todo:0");
+    let result = engine
+        .store
+        .text_for_test("SELECT result FROM node_result WHERE node_id='found'")
+        .unwrap();
+    assert!(result.contains("task_not_found"), "{result}");
+}
+
+// Given a workflow that creates two tasks in one category, then finds by it
+// When the owner sends a sample invoice
+// Then the run fails at the find step, named task_ambiguous with both candidate ids, and no task
+//   is chosen or changed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_find_step_that_matches_several_fails_and_lists_them() {
+    let home = demo_home(steps_workflow(json!([
+        create_step("first", "dup-cat"),
+        create_step("second", "dup-cat"),
+        {"id": "found", "task": {"find": {"category": "'dup-cat'"}}}
+    ])))
+    .await;
+    let engine = &home.engine;
+    engine
+        .submit_demo_invoice(&invoice("F-2026-103", "EDF", 8200))
+        .await
+        .unwrap();
+    assert_eq!(invoice_runs(engine)[0].1, "failed");
+    let tasks = invoice_tasks(engine);
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.iter().all(|task| task.state == "todo"));
+    let result = engine
+        .store
+        .text_for_test("SELECT result FROM node_result WHERE node_id='found'")
+        .unwrap();
+    assert!(result.contains("task_ambiguous"), "{result}");
+    for task in &tasks {
+        assert!(
+            result.contains(&task.id),
+            "the candidates are listed: {result}"
+        );
+    }
+}

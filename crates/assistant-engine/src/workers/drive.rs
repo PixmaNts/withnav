@@ -20,6 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use assistant_core::definitions::blocks;
 use assistant_core::kanban::{
@@ -31,7 +32,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::engine::EngineError;
-use crate::kanban::{CreateTask, TaskStepUpdate};
+use crate::kanban::{CreateTask, TaskFind, TaskStepUpdate};
 use crate::ports::actuator::EffectOutcome;
 use crate::ports::agents::{AgentFailure, AgentRequest, PersonaAgents};
 use crate::ports::clock::Clock;
@@ -522,6 +523,35 @@ fn execute(
 /// The largest result a task step records on the task it updates.
 const MAX_TASK_RESULT: usize = 4000;
 
+/// The ids a find step's literal fields select, in id order. A field that is not text, or a state
+/// the domain does not have, makes the step unusable rather than empty: a typo must not read as
+/// "no such task".
+fn find_step(store: &Store, find: &Value, env: &eval::Env) -> Result<Vec<String>, String> {
+    let literal = |name: &str| match find.get(name) {
+        None => Ok(None),
+        Some(expression) => match evaluate(expression, env) {
+            Some(Value::String(text)) if !text.trim().is_empty() => {
+                Ok(Some(text.trim().to_owned()))
+            }
+            _ => Err(format!("the {name} a find step names is not text")),
+        },
+    };
+    let state = literal("state")?;
+    if state
+        .as_deref()
+        .is_some_and(|state| TaskState::from_name(state).is_none())
+    {
+        return Err("a find step names a state the domain does not have".into());
+    }
+    store
+        .find_task_ids(TaskFind {
+            state,
+            assignee: literal("assignee")?,
+            category: literal("category")?,
+        })
+        .map_err(|error| format!("a find step could not read tasks: {error}"))
+}
+
 /// A step that moves an existing task: the target id and state are expressions over what the
 /// steps before it committed, so a definition closes the invoice a search or a decision named.
 /// `None` when the id or the state is not text, or the state is not one the domain has.
@@ -945,6 +975,63 @@ async fn drive(
                 }
                 _ => None,
             }
+        } else if let Some(find) = located.step.pointer("/task/find") {
+            let ids = match find_step(store, find, &reading.env()) {
+                Ok(ids) => ids,
+                Err(reason) => {
+                    tracing::warn!(
+                        run_id = token.run_id(),
+                        step = %at.next_node,
+                        %reason,
+                        "a find step's fields are unusable; the run fails there"
+                    );
+                    return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+                }
+            };
+            match ids.first() {
+                None => {
+                    tracing::warn!(
+                        run_id = token.run_id(),
+                        step = %at.next_node,
+                        code = "task_not_found",
+                        "no task matches the find step; nothing is created and the run fails there"
+                    );
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        "task_not_found",
+                        json!({}),
+                    )
+                    .await;
+                }
+                Some(task_id) if ids.len() == 1 => {
+                    Some(StepDone::result(json!({"task_id": task_id})))
+                }
+                Some(_) => {
+                    // Several candidates are never narrowed: the definition asked for one task
+                    // and a read may not pick. The list goes with the name for the owner.
+                    tracing::warn!(
+                        run_id = token.run_id(),
+                        step = %at.next_node,
+                        code = "task_ambiguous",
+                        matches = ids.len(),
+                        "several tasks match the find step; none is chosen and the run fails there"
+                    );
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        "task_ambiguous",
+                        json!({"candidates": ids.iter().take(10).collect::<Vec<_>>(), "matches": ids.len()}),
+                    )
+                    .await;
+                }
+            }
         } else {
             match located.step.get("if") {
                 _ if answered.is_some() => answered
@@ -1058,30 +1145,16 @@ async fn drive(
                     code = refusal.code(),
                     "a task step's update was refused; the task is unchanged and the run fails there"
                 );
-                let elapsed = clock
-                    .monotonic_now()
-                    .checked_duration_since(started)
-                    .unwrap_or_default();
-                let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
-                return match store
-                    .finish_run_with_result(
-                        token.clone(),
-                        FinishOutcome::Failed,
-                        (at.next_node.clone(), at.iteration),
-                        COORDINATOR.into(),
-                        clock,
-                        Some((
-                            json!({"error": refusal.code()}).to_string(),
-                            elapsed_ms,
-                            at.remaining_ms.saturating_sub(elapsed_ms).max(0),
-                        )),
-                    )
-                    .await
-                {
-                    Ok(()) => Ok(Driven::Finished),
-                    Err(RunError::StaleClaim | RunError::InvalidTransition) => Ok(Driven::Lost),
-                    Err(error) => Err(run_error(error)),
-                };
+                return finish_with_code(
+                    store,
+                    &token,
+                    &at,
+                    started,
+                    clock,
+                    refusal.code(),
+                    json!({}),
+                )
+                .await;
             }
             Err(error) => return Err(run_error(error)),
         }
@@ -1096,6 +1169,47 @@ async fn drive(
         before_finish,
     )
     .await
+}
+
+/// End the run at the step it could not finish, recording why under a stable name in the run's
+/// last node result: an owner reads which rule stopped the step, not only that one did.
+async fn finish_with_code(
+    store: &Store,
+    token: &ClaimToken,
+    at: &RunPosition,
+    started: Instant,
+    clock: Arc<dyn Clock>,
+    code: &str,
+    detail: Value,
+) -> Result<Driven, EngineError> {
+    let elapsed = clock
+        .monotonic_now()
+        .checked_duration_since(started)
+        .unwrap_or_default();
+    let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+    let mut error = json!({"error": code});
+    if let (Some(fields), Some(detail)) = (error.as_object_mut(), detail.as_object()) {
+        fields.extend(detail.clone());
+    }
+    match store
+        .finish_run_with_result(
+            token.clone(),
+            FinishOutcome::Failed,
+            (at.next_node.clone(), at.iteration),
+            COORDINATOR.into(),
+            clock,
+            Some((
+                error.to_string(),
+                elapsed_ms,
+                at.remaining_ms.saturating_sub(elapsed_ms).max(0),
+            )),
+        )
+        .await
+    {
+        Ok(()) => Ok(Driven::Finished),
+        Err(RunError::StaleClaim | RunError::InvalidTransition) => Ok(Driven::Lost),
+        Err(error) => Err(run_error(error)),
+    }
 }
 
 async fn finish(

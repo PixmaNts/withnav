@@ -4,7 +4,7 @@
 use super::owner_done::{OwnerDoneWake, wake_on_owner_done};
 use super::{Store, StoreError};
 use crate::kanban::{
-    StateUpdate, TaskFields, UpdateResult, owner_wait_reason, valid_owner_wait_reason,
+    StateUpdate, TaskFields, TaskFind, UpdateResult, owner_wait_reason, valid_owner_wait_reason,
 };
 use assistant_core::kanban::{Actor, Assignee, TaskState, may_transition, task::next_revision};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -109,6 +109,46 @@ impl Store {
         .await
     }
 }
+
+impl Store {
+    /// The ids of the ordinary tasks a find step's literal fields select, in id order, at most
+    /// [`MAX_FIND`] of them. The read never picks one: a definition that names a task this way is
+    /// answered by the driver, which refuses none and several rather than choosing.
+    pub(crate) fn find_task_ids(&self, find: TaskFind) -> Result<Vec<String>, StoreError> {
+        self.read(move |tx| {
+            let mut sql = String::from("SELECT id FROM task WHERE kind='task'");
+            let mut values: Vec<String> = Vec::new();
+            if let Some(state) = find.state {
+                sql.push_str(" AND state=?");
+                values.push(state);
+            }
+            if let Some(assignee) = find.assignee {
+                // A persona's id is any text; the two named assignees are the domain's own.
+                match assignee.as_str() {
+                    "owner" | "unassigned" => {
+                        sql.push_str(" AND assignee_kind=?");
+                        values.push(assignee);
+                    }
+                    _ => {
+                        sql.push_str(" AND assignee_kind='persona' AND assignee_id=?");
+                        values.push(assignee);
+                    }
+                }
+            }
+            if let Some(category) = find.category {
+                sql.push_str(" AND category=?");
+                values.push(category);
+            }
+            sql.push_str(&format!(" ORDER BY id LIMIT {MAX_FIND}"));
+            tx.prepare(&sql)?
+                .query_map(rusqlite::params_from_iter(values), |row| row.get(0))?
+                .collect()
+        })
+    }
+}
+
+/// The most ids a find step reads: enough to tell none from one from several, never a listing.
+const MAX_FIND: usize = 33;
 
 impl Store {
     /// The owner's request to finish a task: [`Store::update_task_state`] by the owner to done,

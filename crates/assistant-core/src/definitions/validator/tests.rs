@@ -956,3 +956,48 @@ fn a_task_update_outside_its_closed_shape_is_refused_at_its_path() {
         );
     }
 }
+
+fn find_step(fields: &str) -> String {
+    format!(r#"[{{"id":"found","task":{{"find":{{{fields}}}}}}}]"#)
+}
+
+// Given an engine that runs `task` steps
+// When a task step finds by literal fields, names no field at all, or matches on a value that is
+//   not text
+// Then only a named shape validates: an empty find and a non-text field are refused, at the find
+//   object and at the field
+#[test]
+fn a_task_step_finds_one_task_by_literal_fields_or_is_refused() {
+    let ctx = task_context(&[]);
+    for fields in [
+        r#""category":"'factures'""#,
+        r#""state":"'waiting'","assignee":"'owner'""#,
+        r#""category":"'factures'","state":"'todo'","assignee":"'budget'""#,
+    ] {
+        assert_eq!(
+            validate(&document(&find_step(fields), "{}", "[]"), &ctx),
+            vec![],
+            "{fields}"
+        );
+    }
+    let empty = validate(&document(&find_step(""), "{}", "[]"), &ctx);
+    assert!(
+        empty
+            .iter()
+            .any(|e| e.code == "schema" && e.path == "/steps/0"),
+        "{empty:?}"
+    );
+    for (fields, path) in [
+        (r#""category":1"#, "/steps/0"),
+        (r#""category":"1""#, "/steps/0/task/find/category"),
+        (r#""state":"True""#, "/steps/0/task/find/state"),
+    ] {
+        let errors = validate(&document(&find_step(fields), "{}", "[]"), &ctx);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.path == path && (e.code == "task_find_type" || e.code == "schema")),
+            "{fields}: {errors:?}"
+        );
+    }
+}

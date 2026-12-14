@@ -61,7 +61,7 @@ pub fn readable(id: &str) -> bool {
 
 /// The type of `step`'s committed result as the steps after it read it under its id, or `None`
 /// when it has none to read. Only fields the engine itself writes are exposed:
-/// - a `task` step that creates: `task_id`, the id of the task it created;
+/// - a `task` step that creates or finds: `task_id`, the id of the task it created or named;
 /// - a `task` step that updates: `task_id` and `state`, the id it moved and the state it asked
 ///   for, so a later step can name the same task again;
 /// - an `if` step: `condition`, the value it took;

@@ -681,3 +681,44 @@ describe("late answers and source stops", () => {
     vi.restoreAllMocks()
   })
 })
+
+describe("the source status right after a stop", () => {
+  it("shows no accepting status and no stop button while the fresh status read is pending, then the stopped one", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true)
+    window.location.hash = `#workflows/${ENC}`
+    const detail = { ...webhookOnly, outputs: [], graph: { nodes: [{ id: "event", kind: "trigger", label: "webhook.wake@1" }], edges: [] } }
+    const status = (stopped: boolean) => ({ status: stopped ? "stopped" : "accepting", configured: true, listener_eligible: true, accepting: !stopped,
+      webhook: { source: "webhook", kind: "webhook.wake@1", generation: 1, workflow: ID, state: stopped ? "stopped" : "active", approved: true } })
+    const fresh = deferred()
+    let stopped = false
+    route = (c) => {
+      if (c.path.startsWith("/api/v1/workflows?")) return json({ items: [webhookOnly], watermark: 0 })
+      if (c.path === `/api/v1/workflows/${ENC}`) return json(detail)
+      if (c.path === "/api/v1/sources/webhook/stop") { stopped = true; return new Response(null, { status: 204 }) }
+      if (c.path === "/api/v1/sources/webhook") return stopped ? fresh.promise : json(status(false))
+      if (c.path === `/api/v1/workflows/${ENC}/pause?action=pause`) return json(preview("pause", stopped
+        ? { source: { state: "stopped", generation: "1", target_matches: true, approved: true }, warnings: [{ code: "source_stopped", runs: null }] } : {}))
+      if (c.path.startsWith("/api/v1/runs?")) return json({ items: [], watermark: 0 })
+      return new Response(null, { status: 404 })
+    }
+    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    await settle(); await settle()
+    const box = () => q('[data-section="webhook-source"]')!
+    expect(box().querySelector('[data-webhook-status="accepting"]')).toBeTruthy()
+    fireEvent.click(q('[data-action="webhook-stop"]')!)
+    await settle(); await settle()
+    // The fresh read is pending: nothing says the source accepts events, and no stop can be sent.
+    expect(box().textContent).not.toContain("La source accepte les événements")
+    expect(box().querySelector("[data-webhook-status]")).toBeNull()
+    const stop = q('[data-action="webhook-stop"]') as HTMLButtonElement | null
+    expect(stop === null || stop.disabled).toBe(true)
+    expect(box().textContent).toContain("Lecture du statut")
+    await act(async () => { fresh.resolve(json(status(true))) })
+    await settle()
+    expect(box().querySelector('[data-webhook-status="stopped"]')).toBeTruthy()
+    expect((q('[data-action="webhook-stop"]') as HTMLButtonElement).disabled).toBe(true)
+    expect(calls.filter((c) => c.path === "/api/v1/sources/webhook/stop")).toHaveLength(1)
+    window.location.hash = ""
+    vi.restoreAllMocks()
+  })
+})

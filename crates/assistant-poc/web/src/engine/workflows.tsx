@@ -86,7 +86,7 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
     <div className="wf-shell" data-screen="workflows">
       <div ref={container} className="wf-layout">
         <div className="wf-rail">
-          <WebhookSourceStatus load={webhook} retry={() => void readWebhook(true)} onSignedOut={onSignedOut} onStopAnswered={() => setSourceTurn((n) => n + 1)} />
+          <WebhookSourceStatus load={webhook} retry={() => void readWebhook()} onSignedOut={onSignedOut} onStopAnswered={() => setSourceTurn((n) => n + 1)} />
           {wide ? <WorkflowList load={load} retry={retry} cards={cards} selected={selected} /> : <details className="wf-roster-narrow" open={!selected}>
             <summary>Workflows{all.length > 0 && <span className="ml-2 num text-muted-foreground">{all.length}</span>}</summary>
             <WorkflowList load={load} retry={retry} cards={cards} selected={selected} onNavigate={(e) => { e.currentTarget.closest("details")?.removeAttribute("open") }} />
@@ -117,6 +117,7 @@ const WEBHOOK_STATE: Record<string, string> = {
   accepting: "La source accepte les événements.",
 }
 
+/** `retry` reads the status afresh, not quietly: after a stop answers, the old status is void until the new one arrives. */
 function WebhookSourceStatus({ load, retry, onSignedOut, onStopAnswered }: { load: Load<WebhookStatus>; retry: () => void; onSignedOut: () => void; onStopAnswered: () => void }) {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState("")

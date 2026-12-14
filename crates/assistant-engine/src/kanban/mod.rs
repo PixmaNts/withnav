@@ -116,6 +116,43 @@ pub struct StateUpdate {
     pub actor: assistant_core::kanban::Actor,
 }
 
+/// A workflow step's update of one task. Its `expected_revision` is `Some` only when the
+/// definition quotes the revision it computed the update from; the store then refuses a task that
+/// moved since, and reads the stored revision inside the same transaction otherwise.
+#[derive(Clone, Debug)]
+pub struct TaskStepUpdate {
+    pub task_id: String,
+    pub target: TaskState,
+    pub expected_revision: Option<u64>,
+    /// A short result to record on the task, or nothing to leave the stored one alone.
+    pub result: Option<String>,
+}
+
+/// Why a workflow step's task update wrote nothing. Each has a name the run log carries, so an
+/// operator can tell a lost race from a rule the definition broke.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskUpdateRefusal {
+    /// No task has that id.
+    NotFound,
+    /// The task moved since the definition quoted its revision.
+    RevisionChanged,
+    /// The revision cannot be bumped again.
+    RevisionExhausted,
+    /// The domain's transition rules do not allow this actor to move that task there.
+    TransitionRefused,
+}
+
+impl TaskUpdateRefusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NotFound => "task_not_found",
+            Self::RevisionChanged => "task_revision_changed",
+            Self::RevisionExhausted => "task_revision_exhausted",
+            Self::TransitionRefused => "task_transition_refused",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UpdateResult {
     Applied { revision: u64 },

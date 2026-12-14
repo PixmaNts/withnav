@@ -61,7 +61,9 @@ pub fn readable(id: &str) -> bool {
 
 /// The type of `step`'s committed result as the steps after it read it under its id, or `None`
 /// when it has none to read. Only fields the engine itself writes are exposed:
-/// - a `task` step: `task_id`, the id of the task it created;
+/// - a `task` step that creates: `task_id`, the id of the task it created;
+/// - a `task` step that updates: `task_id` and `state`, the id it moved and the state it asked
+///   for, so a later step can name the same task again;
 /// - an `if` step: `condition`, the value it took;
 /// - an `output` step: each output it wrote, typed from the declared output schema;
 /// - a `tool` step: each field its `result` declares, as the step stored it;
@@ -70,7 +72,12 @@ pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema:
     if !readable(step.get("id")?.as_str()?) {
         return None;
     }
-    let fields = if step.get("task").is_some() {
+    let fields = if step.pointer("/task/update").is_some() {
+        BTreeMap::from([
+            ("task_id".to_owned(), schema::Type::Str),
+            ("state".to_owned(), schema::Type::Str),
+        ])
+    } else if step.get("task").is_some() {
         BTreeMap::from([("task_id".to_owned(), schema::Type::Str)])
     } else if step.get("if").is_some() {
         BTreeMap::from([("condition".to_owned(), schema::Type::Bool)])

@@ -895,3 +895,64 @@ fn a_webhook_subscription_names_one_source_at_one_generation_alone() {
         );
     }
 }
+
+fn update_step(fields: &str) -> String {
+    format!(r#"[{{"id":"close","task":{{{fields}}}}}]"#)
+}
+
+// Given an engine that runs `task` steps
+// When a task step carries a create, an update, both, neither, an update without a state or an
+//   unknown field
+// Then only one of the two shapes is accepted, exactly one: the mixing, the empty and the
+//   malformed forms are refused by the schema before any expression is read
+#[test]
+fn a_task_step_takes_creation_or_an_update_and_exactly_one_of_them() {
+    let ctx = task_context(&[]);
+    let accepted = update_step(r#""update":"'t1'","state":"'done'""#);
+    assert_eq!(validate(&document(&accepted, "{}", "[]"), &ctx), vec![]);
+    for refused in [
+        r#""update":"'t1'","state":"'done'","create":{"assignee":"owner","title":"'x'","category":"c","data":{}}"#,
+        r#""update":"'t1'""#,
+        r#""state":"'done'""#,
+        r#""update":"'t1'","state":"'done'","colour":"'red'""#,
+        r#""update":7,"state":"'done'""#,
+        r#""update":"'t1'","state":"'done'","result":3"#,
+    ] {
+        let errors = validate(&document(&update_step(refused), "{}", "[]"), &ctx);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "schema" && e.path == "/steps/0"),
+            "{refused}: {errors:?}"
+        );
+    }
+}
+
+// Given the same engine
+// When an update names its task, its state, its quoted revision or its result with an expression
+//   whose value is of another type than the store reads
+// Then each field is refused at its own path
+#[test]
+fn a_task_update_outside_its_closed_shape_is_refused_at_its_path() {
+    let ctx = task_context(&[]);
+    for (fields, path) in [
+        (r#""update":"1","state":"'done'""#, "/steps/0/task/update"),
+        (r#""update":"'t1'","state":"1""#, "/steps/0/task/state"),
+        (
+            r#""update":"'t1'","state":"'done'","revision":"'seven'""#,
+            "/steps/0/task/revision",
+        ),
+        (
+            r#""update":"'t1'","state":"'done'","result":"1""#,
+            "/steps/0/task/result",
+        ),
+    ] {
+        let errors = validate(&document(&update_step(fields), "{}", "[]"), &ctx);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "task_update_type" && e.path == path),
+            "{fields}: {errors:?}"
+        );
+    }
+}

@@ -4,6 +4,7 @@
 use std::{sync::Arc, time::Instant};
 
 use crate::{
+    kanban::TaskStepUpdate,
     ports::clock::Clock,
     run::{ClaimToken, Run, RunError, RunPosition},
     store::{
@@ -22,6 +23,8 @@ pub(crate) struct CompletedNode {
     pub(crate) outputs: Vec<NodeOutput>,
     /// The task this node creates, if it is a task step.
     pub(crate) task: Option<NodeTask>,
+    /// The task this node updates, if it is a task step that moves an existing one.
+    pub(crate) task_update: Option<TaskStepUpdate>,
 }
 
 /// Reconstruct the in-memory run only from a currently fenced stored position.
@@ -86,6 +89,7 @@ pub(crate) async fn checkpoint(
             None
         },
         task: completed.task,
+        task_update: completed.task_update,
     };
     let has_task = request.task.is_some();
     store

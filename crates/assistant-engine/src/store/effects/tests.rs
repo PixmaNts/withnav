@@ -95,6 +95,7 @@ async fn begin_and_settle_share_fence_and_atomic_checkpoint() {
         duration_ms: None,
         outputs: vec![],
         task: None,
+        task_update: None,
         task_budget: None,
     };
     assert_eq!(

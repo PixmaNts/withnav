@@ -91,6 +91,10 @@ pub enum RunError {
     /// The task a step creates was refused (already there, or against the task rules): the run
     /// did not advance.
     TaskRefused,
+    /// The task a step updates was refused, and why (no such task, a revision the definition did
+    /// not see, or a transition the domain forbids): nothing was written and the run did not
+    /// advance.
+    TaskUpdateRefused(crate::kanban::TaskUpdateRefusal),
     /// The task step exhausted its active allowance before committing.
     AllowanceExhausted,
     InvalidClock,

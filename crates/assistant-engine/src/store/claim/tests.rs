@@ -146,6 +146,7 @@ async fn claim_generation_fences_superseded_worker() {
         duration_ms: None,
         outputs: vec![],
         task: None,
+        task_update: None,
         task_budget: None,
     };
     assert_eq!(
@@ -291,6 +292,7 @@ async fn generation_limit_is_shared_by_claim_and_checkpoint() {
         duration_ms: None,
         outputs: vec![],
         task: None,
+        task_update: None,
         task_budget: None,
     };
     assert_eq!(

@@ -31,7 +31,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::engine::EngineError;
-use crate::kanban::CreateTask;
+use crate::kanban::{CreateTask, TaskStepUpdate};
 use crate::ports::actuator::EffectOutcome;
 use crate::ports::agents::{AgentFailure, AgentRequest, PersonaAgents};
 use crate::ports::clock::Clock;
@@ -392,6 +392,26 @@ struct Origin<'a> {
     label: Option<String>,
 }
 
+/// What a step did, ready for its checkpoint.
+struct StepDone {
+    result: Value,
+    outputs: Vec<NodeOutput>,
+    task: Option<NodeTask>,
+    task_update: Option<TaskStepUpdate>,
+}
+
+impl StepDone {
+    /// A step whose whole effect is its own result: an output, a branch, a decision, a loop.
+    fn result(result: Value) -> Self {
+        Self {
+            result,
+            outputs: Vec::new(),
+            task: None,
+            task_update: None,
+        }
+    }
+}
+
 /// What a step did, ready for its checkpoint; `None` when the step cannot run (an unsupported
 /// executor, an expression that fails, a title out of bounds).
 fn execute(
@@ -399,7 +419,7 @@ fn execute(
     reading: &Reading,
     origin: &Origin<'_>,
     iteration: i64,
-) -> Option<(Value, Vec<NodeOutput>, Option<NodeTask>)> {
+) -> Option<StepDone> {
     let env = reading.env();
     if let Some(writes) = step.get("output").and_then(Value::as_object) {
         let outputs = writes
@@ -423,7 +443,15 @@ fn execute(
                 })
                 .collect(),
         );
-        return Some((result, outputs, None));
+        return Some(StepDone {
+            result,
+            outputs,
+            task: None,
+            task_update: None,
+        });
+    }
+    if step.pointer("/task/update").is_some() {
+        return update_step(step.get("task")?, &env);
     }
     let create = step.pointer("/task/create")?.as_object()?;
     if create.get("assignee")? != "owner" {
@@ -483,7 +511,54 @@ fn execute(
         // The title is computed from the event: outside text, whoever the creator is.
         external_text: true,
     };
-    Some((json!({"task_id": task_id}), vec![], Some(task)))
+    Some(StepDone {
+        result: json!({"task_id": task_id}),
+        outputs: Vec::new(),
+        task: Some(task),
+        task_update: None,
+    })
+}
+
+/// The largest result a task step records on the task it updates.
+const MAX_TASK_RESULT: usize = 4000;
+
+/// A step that moves an existing task: the target id and state are expressions over what the
+/// steps before it committed, so a definition closes the invoice a search or a decision named.
+/// `None` when the id or the state is not text, or the state is not one the domain has.
+fn update_step(update: &Value, env: &eval::Env) -> Option<StepDone> {
+    let task_id = match evaluate(update.get("update")?, env)? {
+        Value::String(id) if !id.trim().is_empty() && fits(&id, MAX_TITLE) => id,
+        _ => return None,
+    };
+    let state = match evaluate(update.get("state")?, env)? {
+        Value::String(state) if TaskState::from_name(&state).is_some() => state,
+        _ => return None,
+    };
+    let expected_revision = match update.get("revision") {
+        Some(expression) => match evaluate(expression, env)? {
+            Value::Number(number) => Some(number.as_u64()?),
+            _ => return None,
+        },
+        None => None,
+    };
+    let result = match update.get("result") {
+        Some(expression) => match evaluate(expression, env)? {
+            Value::String(text) if fits(&text, MAX_TASK_RESULT) => Some(text.trim().to_owned()),
+            _ => return None,
+        },
+        None => None,
+    };
+    Some(StepDone {
+        result: json!({"task_id": task_id, "state": state}),
+        outputs: Vec::new(),
+        task: None,
+        task_update: Some(TaskStepUpdate {
+            task_id,
+            target: TaskState::from_name(&state)?,
+            expected_revision,
+            result,
+        }),
+    })
 }
 
 /// An `if` step's condition: its value, or why it has none. A condition that does not parse,
@@ -847,10 +922,8 @@ async fn drive(
                 }
             };
             next = blocks::first(&answers[name]).or(next);
-            Some((
+            Some(StepDone::result(
                 json!({"decision":name,"model":model,"usage":{"input_tokens":call.usage.input_tokens,"output_tokens":call.usage.output_tokens},"elapsed_ms":call.elapsed.as_millis().min(u128::from(u64::MAX)) as u64}),
-                vec![],
-                None,
             ))
         } else if let Some(loop_def) = located.step.get("loop") {
             match evaluate(&loop_def["over"], &reading.env()) {
@@ -868,7 +941,7 @@ async fn drive(
                         next = blocks::first(&loop_def["do"]);
                     }
                     next_iteration = 0;
-                    Some((json!({"items": items}), vec![], None))
+                    Some(StepDone::result(json!({"items": items})))
                 }
                 _ => None,
             }
@@ -876,12 +949,14 @@ async fn drive(
             match located.step.get("if") {
                 _ if answered.is_some() => answered
                     .take()
-                    .map(|answer| (json!({"answer": answer}), vec![], None)),
+                    .map(|answer| StepDone::result(json!({"answer": answer}))),
                 Some(expression) => match condition(expression, &reading.env()) {
                     Ok(value) => {
                         let taken = blocks::branch(value);
                         next = blocks::first(&located.step[taken]).or(next);
-                        Some((json!({"condition": value, "branch": taken}), vec![], None))
+                        Some(StepDone::result(
+                            json!({"condition": value, "branch": taken}),
+                        ))
                     }
                     Err(reason) => {
                         tracing::warn!(
@@ -896,7 +971,13 @@ async fn drive(
                 None => execute(located.step, &reading, &origin, at.iteration),
             }
         };
-        let Some((result, outputs, task)) = done else {
+        let Some(StepDone {
+            result,
+            outputs,
+            task,
+            task_update,
+        }) = done
+        else {
             return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
         };
         if let Some(loop_step) = loop_step
@@ -932,6 +1013,7 @@ async fn drive(
                 next_iteration,
                 outputs,
                 task,
+                task_update,
             },
             started,
             clock.clone(),
@@ -959,6 +1041,47 @@ async fn drive(
                 };
                 let at = position(&run)?;
                 return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+            }
+            // An update the store refused leaves the task as it was and the run where it was.
+            // The refusal's name is the run's last node result, so the owner reads which rule
+            // stopped the step, not only that one did.
+            Err(RunError::TaskUpdateRefused(refusal)) => {
+                run = match checkpoint::resume(store, &token, expires_at, clock.clone()).await {
+                    Ok(run) => run,
+                    Err(RunError::StaleClaim) => return Ok(Driven::Lost),
+                    Err(error) => return Err(run_error(error)),
+                };
+                let at = position(&run)?;
+                tracing::warn!(
+                    run_id = token.run_id(),
+                    step = %at.next_node,
+                    code = refusal.code(),
+                    "a task step's update was refused; the task is unchanged and the run fails there"
+                );
+                let elapsed = clock
+                    .monotonic_now()
+                    .checked_duration_since(started)
+                    .unwrap_or_default();
+                let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+                return match store
+                    .finish_run_with_result(
+                        token.clone(),
+                        FinishOutcome::Failed,
+                        (at.next_node.clone(), at.iteration),
+                        COORDINATOR.into(),
+                        clock,
+                        Some((
+                            json!({"error": refusal.code()}).to_string(),
+                            elapsed_ms,
+                            at.remaining_ms.saturating_sub(elapsed_ms).max(0),
+                        )),
+                    )
+                    .await
+                {
+                    Ok(()) => Ok(Driven::Finished),
+                    Err(RunError::StaleClaim | RunError::InvalidTransition) => Ok(Driven::Lost),
+                    Err(error) => Err(run_error(error)),
+                };
             }
             Err(error) => return Err(run_error(error)),
         }

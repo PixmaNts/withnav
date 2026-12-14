@@ -51,28 +51,11 @@ fn index_waiting(
 }
 
 fn state_name(state: TaskState) -> &'static str {
-    match state {
-        TaskState::Todo => "todo",
-        TaskState::Running => "running",
-        TaskState::Waiting => "waiting",
-        TaskState::Blocked => "blocked",
-        TaskState::Done => "done",
-        TaskState::Failure => "failure",
-        TaskState::Cancelled => "cancelled",
-    }
+    state.name()
 }
 
 fn parse_state(state: &str) -> Option<TaskState> {
-    match state {
-        "todo" => Some(TaskState::Todo),
-        "running" => Some(TaskState::Running),
-        "waiting" => Some(TaskState::Waiting),
-        "blocked" => Some(TaskState::Blocked),
-        "done" => Some(TaskState::Done),
-        "failure" => Some(TaskState::Failure),
-        "cancelled" => Some(TaskState::Cancelled),
-        _ => None,
-    }
+    TaskState::from_name(state)
 }
 
 impl Store {
@@ -258,7 +241,10 @@ fn apply_state_update(tx: &Transaction<'_>, update: StateUpdate) -> rusqlite::Re
     apply_state_update_inner(tx, update, None)
 }
 
-fn apply_state_update_inner(
+/// The one state-transition write both the owner's and the workflow's paths use: it reads the
+/// stored revision, checks the domain's actor/state matrix and writes the next revision, so a
+/// caller never re-implements a transition rule. A stale expected revision writes nothing.
+pub(super) fn apply_state_update_inner(
     tx: &Transaction<'_>,
     update: StateUpdate,
     waiting: Option<&serde_json::Value>,

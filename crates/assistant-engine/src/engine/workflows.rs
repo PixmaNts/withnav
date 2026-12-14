@@ -69,6 +69,15 @@ fn label(step: &Value, persona: &str) -> String {
             create["category"].as_str().unwrap_or("?")
         );
     }
+    if let Some(update) = step.pointer("/task/update") {
+        return format!(
+            "tâche {} → {}",
+            update.as_str().unwrap_or("?"),
+            step.pointer("/task/state")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+        );
+    }
     match step.get("output").and_then(Value::as_object) {
         Some(writes) => writes
             .iter()

@@ -6,7 +6,9 @@ use std::{sync::Arc, time::Instant};
 use rusqlite::{OptionalExtension, params};
 
 use super::{Store, StoreError};
-use crate::kanban::{CreateResult, CreateTask};
+use crate::kanban::{
+    CreateResult, CreateTask, StateUpdate, TaskStepUpdate, TaskUpdateRefusal, UpdateResult,
+};
 use crate::{
     ports::clock::Clock,
     run::{ClaimToken, RunError, RunPosition, clock_ms},
@@ -26,6 +28,8 @@ pub(crate) struct Checkpoint {
     pub(crate) outputs: Vec<NodeOutput>,
     /// The task the node creates, inserted with its result or not at all.
     pub(crate) task: Option<NodeTask>,
+    /// The task the node updates, written with its result or not at all.
+    pub(crate) task_update: Option<TaskStepUpdate>,
     /// Deadline and initial allowance, including writer queue and transaction time.
     pub(crate) task_budget: Option<(Instant, i64)>,
 }
@@ -58,6 +62,8 @@ pub(crate) enum CheckpointOutcome {
     EffectInFlight,
     /// The node's task was refused; nothing was written and the run did not advance.
     TaskRefused(CreateResult),
+    /// The node's task update was refused; nothing was written and the run did not advance.
+    TaskUpdateRefused(TaskUpdateRefusal),
     AllowanceExhausted,
 }
 
@@ -69,6 +75,7 @@ impl CheckpointOutcome {
             Self::IterationMismatch => Err(RunError::IterationMismatch),
             Self::EffectInFlight => Err(RunError::InvalidTransition),
             Self::TaskRefused(_) => Err(RunError::TaskRefused),
+            Self::TaskUpdateRefused(refusal) => Err(RunError::TaskUpdateRefused(refusal)),
             Self::AllowanceExhausted => Err(RunError::AllowanceExhausted),
         }
     }
@@ -161,6 +168,26 @@ impl Store {
                     }
                 }
             }
+            // The update goes through the same fence and the same savepoint shape as the create:
+            // a refused one writes nothing at all, so the run keeps its position.
+            let mut update_savepoint = false;
+            if let Some(update) = &request.task_update {
+                let fenced: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM run WHERE id=?1 AND state='running' AND claim_owner=?2
+                       AND claim_generation=?3 AND claim_expiry>?4 AND iteration=?5
+                       AND NOT EXISTS (SELECT 1 FROM effect WHERE run_id=?1 AND state='dispatching'))",
+                    params![request.token.run_id(), request.token.owner(), generation, now, request.iteration],
+                    |row| row.get(0),
+                )?;
+                if fenced {
+                    tx.execute_batch("SAVEPOINT task_update_checkpoint")?;
+                    update_savepoint = true;
+                    if let Err(refusal) = apply_task_update(tx, update)? {
+                        tx.execute_batch("ROLLBACK TO task_update_checkpoint; RELEASE task_update_checkpoint")?;
+                        return Ok(Ok(CheckpointOutcome::TaskUpdateRefused(refusal)));
+                    }
+                }
+            }
             let changed = tx.execute(
                 "UPDATE run SET next_node=?1, remaining_allowance_ms=?2, iteration=?8
                  WHERE id=?3 AND state='running' AND claim_owner=?4
@@ -178,6 +205,9 @@ impl Store {
                 ],
             )?;
             if changed == 0 {
+                if update_savepoint {
+                    tx.execute_batch("ROLLBACK TO task_update_checkpoint; RELEASE task_update_checkpoint")?;
+                }
                 if task_savepoint {
                     tx.execute_batch("ROLLBACK TO task_checkpoint; RELEASE task_checkpoint")?;
                 }
@@ -214,6 +244,9 @@ impl Store {
                 if let Some((deadline, budget)) = request.task_budget {
                     let remaining = i64::try_from(deadline.saturating_duration_since(clock.monotonic_now()).as_millis()).unwrap_or(i64::MAX);
                     if remaining == 0 {
+                        if update_savepoint {
+                            tx.execute_batch("ROLLBACK TO task_update_checkpoint; RELEASE task_update_checkpoint")?;
+                        }
                         tx.execute_batch("ROLLBACK TO task_checkpoint; RELEASE task_checkpoint")?;
                         return Ok(Ok(CheckpointOutcome::AllowanceExhausted));
                     }
@@ -221,16 +254,83 @@ impl Store {
                     tx.execute("UPDATE run SET remaining_allowance_ms=?1 WHERE id=?2", params![remaining, request.token.run_id()])?;
                     tx.execute("UPDATE node_result SET duration_ms=?1 WHERE run_id=?2 AND node_id=?3 AND iteration=?4", params![budget - remaining, request.token.run_id(), request.node_id, request.iteration])?;
                     if clock.monotonic_now() >= deadline {
+                        if update_savepoint {
+                            tx.execute_batch("ROLLBACK TO task_update_checkpoint; RELEASE task_update_checkpoint")?;
+                        }
                         tx.execute_batch("ROLLBACK TO task_checkpoint; RELEASE task_checkpoint")?;
                         return Ok(Ok(CheckpointOutcome::AllowanceExhausted));
                     }
                 }
                 tx.execute_batch("RELEASE task_checkpoint")?;
             }
+            // A create and an update cannot share a step, so at most one of these holds; the
+            // update's savepoint is the inner one and is released first.
+            if update_savepoint {
+                tx.execute_batch("RELEASE task_update_checkpoint")?;
+            }
             Ok(Ok(CheckpointOutcome::Committed))
         })
         .await
         .map_err(CheckpointError::from)?
+    }
+}
+
+/// Apply one workflow step's update inside the node's transaction. The stored revision is read
+/// here and the transition write is the store's single one ([`super::kanban::apply_state_update_inner`]),
+/// so a workflow never restates a transition rule: an update the domain forbids writes nothing.
+fn apply_task_update(
+    tx: &rusqlite::Transaction<'_>,
+    update: &TaskStepUpdate,
+) -> rusqlite::Result<Result<u64, TaskUpdateRefusal>> {
+    let row: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT state, revision FROM task WHERE id=?1",
+            [&update.task_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((state, current)) = row else {
+        return Ok(Err(TaskUpdateRefusal::NotFound));
+    };
+    let current =
+        u64::try_from(current).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, current))?;
+    if update
+        .expected_revision
+        .is_some_and(|expected| expected != current)
+    {
+        return Ok(Err(TaskUpdateRefusal::RevisionChanged));
+    }
+    if assistant_core::kanban::TaskState::from_name(&state).is_none() {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let applied = super::kanban::apply_state_update_inner(
+        tx,
+        StateUpdate {
+            task_id: update.task_id.clone(),
+            expected_revision: current,
+            target: update.target,
+            actor: assistant_core::kanban::Actor::Workflow,
+        },
+        None,
+    )?;
+    match applied {
+        UpdateResult::Applied { revision } => {
+            if let Some(result) = &update.result {
+                tx.execute(
+                    "UPDATE task SET result=?1 WHERE id=?2 AND revision=?3",
+                    params![
+                        serde_json::Value::String(result.clone()).to_string(),
+                        update.task_id,
+                        i64::try_from(revision).unwrap_or(i64::MAX)
+                    ],
+                )?;
+            }
+            Ok(Ok(revision))
+        }
+        UpdateResult::Missing => Ok(Err(TaskUpdateRefusal::NotFound)),
+        UpdateResult::Refused => Ok(Err(TaskUpdateRefusal::TransitionRefused)),
+        UpdateResult::Stale => Ok(Err(TaskUpdateRefusal::RevisionChanged)),
+        UpdateResult::RevisionExhausted => Ok(Err(TaskUpdateRefusal::RevisionExhausted)),
     }
 }
 

@@ -122,23 +122,37 @@
     },
     "callWorkflowStep": { "$comment": "Workflow call: syntax unsettled.", "not": {} },
     "taskStep": {
-      "$comment": "Only creation of an owner task is settled: the title is an N0 expression, the category a literal, and data maps each field name to an N0 expression over projected scalar values. Updates remain unsettled.",
+      "$comment": "A task step either creates an owner task or moves one the definition names: exactly one, never both. Creation takes an N0 title, a literal category, and data mapping each field name to an N0 expression over projected scalar values. An update names its task and its target state with N0 text, optionally the revision it read and a result to record.",
       "type": "object", "additionalProperties": false, "required": ["id", "task"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "task": {
-          "type": "object", "additionalProperties": false, "required": ["create"],
-          "properties": {
-            "create": {
-              "type": "object", "additionalProperties": false, "required": ["assignee", "title", "category", "data"],
+          "type": "object",
+          "oneOf": [
+            {
+              "required": ["create"], "additionalProperties": false,
               "properties": {
-                "assignee": { "const": "owner" },
-                "title": { "type": "string", "minLength": 1 },
-                "category": { "type": "string", "minLength": 1 },
-                "data": { "type": "object", "additionalProperties": { "type": "string" } }
+                "create": {
+                  "type": "object", "additionalProperties": false, "required": ["assignee", "title", "category", "data"],
+                  "properties": {
+                    "assignee": { "const": "owner" },
+                    "title": { "type": "string", "minLength": 1 },
+                    "category": { "type": "string", "minLength": 1 },
+                    "data": { "type": "object", "additionalProperties": { "type": "string" } }
+                  }
+                }
+              }
+            },
+            {
+              "required": ["update", "state"], "additionalProperties": false,
+              "properties": {
+                "update": { "type": "string", "minLength": 1 },
+                "state": { "type": "string", "minLength": 1 },
+                "revision": { "type": "string", "minLength": 1 },
+                "result": { "type": "string", "minLength": 1 }
               }
             }
-          }
+          ]
         }
       }
     },

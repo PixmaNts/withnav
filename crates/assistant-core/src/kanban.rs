@@ -49,6 +49,37 @@ pub enum TaskState {
     Cancelled,
 }
 
+impl TaskState {
+    /// The stored and published name of this state: the one text a step, a row and a definition
+    /// all agree on.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Running => "running",
+            Self::Waiting => "waiting",
+            Self::Blocked => "blocked",
+            Self::Done => "done",
+            Self::Failure => "failure",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// The state `name` designates, or `None` for text the domain has no state for. A workflow
+    /// step names its target this way, so unknown text fails the step instead of guessing.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "todo" => Self::Todo,
+            "running" => Self::Running,
+            "waiting" => Self::Waiting,
+            "blocked" => Self::Blocked,
+            "done" => Self::Done,
+            "failure" => Self::Failure,
+            "cancelled" => Self::Cancelled,
+            _ => return None,
+        })
+    }
+}
+
 pub fn may_create(
     creator: &Creator,
     assignee: &Assignee,

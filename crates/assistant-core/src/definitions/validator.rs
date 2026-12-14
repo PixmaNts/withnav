@@ -507,6 +507,11 @@ fn walk(
                 errors,
             );
         }
+        if step.pointer("/task/update").is_some()
+            && let Some(task) = step.get("task").and_then(Value::as_object)
+        {
+            task_update(walker, task, &ptr(&location, "task"), id, errors);
+        }
         if let Some(loop_def) = step.get("loop") {
             let loop_path = ptr(&location, "loop");
             let expr_path = ptr(&loop_path, "over");
@@ -852,6 +857,63 @@ fn task_create(
                 Some(id),
                 "a task field holds one projected value (text, number, truth value), never a whole object or list",
             )),
+        }
+    }
+}
+
+/// Check a `task` step that moves an existing task: the target id and the state are text
+/// expressions over what earlier steps committed, the revision the definition quotes is a
+/// number, and the result it records is text. An expression that could give nothing fails here,
+/// because the store is never asked to update a task it cannot name.
+fn task_update(
+    walker: &Walker<'_>,
+    task: &serde_json::Map<String, Value>,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    for (name, message) in [
+        (
+            "update",
+            "a task update names its task with text: the expression must give a str, never None",
+        ),
+        (
+            "state",
+            "a task's target state is text: the expression must give a str, never None",
+        ),
+        (
+            "revision",
+            "the revision a definition quotes is a number: the expression must give an int, never None",
+        ),
+        (
+            "result",
+            "a recorded result is text: the expression must give a str, never None",
+        ),
+    ] {
+        let Some(expression) = task.get(name) else {
+            continue;
+        };
+        let field_path = ptr(path, name);
+        let checked_value = checked(
+            walker,
+            &scope::Expression {
+                text: expression.as_str().unwrap_or_default(),
+                path: &field_path,
+                step_id: id,
+                kind: scope::ExpressionKind::Value,
+            },
+        );
+        let accepted = match checked_value {
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
+            Ok(Some(schema::Type::Int)) if name == "revision" => true,
+            Ok(Some(schema::Type::Str | schema::Type::Enum(_))) if name != "revision" => true,
+            Ok(_) => false,
+        };
+        if !accepted {
+            errors.push(diag("task_update_type", &field_path, Some(id), message));
         }
     }
 }

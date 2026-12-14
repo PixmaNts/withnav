@@ -40,6 +40,7 @@ fn request(owner: &str, generation: u64, node: &str, next: &str, remaining_ms: i
         duration_ms: None,
         outputs: vec![],
         task: None,
+        task_update: None,
         task_budget: None,
     }
 }
@@ -441,6 +442,7 @@ async fn restart_resumes_each_checkpoint_in_process() {
                     next_iteration: (i + 1) as u64,
                     outputs: vec![],
                     task: None,
+                    task_update: None,
                 },
                 started,
                 clock.clone(),
@@ -524,6 +526,7 @@ async fn restart_resumes_each_checkpoint_in_process() {
                     next_iteration: (i + 1) as u64,
                     outputs: vec![],
                     task: None,
+                    task_update: None,
                 },
                 started,
                 clock.clone(),
@@ -579,6 +582,7 @@ async fn worker_refusals_invalidate_uncertain_position_and_never_write_foreign_r
         next_iteration: 0,
         outputs: vec![],
         task: None,
+        task_update: None,
     };
     assert_eq!(
         worker::checkpoint(
@@ -899,6 +903,7 @@ async fn expired_allowance_never_commits_a_task_while_waiting_for_writer() {
                 next_iteration: 0,
                 outputs: vec![],
                 task: Some(node_task("late", "late")),
+                task_update: None,
             },
             started,
             queued_clock,
@@ -942,6 +947,7 @@ async fn task_checkpoint_refuses_when_step_consumes_its_last_millisecond() {
                 next_iteration: 0,
                 outputs: vec![],
                 task: Some(task),
+                task_update: None,
             },
             started,
             clock,
@@ -993,6 +999,7 @@ async fn task_checkpoint_charges_time_waiting_for_the_writer() {
                 next_iteration: 0,
                 outputs: vec![],
                 task: Some(node_task("on-time", "on time")),
+                task_update: None,
             },
             started,
             queued_clock,
@@ -1101,4 +1108,132 @@ async fn a_refused_or_unfenced_task_writes_nothing_and_does_not_advance() {
     );
     assert_eq!(task_count(&store).as_deref(), Some("1:0"));
     assert_eq!(position().as_deref(), Some("first:0"));
+}
+
+/// A claimed store with one workflow task, `t1`, in `state` at the default revision 0.
+async fn claimed_store_with_task(path: &std::path::Path, state: &str) -> Store {
+    let store = claimed_store(path).await;
+    store
+        .execute_batch_for_test(format!(
+            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,required_rights,evidence)
+               VALUES ('t1','Facture','','task','factures','{state}','owner','workflow','budget','[]','[]');"
+        ))
+        .await;
+    store
+}
+
+fn moving(task_id: &str, target: assistant_core::kanban::TaskState) -> TaskStepUpdate {
+    TaskStepUpdate {
+        task_id: task_id.into(),
+        target,
+        expected_revision: None,
+        result: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_update_writes_the_task_and_the_position_or_neither() {
+    use assistant_core::kanban::TaskState;
+    let dir = tempfile::tempdir().unwrap();
+    let store = claimed_store_with_task(&dir.path().join("engine.db"), "waiting").await;
+    let mut checkpoint = request("worker", 1, "first", "second", 40);
+    checkpoint.task_update = Some(TaskStepUpdate {
+        expected_revision: Some(0),
+        result: Some("traitée".into()),
+        ..moving("t1", TaskState::Done)
+    });
+    assert_eq!(
+        store.checkpoint(checkpoint, clock_at(99)).await.unwrap(),
+        CheckpointOutcome::Committed
+    );
+    assert_eq!(
+        store
+            .text_for_test(
+                "SELECT state || ':' || revision || ':' || result FROM task WHERE id='t1'"
+            )
+            .as_deref(),
+        Some("done:1:\"traitée\"")
+    );
+    assert_eq!(
+        store
+            .text_for_test(
+                "SELECT next_node || ':' || (SELECT count(*) FROM node_result) FROM run WHERE id='run'"
+            )
+            .as_deref(),
+        Some("second:1")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_update_whose_revision_moved_writes_nothing() {
+    use assistant_core::kanban::TaskState;
+    let dir = tempfile::tempdir().unwrap();
+    let store = claimed_store_with_task(&dir.path().join("engine.db"), "waiting").await;
+    store
+        .execute_batch_for_test("UPDATE task SET revision=5 WHERE id='t1'".into())
+        .await;
+    let mut checkpoint = request("worker", 1, "first", "second", 40);
+    checkpoint.task_update = Some(TaskStepUpdate {
+        expected_revision: Some(2),
+        ..moving("t1", TaskState::Done)
+    });
+    assert_eq!(
+        store.checkpoint(checkpoint, clock_at(99)).await.unwrap(),
+        CheckpointOutcome::TaskUpdateRefused(TaskUpdateRefusal::RevisionChanged)
+    );
+    assert_eq!(
+        store
+            .text_for_test("SELECT state || ':' || revision FROM task WHERE id='t1'")
+            .as_deref(),
+        Some("waiting:5")
+    );
+    assert_eq!(
+        store
+            .text_for_test(
+                "SELECT next_node || ':' || (SELECT count(*) FROM node_result) FROM run WHERE id='run'"
+            )
+            .as_deref(),
+        Some("first:0")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_update_the_domain_forbids_writes_nothing() {
+    use assistant_core::kanban::TaskState;
+    let dir = tempfile::tempdir().unwrap();
+    // A todo task: only the owner moves one from there, and this update comes from a workflow.
+    let store = claimed_store_with_task(&dir.path().join("engine.db"), "todo").await;
+    let mut checkpoint = request("worker", 1, "first", "second", 40);
+    checkpoint.task_update = Some(moving("t1", TaskState::Done));
+    assert_eq!(
+        store.checkpoint(checkpoint, clock_at(99)).await.unwrap(),
+        CheckpointOutcome::TaskUpdateRefused(TaskUpdateRefusal::TransitionRefused)
+    );
+    assert_eq!(
+        store
+            .text_for_test("SELECT state || ':' || revision FROM task WHERE id='t1'")
+            .as_deref(),
+        Some("todo:0")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_update_of_a_task_that_is_not_there_writes_nothing() {
+    use assistant_core::kanban::TaskState;
+    let dir = tempfile::tempdir().unwrap();
+    let store = claimed_store_with_task(&dir.path().join("engine.db"), "waiting").await;
+    let mut checkpoint = request("worker", 1, "first", "second", 40);
+    checkpoint.task_update = Some(moving("missing", TaskState::Done));
+    assert_eq!(
+        store.checkpoint(checkpoint, clock_at(99)).await.unwrap(),
+        CheckpointOutcome::TaskUpdateRefused(TaskUpdateRefusal::NotFound)
+    );
+    assert_eq!(
+        store
+            .text_for_test(
+                "SELECT next_node || ':' || (SELECT count(*) FROM node_result) FROM run WHERE id='run'"
+            )
+            .as_deref(),
+        Some("first:0")
+    );
 }

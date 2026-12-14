@@ -413,6 +413,23 @@ async fn an_uncertain_call_is_never_sent_again() {
         ),
         "2"
     );
+    let incident_ids = engine
+        .run(&run.run_id)
+        .unwrap()
+        .unwrap()
+        .effects
+        .into_iter()
+        .map(|effect| {
+            effect
+                .incident_task_id
+                .expect("unknown effect has incident link")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(incident_ids.len(), 1);
+    assert_eq!(
+        engine.task(&incident_ids[0]).unwrap().unwrap().item.kind,
+        "incident"
+    );
     assert_eq!(tools.items(), ["doubt"], "no call was sent again");
 }
 

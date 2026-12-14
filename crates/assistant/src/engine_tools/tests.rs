@@ -689,3 +689,146 @@ async fn runs_read_quotes_outputs_from_outside_events() {
     assert_eq!(output["provenance"], "external", "{run}");
     assert!(output["value"]["quoted_outside_text"].is_boolean(), "{run}");
 }
+
+// Given a real non-idempotent effect whose outcome becomes unknown and records an incident
+// When the Coordinator reads the run and then the incident by its id
+// Then the run exposes the exact stored link, the incident is readable directly, and a regular
+//   sent effect omits the field without claiming that unknown means no external action happened
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runs_read_links_unknown_effects_to_incidents_by_id() {
+    use assistant_engine::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
+    use assistant_engine::ports::tools::{
+        PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
+    };
+
+    struct Uncertain;
+
+    impl Actuator for Uncertain {
+        type Request = ToolRequest;
+        type Response = ToolAnswer;
+        type Error = ToolFailure;
+
+        fn effect_class(&self, _: &ToolRequest) -> EffectClass {
+            EffectClass::NonIdempotent
+        }
+
+        fn perform(
+            &self,
+            _: assistant_engine::Permit,
+            request: ToolRequest,
+        ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
+            Box::pin(async move {
+                if request.arguments.get("text").and_then(Value::as_str) == Some("uncertain") {
+                    EffectOutcome::InDoubt
+                } else {
+                    EffectOutcome::Succeeded(ToolAnswer {
+                        structured: Some(json!({"accepted": true})),
+                        is_error: false,
+                    })
+                }
+            })
+        }
+    }
+
+    impl PersonaTools for Uncertain {
+        fn describe(&self, _: &str, _: &str, _: &str) -> Option<ToolDescription> {
+            Some(ToolDescription {
+                input_schema: Some(json!({
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                    "additionalProperties": false
+                })),
+            })
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("engine.db");
+    let engine = Engine::open(&path).unwrap();
+    engine.set_personas(CONVERSATIONAL.iter().map(|p| p.id()));
+    let tools = Arc::new(Uncertain);
+    engine.set_tools(tools);
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "uncertain", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"accepted": {"type": "boolean"}},
+        "steps": [{"id": "send", "tool": {"server": "catalogue", "name": "send",
+            "arguments": {"text": "event.payload.text"},
+            "result": {"accepted": {"type": "boolean"}}}},
+            {"id": "record", "output": {"accepted": "send.accepted"}}]
+    });
+    let card = match engine
+        .propose_workflow(serde_json::to_vec(&flow).unwrap())
+        .await
+        .unwrap()
+    {
+        Proposal::Proposed { card, .. } => card,
+        Proposal::Invalid(errors) => panic!("the workflow is refused: {errors:?}"),
+    };
+    engine
+        .answer_card(
+            &card.id,
+            &card.binding,
+            "approve",
+            assistant_engine::cards::Surface::Web,
+        )
+        .await
+        .unwrap();
+    let submitted = engine
+        .run_owner_note("uncertain", "one", "uncertain", None)
+        .await
+        .unwrap();
+    let run_id = match submitted {
+        assistant_engine::NoteSubmitted::Started(run) => run.run_id,
+        other => panic!("run did not start: {other:?}"),
+    };
+    let incident_id = engine.run(&run_id).unwrap().unwrap().effects[0]
+        .incident_task_id
+        .clone()
+        .expect("unknown effect has an incident id");
+
+    let runs_read = tool(Kind::RunsRead, &engine);
+    let run_result = call(&runs_read, json!({"id": run_id})).await;
+    assert_eq!(
+        run_result.status,
+        withnav_harness::tools::ToolStatus::Ok,
+        "{run_result:?}"
+    );
+    let run_json: Value = serde_json::from_str(&run_result.output).unwrap();
+    let effect = &run_json["result"]["effects"][0];
+    assert_eq!(effect["state"], "unknown");
+    assert_eq!(effect["incident_task_id"], incident_id);
+
+    let tasks_read = tool(Kind::TasksRead, &engine);
+    let task_result = call(&tasks_read, json!({"id": incident_id})).await;
+    assert_eq!(
+        task_result.status,
+        withnav_harness::tools::ToolStatus::Ok,
+        "{task_result:?}"
+    );
+    let task_json: Value = serde_json::from_str(&task_result.output).unwrap();
+    assert_eq!(task_json["result"]["id"], incident_id);
+    assert_eq!(task_json["result"]["kind"], "incident");
+    assert!(task_result.output.len() <= MAX_BODY_BYTES);
+
+    let regular_submitted = engine
+        .run_owner_note("uncertain", "two", "sent", None)
+        .await
+        .unwrap();
+    let regular_run_id = match regular_submitted {
+        assistant_engine::NoteSubmitted::Started(run) => run.run_id,
+        other => panic!("regular run did not start: {other:?}"),
+    };
+    let regular: Value =
+        serde_json::from_str(&call(&runs_read, json!({"id": regular_run_id})).await.output)
+            .unwrap();
+    let effects = regular["result"]["effects"].as_array().unwrap();
+    let regular_effect = effects
+        .iter()
+        .find(|effect| effect["iteration"] == 0)
+        .unwrap();
+    assert_eq!(regular_effect["state"], "sent");
+    assert!(regular_effect.get("incident_task_id").is_none());
+}

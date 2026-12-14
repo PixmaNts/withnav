@@ -299,7 +299,7 @@ impl Store {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let effects = tx
-                .prepare("SELECT node_id,iteration,attempt,effect_class,state FROM effect WHERE run_id=?1 ORDER BY rowid")?
+                .prepare("SELECT node_id,iteration,attempt,effect_class,state,incident_task_id FROM effect WHERE run_id=?1 ORDER BY rowid")?
                 .query_map([&id], |row| {
                     Ok(RunEffect {
                         node_id: row.get(0)?,
@@ -307,6 +307,7 @@ impl Store {
                         attempt: unsigned(row, 2)?,
                         class: row.get(3)?,
                         state: row.get(4)?,
+                        incident_task_id: row.get(5)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

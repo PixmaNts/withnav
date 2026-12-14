@@ -546,6 +546,10 @@ pub struct RunEffect {
     pub class: String,
     /// `intent`, `dispatching`, `sent`, `failed`, `refused` or `unknown`.
     pub state: String,
+    /// The incident task created when this effect's outcome is unknown; absent otherwise.
+    /// Read the task by this id to inspect the recovery incident.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident_task_id: Option<String>,
 }
 
 /// One run with its path, outputs and effects.
@@ -688,6 +692,25 @@ mod tests {
             })
             .unwrap(),
             json!({"kind": "change", "change_id": "c"})
+        );
+    }
+
+    #[test]
+    fn run_effect_omits_an_absent_incident_link() {
+        let effect = RunEffect {
+            node_id: "send".into(),
+            iteration: 0,
+            attempt: 0,
+            class: "non_idempotent".into(),
+            state: "sent".into(),
+            incident_task_id: None,
+        };
+        assert_eq!(
+            serde_json::to_value(effect).unwrap(),
+            json!({
+                "node_id": "send", "iteration": 0, "attempt": 0,
+                "class": "non_idempotent", "state": "sent"
+            })
         );
     }
 }

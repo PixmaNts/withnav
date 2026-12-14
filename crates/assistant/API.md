@@ -225,8 +225,10 @@ A run item: `id`, `workflow_id`, `definition_version` (the pinned version), `sta
 `event_kind`, `occurred_at`, `finished_at`, `failure_cause`. Its detail adds `path` (finished nodes
 in commit order: `node_id`, `iteration`, `duration_ms`; never a node's input or result),
 `truncated`, `outputs` (`name`, the schema-typed `value`, `triggering_time`, `provenance`) and
-`effects` (`node_id`, `iteration`, `attempt`, `class`, `state`). An empty `effects` means nothing
-left the assistant.
+`effects` (`node_id`, `iteration`, `attempt`, `class`, `state`, `incident_task_id` when an incident
+was recorded). Follow `incident_task_id` with `GET /api/v1/tasks/{id}` to read that incident. An
+`unknown` effect does not establish whether an external action happened; inspect the incident and
+never re-emit the action automatically. An empty `effects` list means no effect was recorded.
 
 **Conversations** are the owner's conversations with a persona, each persona served by its
 own session service (`data/personas/<persona>.db`) in its own workspace, the persona's root

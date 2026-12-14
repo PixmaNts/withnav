@@ -140,7 +140,7 @@ impl Kind {
         };
         let (description, parameters) = match self {
             Self::TasksRead => (
-                "Read the owner's task board in the engine, newest first, or one task with `id`. The result also gives today's date in the owner's zone.",
+                "Read the owner's task board in the engine, newest first, or one task with `id`. Use an `incident_task_id` from runs_read to inspect that incident directly without paging. The result also gives today's date in the owner's zone.",
                 page(json!({
                     "state": {"type": "string", "enum": ["todo", "running", "waiting", "blocked", "done", "failure", "cancelled"]},
                     "assignee": {"type": "string", "description": "owner, unassigned or persona:<id>"},
@@ -152,7 +152,7 @@ impl Kind {
                 page(json!({})),
             ),
             Self::RunsRead => (
-                "Read the engine's workflow runs, newest first, or one run with `id` (its path, outputs and effects).",
+                "Read the engine's workflow runs, newest first, or one run with `id` (its path, outputs and effects). An effect's `unknown` state does not establish whether an external action happened; inspect its incident task by `incident_task_id` and never re-emit it automatically.",
                 page(json!({
                     "workflow": {"type": "string", "description": "a workflow id"},
                     "state": {"type": "string", "enum": ["held", "queued", "running", "waiting", "succeeded", "failed", "timed_out", "stopped", "cancelled"]}

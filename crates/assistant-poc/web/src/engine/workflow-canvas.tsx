@@ -35,6 +35,7 @@ export function nodeTitle(node: GraphNode) {
 
 export function nodeDescription(node: GraphNode, step: ObjectValue | undefined) {
   if (node.kind === "trigger" && node.label.startsWith("kanban.owner_done@1")) return "Tâche : une seule exécution quand vous la terminez"
+  if (node.kind === "trigger" && node.label.startsWith("clock.cron@1")) return "Horloge : une exécution à chaque occurrence de la planification"
   if (node.kind === "trigger") return node.label.startsWith("clock.once@1") ? "Horloge : une seule exécution à cet instant"
     : node.label ? "Événement auquel le workflow est abonné" : "Ne démarre pas sur un événement"
   if (node.kind === "loop") {
@@ -99,6 +100,7 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
   }
   if (node.kind === "agent") return "Réponse enregistrée"
   if (node.kind === "trigger") return node.label.startsWith("clock.once@1") ? "Instant atteint"
+    : node.label.startsWith("clock.cron@1") ? "Occurrence atteinte"
     : node.label.startsWith("kanban.owner_done@1") ? "Tâche terminée par vous" : "Événement reçu"
   return "Étape enregistrée"
 }

@@ -13,7 +13,7 @@ import {
   type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
-import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, LOOP_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS } from "./cards"
+import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, LOOP_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS } from "./cards"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import { WorkflowPause } from "./workflow-pause"
@@ -154,6 +154,7 @@ const coordinatorHref = (id: string) => `#conversation/coordinator?workflow=${en
 
 /** What starts a workflow, from its subscriptions. */
 const triggerFr = (w: WorkflowItem) => w.clock ? `Une fois, à ${w.clock.at}`
+  : w.cron ? `${w.cron.schedule.charAt(0).toUpperCase()}${w.cron.schedule.slice(1)} (${w.cron.timezone})`
   : w.owner_done ? `Une fois, quand vous terminez la tâche ${w.owner_done.task_id} (révision ${w.owner_done.revision})` : w.subscriptions.length === 0 ? "Aucun événement abonné"
   : w.subscriptions.map((s) => `${s.kind}@${s.version}`).join(" · ")
 
@@ -228,6 +229,43 @@ export function ClockStatus({ workflow: w, show }: { workflow: WorkflowItem; sho
             {clock.run_id && <button type="button" data-action="clock-run" data-run-id={clock.run_id} className="text-info underline underline-offset-2" onClick={() => show(clock.run_id!)}>Afficher l’exécution</button>}
           </> : <span>{clock.state} · {at}</span>}
     </p>
+  )
+}
+
+/** An instant (UTC, to the second) as a person reads it in `timezone`, or as written when the zone is unknown here. */
+export function inZone(instant: string, timezone: string) {
+  const at = new Date(instant)
+  if (Number.isNaN(at.getTime())) return instant
+  try {
+    return new Intl.DateTimeFormat("fr-FR", { timeZone: timezone, dateStyle: "full", timeStyle: "short" }).format(at)
+  } catch { return instant }
+}
+
+/** Where a recurring workflow stands: its schedule, zone, next occurrence, catch-up policy and last run. */
+export function CronStatus({ workflow: w, show }: { workflow: WorkflowItem; show: (run: string) => void }) {
+  const cron = w.cron!
+  const when = (instant: string) => <time dateTime={instant} title={instant} className="font-mono">{inZone(instant, cron.timezone)}</time>
+  return (
+    <div data-cron-state={cron.state} className="flex flex-col gap-1 text-meta [overflow-wrap:anywhere]">
+      <p className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        <ClockIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <span data-cron-schedule>{cron.schedule}</span>
+        <span className="text-muted-foreground">·</span>
+        <span data-cron-timezone>{cron.timezone}</span>
+      </p>
+      <p data-cron-next className="m-0">{cron.next ? <>Prochaine occurrence : {when(cron.next)}</> : "Aucune occurrence à venir."}</p>
+      <p data-cron-catch-up={cron.catch_up} className="m-0 text-muted-foreground">
+        {cron.state === "due"
+          ? `${cron.waiting > 24 ? "Plus de 24" : cron.waiting} occurrence(s) en attente : elles partiront selon la règle de rattrapage dès que l’assistant tourne, que le workflow est actif et que son persona n’est pas en pause. `
+          : "Rien en attente. "}
+        {CRON_CATCH_UP[cron.catch_up] ?? cron.catch_up}
+      </p>
+      {cron.last && <p data-cron-last className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        <span>Dernière occurrence prise : {when(cron.last)}</span>
+        {cron.last_run_state && <Pill tone={runTone(cron.last_run_state)}>{RUN_STATE[cron.last_run_state] ?? cron.last_run_state}</Pill>}
+        {cron.last_run_id && <button type="button" data-action="cron-run" data-run-id={cron.last_run_id} className="text-info underline underline-offset-2" onClick={() => show(cron.last_run_id!)}>Afficher l’exécution</button>}
+      </p>}
+    </div>
   )
 }
 
@@ -336,7 +374,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
   // A clock workflow changes on its own: read it, its runs and the shown run again until its one run has ended.
   // A workflow waiting for the owner to finish a task changes the same way, until it is stale or its run has ended.
   const wake = w.clock ?? (w.owner_done?.state === "stale" ? undefined : w.owner_done)
-  const live = !!wake && (wake.state !== "started" || !wake.run_state || UNFINISHED.includes(wake.run_state))
+  const live = !!w.cron || !!wake && (wake.state !== "started" || !wake.run_state || UNFINISHED.includes(wake.run_state))
   // The tick reads the latest callbacks through a ref: the parent re-renders this page with new closures on its own
   // 30 s poll, and an interval restarted on each of those renders never fired (seen live on 2026-12-12).
   const reread = useRef(() => {})
@@ -359,6 +397,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
             </div>
             <p className="mt-1 mb-0 flex items-center gap-1.5 text-meta text-muted-foreground [overflow-wrap:anywhere]"><LightningIcon aria-hidden className="size-3.5 shrink-0" />{triggerFr(w)}</p>
             {w.clock && <ClockStatus workflow={w} show={showRun} />}
+            {w.cron && <CronStatus workflow={w} show={showRun} />}
             {w.owner_done && <OwnerDoneStatus workflow={w} show={showRun} />}
             {w.failure_streak > 0 && <p className="m-0 text-meta text-destructive">{w.failure_streak} échec(s) consécutif(s) ; au troisième, le workflow est invalidé.</p>}
           </div>
@@ -528,6 +567,11 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
                 <Facts rows={[["Instant", <time data-clock-at dateTime={w.clock.at} className="font-mono">{w.clock.at}</time>], ["Événement", "clock.once@1"]]} />
                 <ClockStatus workflow={w} show={(id) => onShowRun(id)} />
                 <p className="m-0 text-muted-foreground">{CLOCK_LIMITS}</p>
+              </div>
+              : node.kind === "trigger" && w.cron ? <div data-section="cron-settings" className="flex flex-col gap-2">
+                <Facts rows={[["Expression", <code className="font-mono">{w.cron.expression}</code>], ["Fuseau", w.cron.timezone], ["Rattrapage", w.cron.catch_up], ["Événement", "clock.cron@1"]]} />
+                <CronStatus workflow={w} show={(id) => onShowRun(id)} />
+                <p className="m-0 text-muted-foreground">{CRON_LIMITS}</p>
               </div>
               : node.kind === "trigger" && w.owner_done ? <div data-section="owner-done-settings" className="flex flex-col gap-2">
                 <Facts rows={[["Tâche", <OwnerDoneTask task={w.owner_done.task_id} revision={w.owner_done.revision} />], ["Événement", "kanban.owner_done@1"]]} />

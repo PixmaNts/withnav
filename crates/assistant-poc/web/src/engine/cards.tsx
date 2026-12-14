@@ -3,7 +3,7 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, decisions, clockAt, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type AgentAsk, type CardChoice, type EngineCard, type McpCall } from "./api"
+import { EngineError, activatable, agentAsks, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type AgentAsk, type CardChoice, type EngineCard, type McpCall } from "./api"
 import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
 
@@ -133,6 +133,14 @@ function DecisionRequest({ card }: { card: EngineCard }) {
 /** What a one-time clock start does and does not do; shown before activation and on the workflow. */
 export const CLOCK_LIMITS = "Une seule exécution à l’heure indiquée. Si l’assistant est arrêté à cette heure, le workflow démarre une seule fois à son retour. Pas de récurrence. Une fois activée, cette planification ne s’annule pas. Une pause du persona ou une désactivation du workflow reporte le départ sans l’annuler. L’échéance doit être fixée dans les 366 prochains jours."
 
+/** What a recurring start does and does not do, by catch-up policy; shown before activation and on the workflow. */
+export const CRON_LIMITS = "Une exécution à chaque occurrence de la planification, au plus une par minute, dans le fuseau indiqué, à l’heure du passage à l’heure d’été ou d’hiver comprise. Une occurrence est identifiée par son instant UTC : un redémarrage ne la rejoue pas. Une pause du persona ou une désactivation du workflow retient les occurrences sans les annuler. Une fois activée, cette planification ne s’annule pas."
+export const CRON_CATCH_UP: Record<string, string> = {
+  once: "Si l’assistant était arrêté, une seule exécution part à son retour, pour l’occurrence la plus récente manquée.",
+  all: "Si l’assistant était arrêté, chaque occurrence manquée est rattrapée, jusqu’à 24 ; au-delà, une seule exécution part pour la plus récente.",
+  skip: "Si l’assistant était arrêté, les occurrences manquées sont ignorées ; seule la prochaine part.",
+}
+
 export const WEBHOOK_LIMITS = "Le signal ne contient aucune donnée métier et aucun contenu n’est transmis au workflow. Chaque événement admis réveille le workflow une fois. Arrêter la source empêche les admissions futures ; les exécutions déjà admises peuvent se terminer. Aucun minuteur système n’est créé."
 
 function WebhookRequest({ card }: { card: EngineCard }) {
@@ -162,6 +170,21 @@ function ClockRequest({ card }: { card: EngineCard }) {
       <p className="m-0 font-medium">Départ à heure fixe</p>
       <p className="m-0">Une fois, à <time data-clock-at dateTime={at} className="font-mono [overflow-wrap:anywhere]">{at}</time></p>
       <p className="m-0 text-meta text-muted-foreground">{CLOCK_LIMITS}</p>
+    </section>
+  )
+}
+
+/** When a recurring workflow would start, as its definition writes it, or why the page cannot say. */
+function CronRequest({ card }: { card: EngineCard }) {
+  const schedule = card.change && cronSchedule(card.change.definition)
+  if (schedule === undefined) return null
+  if (schedule === null) return <p data-cron-check="unreadable" className="m-0 text-meta text-destructive">Planification illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette carte.</p>
+  return (
+    <section data-section="card-cron" aria-label="Départ récurrent" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Départ récurrent</p>
+      <p className="m-0"><code data-cron-expression className="font-mono">{schedule.expression}</code> · fuseau <code data-cron-timezone className="font-mono">{schedule.timezone}</code></p>
+      <p data-cron-catch-up={schedule.catch_up} className="m-0">{CRON_CATCH_UP[schedule.catch_up] ?? schedule.catch_up}</p>
+      <p className="m-0 text-meta text-muted-foreground">{CRON_LIMITS}</p>
     </section>
   )
 }
@@ -292,6 +315,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <Additions text={change.definition} />
           <p className="m-0">Droits demandés : {rightsFr(change)}</p>
           <ClockRequest card={card} />
+          <CronRequest card={card} />
           <OwnerDoneRequest card={card} />
           <WebhookRequest card={card} />
           <LoopRequest card={card} />
@@ -332,8 +356,10 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
     if (answered.state === "approved" && card.change) {
       const at = clockAt(card.change.definition)
       const done = ownerDoneBinding(card.change.definition)
+      const cron = cronSchedule(card.change.definition)
       const webhook = webhookBinding(card.change.definition)
       return { text: at ? `${name} est activé : il tournera une fois, à ${at}.`
+        : cron ? `${name} est activé : il tournera à chaque occurrence de « ${cron.expression} » (${cron.timezone}).`
         : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : webhook
         ? `${name} est activé : il tournera à chaque événement admis de la source webhook.` : subscribesToInvoices(card.change.definition)
         ? `${name} est activé : il tournera à chaque facture d’exemple envoyée depuis Workflows.`

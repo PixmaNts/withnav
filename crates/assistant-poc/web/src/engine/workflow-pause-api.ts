@@ -1,0 +1,173 @@
+// The owner's pause and resume of a workflow woken only by the webhook source
+// (crates/assistant/src/web/pause.rs). A preview is read with GET and confirmed once with POST; a confirmation whose
+// answer is lost or unclear is never sent again: the page reads the preview again and the owner decides again.
+import { EngineError, type WorkflowItem } from "./api"
+
+export type PauseAction = "pause" | "resume"
+export const WEBHOOK_KIND = { kind: "webhook.wake", version: 1 }
+/** The acknowledgement each confirmation must carry, as the server names it. */
+export const ACKNOWLEDGE: Record<PauseAction, string> = {
+  pause: "pause_does_not_stop_started_runs",
+  resume: "resume_may_start_calls_and_costs",
+}
+export const BLOCKERS = [
+  "workflow_not_enabled", "no_active_version", "not_webhook_only", "version_drift", "mixed_origin", "already_paused",
+  "not_paused", "persona_unavailable", "backlog_over_limit", "revision_exhausted",
+] as const
+export const WARNINGS = [
+  "started_may_continue", "legacy_held_not_delivered", "queued_runs", "cancel_requested", "source_stopped",
+  "source_not_bound", "persona_unavailable", "runtime_checks_apply",
+] as const
+
+/** Which of the pause controls a workflow can show, from its subscriptions alone. */
+export function pauseEligibility(w: WorkflowItem): "webhook_only" | "mixed" | "none" {
+  const webhook = w.subscriptions.filter((s) => s.kind === WEBHOOK_KIND.kind)
+  if (webhook.length === 0) return "none"
+  const only = w.subscriptions.length === 1 && webhook[0].version === WEBHOOK_KIND.version
+  return only ? "webhook_only" : "mixed"
+}
+
+export type PauseNotice = { code: string; runs: number | null }
+export type PauseRun = { id: string; sequence: string; version: string | null; class: "legacy_held" | "queued" | "started"; cancel_requested: boolean; claim_generation: string }
+export type PauseCounts = { total: number; legacy_held: number; queued: number; started: number; cancel_requested: number }
+export type PausePreview = {
+  action: PauseAction
+  workflow: { id: string; state: string; mode: string; active_version: string | null }
+  persona: { id: string; exists: boolean; state: string | null } | null
+  source: { state: "active" | "stopped"; generation: string; target_matches: boolean; approved: boolean } | null
+  control: { paused: boolean; revision: string; watermark: string }
+  counts: PauseCounts
+  limit: number
+  complete: boolean
+  runs: PauseRun[]
+  blockers: PauseNotice[]
+  warnings: PauseNotice[]
+  acknowledge: string
+  /** Held in memory only, to confirm exactly this preview: never rendered, stored or logged. */
+  preview_token: string | null
+  /** Codes this page does not know: their risk cannot be told, so nothing can be confirmed. */
+  unknown: string[]
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
+const count = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0
+const TOKEN = /^[0-9a-f]{64}$/
+const DECIMAL = /^\d+$/
+
+const notices = (v: unknown): PauseNotice[] | null => {
+  if (!Array.isArray(v)) return null
+  const out: PauseNotice[] = []
+  for (const n of v) {
+    if (!isObject(n) || typeof n.code !== "string" || !(n.runs === null || count(n.runs))) return null
+    out.push({ code: n.code, runs: n.runs as number | null })
+  }
+  return out
+}
+
+/** A preview in the exact shape the server sends, or null: a part this page cannot read hides a risk. */
+export function parsePausePreview(body: unknown, action: PauseAction, id: string): PausePreview | null {
+  if (!isObject(body) || body.action !== action) return null
+  const { workflow: w, persona: p, source: s, control: c, counts: n } = body
+  if (!isObject(w) || w.id !== id || typeof w.state !== "string" || typeof w.mode !== "string"
+    || !(w.active_version === null || typeof w.active_version === "string")) return null
+  if (!(p === null || (isObject(p) && typeof p.id === "string" && typeof p.exists === "boolean" && (p.state === null || typeof p.state === "string")))) return null
+  if (!(s === null || (isObject(s) && (s.state === "active" || s.state === "stopped") && typeof s.generation === "string"
+    && typeof s.target_matches === "boolean" && typeof s.approved === "boolean"))) return null
+  if (!isObject(c) || typeof c.paused !== "boolean" || typeof c.revision !== "string" || !DECIMAL.test(c.revision)
+    || typeof c.watermark !== "string" || !DECIMAL.test(c.watermark)) return null
+  if (!isObject(n) || !["total", "legacy_held", "queued", "started", "cancel_requested"].every((k) => count(n[k]))) return null
+  const counts = n as unknown as PauseCounts
+  if (counts.legacy_held + counts.queued + counts.started !== counts.total || counts.cancel_requested > counts.total) return null
+  if (!count(body.limit) || typeof body.complete !== "boolean" || !Array.isArray(body.runs)) return null
+  const limit = body.limit as number
+  const runs: PauseRun[] = []
+  for (const r of body.runs) {
+    if (!isObject(r) || typeof r.id !== "string" || typeof r.sequence !== "string" || !(r.version === null || typeof r.version === "string")
+      || !(r.class === "legacy_held" || r.class === "queued" || r.class === "started") || typeof r.cancel_requested !== "boolean"
+      || typeof r.claim_generation !== "string") return null
+    if ((r.class === "legacy_held") !== (r.version === null)) return null
+    runs.push({ id: r.id, sequence: r.sequence, version: r.version, class: r.class, cancel_requested: r.cancel_requested, claim_generation: r.claim_generation })
+  }
+  // A complete list names every run the counts count; an incomplete one names none.
+  if (body.complete ? runs.length !== counts.total || counts.total > limit : runs.length !== 0 || counts.total <= limit) return null
+  const blockers = notices(body.blockers)
+  const warnings = notices(body.warnings)
+  if (!blockers || !warnings || body.acknowledge !== ACKNOWLEDGE[action]) return null
+  const token = body.preview_token
+  if (!(token === null || (typeof token === "string" && TOKEN.test(token)))) return null
+  // A token beside a blocker, or no token without one, is a preview this page cannot trust.
+  if ((token === null) !== (blockers.length > 0)) return null
+  if (!body.complete && token !== null) return null
+  const unknown = [
+    ...blockers.filter((b) => !(BLOCKERS as readonly string[]).includes(b.code)),
+    ...warnings.filter((x) => !(WARNINGS as readonly string[]).includes(x.code)),
+  ].map((x) => x.code)
+  return {
+    action, workflow: { id: w.id, state: w.state, mode: w.mode, active_version: w.active_version },
+    persona: p === null ? null : { id: p.id as string, exists: p.exists as boolean, state: p.state as string | null },
+    source: s === null ? null : { state: s.state as "active" | "stopped", generation: s.generation as string, target_matches: s.target_matches as boolean, approved: s.approved as boolean },
+    control: { paused: c.paused, revision: c.revision, watermark: c.watermark },
+    counts: { total: counts.total, legacy_held: counts.legacy_held, queued: counts.queued, started: counts.started, cancel_requested: counts.cancel_requested },
+    limit, complete: body.complete, runs, blockers, warnings, acknowledge: body.acknowledge as string,
+    preview_token: token as string | null, unknown,
+  }
+}
+
+/** Whether this preview can be confirmed as shown: complete, readable, known, with its token. */
+export const confirmable = (p: PausePreview) => p.preview_token !== null && p.complete && p.blockers.length === 0 && p.unknown.length === 0
+
+async function problemCode(response: Response): Promise<string | null> {
+  if (!(response.headers.get("content-type") ?? "").startsWith("application/problem+json")) return null
+  try {
+    const body: unknown = await response.json()
+    return isObject(body) && typeof body.code === "string" ? body.code : null
+  } catch { return null }
+}
+
+/** What `action` would do now on workflow `id`; null for 404. */
+export async function getPausePreview(id: string, action: PauseAction): Promise<PausePreview | null> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/workflows/${encodeURIComponent(id)}/pause?action=${action}`, {
+      credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" },
+    })
+  } catch { throw new EngineError(null, null) }
+  if (response.status === 404) return null
+  if (!response.ok) throw new EngineError(response.status, await problemCode(response))
+  const preview = parsePausePreview(await response.json().catch(() => null), action, id)
+  if (!preview) throw new EngineError(200, "réponse illisible")
+  return preview
+}
+
+/**
+ * Confirms `preview` once, with the CSRF header; the browser adds the Origin. Throws an EngineError with `unknown` when
+ * the answer says nothing of whether the transition was written: the caller reads the preview again, never re-sends.
+ */
+export async function confirmPause(id: string, preview: PausePreview): Promise<{ revision: string; paused: boolean }> {
+  if (!preview.preview_token) throw new EngineError(null, "no_token")
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/workflows/${encodeURIComponent(id)}/${preview.action}`, {
+      method: "POST", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      body: JSON.stringify({ preview_token: preview.preview_token, acknowledge: ACKNOWLEDGE[preview.action] }),
+    })
+  } catch {
+    const lost = new EngineError(null, null)
+    lost.unknown = true
+    throw lost
+  }
+  if (!response.ok) {
+    const error = new EngineError(response.status, await problemCode(response))
+    error.unknown = response.status >= 500
+    throw error
+  }
+  const body: unknown = await response.json().catch(() => null)
+  if (!isObject(body) || typeof body.revision !== "string" || !DECIMAL.test(body.revision) || typeof body.paused !== "boolean"
+    || body.paused !== (preview.action === "pause")) {
+    const unclear = new EngineError(200, "réponse illisible")
+    unclear.unknown = true
+    throw unclear
+  }
+  return { revision: body.revision, paused: body.paused }
+}

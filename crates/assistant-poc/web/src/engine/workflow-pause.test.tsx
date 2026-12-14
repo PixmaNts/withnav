@@ -1,0 +1,345 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { WorkflowItem } from "./api"
+import { WorkflowPause } from "./workflow-pause"
+import { parsePausePreview } from "./workflow-pause-api"
+import { EngineWorkflows } from "./workflows"
+
+// The owner's pause of a workflow woken only by webhook.wake@1 (crates/assistant/src/web/pause.rs): the page reads a
+// preview, the owner acknowledges its risks, and one POST confirms exactly it. An unclear answer is read again with
+// GET, never sent again.
+
+// jsdom has no native dialog methods. The browser pilot verifies top layer, focus and Escape.
+HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+HTMLDialogElement.prototype.close ??= function () { this.open = false; this.dispatchEvent(new Event("close")) }
+
+const ID = "relance web"
+const ENC = encodeURIComponent(ID)
+const TOKEN_A = "a".repeat(64)
+const TOKEN_B = "b".repeat(64)
+const webhookOnly: WorkflowItem = { id: ID, state: "enabled", mode: "parallel", active_version: 1, subscriptions: [{ kind: "webhook.wake", version: 1 }], failure_streak: 0 }
+
+type Preview = Record<string, unknown>
+const preview = (action: "pause" | "resume", over: Preview = {}): Preview => ({
+  action,
+  workflow: { id: ID, state: "enabled", mode: "parallel", active_version: "1" },
+  persona: { id: "coordinator", exists: true, state: "enabled" },
+  source: { state: "active", generation: "1", target_matches: true, approved: true },
+  control: { paused: action === "resume", revision: action === "resume" ? "1" : "0", watermark: "0" },
+  counts: { total: 0, legacy_held: 0, queued: 0, started: 0, cancel_requested: 0 },
+  limit: 100, complete: true, runs: [], blockers: [], warnings: [{ code: "runtime_checks_apply", runs: null }],
+  acknowledge: action === "pause" ? "pause_does_not_stop_started_runs" : "resume_may_start_calls_and_costs",
+  preview_token: TOKEN_A,
+  ...over,
+})
+const run = (n: number, cls = "queued", version: string | null = "1") => ({ id: `event:${n}:${ID}`, sequence: String(n), version, class: cls, cancel_requested: false, claim_generation: "0" })
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+const problem = (status: number, code: string) => new Response(JSON.stringify({ code }), { status, headers: { "content-type": "application/problem+json" } })
+
+type Call = { method: string; path: string; body: string | null; headers: Record<string, string>; cache?: string }
+let calls: Call[] = []
+let route: (c: Call) => Response | Promise<Response>
+beforeEach(() => {
+  calls = []
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const c: Call = { method: init?.method ?? "GET", path: String(input), body: (init?.body as string) ?? null, headers: (init?.headers ?? {}) as Record<string, string>, cache: init?.cache }
+    calls.push(c)
+    return route(c)
+  }))
+})
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+/** A host whose answers are given by state: `pause` and `resume` previews, and an optional POST handler. */
+function host(state: { pause?: Preview; resume?: Preview; post?: (c: Call) => Response | Promise<Response> }) {
+  route = (c) => {
+    if (c.method === "GET" && c.path === `/api/v1/workflows/${ENC}/pause?action=pause`) return json(state.pause ?? preview("pause"))
+    if (c.method === "GET" && c.path === `/api/v1/workflows/${ENC}/pause?action=resume`) return json(state.resume ?? preview("resume"))
+    if (c.method === "POST" && state.post) return state.post(c)
+    return new Response(null, { status: 404 })
+  }
+  return state
+}
+const posts = () => calls.filter((c) => c.method === "POST")
+const panel = () => document.querySelector<HTMLElement>('[data-section="workflow-pause"]')!
+const dialog = () => document.querySelector<HTMLDialogElement>('[data-section="workflow-pause-dialog"]')
+const settle = () => act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve() })
+const q = (selector: string) => document.querySelector<HTMLElement>(selector)
+
+async function mount(signedOut = () => {}) {
+  render(<WorkflowPause workflow={webhookOnly} onSignedOut={signedOut} />)
+  await settle()
+}
+async function open(action: "pause" | "resume") {
+  fireEvent.click(q(`[data-action="${action}-open"]`)!)
+  await settle()
+}
+async function acknowledgeAndConfirm() {
+  fireEvent.click(q('[data-action="pause-acknowledge"]')!)
+  fireEvent.click(q('[data-action="pause-confirm"]')!)
+  await settle()
+}
+
+describe("pausing a webhook-only workflow", () => {
+  it("reads the pause preview without cache, says the risks before acting, and confirms with the exact body", async () => {
+    host({ post: () => json({ revision: "1", paused: true }) })
+    await mount()
+    expect(calls[0]).toMatchObject({ method: "GET", path: `/api/v1/workflows/${ENC}/pause?action=pause`, cache: "no-store" })
+    expect(panel().dataset.pauseState).toBe("active")
+    await open("pause")
+    expect(dialog()!.open).toBe(true)
+    expect(dialog()!.dataset.pauseAction).toBe("pause")
+    const risks = q("[data-pause-risks]")!.textContent!
+    for (const words of ["n’arrête pas les exécutions déjà démarrées", "au plus 100 exécutions non terminées", "refus temporaire", "ni arrêtée ni supprimée"]) expect(risks).toContain(words)
+    expect(q('[data-pause-warning="runtime_checks_apply"]')).toBeTruthy()
+    // The confirmation waits for the acknowledgement.
+    expect((q('[data-action="pause-confirm"]') as HTMLButtonElement).disabled).toBe(true)
+    // The token is never shown.
+    expect(document.body.textContent).not.toContain(TOKEN_A)
+    host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }),
+      post: () => json({ revision: "1", paused: true }) })
+    await acknowledgeAndConfirm()
+    expect(posts()).toHaveLength(1)
+    const [post] = posts()
+    expect(post.path).toBe(`/api/v1/workflows/${ENC}/pause`)
+    expect(post.body).toBe(JSON.stringify({ preview_token: TOKEN_A, acknowledge: "pause_does_not_stop_started_runs" }))
+    expect(post.headers).toMatchObject({ "content-type": "application/json", "x-assistant-request": "1" })
+    expect(dialog()).toBeNull()
+    expect(panel().dataset.pauseState).toBe("paused")
+    expect(q('[data-pause-notice="done"]')!.textContent).toContain("Pause enregistrée (révision 1)")
+    expect(q('[data-action="resume-open"]')).toBeTruthy()
+    expect(localStorage.length + sessionStorage.length).toBe(0)
+    expect(location.href).not.toContain(TOKEN_A)
+  })
+
+  it("keeps the dialog dismissable without sending anything", async () => {
+    host({ post: () => json({ revision: "1", paused: true }) })
+    await mount()
+    await open("pause")
+    expect(document.activeElement).toBe(q('[data-action="pause-cancel"]'))
+    fireEvent.click(q('[data-action="pause-cancel"]')!)
+    await settle()
+    expect(dialog()).toBeNull()
+    expect(posts()).toHaveLength(0)
+  })
+})
+
+describe("resuming a paused workflow", () => {
+  const queued = preview("resume", {
+    counts: { total: 3, legacy_held: 1, queued: 1, started: 1, cancel_requested: 1 },
+    runs: [run(1, "legacy_held", null), run(2, "queued", "1"), { ...run(3, "started", "2"), cancel_requested: true }],
+    warnings: [{ code: "legacy_held_not_delivered", runs: 1 }, { code: "queued_runs", runs: 1 }, { code: "started_may_continue", runs: 1 },
+      { code: "cancel_requested", runs: 1 }, { code: "runtime_checks_apply", runs: null }],
+  })
+
+  it("persists across reloads: the panel reads the resume preview once paused", async () => {
+    host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }), resume: queued })
+    await mount()
+    expect(calls.map((c) => c.path)).toEqual([`/api/v1/workflows/${ENC}/pause?action=pause`, `/api/v1/workflows/${ENC}/pause?action=resume`])
+    expect(panel().dataset.pauseState).toBe("paused")
+    expect(q('[data-pause-count="total"]')!.textContent).toContain("3")
+  })
+
+  it("lists every held run with its class and version, warns of costs, and posts the resume acknowledgement", async () => {
+    const state = host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }),
+      resume: queued, post: () => json({ revision: "2", paused: false }) })
+    await mount()
+    await open("resume")
+    const risks = q("[data-pause-risks]")!.textContent!
+    for (const words of ["appeler des outils et le modèle, avec leurs coûts", "ont pu changer", "jamais libérées", "reste arrêtée", "Mode parallèle"]) expect(risks).toContain(words)
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-pause-run-id]")]
+    expect(rows.map((r) => [r.dataset.pauseRunId, r.dataset.pauseRunClass])).toEqual([[`event:1:${ID}`, "legacy_held"], [`event:2:${ID}`, "queued"], [`event:3:${ID}`, "started"]])
+    expect(rows[0].textContent).toContain("sans version")
+    expect(rows[2].textContent).toContain("version 2")
+    expect(rows[2].textContent).toContain("annulation demandée")
+    expect(q('[data-pause-warning="queued_runs"]')!.textContent).toContain("1 exécution en file démarrera à la reprise")
+    state.pause = preview("pause")
+    await acknowledgeAndConfirm()
+    expect(posts()[0].path).toBe(`/api/v1/workflows/${ENC}/resume`)
+    expect(posts()[0].body).toBe(JSON.stringify({ preview_token: TOKEN_A, acknowledge: "resume_may_start_calls_and_costs" }))
+    expect(panel().dataset.pauseState).toBe("active")
+  })
+
+  it("on 409 after a new webhook, reads the new preview and asks for a renewed acknowledgement; nothing is resent", async () => {
+    const state = host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "1" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }),
+      resume: preview("resume", { counts: { total: 1, legacy_held: 0, queued: 1, started: 0, cancel_requested: 0 }, runs: [run(1)], warnings: [{ code: "queued_runs", runs: 1 }] }),
+      post: () => problem(409, "preview_changed") })
+    await mount()
+    await open("resume")
+    state.resume = preview("resume", { control: { paused: true, revision: "1", watermark: "2" }, counts: { total: 2, legacy_held: 0, queued: 2, started: 0, cancel_requested: 0 },
+      runs: [run(1), run(2)], warnings: [{ code: "queued_runs", runs: 2 }], preview_token: TOKEN_B })
+    await acknowledgeAndConfirm()
+    expect(posts()).toHaveLength(1)
+    expect(q('[data-pause-notice="stale"]')!.textContent).toContain("Rien n’a été modifié")
+    expect(document.querySelectorAll("[data-pause-run-id]")).toHaveLength(2)
+    const box = q('[data-action="pause-acknowledge"]') as HTMLInputElement
+    expect(box.checked).toBe(false)
+    expect((q('[data-action="pause-confirm"]') as HTMLButtonElement).disabled).toBe(true)
+    state.post = () => json({ revision: "2", paused: false })
+    state.pause = preview("pause")
+    await acknowledgeAndConfirm()
+    expect(posts()).toHaveLength(2)
+    expect(JSON.parse(posts()[1].body!).preview_token).toBe(TOKEN_B)
+  })
+
+  it("a lost response is read again with GET only, and is not called a success", async () => {
+    host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }),
+      post: () => { throw new TypeError("network") } })
+    await mount()
+    await open("resume")
+    const before = calls.length
+    await acknowledgeAndConfirm()
+    expect(posts()).toHaveLength(1)
+    expect(calls.slice(before).filter((c) => c.method === "GET").map((c) => c.path)).toEqual([`/api/v1/workflows/${ENC}/pause?action=resume`])
+    const notice = q('[data-pause-notice="unknown"]')!.textContent!
+    expect(notice).toContain("on ne sait pas si l’action a été appliquée")
+    expect(notice).toContain("Rien n’a été renvoyé")
+    expect(document.body.textContent).not.toContain("Reprise enregistrée")
+    expect((q('[data-action="pause-acknowledge"]') as HTMLInputElement).checked).toBe(false)
+  })
+
+  it("a 5xx answer is unknown and the failed re-read is said, with no confirmation offered", async () => {
+    let failGet = false
+    host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }),
+      post: () => { failGet = true; return new Response("bad gateway", { status: 502 }) } })
+    const inner = route
+    route = (c) => failGet && c.method === "GET" ? new Response(null, { status: 503 }) : inner(c)
+    await mount()
+    await open("resume")
+    await acknowledgeAndConfirm()
+    expect(posts()).toHaveLength(1)
+    expect(q('[data-pause-notice="unknown"]')!.textContent).toContain("L’état n’a pas pu être relu")
+    expect(q('[data-action="pause-confirm"]')).toBeNull()
+    expect(document.body.textContent).not.toContain("Reprise enregistrée")
+  })
+
+  it("a persona paused blocks the resume: no button, the reason in words", async () => {
+    host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }),
+      resume: preview("resume", { persona: { id: "coordinator", exists: true, state: "paused" }, blockers: [{ code: "persona_unavailable", runs: null }],
+        warnings: [{ code: "persona_unavailable", runs: null }], preview_token: null }) })
+    await mount()
+    expect(q('[data-pause-blocker="persona_unavailable"]')!.textContent).toContain("persona")
+    expect(q('[data-action="resume-open"]')).toBeNull()
+  })
+
+  it("a stopped source stays stopped: the page says so and never offers to reopen it", async () => {
+    host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }),
+      resume: preview("resume", { source: { state: "stopped", generation: "1", target_matches: true, approved: true }, warnings: [{ code: "source_stopped", runs: null }, { code: "runtime_checks_apply", runs: null }] }),
+      post: () => json({ revision: "2", paused: false }) })
+    await mount()
+    await open("resume")
+    expect(q('[data-pause-warning="source_stopped"]')!.textContent).toContain("arrêtée et le restera")
+    expect(dialog()!.textContent).toContain("arrêtée (elle le restera)")
+    expect(document.body.textContent).not.toMatch(/rouvrir la source|réactiver|supprimer la source/i)
+    expect(calls.some((c) => c.path.includes("/sources/"))).toBe(false)
+  })
+})
+
+describe("over the limit and unreadable previews", () => {
+  it("101 unfinished runs: exact count, no list presented as complete, no confirmation", async () => {
+    host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "101" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }),
+      resume: preview("resume", { counts: { total: 101, legacy_held: 0, queued: 101, started: 0, cancel_requested: 0 }, complete: false, runs: [],
+        blockers: [{ code: "backlog_over_limit", runs: 101 }], warnings: [{ code: "queued_runs", runs: 101 }], preview_token: null }) })
+    await mount()
+    expect(q('[data-pause-count="total"]')!.textContent).toContain("101")
+    expect(q('[data-pause-blocker="backlog_over_limit"]')!.textContent).toContain("101 exécutions non terminées, plus que la limite de 100")
+    expect(q('[data-action="resume-open"]')).toBeNull()
+  })
+
+  it("rejects shapes it cannot trust", () => {
+    const ok = preview("resume", { counts: { total: 1, legacy_held: 0, queued: 1, started: 0, cancel_requested: 0 }, runs: [run(1)] })
+    expect(parsePausePreview(ok, "resume", ID)).not.toBeNull()
+    for (const bad of [
+      { ...ok, action: "pause" },
+      { ...ok, workflow: { id: "other", state: "enabled", mode: "parallel", active_version: "1" } },
+      { ...ok, control: { paused: true, revision: 1, watermark: "0" } },
+      { ...ok, runs: [{ ...run(1), sequence: 1 }] },
+      { ...ok, runs: [{ ...run(1), version: 1 }] },
+      { ...ok, runs: [] },
+      { ...ok, counts: { total: 2, legacy_held: 0, queued: 1, started: 0, cancel_requested: 0 } },
+      { ...ok, complete: false },
+      { ...ok, preview_token: "A".repeat(64) },
+      { ...ok, preview_token: null },
+      { ...ok, blockers: [{ code: "version_drift", runs: null }] },
+      { ...ok, acknowledge: "pause_does_not_stop_started_runs" },
+      { ...ok, source: { state: "deleted", generation: "1", target_matches: true, approved: true } },
+      { ...ok, warnings: [{ code: "queued_runs", runs: -1 }] },
+    ]) expect(parsePausePreview(bad, "resume", ID)).toBeNull()
+  })
+
+  it("an unknown warning or blocker hides nothing and enables nothing", async () => {
+    host({ pause: preview("pause", { warnings: [{ code: "runtime_checks_apply", runs: null }, { code: "brand_new_risk", runs: 3 }] }) })
+    await mount()
+    expect(panel().dataset.pauseState).toBe("unreadable")
+    expect(q("[data-pause-unreadable]")!.textContent).toContain("brand_new_risk")
+    expect(q('[data-action="pause-open"]')).toBeNull()
+    cleanup()
+    host({ pause: preview("pause", { blockers: [{ code: "mystery", runs: null }], preview_token: null }) })
+    await mount()
+    expect(panel().dataset.pauseState).toBe("unreadable")
+    expect(q('[data-action="pause-open"]')).toBeNull()
+  })
+
+  it("an unreadable answer shows no action", async () => {
+    route = () => json({ action: "pause", nope: true })
+    await mount()
+    expect(panel().dataset.pauseState).toBe("error")
+    expect(q('[data-action="pause-open"]')).toBeNull()
+  })
+
+  it("a 401 signs out", async () => {
+    route = () => problem(401, "unauthorized")
+    const out = vi.fn()
+    await mount(out)
+    expect(out).toHaveBeenCalled()
+  })
+
+  it("a 403 on confirmation says it was refused and changed nothing", async () => {
+    host({ post: () => problem(403, "forbidden") })
+    await mount()
+    await open("pause")
+    await acknowledgeAndConfirm()
+    expect(q('[data-pause-notice="refused"]')!.textContent).toContain("Rien n’a été modifié")
+  })
+})
+
+describe("which workflows show the control", () => {
+  it("shows nothing for another trigger and reads nothing", async () => {
+    route = () => new Response(null, { status: 404 })
+    render(<WorkflowPause workflow={{ ...webhookOnly, subscriptions: [{ kind: "clock.once", version: 1 }] }} onSignedOut={() => {}} />)
+    await settle()
+    expect(panel()).toBeNull()
+    expect(calls).toHaveLength(0)
+  })
+
+  it("explains, without a button, when webhook is one trigger among others", async () => {
+    route = () => new Response(null, { status: 404 })
+    render(<WorkflowPause workflow={{ ...webhookOnly, subscriptions: [{ kind: "webhook.wake", version: 1 }, { kind: "demo.invoice", version: 1 }] }} onSignedOut={() => {}} />)
+    await settle()
+    expect(panel().dataset.pauseState).toBe("unavailable")
+    expect(panel().querySelector("button")).toBeNull()
+    expect(calls).toHaveLength(0)
+  })
+
+  it("sits in the workflow inspector beside the existing source stop, without any mail wording", async () => {
+    window.location.hash = `#workflows/${ENC}`
+    const detail = { ...webhookOnly, active_version: 1, outputs: [], graph: { nodes: [{ id: "event", kind: "trigger", label: "webhook.wake@1" }], edges: [] } }
+    route = (c) => {
+      if (c.path.startsWith("/api/v1/workflows?")) return json({ items: [webhookOnly], watermark: 0 })
+      if (c.path === `/api/v1/workflows/${ENC}`) return json(detail)
+      if (c.path === "/api/v1/sources/webhook") return json({ status: "accepting", configured: true, listener_eligible: true, accepting: true,
+        webhook: { source: "webhook", kind: "webhook.wake@1", generation: 1, workflow: ID, state: "active", approved: true } })
+      if (c.path.startsWith(`/api/v1/workflows/${ENC}/pause?action=pause`)) return json(preview("pause"))
+      if (c.path.startsWith("/api/v1/runs?")) return json({ items: [], watermark: 0 })
+      return new Response(null, { status: 404 })
+    }
+    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    await settle(); await settle()
+    const inspector = q('[data-section="workflow-inspector"]')!
+    expect(inspector.querySelector('[data-section="workflow-pause"]')).toBeTruthy()
+    expect(q('[data-action="webhook-stop"]')).toBeTruthy()
+    expect(q('[data-section="workflow-pause"]')!.textContent).not.toMatch(/mail|courriel/i)
+    window.location.hash = ""
+  })
+})

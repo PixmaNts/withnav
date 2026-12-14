@@ -16,6 +16,7 @@ import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EF
 import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, LOOP_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS } from "./cards"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
+import { WorkflowPause } from "./workflow-pause"
 import "./workflows.css"
 
 type Load<T> = { status: "loading" } | { status: "ready"; data: T } | { status: "error"; error: string }
@@ -423,6 +424,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh }: 
       <aside ref={inspector} aria-label="Inspecteur du workflow" tabIndex={-1} className="wf-inspector" data-section="workflow-inspector">
         <Inspector workflow={w} definition={definition} persona={persona} steps={steps} places={places} selected={selected} onSelect={selectNode}
           clear={clearSelection} trace={trace} run={run} latestRun={latestRun} onShowRun={showRun} />
+        <WorkflowPause workflow={w} onSignedOut={onSignedOut} />
         {invoices && <div className="wf-invoice"><InvoiceForm workflow={w.id} onSent={() => { refresh(); void readHistory(true); if (runId) void readRun(true) }} onSignedOut={onSignedOut} /></div>}
       </aside>
     </>

@@ -243,3 +243,20 @@
 }
 
 @media (prefers-reduced-motion: reduce) { .wf-node { transition: none; } }
+
+/* Pause of a webhook-only workflow: a quiet block in the inspector, and its confirmation dialog. */
+.wf-pause { display: flex; flex-direction: column; gap: 8px; margin: 0 14px 14px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); font-size: 12.5px; overflow-wrap: anywhere; }
+.wf-pause-counts { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: 4px 12px; margin: 0; }
+.wf-pause-counts > div { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
+.wf-pause-counts dt { color: var(--muted-foreground); }
+.wf-pause-counts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.wf-pause-runs { display: flex; flex-direction: column; gap: 2px; max-height: 14rem; margin: 0; padding: 0; overflow: auto; overscroll-behavior: contain; list-style: none; border: 1px solid var(--border); border-radius: 8px; }
+.wf-pause-runs > li { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 5px 8px; min-width: 0; overflow-wrap: anywhere; }
+.wf-pause-runs > li + li { border-top: 1px solid var(--border); }
+.wf-pause-dialog {
+  position: fixed; inset: 0; margin: auto; width: calc(100% - 2rem); max-width: 34rem; max-height: calc(100dvh - 2rem);
+  overflow: auto; overscroll-behavior: contain; padding: 16px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--card); color: var(--card-foreground); box-shadow: 0 20px 50px rgb(0 0 0 / .25);
+}
+.wf-pause-dialog::backdrop { overflow: hidden; overscroll-behavior: contain; background: rgb(0 0 0 / .5); }
+@media (min-width: 640px) { .wf-pause-dialog { padding: 20px; } }

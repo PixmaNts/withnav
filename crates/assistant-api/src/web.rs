@@ -509,6 +509,45 @@ pub struct WorkflowPauseApplied {
     pub paused: bool,
 }
 
+/// The recurring schedule that wakes a workflow, as its approved version names it, and where
+/// it stands.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CronWake {
+    /// The five-field cron expression as written.
+    pub expression: String,
+    /// The zone the expression is read in, `Europe/Paris` or `UTC`.
+    pub timezone: String,
+    /// What happens to occurrences missed while the host was off: `once` (one run carrying the
+    /// latest), `all` (one run each, at most 24; more runs once) or `skip`.
+    pub catch_up: String,
+    /// The schedule in plain French, such as "toutes les 5 minutes".
+    pub schedule: String,
+    /// The next occurrence after now, RFC 3339 in UTC to the second; absent when none comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+    /// `scheduled`: nothing is waiting to be admitted. `due`: occurrences have passed that no run
+    /// has taken yet, because the workflow is disabled or its persona paused (the host admits
+    /// them within a minute once that changes, by `catch_up`), or the host is not running.
+    pub state: String,
+    /// How many occurrences are waiting while `state` is `due`; at most 25, which means "more
+    /// than 24" (a catch-up of that many runs once).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub waiting: u64,
+    /// The last occurrence a run was started for, RFC 3339 in UTC to the second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
+    /// The run of that last occurrence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_id: Option<String>,
+    /// The state of that run, as in [`RunItem::state`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_state: Option<String>,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 /// The one task whose completion by the owner wakes a workflow, as its approved version names
 /// it, and where that stands.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -555,6 +594,9 @@ pub struct WorkflowItem {
     /// Its one clock instant, for a workflow subscribed to `clock.once@1`; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clock: Option<ClockWake>,
+    /// Its recurring schedule, for a workflow subscribed to `clock.cron@1`; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron: Option<CronWake>,
     /// Its one task, for a workflow subscribed to `kanban.owner_done@1`; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_done: Option<OwnerDoneWake>,

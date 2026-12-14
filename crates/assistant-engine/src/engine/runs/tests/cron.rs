@@ -1,0 +1,517 @@
+//! Workflows woken at each occurrence of a recurring schedule, with the occurrences read from
+//! the receipts the database holds.
+
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use super::branch::{fresh, reopen};
+use super::*;
+
+/// A workflow `id` of Budget's, woken by `expression` in `timezone` with the policy `catch_up`
+/// (the default when `None`), that records that it ran.
+fn cron_workflow(id: &str, expression: &str, timezone: &str, catch_up: Option<&str>) -> Value {
+    let mut subscription = json!({
+        "event": "clock.cron@1", "expression": expression, "timezone": timezone
+    });
+    if let Some(policy) = catch_up {
+        subscription["catch_up"] = json!(policy);
+    }
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [subscription], "limits": {"allowance_s": 60},
+        "outputs": {"seen": {"type": "boolean"}},
+        "steps": [{"id": "seen", "output": {"seen": "True"}}]
+    })
+}
+
+fn at(utc: &str) -> SystemTime {
+    OffsetDateTime::parse(utc, &Rfc3339).unwrap().into()
+}
+
+/// An engine whose clock stands at `utc`.
+fn engine_at(utc: &str) -> (tempfile::TempDir, ControlledClock, Engine) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(at(utc));
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    (dir, clock, engine)
+}
+
+fn text(engine: &Engine, sql: &'static str) -> String {
+    engine.store.text_for_test(sql).unwrap_or_default()
+}
+
+/// The occurrences admitted for `workflow`'s version 1, as `2026-12-09T09:05:00Z` in order.
+fn occurrences(engine: &Engine, workflow: &str) -> Vec<String> {
+    let prefix = format!("cron:{workflow}:1:");
+    let sql = format!(
+        "SELECT COALESCE(group_concat(substr(event_id, {}), ' '), '') FROM (
+           SELECT event_id FROM event WHERE source_id='cron' AND event_id LIKE '{prefix}%'
+           ORDER BY event_id)",
+        prefix.len() + 1
+    );
+    engine
+        .store
+        .text_for_test(Box::leak(sql.into_boxed_str()))
+        .unwrap_or_default()
+        .split(' ')
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn cron_of(engine: &Engine, id: &str) -> assistant_api::web::CronWake {
+    engine.workflow(id).unwrap().unwrap().item.cron.unwrap()
+}
+
+fn runs_of(engine: &Engine, workflow: &str) -> Vec<(String, String)> {
+    let query = RunQuery {
+        workflow: Some(workflow.into()),
+        limit: Some(100),
+        ..RunQuery::default()
+    };
+    engine
+        .runs(&query)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|r| (r.id, r.state))
+        .collect()
+}
+
+async fn approved(engine: &Engine, workflow: &Value) {
+    propose(engine, workflow, true).await;
+}
+
+/// Wakes the schedules every `step` for `count` steps.
+async fn wake_every(engine: &Engine, clock: &ControlledClock, step: Duration, count: u32) {
+    for _ in 0..count {
+        clock.advance(step);
+        engine.wake_due_crons().await.unwrap();
+    }
+}
+
+async fn refused(engine: &Engine, workflow: &Value) -> Vec<assistant_api::web::Diagnostic> {
+    match engine
+        .propose_workflow(serde_json::to_vec(workflow).unwrap())
+        .await
+        .unwrap()
+    {
+        Proposal::Invalid(errors) => errors,
+        other => panic!("accepted: {other:?}"),
+    }
+}
+
+// Given a workflow every five minutes, one every hour and one every day at 14:00 Paris,
+//   approved at 09:00 UTC in winter
+// When the clock is woken every five minutes for six hours
+// Then each runs at exactly its instants, on its approved version, as often as it should
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_three_common_schedules_run_at_their_instants() {
+    let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    approved(
+        &engine,
+        &cron_workflow("cinq", "*/5 * * * *", "Europe/Paris", None),
+    )
+    .await;
+    approved(
+        &engine,
+        &cron_workflow("heure", "0 * * * *", "Europe/Paris", None),
+    )
+    .await;
+    approved(
+        &engine,
+        &cron_workflow("jour", "0 14 * * *", "Europe/Paris", None),
+    )
+    .await;
+    assert_eq!(cron_of(&engine, "cinq").schedule, "toutes les 5 minutes");
+    assert_eq!(cron_of(&engine, "heure").schedule, "chaque heure");
+    assert_eq!(cron_of(&engine, "jour").schedule, "chaque jour à 14:00");
+    assert_eq!(
+        cron_of(&engine, "cinq").next.as_deref(),
+        Some("2026-12-09T09:05:00Z")
+    );
+    assert_eq!(
+        cron_of(&engine, "jour").next.as_deref(),
+        Some("2026-12-09T13:00:00Z")
+    );
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+
+    wake_every(&engine, &clock, Duration::from_secs(300), 72).await;
+
+    let five = occurrences(&engine, "cinq");
+    assert_eq!(five.len(), 72);
+    assert_eq!(five[0], "2026-12-09T09:05:00Z");
+    assert_eq!(five[71], "2026-12-09T15:00:00Z");
+    assert_eq!(
+        occurrences(&engine, "heure"),
+        [
+            "2026-12-09T10:00:00Z",
+            "2026-12-09T11:00:00Z",
+            "2026-12-09T12:00:00Z",
+            "2026-12-09T13:00:00Z",
+            "2026-12-09T14:00:00Z",
+            "2026-12-09T15:00:00Z"
+        ]
+    );
+    assert_eq!(occurrences(&engine, "jour"), ["2026-12-09T13:00:00Z"]);
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM run WHERE state='succeeded'"
+        ),
+        "79"
+    );
+    let runs = runs_of(&engine, "jour");
+    assert_eq!(runs.len(), 1);
+    let detail = engine.run(&runs[0].0).unwrap().unwrap();
+    assert_eq!(detail.item.event_kind.as_deref(), Some("clock.cron@1"));
+    assert_eq!(
+        detail.item.occurred_at.as_deref(),
+        Some("2026-12-09T13:00:00Z")
+    );
+    assert_eq!(detail.item.definition_version, Some(1));
+    let view = cron_of(&engine, "jour");
+    assert_eq!(view.last.as_deref(), Some("2026-12-09T13:00:00Z"));
+    assert_eq!(view.last_run_id.as_deref(), Some(runs[0].0.as_str()));
+    assert_eq!(view.last_run_state.as_deref(), Some("succeeded"));
+    assert_eq!(view.next.as_deref(), Some("2026-12-10T13:00:00Z"));
+    assert_eq!(view.state, "scheduled");
+    assert_eq!(view.catch_up, "once");
+    assert_eq!(view.timezone, "Europe/Paris");
+}
+
+// Given an hourly and a daily 02:30 workflow in Paris, approved two days before a change of
+//   time, the clock woken every hour
+// When it crosses the March change (02:00 becomes 03:00), then the October one (03:00 becomes
+//   02:00)
+// Then the hourly workflow runs at every real hour, none skipped and none twice; the 02:30 that
+//   does not exist runs once at the change, and the 02:30 that exists twice runs once, at the
+//   first
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_changes_of_time_skip_and_repeat_no_occurrence() {
+    for (start, hours, night) in [
+        (
+            "2026-03-28T00:00:00Z",
+            vec![
+                "2026-03-28T01:30:00Z",
+                "2026-03-29T01:00:00Z",
+                "2026-03-30T00:30:00Z",
+            ],
+            "gap",
+        ),
+        (
+            "2026-10-24T00:00:00Z",
+            vec![
+                "2026-10-24T00:30:00Z",
+                "2026-10-25T00:30:00Z",
+                "2026-10-26T01:30:00Z",
+            ],
+            "overlap",
+        ),
+    ] {
+        let (_dir, clock, engine) = engine_at(start);
+        approved(
+            &engine,
+            &cron_workflow("heure", "0 * * * *", "Europe/Paris", None),
+        )
+        .await;
+        approved(
+            &engine,
+            &cron_workflow("nuit", "30 2 * * *", "Europe/Paris", None),
+        )
+        .await;
+        wake_every(&engine, &clock, Duration::from_secs(1800), 100).await;
+
+        let first = OffsetDateTime::parse(start, &Rfc3339).unwrap();
+        let expected: Vec<String> = (1..=50)
+            .map(|hour| {
+                (first + time::Duration::hours(hour))
+                    .format(&Rfc3339)
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(occurrences(&engine, "heure"), expected, "hourly, {night}");
+        assert_eq!(occurrences(&engine, "nuit"), hours, "02:30, {night}");
+        assert_eq!(
+            text(
+                &engine,
+                "SELECT CAST(COUNT(*) AS TEXT) FROM run WHERE state<>'succeeded'"
+            ),
+            "0"
+        );
+    }
+}
+
+// Given a workflow every five minutes that ran twice, its engine closed
+// When the engine is reopened at the same instant, then after a minute, then after five, with
+//   its schedules woken each time
+// Then the admitted occurrences are not replayed, and only the new one is admitted
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_does_not_replay_an_admitted_occurrence() {
+    let (dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    approved(
+        &engine,
+        &cron_workflow("cinq", "*/5 * * * *", "UTC", Some("all")),
+    )
+    .await;
+    wake_every(&engine, &clock, Duration::from_secs(300), 2).await;
+    assert_eq!(occurrences(&engine, "cinq").len(), 2);
+    engine.close();
+
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    clock.advance(Duration::from_secs(60));
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(
+        occurrences(&engine, "cinq"),
+        ["2026-12-09T09:05:00Z", "2026-12-09T09:10:00Z"]
+    );
+    clock.advance(Duration::from_secs(240));
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 1);
+    assert_eq!(
+        occurrences(&engine, "cinq"),
+        [
+            "2026-12-09T09:05:00Z",
+            "2026-12-09T09:10:00Z",
+            "2026-12-09T09:15:00Z"
+        ]
+    );
+    assert_eq!(runs_of(&engine, "cinq").len(), 3);
+}
+
+// Given three workflows every five minutes, with the policies once, all and skip, approved at
+//   09:00 and left while their engine is closed until 09:18
+// When the engine is reopened and woken, then again at 09:20
+// Then once runs the latest of the three missed, all runs the three, skip none, and each runs
+//   the 09:20 occurrence
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missed_occurrence_follows_the_chosen_policy() {
+    let (dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    for policy in ["once", "all", "skip"] {
+        approved(
+            &engine,
+            &cron_workflow(policy, "*/5 * * * *", "UTC", Some(policy)),
+        )
+        .await;
+    }
+    engine.close();
+    clock.advance(Duration::from_secs(18 * 60));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    engine.wake_due_crons().await.unwrap();
+    assert_eq!(occurrences(&engine, "once"), ["2026-12-09T09:15:00Z"]);
+    assert_eq!(
+        occurrences(&engine, "all"),
+        [
+            "2026-12-09T09:05:00Z",
+            "2026-12-09T09:10:00Z",
+            "2026-12-09T09:15:00Z"
+        ]
+    );
+    assert!(occurrences(&engine, "skip").is_empty());
+    engine.wake_due_crons().await.unwrap();
+    assert!(
+        occurrences(&engine, "skip").is_empty(),
+        "skipped stays skipped"
+    );
+
+    clock.advance(Duration::from_secs(3 * 60));
+    engine.wake_due_crons().await.unwrap();
+    assert_eq!(
+        occurrences(&engine, "once"),
+        ["2026-12-09T09:15:00Z", "2026-12-09T09:20:00Z"]
+    );
+    assert_eq!(occurrences(&engine, "all").len(), 4);
+    assert_eq!(occurrences(&engine, "skip"), ["2026-12-09T09:20:00Z"]);
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM run WHERE state='succeeded'"
+        ),
+        "7"
+    );
+}
+
+// Given a workflow every five minutes that takes every missed occurrence, its engine closed
+//   for three hours
+// When the engine is reopened
+// Then the bound of 24 holds: one run carries the latest occurrence rather than the 36 missed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_longer_absence_than_the_bound_runs_once() {
+    let (dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    approved(
+        &engine,
+        &cron_workflow("cinq", "*/5 * * * *", "UTC", Some("all")),
+    )
+    .await;
+    engine.close();
+    clock.advance(Duration::from_secs(3 * 3600));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    engine.wake_due_crons().await.unwrap();
+    assert_eq!(occurrences(&engine, "cinq"), ["2026-12-09T12:00:00Z"]);
+    clock.advance(Duration::from_secs(25 * 5 * 60));
+    engine.close();
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    engine.wake_due_crons().await.unwrap();
+    assert_eq!(
+        occurrences(&engine, "cinq").len(),
+        2,
+        "25 missed: the latest only"
+    );
+    clock.advance(Duration::from_secs(24 * 5 * 60));
+    engine.close();
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    engine.wake_due_crons().await.unwrap();
+    assert_eq!(
+        occurrences(&engine, "cinq").len(),
+        26,
+        "24 missed: every one"
+    );
+}
+
+// Given a recurring workflow while its persona is paused, then while it is disabled
+// When the clock passes two occurrences and is woken, then the hold is released
+// Then nothing is admitted meanwhile and the view says the two wait; once released, the
+//   workflow's policy admits what waited
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_or_disabled_workflow_keeps_its_occurrences_until_it_takes_them() {
+    for (hold, release) in [
+        (
+            "UPDATE persona SET state='paused' WHERE id='budget';",
+            "UPDATE persona SET state='enabled' WHERE id='budget';",
+        ),
+        (
+            "UPDATE workflow SET state='disabled' WHERE id='cinq';",
+            "UPDATE workflow SET state='enabled' WHERE id='cinq';",
+        ),
+    ] {
+        let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+        approved(
+            &engine,
+            &cron_workflow("cinq", "*/5 * * * *", "UTC", Some("all")),
+        )
+        .await;
+        engine.store.execute_batch_for_test(hold.into()).await;
+        clock.advance(Duration::from_secs(11 * 60));
+        assert_eq!(engine.wake_due_crons().await.unwrap(), 0, "{hold}");
+        assert!(occurrences(&engine, "cinq").is_empty(), "{hold}");
+        let view = cron_of(&engine, "cinq");
+        assert_eq!((view.state.as_str(), view.waiting), ("due", 2), "{hold}");
+        engine.store.execute_batch_for_test(release.into()).await;
+        assert_eq!(engine.wake_due_crons().await.unwrap(), 2, "{release}");
+        assert_eq!(
+            occurrences(&engine, "cinq"),
+            ["2026-12-09T09:05:00Z", "2026-12-09T09:10:00Z"]
+        );
+        let view = cron_of(&engine, "cinq");
+        assert_eq!((view.state.as_str(), view.waiting), ("scheduled", 0));
+    }
+}
+
+// Given a home
+// When workflows name an invalid expression, a step faster than a minute, a field out of range,
+//   an unknown zone or policy, a schedule beside another subscription or on another kind, or no
+//   expression at all
+// Then each is refused with a diagnostic naming what is wrong, before any card
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_schedule_is_refused_with_a_diagnostic() {
+    let (_dir, _clock, engine) = fresh();
+    let mut beside = cron_workflow("e", "*/5 * * * *", "UTC", None);
+    beside["subscribe"] = json!([
+        {"event": "clock.cron@1", "expression": "*/5 * * * *", "timezone": "UTC"},
+        {"event": "owner.note@1"}
+    ]);
+    let mut on_note = cron_workflow("f", "*/5 * * * *", "UTC", None);
+    on_note["subscribe"] = json!([{"event": "owner.note@1", "expression": "*/5 * * * *"}]);
+    let mut bare = cron_workflow("g", "*/5 * * * *", "UTC", None);
+    bare["subscribe"] = json!([{"event": "clock.cron@1"}]);
+    for (workflow, code, path) in [
+        (
+            cron_workflow("a", "61 * * * *", "UTC", None),
+            "invalid_schedule",
+            "/subscribe/0/expression",
+        ),
+        (
+            cron_workflow("b", "*/30 * * * * *", "UTC", None),
+            "invalid_schedule",
+            "/subscribe/0/expression",
+        ),
+        (
+            cron_workflow("c", "* * *", "UTC", None),
+            "invalid_schedule",
+            "/subscribe/0/expression",
+        ),
+        (
+            cron_workflow("d", "0 14 * * *", "Mars/Olympus", None),
+            "invalid_schedule",
+            "/subscribe/0/timezone",
+        ),
+        (
+            cron_workflow("h", "0 14 * * *", "UTC", Some("forever")),
+            "schema",
+            "/subscribe/0/catch_up",
+        ),
+        (beside, "clock_not_alone", ""),
+        (on_note, "unexpected_schedule", ""),
+        (bare, "missing_schedule", ""),
+    ] {
+        let found = refused(&engine, &workflow).await;
+        let hit = found
+            .iter()
+            .find(|d| d.code == code && d.path.starts_with(path))
+            .unwrap_or_else(|| panic!("{code} {path}: {found:?}"));
+        assert!(!hit.message.is_empty());
+    }
+    let found = refused(&engine, &cron_workflow("a", "*/30 * * * * *", "UTC", None)).await;
+    assert!(
+        found.iter().any(|d| d.message.contains("second")),
+        "names the step: {found:?}"
+    );
+    assert_eq!(
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM card"),
+        "0"
+    );
+}
+
+// Given the recurring worker running with a workflow every minute, approved while it sleeps
+// When the clock moves 59 seconds, then one more, then thirty more, then a minute
+// Then the first run comes at the minute and not before, the next only at the following minute,
+//   and the worker holds no more than its two waits meanwhile
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_worker_wakes_once_a_minute_and_runs_through_the_loop() {
+    let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    let worker = tokio::spawn(engine.clone().run_cron());
+    approved(&engine, &cron_workflow("minute", "* * * * *", "UTC", None)).await;
+    let settle = |expected: usize| {
+        let engine = engine.clone();
+        async move {
+            for _ in 0..100 {
+                let runs = runs_of(&engine, "minute");
+                if runs.len() == expected && runs.iter().all(|(_, s)| s == "succeeded") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            runs_of(&engine, "minute")
+        }
+    };
+    clock.advance(Duration::from_secs(59));
+    assert!(settle(0).await.is_empty(), "nothing before the minute");
+    clock.advance(Duration::from_secs(1));
+    let runs = settle(1).await;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "succeeded");
+    clock.advance(Duration::from_secs(30));
+    assert_eq!(settle(1).await.len(), 1, "no second wake within the minute");
+    assert!(clock.pending_waits() <= 2, "{}", clock.pending_waits());
+    clock.advance(Duration::from_secs(30));
+    let runs = settle(2).await;
+    worker.abort();
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|(_, s)| s == "succeeded"));
+    assert_eq!(
+        occurrences(&engine, "minute"),
+        ["2026-12-09T09:01:00Z", "2026-12-09T09:02:00Z"]
+    );
+}

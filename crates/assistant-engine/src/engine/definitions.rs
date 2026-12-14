@@ -128,6 +128,7 @@ impl Engine {
         // Committed: a workflow activated now may wait for a clock instant the worker does not
         // know yet.
         self.clocks.notify_one();
+        self.crons.notify_one();
         // The card as the answer's own transaction left it: no later read on this thread.
         let card = || {
             card.clone()

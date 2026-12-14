@@ -50,6 +50,14 @@ pub(crate) struct WorkflowRow {
     /// Whether that task is still an ordinary task to do at the revision named: `None` when the
     /// version names no task or the task is gone.
     pub(crate) owner_done_pending: Option<bool>,
+    /// The id of the last occurrence its active version's recurring schedule admitted.
+    pub(crate) cron_last_event: Option<String>,
+    /// The run of that occurrence, with its state.
+    pub(crate) cron_last_run: Option<(String, String)>,
+    /// When the approving card of the active version was applied, in Unix milliseconds.
+    pub(crate) cron_activated_ms: Option<i64>,
+    /// Whether the workflow's persona is paused, which holds the workflow's occurrences.
+    pub(crate) persona_paused: bool,
 }
 
 /// A run with what its detail shows.
@@ -83,6 +91,17 @@ macro_rules! owner_done_revision {
     };
 }
 
+/// The id of the last occurrence an active version's recurring schedule admitted, or NULL: the
+/// greatest id of its prefix with one 20-character instant after it (see `store::cron`).
+macro_rules! cron_last_event {
+    () => {
+        "(SELECT MAX(e.event_id) FROM event e WHERE e.source_id='cron'
+           AND e.event_id > 'cron:' || w.id || ':' || w.active_version || ':'
+           AND e.event_id < 'cron:' || w.id || ':' || w.active_version || ';'
+           AND length(e.event_id) = length('cron:' || w.id || ':' || w.active_version || ':') + 20)"
+    };
+}
+
 // Creation sequences are row ids, as for tasks and cards: workflows and runs are never deleted
 // and the store never runs a plain VACUUM, so the order of a page never changes.
 const WORKFLOW_COLUMNS: &str = concat!(
@@ -101,7 +120,17 @@ const WORKFLOW_COLUMNS: &str = concat!(
     owner_done_revision!(),
     " FROM task t WHERE t.id=",
     owner_done_task!(),
-    ")"
+    "),
+    ",
+    cron_last_event!(),
+    ",
+    (SELECT r.id || char(31) || r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
+       WHERE e.source_id='cron' AND e.event_id=",
+    cron_last_event!(),
+    "),
+    (SELECT MAX(c.applied_at) FROM card c JOIN definition_change ch ON ch.id=c.change_id
+       WHERE ch.target_kind='workflow' AND ch.target_id=w.id AND ch.proposed_hash=v.content_hash AND c.state='approved'),
+    COALESCE((SELECT p.state='paused' FROM persona p WHERE p.id=w.persona_id), 0)"
 );
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
     ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
@@ -138,6 +167,13 @@ fn workflow_row(row: &Row<'_>) -> rusqlite::Result<WorkflowRow> {
             Some((id.to_owned(), state.to_owned()))
         }),
         owner_done_pending: row.get(12)?,
+        cron_last_event: row.get(13)?,
+        cron_last_run: row.get::<_, Option<String>>(14)?.and_then(|joined| {
+            let (id, state) = joined.split_once('\u{1f}')?;
+            Some((id.to_owned(), state.to_owned()))
+        }),
+        cron_activated_ms: row.get(15)?,
+        persona_paused: row.get(16)?,
     })
 }
 

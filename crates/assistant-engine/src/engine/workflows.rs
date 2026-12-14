@@ -153,6 +153,22 @@ fn clock(definition: &Value) -> Option<String> {
     assistant_core::definitions::validator::clock_instant(definition).map(|(at, _)| at)
 }
 
+/// The definition's one recurring schedule in plain French with its zone, such as "chaque jour
+/// à 14:00 (Europe/Paris)".
+fn cron(definition: &Value) -> Option<String> {
+    assistant_core::definitions::validator::cron_schedule(definition)
+        .map(|schedule| crate::cron::sentence(&schedule))
+}
+
+/// `text` with its first letter in capitals.
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 /// The task and revision of the definition's one owner-completion subscription.
 fn owner_done(definition: &Value) -> Option<(String, u64)> {
     assistant_core::definitions::validator::owner_done_binding(definition)
@@ -184,6 +200,11 @@ fn kinds(subscriptions: &[KindRef], separator: &str) -> String {
 pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
     let label = match clock(definition) {
         Some(at) => format!("{} : une fois, à {at}", kinds(subscriptions, ", ")),
+        None if cron(definition).is_some() => format!(
+            "{} : {}",
+            kinds(subscriptions, ", "),
+            cron(definition).unwrap_or_default()
+        ),
         None => match owner_done(definition) {
             Some((task, revision)) => format!(
                 "{} : une fois, quand vous terminez la tâche {task} (révision {revision})",
@@ -265,6 +286,8 @@ fn steps_sentence(block: &Value, persona: &str) -> String {
 pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String {
     let trigger = if let Some(at) = clock(definition) {
         format!("Une fois, à {at}")
+    } else if let Some(schedule) = cron(definition) {
+        capitalised(&schedule)
     } else if let Some((task, revision)) = owner_done(definition) {
         format!("Une fois, quand vous terminez la tâche {task} (révision {revision})")
     } else if let Some((source, generation)) = webhook(definition) {

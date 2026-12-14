@@ -30,7 +30,7 @@ pub use engine::{
     InvoiceSubmitted, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES,
     MAX_TIMER_MINUTES, NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted, Proposal,
     Quarantined, Recorded, Screened, StopMission, TaskEdit, TimerCreator, WebhookEvent,
-    WebhookProvisioned, WebhookStop, local_today,
+    WebhookProvisioned, WebhookStop, WorkflowPauseAction, WorkflowPauseOutcome, local_today,
 };
 pub use guard::Permit;
 

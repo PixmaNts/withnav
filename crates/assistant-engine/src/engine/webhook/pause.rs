@@ -1,14 +1,60 @@
 //! The owner's pause and resume of a workflow woken only by the webhook source, as the engine
 //! offers them to a host: a preview, then a confirmation with the preview's token
-//! ([`crate::store::webhook::pause`]). Crate-internal until a web route exposes them behind the
-//! owner's authentication; nothing calls them outside tests yet.
-#![cfg_attr(not(test), allow(dead_code))]
+//! ([`crate::store::webhook::pause`]). The host reaches them through [`Engine::preview_workflow_pause`]
+//! and [`Engine::apply_workflow_pause`], which map the stored facts to the wire bodies of
+//! [`assistant_api::web`]: never the signed encoding, the key or the source's verifier.
 
 use std::sync::Arc;
 
+use assistant_api::web::{
+    PAUSE_ACKNOWLEDGEMENT, PauseControl, PauseCounts, PauseNotice, PausePersona, PauseRun,
+    PauseSource, PauseWorkflow, PreviewToken, RESUME_ACKNOWLEDGEMENT, WorkflowPauseApplied,
+    WorkflowPausePreview,
+};
+
 use super::super::{Engine, EngineError};
-use crate::store::webhook::pause::{Confirmed, PauseAction, PauseKey, PausePreview, parse_token};
+use crate::store::webhook::pause::{
+    Blocker, Confirmed, PauseAction, PauseKey, PausePreview, RunClass, Warning, parse_token,
+};
 use crate::webhook::valid_workflow_id;
+
+/// The transition the owner previews or confirms.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkflowPauseAction {
+    Pause,
+    Resume,
+}
+
+impl WorkflowPauseAction {
+    fn internal(self) -> PauseAction {
+        match self {
+            Self::Pause => PauseAction::Pause,
+            Self::Resume => PauseAction::Resume,
+        }
+    }
+
+    /// The `acknowledge` value a confirmation of this action must carry.
+    pub fn acknowledgement(self) -> &'static str {
+        match self {
+            Self::Pause => PAUSE_ACKNOWLEDGEMENT,
+            Self::Resume => RESUME_ACKNOWLEDGEMENT,
+        }
+    }
+}
+
+/// What the owner's confirmation came to, as the host answers it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorkflowPauseOutcome {
+    /// Committed.
+    Applied(WorkflowPauseApplied),
+    /// Nothing written: the facts read now are not those the token signed. The fresh preview,
+    /// with its blockers and no token when the transition is refused now.
+    Stale(Box<WorkflowPausePreview>),
+    /// Nothing written: no such workflow (or not a workflow id).
+    Missing,
+    /// Nothing read or written: not 64 lowercase hex digits.
+    MalformedToken,
+}
 
 /// What a confirmation came to.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -83,4 +129,161 @@ impl Engine {
             Confirmed::Stale(preview) => PauseConfirmed::Stale(preview),
         })
     }
+
+    /// What pausing or resuming `workflow` would do now, as the owner's preview shows it; `None`
+    /// when no such workflow exists (or `workflow` is not a workflow id). A blocking read.
+    pub fn preview_workflow_pause(
+        &self,
+        workflow: &str,
+        action: WorkflowPauseAction,
+    ) -> Result<Option<WorkflowPausePreview>, EngineError> {
+        if !valid_workflow_id(workflow) {
+            return Ok(None);
+        }
+        Ok(wire(
+            self.workflow_pause_preview(workflow, action.internal())?,
+        ))
+    }
+
+    /// Confirms the transition `token` previewed; see [`WorkflowPauseOutcome`].
+    pub async fn apply_workflow_pause(
+        &self,
+        workflow: &str,
+        action: WorkflowPauseAction,
+        token: &str,
+    ) -> Result<WorkflowPauseOutcome, EngineError> {
+        if parse_token(token).is_none() {
+            return Ok(WorkflowPauseOutcome::MalformedToken);
+        }
+        if !valid_workflow_id(workflow) {
+            return Ok(WorkflowPauseOutcome::Missing);
+        }
+        Ok(
+            match self
+                .confirm_workflow_pause(workflow, action.internal(), token)
+                .await?
+            {
+                PauseConfirmed::Applied { revision } => {
+                    WorkflowPauseOutcome::Applied(WorkflowPauseApplied {
+                        revision: revision.to_string(),
+                        paused: action == WorkflowPauseAction::Pause,
+                    })
+                }
+                PauseConfirmed::Stale(preview) => match wire(*preview) {
+                    Some(preview) => WorkflowPauseOutcome::Stale(Box::new(preview)),
+                    None => WorkflowPauseOutcome::Missing,
+                },
+                // Both checks above already passed.
+                PauseConfirmed::Rejected => WorkflowPauseOutcome::MalformedToken,
+            },
+        )
+    }
+}
+
+fn notice(code: &str, runs: Option<i64>) -> PauseNotice {
+    PauseNotice {
+        code: code.into(),
+        runs,
+    }
+}
+
+fn blocker(blocker: &Blocker) -> Option<PauseNotice> {
+    Some(match blocker {
+        // Answered as a missing workflow, never shown.
+        Blocker::WorkflowMissing => return None,
+        Blocker::WorkflowNotEnabled => notice("workflow_not_enabled", None),
+        Blocker::NoActiveVersion => notice("no_active_version", None),
+        Blocker::NotWebhookOnly => notice("not_webhook_only", None),
+        Blocker::VersionDrift { runs } => notice("version_drift", Some(*runs)),
+        Blocker::MixedOrigin { runs } => notice("mixed_origin", Some(*runs)),
+        Blocker::AlreadyPaused => notice("already_paused", None),
+        Blocker::NotPaused => notice("not_paused", None),
+        Blocker::PersonaUnavailable => notice("persona_unavailable", None),
+        Blocker::BacklogOverLimit { total, .. } => notice("backlog_over_limit", Some(*total)),
+        Blocker::RevisionExhausted => notice("revision_exhausted", None),
+    })
+}
+
+fn warning(warning: &Warning) -> PauseNotice {
+    match warning {
+        Warning::StartedMayContinue { runs } => notice("started_may_continue", Some(*runs)),
+        Warning::LegacyHeldNotDelivered { runs } => {
+            notice("legacy_held_not_delivered", Some(*runs))
+        }
+        Warning::QueuedRuns { runs } => notice("queued_runs", Some(*runs)),
+        Warning::CancelRequested { runs } => notice("cancel_requested", Some(*runs)),
+        Warning::SourceStopped => notice("source_stopped", None),
+        Warning::SourceNotBound => notice("source_not_bound", None),
+        Warning::PersonaUnavailable => notice("persona_unavailable", None),
+        Warning::RuntimeChecksApply => notice("runtime_checks_apply", None),
+    }
+}
+
+/// The wire body of a preview; `None` when its workflow does not exist.
+fn wire(preview: PausePreview) -> Option<WorkflowPausePreview> {
+    let PausePreview { snapshot: s, token } = preview;
+    let workflow = s.workflow?;
+    let action = match s.action {
+        PauseAction::Pause => WorkflowPauseAction::Pause,
+        PauseAction::Resume => WorkflowPauseAction::Resume,
+    };
+    Some(WorkflowPausePreview {
+        action: match action {
+            WorkflowPauseAction::Pause => "pause",
+            WorkflowPauseAction::Resume => "resume",
+        }
+        .into(),
+        workflow: PauseWorkflow {
+            id: workflow.id,
+            state: workflow.state,
+            mode: workflow.mode,
+            active_version: workflow.active_version.map(|v| v.to_string()),
+        },
+        persona: s.persona.map(|p| PausePersona {
+            id: p.id,
+            exists: p.exists,
+            state: p.state,
+        }),
+        source: s.source.map(|source| PauseSource {
+            state: source.state.as_str().into(),
+            generation: source.generation.to_string(),
+            target_matches: source.target_matches,
+            approved: source.approved,
+        }),
+        control: PauseControl {
+            paused: s.control.paused,
+            revision: s.control.revision.to_string(),
+            watermark: s.control.watermark.to_string(),
+        },
+        counts: PauseCounts {
+            total: s.counts.total,
+            legacy_held: s.counts.legacy_held,
+            queued: s.counts.queued,
+            started: s.counts.started,
+            cancel_requested: s.counts.cancel_requested,
+        },
+        limit: s.limit,
+        complete: i64::try_from(s.runs.len()).ok() == Some(s.counts.total),
+        runs: s
+            .runs
+            .into_iter()
+            .map(|run| PauseRun {
+                id: run.id,
+                sequence: run.sequence.to_string(),
+                version: run.version.map(|v| v.to_string()),
+                class: match run.class {
+                    RunClass::LegacyHeld => "legacy_held",
+                    RunClass::Queued => "queued",
+                    RunClass::Started => "started",
+                }
+                .into(),
+                cancel_requested: run.cancel_requested,
+                claim_generation: run.claim_generation.to_string(),
+            })
+            .collect(),
+        blockers: s.blockers.iter().filter_map(blocker).collect(),
+        warnings: s.warnings.iter().map(warning).collect(),
+        acknowledge: action.acknowledgement().into(),
+        preview_token: token.map(PreviewToken),
+    })
 }

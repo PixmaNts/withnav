@@ -22,6 +22,7 @@ mod limit;
 mod mail_intake;
 mod missions;
 mod page;
+mod pause;
 mod persona_definition;
 mod persona_memory;
 mod problem;
@@ -83,6 +84,8 @@ const CONTEXT: &str = "/api/v1/personas/{persona}/conversations/{id}/context";
 const DEFINITION: &str = "/api/v1/personas/{persona}/definition";
 const MEMORY: &str = "/api/v1/personas/{persona}/memory";
 const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
+const WORKFLOW_PAUSE: &str = "/api/v1/workflows/{id}/pause";
+const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -121,6 +124,9 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/workflows", Class::Read),
     route("GET", "/api/v1/workflows/{id}", Class::Read),
     route("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
+    route("GET", WORKFLOW_PAUSE, Class::Owner),
+    route("POST", WORKFLOW_PAUSE, Class::Owner),
+    route("POST", WORKFLOW_RESUME, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
     route("POST", "/api/v1/events", Class::Source),
@@ -293,6 +299,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/workflows") => get(handlers::workflows),
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/workflows/{id}/definition") => get(handlers::workflow_definition),
+        ("GET", WORKFLOW_PAUSE) => get(pause::preview),
+        ("POST", WORKFLOW_PAUSE) => post(pause::pause),
+        ("POST", WORKFLOW_RESUME) => post(pause::resume),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
         ("POST", "/api/v1/events") => post(events::submit),

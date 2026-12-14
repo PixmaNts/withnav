@@ -51,6 +51,7 @@ pub use timers::{
     CancelTimer, MAX_ACTIVE as MAX_ACTIVE_TIMERS, MAX_MINUTES as MAX_TIMER_MINUTES, NewTimer,
     TimerCreator,
 };
+pub use webhook::pause::{WorkflowPauseAction, WorkflowPauseOutcome};
 pub use webhook::{WebhookEvent, WebhookProvisioned, WebhookStop};
 
 /// The most nodes a run detail lists; a longer path is marked truncated.

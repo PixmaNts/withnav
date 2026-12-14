@@ -624,6 +624,7 @@ async fn an_owner_note_runs_the_named_workflow_once() {
 mod agent;
 mod branch;
 mod clock;
+mod cron;
 mod decide;
 mod looping;
 mod owner_done;

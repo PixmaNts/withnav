@@ -92,6 +92,9 @@ pub async fn serve(
     // The clock's workflows, each woken once at its approved instant, caught up from engine.db
     // after a stop; its own task, so a slow run never delays a reminder or a mission.
     let clock = tokio::spawn(engine.clone().run_clock());
+    // The recurring workflows, woken at each occurrence of their schedule and caught up from
+    // engine.db after a stop; its own task, so a slow run never delays an occurrence.
+    let cron = tokio::spawn(engine.clone().run_cron());
     // The runs the owner's completion of a task started, stored by the task write itself:
     // driven after each such write commits and at start, in a task of their own, so a task write
     // never waits on a step.
@@ -110,6 +113,7 @@ pub async fn serve(
     });
     let stop_drain = startup_drain.abort_handle();
     let stop_clock = clock.abort_handle();
+    let stop_cron = cron.abort_handle();
     let stop_owner_done = owner_done.abort_handle();
     let stop_webhook = webhook.abort_handle();
     let url = config
@@ -128,6 +132,7 @@ pub async fn serve(
         // gone. A call it leaves recorded as dispatching is recovered at the next start.
         stop_drain.abort();
         stop_clock.abort();
+        stop_cron.abort();
         stop_owner_done.abort();
         stop_webhook.abort();
         // An open event stream ends only with its session: closing them first lets the

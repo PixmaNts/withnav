@@ -1,0 +1,190 @@
+//! The recurring clock's occurrences as events: the `cron` source and the `clock.cron@1` kind,
+//! the approved workflows that wait for their occurrences, and the admission of one occurrence
+//! for the one workflow version that names it, through the real admission transaction.
+//!
+//! Nothing here keeps a schedule's progress: the last occurrence a version admitted is the
+//! greatest of its event ids, which sort by instant, and the version's activation is the
+//! approving card's application time. What was missed is what lies between them and now.
+#![allow(clippy::disallowed_macros)]
+
+use std::sync::{Arc, Mutex};
+
+use assistant_api::input::Admission;
+use rusqlite::{Transaction, params};
+use time::OffsetDateTime;
+
+use super::admission::{BatchError, Policy, SourceProof};
+use super::demo::{StoredDefinition, pinned_allowance_ms};
+use super::{Store, StoreError};
+use crate::admission::ParsedEvent;
+use crate::cron::{KIND, KIND_VERSION, SOURCE, event};
+use crate::ports::clock::Clock;
+
+/// One workflow version subscribed to the recurring clock, with where its schedule stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingCron {
+    pub(crate) workflow: String,
+    pub(crate) version: i64,
+    /// The stored canonical definition text.
+    pub(crate) definition: String,
+    /// When the approving card was applied, in Unix milliseconds: the schedule starts there.
+    pub(crate) activated_ms: Option<i64>,
+    /// The id of the last occurrence admitted for this version.
+    pub(crate) last_event: Option<String>,
+}
+
+/// Admits one occurrence of `workflow`'s version `version`, for that workflow alone, never
+/// before `due_ms`, and only while the workflow is enabled at that version with its persona not
+/// paused: otherwise nothing is stored and the occurrence keeps waiting.
+struct CronPolicy {
+    workflow: String,
+    version: i64,
+    due_ms: i64,
+}
+
+impl Policy for CronPolicy {
+    fn recheck(
+        &self,
+        _: &Transaction<'_>,
+        proof: &SourceProof,
+        now: i64,
+    ) -> rusqlite::Result<bool> {
+        Ok(proof.source_id == SOURCE
+            && proof.credential_id == SOURCE
+            && proof.credential_version == 1
+            && now >= self.due_ms)
+    }
+
+    fn accepts_new(
+        &self,
+        tx: &Transaction<'_>,
+        _: &str,
+        _: &ParsedEvent,
+    ) -> rusqlite::Result<Vec<String>> {
+        let takes: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM workflow w
+               JOIN subscription s ON s.workflow_id=w.id AND s.kind=?2 AND s.kind_version=?3
+               LEFT JOIN persona p ON p.id=w.persona_id
+             WHERE w.id=?1 AND w.state='enabled' AND w.active_version=?4
+               AND (p.state IS NULL OR p.state<>'paused'))",
+            params![self.workflow, KIND, KIND_VERSION, self.version],
+            |r| r.get(0),
+        )?;
+        Ok(if takes {
+            Vec::new()
+        } else {
+            vec![format!(
+                "{} does not take its occurrence now: not enabled at version {}, or its persona is paused",
+                self.workflow, self.version
+            )]
+        })
+    }
+
+    fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
+        pinned_allowance_ms(tx, workflow)
+    }
+
+    fn routes(&self, workflow: &str) -> bool {
+        workflow == self.workflow
+    }
+}
+
+impl Store {
+    /// Installs the `cron` source and the `clock.cron@1` kind when they are not there yet.
+    pub(crate) async fn install_cron(&self, kind: StoredDefinition) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            tx.execute(
+                "INSERT INTO source(id,kind) VALUES (?1,'clock') ON CONFLICT(id) DO NOTHING",
+                [SOURCE],
+            )?;
+            tx.execute(
+                "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition)
+                 VALUES ('event_kind',?1,?2,?3,?4) ON CONFLICT DO NOTHING",
+                params![kind.id, KIND_VERSION, kind.hash, kind.text],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// The workflows' active versions subscribed to the recurring clock, whatever their state:
+    /// one disabled or with a paused persona waits for its occurrences. Event ids sort by
+    /// instant within one version's prefix, and `;` is the character after `:`, so the range
+    /// `(prefix, prefix with ;)` holds that version's occurrences; a workflow id may itself
+    /// contain `:`, so only an id of the prefix and one 20-character instant counts.
+    pub(crate) fn pending_cron(&self) -> Result<Vec<PendingCron>, StoreError> {
+        self.read(|tx| {
+            tx.prepare(
+                "SELECT w.id, w.active_version, v.definition,
+                    (SELECT MAX(c.applied_at) FROM card c
+                       JOIN definition_change ch ON ch.id=c.change_id
+                      WHERE ch.target_kind='workflow' AND ch.target_id=w.id
+                        AND ch.proposed_hash=v.content_hash AND c.state='approved'),
+                    (SELECT MAX(e.event_id) FROM event e WHERE e.source_id=?3
+                       AND e.event_id > 'cron:' || w.id || ':' || w.active_version || ':'
+                       AND e.event_id < 'cron:' || w.id || ':' || w.active_version || ';'
+                       AND length(e.event_id) = length('cron:' || w.id || ':' || w.active_version || ':') + 20)
+                 FROM workflow w
+                 JOIN subscription s ON s.workflow_id=w.id AND s.kind=?1 AND s.kind_version=?2
+                 JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
+                 ORDER BY w.id",
+            )?
+            .query_map(params![KIND, KIND_VERSION, SOURCE], |r| {
+                Ok(PendingCron {
+                    workflow: r.get(0)?,
+                    version: r.get(1)?,
+                    definition: r.get(2)?,
+                    activated_ms: r.get(3)?,
+                    last_event: r.get(4)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    /// Admits `occurrence` of `workflow`'s version `version`, due at `due_ms`: one
+    /// version-pinned run of that workflow, or the first admission's id when another wake got
+    /// there first.
+    pub(crate) async fn admit_cron(
+        &self,
+        workflow: String,
+        version: i64,
+        occurrence: OffsetDateTime,
+        due_ms: i64,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Admission<String>, StoreError> {
+        let bytes = event(&workflow, version, occurrence);
+        let event = ParsedEvent::parse(&bytes)
+            .map_err(|_| StoreError::Input("a cron occurrence did not parse"))?;
+        let outcome = Arc::new(Mutex::new(None));
+        let captured = outcome.clone();
+        let proof = SourceProof {
+            source_id: SOURCE.into(),
+            credential_id: SOURCE.into(),
+            credential_version: 1,
+            signed_at_seconds: None,
+        };
+        let policy = CronPolicy {
+            workflow,
+            version,
+            due_ms,
+        };
+        self.admit_batch(
+            proof,
+            vec![event],
+            clock,
+            Arc::new(policy),
+            move |outcomes| {
+                *captured.lock().expect("not poisoned") = outcomes.first().cloned();
+            },
+        )
+        .await
+        .map_err(|error| match error {
+            BatchError::Store(error) => error,
+            BatchError::Clock(_) => StoreError::Input("the clock is out of range"),
+            BatchError::DiskFloor(_) => StoreError::Input("too little disk space to admit"),
+        })?;
+        let outcome = outcome.lock().expect("not poisoned").take();
+        outcome.ok_or(StoreError::Input("admission returned no outcome"))
+    }
+}

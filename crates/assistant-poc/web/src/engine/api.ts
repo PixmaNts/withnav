@@ -327,6 +327,25 @@ export function clockAt(definition: string): string | null | undefined {
 }
 
 /**
+ * The recurring schedule of a definition subscribed to `clock.cron@1`, as written: undefined when it has no such
+ * subscription, null when it has one this page cannot read (not alone, or without an expression or a zone).
+ * `catch_up` is the policy the definition names, `once` when it names none.
+ */
+export function cronSchedule(definition: string): { expression: string; timezone: string; catch_up: string } | null | undefined {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return undefined }
+  const subscribe = isObject(parsed) && Array.isArray(parsed.subscribe) ? parsed.subscribe : []
+  const found = subscribe.filter((s) => isObject(s) && s.event === CRON_KIND)
+  if (!found.length) return undefined
+  const one = found[0]
+  if (found.length !== 1 || subscribe.length !== 1 || !isObject(one)) return null
+  const { expression, timezone, catch_up } = one
+  if (typeof expression !== "string" || !expression.trim() || typeof timezone !== "string" || !timezone.trim()) return null
+  if (catch_up !== undefined && typeof catch_up !== "string") return null
+  return { expression: expression.trim(), timezone, catch_up: catch_up ?? "once" }
+}
+
+/**
  * The task and revision of a definition subscribed to `kanban.owner_done@1`: undefined without such a subscription,
  * null when it has one the page cannot read (no exact task id, no whole revision, or more than one).
  */
@@ -578,7 +597,7 @@ export function rightsCheck(c: EngineCard): RightsCheck {
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
   && c.change.base_version === undefined && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && clockAt(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
+  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
 
 /** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */
 export function agentsReadable(c: EngineCard) {
@@ -610,6 +629,8 @@ export type WorkflowItem = {
   failure_streak: number
   /** Its one clock instant, for a workflow subscribed to `clock.once@1`. */
   clock?: ClockWake
+  /** Its recurring schedule, for a workflow subscribed to `clock.cron@1`. */
+  cron?: CronWake
   /** Its one task, for a workflow subscribed to `kanban.owner_done@1`. */
   owner_done?: OwnerDoneWake
 }
@@ -627,6 +648,17 @@ export const OWNER_DONE_KIND = "kanban.owner_done@1"
  */
 export type ClockWake = { at: string; state: string; run_id?: string; run_state?: string }
 export const CLOCK_KIND = "clock.once@1"
+/**
+ * A recurring schedule and where it stands. `expression` is the five fields as the server reads them, `schedule` its
+ * plain-French reading, `next` the next occurrence and `last` the last one admitted (UTC, to the second). `due`: some
+ * occurrences wait (`waiting`) because the workflow is disabled or its persona paused; `scheduled`: none does.
+ * `catch_up` is `once`, `all` or `skip`.
+ */
+export type CronWake = {
+  expression: string; timezone: string; catch_up: string; schedule: string; next?: string; state: string; waiting: number
+  last?: string; last_run_id?: string; last_run_state?: string
+}
+export const CRON_KIND = "clock.cron@1"
 export type GraphNode = { id: string; kind: string; label: string }
 export type GraphEdge = { from: string; to: string; label?: string }
 export type WorkflowDetail = WorkflowItem & {
@@ -677,6 +709,9 @@ function workflowItem(v: unknown): WorkflowItem | null {
     sentence: str(v.sentence), failure_streak: num(v.failure_streak) ?? 0,
     clock: isObject(v.clock) && typeof v.clock.at === "string" && typeof v.clock.state === "string"
       ? { at: v.clock.at, state: v.clock.state, run_id: str(v.clock.run_id), run_state: str(v.clock.run_state) } : undefined,
+    cron: isObject(v.cron) && typeof v.cron.expression === "string" && typeof v.cron.timezone === "string" && typeof v.cron.schedule === "string" && typeof v.cron.state === "string"
+      ? { expression: v.cron.expression, timezone: v.cron.timezone, catch_up: str(v.cron.catch_up) ?? "once", schedule: v.cron.schedule, next: str(v.cron.next), state: v.cron.state,
+        waiting: num(v.cron.waiting) ?? 0, last: str(v.cron.last), last_run_id: str(v.cron.last_run_id), last_run_state: str(v.cron.last_run_state) } : undefined,
     owner_done: isObject(v.owner_done) && typeof v.owner_done.task_id === "string" && Number.isSafeInteger(v.owner_done.revision) && typeof v.owner_done.state === "string"
       ? { task_id: v.owner_done.task_id, revision: v.owner_done.revision as number, state: v.owner_done.state, run_id: str(v.owner_done.run_id), run_state: str(v.owner_done.run_state) } : undefined,
   }

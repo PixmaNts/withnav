@@ -10,9 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
+use time::OffsetDateTime;
+
 use assistant_api::web::{
-    CardItem, CardQuery, ClockWake, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT, OwnerDoneWake,
-    Page, PathStep, RunDetail, RunItem, RunQuery, TaskDetail, TaskItem, TaskQuery,
+    CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT,
+    OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, TaskDetail, TaskItem, TaskQuery,
     WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
 };
 use assistant_core::execution::RunState;
@@ -28,6 +30,7 @@ use crate::store::{
 };
 
 mod clock_wake;
+mod cron_wake;
 mod definitions;
 mod delegation;
 mod mail_intake;
@@ -128,6 +131,13 @@ pub struct Engine {
     tools: Arc<RwLock<Option<Arc<dyn crate::ports::tools::PersonaTools>>>>,
     /// Woken when a card is answered, so the clock worker reads the instants waiting again.
     clocks: Arc<tokio::sync::Notify>,
+    /// Woken when a card is answered, so the recurring clock worker reads the schedules again.
+    crons: Arc<tokio::sync::Notify>,
+    /// Woken after recurring occurrences are admitted, so the recurring clock's driver runs them.
+    cron_drive: Arc<tokio::sync::Notify>,
+    /// Per workflow version, the instant (Unix milliseconds) this process has handled its
+    /// occurrences up to: what lets a `skip` schedule stay skipped without a stored record.
+    cron_handled: Arc<std::sync::Mutex<std::collections::HashMap<(String, i64), i64>>>,
     /// The host's personas for `agent` steps ([`Engine::set_agents`]); none until it gives them.
     agents: Arc<RwLock<Option<Arc<dyn crate::ports::agents::PersonaAgents>>>>,
     models: Arc<RwLock<Option<Arc<dyn crate::ports::models::Models>>>>,
@@ -180,6 +190,9 @@ impl Engine {
             agents: Arc::new(RwLock::new(None)),
             models: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
+            crons: Arc::new(tokio::sync::Notify::new()),
+            cron_drive: Arc::new(tokio::sync::Notify::new()),
+            cron_handled: Arc::default(),
             owner_done: Arc::new(tokio::sync::Notify::new()),
             webhook: Arc::new(tokio::sync::Notify::new()),
             pause_key,
@@ -470,16 +483,19 @@ impl Engine {
 /// A workflow row as the API shows it, at `now_ms`; a definition that does not parse shows no
 /// sentence or graph.
 fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
-    let subscriptions: Vec<KindRef> = row
-        .subscriptions
-        .into_iter()
-        .map(|(kind, version)| KindRef { kind, version })
-        .collect();
     let parsed = row.definition.as_ref().and_then(|(hash, text)| {
         serde_json::from_str::<serde_json::Value>(text)
             .ok()
             .map(|definition| (hash.clone(), definition))
     });
+    let cron = parsed
+        .as_ref()
+        .and_then(|(_, definition)| cron_wake(&row, definition, now_ms));
+    let subscriptions: Vec<KindRef> = row
+        .subscriptions
+        .into_iter()
+        .map(|(kind, version)| KindRef { kind, version })
+        .collect();
     WorkflowDetail {
         item: WorkflowItem {
             id: row.id,
@@ -511,6 +527,7 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
                         run_state,
                     }
                 }),
+            cron,
             owner_done: parsed
                 .as_ref()
                 .and_then(|(_, definition)| {
@@ -541,6 +558,57 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
             .map(|(_, definition)| workflows::outputs(definition))
             .unwrap_or_default(),
     }
+}
+
+/// The recurring schedule of `row`'s active version and where it stands at `now_ms`. Occurrences
+/// wait only while the workflow is disabled or its persona paused; an enabled workflow's are
+/// taken by the worker within a minute, so they are never reported as waiting.
+fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> Option<CronWake> {
+    use assistant_core::time::cron::{MAX_CATCH_UP, occurrence_text, policy_name};
+    let schedule = assistant_core::definitions::validator::cron_schedule(definition)?;
+    let version = i64::try_from(row.active_version?).ok()?;
+    let at = |ms: i64| OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok();
+    let now = at(now_ms)?;
+    let last = row
+        .cron_last_event
+        .as_deref()
+        .and_then(|id| crate::cron::occurrence_of(id, &row.id, version));
+    let since_ms = [
+        row.cron_activated_ms,
+        last.map(|last| last.unix_timestamp() * 1_000),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    let held = row.state != "enabled" || row.persona_paused;
+    let waiting = match since_ms.and_then(at) {
+        Some(since) if held => schedule
+            .cron
+            .firings_after(since, schedule.zone)
+            .map_while(Result::ok)
+            .take_while(|occurrence| *occurrence <= now)
+            .take(MAX_CATCH_UP + 1)
+            .count() as u64,
+        _ => 0,
+    };
+    let (last_run_id, last_run_state) = row.cron_last_run.clone().unzip();
+    Some(CronWake {
+        expression: schedule.cron.text(),
+        timezone: schedule.timezone.into(),
+        catch_up: policy_name(schedule.catch_up).into(),
+        schedule: crate::cron::describe(&schedule.cron),
+        next: schedule
+            .cron
+            .next_after(now, schedule.zone)
+            .ok()
+            .flatten()
+            .map(occurrence_text),
+        state: if waiting > 0 { "due" } else { "scheduled" }.into(),
+        waiting,
+        last: last.map(occurrence_text),
+        last_run_id,
+        last_run_state,
+    })
 }
 
 /// `<prefix>-` and 16 hex digits drawn from the process's random hash keys, the clock and a

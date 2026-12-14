@@ -160,6 +160,7 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
     };
     errors.extend(declarations::check(&[], &projected, &[], &[], &catalogue));
     errors.extend(clock_subscription(&document));
+    errors.extend(cron_subscription(&document));
     errors.extend(owner_done_subscription(&document));
     errors.extend(webhook_subscription(&document));
     let initial_scope = event_scope(&subscriptions, context);
@@ -1137,6 +1138,110 @@ fn clock_subscription(document: &Value) -> Vec<shape::Diagnostic> {
                 }
             }
             (false, None) => {}
+        }
+    }
+    errors
+}
+
+/// The event kind a subscription names a recurring schedule for: a wake of the workflow at each
+/// occurrence of a five-field cron expression, in a named zone.
+pub const CLOCK_CRON: &str = "clock.cron@1";
+
+/// The schedule of `definition`'s `clock.cron@1` subscription, when it has exactly that one
+/// subscription and the expression, zone and catch-up policy are ones this build accepts.
+pub fn cron_schedule(definition: &Value) -> Option<crate::time::cron::Schedule> {
+    let [subscription] = definition["subscribe"].as_array()?.as_slice() else {
+        return None;
+    };
+    if subscription["event"] != CLOCK_CRON {
+        return None;
+    }
+    let policy = match subscription.get("catch_up") {
+        None => None,
+        Some(policy) => Some(policy.as_str()?),
+    };
+    crate::time::cron::Schedule::parse(
+        subscription["expression"].as_str()?,
+        subscription["timezone"].as_str()?,
+        policy,
+    )
+    .ok()
+}
+
+/// A `clock.cron@1` subscription is the workflow's only one and names its expression and zone,
+/// and optionally what to do about occurrences missed while the host was off; no other
+/// subscription names a schedule. (An instant on a cron is refused by `clock_subscription`.)
+fn cron_subscription(document: &Value) -> Vec<shape::Diagnostic> {
+    use crate::time::cron::{CronError, Schedule};
+    let mut errors = Vec::new();
+    let subscriptions = document["subscribe"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    for (i, subscription) in subscriptions.iter().enumerate() {
+        let path = format!("/subscribe/{i}");
+        if subscription["event"] != CLOCK_CRON {
+            for key in ["expression", "timezone", "catch_up"] {
+                if subscription.get(key).is_some() {
+                    errors.push(diag(
+                        "unexpected_schedule",
+                        &ptr(&path, key),
+                        None,
+                        "only a clock.cron@1 subscription names an expression, a time zone and a catch-up policy",
+                    ));
+                }
+            }
+            continue;
+        }
+        let text = |key: &str| {
+            subscription[key].as_str().ok_or_else(|| {
+                diag(
+                    "missing_schedule",
+                    &ptr(&path, key),
+                    None,
+                    &format!("a clock.cron@1 subscription names its `{key}` as text"),
+                )
+            })
+        };
+        let policy = match subscription.get("catch_up") {
+            None => Ok(None),
+            Some(policy) => policy.as_str().map(Some).ok_or_else(|| {
+                diag(
+                    "invalid_schedule",
+                    &ptr(&path, "catch_up"),
+                    None,
+                    "`catch_up` is once, all or skip",
+                )
+            }),
+        };
+        match (text("expression"), text("timezone"), policy) {
+            (Ok(expression), Ok(timezone), Ok(policy)) => {
+                if let Err(error) = Schedule::parse(expression, timezone, policy) {
+                    let key = match error {
+                        CronError::Zone(_) => "timezone",
+                        CronError::Policy(_) => "catch_up",
+                        _ => "expression",
+                    };
+                    errors.push(diag(
+                        "invalid_schedule",
+                        &ptr(&path, key),
+                        None,
+                        &error.to_string(),
+                    ));
+                }
+            }
+            (expression, timezone, policy) => {
+                errors.extend(expression.err());
+                errors.extend(timezone.err());
+                errors.extend(policy.err());
+            }
+        }
+        if subscriptions.len() != 1 {
+            errors.push(diag(
+                "clock_not_alone",
+                &path,
+                None,
+                "a workflow woken by the clock has no other subscription",
+            ));
         }
     }
     errors

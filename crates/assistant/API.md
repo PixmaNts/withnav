@@ -185,6 +185,16 @@ success. The run's `occurred_at` is the scheduled instant in UTC. A clock event 
 business payload and is admitted at most once per workflow version. There is no route to
 trigger it manually. The approval card expires no later than the scheduled millisecond.
 
+For `clock.cron@1`, list and detail include `cron` with `expression` (normalized, five
+fields), `timezone`, `catch_up` (`once`, `all` or `skip`), `schedule` (the plain-French
+reading, for example "chaque jour à 14:00"), `next` (the next occurrence, UTC), `state` and
+`last`. `scheduled` means nothing waits; `due` means `waiting` occurrences (at most 25
+counted) are held because the workflow is disabled or its persona paused, and the catch-up
+policy admits them once it is eligible. `last` is the last occurrence admitted for the active
+version, with `last_run_id` and `last_run_state` when its run exists. An occurrence's event id
+is `cron:<workflow>:<version>:<YYYY-MM-DDTHH:MM:SSZ>`; the run's `occurred_at` is that instant.
+There is no route to trigger an occurrence manually.
+
 For `kanban.owner_done@1`, list and detail include `owner_done` with `task_id`, `revision`
 (before completion) and `state`. `pending` means the ordinary task is still `todo` at that
 revision. `started` adds `run_id` and `run_state`. `stale` means the task changed without

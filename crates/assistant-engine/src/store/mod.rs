@@ -23,6 +23,7 @@ pub(crate) mod claim;
 pub(crate) mod clock;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod crash_fixture;
+pub(crate) mod cron;
 pub(crate) mod definitions;
 pub(crate) mod demo;
 mod disk;

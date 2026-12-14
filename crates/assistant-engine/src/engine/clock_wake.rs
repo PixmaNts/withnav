@@ -22,10 +22,13 @@ use crate::workers::drive;
 const MAX_SLEEP: Duration = Duration::from_secs(60);
 
 impl Engine {
-    /// Installs the clock source and the `clock.once@1` kind if absent.
+    /// Installs the clock sources and the `clock.once@1` and `clock.cron@1` kinds if absent.
     pub(crate) async fn install_clock(&self) -> Result<(), EngineError> {
         let kind = crate::clock::kind_definition().map_err(EngineError::Store)?;
-        Ok(self.store.install_clock(kind).await?)
+        self.store.install_clock(kind).await?;
+        // The recurring clock's kind is approved wherever the one-shot's is: a proposal reads
+        // both before it is checked.
+        self.install_cron().await
     }
 
     /// Admits every instant that has come, for the workflows that take it now, then drives the
@@ -72,7 +75,7 @@ impl Engine {
     }
 
     /// The engine clock's time in Unix milliseconds.
-    fn clock_now_ms(&self) -> Result<i64, EngineError> {
+    pub(super) fn clock_now_ms(&self) -> Result<i64, EngineError> {
         crate::run::clock_ms(self.clock.as_ref())
             .map_err(|error| EngineError::Store(format!("run: {error:?}")))
     }

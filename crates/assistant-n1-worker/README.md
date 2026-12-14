@@ -28,7 +28,7 @@ review of what this bench proves.
 ```
 
 Codes are stable: `invalid_task`, `sandbox_error`, `time_limit`, `memory_limit`,
-`output_limit`, `worker_crashed`, `internal`.
+`output_limit`, `worker_crashed`.
 
 Exit status is zero for every task outcome, including a program that raised:
 the reply already says what happened. A non-zero exit (70) means the worker
@@ -148,6 +148,10 @@ This is the honest half, and it matters more than the table above.
 - **Linux only.** `setrlimit` is the enforcement; on a platform without it the
   worker refuses to run rather than run unbounded. The release ships Linux
   binaries.
+- **The worker's own failure path is implemented, not exercised.** It exits 70
+  when it cannot install a limit or write its reply, and the parent then reports
+  `worker_crashed`; the bench proves the parent's side with a child that exits
+  non-zero, but no task it can build makes `setrlimit` fail.
 - **No authentication, no audit.** The request is trusted input from the parent.
   Error messages can quote the program's own text and exception text, bounded to
   1 KiB; they are not guaranteed free of data the program held.

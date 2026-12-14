@@ -400,7 +400,7 @@ mod tests {
         let good = Reply::result(Value::from(1));
         assert!(is_consistent(&good));
         let broken: Reply =
-            serde_json::from_str(r#"{"ok":true,"error":{"code":"internal","message":"?"}}"#)
+            serde_json::from_str(r#"{"ok":true,"error":{"code":"time_limit","message":"?"}}"#)
                 .expect("deserializes");
         assert!(!is_consistent(&broken));
     }

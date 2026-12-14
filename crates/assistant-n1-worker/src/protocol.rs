@@ -144,10 +144,10 @@ pub enum ErrorCode {
     MemoryLimit,
     /// The serialized reply exceeded the output ceiling.
     OutputLimit,
-    /// The worker process itself failed: it crashed, exited non-zero, or wrote nothing usable.
+    /// The worker process itself failed: it crashed, exited non-zero, or wrote
+    /// nothing usable. A worker that cannot establish its own limits exits
+    /// non-zero instead of answering, so this is the code a caller sees then.
     WorkerCrashed,
-    /// The worker could not establish its own limits, so it refused to run anything.
-    Internal,
 }
 
 impl ErrorCode {
@@ -161,7 +161,6 @@ impl ErrorCode {
             Self::MemoryLimit => "memory_limit",
             Self::OutputLimit => "output_limit",
             Self::WorkerCrashed => "worker_crashed",
-            Self::Internal => "internal",
         }
     }
 }

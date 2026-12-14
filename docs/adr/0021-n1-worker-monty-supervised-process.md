@@ -42,7 +42,7 @@ is a bound on a hostile program by itself.
   protocol is `{"source", "program", "limits"}` in and
   `{"ok": true, "result"}` / `{"ok": false, "error": {"code", "message"}}` out,
   with `invalid_task`, `sandbox_error`, `time_limit`, `memory_limit`,
-  `output_limit`, `worker_crashed` and `internal` as the whole vocabulary. A task
+  `output_limit` and `worker_crashed` as the whole vocabulary. A task
   outcome exits zero; only a failure of the worker itself exits non-zero (70).
 - **Capabilities are configured away, then proven absent.** The run sets an
   explicit `OsPolicy` — `datetime: CallHost`, `sleep: CallHost`,

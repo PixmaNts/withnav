@@ -53,6 +53,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
 const count = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0
 const TOKEN = /^[0-9a-f]{64}$/
 const DECIMAL = /^\d+$/
+const INTEGER = /^-?\d+$/
 
 const notices = (v: unknown): PauseNotice[] | null => {
   if (!Array.isArray(v)) return null
@@ -81,15 +82,27 @@ export function parsePausePreview(body: unknown, action: PauseAction, id: string
   if (!count(body.limit) || typeof body.complete !== "boolean" || !Array.isArray(body.runs)) return null
   const limit = body.limit as number
   const runs: PauseRun[] = []
+  // The server's 64-bit integers arrive as decimal text and stay text: never through Number, which rounds above 2^53.
+  // A run's version is not tied to its class here: the engine reads it from a nullable column for every state.
+  const listed = { legacy_held: 0, queued: 0, started: 0, cancel_requested: 0 }
+  const ids = new Set<string>()
   for (const r of body.runs) {
-    if (!isObject(r) || typeof r.id !== "string" || typeof r.sequence !== "string" || !(r.version === null || typeof r.version === "string")
+    if (!isObject(r) || typeof r.id !== "string" || r.id === "" || typeof r.sequence !== "string" || !INTEGER.test(r.sequence)
+      || !(r.version === null || (typeof r.version === "string" && INTEGER.test(r.version)))
       || !(r.class === "legacy_held" || r.class === "queued" || r.class === "started") || typeof r.cancel_requested !== "boolean"
-      || typeof r.claim_generation !== "string") return null
-    if ((r.class === "legacy_held") !== (r.version === null)) return null
+      || typeof r.claim_generation !== "string" || !INTEGER.test(r.claim_generation)) return null
+    if (ids.has(r.id)) return null
+    ids.add(r.id)
+    listed[r.class] += 1
+    if (r.cancel_requested) listed.cancel_requested += 1
     runs.push({ id: r.id, sequence: r.sequence, version: r.version, class: r.class, cancel_requested: r.cancel_requested, claim_generation: r.claim_generation })
   }
-  // A complete list names every run the counts count; an incomplete one names none.
-  if (body.complete ? runs.length !== counts.total || counts.total > limit : runs.length !== 0 || counts.total <= limit) return null
+  // A complete list names every run the counts count, once, in the same classes ("started" is running or waiting);
+  // an incomplete one, above the limit only, names none.
+  if (body.complete) {
+    if (runs.length !== counts.total || counts.total > limit || listed.legacy_held !== counts.legacy_held || listed.queued !== counts.queued
+      || listed.started !== counts.started || listed.cancel_requested !== counts.cancel_requested) return null
+  } else if (runs.length !== 0 || counts.total <= limit) return null
   const blockers = notices(body.blockers)
   const warnings = notices(body.warnings)
   if (!blockers || !warnings || body.acknowledge !== ACKNOWLEDGE[action]) return null

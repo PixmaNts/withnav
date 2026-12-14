@@ -158,13 +158,13 @@ describe("resuming a paused workflow", () => {
     await mount()
     await open("resume")
     const risks = q("[data-pause-risks]")!.textContent!
-    for (const words of ["appeler des outils et le modèle, avec leurs coûts", "ont pu changer", "jamais libérées", "reste arrêtée", "Mode parallèle"]) expect(risks).toContain(words)
+    for (const words of ["appeler des outils ou un modèle, et entraîner des coûts", "peuvent changer", "jamais libérées", "reste arrêtée", "Mode parallèle"]) expect(risks).toContain(words)
     const rows = [...document.querySelectorAll<HTMLElement>("[data-pause-run-id]")]
     expect(rows.map((r) => [r.dataset.pauseRunId, r.dataset.pauseRunClass])).toEqual([[`event:1:${ID}`, "legacy_held"], [`event:2:${ID}`, "queued"], [`event:3:${ID}`, "started"]])
     expect(rows[0].textContent).toContain("sans version")
     expect(rows[2].textContent).toContain("version 2")
     expect(rows[2].textContent).toContain("annulation demandée")
-    expect(q('[data-pause-warning="queued_runs"]')!.textContent).toContain("1 exécution en file démarrera à la reprise")
+    expect(q('[data-pause-warning="queued_runs"]')!.textContent).toContain("1 exécution en file peut démarrer à la reprise")
     state.pause = preview("pause")
     await acknowledgeAndConfirm()
     expect(posts()[0].path).toBe(`/api/v1/workflows/${ENC}/resume`)
@@ -220,7 +220,8 @@ describe("resuming a paused workflow", () => {
     await open("resume")
     await acknowledgeAndConfirm()
     expect(posts()).toHaveLength(1)
-    expect(q('[data-pause-notice="unknown"]')!.textContent).toContain("L’état n’a pas pu être relu")
+    expect(q('[data-pause-notice="unknown"]')!.textContent).toContain("on ne sait pas si l’action a été appliquée")
+    expect(dialog()!.textContent).toContain("L’état n’a pas pu être relu")
     expect(q('[data-action="pause-confirm"]')).toBeNull()
     expect(document.body.textContent).not.toContain("Reprise enregistrée")
   })
@@ -353,4 +354,163 @@ describe("which workflows show the control", () => {
     expect(q('[data-section="workflow-pause"]')!.textContent).not.toMatch(/mail|courriel/i)
     window.location.hash = ""
   })
+})
+
+/** A response the test releases by hand, to hold a confirmation in flight. */
+function deferred() {
+  let resolve!: (r: Response) => void
+  let reject!: (e: unknown) => void
+  const promise = new Promise<Response>((ok, ko) => { resolve = ok; reject = ko })
+  return { promise, resolve, reject }
+}
+
+describe("one confirmation in flight at a time", () => {
+  it("a delayed POST survives clicks, Escape, a forced close and a reopen attempt, and is sent once", async () => {
+    const pending = deferred()
+    host({ post: () => pending.promise })
+    await mount()
+    await open("pause")
+    fireEvent.click(q('[data-action="pause-acknowledge"]')!)
+    const confirm = q('[data-action="pause-confirm"]')!
+    fireEvent.click(confirm)
+    await settle()
+    fireEvent.click(confirm)
+    fireEvent.click(q('[data-action="pause-cancel"]')!)
+    expect((q('[data-action="pause-cancel"]') as HTMLButtonElement).disabled).toBe(true)
+    const escape = new Event("cancel", { cancelable: true })
+    dialog()!.dispatchEvent(escape)
+    expect(escape.defaultPrevented).toBe(true)
+    expect(dialog()).toBeTruthy()
+    expect(q("[data-pause-sending]")).toBeTruthy()
+    // A browser may still close it (a repeated Escape): the panel keeps the lock and the answer.
+    act(() => dialog()!.close())
+    await settle()
+    expect(dialog()).toBeNull()
+    expect(q("[data-pause-sending]")!.textContent).toContain("réponse attendue")
+    const reopen = q('[data-action="pause-open"]') as HTMLButtonElement
+    expect(reopen.disabled).toBe(true)
+    fireEvent.click(reopen)
+    await settle()
+    expect(dialog()).toBeNull()
+    expect(posts()).toHaveLength(1)
+    const before = calls.length
+    await act(async () => { pending.reject(new TypeError("network")) })
+    await settle()
+    expect(posts()).toHaveLength(1)
+    expect(calls.slice(before).every((c) => c.method === "GET")).toBe(true)
+    expect(q('[data-pause-notice="unknown"]')!.textContent).toContain("on ne sait pas si l’action a été appliquée")
+    expect(document.body.textContent).not.toContain("Pause enregistrée")
+    expect((q('[data-action="pause-open"]') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it("a delayed success after a forced close is reported by the panel, still with one POST", async () => {
+    const pending = deferred()
+    const state = host({ post: () => pending.promise })
+    await mount()
+    await open("pause")
+    await acknowledgeAndConfirm()
+    act(() => dialog()!.close())
+    await settle()
+    state.pause = preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null })
+    await act(async () => { pending.resolve(json({ revision: "1", paused: true })) })
+    await settle()
+    expect(posts()).toHaveLength(1)
+    expect(q('[data-pause-notice="done"]')!.textContent).toContain("Pause enregistrée (révision 1)")
+    expect(panel().dataset.pauseState).toBe("paused")
+  })
+
+  it("leaving the page while a POST is in flight sends nothing more and keeps no state", async () => {
+    const pending = deferred()
+    host({ post: () => pending.promise })
+    await mount()
+    await open("pause")
+    await acknowledgeAndConfirm()
+    cleanup()
+    const before = calls.length
+    await act(async () => { pending.resolve(json({ revision: "1", paused: true })) })
+    await settle()
+    expect(posts()).toHaveLength(1)
+    expect(calls.length).toBe(before)
+    expect(panel()).toBeNull()
+  })
+})
+
+describe("the source is told apart from the workflow's pause", () => {
+  it("a stopped source is said stopped, never active, and never offered to reopen", async () => {
+    host({ pause: preview("pause", { source: { state: "stopped", generation: "2", target_matches: true, approved: true }, warnings: [{ code: "source_stopped", runs: null }] }) })
+    await mount()
+    expect(panel().textContent).not.toContain("Réception active")
+    expect(panel().textContent).toContain("Workflow pas en pause")
+    expect(q("[data-pause-source]")!.dataset.pauseSource).toBe("stopped")
+    expect(q("[data-pause-source]")!.textContent).toContain("ne la rouvre pas")
+    expect(panel().textContent).not.toMatch(/source webhook active/i)
+  })
+
+  it("a source bound to another version or workflow is said not bound", async () => {
+    host({ pause: preview("pause", { source: { state: "active", generation: "2", target_matches: true, approved: false }, warnings: [{ code: "source_not_bound", runs: null }] }) })
+    await mount()
+    expect(q("[data-pause-source]")!.dataset.pauseSource).toBe("not_bound")
+    expect(q("[data-pause-source]")!.textContent).toContain("non liée")
+  })
+
+  it("no source at all, and an active bound one", async () => {
+    host({ pause: preview("pause", { source: null }) })
+    await mount()
+    expect(q("[data-pause-source]")!.dataset.pauseSource).toBe("none")
+    cleanup()
+    host({})
+    await mount()
+    expect(q("[data-pause-source]")!.dataset.pauseSource).toBe("active")
+  })
+})
+
+describe("the words before resuming", () => {
+  it("warn that old events may act out of place, with no promise on cost or availability, in plain French", async () => {
+    host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }),
+      resume: preview("resume", { counts: { total: 2, legacy_held: 1, queued: 1, started: 0, cancel_requested: 0 }, runs: [run(1, "legacy_held", null), run(2)],
+        warnings: [{ code: "legacy_held_not_delivered", runs: 1 }, { code: "queued_runs", runs: 1 }, { code: "runtime_checks_apply", runs: null }] }) })
+    await mount()
+    await open("resume")
+    const risks = q("[data-pause-risks]")!.textContent!
+    expect(risks).toContain("ne sont plus appropriées aujourd’hui")
+    expect(risks).toContain("leur disponibilité et le coût ne sont pas garantis")
+    expect(risks).not.toMatch(/\b(démarreront|garanti que|sera vérifié)\b/)
+    const texts = [...document.querySelectorAll("[data-pause-risks] li, [data-pause-warning], [data-pause-blocker]")].map((n) => n.textContent!)
+    expect(texts.length).toBeGreaterThan(5)
+    for (const text of texts) {
+      expect(text).not.toContain("'")
+      expect(text).not.toMatch(/ {2}|\s[,.]/)
+      expect(text).toMatch(/[.]$/)
+    }
+  })
+})
+
+describe("a complete list must agree with its counts", () => {
+  const paused = preview("pause", { control: { paused: true, revision: "1", watermark: "0" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null })
+  const counts = { total: 2, legacy_held: 0, queued: 2, started: 0, cancel_requested: 0 }
+
+  it("accepts what the engine emits: a held run with a version, a queued one without, 64-bit sequences kept as text", () => {
+    const body = preview("resume", { counts: { total: 3, legacy_held: 1, queued: 1, started: 1, cancel_requested: 1 },
+      runs: [run(1, "legacy_held", "3"), { ...run(2, "queued", null), sequence: "9223372036854775807" }, { ...run(3, "started", "1"), cancel_requested: true, claim_generation: "4" }] })
+    const parsed = parsePausePreview(body, "resume", ID)!
+    expect(parsed).not.toBeNull()
+    expect(parsed.runs[1].sequence).toBe("9223372036854775807")
+  })
+
+  for (const [name, over] of [
+    ["the same run twice", { counts, runs: [run(1), run(1)] }],
+    ["classes that do not add up", { counts, runs: [run(1), run(2, "started")] }],
+    ["cancellations that do not add up", { counts, runs: [run(1), { ...run(2), cancel_requested: true }] }],
+    ["a sequence that is not an integer", { counts, runs: [run(1), { ...run(2), sequence: "2.5" }] }],
+  ] as const) {
+    it(`refuses ${name}, even with a well-formed token, and offers only a re-read`, async () => {
+      expect(parsePausePreview(preview("resume", over), "resume", ID)).toBeNull()
+      host({ pause: paused, resume: preview("resume", over), post: () => json({ revision: "2", paused: false }) })
+      await mount()
+      expect(panel().dataset.pauseState).toBe("error")
+      expect(q('[data-action="resume-open"]')).toBeNull()
+      expect(q('[data-action="pause-reread"]')).toBeTruthy()
+      expect(posts()).toHaveLength(0)
+    })
+  }
 })

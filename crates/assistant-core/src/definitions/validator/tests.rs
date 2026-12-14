@@ -1001,3 +1001,47 @@ fn a_task_step_finds_one_task_by_literal_fields_or_is_refused() {
         );
     }
 }
+
+// Given the engine's approved demonstration invoice kind
+// When the workflow the authoring skill documents, which finds the waiting reconciliation task
+//   and closes it, is validated
+// Then it validates: the documented example stays valid as the validator changes
+#[test]
+fn the_documented_find_and_update_example_validates() {
+    let schema = serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reference", "supplier", "amount_cents", "issued_on", "subject", "synthetic"],
+        "properties": {
+            "reference": {"type": "string", "minLength": 1, "maxLength": 40},
+            "supplier": {"type": "string", "minLength": 1, "maxLength": 80},
+            "amount_cents": {"type": "integer", "minimum": 1, "maximum": 10_000_000},
+            "issued_on": {"type": "string", "format": "date"},
+            "subject": {"type": "string", "minLength": 1, "maxLength": 200},
+            "synthetic": {"type": "boolean"}
+        }
+    });
+    let schemas = [("demo.invoice@1", &schema)];
+    let mut ctx = context();
+    ctx.approved_kinds = &["demo.invoice@1"];
+    ctx.event_schemas = &schemas;
+    ctx.supported_kinds = &["output", "task"];
+    let example = r#"{
+  "lang": 1,
+  "kind": "workflow",
+  "id": "cloture-facture",
+  "persona": "budget",
+  "mode": "parallel",
+  "sensitivity": "private",
+  "inputs": [],
+  "subscribe": [{"event": "demo.invoice@1"}],
+  "limits": {"allowance_s": 60},
+  "outputs": {"closed": {"type": "boolean"}},
+  "steps": [
+    {"id": "waiting", "task": {"find": {"category": "'rapprochement'", "state": "'waiting'"}}},
+    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "result": "event.payload.subject"}},
+    {"id": "mark_closed", "output": {"closed": "True"}}
+  ]
+}"#;
+    assert_eq!(validate(example.as_bytes(), &ctx), vec![]);
+}

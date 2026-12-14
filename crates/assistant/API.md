@@ -170,6 +170,31 @@ A workflow item: `id`, `state` (`enabled`, `disabled`, `invalid`), `mode`, `acti
 the definition's nested blocks: a `trigger` node (id `event`), one node per step named by its
 executor, and edges labelled with the branch they follow.
 
+A `task` step carries exactly one of `create`, `find` or `update`. `create` names an N0 title, a
+literal category and projected data. `find` names `state`, `assignee` and `category` as literal
+N0 text and matches ordinary tasks exactly; one match exposes the task's id under the step's id as
+`task_id`, no match fails the run as `task_not_found`, and several fail it as `task_ambiguous` with
+the candidate ids in the run's last node result. `update` names its task and target state, plus
+optionally the `revision` it read and a `result` to record; the stored revision is read and the
+transition written in the node's own checkpoint, so a task that moved is refused as
+`task_revision_changed` and a move the board forbids as `task_transition_refused`, either with the
+task and the run's position unchanged. A definition that closes the task a later event answers:
+
+```json
+{
+  "lang": 1, "kind": "workflow", "id": "cloture-facture", "persona": "budget",
+  "mode": "parallel", "sensitivity": "private", "inputs": [],
+  "subscribe": [{"event": "demo.invoice@1"}],
+  "limits": {"allowance_s": 60},
+  "outputs": {"closed": {"type": "boolean"}},
+  "steps": [
+    {"id": "waiting", "task": {"find": {"category": "'rapprochement'", "state": "'waiting'"}}},
+    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "result": "event.payload.subject"}},
+    {"id": "mark_closed", "output": {"closed": "True"}}
+  ]
+}
+```
+
 For a committed `decide` node, a run path item may include `decision`, the selected branch name
 validated against that run's pinned definition, and `usage` with known `input_tokens` and
 `output_tokens`. Unknown counts are omitted or null; they must not be read as zero. A failed

@@ -84,11 +84,14 @@ In a demo home, « Une tâche pour chaque facture »:
 - `steps`: give each step a unique `id` across the whole definition, including nested branches.
   - `if`: a boolean N0 expression. Include both lists: `then` has at least one step, `else` may be `[]`. Only the selected list runs, then execution continues after the `if`. An evaluation error fails the run; it does not select `else`.
   - `output`: write each declared output exactly once on every successful path. Either write it in both branches or once after the condition. N0 boolean expressions use `True` and `False`.
-  - `task`: `{"create": {...}}` creates one task for the owner. `assignee` is always `owner`. `title` is an N0 expression giving text (at most 200 characters when evaluated). `category` is a literal of 1 to 64 characters. `data` maps up to 8 field names (lowercase, digits, `_`) to N0 expressions that each give one value (text, number, true/false), never the whole payload. A workflow with a `task` step subscribes to exactly one of `owner.note@1` or, in a demo home, `demo.invoice@1`.
+  - `task`: exactly one of three shapes, never two in one step.
+    - `{"create": {...}}` creates one task for the owner. `assignee` is always `owner`. `title` is an N0 expression giving text (at most 200 characters when evaluated). `category` is a literal of 1 to 64 characters. `data` maps up to 8 field names (lowercase, digits, `_`) to N0 expressions that each give one value (text, number, true/false), never the whole payload. A workflow with a `create` step subscribes to exactly one of `owner.note@1` or, in a demo home, `demo.invoice@1`.
+    - `{"find": {"state": ..., "assignee": ..., "category": ...}}` looks one ordinary task up. Each field is an N0 expression giving literal text, written in apostrophes (`"'todo'"`), and at least one is required. `state` is a state the board has; `assignee` is `owner`, `unassigned`, or a persona id; `category` is the task's category as written. Exactly one match exposes that task's id under the step's id as `task_id`; no match fails the run as `task_not_found`, several fail it as `task_ambiguous` with the candidates listed, and `find` never chooses one, creates one, or writes.
+    - `{"update": ..., "state": ..., "revision": ..., "result": ...}` moves the task the first field names. `update` is an N0 expression giving the task id, usually a `find` step's `task_id` or an earlier step's result. `state` is the target state as literal text. `revision` is optional: the number the definition read; a task that moved since is refused as `task_revision_changed` rather than written. `result` is optional short text recorded on the task. The step's id exposes `task_id` and `state` to the steps after it. The store applies the transition rules of the board: a workflow may move a `waiting` task to `done` or back to `todo`, and nothing else. Any other transition is refused as `task_transition_refused`, with the task left as it was.
 - N0 expressions read `now` (the event's time, for example `dates.hour(now)`) and, in a workflow subscribed to exactly one kind that declares a payload (`owner.note@1`, `demo.invoice@1`), `event.payload.<field>`. N0 has no string concatenation: use `event.payload.subject` for a readable title. `subject` is built by the server for the demonstration kind only; a real event kind will not carry one.
 - Numbers are integers; keys appear once.
 
-The `agent`, `decide` and MCP `tool` steps are described below. Other steps such as task update, ask, native tool and schedule are refused: say so plainly, never approximate them with another action.
+The `agent`, `decide` and MCP `tool` steps are described below. Other steps such as ask, native tool and schedule are refused: say so plainly, never approximate them with another action.
 
 For example, to create a task only when the note text is exactly `urgent`, replace `outputs` and `steps` in the note workflow above with these fields:
 
@@ -109,6 +112,43 @@ For example, to create a task only when the note text is exactly `urgent`, repla
   ]
 }
 ```
+
+## Close the task a receipt answers
+
+A `find` step names one task, an `update` step moves it. Together they close a task the workflow
+did not create itself, from an event that arrives later. « Une facture reçue clôt la tâche de
+rapprochement qui l'attendait »:
+
+```json
+{
+  "lang": 1,
+  "kind": "workflow",
+  "id": "cloture-facture",
+  "persona": "budget",
+  "mode": "parallel",
+  "sensitivity": "private",
+  "inputs": [],
+  "subscribe": [{"event": "demo.invoice@1"}],
+  "limits": {"allowance_s": 60},
+  "outputs": {"closed": {"type": "boolean"}},
+  "steps": [
+    {"id": "waiting", "task": {"find": {"category": "'rapprochement'", "state": "'waiting'"}}},
+    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "result": "event.payload.subject"}},
+    {"id": "mark_closed", "output": {"closed": "True"}}
+  ]
+}
+```
+
+`find` matches `state`, `assignee` and `category` as exactly written, on ordinary tasks only.
+`waiting.task_id` is the one task it found: `waiting` names the `find` step, and its result holds
+`task_id` (and, for an `update`, the `state` it asked for). `result` records a short line on the
+task.
+
+Tell the owner what happens when the lookup is not one task. No match fails the run as
+`task_not_found`; two or more fail it as `task_ambiguous` and list the candidates, so nothing is
+guessed and no second task is made. The transition rules are the board's: a workflow may close a
+`waiting` task or send it back to `todo`, and any other move fails as `task_transition_refused`
+with the task unchanged. A run that fails this way writes no task, output or position.
 
 ## Wait for the owner to finish a task
 

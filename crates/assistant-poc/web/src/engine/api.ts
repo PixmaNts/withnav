@@ -504,10 +504,12 @@ export function transformAsks(definition: string): { asks: TransformAsk[] } | nu
   return { asks }
 }
 
-export function transformFailureWords(code: string | undefined) {
-  const words: Record<string, string> = { transform_time_limit: "Limite de temps de calcul dépassée", transform_memory_limit: "Limite de mémoire dépassée", transform_output_limit: "Limite de taille du résultat dépassée", transform_error: "Erreur du programme dans le bac à sable", transform_invalid_task: "Requête refusée par le worker", transform_worker_crashed: "Le worker N1 s’est arrêté sans réponse", transform_unavailable: "Worker N1 indisponible", transform_result_invalid: "Résultat non conforme au schéma déclaré" }
-  return code ? words[code] ?? code : "Échec de la transformation"
+export function stepFailureWords(code: string | undefined) {
+  const words: Record<string, string> = { transform_time_limit: "Limite de temps de calcul dépassée", transform_memory_limit: "Limite de mémoire dépassée", transform_output_limit: "Limite de taille du résultat dépassée", transform_error: "Erreur du programme dans le bac à sable", transform_invalid_task: "Requête refusée par le worker", transform_worker_crashed: "Le worker N1 s’est arrêté sans réponse", transform_unavailable: "Worker N1 indisponible", transform_result_invalid: "Résultat non conforme au schéma déclaré", task_not_found: "Tâche introuvable", task_ambiguous: "Plusieurs tâches correspondent", task_transition_refused: "Transition refusée par le tableau", task_revision_changed: "La tâche a changé depuis sa lecture" }
+  return code ? words[code] ?? code : "Échec de l’étape"
 }
+/** The historical name kept for the first callers of the failure vocabulary. */
+export const transformFailureWords = stepFailureWords
 
 /** An `agent` step as what it asks, or null when it is not in the one-turn, tool-free shape the engine runs. */
 export function agentAsk(step: unknown): AgentAsk | null {

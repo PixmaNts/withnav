@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, typ
 import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, CodeIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, RobotIcon, WarningCircleIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
-import { transformFailureWords, type GraphNode, type RunDetail } from "./api"
+import { stepFailureWords, type GraphNode, type RunDetail } from "./api"
 import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenBranch, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 
 const KINDS = new Map([
@@ -83,7 +83,7 @@ export const toolEffect = (node: GraphNode, trace: RunTrace, run: RunDetail | un
 export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail | undefined) {
   if (!trace || !run) return null
   const checkpoint = run.path.findLast((step) => step.node_id === node.id)
-  if (node.kind === "transform" && checkpoint?.failure) return `Échec : ${transformFailureWords(checkpoint.failure)}`
+  if (checkpoint?.failure) return `Échec : ${stepFailureWords(checkpoint.failure)}`
   const effect = toolEffect(node, trace, run)
   if (effect) {
     if (effect.state === "sent") {

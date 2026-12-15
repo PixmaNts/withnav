@@ -867,6 +867,7 @@ async fn drive(
                 .pointer("/limits/output_bytes")
                 .and_then(Value::as_u64)
                 .unwrap_or(DEFAULT_TRANSFORM_OUTPUT_BYTES as u64);
+            let result_bound = usize::try_from(output_bytes).unwrap_or(usize::MAX);
             // A panicking runner is a crashed worker, never a panic in the engine.
             let request = TransformRequest {
                 source: Value::Object(arguments),
@@ -900,7 +901,7 @@ async fn drive(
                 // Keep only the declared fields, each of its declared type, before any checkpoint:
                 // a worker's result is outside data, checked here exactly like a tool's.
                 TransformReply::Result(value) => {
-                    match declared_result(&value, &transform["result"]) {
+                    match declared_result(&value, &transform["result"], result_bound) {
                         Some(result) => Some(StepDone::result(result)),
                         None => {
                             return finish_with_code(
@@ -1430,8 +1431,8 @@ const LEASE_MARGIN_MS: i64 = 5_000;
 const MAX_TOOL_RESULT_BYTES: usize = 64 * 1024;
 
 /// The declared fields of `structured`, each of its declared type, and nothing else; `None`
-/// when one is missing or of another type, or when they take too much room.
-fn declared_result(structured: &Value, declared: &Value) -> Option<Value> {
+/// when one is missing or of another type, or when they take more than `max_bytes` serialised.
+fn declared_result(structured: &Value, declared: &Value, max_bytes: usize) -> Option<Value> {
     let fields = declared.as_object()?;
     let mut kept = Map::new();
     for (name, field) in fields {
@@ -1441,7 +1442,7 @@ fn declared_result(structured: &Value, declared: &Value) -> Option<Value> {
         kept.insert(name.clone(), value.clone());
     }
     let kept = Value::Object(kept);
-    (kept.to_string().len() <= MAX_TOOL_RESULT_BYTES).then_some(kept)
+    (kept.to_string().len() <= max_bytes).then_some(kept)
 }
 
 /// Run one tool step: evaluate its arguments, record the call as dispatching under the run's
@@ -1547,7 +1548,7 @@ async fn call_tool(
         EffectOutcome::Succeeded(ToolAnswer {
             structured: Some(structured),
             is_error: false,
-        }) => match declared_result(&structured, &call.tool["result"]) {
+        }) => match declared_result(&structured, &call.tool["result"], MAX_TOOL_RESULT_BYTES) {
             Some(result) => {
                 let settlement = ToolSettlement::Sent {
                     result: result.to_string(),

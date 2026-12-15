@@ -155,14 +155,24 @@ A change card's `request` is the change it binds, hashed once into `binding` (SH
 "proposed_hash", "rights_delta": {"added": [], "removed": []}}`. The card also carries `change`,
 rendered from the stored version an approval activates: `target_kind`, `target_id`, `version`,
 `base_version` (absent for a new workflow), `proposed_hash`, `rights_delta`, `affected_readers`,
-`sentence` and `definition` (the whole definition, indented). `change` is absent when the stored
-bytes no longer hash to `proposed_hash`.
+`sentence`, `definition` (the whole definition, indented) and, for a modification,
+`base_definition` (the active version it would replace, indented). `change` is absent when the
+stored bytes no longer hash to `proposed_hash`.
 
-For a new workflow, `rights_delta.added` lists each distinct MCP call as
-`mcp:<server>/<original tool name>` in sorted order, including calls inside branches. Split at
-the first slash. `removed` is empty. For example, a step calling `lookup` on `catalog` requests
-`{"added":["mcp:catalog/lookup"],"removed":[]}`. Approval binds this exact set to the version;
-it does not change the persona's permissions. A workflow without tool steps asks for no rights.
+`rights_delta.added` lists each distinct MCP call the proposed version gains as
+`mcp:<server>/<original tool name>` in sorted order, including calls inside branches; `removed`
+lists those the base had and the proposal drops. Split at the first slash. For example, a step
+calling `lookup` on `catalog` requests `{"added":["mcp:catalog/lookup"],"removed":[]}`; a
+modification dropping it asks `{"added":[],"removed":["mcp:catalog/lookup"]}`. Approval binds
+this exact set to the version; it does not change the persona's permissions. A workflow without
+tool steps asks for no rights.
+
+A definition whose `id` names an existing workflow proposes a new version based on its active
+version (`base_version` on the card). The card is bound to that base hash. If the active version
+moves before the answer, the card is withdrawn as `stale_base` and nothing is applied;
+approving replaces the active version, persona, mode and subscriptions for new events, while
+runs already pinned to the old version keep it and finish. A disabled workflow stays disabled
+and the new version resets the failure streak.
 
 A workflow item: `id`, `state` (`enabled`, `disabled`, `invalid`), `mode`, `active_version`,
 `subscriptions` (`[{"kind", "version"}]`), `sentence` and `failure_streak`. Its detail adds

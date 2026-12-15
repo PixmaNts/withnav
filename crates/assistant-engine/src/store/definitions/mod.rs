@@ -1,15 +1,17 @@
 //! Proposed workflow definitions and their activation. A valid proposal becomes one immutable
 //! numbered version and one pending card in a single writer transaction; an approval of that card
-//! activates exactly that version in the transaction that records the approval.
+//! activates exactly that version in the transaction that records the approval. A new version of
+//! an existing workflow is based on its active version: the card binds that base, a moved active
+//! version withdraws the card as stale, and approving replaces the active version, its
+//! subscriptions and its tool grants while runs already pinned to the old version keep it.
 //!
-//! Only new workflows are supported: a change to an existing workflow, a change that asks for
-//! rights (non-empty `inputs`), a persona the host does not know, and any step other than
-//! `output`, `task`, `if`, `tool` and `agent` are refused with a diagnostic, and nothing is stored. A
-//! `tool` step names an MCP tool its persona may call now, as the host describes it; the card
-//! lists each as an added right `mcp:<server>/<tool>`, and approving it grants exactly those
-//! calls to that version. A workflow
-//! reads the event only from an approved synthetic kind's payload schema: a `task` step is
-//! accepted on any trigger once none of its expressions reads `event` without a schema.
+//! A change that asks for rights (non-empty `inputs`), a persona the host does not know, and any
+//! step other than `output`, `task`, `if`, `tool` and `agent` are refused with a diagnostic, and
+//! nothing is stored. A `tool` step names an MCP tool its persona may call now, as the host
+//! describes it; the card lists each as an added or removed right `mcp:<server>/<tool>`, and
+//! approving it grants exactly those calls to that version. A workflow reads the event only from
+//! an approved synthetic kind's payload schema: a `task` step is accepted on any trigger once
+//! none of its expressions reads `event` without a schema.
 #![allow(clippy::disallowed_macros)]
 
 use std::sync::Arc;
@@ -196,9 +198,13 @@ fn validate(
         .iter()
         .map(|(kind, schema)| (kind.as_str(), schema))
         .collect();
+    let candidate_id = definitions::parse(bytes)
+        .ok()
+        .and_then(|(definition, _)| definition["id"].as_str().map(str::to_owned));
     let workflows: Vec<references::Workflow<'_>> = catalogue
         .workflows
         .iter()
+        .filter(|(id, _)| Some(id.as_str()) != candidate_id.as_deref())
         .map(|(id, queued)| references::Workflow {
             id,
             queued: *queued,
@@ -399,21 +405,76 @@ fn task_binding_checks(tx: &Transaction<'_>, value: &Value) -> rusqlite::Result<
         .unwrap_or_default())
 }
 
-fn workflow_exists(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
-    Ok(tx
-        .query_row("SELECT 1 FROM workflow WHERE id=?1", [id], |_| Ok(()))
-        .optional()?
-        .is_some())
+/// The active version a modification is based on: its number, hash and parsed definition.
+struct Base {
+    version: i64,
+    hash: String,
+    definition: Value,
 }
 
-/// The checks every proposal and every activation repeat: a parsed new workflow, no rights
-/// asked, valid against the current catalogue. Returns the parsed value and canonical form.
+enum BaseLookup {
+    /// No workflow has this id: the proposal creates a new one.
+    New,
+    /// The workflow exists at this active version: the proposal replaces it.
+    Modification(Base),
+    /// A workflow row exists without a readable active version; it cannot be modified.
+    Broken,
+}
+
+/// The active version of workflow `id`, read in the proposal or approval transaction.
+fn workflow_base(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<BaseLookup> {
+    let active: Option<Option<i64>> = tx
+        .query_row(
+            "SELECT active_version FROM workflow WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(Some(version)) = active else {
+        return Ok(if active.is_none() {
+            BaseLookup::New
+        } else {
+            BaseLookup::Broken
+        });
+    };
+    let stored: Option<(String, String)> = tx
+        .query_row(
+            "SELECT content_hash, definition FROM definition_version
+             WHERE target_kind=?1 AND target_id=?2 AND version=?3",
+            params![TARGET, id, version],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((hash, text)) = stored else {
+        return Ok(BaseLookup::Broken);
+    };
+    let Ok(definition) = serde_json::from_str::<Value>(&text) else {
+        return Ok(BaseLookup::Broken);
+    };
+    Ok(BaseLookup::Modification(Base {
+        version,
+        hash,
+        definition,
+    }))
+}
+
+/// A parsed definition validated against the current catalogue, with the active version it would
+/// replace (none for a new workflow).
+struct Checked {
+    value: Value,
+    canonical: assistant_core::canonical::Canonical,
+    base: Option<Base>,
+}
+
+/// The checks every proposal and every activation repeat: a parsed workflow, no inputs asked,
+/// valid against the current catalogue. A modification carries the active version it replaces;
+/// a workflow row without a usable active version is refused.
 fn checked(
     tx: &Transaction<'_>,
     bytes: &[u8],
     host: &Host,
     now_ms: i64,
-) -> rusqlite::Result<Result<(Value, assistant_core::canonical::Canonical), Vec<Diagnostic>>> {
+) -> rusqlite::Result<Result<Checked, Vec<Diagnostic>>> {
     let (value, canonical) = match definitions::parse(bytes) {
         Ok(parsed) => parsed,
         Err(_) => {
@@ -432,14 +493,17 @@ fn checked(
         )]));
     }
     let id = value["id"].as_str().unwrap_or_default();
-    // Before the validator: an existing id would otherwise read as a conflicting snapshot.
-    if workflow_exists(tx, id)? {
-        return Ok(Err(vec![diagnostic(
-            "modification_unsupported",
-            "/id",
-            "a workflow with this id exists; changing an existing workflow is not supported yet",
-        )]));
-    }
+    let base = match workflow_base(tx, id)? {
+        BaseLookup::New => None,
+        BaseLookup::Broken => {
+            return Ok(Err(vec![diagnostic(
+                "modification_unsupported",
+                "/id",
+                "the existing workflow has no readable active version to modify",
+            )]));
+        }
+        BaseLookup::Modification(base) => Some(base),
+    };
     // A tool step's right is the only one a proposal may ask for: no declared input.
     if !rights::inputs(&value).is_empty() {
         return Ok(Err(vec![diagnostic(
@@ -463,19 +527,27 @@ fn checked(
     if !errors.is_empty() {
         return Ok(Err(errors));
     }
-    Ok(Ok((value, canonical)))
+    Ok(Ok(Checked {
+        value,
+        canonical,
+        base,
+    }))
 }
 
-/// A card's request for new workflow `definition` at `proposed_hash`: no base, and as rights
-/// added the MCP tools its steps call (`mcp:<server>/<tool>`), which approving it grants to
-/// that version.
-fn new_workflow_request(id: &str, proposed_hash: &str, definition: &Value) -> Value {
+/// A card's request for workflow `definition` at `proposed_hash`, based on `base` (none for a new
+/// workflow): the rights added and removed compared with the base, which the binding hashes.
+fn workflow_request(
+    id: &str,
+    base: Option<&Base>,
+    proposed_hash: &str,
+    definition: &Value,
+) -> Value {
     cards::change_request(
         TARGET,
         id,
-        None,
+        base.map(|base| base.hash.as_str()),
         proposed_hash,
-        &rights::delta(None, definition).to_value(),
+        &rights::delta(base.map(|base| &base.definition), definition).to_value(),
     )
 }
 
@@ -528,8 +600,8 @@ fn propose(
 ) -> rusqlite::Result<Proposed> {
     let (created_ms, expires_ms) =
         cards::deadline_ms(clock.now(), false, &rules.quiet, rules.zone.as_ref()).map_err(abort)?;
-    let (value, canonical) = match checked(tx, bytes, host, created_ms)? {
-        Ok(parsed) => parsed,
+    let (value, canonical, base) = match checked(tx, bytes, host, created_ms)? {
+        Ok(checked) => (checked.value, checked.canonical, checked.base),
         Err(errors) => return Ok(Proposed::Invalid(errors)),
     };
     // A card for a clock workflow expires at its instant at the latest: approved later, the
@@ -538,6 +610,7 @@ fn propose(
         validator::clock_instant(&value).map_or(expires_ms, |(_, at_ms)| expires_ms.min(at_ms));
     let id = value["id"].as_str().unwrap_or_default().to_owned();
     let hash = hex(&canonical.sha256);
+    let base_version = base.as_ref().map(|base| base.version);
     // A pending card past its deadline is expired first, so it is neither reused nor replaced:
     // an expired card counts as a refusal.
     tx.execute(
@@ -545,17 +618,18 @@ fn propose(
            AND change_id IN (SELECT id FROM definition_change WHERE target_kind=?2 AND target_id=?3)",
         params![created_ms, TARGET, id],
     )?;
-    let pending: Option<(String, String, i64)> = tx
+    let pending: Option<(String, String, i64, Option<i64>)> = tx
         .query_row(
-            "SELECT c.id, d.proposed_hash, d.proposed_version FROM card c
+            "SELECT c.id, d.proposed_hash, d.proposed_version, d.base_version FROM card c
              JOIN definition_change d ON d.id=c.change_id
              WHERE c.state='pending' AND d.target_kind=?1 AND d.target_id=?2",
             params![TARGET, id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?;
-    if let Some((card_id, pending_hash, version)) = &pending
+    if let Some((card_id, pending_hash, version, pending_base)) = &pending
         && *pending_hash == hash
+        && *pending_base == base_version
     {
         let record = card_record(tx, card_id)?.ok_or_else(|| abort("a pending card vanished"))?;
         return Ok(Proposed::Card {
@@ -579,8 +653,8 @@ fn propose(
     )?;
     tx.execute(
         "INSERT INTO definition_change(id,target_kind,target_id,base_version,proposed_version,proposed_hash)
-         VALUES (?1,?2,?3,NULL,?4,?5)",
-        params![ids.change_id, TARGET, id, version, hash],
+         VALUES (?1,?2,?3,?4,?5,?6)",
+        params![ids.change_id, TARGET, id, base_version, version, hash],
     )?;
     let card = NewCard {
         id: ids.card_id.clone(),
@@ -589,7 +663,7 @@ fn propose(
         subject: Subject::Change {
             change_id: ids.change_id.clone(),
         },
-        request: new_workflow_request(&id, &hash, &value),
+        request: workflow_request(&id, base.as_ref(), &hash, &value),
         options: vec![APPROVE.into()],
         urgent: false,
     };
@@ -672,30 +746,36 @@ fn withdraw(tx: &Transaction<'_>, card_id: &str, reason: &str) -> rusqlite::Resu
     Ok(())
 }
 
-/// Whether the stored version is still exactly the one the card shows and still valid.
+/// Whether the stored version is still exactly the one the card shows and still valid against
+/// the same base the card was proposed on.
 fn still_valid(
     tx: &Transaction<'_>,
     change: &ChangeRow,
     host: &Host,
     now_ms: i64,
 ) -> rusqlite::Result<Option<Value>> {
-    if change.target_kind != TARGET
-        || change.base_version.is_some()
-        || change.stored_hash != change.proposed_hash
-    {
+    if change.target_kind != TARGET || change.stored_hash != change.proposed_hash {
         return Ok(None);
     }
-    let Ok((value, canonical)) = checked(tx, change.definition.as_bytes(), host, now_ms)? else {
+    let Ok(checked) = checked(tx, change.definition.as_bytes(), host, now_ms)? else {
         return Ok(None);
     };
-    let request = new_workflow_request(&change.target_id, &change.proposed_hash, &value);
+    if checked.base.as_ref().map(|base| base.version) != change.base_version {
+        return Ok(None);
+    }
+    let request = workflow_request(
+        &change.target_id,
+        checked.base.as_ref(),
+        &change.proposed_hash,
+        &checked.value,
+    );
     let stored_request: Option<Value> = serde_json::from_str(&change.request).ok();
-    let intact = hex(&canonical.sha256) == change.proposed_hash
-        && canonical.bytes == change.definition.as_bytes()
-        && value["id"] == change.target_id.as_str()
+    let intact = hex(&checked.canonical.sha256) == change.proposed_hash
+        && checked.canonical.bytes == change.definition.as_bytes()
+        && checked.value["id"] == change.target_id.as_str()
         && stored_request.as_ref() == Some(&request)
         && cards::digest(&request).ok().as_deref() == Some(change.binding.as_str());
-    Ok(intact.then_some(value))
+    Ok(intact.then_some(checked.value))
 }
 
 fn answer(
@@ -717,9 +797,22 @@ fn answer(
     };
     // A moved base comes first: the validator would otherwise report the new workflow as a
     // conflict, which says less about what happened.
-    if change.target_kind == TARGET && workflow_exists(tx, &change.target_id)? {
-        withdraw(tx, &answering.card_id, "stale_base")?;
-        return Ok(Answered::StaleBase);
+    if change.target_kind == TARGET {
+        let active: Option<Option<i64>> = tx
+            .query_row(
+                "SELECT active_version FROM workflow WHERE id=?1",
+                [&change.target_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let fresh = match change.base_version {
+            None => active.is_none(),
+            Some(base) => matches!(active, Some(Some(current)) if current == base),
+        };
+        if !fresh {
+            withdraw(tx, &answering.card_id, "stale_base")?;
+            return Ok(Answered::StaleBase);
+        }
     }
     let Some(definition) = still_valid(tx, &change, host, now_ms)? else {
         withdraw(tx, &answering.card_id, "invalidated")?;
@@ -745,10 +838,30 @@ fn activate(tx: &Transaction<'_>, change: &ChangeRow, definition: &Value) -> rus
         "INSERT INTO persona(id,state) VALUES (?1,'enabled') ON CONFLICT(id) DO NOTHING",
         [persona],
     )?;
-    tx.execute(
-        "INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES (?1,?2,?3,'enabled',?4)",
-        params![change.target_id, persona, mode, change.proposed_version],
-    )?;
+    if change.base_version.is_none() {
+        tx.execute(
+            "INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES (?1,?2,?3,'enabled',?4)",
+            params![change.target_id, persona, mode, change.proposed_version],
+        )?;
+    } else {
+        // A new version of an existing workflow: its active version, persona and mode move to the
+        // approved one; a workflow the owner disabled stays disabled and three failures no longer
+        // invalidate the new version. Runs already pinned to the old version keep its definition.
+        let changed = tx.execute(
+            "UPDATE workflow SET persona_id=?2, mode=?3, active_version=?4,
+               state=CASE WHEN state='disabled' THEN 'disabled' ELSE 'enabled' END,
+               failure_streak=0
+             WHERE id=?1",
+            params![change.target_id, persona, mode, change.proposed_version],
+        )?;
+        if changed != 1 {
+            return Err(abort("the modified workflow disappeared before activation"));
+        }
+        tx.execute(
+            "DELETE FROM subscription WHERE workflow_id=?1",
+            [&change.target_id],
+        )?;
+    }
     // The version's right to call each MCP tool its steps name: what the dispatch of every call
     // checks, so a later version, or a revocation, never inherits it.
     for (server, name) in rights::tools(definition) {

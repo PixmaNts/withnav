@@ -82,7 +82,7 @@ impl Store {
 pub(crate) enum Pinned {
     /// The claim or the position no longer holds: the run is another's now.
     Stale,
-    /// Its workflow is no longer enabled at the run's version.
+    /// Its workflow is no longer enabled, or the version this run was pinned to is gone.
     Withdrawn,
     /// The persona its workflow runs as is paused.
     PersonaPaused,
@@ -109,7 +109,8 @@ impl Store {
                 .query_row(
                     "SELECT r.cancel_requested=1,
                        EXISTS(SELECT 1 FROM workflow w WHERE w.id=r.workflow_id AND w.state='enabled'
-                         AND w.active_version=r.definition_version),
+                         AND EXISTS(SELECT 1 FROM definition_version v WHERE v.target_kind='workflow'
+                           AND v.target_id=w.id AND v.version=r.definition_version)),
                        EXISTS(SELECT 1 FROM workflow w JOIN persona p ON p.id=w.persona_id
                          WHERE w.id=r.workflow_id AND p.state='paused')
                      FROM run r WHERE r.id=?1 AND r.state='running' AND r.claim_owner=?2

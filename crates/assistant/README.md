@@ -102,8 +102,9 @@ listener on an untrusted network or share its host name with untrusted apps.
 Each persona's tools are granted by its definition (see Personas). The built-in definitions:
 the Coordinator may use `skill`,
 read the engine (`tasks_read`, `workflows_read`, `runs_read`, `cards_read`), create a task
-(`task_create`, recorded as created by the Coordinator) and propose a new workflow
-(`workflow_propose`, which only stores a version and a card the owner answers in Aujourd'hui),
+(`task_create`, recorded as created by the Coordinator) and propose a new workflow or a new
+version of an existing one (`workflow_propose`, which only stores a version and a card the owner
+answers in Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify),
 both writes in the owner's conversations only; the
 Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
 Budget, Ops and mail extraction have none. Nothing but a definition can grant a tool. The task

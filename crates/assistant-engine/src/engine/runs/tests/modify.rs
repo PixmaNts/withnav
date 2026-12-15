@@ -1,0 +1,88 @@
+//! Modifying an active workflow: a new version replaces the active one when approved, new events
+//! use it, and a run already pinned to the old version keeps that version to its end.
+
+use super::branch::fresh;
+use super::*;
+
+fn note_workflow(title: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": "change", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {},
+        "steps": [{"id": "make", "task": {"create": {
+            "assignee": "owner", "title": title, "category": "notes", "data": {}
+        }}}]
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_version_replaces_the_active_one_while_a_queued_run_keeps_its_pinned_version() {
+    let (_dir, clock, engine) = fresh();
+    propose(&engine, &note_workflow("'v1'"), true).await;
+    // A note admitted while version 1 is active, before any drain pins its run to version 1.
+    let bytes =
+        crate::notes::event("change", "queued", "note", None, "2026-12-09T09:00:00Z").unwrap();
+    engine
+        .store
+        .admit_owner_note(
+            ParsedEvent::parse(&bytes).unwrap(),
+            "change".into(),
+            Arc::new(clock.clone()),
+        )
+        .await
+        .unwrap();
+
+    let modified = note_workflow("'v2'");
+    let Proposal::Proposed { card, version, .. } = engine
+        .propose_workflow(serde_json::to_vec(&modified).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the modification is refused");
+    };
+    assert_eq!(version, 2);
+    assert!(
+        matches!(
+            engine
+                .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+                .await
+                .unwrap(),
+            crate::CardAnswered::Answered(_)
+        ),
+        "the modification is not approved"
+    );
+
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    let old_run = engine
+        .runs(&RunQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|run| run.definition_version == Some(1))
+        .expect("the queued run pinned to version 1 exists");
+    assert_eq!(old_run.state, "succeeded");
+
+    let _ = engine
+        .run_owner_note("change", "after", "note", None)
+        .await
+        .unwrap();
+    let mut titles: Vec<String> = engine
+        .tasks(&TaskQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|task| task.title)
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["v1", "v2"]);
+    assert_eq!(
+        engine
+            .workflow("change")
+            .unwrap()
+            .unwrap()
+            .item
+            .active_version,
+        Some(2)
+    );
+}

@@ -1,6 +1,7 @@
-//! New workflows as the owner approves them: a persona proposes a definition, the engine stores it
-//! as one numbered version with a card, and the owner's answer to that card activates exactly
-//! that version or nothing.
+//! Workflow versions as the owner approves them: a persona proposes a definition, the engine
+//! stores it as one numbered version with a card, and the owner's answer to that card activates
+//! exactly that version or nothing. A proposal whose id names an existing workflow replaces its
+//! active version when approved, based on the version active at proposal time.
 
 use assistant_api::web::{CardChange, CardItem, Diagnostic, KindRef};
 use assistant_core::definitions;
@@ -54,9 +55,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 impl Engine {
-    /// Propose `bytes`, the JSON text of a lang 1 workflow definition, as a new workflow. The
-    /// bytes go to the strict parser as they are: duplicate keys and fractional numbers are
-    /// refused there, never folded by an earlier decoding.
+    /// Propose `bytes`, the JSON text of a lang 1 workflow definition, as a new workflow or as a
+    /// new version of the existing workflow its id names. The bytes go to the strict parser as
+    /// they are: duplicate keys and fractional numbers are refused there, never folded by an
+    /// earlier decoding.
     pub async fn propose_workflow(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
         if bytes.len() > MAX_DEFINITION_BYTES {
             return Ok(Proposal::Invalid(vec![Diagnostic {
@@ -185,6 +187,11 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
             })
         })
         .collect();
+    let base_definition = change
+        .base_definition
+        .as_deref()
+        .and_then(|text| definitions::parse(text.as_bytes()).ok())
+        .and_then(|(base, _)| serde_json::to_string_pretty(&base).ok());
     Some(CardChange {
         target_kind: change.target_kind,
         target_id: change.target_id,
@@ -199,6 +206,7 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
         affected_readers: vec![],
         sentence: workflows::sentence(&value, &subscriptions),
         definition: serde_json::to_string_pretty(&value).ok()?,
+        base_definition,
     })
 }
 

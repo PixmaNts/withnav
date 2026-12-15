@@ -242,6 +242,10 @@ pub struct CardChange {
     /// The whole proposed definition, as indented canonical JSON. For a new target every line
     /// is an addition.
     pub definition: String,
+    /// For a modification, the active version's definition the change would replace, as indented
+    /// JSON; absent for a new workflow. Lets the card show the difference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_definition: Option<String>,
 }
 
 /// `POST /api/v1/cards/{id}/answer` body: the option chosen (`approve`) or `refuse`, and the

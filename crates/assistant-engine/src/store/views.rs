@@ -29,13 +29,16 @@ pub(crate) struct CardFilter {
 // runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
 // may renumber row ids of a table keyed by text; a renumbering would reorder pages.
 const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason,EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id),EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id)";
-const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.change_id,card.run_id,card.node_id,card.iteration,card.request,card.options,card.urgent,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,card.replaced_by,w.reason,d.target_kind,d.target_id,d.proposed_version,d.base_version,d.proposed_hash,v.content_hash,v.definition";
-/// A change card's change and the version it proposes, joined on that exact version.
+const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.change_id,card.run_id,card.node_id,card.iteration,card.request,card.options,card.urgent,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,card.replaced_by,w.reason,d.target_kind,d.target_id,d.proposed_version,d.base_version,d.proposed_hash,v.content_hash,v.definition,bv.definition";
+/// A change card's change and the version it proposes, joined on that exact version; the base
+/// version's definition is joined for a modification's card.
 const CARD_FROM: &str = "card
      LEFT JOIN card_withdrawal w ON w.card_id=card.id
      LEFT JOIN definition_change d ON d.id=card.change_id
      LEFT JOIN definition_version v ON v.target_kind=d.target_kind AND v.target_id=d.target_id
-          AND v.version=d.proposed_version";
+          AND v.version=d.proposed_version
+     LEFT JOIN definition_version bv ON bv.target_kind=d.target_kind AND bv.target_id=d.target_id
+          AND bv.version=d.base_version";
 
 /// A change card's change as stored; the engine renders it ([`CardRecord`]).
 #[derive(Clone, Debug)]
@@ -47,6 +50,8 @@ pub(crate) struct StoredChange {
     pub(crate) proposed_hash: String,
     pub(crate) stored_hash: String,
     pub(crate) definition: String,
+    /// The active version's definition at proposal time, for a modification.
+    pub(crate) base_definition: Option<String>,
 }
 
 /// A card as stored, with its change for a change card.
@@ -270,6 +275,7 @@ fn card_item(row: &Row<'_>) -> rusqlite::Result<CardRecord> {
             proposed_hash: row.get(22)?,
             stored_hash: row.get(23)?,
             definition: row.get(24)?,
+            base_definition: row.get(25)?,
         }),
         None => None,
     };

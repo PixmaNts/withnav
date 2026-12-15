@@ -299,6 +299,49 @@ async fn workflow_propose_returns_the_pending_card() {
     );
 }
 
+// Given an approved workflow
+// When the Coordinator reads that workflow by id
+// Then the record includes its active definition, so a modification can be proposed with the same
+//   id and the full current content
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reading_one_workflow_returns_its_active_definition() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    engine.set_personas(CONVERSATIONAL.iter().map(|p| p.id()));
+    let step = json!({"id": "morning_check", "output": {"morning": "dates.hour(now) < 12"}});
+    let assistant_engine::Proposal::Proposed { card, .. } = engine
+        .propose_workflow(proposal("matin", json!([]), step).into_bytes())
+        .await
+        .unwrap()
+    else {
+        panic!("the workflow is refused");
+    };
+    engine
+        .answer_card(
+            &card.id,
+            &card.binding,
+            "approve",
+            assistant_engine::cards::Surface::Web,
+        )
+        .await
+        .unwrap();
+    let read = tool(Kind::WorkflowsRead, &engine);
+    let result = call(&read, json!({"id": "matin"})).await;
+    assert_eq!(
+        result.status,
+        withnav_harness::tools::ToolStatus::Ok,
+        "{result:?}"
+    );
+    let output: Value = serde_json::from_str(&result.output).unwrap();
+    let body = &output["result"];
+    assert_eq!(body["definition"]["id"], "matin");
+    assert_eq!(
+        body["definition"]["steps"][0]["id"], "morning_check",
+        "{body}"
+    );
+    assert_eq!(body["definition_version"], 1);
+}
+
 // Given an empty engine
 // When the Coordinator proposes a definition as an object, with duplicate keys, with an
 //   unsupported step, asking for inputs, or larger than the bound

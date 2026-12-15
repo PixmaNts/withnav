@@ -9,11 +9,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
 import {
-  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, recentRuns, submitDemoInvoice, toolCall, agentAsk,
+  EngineError, INVOICE_KIND, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, transformFailureWords,
   type EngineCard, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem,
 } from "./api"
 import { kindOf, nodeDescription, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
-import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, LOOP_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS } from "./cards"
+import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, LOOP_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, OwnerDoneTask, TOOL_LIMITS, TRANSFORM_LIMITS, TransformAskFacts } from "./cards"
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import { WorkflowPause } from "./workflow-pause"
@@ -461,7 +461,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
               : detail.status === "loading" ? "Lecture de l’exécution…"
                 : !run ? "Le moteur n’a plus cette exécution."
                   : <>{!trace && <>Ce chemin ne peut pas être affiché sur le canevas de la version active. </>}
-                    {run.path.length ? <>Chemin : <code>{run.path.map((s) => `${s.node_id}${s.iteration > 0 ? ` (tour ${s.iteration})` : ""}`).join(" › ")}{run.truncated && " › …"}</code></> : "Aucune étape enregistrée."}</>}
+                    {run.path.length ? <>Chemin : <code>{run.path.map((s) => `${s.node_id}${s.iteration > 0 ? ` (tour ${s.iteration})` : ""}${s.failure ? ` · Échec : ${transformFailureWords(s.failure)}` : ""}`).join(" › ")}{run.truncated && " › …"}</code></> : "Aucune étape enregistrée."}</>}
           </div>}
         </div>
       </article>
@@ -550,6 +550,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
   const decision = node?.kind === "decide" ? objectValue(step?.decide) : undefined
   const decisionBranches = objectValue(decision?.answers)
   const ask = node?.kind === "agent" ? agentAsk(step) : null
+  const transform = node?.kind === "transform" ? transformAsk(step) : null
   const where = node && placeWords(places.get(node.id), new Map(w.graph?.nodes.map((item) => [item.id, item.kind])))
   return (
     <>
@@ -579,11 +580,12 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
                 <p className="m-0 text-muted-foreground">{OWNER_DONE_LIMITS}</p>
               </div>
               : node.kind === "trigger" ? <Facts rows={[["Événements", triggerFr(w)]]} />
-              : ask ? <div data-section="agent-settings" className="flex flex-col gap-2">
+               : ask ? <div data-section="agent-settings" className="flex flex-col gap-2">
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Persona du workflow : <PersonaMark persona={persona} /></p>}
                 <AgentAskFacts ask={ask} />
-                <p className="m-0 text-muted-foreground">{AGENT_LIMITS}</p>
-              </div>
+                 <p className="m-0 text-muted-foreground">{AGENT_LIMITS}</p>
+               </div>
+               : transform ? <div data-section="transform-settings" className="flex flex-col gap-2"><TransformAskFacts ask={transform} /><p className="m-0 text-muted-foreground">{TRANSFORM_LIMITS}</p></div>
               : node.kind === "decide" ? <DecisionFacts step={step} decision={decision} branches={decisionBranches} run={run} />
               : call ? <div data-section="tool-settings" className="flex flex-col gap-2">
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Au nom de <PersonaMark persona={persona} /></p>}
@@ -757,7 +759,8 @@ function Run({ run, workflow }: { run: RunDetail; workflow: WorkflowDetail }) {
              const repeated = run.path.filter((entry) => entry.node_id === s.node_id).length > 1
              return <li key={`${s.node_id}-${s.iteration}-${index}`} data-path-node={s.node_id} data-iteration={s.iteration}><code className="font-mono">{s.node_id}</code>{(repeated || s.iteration > 0) && <> (itération {s.iteration + 1})</>}
               {taken && <span data-branch-taken={taken}> · {branchWords("if", taken)}</span>}
-              {trace && kinds.get(s.node_id) === "agent" && <span data-agent-answered> · réponse enregistrée</span>}
+               {trace && kinds.get(s.node_id) === "agent" && <span data-agent-answered> · réponse enregistrée</span>}
+               {s.failure && <span className="text-destructive"> · Échec : {transformFailureWords(s.failure)}</span>}
               {s.duration_ms !== undefined && <span className="text-muted-foreground"> · {s.duration_ms} ms</span>}</li>
           })}
           {run.truncated && <li className="text-muted-foreground">… chemin tronqué</li>}

@@ -3,7 +3,7 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, type AgentAsk, type CardChoice, type EngineCard, type McpCall } from "./api"
+import { EngineError, activatable, agentAsks, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
 
@@ -75,6 +75,31 @@ export function McpCallFacts({ call }: { call: McpCall }) {
 
 /** What activating a workflow that calls MCP tools does and does not allow. */
 export const TOOL_LIMITS = "Activer autorise cette version à demander ces appels, rien d’autre. Cela ne donne pas l’outil au persona et ne crée aucune règle : à chaque exécution, le persona doit encore avoir l’outil et une règle écrite doit autoriser l’appel, sinon il est refusé et rien n’est envoyé. Si l’issue d’un appel est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé."
+
+export const TRANSFORM_LIMITS = "Le programme tourne dans le sous-ensemble Python de Monty, sans fichier, réseau, horloge, hasard non seedé ni variable d’environnement. Il n’y a pas d’isolation système complète. Une erreur ou un dépassement de limite échoue l’étape sans réessai. Les données autorisées sont les seules transmises."
+const transformLimits = (limits: TransformAsk["limits"]) => `${limits.cpu_ms / 1000} s de calcul, ${limits.memory_bytes / 1_048_576} Mio de mémoire, ${limits.output_bytes / 1_048_576} Mio de résultat`
+
+export function TransformAskFacts({ ask }: { ask: TransformAsk }) {
+  return <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-meta">
+    <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono">{ask.step}</dd>
+    <dt className="text-muted-foreground">Programme</dt><dd data-transform-program className="m-0"><pre className="m-0 whitespace-pre-wrap font-mono [overflow-wrap:anywhere]">{ask.program}</pre></dd>
+    <dt className="text-muted-foreground">Données autorisées</dt><dd data-transform-arguments className="m-0">{ask.arguments.length ? ask.arguments.map(([name, expression]) => <span key={name} className="block"><code className="font-mono">{name}</code> = <code className="font-mono">{expression}</code></span>) : "aucune donnée sélectionnée"}</dd>
+    <dt className="text-muted-foreground">Sortie attendue</dt><dd data-transform-result className="m-0">{ask.result.map(([name, type]) => <span key={name} className="block"><code className="font-mono">{ask.step}.{name}</code> ({type})</span>)}</dd>
+    <dt className="text-muted-foreground">Plafonds</dt><dd data-transform-limits className="m-0">{transformLimits(ask.limits)}</dd>
+  </dl>
+}
+
+function TransformRequest({ card }: { card: EngineCard }) {
+  if (!card.change) return null
+  const read = transformAsks(card.change.definition)
+  if (!read) return <p role="alert" data-transform-check="unreadable" className="m-0 text-meta text-destructive">Transformation N1 illisible : cette page ne peut pas montrer son programme, ses données, sa sortie ou ses limites. Cette carte ne peut pas être activée.</p>
+  if (!read.asks.length) return null
+  return <section data-section="card-transform-steps" aria-label="Transformations N1" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <p className="m-0 font-medium">Transformations N1</p>
+    <ul className="m-0 flex list-none flex-col gap-2 p-0">{read.asks.map((ask) => <li key={ask.step} data-transform-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><TransformAskFacts ask={ask} /></li>)}</ul>
+    <p className="m-0 text-meta text-muted-foreground">{TRANSFORM_LIMITS}</p>
+  </section>
+}
 
 /** One persona step as the card and the inspector show it: its fixed goal, the data sent, its ceilings and answer. */
 export function AgentAskFacts({ ask }: { ask: AgentAsk }) {
@@ -320,8 +345,9 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <WebhookRequest card={card} />
           <LoopRequest card={card} />
           <DecisionRequest card={card} />
-          <ToolRequest card={card} />
-          <AgentRequest card={card} />
+           <ToolRequest card={card} />
+           <AgentRequest card={card} />
+           <TransformRequest card={card} />
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
           <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
         </>

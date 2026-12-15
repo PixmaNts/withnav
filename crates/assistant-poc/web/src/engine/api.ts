@@ -465,6 +465,49 @@ export function mcpCalls(definition: string): { persona?: string; calls: McpCall
  */
 export type AgentAsk = { step: string; goal: string; arguments: [string, string][]; maxOutputTokens: number; timeoutS: number }
 export type DecisionSpec = { step: string; model: string; defaultModel: boolean; question: string; arguments: [string, string][]; branches: string[] }
+export type TransformAsk = { step: string; program: string; arguments: [string, string][]; result: [string, string][]; limits: { cpu_ms: number; memory_bytes: number; output_bytes: number } }
+const TRANSFORM_NAME = /^[a-z_][a-z0-9_]{0,31}$/
+const TRANSFORM_TYPES = new Set(["boolean", "integer", "number", "string"])
+const TRANSFORM_DEFAULTS = { cpu_ms: 1000, memory_bytes: 67_108_864, output_bytes: 1_048_576 }
+const TRANSFORM_BOUNDS = { cpu_ms: [1, 10_000], memory_bytes: [1, 268_435_456], output_bytes: [1, 8_388_608] } as const
+
+export function transformAsk(step: unknown): TransformAsk | null {
+  if (!isObject(step) || typeof step.id !== "string" || !step.id) return null
+  const transform = objectValue(step.transform)
+  if (!transform || typeof transform.program !== "string" || !transform.program.trim() || new TextEncoder().encode(transform.program).length > 65_536
+    || !isObject(transform.arguments) || !isObject(transform.result) || Object.keys(transform.result).length === 0
+    || Object.keys(transform).some((key) => !["program", "arguments", "result", "limits"].includes(key))) return null
+  if (Object.entries(transform.arguments).some(([name, expression]) => !TRANSFORM_NAME.test(name) || typeof expression !== "string" || !expression.trim())) return null
+  if (Object.entries(transform.result).some(([name, field]) => !TRANSFORM_NAME.test(name) || !isObject(field) || Object.keys(field).some((key) => key !== "type") || !TRANSFORM_TYPES.has(str(field.type) ?? ""))) return null
+  const rawLimits = transform.limits === undefined ? {} : objectValue(transform.limits)
+  if (!rawLimits || Object.keys(rawLimits).some((key) => !(key in TRANSFORM_DEFAULTS))) return null
+  const limits = { ...TRANSFORM_DEFAULTS }
+  for (const key of Object.keys(TRANSFORM_DEFAULTS) as (keyof typeof TRANSFORM_DEFAULTS)[]) {
+    const value = rawLimits[key], [min, max] = TRANSFORM_BOUNDS[key]
+    if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max)) return null
+    if (value !== undefined) limits[key] = value as number
+  }
+  return { step: step.id, program: transform.program, arguments: Object.entries(transform.arguments).map(([name, expression]) => [name, expression as string]), result: Object.entries(transform.result).map(([name, field]) => [name, (field as { type: string }).type]), limits }
+}
+
+export function transformAsks(definition: string): { asks: TransformAsk[] } | null {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return null }
+  if (!isObject(parsed) || !Array.isArray(parsed.steps)) return null
+  const asks: TransformAsk[] = []
+  for (const step of allSteps(parsed.steps)) {
+    if (!isObject(step) || !("transform" in step)) continue
+    const ask = transformAsk(step)
+    if (!ask) return null
+    asks.push(ask)
+  }
+  return { asks }
+}
+
+export function transformFailureWords(code: string | undefined) {
+  const words: Record<string, string> = { transform_time_limit: "Limite de temps de calcul dépassée", transform_memory_limit: "Limite de mémoire dépassée", transform_output_limit: "Limite de taille du résultat dépassée", transform_error: "Erreur du programme dans le bac à sable", transform_invalid_task: "Requête refusée par le worker", transform_worker_crashed: "Le worker N1 s’est arrêté sans réponse", transform_unavailable: "Worker N1 indisponible", transform_result_invalid: "Résultat non conforme au schéma déclaré" }
+  return code ? words[code] ?? code : "Échec de la transformation"
+}
 
 /** An `agent` step as what it asks, or null when it is not in the one-turn, tool-free shape the engine runs. */
 export function agentAsk(step: unknown): AgentAsk | null {
@@ -486,8 +529,9 @@ function allSteps(steps: unknown, found: unknown[] = []): unknown[] {
     const decide = isObject(step.decide) ? step.decide : undefined
     const ask = isObject(step.ask) ? step.ask : undefined
     const find = isObject(step.find_tasks) ? step.find_tasks : undefined
+    const loop = isObject(step.loop) ? step.loop : undefined
     for (const arm of [step.then, step.else, ...Object.values(isObject(decide?.answers) ? decide.answers : {}),
-      ...Object.values(isObject(ask?.on_answer) ? ask.on_answer : {}), ask?.on_refused, find?.none, find?.one, find?.several]) allSteps(arm, found)
+      ...Object.values(isObject(ask?.on_answer) ? ask.on_answer : {}), ask?.on_refused, loop?.do, find?.none, find?.one, find?.several]) allSteps(arm, found)
   }
   return found
 }
@@ -597,7 +641,7 @@ export function rightsCheck(c: EngineCard): RightsCheck {
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
   && c.change.base_version === undefined && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
+  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
 
 /** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */
 export function agentsReadable(c: EngineCard) {
@@ -678,7 +722,7 @@ export type RunItem = {
   failure_cause?: string
 }
 export type RunDetail = RunItem & {
-  path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number }; decision?: string }[]
+  path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number }; decision?: string; failure?: string }[]
   truncated: boolean
   outputs: { name: string; value: unknown; triggering_time: string; provenance: string }[]
   effects: { node_id: string; iteration: number; attempt: number; class: string; state: string }[]
@@ -745,7 +789,7 @@ function runDetail(v: Record<string, unknown>): RunDetail | null {
         input_tokens: typeof s.usage.input_tokens === "number" && Number.isFinite(s.usage.input_tokens) ? s.usage.input_tokens : undefined,
         output_tokens: typeof s.usage.output_tokens === "number" && Number.isFinite(s.usage.output_tokens) ? s.usage.output_tokens : undefined,
       } : undefined,
-      decision: str(s.decision) })),
+      decision: str(s.decision), failure: str(s.failure) })),
     truncated: v.truncated === true,
     outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", value: o.value, triggering_time: str(o.triggering_time) ?? "", provenance: str(o.provenance) ?? "external" })),
     effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "" })),

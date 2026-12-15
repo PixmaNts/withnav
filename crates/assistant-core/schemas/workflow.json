@@ -83,7 +83,29 @@
         }
       }
     },
-    "transformStep": { "$comment": "N1 transform: syntax unsettled.", "not": {} },
+    "transformStep": {
+      "$comment": "One N1 transform run in a supervised Monty worker: `program` is the sandboxed code whose final expression is the result (assistant-core never parses it; the worker does, at execution), `arguments` projects the N0 values bound to the worker's `source` (evaluated by the engine, dates and datetimes as ISO-8601 text), `result` declares the closed set of primitive fields later steps read, and `limits` bounds the run. The ceilings are enforced by the validator, which names the offending field; a limit below 1 is refused here.",
+      "type": "object", "additionalProperties": false, "required": ["id", "transform"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "transform": {
+          "type": "object", "additionalProperties": false, "required": ["program", "arguments", "result"],
+          "properties": {
+            "program": { "type": "string", "minLength": 1 },
+            "arguments": { "type": "object", "additionalProperties": { "type": "string" } },
+            "result": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/outputSchema" } },
+            "limits": {
+              "type": "object", "additionalProperties": false,
+              "properties": {
+                "cpu_ms": { "type": "integer", "minimum": 1 },
+                "memory_bytes": { "type": "integer", "minimum": 1 },
+                "output_bytes": { "type": "integer", "minimum": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
     "llmStep": { "$comment": "LLM step: syntax unsettled.", "not": {} },
     "agentStep": {
       "$comment": "One tool-free turn of the workflow's own persona: a fixed goal, N0 arguments projected as its only data, no tool, one turn, an output limit in tokens and a timeout in seconds. Later steps read its `answer`.",

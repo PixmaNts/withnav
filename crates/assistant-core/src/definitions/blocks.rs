@@ -67,6 +67,7 @@ pub fn readable(id: &str) -> bool {
 /// - an `if` step: `condition`, the value it took;
 /// - an `output` step: each output it wrote, typed from the declared output schema;
 /// - a `tool` step: each field its `result` declares, as the step stored it;
+/// - a `transform` step: each field its `result` declares, as the worker returned it;
 /// - an `agent` step: `answer`, the persona's finished text.
 pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema::Type> {
     if !readable(step.get("id")?.as_str()?) {
@@ -86,6 +87,12 @@ pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema:
     } else if step.get("decide").is_some() {
         BTreeMap::from([("decision".to_owned(), schema::Type::Str)])
     } else if let Some(result) = step.pointer("/tool/result") {
+        result
+            .as_object()?
+            .iter()
+            .map(|(name, field)| Some((name.clone(), schema::from_schema(field).ok()?)))
+            .collect::<Option<BTreeMap<_, _>>>()?
+    } else if let Some(result) = step.pointer("/transform/result") {
         result
             .as_object()?
             .iter()
@@ -171,5 +178,18 @@ mod tests {
         assert_eq!(first(&steps[0]["then"]), Some("b"));
         assert_eq!(first(&steps[0]["then"][1]["else"]), None);
         assert_eq!((branch(true), branch(false)), ("then", "else"));
+    }
+
+    #[test]
+    fn a_transform_steps_result_exposes_its_declared_fields_typed() {
+        let step = json!({"id": "shape_invoice", "transform": {
+            "result": {"total_cents": {"type": "integer"}, "label": {"type": "string"}}}});
+        let schema::Type::Object(fields) =
+            result_type(&step, &serde_json::Map::new()).expect("a transform result is an object")
+        else {
+            panic!("a transform result is typed as an object");
+        };
+        assert_eq!(fields["total_cents"], schema::Type::Int);
+        assert_eq!(fields["label"], schema::Type::Str);
     }
 }

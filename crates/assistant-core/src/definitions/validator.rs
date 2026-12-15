@@ -34,7 +34,16 @@ pub struct Tool<'a> {
 }
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 7] = ["output", "task", "if", "tool", "agent", "loop", "decide"];
+const CHECKED_EXECUTORS: [&str; 8] = [
+    "output",
+    "task",
+    "if",
+    "tool",
+    "agent",
+    "loop",
+    "decide",
+    "transform",
+];
 
 /// The longest goal an `agent` step gives its persona, in characters.
 pub const MAX_AGENT_GOAL: usize = 2_000;
@@ -49,6 +58,33 @@ pub const MAX_AGENT_TIMEOUT_S: i64 = 300;
 pub const MAX_TASK_DATA_FIELDS: usize = 8;
 /// The longest name of a projected field.
 const MAX_TASK_DATA_NAME: usize = 32;
+
+/// The longest `transform` program text accepted, in bytes. Matches the N1 worker's
+/// `MAX_PROGRAM_BYTES` (`crates/assistant-n1-worker/src/protocol.rs`): its parse and compile run
+/// outside Monty's checkpoint budget, so only a small source cap keeps that window bounded.
+/// `assistant-core` never parses the program; the worker does, at execution.
+pub const MAX_TRANSFORM_PROGRAM_BYTES: usize = 64 * 1024;
+/// The most N0 arguments a `transform` step projects into the worker's `source`.
+pub const MAX_TRANSFORM_ARGUMENTS: usize = 8;
+/// The highest computation budget a `transform` step may set, in milliseconds. Matches the
+/// worker's `MAX_CPU_MS`: the deployment promise is one second, so a larger request is refused,
+/// never silently granted.
+pub const MAX_TRANSFORM_CPU_MS: i64 = 10_000;
+/// The highest address space a `transform` step may set, in bytes. Matches the worker's
+/// `MAX_MEMORY_BYTES` (256 MiB).
+pub const MAX_TRANSFORM_MEMORY_BYTES: i64 = 256 * 1024 * 1024;
+/// The highest reply ceiling a `transform` step may set, in bytes. Matches the worker's
+/// `MAX_OUTPUT_BYTES` (8 MiB).
+pub const MAX_TRANSFORM_OUTPUT_BYTES: i64 = 8 * 1024 * 1024;
+/// The computation budget a `transform` step gets when it sets none. Matches the worker's
+/// `DEFAULT_CPU_MS` (one second of Monty execution).
+pub const DEFAULT_TRANSFORM_CPU_MS: i64 = 1_000;
+/// The address space a `transform` step gets when it sets none. Matches the worker's
+/// `DEFAULT_MEMORY_BYTES` (64 MiB).
+pub const DEFAULT_TRANSFORM_MEMORY_BYTES: i64 = 64 * 1024 * 1024;
+/// The reply ceiling a `transform` step gets when it sets none. Matches the worker's
+/// `DEFAULT_OUTPUT_BYTES` (1 MiB).
+pub const DEFAULT_TRANSFORM_OUTPUT_BYTES: i64 = 1024 * 1024;
 
 fn diag(code: &'static str, path: &str, step: Option<&str>, message: &str) -> shape::Diagnostic {
     shape::Diagnostic {
@@ -405,6 +441,7 @@ fn walk(
             "loop",
             "tool",
             "agent",
+            "transform",
         ] {
             if step.get(kind).is_some()
                 && (!CHECKED_EXECUTORS.contains(&kind) || !context.supported_kinds.contains(&kind))
@@ -497,6 +534,9 @@ fn walk(
         }
         if let Some(agent) = step.get("agent").and_then(Value::as_object) {
             agent_turn(walker, agent, &ptr(&location, "agent"), id, errors);
+        }
+        if let Some(transform) = step.get("transform").and_then(Value::as_object) {
+            transform_step(walker, transform, &ptr(&location, "transform"), id, errors);
         }
         if let Some(create) = step.pointer("/task/create").and_then(Value::as_object) {
             task_create(
@@ -1184,6 +1224,117 @@ fn model_arguments(
                 Some(id),
                 "an argument is one value (text, number, truth value), never a date, object or list",
             )),
+        }
+    }
+}
+
+/// Check a `transform` step the schema shaped: a program the worker runs (never parsed here), a
+/// source object projected from at most a few named N0 arguments of any serializable value, a
+/// closed set of primitive result fields later steps read, and limits within the worker's bounds.
+fn transform_step(
+    walker: &Walker<'_>,
+    transform: &serde_json::Map<String, Value>,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    let program = transform["program"].as_str().unwrap_or_default();
+    if program.trim().is_empty() || program.len() > MAX_TRANSFORM_PROGRAM_BYTES {
+        errors.push(diag(
+            "transform_program_bounds",
+            &ptr(path, "program"),
+            Some(id),
+            &format!(
+                "a transform program says something, in at most {MAX_TRANSFORM_PROGRAM_BYTES} bytes; its syntax is checked by the worker at execution, not here"
+            ),
+        ));
+    }
+    let arguments_path = ptr(path, "arguments");
+    let arguments = transform["arguments"].as_object().expect("schema checked");
+    if arguments.len() > MAX_TRANSFORM_ARGUMENTS {
+        errors.push(diag(
+            "transform_arguments_too_many",
+            &arguments_path,
+            Some(id),
+            &format!("a transform step projects at most {MAX_TRANSFORM_ARGUMENTS} arguments"),
+        ));
+    }
+    for (name, expression) in arguments {
+        let argument_path = ptr(&arguments_path, name);
+        let valid_name = name.len() <= MAX_TASK_DATA_NAME
+            && !name.is_empty()
+            && name
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b.is_ascii_lowercase() || b == b'_' || (i > 0 && b.is_ascii_digit()));
+        if !valid_name {
+            errors.push(diag(
+                "invalid_transform_argument_name",
+                &argument_path,
+                Some(id),
+                "an argument name is lowercase letters, digits and _, at most 32 characters",
+            ));
+        }
+        let checked_value = checked(
+            walker,
+            &scope::Expression {
+                text: expression.as_str().unwrap_or_default(),
+                path: &argument_path,
+                step_id: id,
+                kind: scope::ExpressionKind::Value,
+            },
+        );
+        match checked_value {
+            // Any N0 value serializes to the worker's `source`: scalar, list, object, date,
+            // datetime, optional. Unlike `agent`/`decide` arguments, none of those is refused.
+            Err(error) => errors.push(error),
+            Ok(Some(_)) => {}
+            Ok(None) => errors.push(diag(
+                "transform_argument_type",
+                &argument_path,
+                Some(id),
+                "the argument's type is unavailable",
+            )),
+        }
+    }
+    let result_path = ptr(path, "result");
+    for (field, declared) in transform["result"].as_object().expect("schema checked") {
+        let valid_name = field.len() <= MAX_TASK_DATA_NAME
+            && field
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b.is_ascii_lowercase() || b == b'_' || (i > 0 && b.is_ascii_digit()))
+            && !field.is_empty();
+        if !valid_name || schema::from_schema(declared).is_err() {
+            errors.push(diag(
+                "invalid_transform_result",
+                &ptr(&result_path, field),
+                Some(id),
+                "a result field is lowercase letters, digits and _, at most 32 characters, with a primitive type",
+            ));
+        }
+    }
+    // Ceilings, not floors: a limit below 1 is refused by the schema's `minimum`, so a limit that
+    // reaches this walk is `>= 1` and only the ceiling can breach. The check names the offending
+    // field with its own code rather than a step-level schema refusal.
+    if let Some(limits) = transform.get("limits") {
+        for (field, max) in [
+            ("cpu_ms", MAX_TRANSFORM_CPU_MS),
+            ("memory_bytes", MAX_TRANSFORM_MEMORY_BYTES),
+            ("output_bytes", MAX_TRANSFORM_OUTPUT_BYTES),
+        ] {
+            if limits
+                .get(field)
+                .and_then(Value::as_i64)
+                .is_some_and(|n| !(1..=max).contains(&n))
+            {
+                errors.push(diag(
+                    "transform_limit_bounds",
+                    &ptr(&ptr(path, "limits"), field),
+                    Some(id),
+                    &format!("a {field} limit is 1 to {max}"),
+                ));
+            }
         }
     }
 }

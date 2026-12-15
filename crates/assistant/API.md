@@ -170,13 +170,16 @@ A workflow item: `id`, `state` (`enabled`, `disabled`, `invalid`), `mode`, `acti
 the definition's nested blocks: a `trigger` node (id `event`), one node per step named by its
 executor, and edges labelled with the branch they follow.
 
-A `task` step carries exactly one of `create`, `find` or `update`. `create` names an N0 title, a
-literal category and projected data. `find` names `state`, `assignee` and `category` as literal
-N0 text and matches ordinary tasks exactly; one match exposes the task's id under the step's id as
-`task_id`, no match fails the run as `task_not_found`, and several fail it as `task_ambiguous` with
-the candidate ids in the run's last node result. `update` names its task and target state, plus
-optionally the `revision` it read and a `result` to record; the stored revision is read and the
-transition written in the node's own checkpoint, so a task that moved is refused as
+A `task` step carries exactly one of `create`, `find` or `update`, and works on every trigger: a
+payload-less trigger simply cannot read `event`. `create` names a literal `assignee` (`owner`, or
+`persona:<id>` for a persona the host serves), an N0 title, a literal category and projected data;
+it creates a `todo` task whose creator is the workflow's own persona, and exposes `task_id` and
+`revision` (0) under the step's id. `find` names `state`, `assignee` and `category` as literal N0
+text and matches ordinary tasks exactly; one match exposes `task_id` and the current `revision`,
+no match fails the run as `task_not_found`, and several fail it as `task_ambiguous` with the
+candidate ids in the run's last node result. `update` names its task, target state and the
+`revision` it read (required), plus optionally a `result` to record; the stored revision is read
+and the transition written in the node's own checkpoint, so a task that moved is refused as
 `task_revision_changed` and a move the board forbids as `task_transition_refused`, either with the
 task and the run's position unchanged. A workflow may close a `todo` task it created itself for
 its own persona, but not one the owner or another workflow created. A definition that closes the
@@ -191,11 +194,20 @@ task a later event answers:
   "outputs": {"closed": {"type": "boolean"}},
   "steps": [
     {"id": "waiting", "task": {"find": {"category": "'rapprochement'", "state": "'waiting'"}}},
-    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "result": "event.payload.subject"}},
+    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "revision": "waiting.revision", "result": "event.payload.subject"}},
     {"id": "mark_closed", "output": {"closed": "True"}}
   ]
 }
 ```
+
+A `transform` step runs one N1 program in a supervised `assistant-n1-worker` process: `program`,
+`arguments` (named N0 expressions projected as the worker's `source`), `result` (primitive fields
+later steps read under the step's id) and optional `limits` (`cpu_ms`, `memory_bytes`,
+`output_bytes`). The result is validated strictly before checkpointing; a failure ends the run at
+that step with a stable code in `path[].failure` (`transform_error`, `transform_time_limit`,
+`transform_memory_limit`, `transform_output_limit`, `transform_invalid_task`,
+`transform_worker_crashed`, `transform_unavailable`, `transform_result_invalid`). A `path` item's
+`failure` is only a stable code, never a worker message or input data.
 
 For a committed `decide` node, a run path item may include `decision`, the selected branch name
 validated against that run's pinned definition, and `usage` with known `input_tokens` and

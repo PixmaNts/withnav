@@ -62,7 +62,7 @@ can fail have explicit syntax:
           "yes": [
             { "id": "match", "find_tasks": {
                 "where": "task.category == 'invoice' and task.waiting_for.reference == event.payload.reference",
-                "one":     [ { "id": "close", "task": { "update": "match.task", "state": "done", "result": "event.payload" } },
+                "one":     [ { "id": "close", "task": { "update": "match.task", "state": "done", "revision": "match.revision", "result": "event.payload" } },
                              { "id": "out1", "output": { "matched": "True" } } ],
                 "several": [ { "id": "which", "ask": { "context": "event.payload", "options": ["choose invoice", "ignore"],
                                  "on_answer": {

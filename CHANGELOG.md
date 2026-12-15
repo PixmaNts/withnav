@@ -8,6 +8,13 @@ requests land in `develop`.
 
 ### Added
 
+- Task steps run on every trigger, not only event kinds with a payload schema: a literal task or a
+  task built from earlier results can be created on a clock, schedule, webhook or owner-done
+  trigger, while reading `event` without a schema stays refused. `find` and `create` expose the
+  task's `revision`, `update` requires the revision it read (a task that moved since fails as
+  `task_revision_changed`), and `create.assignee` accepts `owner` or a served `persona:<id>`
+  literally. See ADR 0023.
+
 - `assistant-n1-worker` runs one N1 transform in its own process against Monty 1.7.0: one JSON
   task on stdin, one JSON reply on stdout, with the clock and unseeded entropy configured away and
   each refusal proven by a test. Computation, memory and reply ceilings are enforced by

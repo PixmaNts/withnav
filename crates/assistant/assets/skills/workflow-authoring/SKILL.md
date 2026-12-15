@@ -85,13 +85,13 @@ In a demo home, « Une tâche pour chaque facture »:
   - `if`: a boolean N0 expression. Include both lists: `then` has at least one step, `else` may be `[]`. Only the selected list runs, then execution continues after the `if`. An evaluation error fails the run; it does not select `else`.
   - `output`: write each declared output exactly once on every successful path. Either write it in both branches or once after the condition. N0 boolean expressions use `True` and `False`.
   - `task`: exactly one of three shapes, never two in one step.
-    - `{"create": {...}}` creates one task for the owner. `assignee` is always `owner`. `title` is an N0 expression giving text (at most 200 characters when evaluated). `category` is a literal of 1 to 64 characters. `data` maps up to 8 field names (lowercase, digits, `_`) to N0 expressions that each give one value (text, number, true/false), never the whole payload. A workflow with a `create` step subscribes to exactly one of `owner.note@1` or, in a demo home, `demo.invoice@1`.
-    - `{"find": {"state": ..., "assignee": ..., "category": ...}}` looks one ordinary task up. Each field is an N0 expression giving literal text, written in apostrophes (`"'todo'"`), and at least one is required. `state` is a state the board has; `assignee` is `owner`, `unassigned`, or a persona id; `category` is the task's category as written. Exactly one match exposes that task's id under the step's id as `task_id`; no match fails the run as `task_not_found`, several fail it as `task_ambiguous` with the candidates listed, and `find` never chooses one, creates one, or writes.
-    - `{"update": ..., "state": ..., "revision": ..., "result": ...}` moves the task the first field names. `update` is an N0 expression giving the task id, usually a `find` step's `task_id` or an earlier step's result. `state` is the target state as literal text. `revision` is optional: the number the definition read; a task that moved since is refused as `task_revision_changed` rather than written. `result` is optional short text recorded on the task. The step's id exposes `task_id` and `state` to the steps after it. The store applies the transition rules of the board: a workflow may move a `waiting` task to `done` or back to `todo`, close a `todo` task it created itself for its own persona, and nothing else. Any other transition is refused as `task_transition_refused`, with the task left as it was.
+    - `{"create": {...}}` creates one task in state `todo`. `assignee` is a literal: `owner`, or `persona:<id>` for a persona this host serves (`coordinator`, `budget`, `ops`, `shopper`). The creator is always the workflow acting for its own `persona`; assigning the task to another persona does not start it and grants no right to move it. `title` is an N0 expression giving text (at most 200 characters when evaluated). `category` is a literal of 1 to 64 characters. `data` maps up to 8 field names (lowercase, digits, `_`) to N0 expressions that each give one value (text, number, true/false), never the whole payload. On a trigger with a payload (`owner.note@1`, `demo.invoice@1`) expressions may read `event.payload`; on a payload-less trigger (`clock.once@1`, `clock.cron@1`, `webhook.wake@1`, `kanban.owner_done@1`) they use literals, `now` or earlier step results only. The step exposes `task_id` and `revision` (0 for a just-created task).
+    - `{"find": {"state": ..., "assignee": ..., "category": ...}}` looks one ordinary task up. Each field is an N0 expression giving literal text, written in apostrophes (`"'todo'"`), and at least one is required. `state` is a state the board has; `assignee` is `owner`, `unassigned`, or a persona id; `category` is the task's category as written. Exactly one match exposes that task's id and current revision under the step's id as `task_id` and `revision`; no match fails the run as `task_not_found`, several fail it as `task_ambiguous` with the candidates listed, and `find` never chooses one, creates one, or writes. `find` works on every trigger, including those without a payload.
+    - `{"update": ..., "state": ..., "revision": ..., "result": ...}` moves the task the first field names. `update` is an N0 expression giving the task id, usually a `find` step's `task_id` or an earlier step's result. `state` is the target state as literal text. `revision` is **required**: the number the definition read, usually `found.revision` from the `find` step or `created.revision` (0) from a `create` step. A task that moved since is refused as `task_revision_changed` rather than written. `result` is optional short text recorded on the task. The step's id exposes `task_id` and `state` to the steps after it. The store applies the transition rules of the board: a workflow may move a `waiting` task to `done` or back to `todo`, close a `todo` task it created itself for its own persona, and nothing else. Any other transition is refused as `task_transition_refused`, with the task left as it was.
 - N0 expressions read `now` (the event's time, for example `dates.hour(now)`) and, in a workflow subscribed to exactly one kind that declares a payload (`owner.note@1`, `demo.invoice@1`), `event.payload.<field>`. N0 has no string concatenation: use `event.payload.subject` for a readable title. `subject` is built by the server for the demonstration kind only; a real event kind will not carry one.
 - Numbers are integers; keys appear once.
 
-The `agent`, `decide` and MCP `tool` steps are described below. Other steps such as ask, native tool and schedule are refused: say so plainly, never approximate them with another action.
+The `agent`, `decide`, MCP `tool` and `transform` steps are described below. Other steps such as ask, native tool and schedule are refused: say so plainly, never approximate them with another action.
 
 For example, to create a task only when the note text is exactly `urgent`, replace `outputs` and `steps` in the note workflow above with these fields:
 
@@ -133,16 +133,16 @@ rapprochement qui l'attendait »:
   "outputs": {"closed": {"type": "boolean"}},
   "steps": [
     {"id": "waiting", "task": {"find": {"category": "'rapprochement'", "state": "'waiting'"}}},
-    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "result": "event.payload.subject"}},
+    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "revision": "waiting.revision", "result": "event.payload.subject"}},
     {"id": "mark_closed", "output": {"closed": "True"}}
   ]
 }
 ```
 
 `find` matches `state`, `assignee` and `category` as exactly written, on ordinary tasks only.
-`waiting.task_id` is the one task it found: `waiting` names the `find` step, and its result holds
-`task_id` (and, for an `update`, the `state` it asked for). `result` records a short line on the
-task.
+`waiting.task_id` is the one task it found and `waiting.revision` the revision it read: `waiting`
+names the `find` step, and its result holds `task_id` and `revision` (and, for an `update`, the
+`state` it asked for). Pass `revision` to `update`; `result` records a short line on the task.
 
 Tell the owner what happens when the lookup is not one task. No match fails the run as
 `task_not_found`; two or more fail it as `task_ambiguous` and list the candidates, so nothing is
@@ -165,8 +165,9 @@ invalidates the binding. Reopening does not rearm it. If the workflow is disable
 paused at completion, that opportunity is lost. There is no separate cancellation control.
 
 The trigger confers no task-reading rights. Use `now` for the transition time. There is no
-`event.payload`; keep task contents out of the definition. A `task` step is not supported on
-this trigger. Check `owner_done` with `workflows_read` and the result with `runs_read`.
+`event.payload`; keep task contents out of the definition. A `task` step is allowed with
+literals, `now` or earlier step results; reading `event` is refused because the trigger carries
+no payload schema. Check `owner_done` with `workflows_read` and the result with `runs_read`.
 
 ## Wake on a webhook signal
 
@@ -181,9 +182,10 @@ Explain before proposing that each accepted signal starts one run, that the send
 and that only the owner can stop the source afterwards, from the web screen; a stop ends the
 acknowledgements, not a run already started. The signal carries no business data: there is no
 `event.payload`, so use `now` for its time and read what the workflow needs with an `agent` step or
-an authorized MCP tool, and keep the definition free of anything the sender says. A `task` step is
-not supported on this trigger: only a server-built kind may feed one. A proposal for another
-workflow id, another generation, or a second subscription is refused.
+an authorized MCP tool, and keep the definition free of anything the sender says. A `task` step
+is allowed with literals, `now` or results of earlier steps; reading `event` is refused because
+the signal carries no payload schema. A proposal for another workflow id, another generation, or
+a second subscription is refused.
 
 Each admitted event starts one run of this workflow; the same event sent again starts nothing.
 Check with `workflows_read` that the workflow is listed before saying it is active, and with
@@ -201,9 +203,10 @@ It does not recur. A paused persona or disabled workflow postpones the start, no
 
 The clock wakes only this workflow. Use `now` for the scheduled time even after downtime,
 for example `dates.hour(now)` in an integer output. There is no `event.payload`. Use an
-authorized MCP tool if the workflow needs data. Do not add a `task` step to a clock workflow
-or send it an owner note. Read `clock` in `workflows_read` and check the actual run with
-`runs_read` before reporting success. A missed instant is caught up once on return.
+authorized MCP tool if the workflow needs data. A `task` step is allowed with literals, `now`
+or earlier step results; reading `event` is refused because the clock carries no payload schema.
+Read `clock` in `workflows_read` and check the actual run with `runs_read` before reporting
+success. A missed instant is caught up once on return.
 
 ## Schedule recurring runs
 
@@ -221,11 +224,43 @@ not exist at the spring change runs once at the change; one that exists twice at
 change runs once, at the first.
 
 Use `now` for the occurrence, not for the time the run happens. There is no `event.payload`;
-do not add a `task` step, which needs an owner note. The schedule
+a `task` step is allowed with literals, `now` or earlier step results, but reading `event` is
+refused. The schedule
 cannot be cancelled separately after activation; disable the workflow to stop it. A paused
 persona or disabled workflow holds the occurrences and applies the catch-up policy when it
 is eligible again. Read `cron` in `workflows_read` (schedule, next occurrence, last run) and
 check the actual run with `runs_read` before reporting success.
+
+## Shape data with a transform (N1)
+
+Use `transform` to reshape data with a small sandboxed program: counting, extracting fields,
+normalising text, building a summary object. It runs one Monty process per step, with no file,
+network, clock, unseeded entropy or environment access; there is no full OS isolation. The
+program is the subset Monty 1.7 supports, not full Python. Confirm the exact program, the data
+expressions and the declared result fields with the owner before proposing.
+
+```json
+{"id":"shape","transform":{
+  "program":"words = source['text'].split()\n{'count': len(words), 'echo': words[0]}",
+  "arguments":{"text":"event.payload.text"},
+  "result":{"count":{"type":"integer"},"echo":{"type":"string"}}
+}}
+```
+
+- `program` is at most 64 KiB and must end in the result expression; `source` is an object built
+  from `arguments` (at most 8 named N0 expressions of any serializable value; dates and datetimes
+  arrive as ISO-8601 text). Only the arguments are visible to the program; it reads no event,
+  task, secret or host.
+- `result` declares a non-empty set of primitive fields (`boolean`, `integer`, `number`,
+  `string`): later steps read `shape.count` and `shape.echo`. The worker result is validated
+  strictly against these fields before it is committed; a missing field or `12.0` for an
+  `integer` fails the step as `transform_result_invalid`.
+- Optional `limits`: `cpu_ms` (1–10000, default 1000), `memory_bytes` (1–268435456, default
+  67108864) and `output_bytes` (1–8388608, default 1048576). A breach, a program error, a worker
+  crash or a missing worker fails the step without retry and shows a stable failure code in the
+  run's path. A syntax error is only seen at execution, not at proposal.
+- A transform with no worker installed next to `assistant` is refused at proposal as
+  `transform_unavailable`. Do not describe it as safe Python or as OS-isolated.
 
 ## Make a bounded decision
 
@@ -289,7 +324,7 @@ For example, **only if** server `catalog` offers `lookup` with this contract, on
 
 Use `step_id.field` in an N0 expression in the same run. Give steps descriptive ids that do not shadow N0 keywords or built-ins such as `now`, `len` or `dates`.
 
-- A task step named `created` exposes `created.task_id` (text), not the whole task.
+- A task step named `created` (or `found` for a `find`) exposes `created.task_id` (text) and `created.revision` (integer), not the whole task.
 - A condition named `check` exposes `check.condition` (boolean) in both branches and after the condition.
 - An output step named `record` that writes `task_ref` exposes `record.task_ref` with its declared type.
 

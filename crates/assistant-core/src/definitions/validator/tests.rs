@@ -1045,3 +1045,294 @@ fn the_documented_find_and_update_example_validates() {
 }"#;
     assert_eq!(validate(example.as_bytes(), &ctx), vec![]);
 }
+
+fn transform_invoice_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reference", "supplier", "amount_cents"],
+        "properties": {
+            "reference": {"type": "string"},
+            "supplier": {"type": "string"},
+            "amount_cents": {"type": "integer"},
+            "lines": {"type": "array", "items": {"type": "string"}}
+        }
+    })
+}
+
+fn transform_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
+    let mut ctx = task_context(schemas);
+    ctx.supported_kinds = &["output", "transform"];
+    ctx
+}
+
+/// The `transform` object of one step: a program whose final expression builds the declared
+/// `result` from the projected `source`, one object argument, and two primitive result fields.
+fn transform() -> serde_json::Value {
+    serde_json::json!({
+        "program": "invoice = source['invoice']\n{'total_cents': invoice['amount_cents'], 'label': invoice['supplier']}",
+        "arguments": {"invoice": "event.payload"},
+        "result": {"total_cents": {"type": "integer"}, "label": {"type": "string"}}
+    })
+}
+
+/// A transform step named `shape`, followed by `after`, reading an integer `total` output.
+fn transform_document(transform: serde_json::Value, after: &str) -> Vec<u8> {
+    document(
+        &format!(r#"[{{"id":"shape","transform":{transform}}},{after}]"#),
+        r#"{"total":{"type":"integer"}}"#,
+        INVOICE,
+    )
+}
+
+const TRANSFORM_READ: &str = r#"{"id":"out","output":{"total":"shape.total_cents"}}"#;
+
+// Given an engine that runs `transform` steps and one approved kind with a payload schema
+// When a workflow projects the event into the worker's source and reads `shape.total_cents`
+// Then it validates; a read of the wrong type is refused at its path
+#[test]
+fn a_transform_step_validates_and_later_steps_read_its_declared_result() {
+    let schema = transform_invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = transform_context(&schemas);
+    let read = r#"{"id":"out","output":{"total":"shape.total_cents","label":"shape.label"}}"#;
+    let doc = document(
+        &format!(r#"[{{"id":"shape","transform":{}}},{read}]"#, transform()),
+        r#"{"total":{"type":"integer"},"label":{"type":"string"}}"#,
+        INVOICE,
+    );
+    assert_eq!(validate(&doc, &ctx), vec![]);
+    let wrong = transform_document(
+        transform(),
+        r#"{"id":"out","output":{"total":"shape.label"}}"#,
+    );
+    assert!(
+        validate(&wrong, &ctx)
+            .iter()
+            .any(|e| e.code == "output_type_mismatch" && e.path == "/steps/1/output/total"),
+        "{:?}",
+        validate(&wrong, &ctx)
+    );
+}
+
+// Given the same engine
+// When a transform step projects scalar, list, object, date and datetime N0 values as arguments
+// Then each is accepted: unlike `agent`/`decide` arguments, a transform argument is any
+//   serializable value, never restricted to scalars
+#[test]
+fn a_transform_step_accepts_scalar_list_object_date_and_datetime_arguments() {
+    let schema = transform_invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = transform_context(&schemas);
+    let mut t = transform();
+    t["arguments"] = serde_json::json!({
+        "ref": "event.payload.reference",
+        "cents": "event.payload.amount_cents",
+        "invoice": "event.payload",
+        "lines": "event.payload.lines",
+        "day": "dates.day(now)",
+        "at": "now"
+    });
+    assert_eq!(
+        validate(&transform_document(t, TRANSFORM_READ), &ctx),
+        vec![]
+    );
+}
+
+// Given the same engine
+// When the program is blank, empty, or above the 64 KiB cap the worker will refuse
+// Then each is refused: blank and overlong at the program's path, empty by the schema's minLength
+#[test]
+fn a_transform_program_must_say_something_and_fit_the_byte_cap() {
+    let schema = transform_invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = transform_context(&schemas);
+    let mut blank = transform();
+    blank["program"] = serde_json::json!("   ");
+    assert!(
+        validate(&transform_document(blank, TRANSFORM_READ), &ctx)
+            .iter()
+            .any(|e| e.code == "transform_program_bounds"
+                && e.path == "/steps/0/transform/program"),
+        "{:?}",
+        validate(&transform_document(transform(), TRANSFORM_READ), &ctx)
+    );
+    let mut empty = transform();
+    empty["program"] = serde_json::json!("");
+    assert!(
+        validate(&transform_document(empty, TRANSFORM_READ), &ctx)
+            .iter()
+            .any(|e| e.code == "schema")
+    );
+    let mut long = transform();
+    long["program"] = serde_json::json!("1".repeat(MAX_TRANSFORM_PROGRAM_BYTES + 1));
+    assert!(
+        validate(&transform_document(long, TRANSFORM_READ), &ctx)
+            .iter()
+            .any(|e| e.code == "transform_program_bounds"
+                && e.path == "/steps/0/transform/program")
+    );
+}
+
+// Given a workflow subscribed to a kind with no payload schema
+// When a transform argument reads `event` anyway
+// Then it is refused with event_schema_unavailable at the argument's own path, never typed from
+//   anything the caller claims; a well-typed argument under a schema is accepted, and an argument
+//   reading an unknown field is refused with its N0 code
+#[test]
+fn a_transform_argument_is_checked_against_the_visible_scope() {
+    let schema = transform_invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let read = TRANSFORM_READ;
+    assert_eq!(
+        validate(
+            &transform_document(transform(), read),
+            &transform_context(&schemas)
+        ),
+        vec![]
+    );
+    let errors = validate(
+        &transform_document(transform(), read),
+        &transform_context(&[]),
+    );
+    assert!(
+        errors.iter().any(|e| e.code == "event_schema_unavailable"
+            && e.path == "/steps/0/transform/arguments/invoice"
+            && e.step_id.as_deref() == Some("shape")),
+        "{errors:?}"
+    );
+    let mut unknown = transform();
+    unknown["arguments"] = serde_json::json!({"invoice": "event.payload.missing"});
+    assert!(
+        validate(
+            &transform_document(unknown, read),
+            &transform_context(&schemas)
+        )
+        .iter()
+        .any(|e| e.code == "n0.unknown_field" && e.path == "/steps/0/transform/arguments/invoice")
+    );
+}
+
+// Given the same engine
+// When result fields have an invalid name, are empty, or declare a non-primitive type
+// Then each is refused: the invalid name at its field, the empty and non-primitive forms by the
+//   schema (minProperties and the primitive outputSchema)
+#[test]
+fn a_transform_result_is_a_nonempty_set_of_well_named_primitive_fields() {
+    let schema = transform_invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = transform_context(&schemas);
+    let mut bad_name = transform();
+    bad_name["result"] = serde_json::json!({"Total Cents": {"type": "integer"}});
+    assert!(
+        validate(&transform_document(bad_name, TRANSFORM_READ), &ctx)
+            .iter()
+            .any(|e| e.code == "invalid_transform_result"
+                && e.path == "/steps/0/transform/result/Total Cents")
+    );
+    let mut empty = transform();
+    empty["result"] = serde_json::json!({});
+    assert!(
+        validate(&transform_document(empty, TRANSFORM_READ), &ctx)
+            .iter()
+            .any(|e| e.code == "schema")
+    );
+    let mut non_primitive = transform();
+    non_primitive["result"] = serde_json::json!({"nested": {"type": "object"}});
+    assert!(
+        validate(&transform_document(non_primitive, TRANSFORM_READ), &ctx)
+            .iter()
+            .any(|e| e.code == "schema")
+    );
+}
+
+// Given the same engine
+// When a limit is set at the worker's ceiling it stands; zero or above the ceiling is refused
+// Then the ceiling value validates, a breach names its field, and zero is refused by the schema's
+//   minimum
+#[test]
+fn a_transform_limit_is_within_the_workers_bounds() {
+    let schema = transform_invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = transform_context(&schemas);
+    let mut at_ceiling = transform();
+    at_ceiling["limits"] = serde_json::json!({
+        "cpu_ms": MAX_TRANSFORM_CPU_MS,
+        "memory_bytes": MAX_TRANSFORM_MEMORY_BYTES,
+        "output_bytes": MAX_TRANSFORM_OUTPUT_BYTES
+    });
+    assert_eq!(
+        validate(&transform_document(at_ceiling, TRANSFORM_READ), &ctx),
+        vec![]
+    );
+    for (field, value) in [("cpu_ms", 10_001_i64), ("output_bytes", 8_388_609_i64)] {
+        let mut over = transform();
+        over["limits"] = serde_json::json!({ field: value });
+        let errors = validate(&transform_document(over, TRANSFORM_READ), &ctx);
+        assert!(
+            errors.iter().any(|e| e.code == "transform_limit_bounds"
+                && e.path == format!("/steps/0/transform/limits/{field}")),
+            "{field}: {errors:?}"
+        );
+    }
+    let mut zero = transform();
+    zero["limits"] = serde_json::json!({"memory_bytes": 0});
+    assert!(
+        validate(&transform_document(zero, TRANSFORM_READ), &ctx)
+            .iter()
+            .any(|e| e.code == "schema")
+    );
+}
+
+// Given an engine that does not run `transform` steps
+// When a workflow uses one anyway
+// Then it is refused as an unregistered executor at its path
+#[test]
+fn a_transform_step_is_refused_where_the_engine_does_not_run_it() {
+    let schema = transform_invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let mut output_only = task_context(&schemas);
+    output_only.supported_kinds = &["output"];
+    assert!(
+        validate(
+            &transform_document(transform(), TRANSFORM_READ),
+            &output_only
+        )
+        .iter()
+        .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/transform")
+    );
+}
+
+// Given an engine that runs `if` and `transform` steps
+// When a transform sits inside a branch and a later step of that branch reads its result
+// Then it validates; a nested transform argument out of scope is refused at its nested path
+#[test]
+fn a_transform_step_nested_in_a_branch_is_validated_like_any_other() {
+    let schema = transform_invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let mut ctx = task_context(&schemas);
+    ctx.supported_kinds = &["output", "if", "transform"];
+    let steps = format!(
+        r#"[{{"id":"check","if":"event.payload.amount_cents > 0",
+            "then":[{{"id":"shape","transform":{}}},{{"id":"out","output":{{"total":"shape.total_cents"}}}}],
+            "else":[{{"id":"none","output":{{"total":"0"}}}}]}}]"#,
+        transform()
+    );
+    let doc = document(&steps, r#"{"total":{"type":"integer"}}"#, INVOICE);
+    assert_eq!(validate(&doc, &ctx), vec![]);
+    let mut stray = transform();
+    stray["arguments"] = serde_json::json!({"invoice": "event.payload.missing"});
+    let steps = format!(
+        r#"[{{"id":"check","if":"True",
+            "then":[{{"id":"shape","transform":{}}},{{"id":"out","output":{{"total":"shape.total_cents"}}}}],
+            "else":[{{"id":"none","output":{{"total":"0"}}}}]}}]"#,
+        stray
+    );
+    let doc = document(&steps, r#"{"total":{"type":"integer"}}"#, INVOICE);
+    assert!(
+        validate(&doc, &ctx)
+            .iter()
+            .any(|e| e.code == "n0.unknown_field"
+                && e.path == "/steps/0/then/0/transform/arguments/invoice")
+    );
+}

@@ -629,6 +629,7 @@ mod decide;
 mod looping;
 mod owner_done;
 mod tool;
+mod transform;
 mod webhook;
 
 // Given a workflow that creates an owner task, finds it by its own category, then closes it
@@ -749,6 +750,16 @@ async fn a_find_step_that_matches_nothing_fails_under_its_own_name() {
         .text_for_test("SELECT result FROM node_result WHERE node_id='found'")
         .unwrap();
     assert!(result.contains("task_not_found"), "{result}");
+    // The failing node is on the run's path with its stable code, next to the committed create.
+    let detail = engine.run(&invoice_runs(engine)[0].0).unwrap().unwrap();
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|s| (s.node_id.as_str(), s.failure.as_deref()))
+            .collect::<Vec<_>>(),
+        [("created", None), ("found", Some("task_not_found"))]
+    );
 }
 
 // Given a workflow that creates two tasks in one category, then finds by it

@@ -105,6 +105,7 @@ use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcom
 use crate::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
 };
+use crate::ports::transform::{TransformReply, TransformRequest, TransformRunner};
 use crate::ports::verification::{VerificationFuture, VerificationRequest, Verifier};
 use assistant_core::execution::Verification;
 
@@ -135,6 +136,62 @@ impl Verifier for ScriptedVerifier {
                 .unwrap()
                 .pop_front()
                 .unwrap_or(Verification::Inconclusive)
+        })
+    }
+}
+
+/// A scripted transform runner: caller-set availability, queued replies popped per call, and a
+/// record of every request. An exhausted queue replies `Unavailable`, never a silent success.
+pub struct ScriptedTransforms {
+    state: Mutex<TransformState>,
+}
+
+#[derive(Default)]
+struct TransformState {
+    unavailable: Option<String>,
+    replies: VecDeque<TransformReply>,
+    calls: usize,
+    requests: Vec<TransformRequest>,
+}
+
+impl Default for ScriptedTransforms {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(TransformState::default()),
+        }
+    }
+}
+
+impl ScriptedTransforms {
+    /// Mark the runner unavailable (`Some(reason)`) or available again (`None`).
+    pub fn set_unavailable(&self, reason: Option<String>) {
+        self.state.lock().unwrap().unavailable = reason;
+    }
+    pub fn push_reply(&self, reply: TransformReply) {
+        self.state.lock().unwrap().replies.push_back(reply);
+    }
+    pub fn calls(&self) -> usize {
+        self.state.lock().unwrap().calls
+    }
+    pub fn requests(&self) -> Vec<TransformRequest> {
+        self.state.lock().unwrap().requests.clone()
+    }
+}
+
+impl TransformRunner for ScriptedTransforms {
+    fn available(&self) -> Result<(), String> {
+        match self.state.lock().unwrap().unavailable.clone() {
+            None => Ok(()),
+            Some(reason) => Err(reason),
+        }
+    }
+    fn run(&self, request: TransformRequest) -> TransformReply {
+        let mut state = self.state.lock().unwrap();
+        state.calls += 1;
+        state.requests.push(request);
+        state.replies.pop_front().unwrap_or(TransformReply::Failed {
+            code: crate::ports::transform::TransformError::Unavailable,
+            message: "unscripted transform call".into(),
         })
     }
 }

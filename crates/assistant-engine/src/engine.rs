@@ -129,6 +129,9 @@ pub struct Engine {
     missions: Arc<tokio::sync::Notify>,
     /// The host's MCP tools ([`Engine::set_tools`]); none until the host gives them.
     tools: Arc<RwLock<Option<Arc<dyn crate::ports::tools::PersonaTools>>>>,
+    /// The host's N1 transform worker ([`Engine::set_transform_runner`]); none until the host
+    /// gives one, so a workflow with a `transform` step is refused until then.
+    transforms: Arc<RwLock<Option<Arc<dyn crate::ports::transform::TransformRunner>>>>,
     /// Woken when a card is answered, so the clock worker reads the instants waiting again.
     clocks: Arc<tokio::sync::Notify>,
     /// Woken when a card is answered, so the recurring clock worker reads the schedules again.
@@ -189,6 +192,7 @@ impl Engine {
             tools: Arc::new(RwLock::new(None)),
             agents: Arc::new(RwLock::new(None)),
             models: Arc::new(RwLock::new(None)),
+            transforms: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
             crons: Arc::new(tokio::sync::Notify::new()),
             cron_drive: Arc::new(tokio::sync::Notify::new()),
@@ -247,12 +251,28 @@ impl Engine {
             .clone()
     }
 
+    /// Give the host's N1 transform worker: what a `transform` step is checked against when a
+    /// workflow is proposed and approved, and what it runs. Until then a workflow with a transform
+    /// step is refused, and a run reaching one fails as `transform_unavailable`. Every clone sees
+    /// it.
+    pub fn set_transform_runner(&self, runner: Arc<dyn crate::ports::transform::TransformRunner>) {
+        *self.transforms.write().unwrap_or_else(|e| e.into_inner()) = Some(runner);
+    }
+
+    pub(crate) fn transforms(&self) -> Option<Arc<dyn crate::ports::transform::TransformRunner>> {
+        self.transforms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// What the host gave the engine to run steps with now.
     pub(crate) fn ports(&self) -> crate::workers::drive::HostPorts {
         crate::workers::drive::HostPorts {
             tools: self.tools(),
             agents: self.agents(),
             models: self.models(),
+            transforms: self.transforms(),
         }
     }
 
@@ -268,6 +288,7 @@ impl Engine {
             tools: self.tools(),
             agents: self.agents(),
             models: self.models(),
+            transforms: self.transforms(),
         }
     }
 
@@ -471,6 +492,7 @@ impl Engine {
                     duration_ms: node.duration_ms,
                     usage: node.usage,
                     decision: node.decision,
+                    failure: node.failure,
                 })
                 .collect(),
             truncated: history.truncated,

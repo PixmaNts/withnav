@@ -29,9 +29,19 @@ use crate::cards::{
 use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
+use crate::ports::transform::TransformRunner;
 
 /// The step executors a proposed workflow may use: those the engine runs today.
-const SUPPORTED_STEPS: &[&str] = &["output", "task", "if", "tool", "agent", "loop", "decide"];
+const SUPPORTED_STEPS: &[&str] = &[
+    "output",
+    "task",
+    "if",
+    "tool",
+    "agent",
+    "loop",
+    "decide",
+    "transform",
+];
 const TARGET: &str = "workflow";
 
 /// The ids a new proposal takes if it records anything.
@@ -97,6 +107,8 @@ pub(crate) struct Host {
     /// The personas it serves now, for `agent` steps (none when the host gave no port).
     pub(crate) agents: Option<Arc<dyn PersonaAgents>>,
     pub(crate) models: Option<Arc<dyn crate::ports::models::Models>>,
+    /// The N1 worker, for `transform` steps (none when the host gave no port).
+    pub(crate) transforms: Option<Arc<dyn TransformRunner>>,
 }
 
 /// A tool a definition's steps name, as the host describes it to the workflow's persona now.
@@ -316,6 +328,29 @@ fn engine_checks(
             "/persona",
             &format!("an agent step runs {persona:?}, which this host does not serve now"),
         ));
+    }
+    // A transform step runs in the host's supervised worker, one process per run: at proposal and
+    // again at approval the runner must be configured and its binary reachable, so a workflow
+    // never activates against a worker that is absent or unbootable. The path the reason names is
+    // the host's own local configuration, never secret data.
+    if let Some(step) = blocks::all(&value["steps"])
+        .into_iter()
+        .find(|step| step.get("transform").is_some())
+    {
+        let id = step["id"].as_str().unwrap_or_default();
+        let refused = match host.transforms.as_deref() {
+            None => Some("the host gave the engine no N1 worker".to_owned()),
+            Some(runner) => runner.available().err(),
+        };
+        if let Some(reason) = refused {
+            errors.push(diagnostic(
+                "transform_unavailable",
+                "/steps",
+                &format!(
+                    "transform step {id:?} needs the N1 worker, which is unavailable now: {reason}"
+                ),
+            ));
+        }
     }
     errors
 }

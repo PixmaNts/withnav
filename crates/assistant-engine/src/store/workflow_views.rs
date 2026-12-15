@@ -13,6 +13,18 @@ use rusqlite::{OptionalExtension, Row, params, types::Type};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+/// Whether `text` is a run's stable failure code: lowercase letters, digits and underscores. A
+/// `decide` step's failed result also carries an `error` field, but as the `ModelError` variant's
+/// debug text (`"Timeout"`, `"InvalidResponse"`), which this filter refuses, so no arbitrary or
+/// internal text crosses the run path — only the closed vocabulary the driver writes
+/// (`task_not_found`, `transform_error`, ...).
+fn is_stable_code(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
 /// Validated workflow list filters. `after` is the creation sequence of the last item read.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WorkflowFilter {
@@ -302,13 +314,21 @@ impl Store {
                 .query_map(params![id, nodes], |row| {
                     let node_id: String = row.get(0)?;
                     let decide = definition.as_ref().and_then(|v| assistant_core::definitions::blocks::locate(&v["steps"], &node_id)).and_then(|s| s.step.get("decide"));
-                    let result = if decide.is_some() { row.get::<_, Option<String>>(3)?.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) } else { None };
-                    let usage = result.as_ref().and_then(|result| {
+                    let result = row.get::<_, Option<String>>(3)?.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+                    // Only numeric usage and the validated branch of a decision node are exposed;
+                    // no model output or event data crosses this projection.
+                    let decide_result = decide.is_some().then_some(result.as_ref()).flatten();
+                    let usage = decide_result.and_then(|result| {
                         let usage = result.get("usage")?.as_object()?;
                         Some(ModelUsage { input_tokens: usage.get("input_tokens").and_then(serde_json::Value::as_u64), output_tokens: usage.get("output_tokens").and_then(serde_json::Value::as_u64) })
                     });
-                    let decision = result.as_ref().and_then(|r| r.get("decision")).and_then(serde_json::Value::as_str)
+                    let decision = decide_result.as_ref().and_then(|r| r.get("decision")).and_then(serde_json::Value::as_str)
                         .filter(|name| decide.and_then(|d| d.get("answers")).and_then(serde_json::Value::as_object).is_some_and(|a| a.contains_key(*name)))
+                        .map(str::to_owned);
+                    let failure = result.as_ref()
+                        .and_then(|r| r.get("error"))
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|code| is_stable_code(code))
                         .map(str::to_owned);
                     Ok(NodeHistory {
                         node_id,
@@ -316,6 +336,7 @@ impl Store {
                         duration_ms: optional_unsigned(row, 2)?,
                         usage,
                         decision,
+                        failure,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

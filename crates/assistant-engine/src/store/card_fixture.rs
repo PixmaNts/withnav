@@ -186,6 +186,7 @@ pub(crate) fn seed_proposal(path: &Path) {
                     tools: None,
                     agents: None,
                     models: None,
+                    transforms: None,
                 },
             )
             .await
@@ -237,6 +238,7 @@ pub(crate) fn proposal_child(path: &Path, stage: &str) {
                     tools: None,
                     agents: None,
                     models: None,
+                    transforms: None,
                 },
             )
             .await

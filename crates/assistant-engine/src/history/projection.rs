@@ -10,6 +10,8 @@ pub struct NodeHistory {
     pub duration_ms: Option<u64>,
     pub usage: Option<assistant_api::web::ModelUsage>,
     pub decision: Option<String>,
+    /// The stable code of the failure that ended the run at this node, if it is the failing one.
+    pub failure: Option<String>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -50,6 +52,7 @@ mod tests {
             duration_ms: Some(12),
             usage: None,
             decision: None,
+            failure: None,
         }];
         let result = project(RunState::Failed, nodes.clone(), 1);
         assert_eq!(
@@ -70,6 +73,7 @@ mod tests {
             duration_ms: None,
             usage: None,
             decision: None,
+            failure: None,
         });
         let result = project(RunState::Running, nodes, 2);
         assert_eq!(result.nodes.len(), 2);
@@ -84,6 +88,7 @@ mod tests {
                 duration_ms: None,
                 usage: None,
                 decision: None,
+                failure: None,
             }],
             0,
         );

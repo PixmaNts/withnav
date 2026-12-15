@@ -23,6 +23,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use assistant_core::definitions::blocks;
+use assistant_core::definitions::validator::{
+    DEFAULT_TRANSFORM_CPU_MS, DEFAULT_TRANSFORM_MEMORY_BYTES, DEFAULT_TRANSFORM_OUTPUT_BYTES,
+};
 use assistant_core::kanban::{
     Assignee, Creator, MAX_CATEGORY, MAX_TITLE, TaskKind, TaskState, fits, task::Task,
 };
@@ -37,6 +40,7 @@ use crate::ports::actuator::EffectOutcome;
 use crate::ports::agents::{AgentFailure, AgentRequest, PersonaAgents};
 use crate::ports::clock::Clock;
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolFailure, ToolRequest};
+use crate::ports::transform::{TransformReply, TransformRequest};
 use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
 use crate::store::drive::Pinned;
 use crate::store::effects::tool::{DispatchRefusal, ToolDispatch, ToolSettlement};
@@ -118,12 +122,13 @@ fn run_error(error: RunError) -> EngineError {
     store_error(format!("run: {error:?}"))
 }
 
-/// What the host gave the engine to run steps with: its MCP tools and its personas.
+/// What the host gave the engine to run steps with: its MCP tools, its personas and its N1 worker.
 #[derive(Clone, Default)]
 pub(crate) struct HostPorts {
     pub(crate) tools: Option<Arc<dyn PersonaTools>>,
     pub(crate) agents: Option<Arc<dyn PersonaAgents>>,
     pub(crate) models: Option<Arc<dyn crate::ports::models::Models>>,
+    pub(crate) transforms: Option<Arc<dyn crate::ports::transform::TransformRunner>>,
 }
 
 /// Requeue the expired claims of the runs `sources` started, then drive every queued one of them
@@ -615,6 +620,39 @@ fn evaluate(expression: &Value, env: &eval::Env) -> Option<Value> {
         .ok()
 }
 
+/// An N0 expression's value, or `None` when it does not parse or evaluate. Unlike [`evaluate`],
+/// the value keeps its dates and datetimes, which [`value_to_json`] serialises to text: the
+/// worker's `source` carries a date as `YYYY-MM-DD` and a datetime as RFC 3339.
+fn evaluate_value(expression: &Value, env: &eval::Env) -> Option<value::Value> {
+    let expr = syntax::parse(expression.as_str()?, &syntax::Limits::default()).ok()?;
+    eval::evaluate(&expr, env, &eval::Limits::default()).ok()
+}
+
+/// An N0 value as JSON: like [`value::Value::to_json`], except a date becomes `YYYY-MM-DD` text
+/// and a datetime RFC 3339 text, the forms the engine commits a date in and the worker reads it
+/// in. `None` only for a NaN or infinite float, which the checker already refuses.
+fn value_to_json(value: &value::Value) -> Option<Value> {
+    use time::format_description::well_known::Iso8601;
+    Some(match value {
+        value::Value::None => Value::Null,
+        value::Value::Bool(v) => Value::Bool(*v),
+        value::Value::Int(n) => Value::from(*n),
+        value::Value::Float(f) => Value::Number(serde_json::Number::from_f64(*f)?),
+        value::Value::Str(s) => Value::String(s.clone()),
+        value::Value::Date(d) => Value::String(d.format(&Iso8601::DATE).ok()?),
+        value::Value::DateTime(dt) => Value::String(dt.format(&Rfc3339).ok()?),
+        value::Value::List(items) => {
+            Value::Array(items.iter().map(value_to_json).collect::<Option<_>>()?)
+        }
+        value::Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(k, v)| Some((k.clone(), value_to_json(v)?)))
+                .collect::<Option<_>>()?,
+        ),
+    })
+}
+
 /// Run a claimed run's remaining steps from its stored position, then finish it. A step that
 /// cannot run ends its run as failed; the caller goes on with the next run.
 async fn drive(
@@ -782,7 +820,123 @@ async fn drive(
         }
         let mut next = located.then;
         let mut next_iteration = u64::try_from(at.iteration).unwrap_or_default();
-        let done = if let Some(decide) = located.step.get("decide") {
+        let done = if let Some(transform) = located.step.get("transform") {
+            // One supervised worker process per transform: the runner spawns it and blocks on its
+            // stdout, so it is called off the async runtime. An absent runner, a failed worker, a
+            // breached limit or a result outside the declared shape ends the run here under its
+            // stable code; never a retry, never an in-process fallback.
+            let Some(runner) = ports.transforms.clone() else {
+                return finish_with_code(
+                    store,
+                    &token,
+                    &at,
+                    started,
+                    clock,
+                    "transform_unavailable",
+                    json!({}),
+                )
+                .await;
+            };
+            let env = reading.env();
+            let arguments = transform["arguments"].as_object().and_then(|arguments| {
+                arguments
+                    .iter()
+                    .map(|(name, expression)| {
+                        Some((
+                            name.clone(),
+                            value_to_json(&evaluate_value(expression, &env)?)?,
+                        ))
+                    })
+                    .collect::<Option<Map<String, Value>>>()
+            });
+            // An argument that does not evaluate fails the step as any other expression failure
+            // would: plain failed, without a call and without a fallback.
+            let Some(arguments) = arguments else {
+                return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+            };
+            let program = transform["program"].as_str().unwrap_or_default().to_owned();
+            let cpu_ms = transform
+                .pointer("/limits/cpu_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_TRANSFORM_CPU_MS as u64);
+            let memory_bytes = transform
+                .pointer("/limits/memory_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_TRANSFORM_MEMORY_BYTES as u64);
+            let output_bytes = transform
+                .pointer("/limits/output_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_TRANSFORM_OUTPUT_BYTES as u64);
+            // A panicking runner is a crashed worker, never a panic in the engine.
+            let request = TransformRequest {
+                source: Value::Object(arguments),
+                program,
+                cpu_ms,
+                memory_bytes,
+                output_bytes,
+            };
+            let reply = match tokio::task::spawn_blocking(move || runner.run(request)).await {
+                Ok(reply) => reply,
+                Err(error) => {
+                    tracing::warn!(
+                        run_id = token.run_id(),
+                        step = %at.next_node,
+                        error = %error,
+                        "the transform runner panicked; the run fails as a crashed worker"
+                    );
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        "transform_worker_crashed",
+                        json!({}),
+                    )
+                    .await;
+                }
+            };
+            match reply {
+                // Keep only the declared fields, each of its declared type, before any checkpoint:
+                // a worker's result is outside data, checked here exactly like a tool's.
+                TransformReply::Result(value) => {
+                    match declared_result(&value, &transform["result"]) {
+                        Some(result) => Some(StepDone::result(result)),
+                        None => {
+                            return finish_with_code(
+                                store,
+                                &token,
+                                &at,
+                                started,
+                                clock,
+                                "transform_result_invalid",
+                                json!({}),
+                            )
+                            .await;
+                        }
+                    }
+                }
+                TransformReply::Failed { code, message } => {
+                    tracing::warn!(
+                        run_id = token.run_id(),
+                        step = %at.next_node,
+                        code = crate::ports::transform::failure_code(code),
+                        %message,
+                        "the transform worker failed"
+                    );
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        crate::ports::transform::failure_code(code),
+                        json!({}),
+                    )
+                    .await;
+                }
+            }
+        } else if let Some(decide) = located.step.get("decide") {
             use crate::ports::models::{DecideRequest, Decision, ModelError, OutputBounds};
             let Some(models) = ports.models.as_deref() else {
                 return finish(

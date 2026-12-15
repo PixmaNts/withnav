@@ -701,6 +701,12 @@ pub struct PathStep {
     /// Validated declared branch for a completed decision node, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
+    /// The stable code of the failure that ended the run at this node, when this is the node that
+    /// failed: a task refusal (`task_not_found`, ...) or a transform failure (`transform_error`,
+    /// `transform_time_limit`, ...). Never a message, never the step's input. Absent for a node
+    /// that simply ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
 }
 
 /// A declared output a run wrote, with its schema-typed value.

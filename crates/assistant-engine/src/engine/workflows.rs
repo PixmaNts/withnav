@@ -9,7 +9,7 @@ use serde_json::Value;
 const TRIGGER: &str = "event";
 
 /// The step executors the workflow schema defines a shape for; any other step is `unknown`.
-const EXECUTORS: [&str; 9] = [
+const EXECUTORS: [&str; 10] = [
     "output",
     "task",
     "if",
@@ -19,6 +19,7 @@ const EXECUTORS: [&str; 9] = [
     "decide",
     "ask",
     "find_tasks",
+    "transform",
 ];
 
 /// What a step does: the key naming its executor, never another field of the step.
@@ -31,6 +32,15 @@ fn executor(step: &Value) -> &'static str {
 
 fn id(step: &Value) -> String {
     step["id"].as_str().unwrap_or_default().to_owned()
+}
+
+/// The names a transform step projects into its worker's `source`, joined; "aucune" when none.
+fn transform_arguments(step: &Value) -> String {
+    step["arguments"]
+        .as_object()
+        .map(|arguments| arguments.keys().cloned().collect::<Vec<_>>().join(", "))
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| "aucune".into())
 }
 
 /// A step in a few words: an output step names each value it writes and its expression.
@@ -49,6 +59,16 @@ fn label(step: &Value, persona: &str) -> String {
             "outil {}/{}",
             tool["server"].as_str().unwrap_or("?"),
             tool["name"].as_str().unwrap_or("?")
+        );
+    }
+    if let Some(transform) = step.get("transform") {
+        let program = transform["program"].as_str().unwrap_or("?");
+        let line = program.lines().next().unwrap_or("").trim();
+        let line: String = line.chars().take(80).collect();
+        return format!(
+            "transformation N1 « {} » (données : {})",
+            line,
+            transform_arguments(transform)
         );
     }
     if let Some(condition) = step.get("if") {
@@ -257,6 +277,10 @@ fn steps_sentence(block: &Value, persona: &str) -> String {
             "task" => format!("vous crée une {}", label(step, persona)),
             "tool" => format!("appelle l’{}", label(step, persona)),
             "agent" => format!("demande au {}", label(step, persona)),
+            "transform" => format!(
+                "transforme les données {} (programme N1)",
+                transform_arguments(&step["transform"])
+            ),
             "decide" => {
                 let branches = named(&step["decide"]["answers"]).into_iter().map(|(name, body)| {
                     let text = steps_sentence(body, persona);
@@ -444,6 +468,33 @@ mod tests {
         assert_eq!(
             sentence(&definition, &[]),
             "Quand un autre workflow l’appelle : décision « q » par ? (données : aucune ; prix et coût indisponibles) : unsure : rien ; yes : écrit matched = True, puis écrit done = True."
+        );
+    }
+
+    #[test]
+    fn a_transform_step_reads_as_its_program_and_projected_data() {
+        let definition = json!({"steps": [{"id": "shape", "transform": {
+            "program": "n = len(source['text'].split())\n{'n': n}",
+            "arguments": {"text": "event.payload.text"},
+            "result": {"n": {"type": "integer"}}
+        }}]});
+        let drawn = graph(&definition, &[]);
+        assert_eq!(drawn.nodes[1].kind, "transform");
+        assert_eq!(
+            drawn.nodes[1].label,
+            "transformation N1 « n = len(source['text'].split()) » (données : text)"
+        );
+        assert_eq!(
+            sentence(&definition, &[]),
+            "Quand un autre workflow l’appelle : transforme les données text (programme N1)."
+        );
+        // A program without arguments reads as importing nothing.
+        let bare = json!({"steps": [{"id": "s", "transform": {
+            "program": "{'n': 1}", "arguments": {}, "result": {"n": {"type": "integer"}}
+        }}]});
+        assert_eq!(
+            sentence(&bare, &[]),
+            "Quand un autre workflow l’appelle : transforme les données aucune (programme N1)."
         );
     }
 }

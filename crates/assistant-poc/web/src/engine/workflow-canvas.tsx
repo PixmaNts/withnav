@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react"
-import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, RobotIcon, WarningCircleIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react"
+import { ArrowsSplitIcon, BellIcon, CheckIcon, ClockIcon, CodeIcon, DiamondIcon, FlowArrowIcon, LightningIcon, ListBulletsIcon, MagnifyingGlassIcon, PlugsConnectedIcon, PlusIcon, QuestionIcon, RobotIcon, WarningCircleIcon, ArrowCounterClockwiseIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
-import type { GraphNode, RunDetail } from "./api"
+import { transformFailureWords, type GraphNode, type RunDetail } from "./api"
 import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenBranch, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 
 const KINDS = new Map([
@@ -11,6 +11,7 @@ const KINDS = new Map([
   ["output", { label: "Sortie", icon: ListBulletsIcon, tone: "text-accent-text", idle: "Écrit des valeurs" }],
   ["agent", { label: "Persona", icon: RobotIcon, tone: "text-accent-text", idle: "Demande une réponse au persona" }],
   ["tool", { label: "Outil MCP", icon: PlugsConnectedIcon, tone: "text-info", idle: "Appelle un outil MCP" }],
+  ["transform", { label: "Transformer", icon: CodeIcon, tone: "text-accent-text", idle: "Transforme des données" }],
   ["if", { label: "Condition", icon: ArrowsSplitIcon, tone: "text-accent-text", idle: "Choisit une suite" }],
   ["loop", { label: "Boucle", icon: ArrowCounterClockwiseIcon, tone: "text-info", idle: "Répète pour chaque élément" }],
   ["decide", { label: "Décider", icon: DiamondIcon, tone: "text-accent-text", idle: "Choisit une branche" }],
@@ -43,6 +44,13 @@ export function nodeDescription(node: GraphNode, step: ObjectValue | undefined) 
     const count = Array.isArray(loop?.do) ? loop.do.length : 0
     return `Pour chaque élément de ${String(loop?.over ?? "?")}, répète ${count} ${count === 1 ? "étape" : "étapes"} (maximum ${String(loop?.max ?? "?")})`
   }
+  if (node.kind === "transform") {
+    const transform = objectValue(step?.transform)
+    const args = transform && objectValue(transform.arguments)
+    if (args) return `N1 : ${Object.keys(args).length ? Object.keys(args).join(", ") : "aucune donnée"}`
+    const program = transform?.program
+    return typeof program === "string" && program.split("\n")[0].length <= 80 ? program.split("\n")[0] : "Transformation N1"
+  }
   const question = objectValue(step?.[node.kind])?.question
   return typeof question === "string" ? question : node.label
 }
@@ -74,6 +82,8 @@ export const toolEffect = (node: GraphNode, trace: RunTrace, run: RunDetail | un
 
 export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail | undefined) {
   if (!trace || !run) return null
+  const checkpoint = run.path.findLast((step) => step.node_id === node.id)
+  if (node.kind === "transform" && checkpoint?.failure) return `Échec : ${transformFailureWords(checkpoint.failure)}`
   const effect = toolEffect(node, trace, run)
   if (effect) {
     if (effect.state === "sent") {
@@ -99,6 +109,7 @@ export function nodeRunStatus(node: GraphNode, trace: RunTrace, run: RunDetail |
     return taken ? `Branche prise : ${branchWords(node.kind, taken)}` : "Branche non visible dans le chemin enregistré"
   }
   if (node.kind === "agent") return "Réponse enregistrée"
+  if (node.kind === "transform") return "Transformation enregistrée"
   if (node.kind === "trigger") return node.label.startsWith("clock.once@1") ? "Instant atteint"
     : node.label.startsWith("clock.cron@1") ? "Occurrence atteinte"
     : node.label.startsWith("kanban.owner_done@1") ? "Tâche terminée par vous" : "Événement reçu"
@@ -199,7 +210,8 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
           const kind = kindOf(node.kind)
           const status = nodeRunStatus(node, trace, run)
           const reached = trace?.reached.has(node.id)
-          const stopped = trace?.stopped === node.id
+          const failure = run?.path.findLast((step) => step.node_id === node.id)?.failure
+          const stopped = trace?.stopped === node.id || !!failure
           const effect = toolEffect(node, trace, run)
           const taken = takenBranch(trace, node.id)
           const last = reached && run?.path.at(-1)?.node_id === node.id && ["waiting", "running"].includes(run.state)
@@ -207,7 +219,8 @@ export function WorkflowCanvas({ id, graph, steps, persona, selected, onSelect, 
           const title = nodeTitle(node)
           return (
             <button key={node.id} type="button" aria-pressed={selected === node.id} aria-label={`${kind.label} : ${title}${status ? `. ${status}` : ""}`}
-              data-node-id={node.id} data-node-kind={node.kind} data-trace={stopped ? "stopped" : last ? "last" : reached ? "reached" : trace ? "off" : undefined}
+               data-node-id={node.id} data-node-kind={node.kind} data-trace={stopped ? "stopped" : last ? "last" : reached ? "reached" : trace ? "off" : undefined}
+               data-failure={failure}
               aria-describedby={movable ? "wf-move-help" : undefined}
               data-effect={effect?.state}
               data-movable={movable} data-dragging={preview?.id === node.id}

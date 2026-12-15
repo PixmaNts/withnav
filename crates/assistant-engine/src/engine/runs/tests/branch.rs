@@ -292,12 +292,22 @@ async fn an_unsupported_branch_is_refused_before_any_card() {
         )
         .await;
     engine.install_owner_note().await.unwrap();
-    // Valid in every other respect: the task reads nothing of the event.
+    // A task that reads nothing of the event runs on a trigger without a payload schema; the
+    // same shape reading `event.payload` is still refused by the validator.
     let mut nested_task = triage_workflow("a", "True");
     nested_task["subscribe"] = json!([{"event": "demo.reading@1"}]);
     nested_task["steps"][0]["then"][0]["task"]["create"]["title"] = json!("'Relevé'");
     nested_task["steps"][0]["then"][0]["task"]["create"]["data"] = json!({});
     nested_task["steps"][1]["output"]["reference"] = json!("'R'");
+    let Proposal::Proposed { .. } = engine
+        .propose_workflow(serde_json::to_vec(&nested_task).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("a literal task on demo.reading must be accepted");
+    };
+    let mut nested_reading = triage_workflow("e", "event.payload.text == 'x'");
+    nested_reading["subscribe"] = json!([{"event": "demo.reading@1"}]);
     let mut nested_ask = triage_workflow("b", URGENT);
     nested_ask["steps"][0]["else"] = json!([{"id": "a", "ask": {
         "context": "'question'", "options": ["yes"], "on_answer": {"yes": []}, "on_refused": []}}]);
@@ -305,7 +315,7 @@ async fn an_unsupported_branch_is_refused_before_any_card() {
     let mut no_else = triage_workflow("d", URGENT);
     no_else["steps"][0].as_object_mut().unwrap().remove("else");
     for (workflow, code) in [
-        (nested_task, "unsupported_task_source"),
+        (nested_reading, "event_schema_unavailable"),
         (nested_ask, "unregistered_executor"),
         (not_bool, "n0."),
         (no_else, "schema"),

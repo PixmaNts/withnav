@@ -1101,7 +1101,7 @@ async fn a_refused_or_unfenced_task_writes_nothing_and_does_not_advance() {
         CheckpointOutcome::TaskRefused(CreateResult::DuplicateId)
     );
     let mut persona = node_task("t-persona", "x");
-    persona.create.task.assignee = assistant_core::kanban::Assignee::Persona("shopper".into());
+    persona.create.task.assignee = assistant_core::kanban::Assignee::Persona(String::new());
     assert_eq!(
         store.checkpoint(with(persona), clock_at(99)).await.unwrap(),
         CheckpointOutcome::TaskRefused(CreateResult::Refused)

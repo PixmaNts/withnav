@@ -338,7 +338,7 @@ fn a_task_step_outside_its_closed_shape_is_refused_at_its_path() {
         ),
         (
             task_step("'x'", "factures", reference)
-                .replace(r#""assignee":"owner""#, r#""assignee":"shopper""#),
+                .replace(r#""assignee":"owner""#, "\"assignee\":\"\""),
             "schema",
             "/steps/0",
         ),
@@ -908,7 +908,7 @@ fn update_step(fields: &str) -> String {
 #[test]
 fn a_task_step_takes_creation_or_an_update_and_exactly_one_of_them() {
     let ctx = task_context(&[]);
-    let accepted = update_step(r#""update":"'t1'","state":"'done'""#);
+    let accepted = update_step(r#""update":"'t1'","state":"'done'","revision":"1""#);
     assert_eq!(validate(&document(&accepted, "{}", "[]"), &ctx), vec![]);
     for refused in [
         r#""update":"'t1'","state":"'done'","create":{"assignee":"owner","title":"'x'","category":"c","data":{}}"#,
@@ -936,14 +936,20 @@ fn a_task_step_takes_creation_or_an_update_and_exactly_one_of_them() {
 fn a_task_update_outside_its_closed_shape_is_refused_at_its_path() {
     let ctx = task_context(&[]);
     for (fields, path) in [
-        (r#""update":"1","state":"'done'""#, "/steps/0/task/update"),
-        (r#""update":"'t1'","state":"1""#, "/steps/0/task/state"),
+        (
+            r#""update":"1","state":"'done'","revision":"1""#,
+            "/steps/0/task/update",
+        ),
+        (
+            r#""update":"'t1'","state":"1","revision":"1""#,
+            "/steps/0/task/state",
+        ),
         (
             r#""update":"'t1'","state":"'done'","revision":"'seven'""#,
             "/steps/0/task/revision",
         ),
         (
-            r#""update":"'t1'","state":"'done'","result":"1""#,
+            r#""update":"'t1'","state":"'done'","revision":"1","result":"1""#,
             "/steps/0/task/result",
         ),
     ] {
@@ -955,6 +961,28 @@ fn a_task_update_outside_its_closed_shape_is_refused_at_its_path() {
             "{fields}: {errors:?}"
         );
     }
+}
+
+// Given an update without the revision it read, and an update quoting the revision a find step
+//   exposed
+// When each workflow validates
+// Then the missing revision is refused by the schema and the found revision is accepted as an int
+#[test]
+fn a_task_update_requires_the_revision_it_read_and_accepts_a_found_revision() {
+    let ctx = task_context(&[]);
+    let missing = update_step(r#""update":"'t1'","state":"'done'""#);
+    let errors = validate(&document(&missing, "{}", "[]"), &ctx);
+    assert!(errors.iter().any(|e| e.code == "schema"), "{errors:?}");
+    let found = r#"[{"id":"found","task":{"find":{"category":"'c'"}}},
+        {"id":"close","task":{"update":"found.task_id","state":"'done'","revision":"found.revision"}},
+        {"id":"ok","output":{"closed":"True"}}]"#;
+    assert_eq!(
+        validate(
+            &document(found, r#"{"closed":{"type":"boolean"}}"#, "[]"),
+            &ctx
+        ),
+        vec![]
+    );
 }
 
 fn find_step(fields: &str) -> String {
@@ -1039,7 +1067,7 @@ fn the_documented_find_and_update_example_validates() {
   "outputs": {"closed": {"type": "boolean"}},
   "steps": [
     {"id": "waiting", "task": {"find": {"category": "'rapprochement'", "state": "'waiting'"}}},
-    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "result": "event.payload.subject"}},
+    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "revision": "waiting.revision", "result": "event.payload.subject"}},
     {"id": "mark_closed", "output": {"closed": "True"}}
   ]
 }"#;

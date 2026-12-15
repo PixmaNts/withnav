@@ -116,9 +116,11 @@ impl Store {
     /// The ids of the ordinary tasks a find step's literal fields select, in id order, at most
     /// [`MAX_FIND`] of them. The read never picks one: a definition that names a task this way is
     /// answered by the driver, which refuses none and several rather than choosing.
-    pub(crate) fn find_task_ids(&self, find: TaskFind) -> Result<Vec<String>, StoreError> {
+    /// The ordinary tasks `find` selects, as `(id, revision)` in id order, so a later update can
+    /// quote the revision it actually read instead of overwriting a concurrent change.
+    pub(crate) fn find_task_ids(&self, find: TaskFind) -> Result<Vec<(String, u64)>, StoreError> {
         self.read(move |tx| {
-            let mut sql = String::from("SELECT id FROM task WHERE kind='task'");
+            let mut sql = String::from("SELECT id, revision FROM task WHERE kind='task'");
             let mut values: Vec<String> = Vec::new();
             if let Some(state) = find.state {
                 sql.push_str(" AND state=?");
@@ -143,7 +145,17 @@ impl Store {
             }
             sql.push_str(&format!(" ORDER BY id LIMIT {MAX_FIND}"));
             tx.prepare(&sql)?
-                .query_map(rusqlite::params_from_iter(values), |row| row.get(0))?
+                .query_map(rusqlite::params_from_iter(values), |row| {
+                    let revision: i64 = row.get(1)?;
+                    let revision = u64::try_from(revision).map_err(|_| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            1,
+                            rusqlite::types::Type::Integer,
+                            Box::new(std::io::Error::other("negative task revision")),
+                        )
+                    })?;
+                    Ok((row.get(0)?, revision))
+                })?
                 .collect()
         })
     }

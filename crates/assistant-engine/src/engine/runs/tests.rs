@@ -300,11 +300,12 @@ async fn a_run_stopped_after_its_task_resumes_without_a_second_task() {
 }
 
 // Given a demo home
-// When a task workflow subscribes to the reading kind (no payload schema), links to an unknown
-//   persona, or the engine has no persona roster
-// Then each proposal is refused with its code, before any card
+// When a task workflow subscribes to the reading kind (no payload schema) with a literal title or
+//   with a title reading the event, links to an unknown persona, or the engine has no roster
+// Then the literal task is proposed, the event reading is refused before any card, and an unknown
+//   persona or absent roster is refused with its code
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_workflow_needs_the_synthetic_kind_and_a_known_persona() {
+async fn a_task_workflow_needs_a_known_persona_and_reads_only_typed_events() {
     let home = demo_home(invoice_workflow("event.payload.subject")).await;
     let codes = |proposal: Proposal| match proposal {
         Proposal::Invalid(errors) => errors.into_iter().map(|e| e.code).collect::<Vec<_>>(),
@@ -314,14 +315,24 @@ async fn a_task_workflow_needs_the_synthetic_kind_and_a_known_persona() {
     reading["id"] = json!("autre");
     reading["subscribe"] = json!([{"event": "demo.reading@1"}]);
     reading["steps"][0]["task"]["create"]["data"] = json!({});
-    let found = codes(
+    assert!(matches!(
         home.engine
             .propose_workflow(serde_json::to_vec(&reading).unwrap())
             .await
             .unwrap(),
+        Proposal::Proposed { .. }
+    ));
+    let mut reading_event = reading.clone();
+    reading_event["id"] = json!("autre-event");
+    reading_event["steps"][0]["task"]["create"]["title"] = json!("event.payload.subject");
+    let found = codes(
+        home.engine
+            .propose_workflow(serde_json::to_vec(&reading_event).unwrap())
+            .await
+            .unwrap(),
     );
     assert!(
-        found.contains(&"unsupported_task_source".to_owned()),
+        found.iter().any(|code| code == "event_schema_unavailable"),
         "{found:?}"
     );
     let mut stranger = invoice_workflow("event.payload.subject");
@@ -624,6 +635,7 @@ async fn an_owner_note_runs_the_named_workflow_once() {
 mod agent;
 mod branch;
 mod clock;
+mod compose;
 mod cron;
 mod decide;
 mod looping;
@@ -641,7 +653,7 @@ async fn a_workflow_closes_the_todo_task_it_created_and_found() {
     let home = demo_home(steps_workflow(json!([
         create_step("created", "closable-cat"),
         {"id": "found", "task": {"find": {"category": "'closable-cat'", "state": "'todo'"}}},
-        {"id": "close", "task": {"update": "found.task_id", "state": "'done'"}}
+        {"id": "close", "task": {"update": "found.task_id", "state": "'done'", "revision": "found.revision"}}
     ])))
     .await;
     let engine = &home.engine;

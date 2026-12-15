@@ -61,7 +61,8 @@ pub fn readable(id: &str) -> bool {
 
 /// The type of `step`'s committed result as the steps after it read it under its id, or `None`
 /// when it has none to read. Only fields the engine itself writes are exposed:
-/// - a `task` step that creates or finds: `task_id`, the id of the task it created or named;
+/// - a `task` step that creates or finds: `task_id`, the id of the task it created or named, and
+///   `revision`, the revision the task is at when the step commits (0 for a just-created task);
 /// - a `task` step that updates: `task_id` and `state`, the id it moved and the state it asked
 ///   for, so a later step can name the same task again;
 /// - an `if` step: `condition`, the value it took;
@@ -77,6 +78,11 @@ pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema:
         BTreeMap::from([
             ("task_id".to_owned(), schema::Type::Str),
             ("state".to_owned(), schema::Type::Str),
+        ])
+    } else if step.pointer("/task/find").is_some() || step.pointer("/task/create").is_some() {
+        BTreeMap::from([
+            ("task_id".to_owned(), schema::Type::Str),
+            ("revision".to_owned(), schema::Type::Int),
         ])
     } else if step.get("task").is_some() {
         BTreeMap::from([("task_id".to_owned(), schema::Type::Str)])
@@ -178,6 +184,22 @@ mod tests {
         assert_eq!(first(&steps[0]["then"]), Some("b"));
         assert_eq!(first(&steps[0]["then"][1]["else"]), None);
         assert_eq!((branch(true), branch(false)), ("then", "else"));
+    }
+
+    #[test]
+    fn task_find_and_create_expose_their_revision_as_an_integer() {
+        for step in [
+            json!({"id": "found", "task": {"find": {"category": "'c'"}}}),
+            json!({"id": "created", "task": {"create": {}}}),
+        ] {
+            let schema::Type::Object(fields) =
+                result_type(&step, &serde_json::Map::new()).expect("task result is an object")
+            else {
+                panic!("task result is typed as an object");
+            };
+            assert_eq!(fields["task_id"], schema::Type::Str);
+            assert_eq!(fields["revision"], schema::Type::Int);
+        }
     }
 
     #[test]

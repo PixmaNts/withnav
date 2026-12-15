@@ -460,9 +460,13 @@ fn execute(
         return update_step(step.get("task")?, &env, origin.persona);
     }
     let create = step.pointer("/task/create")?.as_object()?;
-    if create.get("assignee")? != "owner" {
-        return None;
-    }
+    let assignee = match create.get("assignee")?.as_str()? {
+        "owner" => Assignee::Owner,
+        other => match other.strip_prefix("persona:") {
+            Some(id) if !id.is_empty() => Assignee::Persona(id.to_owned()),
+            _ => return None,
+        },
+    };
     let title = match evaluate(create.get("title")?, &env)? {
         Value::String(title) if fits(&title, MAX_TITLE) => title.trim().to_owned(),
         _ => return None,
@@ -477,6 +481,10 @@ fn execute(
         .iter()
         .map(|(name, expression)| Some((name.clone(), evaluate(expression, &env)?)))
         .collect::<Option<Map<String, Value>>>()?;
+    // Outside text is a title or projected data computed from the triggering event; a literal,
+    // `now` or an earlier engine result is not outside text, whoever created the task is.
+    let external_text = reads_event(create.get("title")?)
+        || create.get("data")?.as_object()?.values().any(reads_event);
     let node = step.get("id")?.as_str()?;
     let task_id = format!("run:{}:{node}:{iteration}", origin.run_id);
     let creator = Creator::Workflow {
@@ -489,7 +497,7 @@ fn execute(
         kind: TaskKind::Task,
         category: category.trim().to_owned(),
         state: TaskState::Todo,
-        assignee: Assignee::Owner,
+        assignee,
         creator: creator.clone(),
         parent: None,
         required_rights: vec![],
@@ -514,11 +522,10 @@ fn execute(
             coordinator: COORDINATOR.into(),
             incident: None,
         },
-        // The title is computed from the event: outside text, whoever the creator is.
-        external_text: true,
+        external_text,
     };
     Some(StepDone {
-        result: json!({"task_id": task_id}),
+        result: json!({"task_id": task_id, "revision": 0}),
         outputs: Vec::new(),
         task: Some(task),
         task_update: None,
@@ -531,7 +538,7 @@ const MAX_TASK_RESULT: usize = 4000;
 /// The ids a find step's literal fields select, in id order. A field that is not text, or a state
 /// the domain does not have, makes the step unusable rather than empty: a typo must not read as
 /// "no such task".
-fn find_step(store: &Store, find: &Value, env: &eval::Env) -> Result<Vec<String>, String> {
+fn find_step(store: &Store, find: &Value, env: &eval::Env) -> Result<Vec<(String, u64)>, String> {
     let literal = |name: &str| match find.get(name) {
         None => Ok(None),
         Some(expression) => match evaluate(expression, env) {
@@ -609,6 +616,26 @@ fn condition(expression: &Value, env: &eval::Env) -> Result<bool, String> {
         Ok(_) => Err("the condition gave a value that is not a bool".into()),
         Err(error) => Err(format!("the condition failed: {}", error.message)),
     }
+}
+
+/// Whether `expression` reads the triggering event anywhere in its tree. An expression that
+/// fails to parse is treated as reading it: the evaluation that follows refuses the step anyway,
+/// and the conservative answer marks the text as outside.
+fn reads_event(expression: &Value) -> bool {
+    let Some(text) = expression.as_str() else {
+        return true;
+    };
+    syntax::parse(text, &syntax::Limits::default())
+        .map(|ast| reads_name(&ast, "event"))
+        .unwrap_or(true)
+}
+
+fn reads_name(expr: &syntax::Expr, name: &str) -> bool {
+    matches!(&expr.kind, syntax::Kind::Name(n) if n == name)
+        || expr
+            .children()
+            .into_iter()
+            .any(|child| reads_name(child, name))
 }
 
 /// An N0 expression's value as JSON, or `None` when it does not parse or evaluate.
@@ -1163,9 +1190,9 @@ async fn drive(
                     )
                     .await;
                 }
-                Some(task_id) if ids.len() == 1 => {
-                    Some(StepDone::result(json!({"task_id": task_id})))
-                }
+                Some((task_id, revision)) if ids.len() == 1 => Some(StepDone::result(
+                    json!({"task_id": task_id, "revision": revision}),
+                )),
                 Some(_) => {
                     // Several candidates are never narrowed: the definition asked for one task
                     // and a read may not pick. The list goes with the name for the owner.
@@ -1183,7 +1210,7 @@ async fn drive(
                         started,
                         clock,
                         "task_ambiguous",
-                        json!({"candidates": ids.iter().take(10).collect::<Vec<_>>(), "matches": ids.len()}),
+                        json!({"candidates": ids.iter().map(|(id, _)| id).take(10).collect::<Vec<_>>(), "matches": ids.len()}),
                     )
                     .await;
                 }

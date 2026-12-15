@@ -8,9 +8,8 @@
 //! `tool` step names an MCP tool its persona may call now, as the host describes it; the card
 //! lists each as an added right `mcp:<server>/<tool>`, and approving it grants exactly those
 //! calls to that version. A workflow
-//! reads the event only from an approved synthetic kind's payload schema, and a `task` step, at
-//! any depth in an `if` step's arms, is accepted only in a workflow subscribed to exactly one such
-//! kind: empty `inputs` never means "read any event".
+//! reads the event only from an approved synthetic kind's payload schema: a `task` step is
+//! accepted on any trigger once none of its expressions reads `event` without a schema.
 #![allow(clippy::disallowed_macros)]
 
 use std::sync::Arc;
@@ -253,14 +252,14 @@ fn validate(
         .collect()
 }
 
-/// The checks the validator cannot make: the linked persona is one the host runs, and a
-/// workflow that creates tasks is subscribed to exactly one approved synthetic kind.
-/// The longest a workflow may wait for its clock instant: a year.
+/// The checks the validator cannot make: the linked persona is one the host runs, a task's
+/// literal assignee names the owner or a persona this host serves, an agent or transform step
+/// has a runnable host port. The longest a workflow may wait for its clock instant: a year.
 const MAX_CLOCK_WAIT_MS: i64 = 366 * 24 * 60 * 60 * 1_000;
 
 fn engine_checks(
     value: &Value,
-    catalogue: &Catalogue,
+    _catalogue: &Catalogue,
     host: &Host,
     now_ms: i64,
 ) -> Vec<Diagnostic> {
@@ -294,24 +293,32 @@ fn engine_checks(
             ),
         ));
     }
-    // A task step nested in a branch creates tasks as much as a top-level one.
-    let creates_tasks = blocks::all(&value["steps"])
-        .into_iter()
-        .any(|step| step.get("task").is_some());
-    let subscribed: Vec<&str> = value["subscribe"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s["event"].as_str())
-        .collect();
-    let synthetic =
-        matches!(subscribed[..], [kind] if catalogue.event_schemas.iter().any(|(k, _)| k == kind));
-    if creates_tasks && !synthetic {
-        errors.push(diagnostic(
-            "unsupported_task_source",
-            "/subscribe",
-            "a workflow with a task step subscribes to exactly one approved server-built kind (owner.note@1, or demo.invoice@1 in a demo home)",
-        ));
+    // A task step names its assignee literally: `owner`, or a persona this host serves as
+    // `persona:<id>`. The creator is still the workflow's own persona recorded by the driver,
+    // never taken from the definition. This check runs at proposal and again at approval.
+    for step in blocks::all(&value["steps"]) {
+        let Some(assignee) = step
+            .pointer("/task/create/assignee")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let known = match assignee.strip_prefix("persona:") {
+            Some(id) => personas.iter().any(|persona| persona == id),
+            None => assignee == "owner",
+        };
+        if !known {
+            let id = step["id"].as_str().unwrap_or_default();
+            errors.push(Diagnostic {
+                code: "unknown_assignee".into(),
+                path: "/steps".into(),
+                step_id: Some(id.to_owned()),
+                message: format!(
+                    "task step {id:?} assigns to {assignee:?}; expected \"owner\" or \"persona:<id>\" with one of {}",
+                    personas.join(", ")
+                ),
+            });
+        }
     }
     // An agent step runs the workflow's own persona: one this host serves now.
     let runs_agent = blocks::all(&value["steps"])

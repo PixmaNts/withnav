@@ -675,6 +675,8 @@ async fn a_binding_is_checked_at_proposal_and_again_at_approval() {
     creates["steps"] = json!([{"id": "again", "task": {"create": {
         "assignee": "owner", "title": "'loop'", "category": "loop",
         "data": {"reference": "'r'"}}}}]);
+    let mut creates_reading = creates.clone();
+    creates_reading["steps"][0]["task"]["create"]["title"] = json!("event.payload.title");
     let mut beside = done_workflow("beside", &task, 1);
     beside["subscribe"] = json!([
         {"event": "kanban.owner_done@1", "task_id": task, "revision": 1},
@@ -700,7 +702,7 @@ async fn a_binding_is_checked_at_proposal_and_again_at_approval() {
             done_workflow("control", "task\u{7}", 0),
             "invalid_task_binding",
         ),
-        (creates, "unsupported_task_source"),
+        (creates_reading, "event_schema_unavailable"),
         (beside, "task_binding_not_alone"),
         (on_note, "unexpected_task"),
         (bare, "invalid_task_binding"),
@@ -728,4 +730,12 @@ async fn a_binding_is_checked_at_proposal_and_again_at_approval() {
         0
     );
     assert_eq!(kanban_events(&engine), 0);
+    // A literal task step on a payload-less trigger is accepted: no expression reads the event.
+    assert!(matches!(
+        engine
+            .propose_workflow(serde_json::to_vec(&creates).unwrap())
+            .await
+            .unwrap(),
+        Proposal::Proposed { .. }
+    ));
 }

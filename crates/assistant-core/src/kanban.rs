@@ -119,11 +119,13 @@ pub fn may_create(
     match creator {
         Creator::Owner => initial == TaskState::Todo,
         Creator::Persona(_) => initial == TaskState::Todo && *assignee != Assignee::Unassigned,
-        Creator::Workflow { linked_persona } => {
+        Creator::Workflow { .. } => {
             matches!(initial, TaskState::Todo | TaskState::Waiting)
                 && match assignee {
                     Assignee::Owner | Assignee::Unassigned => true,
-                    Assignee::Persona(id) => id == linked_persona,
+                    // The host's proposal check restricts the literal to a persona this home
+                    // serves; the domain only refuses an empty persona id.
+                    Assignee::Persona(id) => !id.is_empty(),
                 }
         }
         Creator::Watchdog | Creator::EffectRecovery | Creator::WorkflowFailure => {
@@ -218,9 +220,16 @@ mod tests {
             TaskState::Waiting,
             "coord"
         ));
-        assert!(!may_create(
+        assert!(may_create(
             &wf,
             &Assignee::Persona("other".into()),
+            TaskKind::Task,
+            TaskState::Todo,
+            "coord"
+        ));
+        assert!(!may_create(
+            &wf,
+            &Assignee::Persona(String::new()),
             TaskKind::Task,
             TaskState::Todo,
             "coord"

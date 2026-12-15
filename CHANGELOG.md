@@ -13,8 +13,18 @@ requests land in `develop`.
   each refusal proven by a test. Computation, memory and reply ceilings are enforced by
   `setrlimit`, Monty's allocator ceiling and a parent wall deadline that kills and reaps the child,
   so a loop, a crash or a flooded pipe never reaches the caller. The language is Monty's subset,
-  not Python. Not yet wired to any workflow step, and there is no OS namespace isolation; the
-  crate's README and ADR 0021 state both limits plainly.
+  not Python, and there is no OS namespace isolation; the crate's README and ADR 0021 state both
+  limits plainly.
+
+- The `transform` step runs a bounded N1 program in the supervised worker, one process per run:
+  a `program` whose final expression is the result, `arguments` projecting selected data into the
+  worker's `source` (dates and datetimes as ISO-8601 text), a closed `result` of primitive typed
+  fields later steps read, and optional `limits`. The host reaches the worker through a
+  `TransformRunner` port (`assistant` implements it with the worker's supervisor), a missing
+  worker is refused at proposal, the result is checked strictly before any checkpoint, and every
+  failure — a raised program, a breached limit, a crashed worker, an out-of-shape result — ends
+  the run with a stable code visible on the run's path, never by an in-process fallback. See ADR
+  0022.
 
 ### Changed
 

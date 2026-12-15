@@ -6,9 +6,10 @@ writes one JSON reply on stdout. The crate also holds the supervisor that spawns
 it, bounds how long it may run and how many bytes it may produce, kills it on a
 breach, and always reaps it.
 
-**State: a bench, not a feature.** Nothing in the engine or the workflow editor
-calls this crate yet. Wiring it to a workflow needs the follow-up tranche, after a
-review of what this bench proves.
+**State: wired through the host.** The engine's `transform` step reaches this crate through the
+host's `TransformRunner` port (`crates/assistant/src/n1.rs` builds this crate's `Supervisor`); the
+engine itself never links it, so Monty never runs in the engine's process. This crate stays the
+worker binary plus the supervisor: one process per run, no pool, no in-process fallback.
 
 ## The contract
 

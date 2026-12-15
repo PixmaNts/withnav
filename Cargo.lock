@@ -195,6 +195,7 @@ dependencies = [
  "assistant-api",
  "assistant-core",
  "assistant-engine",
+ "assistant-n1-worker",
  "axum",
  "clap",
  "directories",

@@ -369,6 +369,9 @@ impl PersonaHost {
         engine.set_models(crate::decision_models::HostModels::new(
             dirs.config_dir.clone(),
         ));
+        // The N1 worker sits next to the `assistant` executable; `available` refuses a transform
+        // workflow until it is there. No in-process fallback is ever installed.
+        engine.set_transform_runner(std::sync::Arc::new(crate::n1::HostTransform::next_to_exe()));
         // No session runs yet: each service starts with its persona's remembered facts.
         let live = core.live.current();
         for (persona, service) in &core.services {

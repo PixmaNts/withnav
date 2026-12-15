@@ -33,6 +33,7 @@ pub mod mailbox;
 pub mod memory_tool;
 pub mod mission_tools;
 pub mod missions;
+pub mod n1;
 pub mod note_runs;
 pub mod pairing;
 pub(crate) mod persona_agents;

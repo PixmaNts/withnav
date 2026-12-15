@@ -548,3 +548,67 @@ async fn a_startup_drain_recovers_a_run_once_its_claim_expires() {
     );
     assert!(tools.items().is_empty(), "no call was sent");
 }
+
+// Given a tool workflow active at version 1 with a queued run pinned to that version
+// When the workflow is modified and version 2 becomes active before the queued run starts
+// Then the old run still calls its granted tool and finishes on version 1, while the workflow
+//  's active version is 2
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modification() {
+    let (_dir, clock, engine) = fresh();
+    let tools = with_tools(&engine);
+    let Proposal::Proposed { card, .. } = engine
+        .propose_workflow(serde_json::to_vec(&stock_workflow("stock")).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the tool workflow is refused");
+    };
+    engine
+        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .await
+        .unwrap();
+    let bytes =
+        crate::notes::event("stock", "before", "lampe", None, "2026-12-09T09:00:00Z").unwrap();
+    engine
+        .store
+        .admit_owner_note(
+            ParsedEvent::parse(&bytes).unwrap(),
+            "stock".into(),
+            Arc::new(clock.clone()),
+        )
+        .await
+        .unwrap();
+    let mut modified = stock_workflow("stock");
+    modified["mode"] = json!("queued");
+    let Proposal::Proposed { card, .. } = engine
+        .propose_workflow(serde_json::to_vec(&modified).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the modification is refused");
+    };
+    engine
+        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    let old = engine
+        .runs(&RunQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|run| run.definition_version == Some(1))
+        .expect("the queued run pinned to version 1 exists");
+    assert_eq!(old.state, "succeeded");
+    assert_eq!(*tools.sent.lock().unwrap(), 1);
+    assert_eq!(
+        engine
+            .workflow("stock")
+            .unwrap()
+            .unwrap()
+            .item
+            .active_version,
+        Some(2)
+    );
+}

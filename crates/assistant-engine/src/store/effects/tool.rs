@@ -104,7 +104,9 @@ impl Store {
             }
             let pinned: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM run r JOIN workflow w ON w.id=r.workflow_id
-                   WHERE r.id=?1 AND w.state='enabled' AND w.active_version=r.definition_version)",
+                   WHERE r.id=?1 AND w.state='enabled'
+                   AND EXISTS(SELECT 1 FROM definition_version v WHERE v.target_kind='workflow'
+                     AND v.target_id=w.id AND v.version=r.definition_version))",
                 [run],
                 |r| r.get(0),
             )?;

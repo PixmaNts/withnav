@@ -62,7 +62,7 @@ describe("a change card asking for MCP calls", () => {
     ["an extra call", cardWith([...RIGHTS, "mcp:fixture/zap"]), "ne correspondent pas"],
     ["unsorted rights", cardWith([...RIGHTS].reverse()), "ne correspondent pas"],
     ["a duplicate right", cardWith([RIGHTS[0], ...RIGHTS]), "ne correspondent pas"],
-    ["a removed right", cardWith(RIGHTS, { removed: ["mcp:fixture/old"] }), "retire des droits"],
+    ["a removed right without a base modification", cardWith(RIGHTS, { removed: ["mcp:fixture/old"] }), "ne correspondent pas"],
     ["a bound request asking otherwise", cardWith(RIGHTS, { request: ["mcp:fixture/lookup"] }), "demande liée"],
     ["a malformed tool step", cardWith(RIGHTS, { definition: { ...definition, steps: [{ id: "x", tool: { server: "Bad/Server", name: "lookup", result: {} } }] } }), "mal formé"],
     ["rights without a tool step", cardWith(["mcp:fixture/lookup"], { definition: { ...definition, steps: [] } }), "ne correspondent pas"],
@@ -74,7 +74,7 @@ describe("a change card asking for MCP calls", () => {
     expect(activatable(card)).toBe(false)
   })
 
-  it("never activates an existing workflow's change or one without a full binding", () => {
+  it("never activates a modification without its base or a card without a full binding", () => {
     const card = cardWith(RIGHTS)
     expect(activatable({ ...card, change: { ...card.change!, base_version: 1 } })).toBe(false)
     expect(activatable({ ...card, binding: "short" })).toBe(false)

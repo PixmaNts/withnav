@@ -168,17 +168,180 @@ fn an_invalid_proposal_stores_nothing() {
         assert!(found.iter().any(|(c, _)| c == code), "{code}: {found:?}");
     }
     assert_eq!(home.rows(), [0, 0, 0, 0, 0]);
-    // An existing workflow: the dedicated diagnostic, not a conflicting snapshot.
+    // An existing workflow row without a usable active version cannot be modified.
     home.rt.block_on(home.engine.store.execute_batch_for_test(
-        "INSERT INTO definition_version VALUES ('workflow','taken',1,'h','{}');
-         INSERT INTO workflow(id,mode,state,active_version) VALUES ('taken','parallel','enabled',1);"
+        "INSERT INTO workflow(id,mode,state,active_version) VALUES ('broken','parallel','enabled',NULL);"
             .into(),
     ));
     assert_eq!(
-        codes(home.propose(bytes(&definition("taken", "true")))),
+        codes(home.propose(bytes(&definition("broken", "dates.hour(now) < 12")))),
         [("modification_unsupported".to_owned(), "/id".to_owned())]
     );
-    assert_eq!(home.rows(), [1, 0, 0, 1, 0]);
+    assert_eq!(home.rows(), [0, 0, 0, 1, 0]);
+}
+
+// Given a workflow activated at version 1
+// When a changed definition with the same id is proposed
+// Then version 2 is proposed on base 1, its request binds the base hash, the card names version 2
+//   and base version 1, and approval moves the active version, persona and mode, keeping one
+//   subscription set and both versions stored
+#[test]
+fn a_modification_is_based_on_the_active_version_and_replaces_it_on_approval() {
+    let home = home();
+    let (card1, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.answer(&card1, "approve");
+    let workflow = home.engine.workflow("matin").unwrap().unwrap();
+    assert_eq!(workflow.item.active_version, Some(1));
+    let base_hash = workflow.definition_hash.clone().unwrap();
+
+    let mut modified = definition("matin", "dates.hour(now) < 11");
+    modified["persona"] = json!("coordinator");
+    modified["mode"] = json!("queued");
+    let (card2, version, reused) = home.proposed(bytes(&modified));
+    assert_eq!((version, reused), (2, false));
+    let change = card2.change.as_ref().expect("a rendered change");
+    assert_eq!(
+        (
+            change.target_id.as_str(),
+            change.version,
+            change.base_version
+        ),
+        ("matin", 2, Some(1))
+    );
+    assert!(
+        change.sentence.contains("dates.hour(now) < 11"),
+        "{}",
+        change.sentence
+    );
+    assert_eq!(
+        card2.request["base_hash"],
+        json!(base_hash),
+        "the request binds the active base hash"
+    );
+    let CardAnswered::Answered(approved) = home.answer(&card2, "approve") else {
+        panic!("not approved");
+    };
+    assert_eq!(approved.state, "approved");
+    let workflow = home.engine.workflow("matin").unwrap().unwrap();
+    assert_eq!(
+        (
+            workflow.item.active_version,
+            workflow.item.persona.as_deref(),
+            workflow.item.mode.as_str(),
+            workflow.item.state.as_str()
+        ),
+        (Some(2), Some("coordinator"), "queued", "enabled")
+    );
+    assert_eq!(workflow.item.subscriptions.len(), 1);
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM definition_version WHERE target_kind='workflow' AND target_id='matin'"),
+        2
+    );
+    assert_eq!(
+        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM subscription WHERE workflow_id='matin'"),
+        1
+    );
+    // Approving again does nothing; the old version remains readable.
+    assert!(matches!(
+        home.answer(&card2, "approve"),
+        CardAnswered::NotPending(_)
+    ));
+}
+
+// Given an active version 1 and a pending modification based on it
+// When another version becomes active before the owner answers
+// Then the stale card is withdrawn as stale_base, nothing is applied and the workflow stays at 2
+#[test]
+fn a_moved_workflow_base_withdraws_a_modification_card() {
+    let home = home();
+    let (card1, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.answer(&card1, "approve");
+    let (pending, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 11")));
+    home.rt.block_on(
+        home.engine.store.execute_batch_for_test(
+            "INSERT INTO definition_version VALUES ('workflow','matin',3,'h3','{}');
+         UPDATE workflow SET active_version=3 WHERE id='matin';"
+                .into(),
+        ),
+    );
+    let CardAnswered::StaleBase(after) = home.answer(&pending, "approve") else {
+        panic!("not stale");
+    };
+    assert_eq!(after.state, "withdrawn");
+    assert_eq!(after.withdrawal.as_deref(), Some("stale_base"));
+    assert!(!home.applied(&pending.id));
+    assert_eq!(
+        home.count("SELECT CAST(active_version AS TEXT) FROM workflow WHERE id='matin'"),
+        3
+    );
+}
+
+// Given an active workflow and a proposed modification refused by the owner
+// Then the workflow stays at its active version and its subscriptions are untouched
+#[test]
+fn a_refused_modification_changes_nothing() {
+    let home = home();
+    let (card1, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.answer(&card1, "approve");
+    let (card2, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 11")));
+    let CardAnswered::Answered(refused) = home.answer(&card2, "refuse") else {
+        panic!("not answered");
+    };
+    assert_eq!(refused.state, "refused");
+    let workflow = home.engine.workflow("matin").unwrap().unwrap();
+    assert_eq!(workflow.item.active_version, Some(1));
+    assert_eq!(workflow.item.subscriptions.len(), 1);
+}
+
+// Given an active workflow whose version calls an MCP tool, and a modification removing that call
+// When the modification is proposed and approved
+// Then the card asks to remove the tool's right and the version activates without it
+#[test]
+fn a_modification_lists_the_tools_it_removes_from_the_base() {
+    let home = home();
+    let base = json!({
+        "lang": 1, "kind": "workflow", "id": "outil", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "demo.reading@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"morning": {"type": "boolean"}},
+        "steps": [
+            {"id": "call", "tool": {"server": "s", "name": "t", "arguments": {}, "result": {"ok": {"type": "boolean"}}}},
+            {"id": "morning_check", "output": {"morning": "True"}}
+        ]
+    });
+    let canonical = assistant_core::canonical::encode(&base).unwrap();
+    let stored = String::from_utf8(canonical.bytes.clone()).unwrap();
+    let hash = canonical
+        .sha256
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    home.rt.block_on(home.engine.store.execute_batch_for_test(format!(
+        "INSERT INTO definition_version VALUES ('workflow','outil',1,'{hash}','{{}}');
+         INSERT INTO persona(id,state) VALUES ('budget','enabled');
+         INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('outil','budget','parallel','enabled',1);
+         INSERT INTO subscription(workflow_id,kind,kind_version) VALUES ('outil','demo.reading',1);
+         UPDATE definition_version SET definition='{stored}' WHERE target_id='outil' AND version=1;"
+    )));
+    let value = definition("outil", "dates.hour(now) < 12");
+    let (card, version, _) = home.proposed(bytes(&value));
+    assert_eq!(version, 2);
+    assert_eq!(
+        card.change.as_ref().unwrap().rights_delta,
+        json!({"added": [], "removed": ["mcp:s/t"]})
+    );
+    let CardAnswered::Answered(_) = home.answer(&card, "approve") else {
+        panic!("not approved");
+    };
+    assert_eq!(
+        home.engine
+            .workflow("outil")
+            .unwrap()
+            .unwrap()
+            .item
+            .active_version,
+        Some(2)
+    );
 }
 
 // Given an empty home

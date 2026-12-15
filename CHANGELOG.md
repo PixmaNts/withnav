@@ -8,6 +8,13 @@ requests land in `develop`.
 
 ### Added
 
+- Existing workflows can be modified: proposing a definition with an existing id creates the
+  next version based on its active version, the card shows a line diff from the active version
+  and the MCP rights added or removed, and approval replaces the active version, persona, mode
+  and subscriptions atomically while runs pinned to the old version finish on it. A moved base
+  withdraws the card as stale, and the Coordinator's single-workflow read includes the active
+  definition to edit. See ADR 0024.
+
 - Task steps run on every trigger, not only event kinds with a payload schema: a literal task or a
   task built from earlier results can be created on a clock, schedule, webhook or owner-done
   trigger, while reading `event` without a schema stays refused. `find` and `create` expose the

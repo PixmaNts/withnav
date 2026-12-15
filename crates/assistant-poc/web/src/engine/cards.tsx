@@ -51,6 +51,55 @@ function Additions({ text }: { text: string }) {
   )
 }
 
+export type DefinitionDiffLine = { kind: "same" | "add" | "remove"; text: string }
+
+/** A readable line diff: common prefix and suffix stay context, the middle is compared by LCS when small enough. */
+export function definitionDiff(before: string, after: string): DefinitionDiffLine[] {
+  const a = before.split("\n"), b = after.split("\n")
+  let prefix = 0
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++
+  let suffix = 0
+  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++
+  const head = a.slice(0, prefix).map((text): DefinitionDiffLine => ({ kind: "same", text }))
+  const tail = a.slice(a.length - suffix).map((text): DefinitionDiffLine => ({ kind: "same", text }))
+  const left = a.slice(prefix, a.length - suffix), right = b.slice(prefix, b.length - suffix)
+  const middle: DefinitionDiffLine[] = []
+  if (left.length === 0) middle.push(...right.map((text): DefinitionDiffLine => ({ kind: "add", text })))
+  else if (right.length === 0) middle.push(...left.map((text): DefinitionDiffLine => ({ kind: "remove", text })))
+  else if (left.length * right.length > 400_000) {
+    middle.push(...left.map((text): DefinitionDiffLine => ({ kind: "remove", text })))
+    middle.push(...right.map((text): DefinitionDiffLine => ({ kind: "add", text })))
+  } else {
+    const width = right.length + 1
+    const lcs = new Int32Array((left.length + 1) * width)
+    for (let i = left.length - 1; i >= 0; i--)
+      for (let j = right.length - 1; j >= 0; j--)
+        lcs[i * width + j] = left[i] === right[j] ? 1 + lcs[(i + 1) * width + j + 1] : Math.max(lcs[(i + 1) * width + j], lcs[i * width + j + 1])
+    let i = 0, j = 0
+    while (i < left.length && j < right.length) {
+      if (left[i] === right[j]) { middle.push({ kind: "same", text: left[i] }); i++; j++ }
+      else if (lcs[(i + 1) * width + j] >= lcs[i * width + j + 1]) { middle.push({ kind: "remove", text: left[i] }); i++ }
+      else { middle.push({ kind: "add", text: right[j] }); j++ }
+    }
+    while (i < left.length) middle.push({ kind: "remove", text: left[i++] })
+    while (j < right.length) middle.push({ kind: "add", text: right[j++] })
+  }
+  return [...head, ...middle, ...tail]
+}
+
+function DefinitionDiff({ before, after, baseVersion }: { before: string; after: string; baseVersion?: number }) {
+  return (
+    <pre aria-label="Modification proposée (différences)" className="m-0 max-h-80 overflow-auto rounded-lg border bg-background p-3 font-mono text-meta leading-snug">
+      {baseVersion !== undefined && <span className="mb-1 block text-muted-foreground">{`Version actuelle v${baseVersion} → version proposée`}</span>}
+      {definitionDiff(before, after).map((line, i) => (
+        <span key={i} data-diff={line.kind} className={cn("block [overflow-wrap:anywhere] whitespace-pre-wrap", line.kind === "add" ? "text-ok" : line.kind === "remove" ? "text-destructive" : "text-muted-foreground")}>
+          {line.kind === "add" ? "+ " : line.kind === "remove" ? "- " : "  "}{line.text}
+        </span>
+      ))}
+    </pre>
+  )
+}
+
 function rightsFr(c: NonNullable<EngineCard["change"]>) {
   if (!c.rights_delta) return "inconnus"
   const { added, removed } = c.rights_delta
@@ -314,6 +363,7 @@ function ToolRequest({ card }: { card: EngineCard }) {
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {check.calls.map((call) => <li key={call.step} data-mcp-call={mcpRight(call)} className="border-t pt-2 first:border-t-0 first:pt-0"><McpCallFacts call={call} /></li>)}
       </ul>
+      {check.removed.length > 0 && <p data-rights-removed className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Retire : {check.removed.join(", ")}</p>}
       <p className="m-0 text-meta text-muted-foreground">{TOOL_LIMITS}</p>
     </section>
   )
@@ -331,13 +381,17 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
     <article aria-label="Carte à décider" data-card-id={card.id} className="flex flex-col gap-2 rounded-xl border border-foreground/15 bg-card p-4 shadow-xs">
       <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
         <Pill tone="accent">{card.subject.kind === "change" ? "Changement à approuver" : "Étape à confirmer"}</Pill>
-        {change && <Pill>nouveau workflow {change.target_id} · version {change.version}</Pill>}
+        {change && (change.base_version !== undefined
+          ? <Pill>modification de {change.target_id} · version {change.version} (remplace la version {change.base_version})</Pill>
+          : <Pill>nouveau workflow {change.target_id} · version {change.version}</Pill>)}
         {card.urgent && <Pill tone="bad">Urgent</Pill>}
       </div>
       {change ? (
         <>
           <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{change.sentence}</p>
-          <Additions text={change.definition} />
+          {change.base_version !== undefined && change.base_definition !== undefined
+            ? <DefinitionDiff before={change.base_definition} after={change.definition} baseVersion={change.base_version} />
+            : <Additions text={change.definition} />}
           <p className="m-0">Droits demandés : {rightsFr(change)}</p>
           <ClockRequest card={card} />
           <CronRequest card={card} />

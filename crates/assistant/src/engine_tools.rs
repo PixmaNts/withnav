@@ -148,7 +148,7 @@ impl Kind {
                 })),
             ),
             Self::WorkflowsRead => (
-                "Read the engine's workflows, newest first, each with the sentence of its active version, or one workflow with `id` (its graph and declared outputs).",
+                "Read the engine's workflows, newest first, each with the sentence of its active version, or one workflow with `id` (its graph, declared outputs and, for a modification, the active `definition` JSON object to edit and propose again under the same id).",
                 page(json!({})),
             ),
             Self::RunsRead => (
@@ -180,7 +180,7 @@ impl Kind {
                 }),
             ),
             Self::WorkflowPropose => (
-                "Propose a NEW workflow to the owner. The engine validates the definition, stores it as a numbered version and puts a card in the owner's Today screen (Aujourd'hui); nothing runs and nothing is active until the owner presses Activer on that card. Use it only when the owner asks for a workflow, after loading the workflow-authoring skill. The result names the pending card (its first eight binding digits, the version and the sentence); tell the owner to review and activate it in Aujourd'hui, and never say the workflow is active before workflows_read lists it. A refusal lists each problem with its code, path and step id: fix them and propose again.",
+                "Propose a new workflow, or a new version of an existing one when the definition keeps its `id`, to the owner. The engine validates the definition, stores it as a numbered version and puts a card in the owner's Today screen (Aujourd'hui) showing the definition and, for a modification, the diff from the active version and the rights added or removed; nothing runs and nothing changes until the owner presses Activer on that card. A modification is based on the active version: if that version moves before the owner answers, the card is withdrawn as stale and nothing is applied. For a modification, read the workflow with `workflows_read {id}` to get its active `definition`, then propose the whole modified definition with the same id; existing runs pinned to the old version finish on it, new events use the new version. Use it only when the owner asks for a workflow, after loading the workflow-authoring skill. The result names the pending card (its first eight binding digits, the version and the sentence); tell the owner to review and activate it in Aujourd'hui, and never say the workflow is active or changed before workflows_read shows the active version. A refusal lists each problem with its code, path and step id: fix them and propose again.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -274,14 +274,18 @@ impl Tool for EngineTool {
                     .await
                 }
                 Kind::WorkflowsRead => {
-                    read::<WorkflowQuery, _, _, _, _>(
-                        &self.engine,
-                        args,
-                        |e, q| e.workflows(q),
-                        |e, id| e.workflow(id),
-                        Shape::default(),
-                    )
-                    .await
+                    if args.get("id").is_some() {
+                        self.read_workflow(args).await
+                    } else {
+                        read::<WorkflowQuery, _, _, _, _>(
+                            &self.engine,
+                            args,
+                            |e, q| e.workflows(q),
+                            |e, id| e.workflow(id),
+                            Shape::default(),
+                        )
+                        .await
+                    }
                 }
                 Kind::RunsRead => {
                     read::<RunQuery, _, _, _, _>(
@@ -327,6 +331,57 @@ impl Tool for EngineTool {
 }
 
 impl EngineTool {
+    /// One workflow with its active definition, so the Coordinator can propose a modification
+    /// under the same id with the full current content in hand.
+    async fn read_workflow(&self, args: Value) -> Result<Value, Refusal> {
+        let object = match args {
+            Value::Object(object) => object,
+            _ => return Err(Refusal::invalid("the arguments are one JSON object".into())),
+        };
+        if object.len() != 1 || !object.contains_key("id") {
+            return Err(Refusal::invalid("give id alone, without filters".into()));
+        }
+        let id = object["id"]
+            .as_str()
+            .ok_or_else(|| Refusal::invalid("id is a string".into()))?
+            .to_owned();
+        let engine = self.engine.clone();
+        let wanted = id.clone();
+        let read = tokio::task::spawn_blocking(move || -> Result<Option<Value>, EngineError> {
+            let Some(detail) = engine.workflow(&wanted)? else {
+                return Ok(None);
+            };
+            let mut body = serde_json::to_value(detail)
+                .map_err(|_| EngineError::Store("a workflow detail is not serializable".into()))?;
+            if let Some(version) = engine.workflow_definition(&wanted)? {
+                body["definition"] = version.definition;
+                body["definition_version"] = json!(version.version);
+            }
+            Ok(Some(body))
+        });
+        let body = match read.await {
+            Ok(Ok(Some(body))) => body,
+            Ok(Ok(None)) => {
+                return Err(Refusal {
+                    code: "not_found",
+                    message: format!("no record {id}"),
+                });
+            }
+            Ok(Err(error)) => return Err(failure(error)),
+            Err(_) => return Err(failure(EngineError::Store("the read stopped".into()))),
+        };
+        let size = body.to_string().len();
+        if size > MAX_BODY_BYTES {
+            return Err(Refusal {
+                code: "record_too_large",
+                message: format!(
+                    "this record takes {size} bytes, more than the {MAX_BODY_BYTES} a result may hold, so it cannot be read here; in a list, page past it with the cursor its refusal names"
+                ),
+            });
+        }
+        Ok(body)
+    }
+
     async fn create(&self, args: Value, now: SystemTime) -> Result<Value, Refusal> {
         let args: CreateArgs = serde_json::from_value(args)
             .map_err(|error| Refusal::invalid(format!("task_create: {error}")))?;

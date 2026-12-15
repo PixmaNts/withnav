@@ -43,6 +43,8 @@ export type CardChange = {
   affected_readers: string[]
   sentence: string
   definition: string
+  /** For a modification, the active version's definition the change would replace. */
+  base_definition?: string
 }
 export type EngineCard = {
   id: string
@@ -236,6 +238,7 @@ function change(v: unknown): CardChange | undefined {
     target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
     proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights,
     affected_readers: strings(v.affected_readers), sentence: str(v.sentence) ?? "", definition: v.definition,
+    base_definition: str(v.base_definition),
   }
 }
 
@@ -612,27 +615,37 @@ export const mcpRight = (call: Pick<McpCall, "server" | "name">) => `mcp:${call.
  * of its tool steps (`tools`), or `mismatch` with the reason. Anything but these exact `mcp:<server>/<tool>` rights,
  * in the engine's sorted and distinct form, the same in the bound request, is a mismatch the page cannot approve.
  */
-export type RightsCheck = { kind: "none" } | { kind: "tools"; persona: string; calls: McpCall[] } | { kind: "mismatch"; why: string }
+export type RightsCheck = { kind: "none" } | { kind: "tools"; persona: string; calls: McpCall[]; removed: string[] } | { kind: "mismatch"; why: string }
+const sortedRights = (calls: McpCall[]) => [...new Set(calls.map(mcpRight))].sort()
 export function rightsCheck(c: EngineCard): RightsCheck {
   const delta = c.change?.rights_delta
   if (!c.change || !delta) return { kind: "mismatch", why: "droits demandés inconnus" }
   const read = mcpCalls(c.change.definition)
   if (!read) return { kind: "mismatch", why: "la définition affichée est illisible ou un appel d’outil est mal formé" }
-  if (delta.removed.length) return { kind: "mismatch", why: `retire des droits (${delta.removed.join(", ")})` }
-  const strange = delta.added.filter((right) => !MCP_RIGHT.test(right))
+  const strange = [...delta.added, ...delta.removed].filter((right) => !MCP_RIGHT.test(right))
   if (strange.length) return { kind: "mismatch", why: `droit non reconnu : ${strange.join(", ")}` }
-  const expected = [...new Set(read.calls.map(mcpRight))].sort()
-  if (expected.length !== delta.added.length || expected.some((right, i) => right !== delta.added[i])) {
-    return { kind: "mismatch", why: `les droits (${delta.added.join(", ") || "aucun"}) ne correspondent pas aux appels de la définition (${expected.join(", ") || "aucun"})` }
+  const after = sortedRights(read.calls)
+  let before: string[] = []
+  if (c.change.base_version !== undefined) {
+    if (!c.change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie : les droits retirés ne peuvent pas être vérifiés" }
+    const previous = mcpCalls(c.change.base_definition)
+    if (!previous) return { kind: "mismatch", why: "la version précédente est illisible ou un appel d’outil y est mal formé" }
+    before = sortedRights(previous.calls)
   }
-  if (!expected.length) return { kind: "none" }
+  const expectedAdded = after.filter((right) => !before.includes(right))
+  const expectedRemoved = before.filter((right) => !after.includes(right))
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((value, i) => value === b[i])
+  if (!same(delta.added, expectedAdded) || !same(delta.removed, expectedRemoved)) {
+    return { kind: "mismatch", why: `les droits (ajout ${delta.added.join(", ") || "aucun"}, retrait ${delta.removed.join(", ") || "aucun"}) ne correspondent pas aux appels de la définition (${after.join(", ") || "aucun"}${c.change.base_version !== undefined ? ` ; version précédente ${before.join(", ") || "aucun"}` : ""})` }
+  }
+  if (!expectedAdded.length && !expectedRemoved.length) return { kind: "none" }
   // The binding hashes the request: it must ask for exactly what the card shows.
   const bound = isObject(c.request) && isObject(c.request.rights_delta) ? c.request.rights_delta : undefined
   if (!bound || JSON.stringify(bound.added) !== JSON.stringify(delta.added) || JSON.stringify(bound.removed) !== JSON.stringify(delta.removed)) {
     return { kind: "mismatch", why: "la demande liée à la carte ne porte pas les mêmes droits" }
   }
   if (!read.persona) return { kind: "mismatch", why: "le persona du workflow n’est pas indiqué" }
-  return { kind: "tools", persona: read.persona, calls: read.calls }
+  return { kind: "tools", persona: read.persona, calls: read.calls, removed: expectedRemoved }
 }
 
 /**
@@ -642,7 +655,7 @@ export function rightsCheck(c: EngineCard): RightsCheck {
  */
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
-  && c.change.base_version === undefined && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
+  && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
   && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
 
 /** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */

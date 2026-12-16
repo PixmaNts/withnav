@@ -93,7 +93,7 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
         .iter()
         .find(|model| model.alias == "omniroute/combo/claude-opus-5-5")
         .unwrap();
-    assert_eq!(opus.variants, ["high"]);
+    assert_eq!(opus.variants.keys().collect::<Vec<_>>(), ["high"]);
     assert_eq!(opus.api, "chat");
     assert_eq!(
         state

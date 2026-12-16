@@ -32,7 +32,8 @@ export type AdminModel = {
   max_output_tokens?: number
   supports_tools: boolean
   images?: boolean
-  variants: string[]
+  /** The effort variants this alias declares, verbatim: the form shows their names and sends the bodies back unchanged. */
+  variants: Record<string, Record<string, unknown>>
   default_variant?: string
   enabled: boolean
   provider_enabled: boolean
@@ -119,7 +120,7 @@ export type ModelDraft = {
 export type CatalogueDocument = {
   version: 1
   providers: Record<string, Omit<ProviderDraft, "id">>
-  models: Array<Omit<ModelDraft, "label"> & { label?: string }>
+  models: ModelDraft[]
 }
 
 export type AssignmentsDocument = {
@@ -153,7 +154,7 @@ function model(v: unknown): AdminModel | null {
     alias: o.alias, provider: str(o.provider) ?? "", model: str(o.model) ?? "", label: str(o.label),
     api: str(o.api) ?? "chat", context_window: num(o.context_window), max_input_tokens: num(o.max_input_tokens),
     max_output_tokens: num(o.max_output_tokens), supports_tools: o.supports_tools === true, images: typeof o.images === "boolean" ? o.images : undefined,
-    variants: strings(o.variants), default_variant: str(o.default_variant), enabled: o.enabled === true,
+    variants: objectValue(o.variants) as Record<string, Record<string, unknown>> | undefined ?? {}, default_variant: str(o.default_variant), enabled: o.enabled === true,
     provider_enabled: o.provider_enabled === true, used_by: strings(o.used_by),
   }
 }

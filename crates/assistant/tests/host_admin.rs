@@ -12,7 +12,7 @@ use assistant::admin::HostAdmin;
 use assistant::pairing::PairingStore;
 use assistant::personas::Roster;
 use assistant::web::{HostConfig, HostState, router};
-use assistant_engine::{AdminWrite, Engine};
+use assistant_engine::Engine;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
@@ -547,11 +547,11 @@ async fn a_catalogue_the_runtime_refuses_never_reaches_the_file() {
         .await;
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(std::fs::read(home.dirs().models_path()).unwrap(), before);
-    assert!(matches!(
+    assert_eq!(
         home.engine.admin_state().unwrap().revision,
-        revision
-    ));
-    assert_eq!(home.engine.admin_state().unwrap().revision, revision);
+        revision,
+        "a refused catalogue never advances the revision"
+    );
 }
 
 // Given two homes with their own files
@@ -601,5 +601,8 @@ async fn a_write_without_a_revision_is_malformed() {
         .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let write = home.engine.admin_state().unwrap();
-    assert!(write.models.len() >= 1);
+    assert!(
+        !write.models.is_empty(),
+        "the imported catalogue holds the file's models"
+    );
 }

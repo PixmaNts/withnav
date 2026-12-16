@@ -16,7 +16,7 @@ invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the 
 
 | Path | Holds |
 | --- | --- |
-| `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the `assistant` agent's model, the provider keys. The assistant's own, never WithNav's. |
+| `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; the assistant's own, never WithNav's. |
 | `config/assistant.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's two; `python` with `bash`), rewritten at each start. |
@@ -559,6 +559,44 @@ The owner's words reach a persona through the web host's conversations, and thro
 Telegram places when opted in (below: the private chat for the Coordinator, forum topics for their
 personas). The proof-of-concept loop's work.db message queue, its web Ask and its topic-per-ask
 Telegram routing were removed with it.
+
+## Administration
+
+The screen **Administration** (web app, owner only) configures the assistant without editing a file
+or restarting the service: provider connections, their keys, the models they serve, and which model
+each role runs on.
+
+- **One document, two files.** What the screen writes is stored in `engine.db`, under the settings
+  revision, and materialised into `config/models.json` and `config/config.json` — the files the
+  sessions already read. The database is the source of truth: an edit made by hand to one of those
+  files is reported on the screen (`files_in_sync: false`) and replaced by the next save, never
+  silently kept. The assistant's keys in `config.json` are replaced; every other key of that shared
+  file is written back untouched.
+- **First start adopts what exists.** A home configured by hand keeps every connection and every
+  alias: the first `serve` reads both files, converts them, and stores them as the first revision.
+  A file the runtime would refuse is not adopted, and is left exactly as it is.
+- **A connection is a base URL.** OmniRoute, OpenRouter, a local server: the base URL, an optional
+  fallback environment variable, extra headers, two timeouts, and — for OmniRoute — the catalogue
+  format that reports effort tiers. A model id is opaque, so `combo/claude-opus-5-5` through a proxy
+  is an ordinary id. Nothing is substituted automatically when a model is unavailable.
+- **Keys.** A key is entered once, written to the home's private `auth.json` (0600), and never
+  returned, logged or audited: the screen only reports whether a connection's credential comes from
+  that store, from an environment variable, or is missing. Replacing a key on a connection whose
+  base URL changed asks for an explicit confirmation, so a stored secret is never pointed at another
+  host by an edit alone.
+- **Roles and the decision model.** `default_agent`, `agents.<role>` and `layers.<layer>` are
+  assigned from the same screen, and only from models the catalogue enables. The `instinct` layer is
+  the typed decision model (`api: systemone`) and is never a conversation model; `reflex` is the
+  fill-in-the-middle one. A workflow keeps the decision model of its approved version, so changing
+  the layer does not alter existing workflows.
+- **Refusals are total.** A save sends the whole document with the revision it read. A moved
+  revision is a conflict with nothing written, a document that would break a role or a layer is
+  refused with a diagnostic at the field, and the host re-parses the materialised catalogue with the
+  runtime's own parser before either file is written.
+
+```
+assistant serve                 # adopts the files on the first start, then serves the screen
+```
 
 ## Telegram
 

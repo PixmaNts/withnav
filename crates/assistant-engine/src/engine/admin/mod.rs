@@ -651,9 +651,10 @@ fn models_of(
                 images: model.images,
                 variants: model
                     .variants
-                    .as_ref()
-                    .map(|variants| variants.keys().cloned().collect())
-                    .unwrap_or_default(),
+                    .iter()
+                    .flatten()
+                    .map(|(name, body)| (name.clone(), Value::Object(body.clone())))
+                    .collect(),
                 default_variant: model.default_variant.clone(),
                 enabled: model.enabled,
                 provider_enabled: catalogue

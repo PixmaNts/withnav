@@ -17,7 +17,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use assistant_api::admin::{AdminConnectionTest, CredentialState};
-use assistant_core::admin::{Assignments, CatalogFormat, Catalogue, Checked, Provider};
+use assistant_core::admin::{Assignments, CatalogFormat, Catalogue, Provider};
 use assistant_engine::ports::admin::{
     AdminEnvironment, AnnouncedModel, Materialised, PersonaModel, StoredDocuments,
 };
@@ -384,20 +384,17 @@ fn with_owned_keys(path: &Path, assignments: &Value) -> Value {
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    match assignments.as_object() {
-        Some(owned) => {
-            for key in OWNED_KEYS {
-                match owned.get(key) {
-                    Some(value) => {
-                        document.insert(key.to_owned(), value.clone());
-                    }
-                    None => {
-                        document.remove(key);
-                    }
+    if let Some(owned) = assignments.as_object() {
+        for key in OWNED_KEYS {
+            match owned.get(key) {
+                Some(value) => {
+                    document.insert(key.to_owned(), value.clone());
+                }
+                None => {
+                    document.remove(key);
                 }
             }
         }
-        None => {}
     }
     Value::Object(document)
 }

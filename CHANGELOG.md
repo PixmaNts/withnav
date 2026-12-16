@@ -8,6 +8,19 @@ requests land in `develop`.
 
 ### Added
 
+- Administration from the web app: a provider connection can be added, edited, disabled or removed
+  with its own base URL (OmniRoute, OpenRouter, a local server), an optional fallback environment
+  variable, extra headers and timeouts; its key is stored once in the home's private `auth.json` and
+  never returned; a model id is opaque, so a proxy's slashed ids are ordinary; and every role —
+  `default_agent`, `agents.<role>`, `layers.<layer>` including the typed decision model — is
+  assigned only from the models the catalogue enables. The catalogue and the assignments are stored
+  in `engine.db`, materialised into `config/models.json` and `config/config.json` after the
+  runtime's own parser accepts them, and adopted from those files on a home's first start, so a
+  hand-configured home keeps every customisation. A save names the revision it read: a moved
+  revision writes nothing, a document that would break a role or a layer is refused with its
+  diagnostic at the field, and a hand edit to either file is reported rather than silently kept.
+  See ADR 0027.
+
 - A workflow's versions can be read and an earlier one restored: `GET /api/v1/workflows/{id}/versions`
   lists every stored version (hash, base, active flag, sentence, state of the card that proposed
   it), and `POST /api/v1/workflows/{id}/rollback` proposes a stored version's content again as the

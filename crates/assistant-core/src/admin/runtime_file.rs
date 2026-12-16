@@ -15,7 +15,7 @@ use assistant_api::web::Diagnostic;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
-use super::catalogue::{Api, CatalogFormat, Catalogue, Model, Provider, ReasoningHistory};
+use super::catalogue::{Catalogue, Model, Provider};
 use super::{Checked, VERSION};
 
 fn diag(code: &'static str, path: String, message: impl Into<String>) -> Diagnostic {
@@ -202,6 +202,7 @@ fn sample_runtime_file() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::admin::catalogue::{Api, CatalogFormat, ReasoningHistory};
 
     #[test]
     fn the_runtimes_file_becomes_the_document() {

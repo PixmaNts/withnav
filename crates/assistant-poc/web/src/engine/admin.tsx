@@ -69,6 +69,8 @@ function modelDraftOf(model: AdminModel): ModelDraft {
     context_window: model.context_window, max_input_tokens: model.max_input_tokens,
     max_output_tokens: model.max_output_tokens, supports_tools: model.supports_tools,
     images: model.images, default_variant: model.default_variant, enabled: model.enabled,
+    // The form does not edit a variant's body, so it is carried through untouched.
+    variants: Object.keys(model.variants).length ? model.variants : undefined,
   }
 }
 
@@ -601,7 +603,12 @@ function ModelList({ models, providers, replace }: { models: ModelDraft[]; provi
               <Button size="sm" variant="ghost" aria-label={`Retirer ${alias}`} disabled={models.length <= 1}
                 onClick={() => replace(models.filter((_, at) => at !== index))}><TrashIcon aria-hidden /></Button>
             </div>
-            <p className="m-0 font-mono text-meta text-muted-foreground [overflow-wrap:anywhere]">{alias}</p>
+            <p className="m-0 font-mono text-meta text-muted-foreground [overflow-wrap:anywhere]">
+              {alias}
+              {model.variants && Object.keys(model.variants).length > 0 && (
+                <span data-variants className="ml-2 font-sans">variantes : {Object.keys(model.variants).join(", ")}</span>
+              )}
+            </p>
           </section>
         )
       })}

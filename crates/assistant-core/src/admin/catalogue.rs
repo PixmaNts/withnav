@@ -589,7 +589,11 @@ impl Catalogue {
                 let mut entry = Map::new();
                 entry.insert("provider".into(), Value::String(model.provider.clone()));
                 entry.insert("model".into(), Value::String(model.model.clone()));
-                entry.insert("api".into(), Value::String(model.api.as_str().to_owned()));
+                // Only what differs from the runtime's defaults is written, so a catalogue the owner
+                // never shaped by hand stays as short as the one they wrote.
+                if model.api != Api::Chat {
+                    entry.insert("api".into(), Value::String(model.api.as_str().to_owned()));
+                }
                 if let Some(window) = model.context_window {
                     entry.insert("context_window".into(), Value::from(window));
                 }
@@ -602,7 +606,9 @@ impl Catalogue {
                 if let Some(tokens) = model.max_output_tokens {
                     entry.insert("max_output_tokens".into(), Value::from(tokens));
                 }
-                entry.insert("supports_tools".into(), Value::Bool(model.supports_tools));
+                if model.supports_tools {
+                    entry.insert("supports_tools".into(), Value::Bool(true));
+                }
                 if let Some(parallel) = model.supports_parallel_tool_calls {
                     entry.insert("supports_parallel_tool_calls".into(), Value::Bool(parallel));
                 }

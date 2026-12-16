@@ -27,6 +27,16 @@ pub enum Checked<T> {
     Invalid(Vec<Diagnostic>),
 }
 
+impl<T> Checked<T> {
+    /// The document, when it was accepted; a refusal keeps its diagnostics.
+    pub fn accepted(self) -> Option<T> {
+        match self {
+            Self::Ok(document) => Some(document),
+            Self::Invalid(_) => None,
+        }
+    }
+}
+
 /// The `setting` key the catalogue document lives under.
 pub const CATALOGUE_KEY: &str = "admin.catalogue.v1";
 /// The `setting` key the assignments document lives under.

@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// What one connection's credential resolves to, never the credential.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -72,8 +73,9 @@ pub struct AdminModel {
     pub supports_tools: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
-    /// The variant names this alias declares.
-    pub variants: Vec<String>,
+    /// The effort variants this alias declares, verbatim: the screen shows their names and sends
+    /// them back unchanged, so a save never drops a body the form does not edit.
+    pub variants: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_variant: Option<String>,
     pub enabled: bool,

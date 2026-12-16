@@ -37,8 +37,8 @@ const STATE = {
     { id: "omniroute", label: "OmniRoute du homelab", base_url: "https://omniroute.example/v1", api_key_env: "ASSISTANT_OMNIROUTE_KEY", header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, catalog_format: "omniroute", enabled: true, credential: "stored", models: 1 },
   ],
   models: [
-    { alias: "omniroute/combo/deepseek-v4-flash", provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, supports_tools: true, variants: ["high"], default_variant: "high", enabled: true, provider_enabled: true, used_by: ["agents.assistant"] },
-    { alias: "omniroute/openrouter/typesafe/jev-1.14", provider: "omniroute", model: "openrouter/typesafe/jev-1.14", api: "systemone", supports_tools: false, variants: [], enabled: true, provider_enabled: true, used_by: ["layers.instinct"] },
+    { alias: "omniroute/combo/deepseek-v4-flash", provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, supports_tools: true, variants: { high: { reasoning_effort: "high" } }, default_variant: "high", enabled: true, provider_enabled: true, used_by: ["agents.assistant"] },
+    { alias: "omniroute/openrouter/typesafe/jev-1.14", provider: "omniroute", model: "openrouter/typesafe/jev-1.14", api: "systemone", supports_tools: false, variants: {}, enabled: true, provider_enabled: true, used_by: ["layers.instinct"] },
   ],
   agents: [{ role: "assistant", model: "omniroute/combo/deepseek-v4-flash", variant: "high" }],
   layers: [{ role: "instinct", model: "omniroute/openrouter/typesafe/jev-1.14" }],
@@ -86,6 +86,8 @@ describe("the administration screen", () => {
     const document = (write.body as { catalogue: { providers: Record<string, { base_url: string }>; models: unknown[] } }).catalogue
     expect(document.providers.omniroute.base_url).toBe("https://omniroute.example/v1")
     expect(document.models).toHaveLength(2)
+    // The effort variants a form does not edit are sent back unchanged: a save never drops them.
+    expect((document.models as Array<{ variants?: Record<string, unknown> }>)[0].variants).toEqual({ high: { reasoning_effort: "high" } })
     expect(write.headers["x-assistant-request"]).toBe("1")
     expect(await screen.findByText(/Enregistré/)).toBeTruthy()
   })

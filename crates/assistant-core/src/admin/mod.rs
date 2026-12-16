@@ -13,6 +13,8 @@
 
 pub mod assignments;
 pub mod catalogue;
+pub mod runtime_assignments;
+pub mod runtime_file;
 
 use assistant_api::web::Diagnostic;
 

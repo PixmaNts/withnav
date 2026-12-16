@@ -91,10 +91,12 @@ impl Engine {
             None => Assignments::default(),
         };
         let environment = self.admin();
-        let files_in_sync = environment.as_deref().is_none_or(|environment| {
-            let documents = environment.read_documents().unwrap_or_default();
-            environment.documents_in_sync(&documents)
-        });
+        // A home holding no document yet has nothing the files could disagree with: the files are
+        // the runtime's own until the first accepted write replaces them.
+        let files_in_sync = stored.catalogue.is_none()
+            || environment.as_deref().is_none_or(|environment| {
+                environment.documents_match(&catalogue.materialised(), &assignments.materialised())
+            });
         let personas = environment
             .as_deref()
             .map(|environment| environment.persona_models())
@@ -236,11 +238,13 @@ impl Engine {
             return Ok(ImportOutcome::AlreadyHeld);
         }
         let documents = environment.read_documents().unwrap_or_default();
+        // The files are in the runtime's shape, not the document's: they are converted first, so a
+        // home configured by hand keeps every connection and every alias it already had.
         let catalogue = documents
             .catalogue
             .as_deref()
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .and_then(|document| match Catalogue::check(document) {
+            .and_then(|document| match Catalogue::from_runtime_file(document) {
                 Checked::Ok(catalogue) if catalogue.validate().is_empty() => Some(catalogue),
                 _ => None,
             });
@@ -253,7 +257,7 @@ impl Engine {
             .assignments
             .as_deref()
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .and_then(|document| match Assignments::check(document) {
+            .and_then(|document| match Assignments::from_runtime_file(document) {
                 Checked::Ok(assignments) if assignments.validate_against(&catalogue).is_empty() => {
                     Some(assignments)
                 }
@@ -478,7 +482,7 @@ impl Engine {
         if self.store.read_admin()?.revision != expected {
             return Ok(AdminWrite::Stale(Box::new(self.admin_state()?)));
         }
-        match environment.write_documents(&catalogue_document, &assignments_document) {
+        match environment.write_documents(&catalogue.materialised(), &assignments.materialised()) {
             Ok((_, _)) => {}
             Err(error) => return Ok(AdminWrite::Refused(vec![diagnostic("files", "", error)])),
         }
@@ -519,12 +523,8 @@ impl Engine {
             .assignments
             .and_then(|document| serde_json::from_value::<Assignments>(document).ok())
             .unwrap_or_default();
-        let catalogue = serde_json::to_value(&catalogue)
-            .map_err(|error| EngineError::Store(error.to_string()))?;
-        let assignments = serde_json::to_value(&assignments)
-            .map_err(|error| EngineError::Store(error.to_string()))?;
         environment
-            .write_documents(&catalogue, &assignments)
+            .write_documents(&catalogue.materialised(), &assignments.materialised())
             .map(|_| ())
             .map_err(EngineError::Store)
     }

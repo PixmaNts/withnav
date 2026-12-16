@@ -201,19 +201,22 @@ impl AdminEnvironment for HostAdmin {
         Ok((catalogue_outcome, settings_outcome))
     }
 
-    fn documents_in_sync(&self, documents: &StoredDocuments) -> bool {
-        // The database is the source of truth; a file that no longer parses, or that lost the keys
-        // this host wrote, reads as out of sync so the screen can say so instead of pretending.
-        let Some(bytes) = documents.catalogue.as_deref() else {
-            return true;
+    fn documents_match(&self, catalogue: &Value, assignments: &Value) -> bool {
+        // The database is the source of truth. A file that no longer holds exactly what the stored
+        // document materialises to reads as out of sync, so the screen says so instead of
+        // pretending, and the next accepted write overwrites that hand edit.
+        let same = |path: &Path, wanted: &Value| {
+            let Ok(bytes) = std::fs::read(path) else {
+                return false;
+            };
+            let wanted = serde_json::to_vec_pretty(wanted).unwrap_or_default();
+            bytes == wanted
         };
-        let Ok(document) = serde_json::from_slice::<Value>(bytes) else {
-            return false;
-        };
-        match Catalogue::check(document) {
-            Checked::Ok(catalogue) => self.resolved(&catalogue.materialised()).is_ok(),
-            Checked::Invalid(_) => false,
-        }
+        same(&self.models_path, catalogue)
+            && same(
+                &self.settings_path,
+                &with_owned_keys(&self.settings_path, assignments),
+            )
     }
 
     fn credential(&self, provider: &str, api_key_env: Option<&str>) -> CredentialState {
@@ -372,6 +375,31 @@ fn probe_catalogue(provider: &str, entry: &Provider) -> Value {
     let mut models = Map::new();
     models.insert(alias, model);
     serde_json::json!({ "providers": providers, "models": models })
+}
+
+/// `assignments` merged into the keys of `config.json` this assistant owns, leaving every other
+/// key of that shared file where it is: the bytes a materialisation would produce.
+fn with_owned_keys(path: &Path, assignments: &Value) -> Value {
+    let mut document: Map<String, Value> = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    match assignments.as_object() {
+        Some(owned) => {
+            for key in OWNED_KEYS {
+                match owned.get(key) {
+                    Some(value) => {
+                        document.insert(key.to_owned(), value.clone());
+                    }
+                    None => {
+                        document.remove(key);
+                    }
+                }
+            }
+        }
+        None => {}
+    }
+    Value::Object(document)
 }
 
 /// Write `bytes` to `path` when they differ, atomically and privately; `Unchanged` otherwise.

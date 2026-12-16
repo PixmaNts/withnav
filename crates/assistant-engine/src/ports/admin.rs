@@ -57,18 +57,20 @@ pub trait AdminEnvironment: Send + Sync {
     /// The files as they are now, or an error naming the path that could not be read.
     fn read_documents(&self) -> Result<StoredDocuments, String>;
 
-    /// Materialise both documents: `catalogue` into `models.json`, `assignments` into
-    /// `config.json`. The implementation re-parses the bytes with the runtime's own parser before
-    /// writing, so a document the runtime would refuse is never installed; the assistant-owned
-    /// keys of `config.json` are replaced and every other key is kept.
+    /// Materialise the runtime's shapes: `catalogue` as `models.json` reads it and `assignments`
+    /// as `config.json` reads it, both already materialised by the engine from the stored document.
+    /// The implementation re-parses the catalogue with the runtime's own parser before writing, so
+    /// a catalogue the runtime would refuse is never installed; the assistant-owned keys of
+    /// `config.json` are replaced and every other key of that file is kept.
     fn write_documents(
         &self,
         catalogue: &Value,
         assignments: &Value,
     ) -> Result<(Materialised, Materialised), String>;
 
-    /// Whether the files still hold what the stored document says.
-    fn documents_in_sync(&self, documents: &StoredDocuments) -> bool;
+    /// Whether the files still hold those exact bytes: `false` means someone edited them by hand,
+    /// and the next accepted write overwrites that edit.
+    fn documents_match(&self, catalogue: &Value, assignments: &Value) -> bool;
 
     /// Where `provider`'s credential comes from, following the runtime's own precedence.
     fn credential(&self, provider: &str, api_key_env: Option<&str>) -> CredentialState;

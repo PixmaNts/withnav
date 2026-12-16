@@ -14,7 +14,8 @@ use crate::ports::admin::{
     AdminEnvironment, AnnouncedModel, Materialised, PersonaModel, StoredDocuments,
 };
 
-/// What one document write did to the fake's memory.
+/// What one document write did to the fake's memory: the runtime's shapes, as the host was given
+/// them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Writes {
     pub catalogue: Option<serde_json::Value>,
@@ -149,8 +150,18 @@ impl AdminEnvironment for ScriptedAdmin {
         Ok((Materialised::Written, Materialised::Written))
     }
 
-    fn documents_in_sync(&self, documents: &StoredDocuments) -> bool {
-        *documents == *self.documents.lock().unwrap()
+    fn documents_match(
+        &self,
+        catalogue: &serde_json::Value,
+        assignments: &serde_json::Value,
+    ) -> bool {
+        let documents = self.documents.lock().unwrap();
+        let same = |stored: &Option<Vec<u8>>, wanted: &serde_json::Value| match stored {
+            None => false,
+            Some(bytes) => serde_json::from_slice::<serde_json::Value>(bytes)
+                .is_ok_and(|value| value == *wanted),
+        };
+        same(&documents.catalogue, catalogue) && same(&documents.assignments, assignments)
     }
 
     fn credential(&self, provider: &str, _api_key_env: Option<&str>) -> CredentialState {

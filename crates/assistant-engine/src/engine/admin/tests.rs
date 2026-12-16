@@ -132,14 +132,19 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
     let writes = admin.writes();
     assert_eq!(writes.count, 2);
     assert_eq!(
-        writes.catalogue.as_ref().unwrap()["models"][0]["variants"]["high"]["reasoning_effort"],
+        writes.catalogue.as_ref().unwrap()["models"]["omniroute/combo/claude-opus-5-5"]["variants"]
+            ["high"]["reasoning_effort"],
         json!("high"),
-        "the document is stored as the owner wrote it, labels and flags included"
+        "the host is given the runtime's own shape, keyed by alias"
     );
     assert_eq!(
         writes.assignments.as_ref().unwrap(),
-        &assignments(),
-        "the assignments document is stored as the owner wrote it"
+        &json!({
+            "default_agent": "assistant",
+            "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
+            "layers": {"instinct": {"model": "omniroute/openrouter/typesafe/jev-1.14"}}
+        }),
+        "the host is given the keys config.json reads"
     );
 }
 
@@ -215,15 +220,24 @@ async fn a_stale_revision_writes_nothing_and_returns_the_fresh_state() {
     assert_eq!(admin.writes().count, 1);
 }
 
-// Given files already holding a catalogue and assignments
+// Given files in the runtime's own shape, as a home configured by hand holds them
 // When the first import runs, twice
 // Then the first adopts them as the first revision and the second reports the document is held
 #[tokio::test]
 async fn the_first_import_adopts_the_files_once() {
     let (_dir, engine, admin) = engine();
+    let assistant_core::admin::Checked::Ok(catalogue_document) = Catalogue::check(catalogue())
+    else {
+        panic!("refused");
+    };
+    let assistant_core::admin::Checked::Ok(assignments_document) =
+        Assignments::check(assignments())
+    else {
+        panic!("refused");
+    };
     admin.with_documents(
-        Some(serde_json::to_vec(&catalogue()).unwrap()),
-        Some(serde_json::to_vec(&assignments()).unwrap()),
+        Some(serde_json::to_vec(&catalogue_document.materialised()).unwrap()),
+        Some(serde_json::to_vec(&assignments_document.materialised()).unwrap()),
     );
     assert_eq!(
         engine.import_admin_documents().await.unwrap(),

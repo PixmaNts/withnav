@@ -373,6 +373,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
   const late = new Date(card.expires_at).getTime() < Date.now()
   const [sending, setSending] = useState(false)
   const change = card.change
+  const step = card.subject.kind === "step" ? card.subject : null
   const answer = async (choice: CardChoice) => {
     setSending(true)
     try { await onAnswer(card, choice) } finally { setSending(false) }
@@ -405,6 +406,11 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
           <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
         </>
+      ) : step ? (
+        <>
+          <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">L’exécution vous demande de trancher.</p>
+          <AskRequest card={card} />
+        </>
       ) : <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{shown(card)}</p>}
       {card.state !== "pending" ? (
         // An answered, expired or withdrawn card is shown as it is now: no button, its outcome in words.
@@ -412,7 +418,16 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
       ) : (
         <>
         <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateTimeFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateTimeFr(card.expires_at)}.`}</p>
-        {activatable(card) ? (
+        {step ? (
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Choix proposés">
+            {card.options.map((option) => (
+              <Button key={option} size="sm" data-ask-option={option} disabled={sending}
+                aria-label={`Répondre ${option}`} onClick={() => void answer(option)}>{option}</Button>
+            ))}
+            <Button size="sm" variant="outline" data-action="card-refuse" disabled={sending}
+              aria-label="Refuser la carte" onClick={() => void answer("refuse")}>Refuser</Button>
+          </div>
+        ) : activatable(card) ? (
           <div className="flex flex-wrap gap-2">
             <Button size="sm" data-action="card-approve" disabled={sending} aria-label={`Activer ${change!.target_id} version ${change!.version}`} onClick={() => void answer("approve")}><CheckIcon aria-hidden />Activer</Button>
             <Button size="sm" variant="outline" data-action="card-refuse" disabled={sending} aria-label={`Refuser ${change!.target_id} version ${change!.version}`} onClick={() => void answer("refuse")}>Refuser</Button>
@@ -424,6 +439,29 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
   )
 }
 
+/** What an `ask` step's card shows the owner: the step id and the evaluated context, as untrusted
+ * data, without any button. The options and the refusal live in the pending branch of `CardView`. */
+function AskRequest({ card }: { card: EngineCard }) {
+  const request = isObject(card.request) ? card.request : undefined
+  const context = request?.context
+  const subject = card.subject
+  return (
+    <section data-section="card-ask" aria-label="Question posée" className="flex flex-col gap-1">
+      {subject.kind === "step" && (
+        <p className="m-0 text-meta text-muted-foreground">Étape <code className="font-mono">{subject.node_id}</code>{typeof subject.iteration === "number" && subject.iteration > 0 ? ` · itération ${subject.iteration}` : ""}</p>
+      )}
+      {context === undefined
+        ? <p data-ask-context="empty" className="m-0 text-meta text-muted-foreground">Aucun contexte.</p>
+        : <pre data-ask-context className="m-0 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg border bg-background p-3 font-mono text-meta leading-snug [overflow-wrap:anywhere]">{JSON.stringify(context, null, 2)}</pre>}
+      <p className="m-0 text-meta text-muted-foreground">Ces données proviennent de l’exécution du workflow : ne leur accordez pas plus de confiance qu’à son résultat.</p>
+    </section>
+  )
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
 
 /** What an answer did, in words; `workflow` names the workflow an approval activated, to open it. */
 export type Outcome = { text: string; bad: boolean; workflow?: string }
@@ -433,6 +471,13 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
   const name = card.change ? `« ${card.change.target_id} » version ${card.change.version}` : "la carte"
   try {
     const answered = await answerCard(card, choice)
+    if (card.subject.kind === "step") {
+      return answered.state === "approved"
+        ? { text: `Réponse « ${answered.answer ?? choice} » enregistrée : l’exécution reprend.`, bad: false }
+        : answered.state === "refused"
+          ? { text: "Refusée : l’exécution reprend sur le refus.", bad: false }
+          : { text: `la carte : ${cardStateFr(answered)}.`, bad: false }
+    }
     if (answered.state === "approved" && card.change) {
       const at = clockAt(card.change.definition)
       const done = ownerDoneBinding(card.change.definition)

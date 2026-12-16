@@ -273,8 +273,9 @@ export async function finishTask(task: EngineTask): Promise<void> {
   if (!response.ok) throw new EngineError(response.status, await problemCode(response))
 }
 
-/** The owner's answers to a change card on the wire: its one option, or the reserved refusal. */
-export type CardChoice = "approve" | "refuse"
+/** The owner's answers to a card on the wire: a change card's `approve`, the reserved `refuse`, or
+ * for a step card one of its options (an arbitrary string the card offers). */
+export type CardChoice = string
 
 /**
  * The owner answers `card` with `choice`, naming the binding the page shows, with the CSRF header; the browser adds the

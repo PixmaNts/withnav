@@ -167,11 +167,16 @@ impl Engine {
         // Assignments first: a catalogue that drops a model a role still names would leave the
         // stored pair inconsistent, and the runtime without a model for that role.
         let stored = self.store.read_admin()?;
-        let stored_catalogue = stored
-            .catalogue
-            .clone()
-            .and_then(|document| Catalogue::check(document).accepted())
-            .unwrap_or_default();
+        // A stored catalogue that no longer checks is repaired from the screen, never merged into a
+        // write: its provider list is what the redirection check reads, and an empty stand-in would
+        // silently lose that protection.
+        let stored_catalogue = match stored.catalogue.clone() {
+            Some(document) => match Catalogue::check(document) {
+                Checked::Ok(catalogue) => catalogue,
+                Checked::Invalid(errors) => return Ok(AdminWrite::Refused(errors)),
+            },
+            None => Catalogue::default(),
+        };
         let assignments = match stored.assignments {
             Some(document) => match Assignments::check(document) {
                 Checked::Ok(assignments) => assignments,

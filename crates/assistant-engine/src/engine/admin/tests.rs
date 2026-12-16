@@ -537,6 +537,54 @@ async fn the_usage_of_a_model_names_every_consumer() {
     assert!(usage.workflows.is_empty(), "{usage:?}");
 }
 
+// Given a stored catalogue that no longer checks
+// When either document is written
+// Then the write is refused with the stored document's own diagnostics: repairing the catalogue is
+//   an explicit act, and a write never guesses what a broken provider list held
+#[tokio::test]
+async fn a_broken_stored_catalogue_is_never_merged_into_a_write() {
+    let (_dir, engine, admin) = engine();
+    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine
+        .store
+        .write_admin(
+            engine.admin_state().unwrap().revision,
+            BTreeMap::from([(
+                CATALOGUE_KEY,
+                json!({"version": 1, "providers": 7, "models": []}),
+            )]),
+            "owner".into(),
+            engine.now_ms(),
+            false,
+        )
+        .await
+        .unwrap();
+    let revision = engine.admin_state().unwrap().revision;
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(revision, catalogue(), false)
+        .await
+        .unwrap()
+    else {
+        panic!("a broken stored catalogue was overwritten without being read");
+    };
+    assert!(
+        errors.iter().any(|error| error.code == "admin_shape"),
+        "{errors:?}"
+    );
+    let AdminWrite::Refused(errors) = engine
+        .write_assignments(revision, assignments())
+        .await
+        .unwrap()
+    else {
+        panic!("a broken stored catalogue was accepted beside new assignments");
+    };
+    assert!(
+        errors.iter().any(|error| error.code == "admin_shape"),
+        "{errors:?}"
+    );
+    assert_eq!(admin.writes().count, 1, "a refused write touches no file");
+}
+
 // Given a home whose files cannot be written
 // When a catalogue is accepted by validation
 // Then nothing is stored: the revision stays where it was

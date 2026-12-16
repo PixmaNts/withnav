@@ -49,10 +49,6 @@ pub enum AdminKeyOutcome {
     Cleared,
     /// The connection does not exist, or has no key to clear.
     Missing,
-    /// The provider's base URL would change under a stored key and the caller did not confirm it.
-    RedirectionUnconfirmed {
-        base_url: String,
-    },
     /// The host refused: its message names the path or the permission problem, never a secret.
     Failed(String),
     Unavailable,
@@ -155,6 +151,7 @@ impl Engine {
         &self,
         expected: u64,
         document: Value,
+        confirm_redirect: bool,
     ) -> Result<AdminWrite, EngineError> {
         let Some(environment) = self.admin() else {
             return Ok(AdminWrite::Unavailable);
@@ -170,6 +167,11 @@ impl Engine {
         // Assignments first: a catalogue that drops a model a role still names would leave the
         // stored pair inconsistent, and the runtime without a model for that role.
         let stored = self.store.read_admin()?;
+        let stored_catalogue = stored
+            .catalogue
+            .clone()
+            .and_then(|document| Catalogue::check(document).accepted())
+            .unwrap_or_default();
         let assignments = match stored.assignments {
             Some(document) => match Assignments::check(document) {
                 Checked::Ok(assignments) => assignments,
@@ -180,6 +182,23 @@ impl Engine {
         let broken = assignments.validate_against(&catalogue);
         if !broken.is_empty() {
             return Ok(AdminWrite::Refused(broken));
+        }
+        let redirected = redirected_providers(&stored_catalogue, &catalogue, environment.as_ref());
+        if !redirected.is_empty() && !confirm_redirect {
+            return Ok(AdminWrite::Refused(
+                redirected
+                    .into_iter()
+                    .map(|provider| {
+                        diagnostic(
+                            "redirect_unconfirmed",
+                            &format!("/providers/{provider}/base_url"),
+                            format!(
+                                "a key is already stored for {provider} at another address;                                  confirm that this connection may point at the new one"
+                            ),
+                        )
+                    })
+                    .collect(),
+            ));
         }
         self.commit(
             expected,
@@ -291,13 +310,13 @@ impl Engine {
         }
     }
 
-    /// Store one connection's key once. A base URL edited while a key is stored asks for an
-    /// explicit confirmation first, so a stored secret is never redirected by an edit alone.
+    /// Store one connection's key once. Replacing the key of the same connection is a rotation and
+    /// needs nothing more; moving a stored key to another address is consented to where that
+    /// address changes, never here.
     pub fn store_admin_key(
         &self,
         provider: &str,
         key: &str,
-        confirm_redirect: bool,
     ) -> Result<AdminKeyOutcome, EngineError> {
         let Some(environment) = self.admin() else {
             return Ok(AdminKeyOutcome::Unavailable);
@@ -308,10 +327,11 @@ impl Engine {
             .clone()
             .and_then(|document| serde_json::from_value::<Catalogue>(document).ok())
             .unwrap_or_default();
-        let Some(entry) = catalogue.providers.get(provider) else {
+        if !catalogue.providers.contains_key(provider) {
+            // A key belongs to a declared connection: storing one for a name the catalogue does not
+            // hold would leave a secret nothing uses and the screen cannot show.
             return Ok(AdminKeyOutcome::Missing);
-        };
-        let state = environment.credential(provider, entry.api_key_env.as_deref());
+        }
         if key.trim().is_empty() {
             return Ok(AdminKeyOutcome::Missing);
         }
@@ -319,13 +339,6 @@ impl Engine {
             return Ok(AdminKeyOutcome::Failed(
                 "a key holds no control character and at most 4096 bytes".into(),
             ));
-        }
-        if state == assistant_api::admin::CredentialState::Stored && !confirm_redirect {
-            // The stored key stays bound to the base URL the owner saw when they entered it.
-            // Confirming means: keep this key for the connection as it is configured now.
-            return Ok(AdminKeyOutcome::RedirectionUnconfirmed {
-                base_url: entry.base_url.clone(),
-            });
         }
         match environment.store_key(provider, key.trim()) {
             Ok(replaced) => Ok(AdminKeyOutcome::Stored {
@@ -544,6 +557,28 @@ impl Engine {
             .map(|_| ())
             .map_err(EngineError::Store)
     }
+}
+
+/// The connections whose key is stored and whose base URL the write would change: the one edit that
+/// could send an existing secret somewhere else, so it asks for an explicit confirmation.
+fn redirected_providers(
+    before: &Catalogue,
+    after: &Catalogue,
+    environment: &dyn AdminEnvironment,
+) -> Vec<String> {
+    after
+        .providers
+        .iter()
+        .filter(|(name, provider)| {
+            before
+                .providers
+                .get(*name)
+                .is_some_and(|previous| previous.base_url != provider.base_url)
+                && environment.credential(name, provider.api_key_env.as_deref())
+                    == assistant_api::admin::CredentialState::Stored
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// What the first import did.

@@ -62,7 +62,11 @@ pub(super) async fn write_catalogue(
     applied(
         state
             .engine
-            .write_catalogue(request.revision, request.catalogue)
+            .write_catalogue(
+                request.revision,
+                request.catalogue,
+                request.confirm_redirect,
+            )
             .await,
     )
 }
@@ -107,10 +111,7 @@ pub(super) async fn store_key(
     let Ok(request) = serde_json::from_slice::<AdminKeyRequest>(&body) else {
         return problem::malformed();
     };
-    match state
-        .engine
-        .store_admin_key(&id, &request.api_key, request.confirm_redirect)
-    {
+    match state.engine.store_admin_key(&id, &request.api_key) {
         Ok(AdminKeyOutcome::Stored {
             credential,
             replaced,
@@ -121,16 +122,6 @@ pub(super) async fn store_key(
         })
         .into_response(),
         Ok(AdminKeyOutcome::Missing) => problem::not_found(),
-        Ok(AdminKeyOutcome::RedirectionUnconfirmed { base_url }) => problem::problem(
-            StatusCode::CONFLICT,
-            "redirect_unconfirmed",
-            vec![diagnostic(
-                "/confirm_redirect",
-                format!(
-                    "a key is already stored for {id} at {base_url}; confirm to keep it for the connection as it is configured now"
-                ),
-            )],
-        ),
         Ok(AdminKeyOutcome::Failed(message)) => problem::problem(
             StatusCode::BAD_REQUEST,
             "key_refused",
@@ -249,6 +240,14 @@ fn applied(outcome: Result<AdminWrite, assistant_engine::EngineError>) -> Respon
             )],
         ),
         Ok(AdminWrite::Refused(errors)) => {
+            // A redirection the caller did not confirm is a conflict with what is stored, not a
+            // malformed document: the document is valid, the consent is missing.
+            if errors
+                .iter()
+                .any(|error| error.code == "redirect_unconfirmed")
+            {
+                return problem::problem(StatusCode::CONFLICT, "redirect_unconfirmed", errors);
+            }
             problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
         }
         Ok(AdminWrite::Unavailable) => unavailable(),

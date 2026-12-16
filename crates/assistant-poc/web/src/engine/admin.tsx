@@ -30,7 +30,7 @@ function refusal(e: unknown): string {
   if (!(e instanceof EngineError)) return `Enregistrement refusé : ${describe(e)}. Rien n’a été écrit.`
   if (e.unknown) return "Réponse perdue : on ne sait pas si l’enregistrement a abouti. Relisez l’état avant de réessayer ; rien n’a été renvoyé."
   if (e.status === 409 && e.code === "settings_changed") return "Les réglages ont changé depuis votre lecture : lisez-les à nouveau avant d’enregistrer. Rien n’a été écrit."
-  if (e.status === 409 && e.code === "redirect_unconfirmed") return "Une clé est déjà enregistrée pour cette connexion. Confirmez explicitement pour la garder sur l’adresse configurée maintenant."
+  if (e.code === "redirect_unconfirmed") return "Une clé est déjà enregistrée pour cette connexion et l’adresse change : cochez la confirmation avant d’enregistrer, pour consentir à ce que cette clé serve la nouvelle adresse."
   if (e.status === 422) {
     const details = e.fields.slice(0, 6).map((field) => `${field.path || "document"} : ${field.message}`).join(" · ")
     return `Refusé${details ? ` — ${details}` : ""}. Rien n’a été écrit.`
@@ -128,6 +128,9 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const [layers, setLayers] = useState<AdminAssignment[]>([])
   const [defaultAgent, setDefaultAgent] = useState("assistant")
   const [busy, setBusy] = useState(false)
+  // The owner's explicit consent to move a stored key to another address: shown by the card that
+  // needs it, sent with the save, and cleared whenever the state is read again.
+  const [redirectConfirmed, setRedirectConfirmed] = useState(false)
 
   const adopt = useCallback((state: AdminState) => {
     setLoad({ status: "ready", state })
@@ -136,6 +139,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setAgents(state.agents)
     setLayers(state.layers)
     setDefaultAgent(state.default_agent)
+    setRedirectConfirmed(false)
   }, [])
 
   const read = useCallback(async () => {
@@ -162,7 +166,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     setNote(null)
     try {
-      const next = await writeCatalogue(state.revision, catalogueOf(state, providers, models))
+      const next = await writeCatalogue(state.revision, catalogueOf(state, providers, models), redirectConfirmed)
       adopt(next)
       setNote({ tone: "ok", text: "Enregistré : les fichiers du service sont à jour, la prochaine session et le prochain run en tiennent compte." })
     } catch (error) {
@@ -239,8 +243,9 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         <TabsContent value="providers" className="flex flex-col gap-4 pt-4">
           <ProviderList
             providers={providers} models={models} busy={busy} onSignedOut={onSignedOut}
-              replace={setProviders} replaceModels={setModels} note={setNote} revision={state.revision}
-            onSaved={adopt} savedState={state}
+            replace={setProviders} replaceModels={setModels} note={setNote} revision={state.revision}
+            onSaved={adopt} savedState={state} redirectConfirmed={redirectConfirmed}
+            confirmRedirect={setRedirectConfirmed}
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" data-action="add-provider" disabled={busy}
@@ -310,7 +315,7 @@ function aliasFor(provider: string, model: string) {
   return `${provider.trim()}/${model.trim()}`
 }
 
-function ProviderList({ providers, models, busy, replace, replaceModels, note, revision, onSaved, savedState, onSignedOut }: {
+function ProviderList({ providers, models, busy, replace, replaceModels, note, revision, onSaved, savedState, onSignedOut, redirectConfirmed, confirmRedirect }: {
   providers: ProviderDraft[]
   models: ModelDraft[]
   busy: boolean
@@ -321,6 +326,8 @@ function ProviderList({ providers, models, busy, replace, replaceModels, note, r
   onSaved: (state: AdminState) => void
   savedState: AdminState
   onSignedOut: () => void
+  redirectConfirmed: boolean
+  confirmRedirect: (next: boolean) => void
 }) {
   if (providers.length === 0) {
     return <Callout tone="muted" title="Aucun fournisseur">Ajoutez une connexion : son URL, sa clé, puis ses modèles.</Callout>
@@ -332,13 +339,14 @@ function ProviderList({ providers, models, busy, replace, replaceModels, note, r
           key={`${provider.id}-${index}`} provider={provider} index={index} providers={providers} models={models} busy={busy}
           replace={replace} replaceModels={replaceModels} note={note} revision={revision} onSaved={onSaved}
           saved={savedState.providers.find((p) => p.id === provider.id)} onSignedOut={onSignedOut}
+          redirectConfirmed={redirectConfirmed} confirmRedirect={confirmRedirect}
         />
       ))}
     </div>
   )
 }
 
-function ProviderCard({ provider, index, providers, models, busy, replace, replaceModels, note, revision, onSaved, saved, onSignedOut }: {
+function ProviderCard({ provider, index, providers, models, busy, replace, replaceModels, note, revision, onSaved, saved, onSignedOut, redirectConfirmed, confirmRedirect }: {
   provider: ProviderDraft
   index: number
   providers: ProviderDraft[]
@@ -351,6 +359,8 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
   onSaved: (state: AdminState) => void
   saved?: AdminProvider
   onSignedOut: () => void
+  redirectConfirmed: boolean
+  confirmRedirect: (next: boolean) => void
 }) {
   const [key, setKey] = useState("")
   const [storing, setStoring] = useState(false)
@@ -363,7 +373,7 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
     replace(next)
   }
 
-  const store = async (confirm: boolean) => {
+  const store = async () => {
     if (!key.trim()) {
       note({ tone: "bad", text: "Saisissez une clé avant de l’enregistrer." })
       return
@@ -371,7 +381,7 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
     setStoring(true)
     note(null)
     try {
-      const stored = await storeAdminKey(provider.id.trim(), key, confirm)
+      const stored = await storeAdminKey(provider.id.trim(), key)
       setKey("")
       note({ tone: "ok", text: stored.replaced ? "Clé remplacée." : "Clé enregistrée : elle ne sera plus jamais affichée." })
       // The state carries the new credential, so the page refreshes rather than guessing it.
@@ -506,7 +516,7 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
             placeholder={saved?.credential === "stored" ? "remplacer la clé enregistrée" : "coller la clé une fois"}
             onChange={(event: { target: { value: string } }) => setKey(event.target.value)} />
         </Field>
-        <Button size="sm" variant="outline" disabled={busy || storing} data-action="store-key" onClick={() => void store(false)}>
+        <Button size="sm" variant="outline" disabled={busy || storing} data-action="store-key" onClick={() => void store()}>
           <KeyIcon aria-hidden />Enregistrer la clé
         </Button>
         {saved?.credential === "stored" && (
@@ -540,10 +550,17 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
           </Button>
         </div>
       )}
-      {saved && saved.credential === "stored" && provider.base_url !== saved.base_url && (
+      {saved?.credential === "stored" && provider.base_url.trim() !== saved.base_url && (
         <Callout tone="warn" title="L’adresse change alors qu’une clé est enregistrée">
-          La clé déjà stockée resterait valable pour la nouvelle adresse après enregistrement du document. Vérifiez que
-          l’adresse est bien celle que vous voulez avant d’enregistrer.
+          <p className="m-0">
+            La clé déjà enregistrée servirait la nouvelle adresse. L’enregistrement sera refusé tant que vous ne
+            consentez pas explicitement à ce changement.
+          </p>
+          <label className="mt-2 flex items-center gap-2 text-sm">
+            <input type="checkbox" data-confirm-redirect checked={redirectConfirmed}
+              onChange={(event) => confirmRedirect(event.target.checked)} />
+            Je consens à ce que la clé enregistrée serve cette nouvelle adresse.
+          </label>
         </Callout>
       )}
       <p className="m-0 text-meta text-muted-foreground">
@@ -684,6 +701,9 @@ function AssignmentList({ agents, layers, aliases, defaultAgent, replaceAgents, 
 
 function Diagnostics({ providers, onSignedOut }: { providers: ProviderDraft[]; onSignedOut: () => void }) {
   const [busy, setBusy] = useState(false)
+  // The owner's explicit consent to move a stored key to another address: shown by the card that
+  // needs it, sent with the save, and cleared whenever the state is read again.
+  const [redirectConfirmed, setRedirectConfirmed] = useState(false)
   const [note, setNote] = useState<Note | null>(null)
   const [tests, setTests] = useState<Record<string, AdminConnectionTest>>({})
   const [usage, setUsage] = useState<AdminModelUsage | null>(null)

@@ -137,25 +137,62 @@ describe("the administration screen", () => {
     fireEvent.click(screen.getByRole("button", { name: /Enregistrer la clé/ }))
     await waitFor(() => expect(calls.some((call) => call.path.endsWith("/key"))).toBe(true))
     const write = calls.find((call) => call.path.endsWith("/key"))!
-    expect(write.body).toMatchObject({ api_key: "sk-very-secret", confirm_redirect: false })
+    expect(write.body).toEqual({ api_key: "sk-very-secret" })
     // The field is cleared: a key is never kept in the page after it is sent.
     await waitFor(() => expect((document.querySelector("[data-provider-key]") as HTMLInputElement).value).toBe(""))
     expect(await screen.findByText(/Clé enregistrée/)).toBeTruthy()
     expect(document.body.textContent).not.toContain("sk-very-secret")
   })
 
-  it("asks for an explicit confirmation when a stored key would be reused for another address", async () => {
+  it("asks for consent, and carries it, when a stored key would move to another address", async () => {
+    const write = { status: 200, body: { ...STATE, revision: 8 } }
+    serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? write : readState(call)))
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    // Moving a connection whose key is stored to another address needs the owner's consent.
+    fireEvent.change(document.querySelector("[data-provider-url]") as HTMLInputElement, {
+      target: { value: "https://elsewhere.example/v1" },
+    })
+    expect(await screen.findByText("L’adresse change alors qu’une clé est enregistrée")).toBeTruthy()
+    fireEvent.click(document.querySelector("[data-confirm-redirect]") as HTMLInputElement)
+    fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+    await waitFor(() => expect(calls.some((call) => call.path === "/api/v1/admin/catalogue")).toBe(true))
+    expect(
+      (calls.find((call) => call.path === "/api/v1/admin/catalogue")!.body as { confirm_redirect: boolean })
+        .confirm_redirect,
+    ).toBe(true)
+  })
+
+  it("sends no consent when the address of a keyed connection is unchanged", async () => {
+    serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+    await waitFor(() => expect(calls.some((call) => call.path === "/api/v1/admin/catalogue")).toBe(true))
+    expect(
+      (calls.find((call) => call.path === "/api/v1/admin/catalogue")!.body as { confirm_redirect: boolean })
+        .confirm_redirect,
+    ).toBe(false)
+  })
+
+  it("refuses a save that would move a stored key without the consent, and names the connection", async () => {
     serve((call) => {
-      if (call.path === "/api/v1/admin/providers/omniroute/key" && call.method === "POST") {
-        return { status: 409, problem: true, body: { code: "redirect_unconfirmed", errors: [{ code: "admin", path: "/confirm_redirect", message: "a key is already stored" }] } }
+      if (call.method === "POST" && call.path === "/api/v1/admin/catalogue") {
+        return {
+          status: 409, problem: true,
+          body: {
+            code: "redirect_unconfirmed",
+            errors: [{ code: "redirect_unconfirmed", path: "/providers/omniroute/base_url", message: "a key is already stored for omniroute at another address" }],
+          },
+        }
       }
       return readState(call)
     })
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
-    fireEvent.change(document.querySelector("[data-provider-key]") as HTMLInputElement, { target: { value: "sk-two" } })
-    fireEvent.click(screen.getByRole("button", { name: /Enregistrer la clé/ }))
-    expect(await screen.findByText(/Confirmez explicitement/)).toBeTruthy()
+    fireEvent.change(document.querySelector("[data-provider-url]") as HTMLInputElement, { target: { value: "https://elsewhere.example/v1" } })
+    fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+    expect(await screen.findByText(/cochez la confirmation avant d’enregistrer/)).toBeTruthy()
   })
 
   it("tests a connection and lists what it announces, marking what is already declared", async () => {

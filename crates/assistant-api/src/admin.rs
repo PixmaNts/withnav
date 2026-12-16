@@ -173,6 +173,10 @@ pub struct AdminCatalogueRequest {
     /// The settings revision the caller read; a different one is a conflict, never a merge.
     pub revision: u64,
     pub catalogue: Value,
+    /// Confirms that a connection whose key is stored may now point at another base URL. Without
+    /// it, such a change is refused: a stored secret is never redirected by an edit alone.
+    #[serde(default)]
+    pub confirm_redirect: bool,
 }
 
 /// A write of the assignments document.
@@ -188,10 +192,6 @@ pub struct AdminAssignmentsRequest {
 #[serde(deny_unknown_fields)]
 pub struct AdminKeyRequest {
     pub api_key: String,
-    /// Required when the change would point an already stored key at another host: the caller
-    /// confirms it read the new base URL. A key is never redirected by an edit alone.
-    #[serde(default)]
-    pub confirm_redirect: bool,
 }
 
 /// The outcome of a key write: the new state, never the key.

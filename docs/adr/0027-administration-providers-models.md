@@ -49,8 +49,10 @@ its own. And a key must never leave the machine in a response, a log, an audit r
 - **Keys stay out of the document.** A provider's secret is written with the provider crate's own
   `auth::set_key` into `config/auth.json` (private file, permission-checked), through a route that
   accepts it once and never returns it. Every read path returns `set`/`unset` and the credential's
-  source only. Changing a provider's `base_url` while a key is stored asks for an explicit
-  confirmation, so an existing secret cannot be redirected to another host by an edit alone.
+  source only. Rotating a key on the same connection is an ordinary act and takes effect at once.
+  Moving a connection whose key is stored to another `base_url` is the one edit that could send an
+  existing secret to another host, so the catalogue write carrying it requires an explicit
+  `confirm_redirect` from the owner; without it the write is refused and nothing is materialised.
 - **A proxy connection is a provider with a base URL.** Nothing assumes an upstream vendor per
   connection, an alias id without slashes, or a catalogue the operator did not select: model ids
   are opaque strings inside a gateway, discovered models are a suggestion, and a model can be

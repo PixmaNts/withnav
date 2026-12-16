@@ -266,9 +266,13 @@ export async function getAdmin(signal?: AbortSignal): Promise<AdminState> {
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, response.ok)
 }
 
-/** Replace the catalogue document at `revision`. */
-export async function writeCatalogue(revision: number, catalogue: CatalogueDocument): Promise<AdminState> {
-  return writeAdmin("/api/v1/admin/catalogue", { revision, catalogue })
+/**
+ * Replace the catalogue document at `revision`. `confirmRedirect` is the owner's explicit consent
+ * when the write moves a connection whose key is stored to another base URL: without it the engine
+ * refuses that edit, because a stored secret must never be redirected by an edit alone.
+ */
+export async function writeCatalogue(revision: number, catalogue: CatalogueDocument, confirmRedirect = false): Promise<AdminState> {
+  return writeAdmin("/api/v1/admin/catalogue", { revision, catalogue, confirm_redirect: confirmRedirect })
 }
 
 /** Replace the assignments document at `revision`. */
@@ -276,14 +280,18 @@ export async function writeAssignments(revision: number, assignments: Assignment
   return writeAdmin("/api/v1/admin/assignments", { revision, assignments })
 }
 
-/** Store one connection's key once. `api_key` is never read back. */
-export async function storeAdminKey(provider: string, api_key: string, confirm_redirect = false): Promise<{ credential: string; replaced: boolean }> {
+/**
+ * Store one connection's key once. `api_key` is never read back. Replacing the key of the same
+ * connection is a rotation and needs nothing else; moving a stored key to another address is
+ * consented to when the catalogue is saved, not here.
+ */
+export async function storeAdminKey(provider: string, api_key: string): Promise<{ credential: string; replaced: boolean }> {
   let response: Response
   try {
     response = await fetch(`/api/v1/admin/providers/${encodeURIComponent(provider)}/key`, {
       method: "POST", credentials: "same-origin",
       headers: { "content-type": "application/json", "x-assistant-request": "1" },
-      body: JSON.stringify({ api_key, confirm_redirect }),
+      body: JSON.stringify({ api_key }),
     })
   } catch {
     const lost = new EngineError(null, null)

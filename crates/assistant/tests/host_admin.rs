@@ -401,7 +401,7 @@ async fn a_key_is_stored_privately_and_never_returned() {
             &cookie,
             "POST",
             "/api/v1/admin/providers/local/key",
-            Some(json!({"api_key": "sk-host-test", "confirm_redirect": true})),
+            Some(json!({"api_key": "sk-host-test"})),
         )
         .await;
     assert_eq!(stored.status(), StatusCode::OK);
@@ -437,10 +437,12 @@ async fn a_key_is_stored_privately_and_never_returned() {
 }
 
 // Given a connection with a stored key
-// When the key is stored again without confirming, and then with the confirmation
-// Then the first is a 409 asking for the confirmation and the second replaces it
+// When the key is stored again, then the connection is moved to another base URL and saved without
+//   consent, then with it
+// Then the rotation is accepted at once, the move is a 409 asking for consent and changes nothing,
+//   and the confirmed move is accepted
 #[tokio::test]
-async fn redirecting_a_stored_key_asks_first() {
+async fn a_key_rotation_is_immediate_and_a_redirection_asks_first() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let stored = home
@@ -452,7 +454,8 @@ async fn redirecting_a_stored_key_asks_first() {
         )
         .await;
     assert_eq!(stored.status(), StatusCode::OK);
-    let asked = home
+    // Same connection, same address: a rotation, not a redirection.
+    let rotated = home
         .owner(
             &cookie,
             "POST",
@@ -460,20 +463,57 @@ async fn redirecting_a_stored_key_asks_first() {
             Some(json!({"api_key": "sk-two"})),
         )
         .await;
+    assert_eq!(rotated.status(), StatusCode::OK);
+    let auth = std::fs::read_to_string(home.dirs().config_dir.join("auth.json")).unwrap();
+    assert!(auth.contains("sk-two"));
+    assert!(!auth.contains("sk-one"));
+
+    // Moving that connection elsewhere would send the stored key to another host.
+    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    let revision = state["revision"].as_u64().unwrap();
+    let mut moved = catalogue("https://elsewhere.example/v1");
+    let asked = home
+        .owner(
+            &cookie,
+            "POST",
+            "/api/v1/admin/catalogue",
+            Some(json!({"revision": revision, "catalogue": moved.clone()})),
+        )
+        .await;
     assert_eq!(asked.status(), StatusCode::CONFLICT);
-    assert_eq!(body(asked).await["code"], json!("redirect_unconfirmed"));
+    let problem = body(asked).await;
+    assert_eq!(problem["code"], json!("redirect_unconfirmed"));
+    assert!(
+        problem["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|error| error["path"] == json!("/providers/local/base_url")),
+        "{problem}"
+    );
+    let unchanged = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(
+        unchanged["providers"][0]["base_url"],
+        json!("http://127.0.0.1:9/v1")
+    );
+    assert_eq!(unchanged["revision"], json!(revision));
+
+    moved["providers"]["local"]["base_url"] = json!("https://elsewhere.example/v1");
     let confirmed = home
         .owner(
             &cookie,
             "POST",
-            "/api/v1/admin/providers/local/key",
-            Some(json!({"api_key": "sk-two", "confirm_redirect": true})),
+            "/api/v1/admin/catalogue",
+            Some(json!({"revision": revision, "catalogue": moved, "confirm_redirect": true})),
         )
         .await;
     assert_eq!(confirmed.status(), StatusCode::OK);
-    let auth = std::fs::read_to_string(home.dirs().config_dir.join("auth.json")).unwrap();
-    assert!(auth.contains("sk-two"));
-    assert!(!auth.contains("sk-one"));
+    let file: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs().models_path()).unwrap()).unwrap();
+    assert_eq!(
+        file["providers"]["local"]["base_url"],
+        json!("https://elsewhere.example/v1")
+    );
 }
 
 // Given an imported home

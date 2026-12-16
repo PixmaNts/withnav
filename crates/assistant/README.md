@@ -581,9 +581,10 @@ each role runs on.
   is an ordinary id. Nothing is substituted automatically when a model is unavailable.
 - **Keys.** A key is entered once, written to the home's private `auth.json` (0600), and never
   returned, logged or audited: the screen only reports whether a connection's credential comes from
-  that store, from an environment variable, or is missing. Replacing a key on a connection whose
-  base URL changed asks for an explicit confirmation, so a stored secret is never pointed at another
-  host by an edit alone.
+  that store, from an environment variable, or is missing. Rotating a key on the same connection
+  takes effect at once. Moving a connection whose key is stored to another base URL is refused until
+  the owner ticks an explicit consent next to the new address, so a stored secret is never sent to
+  another host by an edit alone.
 - **Roles and the decision model.** `default_agent`, `agents.<role>` and `layers.<layer>` are
   assigned from the same screen, and only from models the catalogue enables. The `instinct` layer is
   the typed decision model (`api: systemone`) and is never a conversation model; `reflex` is the

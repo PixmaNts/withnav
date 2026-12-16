@@ -71,7 +71,7 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
         }
     );
 
-    let outcome = engine.write_catalogue(0, catalogue()).await.unwrap();
+    let outcome = engine.write_catalogue(0, catalogue(), false).await.unwrap();
     let AdminWrite::Applied(state) = outcome else {
         panic!("refused: {outcome:?}");
     };
@@ -158,7 +158,7 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
 #[tokio::test]
 async fn a_write_that_would_break_a_role_is_refused_before_storing() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue()).await.unwrap();
+    engine.write_catalogue(0, catalogue(), false).await.unwrap();
     let AdminWrite::Applied(state) = engine.write_assignments(1, assignments()).await.unwrap()
     else {
         panic!("refused");
@@ -195,7 +195,8 @@ async fn a_write_that_would_break_a_role_is_refused_before_storing() {
         "providers": {},
         "models": []
     });
-    let AdminWrite::Refused(errors) = engine.write_catalogue(2, without).await.unwrap() else {
+    let AdminWrite::Refused(errors) = engine.write_catalogue(2, without, false).await.unwrap()
+    else {
         panic!("accepted a catalogue that orphans the roles");
     };
     assert!(
@@ -214,9 +215,10 @@ async fn a_write_that_would_break_a_role_is_refused_before_storing() {
 #[tokio::test]
 async fn a_stale_revision_writes_nothing_and_returns_the_fresh_state() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue()).await.unwrap();
+    engine.write_catalogue(0, catalogue(), false).await.unwrap();
     let before = engine.admin_state().unwrap().revision;
-    let AdminWrite::Stale(state) = engine.write_catalogue(0, catalogue()).await.unwrap() else {
+    let AdminWrite::Stale(state) = engine.write_catalogue(0, catalogue(), false).await.unwrap()
+    else {
         panic!("a stale revision was accepted");
     };
     assert_eq!(state.revision, before, "a stale write moves nothing");
@@ -351,12 +353,12 @@ async fn an_unusable_file_is_not_imported() {
 #[tokio::test]
 async fn a_key_is_stored_once_and_never_read_back() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue()).await.unwrap();
+    engine.write_catalogue(0, catalogue(), false).await.unwrap();
     let AdminKeyOutcome::Stored {
         credential,
         replaced,
     } = engine
-        .store_admin_key("omniroute", "sk-secret-value", false)
+        .store_admin_key("omniroute", "sk-secret-value")
         .unwrap()
     else {
         panic!("refused");
@@ -375,23 +377,10 @@ async fn a_key_is_stored_once_and_never_read_back() {
         "a key never reaches the body"
     );
 
-    // Replacing it is a redirection decision, so it asks first.
-    assert_eq!(
-        engine
-            .store_admin_key("omniroute", "sk-second", false)
-            .unwrap(),
-        AdminKeyOutcome::RedirectionUnconfirmed {
-            base_url: "https://omniroute.example/v1".into()
-        }
-    );
-    assert_eq!(
-        admin.stored_key("omniroute").as_deref(),
-        Some("sk-secret-value")
-    );
+    // Replacing the key of the same connection is a rotation, not a redirection: it needs no
+    // confirmation, and the new value takes over at once.
     assert!(matches!(
-        engine
-            .store_admin_key("omniroute", "sk-second", true)
-            .unwrap(),
+        engine.store_admin_key("omniroute", "sk-second").unwrap(),
         AdminKeyOutcome::Stored { replaced: true, .. }
     ));
     assert_eq!(admin.stored_key("omniroute").as_deref(), Some("sk-second"));
@@ -409,6 +398,64 @@ async fn a_key_is_stored_once_and_never_read_back() {
     );
 }
 
+// Given a connection whose key is stored
+// When a catalogue moves that connection to another base URL
+// Then the write is refused until the caller confirms it, and nothing moves; a key rotation on the
+//   same address never needs that confirmation
+#[tokio::test]
+async fn a_stored_key_is_never_redirected_by_an_edit_alone() {
+    let (_dir, engine, admin) = engine();
+    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    let stored = engine.store_admin_key("omniroute", "sk-value").unwrap();
+    assert!(
+        matches!(stored, AdminKeyOutcome::Stored { .. }),
+        "a first key needs no confirmation: {stored:?}"
+    );
+    let current = engine.admin_state().unwrap();
+    let mut moved = catalogue();
+    moved["providers"]["omniroute"]["base_url"] = json!("https://elsewhere.example/v1");
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(current.revision, moved.clone(), false)
+        .await
+        .unwrap()
+    else {
+        panic!("a stored key was redirected by an edit alone");
+    };
+    assert!(
+        errors.iter().any(|error| {
+            error.code == "redirect_unconfirmed" && error.path == "/providers/omniroute/base_url"
+        }),
+        "{errors:?}"
+    );
+    assert_eq!(
+        engine.admin_state().unwrap().providers[0].base_url,
+        "https://omniroute.example/v1",
+        "a refused redirection moves nothing"
+    );
+    assert_eq!(
+        admin.writes().count,
+        1,
+        "a refused redirection touches no file"
+    );
+
+    // The same write, confirmed, is accepted.
+    let AdminWrite::Applied(state) = engine
+        .write_catalogue(current.revision, moved, true)
+        .await
+        .unwrap()
+    else {
+        panic!("a confirmed redirection was refused");
+    };
+    assert_eq!(state.providers[0].base_url, "https://elsewhere.example/v1");
+
+    // Rotating the key on that same address needs no confirmation at all.
+    assert!(matches!(
+        engine.store_admin_key("omniroute", "sk-rotated").unwrap(),
+        AdminKeyOutcome::Stored { replaced: true, .. }
+    ));
+    assert_eq!(admin.stored_key("omniroute").as_deref(), Some("sk-rotated"));
+}
+
 // Given a stored catalogue with one connection and a stored key
 // When the connection is discovered and tested
 // Then the announced models are reported with whether they are already declared, and the test
@@ -416,10 +463,8 @@ async fn a_key_is_stored_once_and_never_read_back() {
 #[tokio::test]
 async fn discovery_and_a_connection_test_report_without_storing() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue()).await.unwrap();
-    engine
-        .store_admin_key("omniroute", "sk-value", true)
-        .unwrap();
+    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine.store_admin_key("omniroute", "sk-value").unwrap();
     admin.announcing(
         "omniroute",
         vec![
@@ -469,7 +514,7 @@ async fn discovery_and_a_connection_test_report_without_storing() {
 #[tokio::test]
 async fn the_usage_of_a_model_names_every_consumer() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue()).await.unwrap();
+    engine.write_catalogue(0, catalogue(), false).await.unwrap();
     engine.write_assignments(1, assignments()).await.unwrap();
     admin.with_persona_model("budget", "omniroute/combo/claude-opus-5-5");
     admin.with_conversations("omniroute/combo/claude-opus-5-5", 3);
@@ -499,7 +544,8 @@ async fn the_usage_of_a_model_names_every_consumer() {
 async fn a_failed_materialisation_stores_nothing() {
     let (_dir, engine, admin) = engine();
     admin.refusing_writes("/nowhere/models.json cannot be written: permission denied");
-    let AdminWrite::Refused(errors) = engine.write_catalogue(0, catalogue()).await.unwrap() else {
+    let AdminWrite::Refused(errors) = engine.write_catalogue(0, catalogue(), false).await.unwrap()
+    else {
         panic!("stored a document whose files could not be written");
     };
     assert_eq!(errors[0].code, "files");
@@ -514,11 +560,11 @@ async fn without_an_environment_administration_is_unavailable() {
     let dir = tempfile::tempdir().unwrap();
     let engine = Engine::open(dir.path().join("engine.db")).unwrap();
     assert_eq!(
-        engine.write_catalogue(0, catalogue()).await.unwrap(),
+        engine.write_catalogue(0, catalogue(), false).await.unwrap(),
         AdminWrite::Unavailable
     );
     assert_eq!(
-        engine.store_admin_key("omniroute", "k", false).unwrap(),
+        engine.store_admin_key("omniroute", "k").unwrap(),
         AdminKeyOutcome::Unavailable
     );
     assert_eq!(engine.admin_state().unwrap().revision, 0);
@@ -529,7 +575,7 @@ async fn without_an_environment_administration_is_unavailable() {
 #[tokio::test]
 async fn every_write_is_audited_under_its_own_keys() {
     let (_dir, engine, _admin) = engine();
-    engine.write_catalogue(0, catalogue()).await.unwrap();
+    engine.write_catalogue(0, catalogue(), false).await.unwrap();
     let change = engine.admin_state().unwrap().last_change.unwrap();
     assert_eq!(change.revision, 1);
     assert_eq!(change.actor, "owner");

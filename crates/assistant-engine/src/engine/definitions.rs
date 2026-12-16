@@ -3,7 +3,7 @@
 //! exactly that version or nothing. A proposal whose id names an existing workflow replaces its
 //! active version when approved, based on the version active at proposal time.
 
-use assistant_api::web::{CardChange, CardItem, Diagnostic, KindRef};
+use assistant_api::web::{CardChange, CardItem, CardSubject, Diagnostic, KindRef};
 use assistant_core::definitions;
 use serde_json::Value;
 
@@ -131,6 +131,14 @@ impl Engine {
         // know yet.
         self.clocks.notify_one();
         self.crons.notify_one();
+        // An answered step card resumes its run (the store moved it to `queued`): the event-run
+        // worker drives it, never here, so the owner's answer is not held up by the run.
+        let step_card = card
+            .as_ref()
+            .is_some_and(|record| matches!(record.item.subject, CardSubject::Step { .. }));
+        if step_card {
+            self.answers.notify_one();
+        }
         // The card as the answer's own transaction left it: no later read on this thread.
         let card = || {
             card.clone()

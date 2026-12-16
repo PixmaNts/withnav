@@ -2,11 +2,13 @@
 //! its application are compare-and-swaps on committed state, across surfaces and restarts.
 #![allow(clippy::disallowed_macros)]
 
-use super::{Store, StoreError};
+use super::{Store, StoreError, claim::map_store_error};
 use crate::cards::{
-    self, Answer, AnswerOutcome, Answering, CardState, CreateOutcome, NewCard, Subject,
+    self, Answer, AnswerOutcome, Answering, CardRules, CardState, CreateOutcome, NewCard, Subject,
 };
+use crate::run::{ClaimToken, RunError, clock_ms};
 use rusqlite::{OptionalExtension, Transaction, params};
+use std::sync::Arc;
 
 impl Store {
     /// Record a card, bound to what it shows and expiring at `expires_ms`. With `replacing`, the
@@ -80,6 +82,147 @@ impl Store {
             Ok(ids)
         })
         .await
+    }
+
+    /// Expire every pending step card past its deadline, requeueing the run it waited for in the
+    /// same transaction; returns the expired card ids. A change card holds no run, so it is left to
+    /// the proposal path. The run resumes on its next claim and takes `on_refused`.
+    pub(crate) async fn expire_step_cards(&self, now_ms: i64) -> Result<Vec<String>, StoreError> {
+        self.write(move |tx| {
+            let pending: Vec<(String, String)> = tx
+                .prepare(
+                    "SELECT id, run_id FROM card
+                     WHERE state='pending' AND expires_at<=?1 AND run_id IS NOT NULL",
+                )?
+                .query_map([now_ms], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut ids = Vec::with_capacity(pending.len());
+            for (id, run_id) in pending {
+                tx.execute(
+                    "UPDATE card SET state='expired' WHERE id=?1 AND state='pending'",
+                    [&id],
+                )?;
+                // A run already resumed (an answer won before the expiry) stays as it is: only a
+                // still-waiting run is requeued.
+                tx.execute(
+                    "UPDATE run SET state='queued', claim_owner=NULL, claim_expiry=NULL, wait_reason=NULL
+                     WHERE id=?1 AND state='waiting'",
+                    [&run_id],
+                )?;
+                ids.push(id);
+            }
+            Ok(ids)
+        })
+        .await
+    }
+}
+
+/// What the driver does with an `ask` step once it has looked up or created the step's card.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum AskResolved {
+    /// The card is fresh or still pending: the run is now `waiting`, its claim released.
+    Wait,
+    /// The card was answered: the owner chose this option.
+    Answered(String),
+    /// The card was refused or expired: the run takes `on_refused`.
+    Refused,
+    /// The card was withdrawn: the run it asked for was cancelled.
+    Withdrawn,
+}
+
+fn invalid(reason: String) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(reason.into())
+}
+
+/// Release a claimed run into `waiting`, keeping its position and allowance. False when the claim
+/// no longer holds (another owner, generation or an expiry): the run is not this driver's anymore.
+fn park_ask_run(
+    tx: &Transaction<'_>,
+    run_id: &str,
+    owner: &str,
+    generation: i64,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    Ok(tx.execute(
+        "UPDATE run SET state='waiting', claim_owner=NULL, claim_expiry=NULL, wait_reason='ask'
+         WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4",
+        params![run_id, owner, generation, now],
+    )? == 1)
+}
+
+impl Store {
+    /// Create or resolve the card of one `ask` step. When no card exists for `card.request_id`, the
+    /// card is created and the run's claim is released into `waiting` in the same transaction; when
+    /// one exists, its state alone decides the branch: the card is the single source of the
+    /// outcome, so of two answers only one survives the compare-and-swap. The deadline is timed
+    /// from the clock read inside the writer transaction, so a card is never overdue the moment it
+    /// is created.
+    pub(crate) async fn run_ask(
+        &self,
+        clock: Arc<dyn crate::ports::clock::Clock>,
+        rules: &CardRules,
+        token: &ClaimToken,
+        card: NewCard,
+    ) -> Result<AskResolved, RunError> {
+        let generation = token.stored_generation()?;
+        let run_id = token.run_id().to_owned();
+        let owner = token.owner().to_owned();
+        let rules = rules.clone();
+        self.write(move |tx| {
+            let now = match clock_ms(clock.as_ref()) {
+                Ok(now) => now,
+                Err(error) => return Ok(Err(error)),
+            };
+            let (created_ms, expires_ms) = match cards::deadline_ms(
+                clock.as_ref().now(),
+                card.urgent,
+                &rules.quiet,
+                rules.zone.as_ref(),
+            ) {
+                Ok(deadline) => deadline,
+                Err(_) => return Ok(Err(RunError::InvalidClock)),
+            };
+            let existing: Option<(String, Option<String>)> = tx
+                .query_row(
+                    "SELECT state, answer FROM card WHERE request_id=?1",
+                    [&card.request_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            match existing {
+                None => {
+                    match create(tx, &card, None, created_ms, expires_ms)? {
+                        CreateOutcome::Created { .. } | CreateOutcome::DuplicateRequest { .. } => {}
+                        outcome => {
+                            return Err(invalid(format!(
+                                "the ask card could not be created: {outcome:?}"
+                            )));
+                        }
+                    }
+                    if !park_ask_run(tx, &run_id, &owner, generation, now)? {
+                        return Ok(Err(RunError::StaleClaim));
+                    }
+                    Ok(Ok(AskResolved::Wait))
+                }
+                Some((state, answer)) => match state.as_str() {
+                    "pending" => {
+                        if !park_ask_run(tx, &run_id, &owner, generation, now)? {
+                            return Ok(Err(RunError::StaleClaim));
+                        }
+                        Ok(Ok(AskResolved::Wait))
+                    }
+                    "approved" => match answer {
+                        Some(option) => Ok(Ok(AskResolved::Answered(option))),
+                        None => Err(invalid("an approved ask card holds no answer".into())),
+                    },
+                    "refused" | "expired" => Ok(Ok(AskResolved::Refused)),
+                    "withdrawn" => Ok(Ok(AskResolved::Withdrawn)),
+                    _ => Err(invalid("an ask card has an unknown state".into())),
+                },
+            }
+        })
+        .await
+        .map_err(map_store_error)?
     }
 }
 

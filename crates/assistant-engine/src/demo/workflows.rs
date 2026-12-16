@@ -14,6 +14,7 @@ use assistant_core::definitions::{self, validator};
 use serde_json::{Value, json};
 
 use crate::admission::ParsedEvent;
+use crate::cards::CardRules;
 use crate::engine::EngineError;
 use crate::ports::clock::{Clock, Wait};
 use crate::store::{
@@ -184,6 +185,10 @@ pub(crate) async fn seed(
         clock,
         Default::default(),
         &drive::EVENT_SOURCES,
+        &CardRules {
+            quiet: assistant_core::time::quiet::DEFAULT,
+            zone: Arc::new(assistant_core::time::zone::PARIS),
+        },
         before_finish,
         None,
     )

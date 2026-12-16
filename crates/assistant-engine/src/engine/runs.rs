@@ -8,6 +8,10 @@ use super::{Engine, EngineError};
 use crate::admission::ParsedEvent;
 use crate::demo::{self, invoices::DemoInvoice};
 use crate::workers::drive;
+use std::time::Duration;
+
+/// The longest the event-run worker sleeps between two drives.
+pub(crate) const MAX_EVENT_SLEEP: Duration = Duration::from_secs(60);
 
 /// What submitting a sample invoice did.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,6 +43,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::SOURCES,
+            &self.rules,
             None,
             None,
         )
@@ -77,6 +82,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::EVENT_SOURCES,
+            &self.rules,
             None,
             None,
         )
@@ -85,6 +91,41 @@ impl Engine {
             tracing::error!(%error, "draining runs after an admission failed; they stay queued");
             0
         })
+    }
+
+    /// Drives the runs of notes and demonstration events, those resumed by an answer or left
+    /// queued by a stopped process included; returns how many finished. Also expires overdue ask
+    /// cards on the way, so a run that waited for an owner who never answered resumes on its own.
+    pub async fn drive_event_runs(&self) -> Result<u64, EngineError> {
+        drive::drain(
+            &self.store,
+            self.clock.clone(),
+            self.ports(),
+            &drive::EVENT_SOURCES,
+            &self.rules,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Drives the runs of notes and demonstration events for as long as the host serves: an `ask`
+    /// step's run resumes as soon as its card is answered, and an overdue card expires on the same
+    /// tick. No other worker drives these runs, so a run waiting on a card would otherwise sit
+    /// until the next note or invoice arrived.
+    pub async fn run_event_runs(self) {
+        loop {
+            // Taken before the drive: an answer committed while it drives is driven next.
+            let answered = self.answers.notified();
+            if let Err(error) = self.drive_event_runs().await {
+                tracing::error!(%error, "driving the runs of notes and demonstrations failed");
+            }
+            let wake = self.clock.now() + MAX_EVENT_SLEEP;
+            tokio::select! {
+                () = self.clock.wait_until(wake) => {}
+                () = answered => {}
+            }
+        }
     }
 
     /// [`Engine::drain_runs`], calling `before_finish` before each run is finished (tests).
@@ -98,6 +139,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::SOURCES,
+            &self.rules,
             Some(before_finish),
             None,
         )
@@ -115,6 +157,7 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::SOURCES,
+            &self.rules,
             None,
             Some(before_step),
         )

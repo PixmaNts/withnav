@@ -34,6 +34,7 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::cards::{CardRules, NewCard, Subject};
 use crate::engine::EngineError;
 use crate::kanban::{CreateTask, TaskFind, TaskStepUpdate};
 use crate::ports::actuator::EffectOutcome;
@@ -131,17 +132,24 @@ pub(crate) struct HostPorts {
     pub(crate) transforms: Option<Arc<dyn crate::ports::transform::TransformRunner>>,
 }
 
-/// Requeue the expired claims of the runs `sources` started, then drive every queued one of them
-/// to its end; returns how many runs it finished. The hooks stop the drain at a chosen point
-/// (tests).
+/// Requeue the expired claims of the runs `sources` started, expire the pending step cards past
+/// their deadline, then drive every queued one of them to its end; returns how many runs it
+/// finished. The hooks stop the drain at a chosen point (tests).
 pub(crate) async fn drain(
     store: &Store,
     clock: Arc<dyn Clock>,
     ports: HostPorts,
     sources: &'static [&'static str],
+    rules: &CardRules,
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<u64, EngineError> {
+    // An expired ask card counts as a refusal: mark it so and requeue its run, so a run that
+    // waited for an owner who never answered resumes on its own route, without the owner.
+    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+    if let Err(error) = store.expire_step_cards(now).await {
+        tracing::error!(%error, "expiring overdue step cards failed; they are retried next drain");
+    }
     let mut expired = Vec::new();
     for source in sources {
         // Another source's expired claim belongs to its own recovery.
@@ -196,6 +204,7 @@ pub(crate) async fn drain(
             claimed,
             clock.clone(),
             &ports,
+            rules,
             before_finish,
             before_step,
         )
@@ -203,6 +212,7 @@ pub(crate) async fn drain(
         match driven {
             Driven::Finished => finished += 1,
             Driven::Lost => {}
+            Driven::Waited => {}
             Driven::Stopped => break,
         }
     }
@@ -225,6 +235,8 @@ enum Driven {
     Finished,
     /// The claim was superseded or expired under the driver: the run is another's now.
     Lost,
+    /// The run released its worker into `waiting` until its ask card is answered or expires.
+    Waited,
     /// [`BeforeFinish`] stopped the drain.
     Stopped,
 }
@@ -680,6 +692,81 @@ fn value_to_json(value: &value::Value) -> Option<Value> {
     })
 }
 
+/// How an `ask` step resolved on its card's state.
+enum AskStep {
+    /// A card was created (or is still pending): the run is now `waiting`, worker released.
+    Waited,
+    /// The owner chose this option: continue into `on_answer[option]`.
+    Answered(String),
+    /// The owner refused, or the card expired: continue into `on_refused`.
+    Refused,
+    /// The card was withdrawn: the run it asked for was cancelled.
+    Cancelled,
+    /// The context could not be shown: the run fails without a card.
+    Failed(FinishOutcome),
+    /// The claim was lost under the driver.
+    Lost,
+}
+
+/// The most bytes an `ask` step's evaluated context may take, serialised: a card shows a short,
+/// whole question, never an unbounded dump of event data.
+const MAX_ASK_CONTEXT_BYTES: usize = 16 * 1024;
+
+/// Park a run at its `ask` step behind a card, or read the card that already answers it. The
+/// context is evaluated here: a value that does not evaluate, or whose JSON does not fit a card,
+/// fails the run without a card, exactly as an invalid expression would.
+async fn drive_ask(
+    store: &Store,
+    token: &ClaimToken,
+    at: &RunPosition,
+    ask: &Value,
+    reading: &Reading,
+    clock: Arc<dyn Clock>,
+    rules: &CardRules,
+) -> Result<AskStep, EngineError> {
+    let context = evaluate_value(ask.get("context").unwrap_or(&Value::Null), &reading.env())
+        .and_then(|value| value_to_json(&value));
+    let Some(context) = context else {
+        return Ok(AskStep::Failed(FinishOutcome::Failed));
+    };
+    if context.to_string().len() > MAX_ASK_CONTEXT_BYTES {
+        return Ok(AskStep::Failed(FinishOutcome::Failed));
+    }
+    let options: Vec<String> = ask["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let urgent = ask.get("urgent").and_then(Value::as_bool).unwrap_or(false);
+    let mut request = json!({"context": context, "options": options});
+    if urgent {
+        request["urgent"] = json!(true);
+    }
+    let iteration = u64::try_from(at.iteration).unwrap_or_default();
+    let card = NewCard {
+        id: crate::engine::fresh_id("card", clock.now()),
+        request_id: format!("ask:{}:{}:{iteration}", token.run_id(), at.next_node),
+        subject: Subject::Step {
+            run_id: token.run_id().to_owned(),
+            node_id: at.next_node.clone(),
+            iteration,
+        },
+        request,
+        options,
+        urgent,
+    };
+    match store.run_ask(clock, rules, token, card).await {
+        Ok(crate::store::cards::AskResolved::Wait) => Ok(AskStep::Waited),
+        Ok(crate::store::cards::AskResolved::Answered(option)) => Ok(AskStep::Answered(option)),
+        Ok(crate::store::cards::AskResolved::Refused) => Ok(AskStep::Refused),
+        Ok(crate::store::cards::AskResolved::Withdrawn) => Ok(AskStep::Cancelled),
+        Err(RunError::StaleClaim) => Ok(AskStep::Lost),
+        Err(error) => Err(run_error(error)),
+    }
+}
+
 /// Run a claimed run's remaining steps from its stored position, then finish it. A step that
 /// cannot run ends its run as failed; the caller goes on with the next run.
 async fn drive(
@@ -687,6 +774,7 @@ async fn drive(
     claimed: ClaimedRun,
     clock: Arc<dyn Clock>,
     ports: &HostPorts,
+    rules: &CardRules,
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<Driven, EngineError> {
@@ -847,363 +935,398 @@ async fn drive(
         }
         let mut next = located.then;
         let mut next_iteration = u64::try_from(at.iteration).unwrap_or_default();
-        let done = if let Some(transform) = located.step.get("transform") {
-            // One supervised worker process per transform: the runner spawns it and blocks on its
-            // stdout, so it is called off the async runtime. An absent runner, a failed worker, a
-            // breached limit or a result outside the declared shape ends the run here under its
-            // stable code; never a retry, never an in-process fallback.
-            let Some(runner) = ports.transforms.clone() else {
-                return finish_with_code(
-                    store,
-                    &token,
-                    &at,
-                    started,
-                    clock,
-                    "transform_unavailable",
-                    json!({}),
-                )
-                .await;
-            };
-            let env = reading.env();
-            let arguments = transform["arguments"].as_object().and_then(|arguments| {
-                arguments
-                    .iter()
-                    .map(|(name, expression)| {
-                        Some((
-                            name.clone(),
-                            value_to_json(&evaluate_value(expression, &env)?)?,
-                        ))
-                    })
-                    .collect::<Option<Map<String, Value>>>()
-            });
-            // An argument that does not evaluate fails the step as any other expression failure
-            // would: plain failed, without a call and without a fallback.
-            let Some(arguments) = arguments else {
-                return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
-            };
-            let program = transform["program"].as_str().unwrap_or_default().to_owned();
-            let cpu_ms = transform
-                .pointer("/limits/cpu_ms")
-                .and_then(Value::as_u64)
-                .unwrap_or(DEFAULT_TRANSFORM_CPU_MS as u64);
-            let memory_bytes = transform
-                .pointer("/limits/memory_bytes")
-                .and_then(Value::as_u64)
-                .unwrap_or(DEFAULT_TRANSFORM_MEMORY_BYTES as u64);
-            let output_bytes = transform
-                .pointer("/limits/output_bytes")
-                .and_then(Value::as_u64)
-                .unwrap_or(DEFAULT_TRANSFORM_OUTPUT_BYTES as u64);
-            let result_bound = usize::try_from(output_bytes).unwrap_or(usize::MAX);
-            // A panicking runner is a crashed worker, never a panic in the engine.
-            let request = TransformRequest {
-                source: Value::Object(arguments),
-                program,
-                cpu_ms,
-                memory_bytes,
-                output_bytes,
-            };
-            let reply = match tokio::task::spawn_blocking(move || runner.run(request)).await {
-                Ok(reply) => reply,
-                Err(error) => {
-                    tracing::warn!(
-                        run_id = token.run_id(),
-                        step = %at.next_node,
-                        error = %error,
-                        "the transform runner panicked; the run fails as a crashed worker"
-                    );
-                    return finish_with_code(
-                        store,
-                        &token,
-                        &at,
-                        started,
-                        clock,
-                        "transform_worker_crashed",
-                        json!({}),
-                    )
-                    .await;
+        let done: Option<StepDone>;
+        if let Some(ask) = located.step.get("ask") {
+            match drive_ask(store, &token, &at, ask, &reading, clock.clone(), rules).await? {
+                AskStep::Waited => return Ok(Driven::Waited),
+                AskStep::Answered(option) => {
+                    next = ask
+                        .pointer("/on_answer")
+                        .and_then(Value::as_object)
+                        .and_then(|answers| answers.get(&option))
+                        .and_then(blocks::first)
+                        .or(next);
+                    done = Some(StepDone::result(json!({"answer": option})));
                 }
-            };
-            match reply {
-                // Keep only the declared fields, each of its declared type, before any checkpoint:
-                // a worker's result is outside data, checked here exactly like a tool's.
-                TransformReply::Result(value) => {
-                    match declared_result(&value, &transform["result"], result_bound) {
-                        Some(result) => Some(StepDone::result(result)),
-                        None => {
-                            return finish_with_code(
-                                store,
-                                &token,
-                                &at,
-                                started,
-                                clock,
-                                "transform_result_invalid",
-                                json!({}),
-                            )
-                            .await;
-                        }
-                    }
+                AskStep::Refused => {
+                    next = ask.pointer("/on_refused").and_then(blocks::first).or(next);
+                    done = Some(StepDone::result(json!({})));
                 }
-                TransformReply::Failed { code, message } => {
-                    tracing::warn!(
-                        run_id = token.run_id(),
-                        step = %at.next_node,
-                        code = crate::ports::transform::failure_code(code),
-                        %message,
-                        "the transform worker failed"
-                    );
-                    return finish_with_code(
-                        store,
-                        &token,
-                        &at,
-                        started,
-                        clock,
-                        crate::ports::transform::failure_code(code),
-                        json!({}),
-                    )
-                    .await;
+                AskStep::Cancelled => {
+                    return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None).await;
+                }
+                AskStep::Lost => return Ok(Driven::Lost),
+                AskStep::Failed(outcome) => {
+                    return finish(store, &token, outcome, &at, clock, None).await;
                 }
             }
-        } else if let Some(decide) = located.step.get("decide") {
-            use crate::ports::models::{DecideRequest, Decision, ModelError, OutputBounds};
-            let Some(models) = ports.models.as_deref() else {
-                return finish(
-                    store,
-                    &token,
-                    FinishOutcome::OutsideServiceUnavailable,
-                    &at,
-                    clock,
-                    None,
-                )
-                .await;
-            };
-            let model = located.step["model"].as_str().unwrap_or_default();
-            let arguments = match decide.get("arguments") {
-                Some(value) => value.as_object().and_then(|arguments| {
+        } else {
+            done = if let Some(transform) = located.step.get("transform") {
+                // One supervised worker process per transform: the runner spawns it and blocks on its
+                // stdout, so it is called off the async runtime. An absent runner, a failed worker, a
+                // breached limit or a result outside the declared shape ends the run here under its
+                // stable code; never a retry, never an in-process fallback.
+                let Some(runner) = ports.transforms.clone() else {
+                    return finish_with_code(
+                        store,
+                        &token,
+                        &at,
+                        started,
+                        clock,
+                        "transform_unavailable",
+                        json!({}),
+                    )
+                    .await;
+                };
+                let env = reading.env();
+                let arguments = transform["arguments"].as_object().and_then(|arguments| {
                     arguments
                         .iter()
                         .map(|(name, expression)| {
-                            Some((name.clone(), evaluate(expression, &reading.env())?))
+                            Some((
+                                name.clone(),
+                                value_to_json(&evaluate_value(expression, &env)?)?,
+                            ))
                         })
                         .collect::<Option<Map<String, Value>>>()
-                }),
-                None => Some(Map::new()),
-            };
-            let Some(state) = arguments
-                .map(|args| Value::Object(args).to_string())
-                .filter(|data| data.len() <= MAX_AGENT_DATA_BYTES)
-            else {
-                return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
-            };
-            let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
-            if expires_at.saturating_sub(now) <= LEASE_MARGIN_MS + 60_000 {
-                expires_at = match store
-                    .renew_claim(token.clone(), LEASE_MS, clock.clone())
-                    .await
-                {
-                    Ok(expiry) => expiry,
-                    Err(RunError::StaleClaim) => return Ok(Driven::Lost),
-                    Err(error) => return Err(run_error(error)),
-                };
-            }
-            let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
-            let elapsed = clock
-                .monotonic_now()
-                .checked_duration_since(started)
-                .unwrap_or_default();
-            let left = at
-                .remaining_ms
-                .saturating_sub(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
-            let budget = 60_000_i64.min(left).min(
-                expires_at
-                    .saturating_sub(now)
-                    .saturating_sub(LEASE_MARGIN_MS),
-            );
-            if budget <= 0 {
-                return finish(store, &token, FinishOutcome::TimedOut, &at, clock, None).await;
-            }
-            let answers = &decide["answers"];
-            let Some(branches) = answers.as_object() else {
-                return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
-            };
-            if !models.supports(model) {
-                return finish(
-                    store,
-                    &token,
-                    FinishOutcome::OutsideServiceUnavailable,
-                    &at,
-                    clock,
-                    None,
-                )
-                .await;
-            }
-            match store.pinned_at(
-                token.run_id().to_owned(),
-                token.owner().to_owned(),
-                token.stored_generation().map_err(run_error)?,
-                at.next_node.clone(),
-                at.iteration,
-                now,
-            )? {
-                Pinned::Stale => return Ok(Driven::Lost),
-                Pinned::CancelRequested => {
-                    return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None).await;
-                }
-                Pinned::PersonaPaused | Pinned::Withdrawn => {
-                    return finish(store, &token, FinishOutcome::Revoked, &at, clock, None).await;
-                }
-                Pinned::Ready => {}
-            }
-            let names: Vec<String> = branches
-                .keys()
-                .filter(|name| name.as_str() != "unsure")
-                .cloned()
-                .collect();
-            let request = DecideRequest {
-                model: model.to_owned(),
-                question: decide["question"].as_str().unwrap_or_default().to_owned(),
-                state,
-                answers: names.clone(),
-                bounds: OutputBounds {
-                    max_tokens: std::num::NonZeroU32::new(64).unwrap(),
-                    max_bytes: std::num::NonZeroUsize::new(16 * 1024).unwrap(),
-                },
-                timeout: std::time::Duration::from_millis(budget as u64),
-            };
-            let call = tokio::time::timeout(request.timeout, models.decide(request.clone())).await;
-            let call = match call {
-                Ok(call) => request.validate_decision(call),
-                Err(_) => {
-                    return finish(store, &token, FinishOutcome::TimedOut, &at, clock, None).await;
-                }
-            };
-            let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
-            match store.pinned_at(
-                token.run_id().to_owned(),
-                token.owner().to_owned(),
-                token.stored_generation().map_err(run_error)?,
-                at.next_node.clone(),
-                at.iteration,
-                now,
-            )? {
-                Pinned::Stale => return Ok(Driven::Lost),
-                Pinned::CancelRequested => {
-                    return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None).await;
-                }
-                Pinned::PersonaPaused | Pinned::Withdrawn => {
-                    return finish(store, &token, FinishOutcome::Revoked, &at, clock, None).await;
-                }
-                Pinned::Ready => {}
-            }
-            let name = match call.result {
-                Ok(Decision::Answer(index)) => &names[index],
-                Ok(Decision::Unsure) => "unsure",
-                Err(error) => {
-                    tracing::warn!(run_id = token.run_id(), step = %at.next_node, ?error, "decision model failed");
-                    let outcome = match error {
-                        ModelError::Timeout => FinishOutcome::TimedOut,
-                        ModelError::Unavailable => FinishOutcome::OutsideServiceUnavailable,
-                        ModelError::InvalidResponse | ModelError::OutputTooLarge => {
-                            FinishOutcome::InvalidModelResponse
-                        }
-                    };
-                    let elapsed = clock
-                        .monotonic_now()
-                        .checked_duration_since(started)
-                        .ok_or_else(|| run_error(RunError::InvalidClock))?;
-                    let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
-                    let result = json!({"model":model,"usage":{"input_tokens":call.usage.input_tokens,"output_tokens":call.usage.output_tokens},"elapsed_ms":call.elapsed.as_millis().min(u128::from(u64::MAX)) as u64,"error":format!("{error:?}")}).to_string();
-                    return match store
-                        .finish_run_with_result(
-                            token.clone(),
-                            outcome,
-                            (at.next_node.clone(), at.iteration),
-                            COORDINATOR.into(),
-                            clock,
-                            Some((
-                                result,
-                                elapsed_ms,
-                                at.remaining_ms.saturating_sub(elapsed_ms).max(0),
-                            )),
-                        )
-                        .await
-                    {
-                        Ok(()) => Ok(Driven::Finished),
-                        Err(RunError::StaleClaim | RunError::InvalidTransition) => Ok(Driven::Lost),
-                        Err(error) => Err(run_error(error)),
-                    };
-                }
-            };
-            next = blocks::first(&answers[name]).or(next);
-            Some(StepDone::result(
-                json!({"decision":name,"model":model,"usage":{"input_tokens":call.usage.input_tokens,"output_tokens":call.usage.output_tokens},"elapsed_ms":call.elapsed.as_millis().min(u128::from(u64::MAX)) as u64}),
-            ))
-        } else if let Some(loop_def) = located.step.get("loop") {
-            match evaluate(&loop_def["over"], &reading.env()) {
-                Some(Value::Array(mut items)) => {
-                    let Some(max) = loop_def["max"]
-                        .as_u64()
-                        .and_then(|n| usize::try_from(n).ok())
-                        .filter(|n| (1..=100).contains(n))
-                    else {
-                        return finish(store, &token, FinishOutcome::Failed, &at, clock, None)
-                            .await;
-                    };
-                    items.truncate(max);
-                    if !items.is_empty() {
-                        next = blocks::first(&loop_def["do"]);
-                    }
-                    next_iteration = 0;
-                    Some(StepDone::result(json!({"items": items})))
-                }
-                _ => None,
-            }
-        } else if let Some(find) = located.step.pointer("/task/find") {
-            let ids = match find_step(store, find, &reading.env()) {
-                Ok(ids) => ids,
-                Err(reason) => {
-                    tracing::warn!(
-                        run_id = token.run_id(),
-                        step = %at.next_node,
-                        %reason,
-                        "a find step's fields are unusable; the run fails there"
-                    );
+                });
+                // An argument that does not evaluate fails the step as any other expression failure
+                // would: plain failed, without a call and without a fallback.
+                let Some(arguments) = arguments else {
                     return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+                };
+                let program = transform["program"].as_str().unwrap_or_default().to_owned();
+                let cpu_ms = transform
+                    .pointer("/limits/cpu_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_TRANSFORM_CPU_MS as u64);
+                let memory_bytes = transform
+                    .pointer("/limits/memory_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_TRANSFORM_MEMORY_BYTES as u64);
+                let output_bytes = transform
+                    .pointer("/limits/output_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(DEFAULT_TRANSFORM_OUTPUT_BYTES as u64);
+                let result_bound = usize::try_from(output_bytes).unwrap_or(usize::MAX);
+                // A panicking runner is a crashed worker, never a panic in the engine.
+                let request = TransformRequest {
+                    source: Value::Object(arguments),
+                    program,
+                    cpu_ms,
+                    memory_bytes,
+                    output_bytes,
+                };
+                let reply = match tokio::task::spawn_blocking(move || runner.run(request)).await {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        tracing::warn!(
+                            run_id = token.run_id(),
+                            step = %at.next_node,
+                            error = %error,
+                            "the transform runner panicked; the run fails as a crashed worker"
+                        );
+                        return finish_with_code(
+                            store,
+                            &token,
+                            &at,
+                            started,
+                            clock,
+                            "transform_worker_crashed",
+                            json!({}),
+                        )
+                        .await;
+                    }
+                };
+                match reply {
+                    // Keep only the declared fields, each of its declared type, before any checkpoint:
+                    // a worker's result is outside data, checked here exactly like a tool's.
+                    TransformReply::Result(value) => {
+                        match declared_result(&value, &transform["result"], result_bound) {
+                            Some(result) => Some(StepDone::result(result)),
+                            None => {
+                                return finish_with_code(
+                                    store,
+                                    &token,
+                                    &at,
+                                    started,
+                                    clock,
+                                    "transform_result_invalid",
+                                    json!({}),
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                    TransformReply::Failed { code, message } => {
+                        tracing::warn!(
+                            run_id = token.run_id(),
+                            step = %at.next_node,
+                            code = crate::ports::transform::failure_code(code),
+                            %message,
+                            "the transform worker failed"
+                        );
+                        return finish_with_code(
+                            store,
+                            &token,
+                            &at,
+                            started,
+                            clock,
+                            crate::ports::transform::failure_code(code),
+                            json!({}),
+                        )
+                        .await;
+                    }
                 }
-            };
-            match ids.first() {
-                None => {
-                    tracing::warn!(
-                        run_id = token.run_id(),
-                        step = %at.next_node,
-                        code = "task_not_found",
-                        "no task matches the find step; nothing is created and the run fails there"
-                    );
-                    return finish_with_code(
+            } else if let Some(decide) = located.step.get("decide") {
+                use crate::ports::models::{DecideRequest, Decision, ModelError, OutputBounds};
+                let Some(models) = ports.models.as_deref() else {
+                    return finish(
                         store,
                         &token,
+                        FinishOutcome::OutsideServiceUnavailable,
                         &at,
-                        started,
                         clock,
-                        "task_not_found",
-                        json!({}),
+                        None,
+                    )
+                    .await;
+                };
+                let model = located.step["model"].as_str().unwrap_or_default();
+                let arguments = match decide.get("arguments") {
+                    Some(value) => value.as_object().and_then(|arguments| {
+                        arguments
+                            .iter()
+                            .map(|(name, expression)| {
+                                Some((name.clone(), evaluate(expression, &reading.env())?))
+                            })
+                            .collect::<Option<Map<String, Value>>>()
+                    }),
+                    None => Some(Map::new()),
+                };
+                let Some(state) = arguments
+                    .map(|args| Value::Object(args).to_string())
+                    .filter(|data| data.len() <= MAX_AGENT_DATA_BYTES)
+                else {
+                    return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+                };
+                let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+                if expires_at.saturating_sub(now) <= LEASE_MARGIN_MS + 60_000 {
+                    expires_at = match store
+                        .renew_claim(token.clone(), LEASE_MS, clock.clone())
+                        .await
+                    {
+                        Ok(expiry) => expiry,
+                        Err(RunError::StaleClaim) => return Ok(Driven::Lost),
+                        Err(error) => return Err(run_error(error)),
+                    };
+                }
+                let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+                let elapsed = clock
+                    .monotonic_now()
+                    .checked_duration_since(started)
+                    .unwrap_or_default();
+                let left = at
+                    .remaining_ms
+                    .saturating_sub(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
+                let budget = 60_000_i64.min(left).min(
+                    expires_at
+                        .saturating_sub(now)
+                        .saturating_sub(LEASE_MARGIN_MS),
+                );
+                if budget <= 0 {
+                    return finish(store, &token, FinishOutcome::TimedOut, &at, clock, None).await;
+                }
+                let answers = &decide["answers"];
+                let Some(branches) = answers.as_object() else {
+                    return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+                };
+                if !models.supports(model) {
+                    return finish(
+                        store,
+                        &token,
+                        FinishOutcome::OutsideServiceUnavailable,
+                        &at,
+                        clock,
+                        None,
                     )
                     .await;
                 }
-                Some((task_id, revision)) if ids.len() == 1 => Some(StepDone::result(
-                    json!({"task_id": task_id, "revision": revision}),
-                )),
-                Some(_) => {
-                    // Several candidates are never narrowed: the definition asked for one task
-                    // and a read may not pick. The list goes with the name for the owner.
-                    tracing::warn!(
-                        run_id = token.run_id(),
-                        step = %at.next_node,
-                        code = "task_ambiguous",
-                        matches = ids.len(),
-                        "several tasks match the find step; none is chosen and the run fails there"
-                    );
-                    return finish_with_code(
+                match store.pinned_at(
+                    token.run_id().to_owned(),
+                    token.owner().to_owned(),
+                    token.stored_generation().map_err(run_error)?,
+                    at.next_node.clone(),
+                    at.iteration,
+                    now,
+                )? {
+                    Pinned::Stale => return Ok(Driven::Lost),
+                    Pinned::CancelRequested => {
+                        return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None)
+                            .await;
+                    }
+                    Pinned::PersonaPaused | Pinned::Withdrawn => {
+                        return finish(store, &token, FinishOutcome::Revoked, &at, clock, None)
+                            .await;
+                    }
+                    Pinned::Ready => {}
+                }
+                let names: Vec<String> = branches
+                    .keys()
+                    .filter(|name| name.as_str() != "unsure")
+                    .cloned()
+                    .collect();
+                let request = DecideRequest {
+                    model: model.to_owned(),
+                    question: decide["question"].as_str().unwrap_or_default().to_owned(),
+                    state,
+                    answers: names.clone(),
+                    bounds: OutputBounds {
+                        max_tokens: std::num::NonZeroU32::new(64).unwrap(),
+                        max_bytes: std::num::NonZeroUsize::new(16 * 1024).unwrap(),
+                    },
+                    timeout: std::time::Duration::from_millis(budget as u64),
+                };
+                let call =
+                    tokio::time::timeout(request.timeout, models.decide(request.clone())).await;
+                let call = match call {
+                    Ok(call) => request.validate_decision(call),
+                    Err(_) => {
+                        return finish(store, &token, FinishOutcome::TimedOut, &at, clock, None)
+                            .await;
+                    }
+                };
+                let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+                match store.pinned_at(
+                    token.run_id().to_owned(),
+                    token.owner().to_owned(),
+                    token.stored_generation().map_err(run_error)?,
+                    at.next_node.clone(),
+                    at.iteration,
+                    now,
+                )? {
+                    Pinned::Stale => return Ok(Driven::Lost),
+                    Pinned::CancelRequested => {
+                        return finish(store, &token, FinishOutcome::Cancelled, &at, clock, None)
+                            .await;
+                    }
+                    Pinned::PersonaPaused | Pinned::Withdrawn => {
+                        return finish(store, &token, FinishOutcome::Revoked, &at, clock, None)
+                            .await;
+                    }
+                    Pinned::Ready => {}
+                }
+                let name = match call.result {
+                    Ok(Decision::Answer(index)) => &names[index],
+                    Ok(Decision::Unsure) => "unsure",
+                    Err(error) => {
+                        tracing::warn!(run_id = token.run_id(), step = %at.next_node, ?error, "decision model failed");
+                        let outcome = match error {
+                            ModelError::Timeout => FinishOutcome::TimedOut,
+                            ModelError::Unavailable => FinishOutcome::OutsideServiceUnavailable,
+                            ModelError::InvalidResponse | ModelError::OutputTooLarge => {
+                                FinishOutcome::InvalidModelResponse
+                            }
+                        };
+                        let elapsed = clock
+                            .monotonic_now()
+                            .checked_duration_since(started)
+                            .ok_or_else(|| run_error(RunError::InvalidClock))?;
+                        let elapsed_ms = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
+                        let result = json!({"model":model,"usage":{"input_tokens":call.usage.input_tokens,"output_tokens":call.usage.output_tokens},"elapsed_ms":call.elapsed.as_millis().min(u128::from(u64::MAX)) as u64,"error":format!("{error:?}")}).to_string();
+                        return match store
+                            .finish_run_with_result(
+                                token.clone(),
+                                outcome,
+                                (at.next_node.clone(), at.iteration),
+                                COORDINATOR.into(),
+                                clock,
+                                Some((
+                                    result,
+                                    elapsed_ms,
+                                    at.remaining_ms.saturating_sub(elapsed_ms).max(0),
+                                )),
+                            )
+                            .await
+                        {
+                            Ok(()) => Ok(Driven::Finished),
+                            Err(RunError::StaleClaim | RunError::InvalidTransition) => {
+                                Ok(Driven::Lost)
+                            }
+                            Err(error) => Err(run_error(error)),
+                        };
+                    }
+                };
+                next = blocks::first(&answers[name]).or(next);
+                Some(StepDone::result(
+                    json!({"decision":name,"model":model,"usage":{"input_tokens":call.usage.input_tokens,"output_tokens":call.usage.output_tokens},"elapsed_ms":call.elapsed.as_millis().min(u128::from(u64::MAX)) as u64}),
+                ))
+            } else if let Some(loop_def) = located.step.get("loop") {
+                match evaluate(&loop_def["over"], &reading.env()) {
+                    Some(Value::Array(mut items)) => {
+                        let Some(max) = loop_def["max"]
+                            .as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .filter(|n| (1..=100).contains(n))
+                        else {
+                            return finish(store, &token, FinishOutcome::Failed, &at, clock, None)
+                                .await;
+                        };
+                        items.truncate(max);
+                        if !items.is_empty() {
+                            next = blocks::first(&loop_def["do"]);
+                        }
+                        next_iteration = 0;
+                        Some(StepDone::result(json!({"items": items})))
+                    }
+                    _ => None,
+                }
+            } else if let Some(find) = located.step.pointer("/task/find") {
+                let ids = match find_step(store, find, &reading.env()) {
+                    Ok(ids) => ids,
+                    Err(reason) => {
+                        tracing::warn!(
+                            run_id = token.run_id(),
+                            step = %at.next_node,
+                            %reason,
+                            "a find step's fields are unusable; the run fails there"
+                        );
+                        return finish(store, &token, FinishOutcome::Failed, &at, clock, None)
+                            .await;
+                    }
+                };
+                match ids.first() {
+                    None => {
+                        tracing::warn!(
+                            run_id = token.run_id(),
+                            step = %at.next_node,
+                            code = "task_not_found",
+                            "no task matches the find step; nothing is created and the run fails there"
+                        );
+                        return finish_with_code(
+                            store,
+                            &token,
+                            &at,
+                            started,
+                            clock,
+                            "task_not_found",
+                            json!({}),
+                        )
+                        .await;
+                    }
+                    Some((task_id, revision)) if ids.len() == 1 => Some(StepDone::result(
+                        json!({"task_id": task_id, "revision": revision}),
+                    )),
+                    Some(_) => {
+                        // Several candidates are never narrowed: the definition asked for one task
+                        // and a read may not pick. The list goes with the name for the owner.
+                        tracing::warn!(
+                            run_id = token.run_id(),
+                            step = %at.next_node,
+                            code = "task_ambiguous",
+                            matches = ids.len(),
+                            "several tasks match the find step; none is chosen and the run fails there"
+                        );
+                        return finish_with_code(
                         store,
                         &token,
                         &at,
@@ -1213,34 +1336,35 @@ async fn drive(
                         json!({"candidates": ids.iter().map(|(id, _)| id).take(10).collect::<Vec<_>>(), "matches": ids.len()}),
                     )
                     .await;
+                    }
                 }
-            }
-        } else {
-            match located.step.get("if") {
-                _ if answered.is_some() => answered
-                    .take()
-                    .map(|answer| StepDone::result(json!({"answer": answer}))),
-                Some(expression) => match condition(expression, &reading.env()) {
-                    Ok(value) => {
-                        let taken = blocks::branch(value);
-                        next = blocks::first(&located.step[taken]).or(next);
-                        Some(StepDone::result(
-                            json!({"condition": value, "branch": taken}),
-                        ))
-                    }
-                    Err(reason) => {
-                        tracing::warn!(
-                            run_id = token.run_id(),
-                            step = %at.next_node,
-                            %reason,
-                            "an if step's condition has no truth value; the run fails there"
-                        );
-                        None
-                    }
-                },
-                None => execute(located.step, &reading, &origin, at.iteration),
-            }
-        };
+            } else {
+                match located.step.get("if") {
+                    _ if answered.is_some() => answered
+                        .take()
+                        .map(|answer| StepDone::result(json!({"answer": answer}))),
+                    Some(expression) => match condition(expression, &reading.env()) {
+                        Ok(value) => {
+                            let taken = blocks::branch(value);
+                            next = blocks::first(&located.step[taken]).or(next);
+                            Some(StepDone::result(
+                                json!({"condition": value, "branch": taken}),
+                            ))
+                        }
+                        Err(reason) => {
+                            tracing::warn!(
+                                run_id = token.run_id(),
+                                step = %at.next_node,
+                                %reason,
+                                "an if step's condition has no truth value; the run fails there"
+                            );
+                            None
+                        }
+                    },
+                    None => execute(located.step, &reading, &origin, at.iteration),
+                }
+            };
+        }
         let Some(StepDone {
             result,
             outputs,

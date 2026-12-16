@@ -42,6 +42,7 @@ const SUPPORTED_STEPS: &[&str] = &[
     "loop",
     "decide",
     "transform",
+    "ask",
 ];
 const TARGET: &str = "workflow";
 
@@ -733,6 +734,17 @@ fn is_change_card(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<bool>
         .unwrap_or(false))
 }
 
+/// Requeue the run a step card waited for, if it is still waiting. The run keeps its position and
+/// allowance; a run already resumed (or cancelled) is left as it is.
+fn resume_step_run(tx: &Transaction<'_>, card_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE run SET state='queued', claim_owner=NULL, claim_expiry=NULL, wait_reason=NULL
+         WHERE id=(SELECT run_id FROM card WHERE id=?1) AND state='waiting'",
+        [card_id],
+    )?;
+    Ok(())
+}
+
 /// Withdraw a pending card, saying why: `stale_base` or `invalidated`.
 fn withdraw(tx: &Transaction<'_>, card_id: &str, reason: &str) -> rusqlite::Result<()> {
     let changed = tx.execute(
@@ -787,8 +799,17 @@ fn answer(
     if let Some(outcome) = check(tx, answering, now_ms)? {
         return Ok(Answered::Card(outcome));
     }
+    // A step card holds the run of the `ask` step it came from: recording its answer (approved or
+    // refused) resumes that run in the same transaction, so the run takes `on_answer` or
+    // `on_refused` on its next claim. The compare-and-swap in `record` keeps one answer applied
+    // once; the resume below only moves a run that is still `waiting`.
+    if !is_change_card(tx, &answering.card_id)? {
+        let outcome = record(tx, answering, now_ms)?;
+        resume_step_run(tx, &answering.card_id)?;
+        return Ok(Answered::Card(outcome));
+    }
     let approving = matches!(&answering.answer, Answer::Option(option) if option == APPROVE);
-    if !approving || !is_change_card(tx, &answering.card_id)? {
+    if !approving {
         return Ok(Answered::Card(record(tx, answering, now_ms)?));
     }
     let Some(change) = change_row(tx, &answering.card_id)? else {

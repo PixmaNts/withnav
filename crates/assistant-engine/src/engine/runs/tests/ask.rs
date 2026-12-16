@@ -1,0 +1,283 @@
+use super::*;
+use crate::CardAnswered;
+use assistant_api::web::{CardQuery, RunQuery};
+use serde_json::Value;
+use std::time::Duration;
+
+/// One hour, in seconds.
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// A workflow that asks the owner between `keep` and `drop`, writing `chosen` on every route.
+fn ask_workflow() -> Value {
+    json!({"lang":1,"kind":"workflow","id":"choix","persona":"budget","mode":"parallel",
+        "sensitivity":"private","inputs":[],"subscribe":[{"event":"owner.note@1"}],
+        "limits":{"allowance_s":60},"outputs":{"chosen":{"type":"boolean"}},"steps":[
+        {"id":"which","ask":{
+            "context":"event.payload.text",
+            "options":["keep","drop"],
+            "on_answer":{
+                "keep":[{"id":"kept","output":{"chosen":"True"}}],
+                "drop":[{"id":"dropped","output":{"chosen":"False"}}]},
+            "on_refused":[{"id":"refused","output":{"chosen":"False"}}]}}]})
+}
+
+/// Proposes and approves `workflow` in `engine`; returns the workflow id it names.
+async fn approved(engine: &Engine, workflow: &Value) -> String {
+    let id = workflow["id"].as_str().unwrap().to_owned();
+    let Proposal::Proposed { card, .. } = engine
+        .propose_workflow(serde_json::to_vec(workflow).unwrap())
+        .await
+        .unwrap()
+    else {
+        panic!("the ask workflow was refused");
+    };
+    engine
+        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .await
+        .unwrap();
+    id
+}
+
+async fn pending_card(engine: &Engine, run_id: &str) -> assistant_api::web::CardItem {
+    let cards = engine
+        .cards(&CardQuery {
+            state: Some("pending".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut matching: Vec<_> = cards
+        .items
+        .into_iter()
+        .filter(|c| match &c.subject {
+            assistant_api::web::CardSubject::Step { run_id: r, .. } => r == run_id,
+            _ => false,
+        })
+        .collect();
+    assert_eq!(matching.len(), 1, "one pending ask card for the run");
+    matching.remove(0)
+}
+
+fn run_state(engine: &Engine, run_id: &str) -> String {
+    engine
+        .runs(&RunQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|r| r.id == run_id)
+        .unwrap()
+        .state
+}
+
+/// The number of step cards (ask cards), excluding the change card a proposal left behind.
+fn step_cards(engine: &Engine) -> usize {
+    engine
+        .cards(&CardQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|c| matches!(c.subject, assistant_api::web::CardSubject::Step { .. }))
+        .count()
+}
+
+/// Given an approved ask workflow on the owner's notes
+/// When a note runs, the owner answers one option, and the engine drains
+/// Then the run first waits behind one pending card bound to its step, then resumes through the
+///   chosen branch and succeeds, writing the branch's output, with exactly one card throughout
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_step_waits_then_answers_and_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    approved(&engine, &ask_workflow()).await;
+
+    let NoteSubmitted::Started(first) = engine
+        .run_owner_note("choix", "R-1", "Garder cette facture ?", None)
+        .await
+        .unwrap()
+    else {
+        panic!("the note was not started");
+    };
+    assert_eq!(
+        first.state.as_deref(),
+        Some("waiting"),
+        "the run waits at its ask"
+    );
+
+    let card = pending_card(&engine, &first.run_id).await;
+    assert_eq!(card.options, ["keep", "drop"]);
+    assert_eq!(card.request["context"], "Garder cette facture ?");
+    assert_eq!(
+        card.subject,
+        assistant_api::web::CardSubject::Step {
+            run_id: first.run_id.clone(),
+            node_id: "which".into(),
+            iteration: 0,
+        }
+    );
+
+    let CardAnswered::Answered(answered) = engine
+        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .await
+        .unwrap()
+    else {
+        panic!("the answer was not accepted");
+    };
+    assert_eq!(answered.state, "approved");
+
+    assert_eq!(
+        engine.drain_runs().await.unwrap(),
+        1,
+        "the run resumes and finishes"
+    );
+    assert_eq!(run_state(&engine, &first.run_id), "succeeded");
+    let detail = engine.run(&first.run_id).unwrap().unwrap();
+    assert_eq!(detail.outputs[0].name, "chosen");
+    assert_eq!(detail.outputs[0].value, serde_json::json!(true));
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|s| s.node_id.as_str())
+            .collect::<Vec<_>>(),
+        ["which", "kept"]
+    );
+    // The ask's answer is its node result, never a readable value.
+    let results = engine
+        .store
+        .text_for_test("SELECT result FROM node_result WHERE node_id='which'")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&results).unwrap()["answer"],
+        "keep"
+    );
+    // One card, answered: no second card was created on the resume.
+    assert_eq!(step_cards(&engine), 1);
+}
+
+/// Given the same workflow
+/// When the owner refuses the card, and separately when an answer comes as `drop`
+/// Then the run succeeds through `on_refused` or the `drop` branch accordingly, with no new card
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_or_dropped_ask_takes_its_branch() {
+    for (option, expected) in [("refuse", false), ("drop", false), ("keep", true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = ControlledClock::new(morning());
+        let engine = open(&dir.path().join("engine.db"), &clock);
+        approved(&engine, &ask_workflow()).await;
+        let NoteSubmitted::Started(first) = engine
+            .run_owner_note("choix", "R-1", "que faire ?", None)
+            .await
+            .unwrap()
+        else {
+            panic!("the note was not started");
+        };
+        let card = pending_card(&engine, &first.run_id).await;
+        engine
+            .answer_card(&card.id, &card.binding, option, Surface::Web)
+            .await
+            .unwrap();
+        assert_eq!(engine.drain_runs().await.unwrap(), 1);
+        let detail = engine.run(&first.run_id).unwrap().unwrap();
+        assert_eq!(detail.item.state, "succeeded");
+        assert_eq!(detail.outputs[0].value, serde_json::json!(expected));
+    }
+}
+
+/// Given an ask card past its deadline
+/// When the engine drains
+/// Then the card expires and counts as a refusal: the run resumes into `on_refused` alone, with no
+///   owner answering
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_expires_into_on_refused_without_the_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    approved(&engine, &ask_workflow()).await;
+    let NoteSubmitted::Started(first) = engine
+        .run_owner_note("choix", "R-1", "que faire ?", None)
+        .await
+        .unwrap()
+    else {
+        panic!("the note was not started");
+    };
+    let card = pending_card(&engine, &first.run_id).await;
+    clock.advance(HOUR + Duration::from_secs(1));
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(run_state(&engine, &first.run_id), "succeeded");
+    let detail = engine.run(&first.run_id).unwrap().unwrap();
+    assert_eq!(detail.outputs[0].value, serde_json::json!(false));
+    assert_eq!(detail.path.last().unwrap().node_id, "refused");
+    let expired = engine.card(&card.id).unwrap().unwrap();
+    assert_eq!(expired.state, "expired");
+}
+
+/// Given a run parked at its ask, the engine closed and reopened
+/// When the owner answers after the reopen and the engine drains
+/// Then the run resumes and finishes without a second card
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answered_ask_survives_a_reopen_without_a_second_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(morning());
+    let engine = open(&path, &clock);
+    approved(&engine, &ask_workflow()).await;
+    let NoteSubmitted::Started(first) = engine
+        .run_owner_note("choix", "R-1", "que faire ?", None)
+        .await
+        .unwrap()
+    else {
+        panic!("the note was not started");
+    };
+    let card = pending_card(&engine, &first.run_id).await;
+    let card_id = card.id.clone();
+    let binding = card.binding.clone();
+    engine.close();
+
+    let reopened = open(&path, &clock);
+    let CardAnswered::Answered(answered) = reopened
+        .answer_card(&card_id, &binding, "keep", Surface::Web)
+        .await
+        .unwrap()
+    else {
+        panic!("the answer was not accepted after reopen");
+    };
+    assert_eq!(answered.state, "approved");
+    assert_eq!(reopened.drain_runs().await.unwrap(), 1);
+    assert_eq!(run_state(&reopened, &first.run_id), "succeeded");
+    assert_eq!(step_cards(&reopened), 1);
+}
+
+/// Given an ask step nested in an `if` branch
+/// When the condition routes into it and the owner answers
+/// Then the run waits then succeeds through the answer's branch, like a top-level ask
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_nested_in_a_branch_is_answered_normally() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let mut workflow = ask_workflow();
+    let ask = workflow["steps"][0].clone();
+    workflow["steps"] = json!([
+        {"id": "gate", "if": "event.payload.text.startswith('G')",
+         "then": [ask],
+         "else": [{"id": "else_out", "output": {"chosen": "False"}}]}
+    ]);
+    approved(&engine, &workflow).await;
+    let NoteSubmitted::Started(first) = engine
+        .run_owner_note("choix", "R-1", "Garder ?", None)
+        .await
+        .unwrap()
+    else {
+        panic!("the note was not started");
+    };
+    assert_eq!(first.state.as_deref(), Some("waiting"));
+    let card = pending_card(&engine, &first.run_id).await;
+    engine
+        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    let detail = engine.run(&first.run_id).unwrap().unwrap();
+    assert_eq!(detail.item.state, "succeeded");
+    assert_eq!(detail.outputs[0].value, serde_json::json!(true));
+}

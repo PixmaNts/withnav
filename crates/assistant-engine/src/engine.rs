@@ -149,6 +149,9 @@ pub struct Engine {
     owner_done: Arc<tokio::sync::Notify>,
     /// Woken after a webhook event is admitted, so the webhook worker drives its run.
     webhook: Arc<tokio::sync::Notify>,
+    /// Woken after an ask step's card is answered, so the event-run worker resumes the run (a note
+    /// or demonstration run has no other periodic driver).
+    answers: Arc<tokio::sync::Notify>,
     /// Signs workflow pause previews; drawn at open and never stored, so a restart voids them.
     /// `None` when no random source answered: only pause operations are then refused.
     pause_key: Option<Arc<crate::store::webhook::pause::PauseKey>>,
@@ -199,6 +202,7 @@ impl Engine {
             cron_handled: Arc::default(),
             owner_done: Arc::new(tokio::sync::Notify::new()),
             webhook: Arc::new(tokio::sync::Notify::new()),
+            answers: Arc::new(tokio::sync::Notify::new()),
             pause_key,
         })
     }

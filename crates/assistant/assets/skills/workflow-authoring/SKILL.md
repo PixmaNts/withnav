@@ -308,7 +308,7 @@ Use `ask` when the run must pause for the owner to choose, such as which of seve
 - `options` are 1 to 4 short strings (each 1 to 120 characters, none blank, no duplicates), each with a branch in `on_answer` whose name is exactly the option. `refuse` is reserved and never an option. `on_refused` runs on an explicit refusal **and** on expiry.
 - `urgent` (optional, default false) only raises the card during quiet hours; a non-urgent card created during quiet hours expires one hour after they end.
 - The run waits for the card without holding a worker and without consuming its execution allowance. The card is bound to its run, step and iteration: at most one answer applies, and answering a later iteration never answers an earlier one. After the answer (or expiry) the run resumes from the step on its own, and no second card is created.
-- The owner answers only from the web app in this phase; Telegram shows nothing yet.
+- The owner answers from the web app or from Telegram: when Telegram is configured, a pending ask card is also sent to the owner's private chat (or the forum's General topic when no private chat is configured) with one button per option plus « Refuser ». A click answers the same card once (the binding/CAS is shared; the web card shows it answered from Telegram and vice versa). Writing a Telegram message never answers a card; clicking a button on an already answered or expired card changes nothing. The Telegram message shows the evaluated context as untrusted data; do not put secrets in it.
 
 ## Ask the workflow's persona for one answer
 

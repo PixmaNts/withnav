@@ -50,6 +50,22 @@ answer only recorded the option without resuming the run. The `waiting` run stat
   the outputs the branch writes. Telegram buttons for step cards are a later phase; the web app
   is the only answer surface now, and the existing Telegram path still ignores step cards.
 
+- **Telegram phase 2.** A pending ask card is also sent to the owner on Telegram: to the
+  configured private chat, or to the forum's General topic when no private chat is configured.
+  The message carries the step name, the evaluated context as bounded untrusted JSON, the
+  deadline, an urgent marker and an inline keyboard with one button per option plus « Refuser ».
+  `callback_data` is `ask:<card_id>:<index|r>` (under Telegram's 64-byte bound), so the card id
+  and choice travel without the binding or context; the channel looks the card up through the
+  Engine and answers it with `Surface::Telegram`. Only callbacks from the configured owner in an
+  accepted chat are handled; each is acknowledged best effort, a valid answer uses the same
+  compare-and-swap as the web app (one answer across surfaces) and triggers the event-run drain,
+  and the keyboard is cleared after answering or expiry. `telegram-state.json` records the ids of
+  cards already sent (`asks_sent`, old state files still load); the set is pruned to still-pending
+  cards, a failed send is retried on the next sweep, and a card answered on the web is never sent.
+  A click on an expired card marks it expired, requeues its waiting run and resumes into
+  `on_refused`; Telegram does not accept free text as an answer and still refers the owner to the
+  web app for permission cards.
+
 ## Consequences
 
 - One card per (run, node, iteration); an `ask` in a loop would get one card per iteration through

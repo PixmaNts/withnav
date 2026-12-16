@@ -13,8 +13,11 @@ requests land in `develop`.
   (an explicit refusal and an expiry both take `on_refused`). A card is created per run, step and
   loop iteration and is the single source of its outcome, so of two answers only one applies; the
   run waits without a worker or allowance and is resumed when its card is answered or expires,
-  including across a restart, without a second card. The card is answerable from the web app;
-  Telegram is a later phase. See ADR 0025.
+  including across a restart, without a second card. The card is answerable from the web app and,
+  when Telegram is configured, from an inline keyboard (options + Refuser) in the owner's
+  private chat or the forum's General topic; callbacks are owner-only, acknowledged, share the
+  same binding/CAS across surfaces, trigger the run drain, and a stale click changes nothing.
+  See ADR 0025.
 
 - Existing workflows can be modified: proposing a definition with an existing id creates the
   next version based on its active version, the card shows a line diff from the active version

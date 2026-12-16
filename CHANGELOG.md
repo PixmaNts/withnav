@@ -8,6 +8,14 @@ requests land in `develop`.
 
 ### Added
 
+- A workflow's versions can be read and an earlier one restored: `GET /api/v1/workflows/{id}/versions`
+  lists every stored version (hash, base, active flag, sentence, state of the card that proposed
+  it), and `POST /api/v1/workflows/{id}/rollback` proposes a stored version's content again as the
+  next version. It goes through the same validation, diff card and approval as any modification,
+  so nothing activates before the owner answers; the active version, or one with its exact
+  content, is refused as already active. The workflow screen has a Versions tab with a "Revenir à
+  cette version" button. See ADR 0026.
+
 - An `ask` step pauses a run for one owner decision, answered once on a card: the step evaluates an
   N0 `context`, offers 1–4 options, and resumes into the chosen option's branch or `on_refused`
   (an explicit refusal and an expiry both take `on_refused`). A card is created per run, step and

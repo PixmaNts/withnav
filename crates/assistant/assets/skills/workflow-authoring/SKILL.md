@@ -368,8 +368,23 @@ again and propose again against the new active version. Approving a modification
 active version, persona, mode and subscriptions for new events; runs already pinned to the
 old version finish on it. A workflow the owner disabled stays disabled. Keep `inputs` empty; a
 proposal asking for inputs is still refused. Changing the `id` would create a different
-workflow, not modify this one. A previous version is kept in history; it can be restored only by
-proposing its content again as a new version (same id, full definition).
+workflow, not modify this one.
+
+### Go back to an earlier version
+
+Every version stays stored, refused ones included. The owner reads them in the workflow's
+**Versions** tab and returns to one with **Revenir à cette version**, which proposes that version's
+content again as the next version: the same validation, the same card with a diff against the
+active version, the same approval. Nothing is activated before the owner answers the card, and a
+refused card changes nothing. A version that is the active one, or has exactly its content, is
+refused as already active; one that no longer validates (a tool, model or persona the host dropped
+since) is refused with the diagnostics.
+
+You have no dedicated tool for this: `workflows_read` shows only the active version. To restore
+an earlier version yourself you would need its full definition, which only the owner can read
+(the Versions tab, or the card that proposed it). Offer the owner the Versions tab for a plain
+return; propose the definition with `workflow_propose` (same id, full definition) only if they
+give you the exact content to restore or ask for a change on top of it.
 
 ## Propose
 

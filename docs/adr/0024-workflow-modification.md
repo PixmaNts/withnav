@@ -53,7 +53,7 @@ the web app consequently treated every card as a new workflow and refused any re
 - Runs pinned to the superseded version continue while the workflow is enabled. While the new
   version is active, old runs still use their own definition and tool grants; there is no
   automatic revocation of old grants or draining of held events in this tranche.
-- `inputs` stay refused, and there is no direct edit endpoint or rollback command yet: restoring
-  an earlier version means proposing its content again as a new version (same id).
+- `inputs` stay refused, and there is no direct edit endpoint. Restoring an earlier version
+  is a proposal of its content as a new version, see [0026](0026-workflow-rollback.md).
 - Removing a tool right from the active version does not revoke the old version's grant row,
   which old pinned runs may still use; new runs use only the new version's grants.

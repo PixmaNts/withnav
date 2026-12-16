@@ -1,0 +1,222 @@
+//! Administration bodies: providers, models, assignments and their credentials, as the owner's web
+//! app reads and writes them.
+//!
+//! Nothing here ever carries a secret. A provider is shown with `credential` (`stored`,
+//! `environment` or `missing`) and the environment variable it may fall back to; the key itself is
+//! accepted once by [`AdminKeyRequest`] and never returned by any body.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What one connection's credential resolves to, never the credential.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialState {
+    /// A key is stored in the home's private `auth.json`.
+    Stored,
+    /// No stored key, but the named environment variable is set.
+    Environment,
+    /// Neither: calls through this connection would be refused.
+    Missing,
+}
+
+impl CredentialState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stored => "stored",
+            Self::Environment => "environment",
+            Self::Missing => "missing",
+        }
+    }
+}
+
+/// One connection as the administration screen shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminProvider {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+    /// The header names this connection adds; never the values.
+    pub header_names: Vec<String>,
+    pub connect_timeout_ms: u64,
+    pub request_timeout_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_format: Option<String>,
+    pub enabled: bool,
+    /// `stored`, `environment` or `missing`.
+    pub credential: String,
+    /// How many enabled models go through this connection.
+    pub models: u64,
+}
+
+/// One model alias as the administration screen shows it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminModel {
+    /// The alias the runtime resolves (`gateway/upstream-id`).
+    pub alias: String,
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// `chat`, `fim` or `systemone`.
+    pub api: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    pub supports_tools: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<bool>,
+    /// The variant names this alias declares.
+    pub variants: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_variant: Option<String>,
+    pub enabled: bool,
+    /// Whether the connection it names is enabled.
+    pub provider_enabled: bool,
+    /// The roles and layers that currently run on it.
+    pub used_by: Vec<String>,
+}
+
+/// One role's assignment, as shown.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AdminAssignment {
+    pub role: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+}
+
+/// The whole administration state: what the screen reads in one request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminState {
+    /// The settings revision every write must name.
+    pub revision: u64,
+    pub providers: Vec<AdminProvider>,
+    pub models: Vec<AdminModel>,
+    /// `agents.<role>` assignments.
+    pub agents: Vec<AdminAssignment>,
+    /// `layers.<layer>` assignments, the decision model among them.
+    pub layers: Vec<AdminAssignment>,
+    pub default_agent: String,
+    /// Absent until the document has been written once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_change: Option<AdminChange>,
+    /// Whether the materialised files still match the stored document. `false` means someone
+    /// edited `models.json` or `config.json` by hand, and the next write overwrites that edit.
+    pub files_in_sync: bool,
+}
+
+/// The last accepted administrative write.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AdminChange {
+    pub revision: u64,
+    pub at: String,
+    pub actor: String,
+}
+
+/// What a discovery run found on one connection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminDiscovery {
+    pub provider: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The model ids the connection announces, sorted, each with what it says about them.
+    pub models: Vec<AdminDiscoveredModel>,
+}
+
+/// One model a connection announces.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminDiscoveredModel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    pub supports_tools: bool,
+    /// The effort tiers the connection reports for this model, when it reports any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effort_tiers: Vec<String>,
+    /// Whether the catalogue already declares this alias for this connection.
+    pub declared: bool,
+}
+
+/// The result of testing one connection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminConnectionTest {
+    pub provider: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Milliseconds from the request to the first complete answer.
+    pub elapsed_ms: u64,
+}
+
+/// A write of the catalogue document: the whole document, as canonical as the screen made it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminCatalogueRequest {
+    /// The settings revision the caller read; a different one is a conflict, never a merge.
+    pub revision: u64,
+    pub catalogue: Value,
+}
+
+/// A write of the assignments document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminAssignmentsRequest {
+    pub revision: u64,
+    pub assignments: Value,
+}
+
+/// Storing one connection's key once. `api_key` is never echoed back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminKeyRequest {
+    pub api_key: String,
+    /// Required when the change would point an already stored key at another host: the caller
+    /// confirms it read the new base URL. A key is never redirected by an edit alone.
+    #[serde(default)]
+    pub confirm_redirect: bool,
+}
+
+/// The outcome of a key write: the new state, never the key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminKeyStored {
+    pub provider: String,
+    pub credential: String,
+    /// True when the key was written where a previous one was replaced.
+    pub replaced: bool,
+}
+
+/// What one model is used by, before it is removed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminModelUsage {
+    pub alias: String,
+    /// `agents.<role>` and `layers.<layer>` entries that name it.
+    pub roles: Vec<String>,
+    /// Personas whose definition names it.
+    pub personas: Vec<String>,
+    /// Enabled workflows whose approved version names it as a decision model or an agent model.
+    pub workflows: Vec<String>,
+    /// The conversations currently pinned to it.
+    pub conversations: u64,
+}
+
+/// A refused administration write: one diagnostic per problem, at its pointer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminRefused {
+    pub diagnostics: Vec<crate::web::Diagnostic>,
+}

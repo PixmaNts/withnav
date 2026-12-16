@@ -1,5 +1,6 @@
 //! Pure assistant rules.
 
+pub mod admin;
 pub mod canonical;
 pub mod confinement;
 pub mod definitions;

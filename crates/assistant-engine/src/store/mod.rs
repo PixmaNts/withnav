@@ -39,11 +39,11 @@ pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
 pub(crate) mod runs;
-#[cfg(test)]
-mod settings;
+pub(crate) mod settings;
 pub(crate) mod timers;
 pub(crate) mod views;
 pub(crate) mod webhook;
+pub(crate) mod workflow_models;
 pub(crate) mod workflow_views;
 
 const QUEUE_CAPACITY: usize = 64;

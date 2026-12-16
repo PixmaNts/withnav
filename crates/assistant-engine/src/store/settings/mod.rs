@@ -1,6 +1,8 @@
 //! Settings transactions; authentication, full validation and offline locking are not wired.
 #![allow(clippy::disallowed_macros)]
 
+mod admin;
+
 use super::{Store, StoreError};
 use crate::settings::{Snapshot, price_micro_units, validate};
 use rusqlite::params;
@@ -8,7 +10,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Eq, PartialEq)]
-pub(crate) enum WriteResult {
+pub enum WriteResult {
     Applied(u64),
     Stale,
     Invalid,

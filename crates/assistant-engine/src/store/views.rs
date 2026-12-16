@@ -172,6 +172,18 @@ pub(super) fn invalid(column: usize, message: &str) -> rusqlite::Error {
 }
 
 /// Milliseconds since the epoch as RFC 3339 in UTC.
+/// One stored Unix-millisecond instant as RFC 3339, for a body that shows when something happened.
+pub(crate) fn instant_text(ms: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .ok()
+        .and_then(|instant| {
+            instant
+                .format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
 pub(super) fn instant(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<String>> {
     row.get::<_, Option<i64>>(column)?
         .map(|ms| {

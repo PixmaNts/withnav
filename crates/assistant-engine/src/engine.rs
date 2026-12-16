@@ -29,6 +29,7 @@ use crate::store::{
     workflow_views::{RunFilter, WorkflowFilter, WorkflowRow},
 };
 
+mod admin;
 mod clock_wake;
 mod cron_wake;
 mod definitions;
@@ -131,6 +132,9 @@ pub struct Engine {
     missions: Arc<tokio::sync::Notify>,
     /// The host's MCP tools ([`Engine::set_tools`]); none until the host gives them.
     tools: Arc<RwLock<Option<Arc<dyn crate::ports::tools::PersonaTools>>>>,
+    /// The host's administration environment ([`Engine::set_admin_environment`]): the files to
+    /// materialise, the credential store, the personas' model choices. None until it gives one.
+    admin: Arc<RwLock<Option<Arc<dyn crate::ports::admin::AdminEnvironment>>>>,
     /// The host's N1 transform worker ([`Engine::set_transform_runner`]); none until the host
     /// gives one, so a workflow with a `transform` step is refused until then.
     transforms: Arc<RwLock<Option<Arc<dyn crate::ports::transform::TransformRunner>>>>,
@@ -197,6 +201,7 @@ impl Engine {
             tools: Arc::new(RwLock::new(None)),
             agents: Arc::new(RwLock::new(None)),
             models: Arc::new(RwLock::new(None)),
+            admin: Arc::new(RwLock::new(None)),
             transforms: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
             crons: Arc::new(tokio::sync::Notify::new()),

@@ -616,6 +616,52 @@ pub struct WorkflowDefinition {
     pub version: u64,
 }
 
+/// One stored version of a workflow, as its history shows it: metadata only, never the
+/// definition itself.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowVersionItem {
+    /// The version number, from 1; every proposal takes the next one, refused ones included.
+    pub version: u64,
+    /// SHA-256 of the version's canonical definition, 64 hex digits.
+    pub hash: String,
+    /// The active version this one was proposed on; absent for a first version and for a
+    /// version the engine did not record a change for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_version: Option<u64>,
+    /// Whether this is the version new runs are pinned to now.
+    pub active: bool,
+    /// The version in one sentence; absent when its stored record does not read as a definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sentence: Option<String>,
+    /// The state of the change card that proposed it (`pending`, `approved`, `refused`,
+    /// `expired` or `withdrawn`); absent for a version with no card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// That card's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
+    /// When that card was created, RFC 3339 in UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+}
+
+/// A workflow's stored versions, newest first.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowVersions {
+    pub items: Vec<WorkflowVersionItem>,
+    /// The version new runs are pinned to; absent while none is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_version: Option<u64>,
+}
+
+/// `POST /api/v1/workflows/{id}/rollback` body: the stored version whose content is proposed
+/// again as a new version. Any other field is malformed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowRollbackRequest {
+    pub version: u64,
+}
+
 /// A declared workflow output and its type.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct OutputDeclaration {

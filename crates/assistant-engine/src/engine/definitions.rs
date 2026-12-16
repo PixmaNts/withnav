@@ -3,18 +3,31 @@
 //! exactly that version or nothing. A proposal whose id names an existing workflow replaces its
 //! active version when approved, based on the version active at proposal time.
 
-use assistant_api::web::{CardChange, CardItem, CardSubject, Diagnostic, KindRef};
+use assistant_api::web::{
+    CardChange, CardItem, CardSubject, Diagnostic, KindRef, WorkflowVersionItem,
+};
 use assistant_core::definitions;
 use serde_json::Value;
 
 use super::{Engine, EngineError, fresh_id, workflows};
 use crate::cards::{Answer, AnswerOutcome, Answering, REFUSE, Surface};
-use crate::store::definitions::{AnswerResult, Answered, ProposalIds, Proposed};
+use crate::store::definitions::{AnswerResult, Answered, ProposalIds, Proposed, RolledBack};
 use crate::store::views::{CardRecord, StoredChange};
 
 /// The most bytes a proposed definition may take. The supported subset fits in a few kilobytes;
 /// the bound keeps a runaway model output out of the writer.
 pub const MAX_DEFINITION_BYTES: usize = 64 * 1024;
+
+/// The codes [`Engine::propose_workflow_rollback`] refuses with before any validation, as the one
+/// diagnostic of a `Proposal::Invalid`: nothing was stored. They avoid the validator's own codes
+/// (a `call` step to an absent workflow is `unknown_workflow`), so a caller can tell a refused
+/// request from a stored definition the catalogue no longer accepts.
+/// No workflow has this id.
+pub const NOT_FOUND: &str = "not_found";
+/// The workflow has no stored version with the requested number.
+pub const UNKNOWN_VERSION: &str = "unknown_version";
+/// The requested version is the active one, or has exactly its content.
+pub const ALREADY_ACTIVE: &str = "already_active";
 
 /// What a proposal did.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,11 +81,7 @@ impl Engine {
                 message: format!("a definition takes at most {MAX_DEFINITION_BYTES} bytes"),
             }]));
         }
-        // The owner's notes, the clock and the owner's completion of a task are approved kinds
-        // in every home, before any proposal reads them.
-        self.install_owner_note().await?;
-        self.install_clock().await?;
-        self.install_owner_done().await?;
+        self.install_approved_kinds().await?;
         let now = self.clock.now();
         let ids = ProposalIds {
             change_id: fresh_id("change", now),
@@ -88,19 +97,109 @@ impl Engine {
                 self.host(),
             )
             .await?;
-        match proposed {
-            Proposed::Invalid(errors) => Ok(Proposal::Invalid(errors)),
-            Proposed::Card {
-                record,
-                version,
-                reused,
-            } => Ok(Proposal::Proposed {
-                card: Box::new(render(*record)),
-                version: u64::try_from(version)
-                    .map_err(|_| EngineError::Store("a negative version".into()))?,
-                reused,
-            }),
+        proposal(proposed)
+    }
+
+    /// The owner's notes, the clock and the owner's completion of a task are approved kinds in
+    /// every home, before any proposal reads them.
+    async fn install_approved_kinds(&self) -> Result<(), EngineError> {
+        self.install_owner_note().await?;
+        self.install_clock().await?;
+        self.install_owner_done().await
+    }
+
+    /// Propose version `version` of workflow `id` again, as a new version based on the active
+    /// one: the stored canonical definition goes through the same validation, card and approval
+    /// as any modification, so the card shows the active version as `base_definition`, the
+    /// version proposed again as `definition` and the rights that change. Nothing activates
+    /// before the owner approves, and no version is deleted or rewritten.
+    ///
+    /// Refused as `Proposal::Invalid`, with nothing stored: [`NOT_FOUND`],
+    /// [`UNKNOWN_VERSION`], [`ALREADY_ACTIVE`] (the version is the active one or has its exact
+    /// content), or the diagnostics of a definition the catalogue no longer accepts (a tool, a
+    /// model or a persona the host has dropped since).
+    pub async fn propose_workflow_rollback(
+        &self,
+        id: &str,
+        version: u64,
+    ) -> Result<Proposal, EngineError> {
+        self.install_approved_kinds().await?;
+        let now = self.clock.now();
+        let ids = ProposalIds {
+            change_id: fresh_id("change", now),
+            card_id: fresh_id("card", now),
+        };
+        let refused = |code: &str, path: &str, message: &str| {
+            Ok(Proposal::Invalid(vec![Diagnostic {
+                code: code.into(),
+                path: path.into(),
+                step_id: None,
+                message: message.into(),
+            }]))
+        };
+        let Ok(stored_version) = i64::try_from(version) else {
+            return refused(
+                UNKNOWN_VERSION,
+                "/version",
+                "no such version of this workflow",
+            );
+        };
+        let rolled_back = self
+            .store
+            .propose_workflow_rollback(
+                id.to_owned(),
+                stored_version,
+                ids,
+                self.clock.clone(),
+                self.rules.clone(),
+                self.host(),
+            )
+            .await?;
+        match rolled_back {
+            RolledBack::UnknownWorkflow => refused(NOT_FOUND, "/id", "no such workflow"),
+            RolledBack::UnknownVersion => refused(
+                UNKNOWN_VERSION,
+                "/version",
+                "no such version of this workflow",
+            ),
+            RolledBack::AlreadyActive => refused(
+                ALREADY_ACTIVE,
+                "/version",
+                "this version is the active one, or has exactly its content",
+            ),
+            RolledBack::Proposed(proposed) => proposal(proposed),
         }
+    }
+
+    /// Workflow `id`'s stored versions, newest first, as metadata (never the definition): `None`
+    /// when no workflow has this id.
+    pub fn workflow_versions(
+        &self,
+        id: &str,
+    ) -> Result<Option<Vec<WorkflowVersionItem>>, EngineError> {
+        let Some(stored) = self.store.workflow_versions(id.to_owned(), self.now_ms())? else {
+            return Ok(None);
+        };
+        let active = stored.active_version;
+        Ok(Some(
+            stored
+                .rows
+                .into_iter()
+                .map(|row| WorkflowVersionItem {
+                    active: active == Some(row.version),
+                    sentence: serde_json::from_str::<Value>(&row.definition)
+                        .ok()
+                        .filter(|value| value["kind"] == "workflow")
+                        .map(|value| workflows::sentence(&value, &subscriptions(&value))),
+                    version: row.version,
+                    hash: row.hash,
+                    base_version: row.base_version,
+                    state: row.card_state,
+                    card_id: row.card_id,
+                    created_at: row.card_created_at,
+                })
+                .collect(),
+        ))
     }
 
     /// Answer card `card_id` with `option` (one of its options, or `refuse`), naming the binding
@@ -165,6 +264,38 @@ impl Engine {
     }
 }
 
+fn proposal(proposed: Proposed) -> Result<Proposal, EngineError> {
+    match proposed {
+        Proposed::Invalid(errors) => Ok(Proposal::Invalid(errors)),
+        Proposed::Card {
+            record,
+            version,
+            reused,
+        } => Ok(Proposal::Proposed {
+            card: Box::new(render(*record)),
+            version: u64::try_from(version)
+                .map_err(|_| EngineError::Store("a negative version".into()))?,
+            reused,
+        }),
+    }
+}
+
+/// The event kinds a definition subscribes to, in order.
+fn subscriptions(value: &Value) -> Vec<KindRef> {
+    value["subscribe"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let (kind, version) = s["event"].as_str()?.rsplit_once('@')?;
+            Some(KindRef {
+                kind: kind.to_owned(),
+                version: version.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
 /// A stored card as the API shows it: a change card carries its change, rendered from the stored
 /// version only when those bytes still hash to the digest the card is bound to.
 pub(super) fn render(record: CardRecord) -> CardItem {
@@ -183,18 +314,7 @@ fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
     {
         return None;
     }
-    let subscriptions: Vec<KindRef> = value["subscribe"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| {
-            let (kind, version) = s["event"].as_str()?.rsplit_once('@')?;
-            Some(KindRef {
-                kind: kind.to_owned(),
-                version: version.parse().ok()?,
-            })
-        })
-        .collect();
+    let subscriptions = subscriptions(&value);
     let base_definition = change
         .base_definition
         .as_deref()

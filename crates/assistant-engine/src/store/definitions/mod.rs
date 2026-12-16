@@ -66,6 +66,19 @@ pub(crate) enum Proposed {
     },
 }
 
+/// What a rollback proposal did.
+#[derive(Debug)]
+pub(crate) enum RolledBack {
+    /// No workflow has this id.
+    UnknownWorkflow,
+    /// The workflow has no stored version with this number.
+    UnknownVersion,
+    /// The requested version is the active one, or has exactly its content: nothing was stored.
+    AlreadyActive,
+    /// The stored version proposed again as a new version, as any modification is.
+    Proposed(Proposed),
+}
+
 /// What answering a card did, with the card as the answer's transaction left it (none for a
 /// missing card).
 #[derive(Debug)]
@@ -571,6 +584,25 @@ impl Store {
             .await
     }
 
+    /// Propose version `version` of workflow `id` again, as the next version based on the active
+    /// one. The stored version, the active version and the proposal are read and written in one
+    /// writer transaction, so a version that activates meanwhile cannot make the card's base
+    /// differ from the one the already-active check used.
+    pub(crate) async fn propose_workflow_rollback(
+        &self,
+        id: String,
+        version: i64,
+        ids: ProposalIds,
+        clock: Arc<dyn Clock>,
+        rules: CardRules,
+        host: Host,
+    ) -> Result<RolledBack, StoreError> {
+        self.write(move |tx| {
+            propose_rollback(tx, &id, version, &ids, clock.as_ref(), &rules, &host)
+        })
+        .await
+    }
+
     /// Answer a card at the clock's time when the writer processes it; an accepted approval of a
     /// change card activates its version in the same transaction.
     pub(crate) async fn answer_activating(
@@ -681,6 +713,49 @@ fn propose(
         // The version is already written: returning an error rolls it back with everything else.
         _ => Err(abort("the proposal's card could not be created")),
     }
+}
+
+fn propose_rollback(
+    tx: &Transaction<'_>,
+    id: &str,
+    version: i64,
+    ids: &ProposalIds,
+    clock: &dyn Clock,
+    rules: &CardRules,
+    host: &Host,
+) -> rusqlite::Result<RolledBack> {
+    let base = match workflow_base(tx, id)? {
+        BaseLookup::New => return Ok(RolledBack::UnknownWorkflow),
+        BaseLookup::Broken => {
+            return Ok(RolledBack::Proposed(Proposed::Invalid(vec![diagnostic(
+                "modification_unsupported",
+                "/id",
+                "the existing workflow has no readable active version to modify",
+            )])));
+        }
+        BaseLookup::Modification(base) => base,
+    };
+    let stored: Option<(String, String)> = tx
+        .query_row(
+            "SELECT content_hash, definition FROM definition_version
+             WHERE target_kind=?1 AND target_id=?2 AND version=?3",
+            params![TARGET, id, version],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((stored_hash, text)) = stored else {
+        return Ok(RolledBack::UnknownVersion);
+    };
+    // A version whose canonical form equals the active one adds nothing to approve, even under
+    // another number (a modification once proposed unchanged): compared on the canonical hash,
+    // as the proposal would store it.
+    let hash = definitions::parse(text.as_bytes())
+        .map(|(_, canonical)| hex(&canonical.sha256))
+        .unwrap_or(stored_hash);
+    if version == base.version || hash == base.hash {
+        return Ok(RolledBack::AlreadyActive);
+    }
+    propose(tx, text.as_bytes(), ids, clock, rules, host).map(RolledBack::Proposed)
 }
 
 /// The change a card asks about, with the version it proposes.

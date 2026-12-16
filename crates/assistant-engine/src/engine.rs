@@ -42,7 +42,9 @@ mod timers;
 mod webhook;
 mod workflows;
 
-pub use definitions::{CardAnswered, MAX_DEFINITION_BYTES, Proposal};
+pub use definitions::{
+    ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Proposal, UNKNOWN_VERSION,
+};
 pub use delegation::{DelegatedTask, DelegationEnd};
 pub use mail_intake::{
     Awaiting, IntakeCounts, IntakeEntry, IntakeState, Quarantined, Recorded, Screened,

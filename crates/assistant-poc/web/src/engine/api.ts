@@ -825,6 +825,62 @@ export async function getWorkflowDefinition(id: string): Promise<WorkflowDefinit
   }
   return { definition: body.definition, persona: body.persona, version: body.version }
 }
+/** One stored version of a workflow as its history shows it: metadata only, never the definition. */
+export type WorkflowVersion = {
+  version: number
+  hash: string
+  base_version?: number
+  active: boolean
+  sentence?: string
+  /** The state of the change card that proposed it: pending, approved, refused, expired or withdrawn. */
+  state?: string
+  card_id?: string
+  created_at?: string
+}
+export type WorkflowVersions = { items: WorkflowVersion[]; active_version?: number }
+
+function workflowVersion(v: unknown): WorkflowVersion | null {
+  if (!isObject(v) || !Number.isSafeInteger(v.version) || typeof v.hash !== "string" || typeof v.active !== "boolean") return null
+  return {
+    version: v.version as number, hash: v.hash, base_version: num(v.base_version), active: v.active,
+    sentence: str(v.sentence), state: str(v.state), card_id: str(v.card_id), created_at: str(v.created_at),
+  }
+}
+
+/** Workflow `id`'s stored versions, newest first; null for 404 (no such workflow). */
+export async function getWorkflowVersions(id: string): Promise<WorkflowVersions | null> {
+  const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/versions`)
+  if (!body) return null
+  if (!Array.isArray(body.items)) throw new EngineError(200, "réponse illisible")
+  const items = body.items.map(workflowVersion)
+  if (items.some((item) => item === null)) throw new EngineError(200, "réponse illisible")
+  return { items: items as WorkflowVersion[], active_version: num(body.active_version) }
+}
+
+/**
+ * The owner proposes version `version` of workflow `id` again as a new version: the pending change card, which the
+ * owner answers like any other. Nothing activates here. Refused with the problem's code (not_found, unknown_version,
+ * already_active, invalid with each diagnostic in `fields`, malformed); a lost answer sets `unknown`.
+ */
+export async function proposeRollback(id: string, version: number): Promise<EngineCard> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/workflows/${encodeURIComponent(id)}/rollback`, {
+      method: "POST", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ version }),
+    })
+  } catch { const lost = new EngineError(null, null); lost.unknown = true; throw lost }
+  const body: unknown = await response.json().catch(() => null)
+  const card = response.ok ? cardOf(body) : null
+  if (card) return card
+  const problem = !response.ok && (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(body) ? body : null
+  const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : response.ok ? "réponse illisible" : null)
+  if (problem && Array.isArray(problem.errors)) {
+    error.fields = objects(problem.errors).map((e) => ({ path: str(e.path) ?? "", message: `${str(e.code) ?? "invalide"} : ${str(e.message) ?? ""}` }))
+  }
+  error.unknown = response.ok || (problem === null && [502, 503, 504].includes(response.status))
+  throw error
+}
 /** The `limit` newest runs of `workflow`, one page; `more` when older runs exist. */
 export async function recentRuns(workflow: string, limit: number): Promise<{ runs: RunItem[]; more: boolean }> {
   const page = await getPage(`/api/v1/runs?workflow=${encodeURIComponent(workflow)}&limit=${limit}`)

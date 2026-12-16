@@ -17,6 +17,7 @@ import { AGENT_LIMITS, AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, 
 import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import { WorkflowPause } from "./workflow-pause"
+import { WorkflowVersions } from "./workflow-versions"
 import "./workflows.css"
 
 type Load<T> = { status: "loading" } | { status: "ready"; data: T } | { status: "error"; error: string }
@@ -295,7 +296,7 @@ const dateFr = (iso: string | undefined) => {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("fr-FR", { dateStyle: "medium", timeStyle: "short" })
 }
 
-type Tab = "canvas" | "steps" | "runs" | "file"
+type Tab = "canvas" | "steps" | "runs" | "versions" | "file"
 const INITIAL_ZOOM = 0.85
 const runLabel = (run: RunItem) => `${RUN_STATE[run.state] ?? run.state}${run.occurred_at ? ` · ${dateFr(run.occurred_at)}` : ` · ${run.id}`}`
 const unavailable = (w: WorkflowDetail) => w.active_version === undefined ? "Aucune version active : rien à lire." : "La définition de la version active est illisible : rien à montrer."
@@ -409,6 +410,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
               <TabsTrigger value="canvas" data-action="canvas-tab">Canevas</TabsTrigger>
               <TabsTrigger value="steps" data-action="steps-tab">Étapes</TabsTrigger>
               <TabsTrigger value="runs" data-action="runs-tab">Exécutions</TabsTrigger>
+              <TabsTrigger value="versions" data-action="versions-tab">Versions</TabsTrigger>
               <TabsTrigger value="file" data-action="file-tab">Fichier</TabsTrigger>
             </TabsList>
             {tab === "canvas" && w.graph?.nodes.length ? <div role="group" aria-label="Zoom du canevas" className="wf-zoom">
@@ -435,6 +437,9 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
           </TabsContent>
           <TabsContent value="runs" className="wf-pane wf-copy" data-view="runs">
             <History workflow={w} load={history} retry={() => void readHistory()} onSignedOut={onSignedOut} show={(id) => { setRunId(id); setView("canvas") }} />
+          </TabsContent>
+          <TabsContent value="versions" className="wf-pane wf-copy" data-view="versions">
+            <WorkflowVersions id={w.id} activeVersion={w.active_version} onSignedOut={onSignedOut} />
           </TabsContent>
           <TabsContent value="file" className="wf-pane wf-copy" data-view="file">
             <h2 className="wf-cap mb-2 !p-0">Définition active · JSON</h2>

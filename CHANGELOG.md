@@ -8,6 +8,14 @@ requests land in `develop`.
 
 ### Added
 
+- An `ask` step pauses a run for one owner decision, answered once on a card: the step evaluates an
+  N0 `context`, offers 1–4 options, and resumes into the chosen option's branch or `on_refused`
+  (an explicit refusal and an expiry both take `on_refused`). A card is created per run, step and
+  loop iteration and is the single source of its outcome, so of two answers only one applies; the
+  run waits without a worker or allowance and is resumed when its card is answered or expires,
+  including across a restart, without a second card. The card is answerable from the web app;
+  Telegram is a later phase. See ADR 0025.
+
 - Existing workflows can be modified: proposing a definition with an existing id creates the
   next version based on its active version, the card shows a line diff from the active version
   and the MCP rights added or removed, and approval replaces the active version, persona, mode

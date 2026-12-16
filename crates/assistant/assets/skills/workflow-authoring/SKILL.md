@@ -288,6 +288,28 @@ does not currently know the provider's actual price or calculate a cost budget. 
 be unavailable, including a reported zero or an invalid response. A committed decision is reused
 after restart; an interrupted call before its checkpoint may be repeated and billed again.
 
+## Ask the owner to decide
+
+Use `ask` when the run must pause for the owner to choose, such as which of several matching invoices to close. The run waits behind a card on the owner's Today and in the workflow's conversation; answering one of the options resumes it into that option's branch, `refuse` (or no answer before the deadline) resumes it into `on_refused`. For example:
+
+```json
+{"id":"which","ask":{
+  "context":"event.payload.reference",
+  "options":["keep","drop"],
+  "on_answer":{
+    "keep":[{"id":"kept","output":{"chosen":"True"}}],
+    "drop":[{"id":"dropped","output":{"chosen":"False"}}]},
+  "on_refused":[{"id":"refused","output":{"chosen":"False"}}],
+  "urgent":false
+}}
+```
+
+- `context` is one N0 value expression, evaluated against what the step sees: it may be a scalar, a list, an object, or a date. Its evaluated JSON is shown to the owner, so keep it to the one fact the decision needs, and never read `event` without an approved payload schema. The value is shown as untrusted data from the run.
+- `options` are 1 to 4 short strings (each 1 to 120 characters, none blank, no duplicates), each with a branch in `on_answer` whose name is exactly the option. `refuse` is reserved and never an option. `on_refused` runs on an explicit refusal **and** on expiry.
+- `urgent` (optional, default false) only raises the card during quiet hours; a non-urgent card created during quiet hours expires one hour after they end.
+- The run waits for the card without holding a worker and without consuming its execution allowance. The card is bound to its run, step and iteration: at most one answer applies, and answering a later iteration never answers an earlier one. After the answer (or expiry) the run resumes from the step on its own, and no second card is created.
+- The owner answers only from the web app in this phase; Telegram shows nothing yet.
+
 ## Ask the workflow's persona for one answer
 
 Use `agent` for a short task that needs the linked persona's role and model, such as summarizing a note. Confirm the goal, the data sent to the model, the output limit and the deadline with the owner. Keep the goal fixed; put outside text in `arguments`, never in the goal. For example:

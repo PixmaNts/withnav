@@ -260,6 +260,42 @@ describe("the administration screen", () => {
     expect(await screen.findByText(/Affectations enregistrées/)).toBeTruthy()
   })
 
+  it("reads the dependencies of the model the owner names, not of a connection", async () => {
+    serve((call) => {
+      if (call.path.startsWith("/api/v1/admin/models/usage")) {
+        return {
+          status: 200,
+          body: {
+            alias: "omniroute/openrouter/typesafe/jev-1.14",
+            roles: ["layers.instinct"],
+            personas: [],
+            workflows: ["tri"],
+            conversations: 2,
+          },
+        }
+      }
+      return readState(call)
+    })
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    fireEvent.click(screen.getByRole("tab", { name: "Diagnostic" }))
+    const picker = (await screen.findByLabelText("Modèle")) as HTMLSelectElement
+    // The list is every enabled alias, so a removal question can be asked about the right one.
+    expect([...picker.options].map((option) => option.value)).toEqual([
+      "omniroute/combo/deepseek-v4-flash",
+      "omniroute/openrouter/typesafe/jev-1.14",
+    ])
+    fireEvent.change(picker, { target: { value: "omniroute/openrouter/typesafe/jev-1.14" } })
+    fireEvent.click(screen.getByRole("button", { name: /Lire ses dépendances/ }))
+    await waitFor(() => expect(calls.some((call) => call.path.startsWith("/api/v1/admin/models/usage"))).toBe(true))
+    expect(calls.find((call) => call.path.startsWith("/api/v1/admin/models/usage"))!.path).toContain(
+      encodeURIComponent("omniroute/openrouter/typesafe/jev-1.14"),
+    )
+    // The role is shown by its human name, so "layers.instinct" reads as the decision layer.
+    expect(await screen.findByText("couche Décision")).toBeTruthy()
+    expect(screen.getByText("tri")).toBeTruthy()
+  })
+
   it("warns when the runtime's files no longer match the stored document", async () => {
     serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, files_in_sync: false } } : undefined))
     render(<Admin onSignedOut={signedOut} />)

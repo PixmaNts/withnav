@@ -109,11 +109,21 @@ const ROLE_FR: Record<string, string> = {
   metacognition: "Réflexion d’arrière-plan",
 }
 
+/**
+ * A role as the owner reads it. The same layer is named the same way wherever it appears, so a
+ * dependency list and the assignment form never call one thing by two names.
+ */
 const roleLabel = (role: string) => {
   if (ROLE_FR[role]) return ROLE_FR[role]
   if (role.startsWith("persona ")) return `Persona ${role.slice("persona ".length)}`
-  if (role.startsWith("agents.")) return `Rôle ${role.slice("agents.".length)}`
-  if (role.startsWith("layers.")) return `Couche ${role.slice("layers.".length)}`
+  if (role.startsWith("layers.")) {
+    const name = role.slice("layers.".length)
+    return ROLE_FR[name] ? `couche ${ROLE_FR[name]}` : `couche ${name}`
+  }
+  if (role.startsWith("agents.")) {
+    const name = role.slice("agents.".length)
+    return ROLE_FR[name] ? `rôle ${ROLE_FR[name]}` : `rôle ${name}`
+  }
   if (role.startsWith("workflow ")) return `Workflow ${role.slice("workflow ".length)}`
   return role
 }
@@ -297,7 +307,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         </TabsContent>
 
         <TabsContent value="diagnostics" className="flex flex-col gap-4 pt-4">
-          <Diagnostics providers={providers} onSignedOut={onSignedOut} />
+          <Diagnostics providers={providers} aliases={aliases} onSignedOut={onSignedOut} />
         </TabsContent>
       </Tabs>
 
@@ -699,14 +709,14 @@ function AssignmentList({ agents, layers, aliases, defaultAgent, replaceAgents, 
   )
 }
 
-function Diagnostics({ providers, onSignedOut }: { providers: ProviderDraft[]; onSignedOut: () => void }) {
+function Diagnostics({ providers, aliases, onSignedOut }: { providers: ProviderDraft[]; aliases: string[]; onSignedOut: () => void }) {
   const [busy, setBusy] = useState(false)
-  // The owner's explicit consent to move a stored key to another address: shown by the card that
-  // needs it, sent with the save, and cleared whenever the state is read again.
-  const [redirectConfirmed, setRedirectConfirmed] = useState(false)
   const [note, setNote] = useState<Note | null>(null)
   const [tests, setTests] = useState<Record<string, AdminConnectionTest>>({})
   const [usage, setUsage] = useState<AdminModelUsage | null>(null)
+  // Which model's dependencies are read: a removal concern is about one alias, never about a
+  // connection in general.
+  const [chosen, setChosen] = useState(aliases[0] ?? "")
 
   const stored = providers.filter((provider) => provider.id.trim())
 
@@ -755,20 +765,28 @@ function Diagnostics({ providers, onSignedOut }: { providers: ProviderDraft[]; o
       <section data-section="admin-usage" className="flex flex-col gap-2 rounded-xl border bg-card px-4 py-3">
         <H2>Dépendances d’un modèle</H2>
         <p className="m-0 text-meta text-muted-foreground">Avant de retirer un modèle, lisez qui le nomme : un rôle, un persona ou un workflow approuvé.</p>
-        <div className="flex flex-wrap gap-2">
-          {stored.length > 0 && (
-            <Button size="sm" variant="outline" disabled={busy} data-action="check-usage"
+        {aliases.length > 0 ? (
+          <div className="flex flex-wrap items-end gap-2">
+            <Field className="min-w-56 flex-1">
+              <FieldLabel htmlFor="admin-usage-alias">Modèle</FieldLabel>
+              <select id="admin-usage-alias" className="h-9 rounded-md border bg-background px-2 text-sm"
+                value={chosen} onChange={(event) => setChosen(event.target.value)}>
+                {aliases.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
+              </select>
+            </Field>
+            <Button size="sm" variant="outline" disabled={busy || !chosen} data-action="check-usage"
               onClick={() => {
-                const alias = `${stored[0]!.id.trim()}/`
-                void modelUsage(alias).then(setUsage).catch((error: unknown) => {
+                void modelUsage(chosen).then(setUsage).catch((error: unknown) => {
                   if (error instanceof EngineError && error.status === 401) onSignedOut()
                   else setNote({ tone: "bad", text: refusal(error) })
                 })
               }}>
-              <WarningCircleIcon aria-hidden />Lire les dépendances du premier fournisseur
+              <WarningCircleIcon aria-hidden />Lire ses dépendances
             </Button>
-          )}
-        </div>
+          </div>
+        ) : (
+          <p className="m-0 text-meta text-muted-foreground">Aucun modèle activé : déclarez-en un pour lire ses dépendances.</p>
+        )}
         {usage && (
           <Facts rows={[
             ["Modèle", <code key="alias" className="font-mono">{usage.alias}</code>],

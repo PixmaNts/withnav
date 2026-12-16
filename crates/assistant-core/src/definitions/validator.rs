@@ -34,7 +34,7 @@ pub struct Tool<'a> {
 }
 
 /// The step executors this validator can check completely; a caller may support fewer.
-const CHECKED_EXECUTORS: [&str; 8] = [
+const CHECKED_EXECUTORS: [&str; 9] = [
     "output",
     "task",
     "if",
@@ -43,6 +43,7 @@ const CHECKED_EXECUTORS: [&str; 8] = [
     "loop",
     "decide",
     "transform",
+    "ask",
 ];
 
 /// The longest goal an `agent` step gives its persona, in characters.
@@ -53,6 +54,10 @@ pub const MAX_AGENT_ARGUMENTS: usize = 8;
 pub const MAX_AGENT_OUTPUT_TOKENS: i64 = 4_096;
 /// The longest timeout an `agent` step may set, in seconds.
 pub const MAX_AGENT_TIMEOUT_S: i64 = 300;
+
+/// The longest an `ask` step's option label may be, in characters: an option is a short choice
+/// the owner reads at a glance, never a sentence.
+pub const MAX_ASK_OPTION: usize = 120;
 
 /// The most fields a task step projects into its task's data.
 pub const MAX_TASK_DATA_FIELDS: usize = 8;
@@ -694,21 +699,66 @@ fn walk(
                     .collect(),
             };
             if key == "ask" {
+                // The context is an N0 value expression read against what the step sees: any
+                // serializable value (scalar, list, object, date, datetime, optional) is shown to
+                // the owner, like a `transform` argument. A type that cannot be read is refused
+                // with its own code, never treated as "nothing to show".
+                let context_path = ptr(&node_path, "context");
+                let context_expr = scope::Expression {
+                    text: node["context"].as_str().unwrap_or_default(),
+                    path: &context_path,
+                    step_id: id,
+                    kind: scope::ExpressionKind::Value,
+                };
+                match checked(walker, &context_expr) {
+                    Err(d) => errors.push(d),
+                    Ok(Some(_)) => {}
+                    Ok(None) => errors.push(diag(
+                        "ask_context_type",
+                        &context_path,
+                        Some(id),
+                        "the ask context's type is unavailable",
+                    )),
+                }
+                let answers = node["on_answer"].as_object().expect("schema checked");
                 for option in node["options"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
                 {
-                    if !node["on_answer"]
-                        .as_object()
-                        .is_some_and(|answers| answers.contains_key(option))
-                    {
+                    if option.trim().is_empty() || option.chars().count() > MAX_ASK_OPTION {
+                        errors.push(diag(
+                            "invalid_ask_option",
+                            &ptr(&node_path, "options"),
+                            Some(id),
+                            &format!("an option has 1 to {MAX_ASK_OPTION} non-blank characters"),
+                        ));
+                    }
+                    if !answers.contains_key(option) {
                         errors.push(diag(
                             "missing_answer",
                             &ptr(&node_path, "on_answer"),
                             Some(id),
                             "option has no answer branch",
+                        ));
+                    }
+                }
+                // Every `on_answer` key names an option: a branch for an option the card never
+                // offers could never run, so it is a typo, not a dead branch to keep.
+                let option_names: Vec<&str> = node["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                for name in answers.keys() {
+                    if !option_names.contains(&name.as_str()) {
+                        errors.push(diag(
+                            "unknown_answer_branch",
+                            &ptr(&node_path, "on_answer"),
+                            Some(id),
+                            "an answer branch names no option",
                         ));
                     }
                 }

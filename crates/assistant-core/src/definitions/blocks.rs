@@ -17,7 +17,10 @@ pub fn branch(condition: bool) -> &'static str {
     if condition { "then" } else { "else" }
 }
 
-/// The blocks `step` contains, each with its name; empty for a step without arms.
+/// The blocks `step` contains, each with its name; empty for a step without arms. An `ask` step's
+/// arms are its `on_answer` branches (one per option) followed by `on_refused`: each is a block
+/// the engine walks like an `if`/`decide` arm, so scope and output coverage treat a refusal as one
+/// more route.
 pub fn arms(step: &Value) -> Vec<(&str, &Value)> {
     if step.get("if").is_some() {
         vec![("then", &step["then"]), ("else", &step["else"])]
@@ -28,6 +31,15 @@ pub fn arms(step: &Value) -> Vec<(&str, &Value)> {
             .iter()
             .map(|(name, branch)| (name.as_str(), branch))
             .collect()
+    } else if let Some(answers) = step.pointer("/ask/on_answer").and_then(Value::as_object) {
+        let mut arms: Vec<(&str, &Value)> = answers
+            .iter()
+            .map(|(name, branch)| (name.as_str(), branch))
+            .collect();
+        if let Some(refused) = step.pointer("/ask/on_refused") {
+            arms.push(("on_refused", refused));
+        }
+        arms
     } else {
         vec![]
     }
@@ -92,6 +104,11 @@ pub fn result_type(step: &Value, outputs: &Map<String, Value>) -> Option<schema:
         BTreeMap::from([("answer".to_owned(), schema::Type::Str)])
     } else if step.get("decide").is_some() {
         BTreeMap::from([("decision".to_owned(), schema::Type::Str)])
+    } else if step.get("ask").is_some() {
+        // An `ask` step exposes no readable result: the branch it takes is the outcome. Its
+        // answer is stored as its node result so the run history shows which option the owner
+        // picked, but no expression reads it under the step's id.
+        return None;
     } else if let Some(result) = step.pointer("/tool/result") {
         result
             .as_object()?

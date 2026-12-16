@@ -97,13 +97,196 @@ fn unresolved_execution_and_scope_are_refused() {
 #[test]
 fn unsupported_steps_cannot_be_enabled_by_caller() {
     let mut ctx = context();
-    ctx.supported_kinds = &["ask", "find_tasks", "decide", "output"];
-    let ask = r#"[{"id":"a","ask":{"context":"invalid expression ???","options":["yes"],"on_answer":{"yes":[]},"on_refused":[]}}]"#;
-    let errors = validate(&document(ask, "{}", "[]"), &ctx);
+    ctx.supported_kinds = &["find_tasks", "decide", "output"];
+    let find = r#"[{"id":"a","find_tasks":{"where":"True","none":[],"one":[],"several":[]}}]"#;
+    let errors = validate(&document(find, "{}", "[]"), &ctx);
     assert!(
         errors
             .iter()
-            .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/ask")
+            .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/find_tasks")
+    );
+}
+
+/// A context that runs `ask` and `output` steps over the approved invoice kind.
+fn ask_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
+    let mut ctx = task_context(schemas);
+    ctx.supported_kinds = &["output", "ask", "if"];
+    ctx
+}
+
+/// An `ask` step between two branches and a refusal, each writing `matched`.
+fn ask() -> serde_json::Value {
+    serde_json::json!({
+        "context": "event.payload",
+        "options": ["choisir", "ignorer"],
+        "on_answer": {
+            "choisir": [{"id": "chosen", "output": {"matched": "True"}}],
+            "ignorer": [{"id": "ignored", "output": {"matched": "False"}}]
+        },
+        "on_refused": [{"id": "refused", "output": {"matched": "False"}}]
+    })
+}
+
+fn ask_document(ask: serde_json::Value, outputs: &str, subscriptions: &str) -> Vec<u8> {
+    document(
+        &format!(r#"[{{"id":"which","ask":{ask}}}]"#),
+        outputs,
+        subscriptions,
+    )
+}
+
+// Given an engine that runs `ask` and `output` steps
+// When a workflow asks between two options, each branch and the refusal writing `matched`
+// Then it validates: the context is a readable value, the branches are exactly the options and the
+//   refusal, and `matched` reaches the join on every route
+#[test]
+fn an_ask_step_with_option_branches_and_a_refusal_validates() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = ask_context(&schemas);
+    assert_eq!(
+        validate(
+            &ask_document(ask(), r#"{"matched":{"type":"boolean"}}"#, INVOICE),
+            &ctx
+        ),
+        vec![]
+    );
+    // A scalar context is a readable value too.
+    let mut scalar = ask();
+    scalar["context"] = serde_json::json!("event.payload.reference");
+    assert_eq!(
+        validate(
+            &ask_document(scalar, r#"{"matched":{"type":"boolean"}}"#, INVOICE),
+            &ctx
+        ),
+        vec![]
+    );
+}
+
+// Given the same engine
+// When an ask step is missing a branch for an option, names a branch no option has, offers a blank
+//   or overlong option, reads a context the step does not see, or sits in a definition whose engine
+//   does not run ask
+// Then each is refused at its path: the option's own checks, the context's N0 code, and the
+//   unregistered executor when `ask` is not a supported kind
+#[test]
+fn an_invalid_ask_step_is_refused_at_its_path() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = ask_context(&schemas);
+    let edits: Vec<(serde_json::Value, &str, &str)> = vec![
+        (
+            serde_json::json!({"context":"event.payload","options":["choisir","ignorer"],
+                "on_answer":{"choisir":[{"id":"chosen","output":{"matched":"True"}}]},
+                "on_refused":[{"id":"refused","output":{"matched":"False"}}]}),
+            "missing_answer",
+            "/steps/0/ask/on_answer",
+        ),
+        (
+            serde_json::json!({"context":"event.payload","options":["choisir"],
+                "on_answer":{"choisir":[{"id":"chosen","output":{"matched":"True"}}],"autre":[{"id":"extra","output":{"matched":"False"}}]},
+                "on_refused":[{"id":"refused","output":{"matched":"False"}}]}),
+            "unknown_answer_branch",
+            "/steps/0/ask/on_answer",
+        ),
+        (
+            serde_json::json!({"context":"event.payload","options":[" ","ignorer"],
+                "on_answer":{" ":[{"id":"chosen","output":{"matched":"True"}}],"ignorer":[{"id":"ignored","output":{"matched":"False"}}]},
+                "on_refused":[{"id":"refused","output":{"matched":"False"}}]}),
+            "invalid_ask_option",
+            "/steps/0/ask/options",
+        ),
+        (
+            serde_json::json!({"context":"event.payload","options":[{"x": null}],
+                "on_answer":{}, "on_refused":[{"id":"refused","output":{"matched":"False"}}]}),
+            "schema",
+            "/steps/0",
+        ),
+    ];
+    for (ask, code, path) in edits {
+        let errors = validate(
+            &ask_document(ask, r#"{"matched":{"type":"boolean"}}"#, INVOICE),
+            &ctx,
+        );
+        assert!(
+            errors.iter().any(|e| e.code == code && e.path == path),
+            "{code} at {path}: {errors:?}"
+        );
+    }
+    let too_long = serde_json::json!({"context":"event.payload","options":["a".repeat(121), "b"],
+        "on_answer":{}, "on_refused":[{"id":"refused","output":{"matched":"False"}}]});
+    // The options are unique but `a…` has no branch: both `invalid_ask_option` and the branch
+    // checks fire; the overlong option is reported at the options path.
+    let errors = validate(
+        &ask_document(too_long, r#"{"matched":{"type":"boolean"}}"#, INVOICE),
+        &ctx,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "invalid_ask_option" && e.path == "/steps/0/ask/options"),
+        "{errors:?}"
+    );
+    // A context the step does not see is refused with its N0 code, at the context's path.
+    let mut unseen = ask();
+    unseen["context"] = serde_json::json!("missing.reference");
+    let errors = validate(
+        &ask_document(unseen, r#"{"matched":{"type":"boolean"}}"#, INVOICE),
+        &ctx,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.path == "/steps/0/ask/context" && e.code.starts_with("n0.")),
+        "{errors:?}"
+    );
+    // A context reading an untyped event is refused with event_schema_unavailable at its path.
+    let mut untyped = ask();
+    untyped["context"] = serde_json::json!("event.payload");
+    let errors = validate(
+        &ask_document(untyped, r#"{"matched":{"type":"boolean"}}"#, "[]"),
+        &ctx,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "event_schema_unavailable" && e.path == "/steps/0/ask/context"),
+        "{errors:?}"
+    );
+    // Without `ask` in the supported kinds the step is refused, whatever its content.
+    let mut output_only = task_context(&schemas);
+    output_only.supported_kinds = &["output"];
+    assert!(
+        validate(
+            &ask_document(ask(), r#"{"matched":{"type":"boolean"}}"#, INVOICE),
+            &output_only
+        )
+        .iter()
+        .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/ask")
+    );
+}
+
+// Given an engine that runs `ask`, `if` and `output` steps
+// When an ask step sits inside a branch and a branch of an `if`, its branches still writing their
+//   output on every route
+// Then it validates at its nested path, like any other step
+#[test]
+fn an_ask_step_nested_in_a_branch_is_validated_like_any_other() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = ask_context(&schemas);
+    let steps = format!(
+        r#"[{{"id":"check","if":"event.payload.reference != ''",
+             "then":[{{"id":"which","ask":{}}}],
+             "else":[{{"id":"out","output":{{"matched":"False"}}}}]}}]"#,
+        ask()
+    );
+    assert_eq!(
+        validate(
+            &document(&steps, r#"{"matched":{"type":"boolean"}}"#, INVOICE),
+            &ctx
+        ),
+        vec![]
     );
 }
 

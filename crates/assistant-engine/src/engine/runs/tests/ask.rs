@@ -211,6 +211,49 @@ async fn an_ask_expires_into_on_refused_without_the_owner() {
     assert_eq!(expired.state, "expired");
 }
 
+/// Given a run parked at its ask whose card is already past its deadline but not yet swept
+/// When an answer arrives for it anyway
+/// Then the card is marked expired, the answer is not taken, the waiting run is requeued and
+///   takes `on_refused` on the next drain instead of staying stuck
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_after_expiry_requeues_the_waiting_run_for_on_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    approved(&engine, &ask_workflow()).await;
+    let NoteSubmitted::Started(first) = engine
+        .run_owner_note("choix", "R-1", "que faire ?", None)
+        .await
+        .unwrap()
+    else {
+        panic!("the note was not started");
+    };
+    let card = pending_card(&engine, &first.run_id).await;
+    clock.advance(HOUR + Duration::from_secs(1));
+    let answered = engine
+        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .await
+        .unwrap();
+    assert!(
+        matches!(answered, CardAnswered::NotPending(_)),
+        "{answered:?}"
+    );
+    let run = engine
+        .runs(&RunQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|run| run.id == first.run_id)
+        .unwrap();
+    assert_eq!(run.state, "queued");
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(run_state(&engine, &first.run_id), "succeeded");
+    let detail = engine.run(&first.run_id).unwrap().unwrap();
+    assert_eq!(detail.outputs[0].value, serde_json::json!(false));
+    assert_eq!(detail.path.last().unwrap().node_id, "refused");
+    assert_eq!(engine.card(&card.id).unwrap().unwrap().state, "expired");
+}
+
 /// Given a run parked at its ask, the engine closed and reopened
 /// When the owner answers after the reopen and the engine drains
 /// Then the run resumes and finishes without a second card

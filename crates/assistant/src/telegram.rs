@@ -42,13 +42,14 @@
 //! per hour (the rest wait for the next one). What already existed when notifications were first
 //! switched on is never announced.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
-use assistant_api::web::{RunQuery, TaskQuery};
-use assistant_engine::Engine;
+use assistant_api::web::{CardItem, CardQuery, CardSubject, RunQuery, TaskQuery};
+use assistant_engine::cards::Surface;
+use assistant_engine::{CardAnswered, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
@@ -98,6 +99,12 @@ const ALERT_SCAN: u32 = 50;
 const PRIVATE: &str = "private";
 /// The key of the forum's General topic's thread in the state.
 const GENERAL: &str = "forum:general";
+/// The most ask cards sent in one sweep; a run rarely asks for more than one at a time, and the
+/// cap stops a burst of cards from spamming the owner in one go.
+const ASK_BATCH: usize = 8;
+/// The most characters a card's context takes in its Telegram message, leaving room for the step,
+/// the deadline and the buttons.
+const ASK_CONTEXT_BUDGET: usize = 3500;
 
 /// What the opt-in file looks like, in an error.
 const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
@@ -296,6 +303,11 @@ struct State {
     /// When (unix seconds) the notification messages of the last hour went out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notices: Vec<u64>,
+    /// The ask-card ids the channel already sent a question for, so a restart, a rescan or a card
+    /// answered from the web never sends the same question twice. Kept to the cards that are still
+    /// pending, so it never grows with the card history.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    asks_sent: BTreeSet<String>,
 }
 
 /// A failure the channel reports, never holding the token.
@@ -492,6 +504,7 @@ impl TelegramChannel {
                 }
             }
             self.inner.notify().await;
+            self.inner.announce_asks().await;
         }
     }
 
@@ -505,6 +518,7 @@ impl TelegramChannel {
         let handled = self.inner.read_batch(&mut jobs).await?;
         while jobs.join_next().await.is_some() {}
         self.inner.notify().await;
+        self.inner.announce_asks().await;
         Ok(handled)
     }
 
@@ -555,6 +569,12 @@ impl Inner {
                 fresh
             })?;
             if !fresh {
+                continue;
+            }
+            if let Some(callback) = update.get("callback_query") {
+                // A callback is answered at most once, like a message, and never blocks the poll.
+                self.dispatch_callback(callback.clone(), jobs);
+                handled += 1;
                 continue;
             }
             let Some(message) = self.owners(&update) else {
@@ -832,12 +852,254 @@ impl Inner {
         Ok(())
     }
 
+    /// Sends the ask cards waiting on the owner, each at most once. A card answered (or expired)
+    /// since its message was sent is never sent again, and a failure here is logged: the channel
+    /// goes on answering.
+    async fn announce_asks(&self) {
+        if let Err(error) = self.announce_asks_once().await {
+            tracing::warn!(%error, "Telegram ask card");
+        }
+    }
+
+    /// One ask-card sweep: read the pending step cards, send the ones not sent yet (bounded), and
+    /// drop from the sent set every card that is no longer pending.
+    async fn announce_asks_once(&self) -> Result<(), ChannelError> {
+        let Some(target) = self.ask_target() else {
+            return Ok(());
+        };
+        let Some(engine) = self.engine.get().cloned() else {
+            return Ok(());
+        };
+        let cards = tokio::task::spawn_blocking(move || pending_asks(&engine))
+            .await
+            .map_err(|_| ChannelError::Stopped)??;
+        let pending: BTreeSet<String> = cards.iter().map(|card| card.id.clone()).collect();
+        let to_send = self.update_state(|state| {
+            let fresh: Vec<CardItem> = cards
+                .iter()
+                .filter(|card| !state.asks_sent.contains(&card.id))
+                .take(ASK_BATCH)
+                .cloned()
+                .collect();
+            for card in &fresh {
+                state.asks_sent.insert(card.id.clone());
+            }
+            state.asks_sent.retain(|id| pending.contains(id));
+            fresh
+        })?;
+        for card in to_send {
+            let text = format_ask(&card);
+            let keyboard = ask_keyboard(&card);
+            if let Err(error) = self.send_ask(&target, &text, &keyboard).await {
+                tracing::warn!(%error, "an ask card was not sent to Telegram");
+                // A failed send must be retried on the next sweep, not remembered as sent.
+                self.update_state(|state| {
+                    state.asks_sent.remove(&card.id);
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where an ask card goes: the owner's private chat, or the forum's General topic when no
+    /// private chat is configured.
+    fn ask_target(&self) -> Option<Target> {
+        if let Some(chat) = self.config.private_chat {
+            Some(Target {
+                chat_id: chat,
+                topic: None,
+            })
+        } else {
+            Some(Target {
+                chat_id: self.config.forum.as_ref()?.chat_id,
+                topic: None,
+            })
+        }
+    }
+
+    /// Whether `chat_id` is a place the owner talks to the bot: the private chat or the forum.
+    fn accepts_chat(&self, chat_id: i64) -> bool {
+        self.config.private_chat == Some(chat_id)
+            || self
+                .config
+                .forum
+                .as_ref()
+                .is_some_and(|forum| forum.chat_id == chat_id)
+    }
+
+    /// Whether a `callback_query` comes from the configured owner, a person (never a bot), in a
+    /// chat the owner answers in. Anything else is ignored without touching a card.
+    fn callback_is_owners(&self, callback: &Value) -> bool {
+        let Some(from) = callback.get("from") else {
+            return false;
+        };
+        let owner =
+            from["id"].as_i64() == Some(self.config.owner_user_id) && from["is_bot"] != true;
+        if !owner {
+            return false;
+        }
+        callback
+            .pointer("/message/chat/id")
+            .and_then(Value::as_i64)
+            .is_some_and(|chat_id| self.accepts_chat(chat_id))
+    }
+
+    /// Sends one ask card's message with its inline keyboard, retried like any `sendMessage`.
+    async fn send_ask(
+        &self,
+        target: &Target,
+        text: &str,
+        keyboard: &[Vec<Value>],
+    ) -> Result<(), ChannelError> {
+        let mut body = json!({
+            "chat_id": target.chat_id,
+            "text": text,
+            "reply_markup": {"inline_keyboard": keyboard},
+        });
+        if let Some(topic) = target.topic {
+            body["message_thread_id"] = json!(topic);
+        }
+        let mut attempt = 1;
+        loop {
+            match self.call("sendMessage", &body).await {
+                Err(ChannelError::RateLimited(wait))
+                    if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
+                {
+                    attempt += 1;
+                    tokio::time::sleep(wait).await;
+                }
+                other => return other.map(|_| ()),
+            }
+        }
+    }
+
+    /// Starts the job that answers a callback, so the poll never waits on the engine.
+    fn dispatch_callback(self: &Arc<Self>, callback: Value, jobs: &mut JoinSet<()>) {
+        let this = Arc::clone(self);
+        jobs.spawn(async move {
+            if let Err(error) = this.handle_callback(&callback).await {
+                tracing::warn!(%error, "a Telegram callback was not answered");
+            }
+        });
+    }
+
+    /// Answers one `callback_query` of a question button, if it is the owner's in an expected
+    /// chat and the card is still pending. Anything else is ignored; an invalid or stale click
+    /// never records an answer and never resumes a run twice.
+    async fn handle_callback(&self, callback: &Value) -> Result<(), ChannelError> {
+        if !self.callback_is_owners(callback) {
+            return Ok(());
+        }
+        let Some(message) = callback.get("message") else {
+            return Ok(());
+        };
+        let query_id = callback["id"].as_str().unwrap_or_default().to_owned();
+        let Some(data) = callback.get("data").and_then(Value::as_str) else {
+            self.answer_callback(&query_id, None).await;
+            return Ok(());
+        };
+        let Some((card_id, choice)) = parse_ask(data) else {
+            self.answer_callback(&query_id, None).await;
+            return Ok(());
+        };
+        let Some(engine) = self.engine.get().cloned() else {
+            return Ok(());
+        };
+        let read = engine.clone();
+        let card_id_owned = card_id.to_owned();
+        let card = tokio::task::spawn_blocking(move || read.card(&card_id_owned))
+            .await
+            .map_err(|_| ChannelError::Stopped)?
+            .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+        let Some(card) = card else {
+            self.answer_callback(&query_id, None).await;
+            return Ok(());
+        };
+        if card.state != "pending" || !matches!(card.subject, CardSubject::Step { .. }) {
+            self.clear_keyboard(message).await;
+            self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
+                .await;
+            return Ok(());
+        }
+        let option = match choice {
+            AskChoice::Refuse => assistant_engine::cards::REFUSE.to_owned(),
+            AskChoice::Index(index) => match card.options.get(index) {
+                Some(option) => option.clone(),
+                None => {
+                    self.answer_callback(&query_id, None).await;
+                    return Ok(());
+                }
+            },
+        };
+        let outcome = engine
+            .answer_card(&card.id, &card.binding, &option, Surface::Telegram)
+            .await
+            .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+        match outcome {
+            CardAnswered::Answered(_) => {
+                self.answer_callback(&query_id, None).await;
+                self.clear_keyboard(message).await;
+                // The answer requeued the run; drive it now so it does not wait for the next
+                // periodic tick. Best effort: a later drain would do it all the same.
+                let resume = engine.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = resume.drive_event_runs().await {
+                        tracing::warn!(%error, "resuming a run after its Telegram answer failed");
+                    }
+                });
+            }
+            CardAnswered::NotPending(_) => {
+                self.clear_keyboard(message).await;
+                self.answer_callback(&query_id, Some("Cette question a déjà reçu une réponse."))
+                    .await;
+            }
+            CardAnswered::UnknownOption | CardAnswered::Missing => {
+                self.answer_callback(&query_id, None).await;
+            }
+            _ => {
+                self.clear_keyboard(message).await;
+                self.answer_callback(&query_id, None).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Acknowledges a callback so Telegram stops the spinner; best effort, never a failure.
+    async fn answer_callback(&self, query_id: &str, text: Option<&str>) {
+        let mut body = json!({"callback_query_id": query_id});
+        if let Some(text) = text {
+            body["text"] = json!(text);
+        }
+        if let Err(error) = self.call("answerCallbackQuery", &body).await {
+            tracing::warn!(%error, "a callback acknowledgement was not delivered");
+        }
+    }
+
+    /// Removes a question's keyboard once it is settled; best effort, never a failure.
+    async fn clear_keyboard(&self, message: &Value) {
+        let Some(chat_id) = message.pointer("/chat/id").and_then(Value::as_i64) else {
+            return;
+        };
+        let Some(message_id) = message.get("message_id").and_then(Value::as_i64) else {
+            return;
+        };
+        let body = json!({
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "reply_markup": {"inline_keyboard": []},
+        });
+        if let Err(error) = self.call("editMessageReplyMarkup", &body).await {
+            tracing::warn!(%error, "an ask card's keyboard was not cleared");
+        }
+    }
+
     async fn updates(
         &self,
         offset: Option<i64>,
         wait: Duration,
     ) -> Result<Vec<Value>, ChannelError> {
-        let mut body = json!({"timeout": wait.as_secs(), "allowed_updates": ["message"]});
+        let mut body =
+            json!({"timeout": wait.as_secs(), "allowed_updates": ["message", "callback_query"]});
         if let Some(offset) = offset {
             body["offset"] = json!(offset);
         }
@@ -1029,6 +1291,146 @@ fn is_new(text: &str) -> bool {
     command == "/new" || command.starts_with("/new@")
 }
 
+/// The pending cards of `ask` steps, oldest deadline first, urgent first.
+fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
+    let page = engine
+        .cards(&CardQuery {
+            state: Some("pending".into()),
+            ..CardQuery::default()
+        })
+        .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+    let mut cards: Vec<CardItem> = page
+        .items
+        .into_iter()
+        .filter(|card| matches!(card.subject, CardSubject::Step { .. }))
+        .collect();
+    cards.sort_by(|a, b| {
+        b.urgent
+            .cmp(&a.urgent)
+            .then_with(|| a.expires_at.cmp(&b.expires_at))
+    });
+    Ok(cards)
+}
+
+/// The text of an ask card's message: the step, the evaluated context and the deadline, bounded
+/// to one Telegram message. The choices live in the buttons, never in the text.
+fn format_ask(card: &CardItem) -> String {
+    let mut parts = Vec::new();
+    match &card.subject {
+        CardSubject::Step {
+            node_id,
+            iteration: 0,
+            ..
+        } => parts.push(format!(
+            "Une exécution attend votre choix (étape {}).",
+            clip(node_id, 60)
+        )),
+        CardSubject::Step {
+            node_id, iteration, ..
+        } => parts.push(format!(
+            "Une exécution attend votre choix (étape {}, itération {}).",
+            clip(node_id, 60),
+            iteration
+        )),
+        CardSubject::Change { .. } => parts.push("Une exécution attend votre choix.".to_owned()),
+    }
+    if card.urgent {
+        parts.push("Urgent.".to_owned());
+    }
+    let context = match card.request.get("context") {
+        Some(value) => format_context(value),
+        None => "(aucun contexte)".to_owned(),
+    };
+    parts.push(context);
+    parts.push(format!(
+        "Répondez avant {}. Choisissez un bouton.",
+        deadline_text(&card.expires_at)
+    ));
+    bound(&parts.join("\n"), CHUNK)
+}
+
+/// The context as readable JSON, bounded to leave room for the rest of the message.
+fn format_context(value: &Value) -> String {
+    let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+    bound(&pretty, ASK_CONTEXT_BUDGET)
+}
+
+/// `YYYY-MM-DDTHH:MM` from an RFC 3339 instant, shown as UTC.
+fn deadline_text(iso: &str) -> String {
+    let minute = iso.chars().take(16).collect::<String>();
+    let minute = if minute.is_empty() {
+        iso.to_owned()
+    } else {
+        minute
+    };
+    format!("{minute} UTC")
+}
+
+/// One button per option, then the refusal; `callback_data` is short, so it never approaches
+/// Telegram's 64-byte bound even for a card id and an index.
+fn ask_keyboard(card: &CardItem) -> Vec<Vec<Value>> {
+    let mut rows: Vec<Vec<Value>> = card
+        .options
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            vec![json!({
+                "text": button_text(option),
+                "callback_data": format!("ask:{}:{index}", card.id),
+            })]
+        })
+        .collect();
+    rows.push(vec![json!({
+        "text": "Refuser",
+        "callback_data": format!("ask:{}:r", card.id),
+    })]);
+    rows
+}
+
+/// A button's label, short and never blank: an option is one glance, not a sentence.
+fn button_text(text: &str) -> String {
+    let mut text = clip(text, 40);
+    if text.trim().is_empty() {
+        text = "…".to_owned();
+    }
+    text
+}
+
+/// One option's index in the card's options, or the refusal.
+enum AskChoice {
+    Index(usize),
+    Refuse,
+}
+
+/// `ask:<card_id>:<choice>`: the card's id, then the option's index or `r` for the refusal. The
+/// card id is `card-<16 hex>` and holds no `:`, so this parses unambiguously and stays under
+/// 64 bytes.
+fn parse_ask(data: &str) -> Option<(&str, AskChoice)> {
+    let rest = data.strip_prefix("ask:")?;
+    let (card_id, choice) = rest.rsplit_once(':')?;
+    if card_id.is_empty() || choice.is_empty() {
+        return None;
+    }
+    let choice = if choice == "r" {
+        AskChoice::Refuse
+    } else {
+        AskChoice::Index(choice.parse::<usize>().ok()?)
+    };
+    Some((card_id, choice))
+}
+
+/// `text` cut to `max` characters, with a marker when it is cut.
+fn bound(text: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        text.to_owned()
+    } else {
+        let mut cut: String = chars[..max].iter().collect();
+        cut.push('…');
+        cut
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1131,5 +1533,110 @@ mod tests {
         let line = clip(&long, 60);
         assert_eq!(line.chars().count(), 60);
         assert!(!line.contains('\n'));
+    }
+
+    fn ask_card() -> CardItem {
+        serde_json::from_value(json!({
+            "id": "card-0123456789abcdef",
+            "state": "pending",
+            "subject": {"kind": "step", "run_id": "run-1", "node_id": "which", "iteration": 0},
+            "request": {
+                "context": {"montant": 42, "fournisseur": "EDF"},
+                "options": ["Choisir cette facture", "Ignorer"],
+                "urgent": true
+            },
+            "options": ["Choisir cette facture", "Ignorer"],
+            "urgent": true,
+            "binding": "b".repeat(64),
+            "created_at": "2026-12-16T09:00:00Z",
+            "expires_at": "2026-12-16T10:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn ask_message_keyboard_and_choices_are_bounded_and_round_trip() {
+        let card = ask_card();
+        let text = format_ask(&card);
+        assert!(text.contains("étape which"), "{text}");
+        assert!(text.contains("Urgent."), "{text}");
+        assert!(text.contains("\"montant\": 42"), "{text}");
+        assert!(text.contains("2026-12-16T10:00 UTC"), "{text}");
+        assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
+
+        let keyboard = ask_keyboard(&card);
+        assert_eq!(keyboard.len(), 3);
+        for button in keyboard.iter().flatten() {
+            let data = button["callback_data"].as_str().unwrap();
+            assert!(data.len() <= 64, "{data}");
+        }
+        assert_eq!(
+            keyboard[0][0]["callback_data"],
+            format!("ask:{}:0", card.id)
+        );
+        assert_eq!(
+            keyboard[1][0]["callback_data"],
+            format!("ask:{}:1", card.id)
+        );
+        assert_eq!(
+            keyboard[2][0]["callback_data"],
+            format!("ask:{}:r", card.id)
+        );
+        assert!(matches!(
+            parse_ask(&format!("ask:{}:1", card.id)),
+            Some((id, AskChoice::Index(1))) if id == card.id
+        ));
+        assert!(matches!(
+            parse_ask(&format!("ask:{}:r", card.id)),
+            Some((id, AskChoice::Refuse)) if id == card.id
+        ));
+        for bad in [
+            "approve",
+            "ask::1",
+            "ask:card-0123456789abcdef:9x",
+            "ask:card-0123456789abcdef",
+            "other:card-0123456789abcdef:0",
+        ] {
+            assert!(parse_ask(bad).is_none(), "{bad}");
+        }
+        assert_eq!(button_text(&"y".repeat(80)).chars().count(), 40);
+    }
+
+    #[test]
+    fn ask_context_is_bounded_in_the_message() {
+        let mut card = ask_card();
+        card.request["context"] = json!("x".repeat(9000));
+        let text = format_ask(&card);
+        assert!(text.chars().count() <= CHUNK, "{}", text.chars().count());
+        assert!(text.contains('…'), "{}", &text[text.len() - 80..]);
+    }
+
+    #[test]
+    fn only_the_owners_callbacks_in_an_expected_chat_are_handled() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = Inner {
+            config: TelegramConfig {
+                owner_user_id: 7,
+                private_chat: Some(7),
+                forum: None,
+                notify: NotifyConfig::default(),
+            },
+            topics: BTreeMap::new(),
+            token: "t".into(),
+            api: String::new(),
+            poll: Duration::ZERO,
+            client: reqwest::Client::new(),
+            state: dir.path().join(STATE_FILE),
+            host: Weak::new(),
+            engine: OnceLock::new(),
+            io: Mutex::new(()),
+            busy: Mutex::default(),
+        };
+        let callback = |from: i64, chat: i64, bot: bool| json!({"id": "q", "from": {"id": from, "is_bot": bot}, "message": {"chat": {"id": chat}}, "data": "ask:card-0123456789abcdef:0"});
+        assert!(inner.callback_is_owners(&callback(7, 7, false)));
+        assert!(!inner.callback_is_owners(&callback(8, 7, false)));
+        assert!(!inner.callback_is_owners(&callback(7, 8, false)));
+        assert!(!inner.callback_is_owners(&callback(7, 7, true)));
+        assert!(!inner.callback_is_owners(&json!({"from": {"id": 7}})));
     }
 }

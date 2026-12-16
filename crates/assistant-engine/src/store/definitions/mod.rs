@@ -797,6 +797,11 @@ fn answer(
     host: &Host,
 ) -> rusqlite::Result<Answered> {
     if let Some(outcome) = check(tx, answering, now_ms)? {
+        // A step card answered after its deadline is marked expired by `check`; its waiting run
+        // must still resume, or it would wait forever for a card that can no longer be answered.
+        if !is_change_card(tx, &answering.card_id)? {
+            resume_step_run(tx, &answering.card_id)?;
+        }
         return Ok(Answered::Card(outcome));
     }
     // A step card holds the run of the `ask` step it came from: recording its answer (approved or

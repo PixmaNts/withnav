@@ -105,9 +105,9 @@ pub(super) async fn logout(State(state): State<HostState>, headers: HeaderMap) -
 }
 
 /// A failed engine read, as its problem response.
-struct ReadFailure(Response);
+pub(super) struct ReadFailure(Response);
 
-async fn engine_read<T: Serialize + Send + 'static>(
+pub(super) async fn engine_read<T: Serialize + Send + 'static>(
     engine: Engine,
     read: impl FnOnce(&Engine) -> Result<T, EngineError> + Send + 'static,
 ) -> Result<T, Box<ReadFailure>> {
@@ -826,7 +826,7 @@ pub(super) async fn run(
 }
 
 /// A read of one resource: its body, or `404 not_found` when it does not exist.
-fn found<T: Serialize>(result: Result<Option<T>, Box<ReadFailure>>) -> Response {
+pub(super) fn found<T: Serialize>(result: Result<Option<T>, Box<ReadFailure>>) -> Response {
     match result {
         Ok(Some(value)) => Json(value).into_response(),
         Ok(None) => problem::not_found(),

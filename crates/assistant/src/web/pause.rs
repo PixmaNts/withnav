@@ -96,7 +96,7 @@ pub(super) async fn resume(
 /// from a positional array (`["<token>", "<ack>"]`), which the contract does not accept; checked
 /// on the bytes rather than through `serde_json::Value`, whose map keeps one of two duplicate
 /// keys silently.
-fn json_object(body: &[u8]) -> bool {
+pub(super) fn json_object(body: &[u8]) -> bool {
     body.iter()
         .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
         == Some(&b'{')

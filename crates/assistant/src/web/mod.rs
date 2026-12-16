@@ -26,6 +26,7 @@ mod pause;
 mod persona_definition;
 mod persona_memory;
 mod problem;
+mod rollback;
 mod serve;
 mod timers;
 
@@ -86,6 +87,8 @@ const MEMORY: &str = "/api/v1/personas/{persona}/memory";
 const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
 const WORKFLOW_PAUSE: &str = "/api/v1/workflows/{id}/pause";
 const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
+const WORKFLOW_VERSIONS: &str = "/api/v1/workflows/{id}/versions";
+const WORKFLOW_ROLLBACK: &str = "/api/v1/workflows/{id}/rollback";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -127,6 +130,8 @@ pub const ROUTES: &[Route] = &[
     route("GET", WORKFLOW_PAUSE, Class::Owner),
     route("POST", WORKFLOW_PAUSE, Class::Owner),
     route("POST", WORKFLOW_RESUME, Class::Owner),
+    route("GET", WORKFLOW_VERSIONS, Class::Read),
+    route("POST", WORKFLOW_ROLLBACK, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
     route("POST", "/api/v1/events", Class::Source),
@@ -302,6 +307,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", WORKFLOW_PAUSE) => get(pause::preview),
         ("POST", WORKFLOW_PAUSE) => post(pause::pause),
         ("POST", WORKFLOW_RESUME) => post(pause::resume),
+        ("GET", WORKFLOW_VERSIONS) => get(rollback::versions),
+        ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
         ("POST", "/api/v1/events") => post(events::submit),

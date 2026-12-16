@@ -195,6 +195,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/workflows/{id}/pause", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/pause", Class::Owner),
         ("POST", "/api/v1/workflows/{id}/resume", Class::Owner),
+        ("GET", "/api/v1/workflows/{id}/versions", Class::Read),
+        ("POST", "/api/v1/workflows/{id}/rollback", Class::Owner),
         ("GET", "/api/v1/runs", Class::Read),
         ("GET", "/api/v1/runs/{id}", Class::Read),
         ("POST", "/api/v1/events", Class::Source),
@@ -848,6 +850,282 @@ async fn the_owner_reads_a_workflows_stored_definition() {
         "not_found",
     )
     .await;
+}
+
+// Given a workflow approved at version 1 and modified to version 2
+// When the history is read with the cookie, the bearer and no credential
+// Then the owner and the bearer get the versions newest first with the active one, hash, base and
+//   card state and never a definition; an unpaired caller gets 401 and an unknown workflow 404
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
+        approve(&host, &owner, &host.propose("matin", expression).await).await;
+    }
+    let path = "/api/v1/workflows/matin/versions";
+    let bearer = format!("Bearer {TOKEN}");
+    for headers in [
+        vec![("cookie", cookie.as_str())],
+        vec![("authorization", bearer.as_str())],
+    ] {
+        let response = host.get(path, &headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = json_body(response).await;
+        assert_eq!(body["active_version"], 2);
+        let items = body["items"].as_array().unwrap();
+        let summary: Vec<_> = items
+            .iter()
+            .map(|v| {
+                (
+                    v["version"].as_u64(),
+                    v["active"].as_bool(),
+                    v["state"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (Some(2), Some(true), Some("approved")),
+                (Some(1), Some(false), Some("approved"))
+            ]
+        );
+        assert_eq!(items[0]["base_version"], 1);
+        assert!(items[1].get("base_version").is_none(), "{}", items[1]);
+        assert_eq!(items[0]["hash"].as_str().unwrap().len(), 64);
+        assert!(items[0]["sentence"].as_str().unwrap().contains("< 11"));
+        assert!(items[0]["card_id"].is_string() && items[0]["created_at"].is_string());
+        assert!(!body.to_string().contains("\"steps\""), "{body}");
+    }
+    assert_problem(
+        host.get(path, &[]).await,
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+    )
+    .await;
+    assert_problem(
+        host.get(
+            "/api/v1/workflows/nope/versions",
+            &[("cookie", cookie.as_str())],
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+}
+
+/// The versions of workflow `matin`, read with `cookie`.
+async fn versions(host: &Host, cookie: &str) -> Value {
+    json_body(
+        host.get("/api/v1/workflows/matin/versions", &[("cookie", cookie)])
+            .await,
+    )
+    .await
+}
+
+/// Answer `card` with its approval over the owner's cookie.
+async fn approve(host: &Host, owner: &[(&str, &str)], card: &Value) {
+    let approve = json!({"option": "approve", "binding": card["binding"]}).to_string();
+    let answered = host
+        .send(
+            "POST",
+            &format!("/api/v1/cards/{}/answer", card["id"].as_str().unwrap()),
+            &approve,
+            owner,
+        )
+        .await;
+    assert_eq!(answered.status(), StatusCode::OK);
+}
+
+// Given a workflow at version 2 with version 1 stored
+// When the owner asks to return to versions that do not exist, to the active one, with malformed
+//   bodies, without the owner's credentials, and then to version 1
+// Then 404 (workflow or version), 409 already_active and 400 malformed change nothing, the
+//   bearer, a missing CSRF header and a foreign origin are refused, and version 1 answers 200 with
+//   a pending card of version 3 based on 2 that activates nothing until approved
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_proposes_a_return_to_an_earlier_version_as_a_pending_card() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
+        approve(&host, &owner, &host.propose("matin", expression).await).await;
+    }
+    let path = "/api/v1/workflows/matin/rollback";
+    let before = versions(&host, &cookie).await;
+
+    assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/workflows/nope/rollback",
+            r#"{"version":1}"#,
+            &owner,
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        "not_found",
+    )
+    .await;
+    assert_problem(
+        host.send("POST", path, r#"{"version":9}"#, &owner).await,
+        StatusCode::NOT_FOUND,
+        "unknown_version",
+    )
+    .await;
+    assert_problem(
+        host.send("POST", path, r#"{"version":2}"#, &owner).await,
+        StatusCode::CONFLICT,
+        "already_active",
+    )
+    .await;
+    for body in [
+        "",
+        "[1]",
+        "{}",
+        r#"{"version":0}"#,
+        r#"{"version":-1}"#,
+        r#"{"version":"1"}"#,
+        r#"{"version":1.5}"#,
+        r#"{"version":1,"extra":true}"#,
+        r#"{"version":1,"version":1}"#,
+        r#"{"version":18446744073709551616}"#,
+    ] {
+        assert_problem(
+            host.send("POST", path, body, &owner).await,
+            StatusCode::BAD_REQUEST,
+            "malformed",
+        )
+        .await;
+    }
+    let bearer = format!("Bearer {TOKEN}");
+    let body = r#"{"version":1}"#;
+    assert_problem(
+        host.send("POST", path, body, &[("authorization", bearer.as_str())])
+            .await,
+        StatusCode::FORBIDDEN,
+        "owner_only",
+    )
+    .await;
+    assert_problem(
+        host.send("POST", path, body, &[]).await,
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+    )
+    .await;
+    assert_problem(
+        host.send(
+            "POST",
+            path,
+            body,
+            &[("cookie", cookie.as_str()), ("origin", ORIGIN)],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "csrf",
+    )
+    .await;
+    assert_problem(
+        host.send(
+            "POST",
+            path,
+            body,
+            &[
+                ("cookie", cookie.as_str()),
+                ("x-assistant-request", "1"),
+                ("origin", "http://evil.example"),
+            ],
+        )
+        .await,
+        StatusCode::FORBIDDEN,
+        "origin",
+    )
+    .await;
+    assert_eq!(
+        versions(&host, &cookie).await,
+        before,
+        "no refusal stored anything"
+    );
+
+    let response = host.send("POST", path, body, &owner).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let card = json_body(response).await;
+    assert_eq!(card["state"], "pending");
+    assert_eq!(card["change"]["version"], 3);
+    assert_eq!(card["change"]["base_version"], 2);
+    assert!(
+        card["change"]["definition"]
+            .as_str()
+            .unwrap()
+            .contains("< 12")
+    );
+    assert!(
+        card["change"]["base_definition"]
+            .as_str()
+            .unwrap()
+            .contains("< 11")
+    );
+    let listed = versions(&host, &cookie).await;
+    assert_eq!(
+        listed["active_version"], 2,
+        "nothing activates before the answer"
+    );
+    assert_eq!(listed["items"][0]["state"], "pending");
+    approve(&host, &owner, &card).await;
+    let listed = versions(&host, &cookie).await;
+    assert_eq!(listed["active_version"], 3);
+    assert_eq!(listed["items"][0]["hash"], listed["items"][2]["hash"]);
+}
+
+// Given a stored version whose persona the host no longer runs
+// When the owner returns to it
+// Then the answer is 422 invalid with the validator's diagnostics and no version is added
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_return_to_a_version_the_catalogue_no_longer_accepts_is_unprocessable() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = vec![
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
+        approve(&host, &owner, &host.propose("matin", expression).await).await;
+    }
+    host.engine.set_personas(["coordinator"]);
+    let answer = assert_problem(
+        host.send(
+            "POST",
+            "/api/v1/workflows/matin/rollback",
+            r#"{"version":1}"#,
+            &owner,
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid",
+    )
+    .await;
+    assert_eq!(answer["errors"][0]["code"], "unknown_persona");
+    let listed = json_body(
+        host.get(
+            "/api/v1/workflows/matin/versions",
+            &[("cookie", cookie.as_str())],
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 2);
 }
 
 /// The `state` and `revision` of task `id` in engine.db, read with a connection of its own.

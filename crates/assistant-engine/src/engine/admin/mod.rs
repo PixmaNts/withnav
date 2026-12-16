@@ -259,7 +259,7 @@ impl Engine {
                 }
                 _ => None,
             })
-            .unwrap_or_else(|| Assignments::default());
+            .unwrap_or_default();
         match self
             .commit(
                 stored.revision,
@@ -337,7 +337,7 @@ impl Engine {
     }
 
     /// What one connection announces, without changing anything.
-    pub fn discover_models(&self, provider: &str) -> Result<AdminDiscovery, EngineError> {
+    pub async fn discover_models(&self, provider: &str) -> Result<AdminDiscovery, EngineError> {
         let Some(environment) = self.admin() else {
             return Err(EngineError::Invalid(vec![unavailable()]));
         };
@@ -360,7 +360,10 @@ impl Engine {
             .filter(|model| model.provider == provider)
             .map(|model| model.alias())
             .collect();
-        let announced = environment.discover(provider, &entry).map_err(host_error)?;
+        let announced = environment
+            .discover(provider, &entry)
+            .await
+            .map_err(host_error)?;
         let models = announced
             .into_iter()
             .map(|model| AdminDiscoveredModel {
@@ -382,7 +385,10 @@ impl Engine {
     }
 
     /// Test one connection: one request for its model list, nothing inferred, nothing stored.
-    pub fn test_connection(&self, provider: &str) -> Result<AdminConnectionTest, EngineError> {
+    pub async fn test_connection(
+        &self,
+        provider: &str,
+    ) -> Result<AdminConnectionTest, EngineError> {
         let Some(environment) = self.admin() else {
             return Err(EngineError::Invalid(vec![unavailable()]));
         };
@@ -399,7 +405,7 @@ impl Engine {
                 format!("no connection {provider}"),
             )]));
         };
-        Ok(environment.test_connection(provider, &entry))
+        Ok(environment.test_connection(provider, &entry).await)
     }
 
     /// Everything that would break if `alias` were removed: the roles, personas and workflows that
@@ -467,6 +473,11 @@ impl Engine {
             .map_err(|error| EngineError::Store(error.to_string()))?;
         let assignments_document = serde_json::to_value(&assignments)
             .map_err(|error| EngineError::Store(error.to_string()))?;
+        // A revision that moved is refused before anything is materialised: a stale screen must not
+        // leave the files holding a document the database never accepted.
+        if self.store.read_admin()?.revision != expected {
+            return Ok(AdminWrite::Stale(Box::new(self.admin_state()?)));
+        }
         match environment.write_documents(&catalogue_document, &assignments_document) {
             Ok((_, _)) => {}
             Err(error) => return Ok(AdminWrite::Refused(vec![diagnostic("files", "", error)])),
@@ -481,13 +492,41 @@ impl Engine {
             .await?;
         match outcome {
             WriteResult::Applied(_) => Ok(AdminWrite::Applied(Box::new(self.admin_state()?))),
-            WriteResult::Stale => Ok(AdminWrite::Stale(Box::new(self.admin_state()?))),
+            WriteResult::Stale => {
+                // A concurrent write won between the check and the commit: put the files back to
+                // what the database holds, so the two never disagree.
+                self.rematerialise(environment)?;
+                Ok(AdminWrite::Stale(Box::new(self.admin_state()?)))
+            }
             WriteResult::Invalid => Ok(AdminWrite::Refused(vec![diagnostic(
                 "admin_invalid",
                 "",
                 "the documents could not be stored",
             )])),
         }
+    }
+}
+
+impl Engine {
+    /// Rewrite the runtime's files from the stored documents, after a write lost its revision.
+    fn rematerialise(&self, environment: &dyn AdminEnvironment) -> Result<(), EngineError> {
+        let stored = self.store.read_admin()?;
+        let catalogue = stored
+            .catalogue
+            .and_then(|document| serde_json::from_value::<Catalogue>(document).ok())
+            .unwrap_or_default();
+        let assignments = stored
+            .assignments
+            .and_then(|document| serde_json::from_value::<Assignments>(document).ok())
+            .unwrap_or_default();
+        let catalogue = serde_json::to_value(&catalogue)
+            .map_err(|error| EngineError::Store(error.to_string()))?;
+        let assignments = serde_json::to_value(&assignments)
+            .map_err(|error| EngineError::Store(error.to_string()))?;
+        environment
+            .write_documents(&catalogue, &assignments)
+            .map(|_| ())
+            .map_err(EngineError::Store)
     }
 }
 
@@ -651,3 +690,6 @@ fn unavailable() -> assistant_api::web::Diagnostic {
 fn host_error(message: String) -> EngineError {
     EngineError::Invalid(vec![diagnostic("admin_host", "", message)])
 }
+
+#[cfg(test)]
+mod tests;

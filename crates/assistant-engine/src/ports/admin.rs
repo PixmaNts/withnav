@@ -12,6 +12,8 @@
 use assistant_api::admin::{AdminConnectionTest, CredentialState};
 use assistant_core::admin::Provider;
 use serde_json::Value;
+use std::future::Future;
+use std::pin::Pin;
 
 /// What the runtime's own files currently hold, as they were read at start.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -79,11 +81,19 @@ pub trait AdminEnvironment: Send + Sync {
 
     /// The models `provider` announces, read from its catalogue endpoint. A failure is a message
     /// for the operator that never quotes the key or the upstream body.
-    fn discover(&self, provider: &str, entry: &Provider) -> Result<Vec<AnnouncedModel>, String>;
+    fn discover<'a>(
+        &'a self,
+        provider: &'a str,
+        entry: &'a Provider,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<AnnouncedModel>, String>> + Send + 'a>>;
 
     /// One connectivity probe: the model list is requested, nothing is inferred and nothing is
     /// stored. The elapsed time is measured around the request.
-    fn test_connection(&self, provider: &str, entry: &Provider) -> AdminConnectionTest;
+    fn test_connection<'a>(
+        &'a self,
+        provider: &'a str,
+        entry: &'a Provider,
+    ) -> Pin<Box<dyn Future<Output = AdminConnectionTest> + Send + 'a>>;
 
     /// The personas whose definition names a model, newest state included.
     fn persona_models(&self) -> Vec<PersonaModel>;

@@ -120,7 +120,9 @@ impl Assignments {
                 "/default_agent".into(),
                 "a role name is lowercase letters, digits, - and _, at most 40 characters",
             ));
-        } else if !self.agents.contains_key(&self.default_agent) {
+        } else if !self.agents.is_empty() && !self.agents.contains_key(&self.default_agent) {
+            // A home that has assigned nothing yet has no roles to name, and its default agent is
+            // the runtime's own fallback; the check only applies once a role is declared.
             errors.push(diag(
                 "unknown_role",
                 "/default_agent".into(),

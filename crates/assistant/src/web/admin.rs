@@ -1,0 +1,280 @@
+//! Administration routes: the provider catalogue, the role assignments, their credentials, and the
+//! read-only probes an operator uses before committing a change.
+//!
+//! Every write is class Owner (cookie, CSRF header and origin), takes the whole document and the
+//! revision the caller read, and answers the state as it is now. A revision mismatch is `409
+//! settings_changed` with that same state, never a merge, so a stale screen cannot resurrect a
+//! provider the owner removed in the meantime.
+//!
+//! `GET /api/v1/admin` is Read: it shows base URLs, model ids and which credential a connection
+//! resolves to, never a credential. The coordinator already names models in workflows it proposes,
+//! and the bearer token already reads every run's path, so hiding this adds no protection while
+//! making a missing key impossible to diagnose.
+
+use assistant_api::admin::{
+    AdminAssignmentsRequest, AdminCatalogueRequest, AdminKeyRequest, AdminKeyStored, AdminState,
+};
+use assistant_engine::{AdminKeyOutcome, AdminWrite};
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::rejection::QueryRejection;
+use axum::extract::rejection::{BytesRejection, PathRejection};
+use axum::extract::{Path, Query, State};
+use serde::Deserialize;
+
+/// The one query the usage read accepts.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct UsageQuery {
+    alias: String,
+}
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+
+use super::handlers::{engine_read, json};
+use super::pause::json_object;
+use super::{HostState, problem};
+
+/// A whole catalogue document fits well under this; anything larger is not that document.
+const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
+/// A key is far shorter than this; a longer body is not one.
+const MAX_KEY_BYTES: usize = 8 * 1024;
+
+/// `GET /api/v1/admin`: the whole administration state.
+pub(super) async fn state(State(state): State<HostState>) -> Response {
+    json(engine_read(state.engine, |engine| engine.admin_state()).await)
+}
+
+/// `POST /api/v1/admin/catalogue`: replace the catalogue document.
+pub(super) async fn write_catalogue(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_DOCUMENT_BYTES || !json_object(&body) {
+        return problem::malformed();
+    }
+    let Ok(request) = serde_json::from_slice::<AdminCatalogueRequest>(&body) else {
+        return problem::malformed();
+    };
+    applied(
+        state
+            .engine
+            .write_catalogue(request.revision, request.catalogue)
+            .await,
+    )
+}
+
+/// `POST /api/v1/admin/assignments`: replace the assignments document.
+pub(super) async fn write_assignments(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_DOCUMENT_BYTES || !json_object(&body) {
+        return problem::malformed();
+    }
+    let Ok(request) = serde_json::from_slice::<AdminAssignmentsRequest>(&body) else {
+        return problem::malformed();
+    };
+    applied(
+        state
+            .engine
+            .write_assignments(request.revision, request.assignments)
+            .await,
+    )
+}
+
+/// `POST /api/v1/admin/providers/{id}/key`: store one connection's key once.
+pub(super) async fn store_key(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    let Ok(body) = body else {
+        return problem::malformed();
+    };
+    if body.len() > MAX_KEY_BYTES || !json_object(&body) {
+        return problem::malformed();
+    }
+    let Ok(request) = serde_json::from_slice::<AdminKeyRequest>(&body) else {
+        return problem::malformed();
+    };
+    match state
+        .engine
+        .store_admin_key(&id, &request.api_key, request.confirm_redirect)
+    {
+        Ok(AdminKeyOutcome::Stored {
+            credential,
+            replaced,
+        }) => Json(AdminKeyStored {
+            provider: id,
+            credential,
+            replaced,
+        })
+        .into_response(),
+        Ok(AdminKeyOutcome::Missing) => problem::not_found(),
+        Ok(AdminKeyOutcome::RedirectionUnconfirmed { base_url }) => problem::problem(
+            StatusCode::CONFLICT,
+            "redirect_unconfirmed",
+            vec![diagnostic(
+                "/confirm_redirect",
+                format!(
+                    "a key is already stored for {id} at {base_url}; confirm to keep it for the connection as it is configured now"
+                ),
+            )],
+        ),
+        Ok(AdminKeyOutcome::Failed(message)) => problem::problem(
+            StatusCode::BAD_REQUEST,
+            "key_refused",
+            vec![diagnostic("", message)],
+        ),
+        Ok(AdminKeyOutcome::Cleared) => problem::malformed(),
+        Ok(AdminKeyOutcome::Unavailable) => unavailable(),
+        Err(error) => {
+            tracing::error!(%error, "storing an administration key failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `POST /api/v1/admin/providers/{id}/key/clear`: forget one connection's stored key.
+pub(super) async fn clear_key(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    match state.engine.clear_admin_key(&id) {
+        Ok(AdminKeyOutcome::Cleared) => StatusCode::NO_CONTENT.into_response(),
+        Ok(AdminKeyOutcome::Missing) => problem::not_found(),
+        Ok(AdminKeyOutcome::Failed(message)) => problem::problem(
+            StatusCode::BAD_REQUEST,
+            "key_refused",
+            vec![diagnostic("", message)],
+        ),
+        Ok(_) => problem::malformed(),
+        Err(error) => {
+            tracing::error!(%error, "clearing an administration key failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `GET /api/v1/admin/providers/{id}/models`: what the connection announces.
+pub(super) async fn discover(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    match state.engine.discover_models(&id).await {
+        Ok(body) => Json(body).into_response(),
+        Err(assistant_engine::EngineError::Invalid(errors)) => {
+            let code = if errors.iter().any(|error| error.code == "unknown_provider") {
+                "not_found"
+            } else {
+                "admin_host"
+            };
+            let status = if code == "not_found" {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            problem::problem(status, code, errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "discovering a connection's models failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `POST /api/v1/admin/providers/{id}/test`: one connectivity probe, nothing stored.
+pub(super) async fn test(
+    State(state): State<HostState>,
+    id: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Ok(Path(id)) = id else {
+        return problem::not_found();
+    };
+    match state.engine.test_connection(&id).await {
+        Ok(body) => Json(body).into_response(),
+        Err(assistant_engine::EngineError::Invalid(errors)) => {
+            problem::problem(StatusCode::NOT_FOUND, "not_found", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "testing a connection failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `GET /api/v1/admin/models/usage?alias=gateway/id`: what would break if the model were removed.
+/// The alias holds slashes, so it travels as a query parameter rather than a path segment.
+pub(super) async fn usage(
+    State(state): State<HostState>,
+    query: Result<Query<UsageQuery>, QueryRejection>,
+) -> Response {
+    let Ok(Query(UsageQuery { alias })) = query else {
+        return problem::malformed();
+    };
+    if alias.trim().is_empty() || alias.len() > 512 {
+        return problem::malformed();
+    }
+    json(engine_read(state.engine, move |engine| engine.admin_model_usage(&alias)).await)
+}
+
+fn applied(outcome: Result<AdminWrite, assistant_engine::EngineError>) -> Response {
+    match outcome {
+        Ok(AdminWrite::Applied(state)) => Json::<AdminState>(*state).into_response(),
+        Ok(AdminWrite::Stale(state)) => problem::problem(
+            StatusCode::CONFLICT,
+            "settings_changed",
+            vec![diagnostic(
+                "",
+                format!(
+                    "settings are at revision {}; read them again before writing",
+                    state.revision
+                ),
+            )],
+        ),
+        Ok(AdminWrite::Refused(errors)) => {
+            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
+        }
+        Ok(AdminWrite::Unavailable) => unavailable(),
+        Err(error) => {
+            tracing::error!(%error, "writing the administration document failed");
+            problem::internal()
+        }
+    }
+}
+
+fn diagnostic(path: &str, message: impl Into<String>) -> assistant_api::web::Diagnostic {
+    assistant_api::web::Diagnostic {
+        code: "admin".into(),
+        path: path.to_owned(),
+        step_id: None,
+        message: message.into(),
+    }
+}
+
+fn unavailable() -> Response {
+    problem::problem(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "admin_unavailable",
+        vec![diagnostic(
+            "",
+            "this home has no administration environment; serve it with one to change providers",
+        )],
+    )
+}

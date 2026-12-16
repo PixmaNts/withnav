@@ -128,7 +128,7 @@ pub(super) async fn engine_read<T: Serialize + Send + 'static>(
     }
 }
 
-fn json<T: Serialize>(result: Result<T, Box<ReadFailure>>) -> Response {
+pub(super) fn json<T: Serialize>(result: Result<T, Box<ReadFailure>>) -> Response {
     match result {
         Ok(value) => Json(value).into_response(),
         Err(failure) => failure.0,

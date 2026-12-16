@@ -43,6 +43,7 @@ mod timers;
 mod webhook;
 mod workflows;
 
+pub use admin::{AdminKeyOutcome, AdminWrite, ImportOutcome};
 pub use definitions::{
     ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Proposal, UNKNOWN_VERSION,
 };

@@ -14,6 +14,7 @@
 //!
 //! Pairing codes are minted only by the local `assistant pair` command; no route mints one.
 
+mod admin;
 mod browser;
 mod conversations;
 mod events;
@@ -89,6 +90,14 @@ const WORKFLOW_PAUSE: &str = "/api/v1/workflows/{id}/pause";
 const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
 const WORKFLOW_VERSIONS: &str = "/api/v1/workflows/{id}/versions";
 const WORKFLOW_ROLLBACK: &str = "/api/v1/workflows/{id}/rollback";
+const ADMIN: &str = "/api/v1/admin";
+const ADMIN_CATALOGUE: &str = "/api/v1/admin/catalogue";
+const ADMIN_ASSIGNMENTS: &str = "/api/v1/admin/assignments";
+const ADMIN_KEY: &str = "/api/v1/admin/providers/{id}/key";
+const ADMIN_KEY_CLEAR: &str = "/api/v1/admin/providers/{id}/key/clear";
+const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
+const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
+const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -131,6 +140,14 @@ pub const ROUTES: &[Route] = &[
     route("POST", WORKFLOW_PAUSE, Class::Owner),
     route("POST", WORKFLOW_RESUME, Class::Owner),
     route("GET", WORKFLOW_VERSIONS, Class::Read),
+    route("GET", ADMIN, Class::Read),
+    route("POST", ADMIN_CATALOGUE, Class::Owner),
+    route("POST", ADMIN_ASSIGNMENTS, Class::Owner),
+    route("POST", ADMIN_KEY, Class::Owner),
+    route("POST", ADMIN_KEY_CLEAR, Class::Owner),
+    route("GET", ADMIN_DISCOVER, Class::Owner),
+    route("POST", ADMIN_TEST, Class::Owner),
+    route("GET", ADMIN_USAGE, Class::Read),
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
@@ -308,6 +325,14 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", WORKFLOW_PAUSE) => post(pause::pause),
         ("POST", WORKFLOW_RESUME) => post(pause::resume),
         ("GET", WORKFLOW_VERSIONS) => get(rollback::versions),
+        ("GET", ADMIN) => get(admin::state),
+        ("POST", ADMIN_CATALOGUE) => post(admin::write_catalogue),
+        ("POST", ADMIN_ASSIGNMENTS) => post(admin::write_assignments),
+        ("POST", ADMIN_KEY) => post(admin::store_key),
+        ("POST", ADMIN_KEY_CLEAR) => post(admin::clear_key),
+        ("GET", ADMIN_DISCOVER) => get(admin::discover),
+        ("POST", ADMIN_TEST) => post(admin::test),
+        ("GET", ADMIN_USAGE) => get(admin::usage),
         ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),

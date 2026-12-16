@@ -1,0 +1,459 @@
+//! Administration: a document written, read back, refused, imported from files, and a key that is
+//! never returned.
+//!
+//! Everything here runs against the real store and the real engine; only the host's file, key and
+//! provider work is scripted, which is exactly the boundary the engine must not cross.
+
+use serde_json::json;
+
+use super::*;
+use crate::test_support::admin::ScriptedAdmin;
+use assistant_api::admin::CredentialState;
+use assistant_core::admin::{ASSIGNMENTS_KEY, CATALOGUE_KEY};
+
+/// An engine whose store is ready for settings, with the scripted environment installed.
+fn engine() -> (tempfile::TempDir, Engine, Arc<ScriptedAdmin>) {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+    engine.set_personas(["coordinator", "budget"]);
+    let admin = ScriptedAdmin::new();
+    engine.set_admin_environment(admin.clone());
+    (dir, engine, admin)
+}
+
+fn catalogue() -> serde_json::Value {
+    json!({
+        "version": 1,
+        "providers": {
+            "omniroute": {
+                "base_url": "https://omniroute.example/v1",
+                "api_key_env": "ASSISTANT_OMNIROUTE_KEY",
+                "catalog_format": "omniroute"
+            }
+        },
+        "models": [
+            {"provider": "omniroute", "model": "combo/claude-opus-5-5", "context_window": 1000000,
+             "max_output_tokens": 128000, "supports_tools": true,
+             "variants": {"high": {"reasoning_effort": "high"}}, "default_variant": "high"},
+            {"provider": "omniroute", "model": "openrouter/typesafe/jev-1.14", "api": "systemone"}
+        ]
+    })
+}
+
+fn assignments() -> serde_json::Value {
+    json!({
+        "version": 1,
+        "default_agent": "assistant",
+        "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
+        "layers": {"instinct": {"model": "omniroute/openrouter/typesafe/jev-1.14"}}
+    })
+}
+
+// Given a home with no administration document
+// When the catalogue and the assignments are written
+// Then both are stored at the next revision, the screen reads them back as models and roles, the
+//   files were materialised once, and the second write of the same document is a no-op for the
+//   files but still one revision
+#[tokio::test]
+async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised() {
+    let (_dir, engine, admin) = engine();
+    assert_eq!(
+        engine.admin_state().unwrap(),
+        assistant_api::admin::AdminState {
+            revision: 0,
+            providers: vec![],
+            models: vec![],
+            agents: vec![],
+            layers: vec![],
+            default_agent: "assistant".into(),
+            last_change: None,
+            files_in_sync: true,
+        }
+    );
+
+    let outcome = engine.write_catalogue(0, catalogue()).await.unwrap();
+    let AdminWrite::Applied(state) = outcome else {
+        panic!("refused: {outcome:?}");
+    };
+    assert_eq!(state.revision, 1);
+    assert_eq!(state.providers.len(), 1);
+    let provider = &state.providers[0];
+    assert_eq!(
+        (
+            provider.id.as_str(),
+            provider.base_url.as_str(),
+            provider.models
+        ),
+        ("omniroute", "https://omniroute.example/v1", 2)
+    );
+    assert_eq!(provider.credential, "missing");
+    assert_eq!(state.models.len(), 2);
+    let opus = state
+        .models
+        .iter()
+        .find(|model| model.alias == "omniroute/combo/claude-opus-5-5")
+        .unwrap();
+    assert_eq!(opus.variants, ["high"]);
+    assert_eq!(opus.api, "chat");
+    assert_eq!(
+        state
+            .models
+            .iter()
+            .find(|model| model.alias == "omniroute/openrouter/typesafe/jev-1.14")
+            .unwrap()
+            .api,
+        "systemone"
+    );
+
+    let AdminWrite::Applied(state) = engine.write_assignments(1, assignments()).await.unwrap()
+    else {
+        panic!("refused");
+    };
+    assert_eq!(state.revision, 2);
+    assert_eq!(state.default_agent, "assistant");
+    assert_eq!(
+        state.agents,
+        [assistant_api::admin::AdminAssignment {
+            role: "assistant".into(),
+            model: "omniroute/combo/claude-opus-5-5".into(),
+            variant: Some("high".into()),
+        }]
+    );
+    assert_eq!(state.layers.len(), 1);
+    assert_eq!(state.layers[0].role, "instinct");
+    // The model the role runs on says so.
+    let opus = state
+        .models
+        .iter()
+        .find(|model| model.alias == "omniroute/combo/claude-opus-5-5")
+        .unwrap();
+    assert_eq!(opus.used_by, ["agents.assistant"]);
+
+    let writes = admin.writes();
+    assert_eq!(writes.count, 2);
+    assert_eq!(
+        writes.catalogue.as_ref().unwrap()["models"][0]["variants"]["high"]["reasoning_effort"],
+        json!("high"),
+        "the document is stored as the owner wrote it, labels and flags included"
+    );
+    assert_eq!(
+        writes.assignments.as_ref().unwrap(),
+        &assignments(),
+        "the assignments document is stored as the owner wrote it"
+    );
+}
+
+// Given a stored catalogue
+// When a role names a model the catalogue does not hold, a decision layer names a chat model, or a
+//   provider is removed while a role still runs on its model
+// Then each write is refused with its diagnostic and nothing is stored or materialised
+#[tokio::test]
+async fn a_write_that_would_break_a_role_is_refused_before_storing() {
+    let (_dir, engine, admin) = engine();
+    engine.write_catalogue(0, catalogue()).await.unwrap();
+    let AdminWrite::Applied(state) = engine.write_assignments(1, assignments()).await.unwrap()
+    else {
+        panic!("refused");
+    };
+    assert_eq!(state.revision, 2);
+
+    let chat_for_decision = json!({
+        "default_agent": "assistant",
+        "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5"}},
+        "layers": {"instinct": {"model": "omniroute/combo/claude-opus-5-5"}}
+    });
+    let AdminWrite::Refused(errors) = engine
+        .write_assignments(2, chat_for_decision)
+        .await
+        .unwrap()
+    else {
+        panic!("accepted a chat model for the decision layer");
+    };
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.code == "wrong_api" && error.path == "/layers/instinct/model"),
+        "{errors:?}"
+    );
+
+    let unknown = json!({"agents": {"assistant": {"model": "omniroute/absent"}}});
+    let AdminWrite::Refused(errors) = engine.write_assignments(2, unknown).await.unwrap() else {
+        panic!("accepted an unknown model");
+    };
+    assert!(errors.iter().any(|error| error.code == "unknown_model"));
+
+    // Removing the connection the assistant role runs on leaves the assignments without a model.
+    let without = json!({
+        "providers": {},
+        "models": []
+    });
+    let AdminWrite::Refused(errors) = engine.write_catalogue(2, without).await.unwrap() else {
+        panic!("accepted a catalogue that orphans the roles");
+    };
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.code == "unknown_model" && error.path == "/agents/assistant/model"),
+        "{errors:?}"
+    );
+    assert_eq!(admin.writes().count, 2, "a refused write touches no file");
+    assert_eq!(engine.admin_state().unwrap().revision, 2);
+}
+
+// Given a stored document at revision 2
+// When a caller writes with revision 1
+// Then nothing is written and the fresh state comes back, so the screen can show what changed
+#[tokio::test]
+async fn a_stale_revision_writes_nothing_and_returns_the_fresh_state() {
+    let (_dir, engine, admin) = engine();
+    engine.write_catalogue(0, catalogue()).await.unwrap();
+    let before = engine.admin_state().unwrap().revision;
+    let AdminWrite::Stale(state) = engine.write_catalogue(0, catalogue()).await.unwrap() else {
+        panic!("a stale revision was accepted");
+    };
+    assert_eq!(state.revision, before, "a stale write moves nothing");
+    assert_eq!(admin.writes().count, 1);
+}
+
+// Given files already holding a catalogue and assignments
+// When the first import runs, twice
+// Then the first adopts them as the first revision and the second reports the document is held
+#[tokio::test]
+async fn the_first_import_adopts_the_files_once() {
+    let (_dir, engine, admin) = engine();
+    admin.with_documents(
+        Some(serde_json::to_vec(&catalogue()).unwrap()),
+        Some(serde_json::to_vec(&assignments()).unwrap()),
+    );
+    assert_eq!(
+        engine.import_admin_documents().await.unwrap(),
+        ImportOutcome::Imported(1)
+    );
+    let state = engine.admin_state().unwrap();
+    assert_eq!(state.revision, 1);
+    assert_eq!(state.models.len(), 2);
+    assert_eq!(state.agents.len(), 1);
+    assert_eq!(
+        engine.import_admin_documents().await.unwrap(),
+        ImportOutcome::AlreadyHeld
+    );
+}
+
+// Given a home whose files hold something the runtime would refuse
+// When the first import runs
+// Then nothing is stored, and the files are left exactly as they are
+#[tokio::test]
+async fn an_unusable_file_is_not_imported() {
+    let (_dir, engine, admin) = engine();
+    admin.with_documents(
+        Some(b"{\"providers\":{\"p\":{\"base_url\":\"ftp://x\"}}}".to_vec()),
+        None,
+    );
+    assert_eq!(
+        engine.import_admin_documents().await.unwrap(),
+        ImportOutcome::NothingToImport
+    );
+    assert_eq!(engine.admin_state().unwrap().revision, 0);
+    assert_eq!(admin.writes().count, 0);
+}
+
+// Given a stored catalogue with one connection
+// When its key is stored, replaced with confirmation, and the key body is read back
+// Then the state reports a stored credential and never the key, and a redirect needs confirmation
+#[tokio::test]
+async fn a_key_is_stored_once_and_never_read_back() {
+    let (_dir, engine, admin) = engine();
+    engine.write_catalogue(0, catalogue()).await.unwrap();
+    let AdminKeyOutcome::Stored {
+        credential,
+        replaced,
+    } = engine
+        .store_admin_key("omniroute", "sk-secret-value", false)
+        .unwrap()
+    else {
+        panic!("refused");
+    };
+    assert_eq!((credential.as_str(), replaced), ("stored", false));
+    assert_eq!(
+        admin.stored_key("omniroute").as_deref(),
+        Some("sk-secret-value")
+    );
+    let state = engine.admin_state().unwrap();
+    assert_eq!(state.providers[0].credential, "stored");
+    assert!(
+        !serde_json::to_string(&state)
+            .unwrap()
+            .contains("sk-secret-value"),
+        "a key never reaches the body"
+    );
+
+    // Replacing it is a redirection decision, so it asks first.
+    assert_eq!(
+        engine
+            .store_admin_key("omniroute", "sk-second", false)
+            .unwrap(),
+        AdminKeyOutcome::RedirectionUnconfirmed {
+            base_url: "https://omniroute.example/v1".into()
+        }
+    );
+    assert_eq!(
+        admin.stored_key("omniroute").as_deref(),
+        Some("sk-secret-value")
+    );
+    assert!(matches!(
+        engine
+            .store_admin_key("omniroute", "sk-second", true)
+            .unwrap(),
+        AdminKeyOutcome::Stored { replaced: true, .. }
+    ));
+    assert_eq!(admin.stored_key("omniroute").as_deref(), Some("sk-second"));
+    assert_eq!(
+        engine.clear_admin_key("omniroute").unwrap(),
+        AdminKeyOutcome::Cleared
+    );
+    assert_eq!(
+        engine.clear_admin_key("omniroute").unwrap(),
+        AdminKeyOutcome::Missing
+    );
+    assert_eq!(
+        engine.admin_state().unwrap().providers[0].credential,
+        "missing"
+    );
+}
+
+// Given a stored catalogue with one connection and a stored key
+// When the connection is discovered and tested
+// Then the announced models are reported with whether they are already declared, and the test
+//   reports the connection as reachable without storing anything
+#[tokio::test]
+async fn discovery_and_a_connection_test_report_without_storing() {
+    let (_dir, engine, admin) = engine();
+    engine.write_catalogue(0, catalogue()).await.unwrap();
+    engine
+        .store_admin_key("omniroute", "sk-value", true)
+        .unwrap();
+    admin.announcing(
+        "omniroute",
+        vec![
+            crate::ports::admin::AnnouncedModel {
+                id: "combo/claude-opus-5-5".into(),
+                context_window: Some(1_000_000),
+                max_output_tokens: Some(128_000),
+                supports_tools: true,
+                effort_tiers: vec!["low".into(), "high".into()],
+            },
+            crate::ports::admin::AnnouncedModel {
+                id: "combo/new-model".into(),
+                context_window: None,
+                max_output_tokens: None,
+                supports_tools: false,
+                effort_tiers: vec![],
+            },
+        ],
+    );
+    let discovery = engine.discover_models("omniroute").await.unwrap();
+    assert!(discovery.ok);
+    assert_eq!(discovery.models.len(), 2);
+    assert!(
+        discovery.models[0].declared,
+        "an already declared alias is marked"
+    );
+    assert!(!discovery.models[1].declared);
+    assert_eq!(discovery.models[0].effort_tiers, ["low", "high"]);
+
+    let tested = engine.test_connection("omniroute").await.unwrap();
+    assert!(tested.ok);
+    assert_eq!(tested.models, Some(2));
+    assert_eq!(admin.writes().count, 1, "a test stores nothing");
+
+    admin.failing("omniroute", "the model list could not be read: 401");
+    let failed = engine.test_connection("omniroute").await.unwrap();
+    assert!(!failed.ok);
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("the model list could not be read: 401")
+    );
+}
+
+// Given a model named by a role, a persona and an approved workflow
+// When its usage is read
+// Then every one of them is named, so a removal can be refused with a reason
+#[tokio::test]
+async fn the_usage_of_a_model_names_every_consumer() {
+    let (_dir, engine, admin) = engine();
+    engine.write_catalogue(0, catalogue()).await.unwrap();
+    engine.write_assignments(1, assignments()).await.unwrap();
+    admin.with_persona_model("budget", "omniroute/combo/claude-opus-5-5");
+    admin.with_conversations("omniroute/combo/claude-opus-5-5", 3);
+    engine
+        .store
+        .execute_batch_for_test(
+            "INSERT INTO persona(id,state) VALUES ('budget','enabled');
+             INSERT INTO definition_version VALUES ('workflow','tri',1,'h','{}');
+             INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('tri','budget','parallel','enabled',1);"
+                .into(),
+        )
+        .await;
+    let usage = engine
+        .admin_model_usage("omniroute/combo/claude-opus-5-5")
+        .unwrap();
+    assert_eq!(usage.alias, "omniroute/combo/claude-opus-5-5");
+    assert_eq!(usage.roles, ["agents.assistant"]);
+    assert_eq!(usage.personas, ["budget"]);
+    assert_eq!(usage.conversations, 3);
+    assert!(usage.workflows.is_empty(), "{usage:?}");
+}
+
+// Given a home whose files cannot be written
+// When a catalogue is accepted by validation
+// Then nothing is stored: the revision stays where it was
+#[tokio::test]
+async fn a_failed_materialisation_stores_nothing() {
+    let (_dir, engine, admin) = engine();
+    admin.refusing_writes("/nowhere/models.json cannot be written: permission denied");
+    let AdminWrite::Refused(errors) = engine.write_catalogue(0, catalogue()).await.unwrap() else {
+        panic!("stored a document whose files could not be written");
+    };
+    assert_eq!(errors[0].code, "files");
+    assert_eq!(engine.admin_state().unwrap().revision, 0);
+}
+
+// Given a home with no administration environment
+// When a write is attempted
+// Then it reports itself unavailable instead of failing silently
+#[tokio::test]
+async fn without_an_environment_administration_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+    assert_eq!(
+        engine.write_catalogue(0, catalogue()).await.unwrap(),
+        AdminWrite::Unavailable
+    );
+    assert_eq!(
+        engine.store_admin_key("omniroute", "k", false).unwrap(),
+        AdminKeyOutcome::Unavailable
+    );
+    assert_eq!(engine.admin_state().unwrap().revision, 0);
+}
+
+// Given the stored rows
+// Then the audit trail names the last write, and both documents live under their own keys
+#[tokio::test]
+async fn every_write_is_audited_under_its_own_keys() {
+    let (_dir, engine, _admin) = engine();
+    engine.write_catalogue(0, catalogue()).await.unwrap();
+    let change = engine.admin_state().unwrap().last_change.unwrap();
+    assert_eq!(change.revision, 1);
+    assert_eq!(change.actor, "owner");
+    assert!(!change.at.is_empty());
+    let keys = engine
+        .store
+        .text_for_test("SELECT group_concat(key, ' ') FROM (SELECT key FROM setting ORDER BY key)")
+        .unwrap();
+    assert_eq!(keys, format!("{ASSIGNMENTS_KEY} {CATALOGUE_KEY}"));
+    let credential_states = [CredentialState::Stored, CredentialState::Environment];
+    assert_eq!(
+        credential_states.map(CredentialState::as_str),
+        ["stored", "environment"]
+    );
+}

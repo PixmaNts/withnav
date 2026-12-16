@@ -43,6 +43,22 @@ pub async fn serve(
     // the model `config.json` assigns to its agent unless a conversation picks one. This host
     // serves the owner's own conversations.
     let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
+    // Administration: the host materialises the owner's catalogue and assignments into the two
+    // files the personas' sessions already read, keeps their keys in the home's private store, and
+    // reports the personas' own model choices. A home whose documents exist only as files adopts
+    // them as the first revision, so nothing the owner customised is lost by opening the screen.
+    engine.set_admin_environment(personas.admin_environment());
+    match engine.import_admin_documents().await {
+        Ok(assistant_engine::ImportOutcome::Imported(revision)) => {
+            eprintln!(
+                "administration: imported the existing model catalogue (revision {revision})"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::error!(%error, "importing the administration documents failed");
+        }
+    }
     // The owner's Telegram places, only when config/telegram.json opts in; the bot token comes
     // from the environment and is never printed. Checked now, polled only once the listener is
     // bound, so a host that fails to start never reads or answers a Telegram message.

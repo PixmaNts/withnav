@@ -15,6 +15,7 @@
 //! - [`mail`], [`mailbox`]: the read-only mail connectors (Thunderbird over MCP, a fixture
 //!   folder).
 
+pub mod admin;
 pub mod assets;
 pub mod auth;
 pub mod decision_flows;

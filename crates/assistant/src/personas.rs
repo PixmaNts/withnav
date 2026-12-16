@@ -814,6 +814,19 @@ pub fn definition_file(personas_dir: &Path, persona: impl std::borrow::Borrow<Pe
     personas_dir.join(format!("{}.md", persona.id()))
 }
 
+/// The model a persona's definition file names for itself, when it names one. Read without the
+/// persona's own rules: an administrative screen only reports what the file says, and a file that
+/// does not parse names nothing.
+pub(crate) fn model_of(text: &str) -> Option<String> {
+    let agent = withnav_harness::agent::definitions::AgentDefinition::from_file_text(
+        "persona",
+        text,
+        withnav_harness::agent::definitions::AgentSource::Builtin,
+    )
+    .ok()?;
+    agent.model.filter(|model| !model.trim().is_empty())
+}
+
 /// `text` as `persona`'s definition from `file`, refused when anything in it is not allowed.
 pub(crate) fn parse_definition(
     persona: &Persona,

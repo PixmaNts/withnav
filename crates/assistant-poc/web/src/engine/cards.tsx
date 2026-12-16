@@ -374,6 +374,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
   const [sending, setSending] = useState(false)
   const change = card.change
   const step = card.subject.kind === "step" ? card.subject : null
+  const ask = step ? askDetails(card) : null
   const answer = async (choice: CardChoice) => {
     setSending(true)
     try { await onAnswer(card, choice) } finally { setSending(false) }
@@ -406,7 +407,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
           <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
         </>
-      ) : step ? (
+      ) : ask ? (
         <>
           <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">L’exécution vous demande de trancher.</p>
           <AskRequest card={card} />
@@ -418,7 +419,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
       ) : (
         <>
         <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateTimeFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateTimeFr(card.expires_at)}.`}</p>
-        {step ? (
+        {ask ? (
           <div className="flex flex-wrap gap-2" role="group" aria-label="Choix proposés">
             {card.options.map((option) => (
               <Button key={option} size="sm" data-ask-option={option} disabled={sending}
@@ -437,6 +438,18 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
       )}
     </article>
   )
+}
+
+/** The ask card's context and options when the request has the shape an `ask` card always has;
+ * any other step card stays unsettled by this page. */
+function askDetails(card: EngineCard): { context: unknown; options: string[] } | null {
+  const request = isObject(card.request) ? card.request : undefined
+  if (!request || !("context" in request)) return null
+  const options = request.options
+  if (!Array.isArray(options) || options.length < 1 || options.length > 4) return null
+  if (!options.every((option): option is string => typeof option === "string")) return null
+  if (options.length !== card.options.length || options.some((option, index) => option !== card.options[index])) return null
+  return { context: request.context, options: card.options }
 }
 
 /** What an `ask` step's card shows the owner: the step id and the evaluated context, as untrusted

@@ -133,12 +133,17 @@ impl Default for Provider {
     }
 }
 
+/// The connect timeout the runtime applies when a connection states none.
+pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 5_000;
+/// The request timeout the runtime applies when a connection states none.
+pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 600_000;
+
 fn default_connect_timeout() -> u64 {
-    5_000
+    DEFAULT_CONNECT_TIMEOUT_MS
 }
 
 fn default_request_timeout() -> u64 {
-    600_000
+    DEFAULT_REQUEST_TIMEOUT_MS
 }
 
 /// One model alias: what a persona, a role or a workflow names, and the upstream identity behind it.
@@ -553,14 +558,20 @@ impl Catalogue {
                         serde_json::to_value(&provider.headers).unwrap_or(Value::Null),
                     );
                 }
-                entry.insert(
-                    "connect_timeout_ms".into(),
-                    Value::from(provider.connect_timeout_ms),
-                );
-                entry.insert(
-                    "request_timeout_ms".into(),
-                    Value::from(provider.request_timeout_ms),
-                );
+                // A timeout equal to the runtime's own default is left out, so a file written by
+                // hand stays exactly as its author wrote it.
+                if provider.connect_timeout_ms != DEFAULT_CONNECT_TIMEOUT_MS {
+                    entry.insert(
+                        "connect_timeout_ms".into(),
+                        Value::from(provider.connect_timeout_ms),
+                    );
+                }
+                if provider.request_timeout_ms != DEFAULT_REQUEST_TIMEOUT_MS {
+                    entry.insert(
+                        "request_timeout_ms".into(),
+                        Value::from(provider.request_timeout_ms),
+                    );
+                }
                 if let Some(format) = provider.catalog_format {
                     entry.insert(
                         "catalog_format".into(),

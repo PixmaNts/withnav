@@ -202,21 +202,25 @@ impl AdminEnvironment for HostAdmin {
     }
 
     fn documents_match(&self, catalogue: &Value, assignments: &Value) -> bool {
-        // The database is the source of truth. A file that no longer holds exactly what the stored
-        // document materialises to reads as out of sync, so the screen says so instead of
-        // pretending, and the next accepted write overwrites that hand edit.
-        let same = |path: &Path, wanted: &Value| {
-            let Ok(bytes) = std::fs::read(path) else {
-                return false;
-            };
-            let wanted = serde_json::to_vec_pretty(wanted).unwrap_or_default();
-            bytes == wanted
-        };
-        same(&self.models_path, catalogue)
-            && same(
-                &self.settings_path,
-                &with_owned_keys(&self.settings_path, assignments),
+        // The database is the source of truth. A file that no longer says what the stored document
+        // materialises to reads as out of sync, so the screen says so instead of pretending, and the
+        // next accepted write overwrites that hand edit.
+        //
+        // Compared through the same conversion the import uses, so the same content spelled another
+        // way (compact, another key order, a default left implicit) is not a divergence, and the
+        // files are not rewritten for it.
+        let same_catalogue = read_runtime(&self.models_path)
+            .and_then(|held| Catalogue::from_runtime_file(held).accepted())
+            .zip(Catalogue::from_runtime_file(catalogue.clone()).accepted())
+            .is_some_and(|(held, wanted)| comparable(&held) == comparable(&wanted));
+        let same_settings = read_runtime(&self.settings_path)
+            .and_then(|held| Assignments::from_runtime_file(held).accepted())
+            .zip(
+                Assignments::from_runtime_file(with_owned_keys(&self.settings_path, assignments))
+                    .accepted(),
             )
+            .is_some_and(|(held, wanted)| comparable(&held) == comparable(&wanted));
+        same_catalogue && same_settings
     }
 
     fn credential(&self, provider: &str, api_key_env: Option<&str>) -> CredentialState {
@@ -375,6 +379,16 @@ fn probe_catalogue(provider: &str, entry: &Provider) -> Value {
     let mut models = Map::new();
     models.insert(alias, model);
     serde_json::json!({ "providers": providers, "models": models })
+}
+
+/// A file as a JSON document, when it exists and parses.
+fn read_runtime(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// A document as comparable JSON: `None` when it cannot be serialised, which reads as "differs".
+fn comparable<T: serde::Serialize>(document: &T) -> Option<Value> {
+    serde_json::to_value(document).ok()
 }
 
 /// `assignments` merged into the keys of `config.json` this assistant owns, leaving every other

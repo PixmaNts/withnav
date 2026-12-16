@@ -253,17 +253,27 @@ impl Engine {
             // and the files are left exactly as they are.
             return Ok(ImportOutcome::NothingToImport);
         };
-        let assignments = documents
-            .assignments
-            .as_deref()
-            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .and_then(|document| match Assignments::from_runtime_file(document) {
-                Checked::Ok(assignments) if assignments.validate_against(&catalogue).is_empty() => {
-                    Some(assignments)
+        // A file that holds roles must convert, or the import stops: adopting an empty document in
+        // its place would silently overwrite every role the owner had assigned.
+        let assignments = match documents.assignments.as_deref() {
+            None => Assignments::default(),
+            Some(bytes) => {
+                let converted = serde_json::from_slice::<Value>(bytes)
+                    .ok()
+                    .and_then(|document| match Assignments::from_runtime_file(document) {
+                        Checked::Ok(assignments)
+                            if assignments.validate_against(&catalogue).is_empty() =>
+                        {
+                            Some(assignments)
+                        }
+                        _ => None,
+                    });
+                match converted {
+                    Some(assignments) => assignments,
+                    None => return Ok(ImportOutcome::NothingToImport),
                 }
-                _ => None,
-            })
-            .unwrap_or_default();
+            }
+        };
         match self
             .commit(
                 stored.revision,
@@ -482,9 +492,15 @@ impl Engine {
         if self.store.read_admin()?.revision != expected {
             return Ok(AdminWrite::Stale(Box::new(self.admin_state()?)));
         }
-        match environment.write_documents(&catalogue.materialised(), &assignments.materialised()) {
-            Ok((_, _)) => {}
-            Err(error) => return Ok(AdminWrite::Refused(vec![diagnostic("files", "", error)])),
+        // The files are only rewritten when they say something else: adopting a home that is
+        // already exactly as the document describes it must not touch them.
+        if !environment.documents_match(&catalogue.materialised(), &assignments.materialised()) {
+            match environment
+                .write_documents(&catalogue.materialised(), &assignments.materialised())
+            {
+                Ok((_, _)) => {}
+                Err(error) => return Ok(AdminWrite::Refused(vec![diagnostic("files", "", error)])),
+            }
         }
         let mut documents = BTreeMap::new();
         documents.insert(CATALOGUE_KEY, catalogue_document);

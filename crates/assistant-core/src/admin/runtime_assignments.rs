@@ -44,7 +44,7 @@ impl Assignments {
         };
         let agents = match root.get("agents") {
             None => BTreeMap::new(),
-            Some(value) => match role_map(value, "agents") {
+            Some(value) => match role_map_with_shorthand(value, "agents", false) {
                 Ok(map) => map,
                 Err(mut found) => {
                     errors.append(&mut found);
@@ -54,7 +54,9 @@ impl Assignments {
         };
         let layers = match root.get("layers") {
             None => BTreeMap::new(),
-            Some(value) => match role_map(value, "layers") {
+            // The runtime accepts a layer as a plain alias (`{"instinct": "gateway/model"}`), which
+            // is how a hand-written file usually states one; the document always holds the object.
+            Some(value) => match role_map_with_shorthand(value, "layers", true) {
                 Ok(map) => map,
                 Err(mut found) => {
                     errors.append(&mut found);
@@ -90,9 +92,12 @@ impl Assignments {
     }
 }
 
-fn role_map(
+/// `key` as a role map, where a plain string is an assignment with no variant of its own: the
+/// runtime reads that shorthand for a layer, and a hand-written file uses it.
+fn role_map_with_shorthand(
     value: &Value,
     key: &str,
+    shorthand: bool,
 ) -> Result<BTreeMap<String, AgentAssignment>, Vec<Diagnostic>> {
     let Some(object) = value.as_object() else {
         return Err(vec![diag(
@@ -105,8 +110,31 @@ fn role_map(
     let mut roles = BTreeMap::new();
     for (role, raw) in object {
         let base = format!("/{key}/{role}");
+        if shorthand && let Value::String(model) = raw {
+            match model.trim() {
+                "" => errors.push(diag("admin_shape", base, "an assignment names a model")),
+                model => {
+                    roles.insert(
+                        role.clone(),
+                        AgentAssignment {
+                            model: model.to_owned(),
+                            variant: None,
+                        },
+                    );
+                }
+            }
+            continue;
+        }
         let Some(entry) = raw.as_object() else {
-            errors.push(diag("admin_shape", base, "an assignment is an object"));
+            errors.push(diag(
+                "admin_shape",
+                base,
+                if shorthand {
+                    "an assignment is a model string or an object with a model"
+                } else {
+                    "an assignment is an object with a model"
+                },
+            ));
             continue;
         };
         if let Some(unknown) = entry
@@ -171,6 +199,42 @@ mod tests {
         };
         assert_eq!(assignments.default_agent, DEFAULT_AGENT);
         assert!(assignments.agents.is_empty());
+    }
+
+    // Given the shape a hand-written config.json uses, where a layer is its alias written plain
+    // When it is read
+    // Then the layer is an assignment with no variant of its own, and an agent keeps its object form
+    #[test]
+    fn a_layer_written_as_a_plain_alias_is_read_as_an_assignment() {
+        let Checked::Ok(assignments) = Assignments::from_runtime_file(json!({
+            "agents": {"assistant": {"model": "omniroute/x", "variant": "high"}},
+            "layers": {"instinct": "omniroute/openrouter/typesafe/jev-1.14"},
+            "default_agent": "assistant"
+        })) else {
+            panic!("refused");
+        };
+        assert_eq!(
+            assignments.layers["instinct"],
+            AgentAssignment {
+                model: "omniroute/openrouter/typesafe/jev-1.14".into(),
+                variant: None
+            }
+        );
+        assert_eq!(assignments.layers["instinct"].variant, None);
+        // An agent is never a bare string: that form belongs to a layer alone.
+        let Checked::Invalid(errors) =
+            Assignments::from_runtime_file(json!({"agents": {"assistant": "omniroute/x"}}))
+        else {
+            panic!("accepted a bare agent");
+        };
+        assert_eq!(errors[0].path, "/agents/assistant");
+        // A blank layer is refused rather than read as "no model".
+        let Checked::Invalid(errors) =
+            Assignments::from_runtime_file(json!({"layers": {"instinct": "  "}}))
+        else {
+            panic!("accepted a blank layer");
+        };
+        assert_eq!(errors[0].path, "/layers/instinct");
     }
 
     #[test]

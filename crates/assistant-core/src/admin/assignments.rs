@@ -222,12 +222,18 @@ impl Assignments {
             .layers
             .iter()
             .map(|(layer, assignment)| {
-                let mut entry = Map::new();
-                entry.insert("model".into(), Value::String(assignment.model.clone()));
-                if let Some(variant) = &assignment.variant {
-                    entry.insert("variant".into(), Value::String(variant.clone()));
+                // A layer with no variant of its own is the runtime's own shorthand: its alias
+                // written plain. Materialising that form keeps a hand-written file byte-identical,
+                // and the runtime reads both.
+                match &assignment.variant {
+                    None => (layer.clone(), Value::String(assignment.model.clone())),
+                    Some(variant) => {
+                        let mut entry = Map::new();
+                        entry.insert("model".into(), Value::String(assignment.model.clone()));
+                        entry.insert("variant".into(), Value::String(variant.clone()));
+                        (layer.clone(), Value::Object(entry))
+                    }
                 }
-                (layer.clone(), Value::Object(entry))
             })
             .collect();
         let mut root = Map::new();

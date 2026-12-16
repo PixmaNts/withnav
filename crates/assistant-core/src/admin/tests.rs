@@ -236,8 +236,9 @@ fn assignments_are_checked_against_the_catalogue_and_the_layers_api() {
         json!({
             "default_agent": "assistant",
             "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
-            "layers": {"instinct": {"model": "omniroute/openrouter/typesafe/jev-1.14"}}
-        })
+            "layers": {"instinct": "omniroute/openrouter/typesafe/jev-1.14"}
+        }),
+        "a layer with no variant is the runtime's own shorthand",
     );
 
     let chat_for_decision = json!({

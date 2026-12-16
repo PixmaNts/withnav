@@ -130,7 +130,10 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
     assert_eq!(opus.used_by, ["agents.assistant"]);
 
     let writes = admin.writes();
-    assert_eq!(writes.count, 2);
+    assert_eq!(
+        writes.count, 2,
+        "each accepted write materialises once; adopting an already-identical home writes nothing"
+    );
     assert_eq!(
         writes.catalogue.as_ref().unwrap()["models"]["omniroute/combo/claude-opus-5-5"]["variants"]
             ["high"]["reasoning_effort"],
@@ -142,9 +145,9 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
         &json!({
             "default_agent": "assistant",
             "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
-            "layers": {"instinct": {"model": "omniroute/openrouter/typesafe/jev-1.14"}}
+            "layers": {"instinct": "omniroute/openrouter/typesafe/jev-1.14"}
         }),
-        "the host is given the keys config.json reads"
+        "the host is given the keys config.json reads, in the form the runtime writes"
     );
 }
 
@@ -251,6 +254,77 @@ async fn the_first_import_adopts_the_files_once() {
         engine.import_admin_documents().await.unwrap(),
         ImportOutcome::AlreadyHeld
     );
+}
+
+// Given a home whose config.json holds roles in the shape the runtime writes (a layer as its alias,
+//   an agent as an object)
+// When the first import runs
+// Then every role is adopted, the layer keeps its place, and nothing is silently dropped
+#[tokio::test]
+async fn the_import_keeps_the_roles_a_hand_written_file_states() {
+    let (_dir, engine, admin) = engine();
+    let assistant_core::admin::Checked::Ok(catalogue_document) = Catalogue::check(catalogue())
+    else {
+        panic!("refused");
+    };
+    admin.with_documents(
+        Some(serde_json::to_vec(&catalogue_document.materialised()).unwrap()),
+        Some(
+            serde_json::to_vec(&json!({
+                "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
+                "layers": {"instinct": "omniroute/openrouter/typesafe/jev-1.14"},
+                "default_agent": "assistant",
+                "tui": {"theme": "dark"}
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(
+        engine.import_admin_documents().await.unwrap(),
+        ImportOutcome::Imported(1)
+    );
+    let state = engine.admin_state().unwrap();
+    assert_eq!(
+        state.agents,
+        [assistant_api::admin::AdminAssignment {
+            role: "assistant".into(),
+            model: "omniroute/combo/claude-opus-5-5".into(),
+            variant: Some("high".into()),
+        }]
+    );
+    assert_eq!(
+        state.layers,
+        [assistant_api::admin::AdminAssignment {
+            role: "instinct".into(),
+            model: "omniroute/openrouter/typesafe/jev-1.14".into(),
+            variant: None,
+        }]
+    );
+}
+
+// Given a home whose config.json holds a role the catalogue cannot satisfy
+// When the first import runs
+// Then it adopts nothing rather than replacing those roles with an empty document
+#[tokio::test]
+async fn an_import_never_replaces_unreadable_roles_with_none() {
+    let (_dir, engine, admin) = engine();
+    let assistant_core::admin::Checked::Ok(catalogue_document) = Catalogue::check(catalogue())
+    else {
+        panic!("refused");
+    };
+    admin.with_documents(
+        Some(serde_json::to_vec(&catalogue_document.materialised()).unwrap()),
+        Some(
+            serde_json::to_vec(&json!({"agents": {"assistant": {"model": "elsewhere/absent"}}}))
+                .unwrap(),
+        ),
+    );
+    assert_eq!(
+        engine.import_admin_documents().await.unwrap(),
+        ImportOutcome::NothingToImport
+    );
+    assert_eq!(engine.admin_state().unwrap().revision, 0);
+    assert_eq!(admin.writes().count, 0);
 }
 
 // Given a home whose files hold something the runtime would refuse

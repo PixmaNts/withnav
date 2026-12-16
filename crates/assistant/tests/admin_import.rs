@@ -180,7 +180,7 @@ async fn an_added_model_survives_a_restart() {
         "context_window": 1050000, "supports_tools": true
     }));
     let AdminWrite::Applied(state_after) = engine
-        .write_catalogue(state.revision, document)
+        .write_catalogue(state.revision, document, false)
         .await
         .unwrap()
     else {
@@ -285,7 +285,7 @@ async fn a_hand_edit_is_reported_and_replaced_by_the_next_write() {
         "the document, not the file, is what the screen shows"
     );
     let AdminWrite::Applied(_) = engine
-        .write_catalogue(state.revision, catalogue_with_document(&engine))
+        .write_catalogue(state.revision, catalogue_with_document(&engine), false)
         .await
         .unwrap()
     else {

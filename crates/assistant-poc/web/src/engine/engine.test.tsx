@@ -279,13 +279,13 @@ describe("engine host", () => {
     expect(screen.getByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy()
   })
 
-  it("offers the engine's five screens in French, no Mails tab, and no permanent technical banner", async () => {
+  it("offers the engine's six screens in French, no Mails tab, and no permanent technical banner", async () => {
     serve(engineHost({ paired: true }))
     await open("mails")
     // The prototype's Mails route is not the engine's: the page opens Today instead of an empty screen.
     expect(await screen.findByRole("heading", { name: "2 choses vous attendent." })).toBeTruthy()
     const sidebar = screen.getByRole("navigation", { name: "Écrans" })
-    expect(within(sidebar).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas"])
+    expect(within(sidebar).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas", "Administration"])
     expect(screen.queryByText(/Mails/)).toBeNull()
     expect(screen.queryByText(/engine\.db/)).toBeNull()
     expect(screen.queryByText("Pas encore branché sur le moteur")).toBeNull()

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ComponentProps, type ReactNode } from "react"
-import { ArrowClockwiseIcon, ArrowsOutSimpleIcon, ChatsCircleIcon, CloudSlashIcon, FlowArrowIcon, KanbanIcon, LinkSimpleIcon, SignOutIcon, SunHorizonIcon, UsersThreeIcon, XIcon } from "@phosphor-icons/react"
+import { ArrowClockwiseIcon, ArrowsOutSimpleIcon, ChatsCircleIcon, CloudSlashIcon, FlowArrowIcon, GearSixIcon, KanbanIcon, LinkSimpleIcon, SignOutIcon, SunHorizonIcon, UsersThreeIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Page, useHashHead } from "../app"
@@ -11,6 +11,7 @@ import { EngineWork } from "./work"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 import { EnginePersonas } from "./personas"
+import { Admin } from "./admin"
 import { ThemePicker } from "../theme-picker"
 import { setLayout, useLayout, useMedia } from "./layout"
 import { threadHref, useCurrentThread, useFollowConversation } from "./chat-route"
@@ -20,7 +21,7 @@ import "./shell.css"
  * The engine host's screens, in the design reference's order. Mail reading is not served by the engine, so it has no
  * tab here; the prototype server keeps its own list.
  */
-type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas"
+type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "administration"
 type Item = { id: EngineScreen; label: string; tab: string; icon: typeof SunHorizonIcon }
 export const ENGINE_ITEMS: Item[] = [
   { id: "aujourdhui", label: "Aujourd’hui", tab: "Aujourd’hui", icon: SunHorizonIcon },
@@ -28,6 +29,7 @@ export const ENGINE_ITEMS: Item[] = [
   { id: "workflows", label: "Workflows", tab: "Workflows", icon: FlowArrowIcon },
   { id: "conversation", label: "Conversation", tab: "Chat", icon: ChatsCircleIcon },
   { id: "personas", label: "Personas", tab: "Personas", icon: UsersThreeIcon },
+  { id: "administration", label: "Administration", tab: "Admin", icon: GearSixIcon },
 ]
 const useEngineScreen = (): EngineScreen => {
   const head = useHashHead()
@@ -237,6 +239,7 @@ function ChatContainer({ docked, ...props }: ComponentProps<"main"> & { docked: 
 
 function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; load: Load; retry: () => void; onSignedOut: () => void }) {
   if (screen === "personas") return <EnginePersonas onUnauthorized={onSignedOut} />
+  if (screen === "administration") return <Admin onSignedOut={onSignedOut} />
   if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} cards={load.status === "ready" ? load.data.cards : []} />
   if (load.status === "loading") return <Page><Loading rows={4} label="Lecture du moteur" /></Page>
   if (load.status === "error") return (

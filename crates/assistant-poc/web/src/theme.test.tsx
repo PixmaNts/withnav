@@ -143,9 +143,9 @@ describe("the picker in the engine's page", () => {
     expect([html().dataset.theme, html().style.colorScheme]).toEqual(["tide-dark", "dark"])
     expect(p.getByRole("radio", { name: "Sombre", hidden: true }).getAttribute("aria-checked")).toBe("true")
     expect(triggers[0].getAttribute("aria-label")).toBe("Thème : Tide, Sombre")
-    // The five tabs are still there.
+    // The six tabs are still there.
     const nav = screen.getByRole("navigation", { name: "Écrans" })
-    expect(within(nav).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas"])
+    expect(within(nav).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas", "Administration"])
     // A reload applies the kept choice.
     cleanup()
     html().dataset.theme = "moss-light"

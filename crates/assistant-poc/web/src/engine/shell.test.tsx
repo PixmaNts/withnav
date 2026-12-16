@@ -86,13 +86,13 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("the v4 shell", () => {
-  it("puts the nav on top by default, with the five screens, and keeps a moved nav for the next load without mail status UI or polling", async () => {
+  it("puts the nav on top by default, with the six screens, and keeps a moved nav for the next load without mail status UI or polling", async () => {
     host()
     await open("taches")
     expect(shell().getAttribute("data-nav")).toBe("top")
     const nav = screen.getByRole("navigation", { name: "Écrans" })
     expect(nav.getAttribute("data-section")).toBe("nav-bar")
-    expect(within(nav).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas"])
+    expect(within(nav).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas", "Administration"])
     expect(within(nav).getByRole("link", { name: /Travail/ }).getAttribute("aria-current")).toBe("page")
     expect(document.querySelector('[data-section="sources-summary"]')).toBeNull()
     expect(calls.filter((c) => c.path === "/api/v1/mail/intake")).toEqual([])

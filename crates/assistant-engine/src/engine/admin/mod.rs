@@ -608,7 +608,7 @@ fn removed_aliases(
                 ),
             ));
         }
-        for (workflow, needed) in workflows.iter().filter(|(_, needed)| *needed == alias) {
+        for (workflow, _) in workflows.iter().filter(|(_, needed)| *needed == alias) {
             errors.push(diagnostic(
                 "model_in_use",
                 &format!("/models/{alias}"),

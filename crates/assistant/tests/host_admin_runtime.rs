@@ -255,3 +255,41 @@ async fn files_the_runtime_refuses_are_reported_and_never_adopted() {
     assert_eq!(state.import_problem.as_deref(), Some(problem.as_str()));
     assert_eq!(std::fs::read(home.dirs.models_path()).unwrap(), before);
 }
+
+// Given a save interrupted after its files, and a configuration directory the repair cannot write
+// When the host starts
+// Then the repair fails loudly and the journal still holds the bytes from before the interrupted
+//   save, so a later start can still repair; nothing deletes or overwrites it on the way
+#[cfg(unix)]
+#[tokio::test]
+async fn a_repair_that_cannot_write_keeps_the_journal() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home(runtime_models(), runtime_config());
+    home.engine.import_admin_documents().await.unwrap();
+    let committed = std::fs::read(home.dirs.models_path()).unwrap();
+    let mut models = runtime_models();
+    models["providers"]["local"]["base_url"] = json!("http://127.0.0.1:10/v1");
+    let config =
+        json!({"default_agent": "assistant", "agents": {"assistant": {"model": "local/chat"}}});
+    home.admin.install_documents(&models, &config).unwrap();
+    let journal = home.admin.interrupted_save().unwrap();
+    assert_eq!(journal.catalogue.as_deref(), Some(committed.as_slice()));
+
+    let dir = home.dirs.config_dir.clone();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let repaired = home.engine.import_admin_documents().await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(repaired.is_err(), "{repaired:?}");
+    assert_eq!(home.admin.interrupted_save(), Some(journal));
+
+    // Writable again: the next start repairs from the database and settles the journal.
+    home.engine.import_admin_documents().await.unwrap();
+    let repaired: Value =
+        serde_json::from_slice(&std::fs::read(home.dirs.models_path()).unwrap()).unwrap();
+    assert_eq!(
+        repaired["providers"]["local"]["base_url"],
+        "http://127.0.0.1:9/v1"
+    );
+    assert!(home.engine.admin_state().unwrap().files_in_sync);
+    assert!(home.admin.interrupted_save().is_none());
+}

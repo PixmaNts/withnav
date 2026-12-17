@@ -303,6 +303,7 @@ impl Engine {
             Checked::Invalid(errors) => return Ok(AdminWrite::Refused(errors)),
         };
         let stored = self.store.read_admin()?;
+        let stored_catalogue_missing = stored.catalogue.is_none();
         let catalogue = match stored.catalogue {
             Some(document) => match Catalogue::check(document) {
                 Checked::Ok(catalogue) => catalogue,
@@ -313,6 +314,20 @@ impl Engine {
         let errors = assignments.validate_against(&catalogue);
         if !errors.is_empty() {
             return Ok(AdminWrite::Refused(errors));
+        }
+        // Saving the assignments also materialises the catalogue: over files the first import could
+        // not adopt, that would replace them without the consent a catalogue save asks for.
+        if stored_catalogue_missing
+            && let Importable::Problem(problem) = importable(environment.as_ref())
+        {
+            return Ok(AdminWrite::Refused(vec![diagnostic(
+                "import_unconfirmed",
+                "",
+                format!(
+                    "the existing model files could not be imported ({problem}); save the catalogue \
+                     first, confirming that it may replace them"
+                ),
+            )]));
         }
         self.commit(
             expected,
@@ -572,6 +587,19 @@ impl Engine {
                 "runtime_refused",
                 "",
                 error,
+            )]));
+        }
+        // Files an earlier save left unrepaired are repaired from the database first: installing
+        // over them would make their journal describe the wrong files.
+        if environment.interrupted_save().is_some()
+            && let Err(error) = self.recover_interrupted_save(environment)
+        {
+            return Ok(AdminWrite::Refused(vec![diagnostic(
+                "files",
+                "",
+                format!(
+                    "an earlier save left the files unrepaired and they cannot be repaired now: {error}"
+                ),
             )]));
         }
         // A revision that moved is refused before anything is materialised: a stale screen must not

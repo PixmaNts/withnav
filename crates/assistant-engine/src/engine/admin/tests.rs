@@ -1169,3 +1169,56 @@ async fn an_environment_credential_is_never_redirected_by_an_edit_alone() {
         .unwrap();
     assert!(matches!(outcome, AdminWrite::Applied(_)), "{outcome:?}");
 }
+
+// Given a save interrupted after its files, and a repair that cannot write the files
+// When the host starts, and the owner then saves again
+// Then the journal keeps the bytes from before the interrupted save, the import reports the
+//   failure, and a new save is refused instead of installing over files nobody repaired
+#[tokio::test]
+async fn a_repair_that_fails_keeps_the_journal_and_blocks_the_next_save() {
+    let (_dir, engine, admin) = engine();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
+    let original = admin.documents();
+    admin.with_documents(Some(b"{\"half\":true}".to_vec()), None);
+    admin.with_interrupted_save(original.clone());
+    admin.refusing_writes("disk full");
+
+    assert!(engine.import_admin_documents().await.is_err());
+    assert_eq!(admin.journal(), Some(original.clone()));
+
+    let AdminWrite::Refused(errors) = engine.write_assignments(1, assignments()).await.unwrap()
+    else {
+        panic!("saved over files an interrupted save left unrepaired");
+    };
+    assert_eq!(errors[0].code, "files");
+    assert_eq!(admin.journal(), Some(original));
+    assert_eq!(engine.admin_state().unwrap().revision, 1);
+}
+
+// Given a home whose files could not be imported, nothing stored yet
+// When the owner saves assignments only
+// Then it is refused: an assignments save would replace those files without the consent the
+//   catalogue save asks for
+#[tokio::test]
+async fn an_assignments_save_never_replaces_files_that_were_not_imported() {
+    let (_dir, engine, admin) = engine();
+    let held = b"{\"providers\":{\"p\":{\"base_url\":\"ftp://x\"}}}".to_vec();
+    admin.with_documents(Some(held.clone()), None);
+    engine.import_admin_documents().await.unwrap();
+    let AdminWrite::Refused(errors) = engine
+        .write_assignments(
+            0,
+            json!({"version": 1, "default_agent": "assistant", "agents": {}, "layers": {}}),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("replaced unimported files from the assignments");
+    };
+    assert_eq!(errors[0].code, "import_unconfirmed");
+    assert_eq!(admin.documents().catalogue, Some(held));
+    assert_eq!(admin.writes().count, 0);
+}

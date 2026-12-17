@@ -214,10 +214,12 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   // A key was stored or forgotten: only the credentials of the state moved.
   const adoptCredentials = useCallback((state: AdminState) => adopt(state, "none"), [adopt])
 
-  const read = useCallback(async () => {
+  // `stale` names the document whose save lost its revision: only that draft is reset to what the
+  // server now holds; the other keeps its unsaved edits, as after a successful save.
+  const read = useCallback(async (stale: "all" | "catalogue" | "assignments" = "all") => {
     setLoad({ status: "loading" })
     try {
-      adopt(await getAdmin())
+      adopt(await getAdmin(), stale)
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
         onSignedOut()
@@ -254,7 +256,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         return
       }
       if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") {
-        await read()
+        await read("catalogue")
       }
       setNote({ tone: "bad", text: refusal(error) })
     } finally {
@@ -276,7 +278,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         return
       }
       if (error instanceof EngineError && error.status === 409 && error.code === "settings_changed") {
-        await read()
+        await read("assignments")
       }
       setNote({ tone: "bad", text: refusal(error) })
     } finally {
@@ -297,6 +299,11 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   if (!state) return null
 
   const aliases = state.models.filter((model) => model.enabled && model.provider_enabled).map((model) => model.alias)
+  // Each layer speaks one wire API; offering only the models that speak it avoids a refused save.
+  const layerAliases: Record<string, string[]> = Object.fromEntries(
+    Object.entries(LAYER_APIS).map(([layer, api]) => [layer, state.models
+      .filter((model) => model.enabled && model.provider_enabled && model.api === api).map((model) => model.alias)]),
+  )
   const decisionAliases = state.models.filter((model) => model.enabled && model.provider_enabled && model.api === "systemone").map((model) => model.alias)
   const problems = showProblems ? catalogueProblems(providers, models) : { providers: {}, models: {} }
 
@@ -376,7 +383,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
 
         <TabsContent value="assignments" className="flex flex-col gap-4 pt-4">
           <AssignmentList
-            agents={agents} layers={layers} aliases={aliases} defaultAgent={defaultAgent}
+            agents={agents} layers={layers} aliases={aliases} layerAliases={layerAliases} defaultAgent={defaultAgent}
             replaceAgents={editAgents} replaceLayers={editLayers} replaceDefault={editDefaultAgent}
             workflowDecision={workflowDecision} workflowDecisionDefault={state.workflow_decision_default}
             decisionAliases={decisionAliases} replaceWorkflowDecision={editWorkflowDecision}
@@ -839,10 +846,14 @@ function ModelList({ models, providers, replace, problems }: {
   )
 }
 
-function AssignmentList({ agents, layers, aliases, defaultAgent, replaceAgents, replaceLayers, replaceDefault, workflowDecision, workflowDecisionDefault, decisionAliases, replaceWorkflowDecision }: {
+/** The wire API each layer requires, as the engine checks it. */
+const LAYER_APIS: Record<string, string> = { reflex: "fim", instinct: "systemone", metacognition: "chat" }
+
+function AssignmentList({ agents, layers, aliases, layerAliases, defaultAgent, replaceAgents, replaceLayers, replaceDefault, workflowDecision, workflowDecisionDefault, decisionAliases, replaceWorkflowDecision }: {
   agents: AdminAssignment[]
   layers: AdminAssignment[]
   aliases: string[]
+  layerAliases: Record<string, string[]>
   defaultAgent: string
   replaceAgents: (next: AdminAssignment[]) => void
   replaceLayers: (next: AdminAssignment[]) => void
@@ -891,8 +902,8 @@ function AssignmentList({ agents, layers, aliases, defaultAgent, replaceAgents, 
               <FieldLabel htmlFor={`layer-model-${index}`}>Modèle de la couche {roleLabel(layer.role)}</FieldLabel>
               <select id={`layer-model-${index}`} className="h-9 rounded-md border bg-background px-2 text-sm" value={layer.model}
                 onChange={(event) => replaceLayers(layers.map((entry, at) => (at === index ? { ...entry, model: event.target.value } : entry)))}>
-                {!aliases.includes(layer.model) && <option value={layer.model}>{layer.model} (indisponible)</option>}
-                {aliases.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
+                {!(layerAliases[layer.role] ?? aliases).includes(layer.model) && <option value={layer.model}>{layer.model} (indisponible)</option>}
+                {(layerAliases[layer.role] ?? aliases).map((alias) => <option key={alias} value={alias}>{alias}</option>)}
               </select>
             </Field>
             <Button size="sm" variant="ghost" aria-label={`Retirer la couche ${roleLabel(layer.role)}`} data-action="remove-layer"
@@ -903,8 +914,9 @@ function AssignmentList({ agents, layers, aliases, defaultAgent, replaceAgents, 
         ))}
         <div className="flex flex-wrap gap-2">
           {["reflex", "instinct", "metacognition"].filter((role) => !layers.some((layer) => layer.role === role)).map((role) => (
-            <Button key={role} size="sm" variant="outline"
-              onClick={() => replaceLayers([...layers, { role, model: aliases[0] ?? "" }])}>
+            <Button key={role} size="sm" variant="outline" disabled={!layerAliases[role]?.length}
+              title={layerAliases[role]?.length ? undefined : `Aucun modèle activé dont l’API est ${LAYER_APIS[role]}`}
+              onClick={() => replaceLayers([...layers, { role, model: layerAliases[role][0] }])}>
               <PlusIcon aria-hidden />Ajouter la couche {roleLabel(role)}
             </Button>
           ))}

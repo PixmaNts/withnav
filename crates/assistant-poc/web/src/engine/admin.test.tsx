@@ -262,10 +262,10 @@ describe("the administration screen", () => {
     expect(await screen.findByText("Décision")).toBeTruthy()
     expect(screen.getByText(/n’est jamais un modèle de conversation/)).toBeTruthy()
     expect(screen.getByText("Assistant (défaut)")).toBeTruthy()
-    // Both selects offer only catalogue aliases, so a role never names something absent.
+    // The layer offers only enabled catalogue aliases that speak its API (systemone for Décision),
+    // so it never names something absent or a model the engine would refuse.
     const layer = screen.getByLabelText("Modèle de la couche Décision") as HTMLSelectElement
     expect([...layer.options].map((option) => option.value)).toEqual([
-      "omniroute/combo/deepseek-v4-flash",
       "omniroute/openrouter/typesafe/jev-1.14",
     ])
   })
@@ -439,6 +439,21 @@ describe("the administration screen", () => {
       expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("coordinator")
     })
 
+    it("keeps an unsaved assignment edit when a catalogue save loses its revision", async () => {
+      serve((call) => (call.path === "/api/v1/admin/catalogue" && call.method === "POST"
+        ? { status: 409, problem: true, body: { code: "settings_changed", errors: [{ code: "admin", path: "", message: "settings are at revision 9" }] } }
+        : readState(call)))
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("tab", { name: "Affectations" }))
+      fireEvent.change(await screen.findByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+      fireEvent.click(screen.getByRole("tab", { name: "Fournisseurs" }))
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+      await screen.findByText(/Les réglages ont changé/)
+      fireEvent.click(screen.getByRole("tab", { name: "Affectations" }))
+      expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("coordinator")
+    })
+
     it("keeps both drafts when a key is stored", async () => {
       serve((call) => (call.path === "/api/v1/admin/providers/omniroute/key" ? { status: 200, body: { provider: "omniroute", credential: "stored", replaced: true } } : readState(call)))
       render(<Admin onSignedOut={signedOut} />)
@@ -525,12 +540,14 @@ describe("the administration screen", () => {
 
     it("adds a layer that is not yet present and removes one back to inheritance", async () => {
       await open()
-      fireEvent.click(screen.getByRole("button", { name: /Réflexe/ }))
+      // No enabled fim model: the completion layer cannot be added on a model that would be refused.
+      expect((screen.getByRole("button", { name: /Réflexe/ }) as HTMLButtonElement).disabled).toBe(true)
+      fireEvent.click(screen.getByRole("button", { name: /Réflexion d’arrière-plan/ }))
       fireEvent.click(screen.getByRole("button", { name: "Retirer la couche Décision" }))
       fireEvent.click(screen.getByRole("button", { name: /Enregistrer les affectations/ }))
       await waitFor(() => expect(assignmentWritesSeen()).toBe(true))
-      expect(Object.keys(documentOf().layers)).toEqual(["reflex"])
-      expect(documentOf().layers.reflex.model).toBe("omniroute/combo/deepseek-v4-flash")
+      expect(Object.keys(documentOf().layers)).toEqual(["metacognition"])
+      expect(documentOf().layers.metacognition.model).toBe("omniroute/combo/deepseek-v4-flash")
       expect(documentOf().agents.assistant).toMatchObject({ model: "omniroute/combo/deepseek-v4-flash", variant: "high" })
     })
 

@@ -223,9 +223,20 @@ impl AdminEnvironment for HostAdmin {
             .map_err(|error| format!("the catalogue cannot be serialised: {error}"))?;
         let settings_bytes = self.settings_bytes(assignments)?;
         let previous = self.read_documents()?;
-        write_journal(&self.journal_path(), &previous)?;
+        // A journal already here belongs to a save that was never repaired: it holds the only copy
+        // of the files from before it. It is kept as it is, never overwritten with the current
+        // (unaccepted) bytes, and never removed by this call's failure paths.
+        let journaled_here = self.interrupted_save().is_none();
+        if journaled_here {
+            write_journal(&self.journal_path(), &previous)?;
+        }
+        let settle_if_ours = || {
+            if journaled_here {
+                self.settle_documents();
+            }
+        };
         if let Err(error) = write_if_changed(&self.models_path, &catalogue_bytes) {
-            self.settle_documents();
+            settle_if_ours();
             return Err(error);
         }
         if let Err(error) = write_if_changed(&self.settings_path, &settings_bytes) {
@@ -233,7 +244,7 @@ impl AdminEnvironment for HostAdmin {
             // journal stays, and the next start repairs both files from the database.
             return match put_back(&self.models_path, previous.catalogue.as_deref()) {
                 Ok(()) => {
-                    self.settle_documents();
+                    settle_if_ours();
                     Err(error)
                 }
                 Err(restore) => Err(format!("{error}; {restore}")),
@@ -259,7 +270,14 @@ impl AdminEnvironment for HostAdmin {
 
     fn interrupted_save(&self) -> Option<StoredDocuments> {
         let bytes = std::fs::read(self.journal_path()).ok()?;
-        let journal: Journal = serde_json::from_slice(&bytes).ok()?;
+        let journal: Journal = match serde_json::from_slice(&bytes) {
+            Ok(journal) => journal,
+            Err(error) => {
+                // Left in place for the operator: it may be the only copy of the previous files.
+                tracing::error!(%error, path = %self.journal_path().display(), "the administration save journal cannot be read");
+                return None;
+            }
+        };
         Some(StoredDocuments {
             catalogue: journal.models,
             assignments: journal.config,

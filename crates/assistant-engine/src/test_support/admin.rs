@@ -192,7 +192,11 @@ impl AdminEnvironment for ScriptedAdmin {
         drop(writes);
         let mut documents = self.documents.lock().unwrap();
         let previous = documents.clone();
-        *self.journal.lock().unwrap() = Some(previous.clone());
+        // As the host: a journal already present is never overwritten.
+        self.journal
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| previous.clone());
         *documents = StoredDocuments {
             catalogue: Some(catalogue.to_string().into_bytes()),
             assignments: Some(assignments.to_string().into_bytes()),

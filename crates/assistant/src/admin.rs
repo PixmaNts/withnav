@@ -226,6 +226,15 @@ impl AdminEnvironment for HostAdmin {
         // A journal already here belongs to a save that was never repaired: it holds the only copy
         // of the files from before it. It is kept as it is, never overwritten with the current
         // (unaccepted) bytes, and never removed by this call's failure paths.
+        // A journal that exists but cannot be read is the same: it may be the only copy, so the
+        // save stops and the file is left for the operator.
+        if self.journal_path().exists() && self.interrupted_save().is_none() {
+            return Err(format!(
+                "{} cannot be read; it may hold the files from before an interrupted save: inspect \
+                 it, restore the files from it if needed, then remove it",
+                self.journal_path().display()
+            ));
+        }
         let journaled_here = self.interrupted_save().is_none();
         if journaled_here {
             write_journal(&self.journal_path(), &previous)?;

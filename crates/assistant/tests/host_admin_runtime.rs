@@ -293,3 +293,31 @@ async fn a_repair_that_cannot_write_keeps_the_journal() {
     assert!(home.engine.admin_state().unwrap().files_in_sync);
     assert!(home.admin.interrupted_save().is_none());
 }
+
+// Given a save journal that exists but cannot be read
+// When the owner saves
+// Then the save is refused and the journal keeps its bytes: it may be the only copy of the files
+//   from before an interrupted save
+#[tokio::test]
+async fn an_unreadable_journal_blocks_saves_and_is_kept() {
+    let home = home(runtime_models(), runtime_config());
+    home.engine.import_admin_documents().await.unwrap();
+    let journal = home.dirs.config_dir.join(".admin-save.json");
+    std::fs::write(&journal, b"{").unwrap();
+    let models_before = std::fs::read(home.dirs.models_path()).unwrap();
+    let (revision, document) = assignments_with(&home, |document| {
+        document["agents"]["coordinator"] = json!({"model": "local/chat"});
+    });
+    let message = refusal(
+        home.engine
+            .write_assignments(revision, document)
+            .await
+            .unwrap(),
+    );
+    assert!(message.contains("cannot be read"), "{message}");
+    assert_eq!(std::fs::read(&journal).unwrap(), b"{");
+    assert_eq!(
+        std::fs::read(home.dirs.models_path()).unwrap(),
+        models_before
+    );
+}

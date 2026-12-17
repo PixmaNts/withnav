@@ -199,6 +199,8 @@ impl TransformRunner for ScriptedTransforms {
 #[derive(Default)]
 pub struct ScriptedModels {
     state: Mutex<ModelState>,
+    /// Decision models supported besides the built-in default.
+    supported: Mutex<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -221,6 +223,10 @@ impl ScriptedModels {
         let state = self.state.lock().unwrap();
         (state.decision_calls, state.completion_calls)
     }
+    /// Also support `model` as a decision model.
+    pub fn supporting(&self, model: &str) {
+        self.supported.lock().unwrap().push(model.to_owned());
+    }
     pub fn decision_requests(&self) -> Vec<DecideRequest> {
         self.state.lock().unwrap().decision_requests.clone()
     }
@@ -237,6 +243,12 @@ fn unscripted<T>() -> ModelCall<T> {
 impl Models for ScriptedModels {
     fn supports(&self, model: &str) -> bool {
         model == assistant_core::definitions::DEFAULT_DECISION_MODEL
+            || self
+                .supported
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|known| known == model)
     }
     fn decide(&self, request: DecideRequest) -> ModelFuture<'_, Decision> {
         Box::pin(async move {

@@ -306,6 +306,7 @@ impl Engine {
             agents: self.agents(),
             models: self.models(),
             transforms: self.transforms(),
+            decision_model: self.workflow_decision_model(),
         }
     }
 

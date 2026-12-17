@@ -27,6 +27,14 @@ pub enum Error {
 /// Other language defaults must be added when their schemas are defined; this function
 /// does not establish that a definition is valid or safe to execute.
 pub fn parse(bytes: &[u8]) -> Result<(Value, Canonical), Error> {
+    parse_deciding_on(bytes, DEFAULT_DECISION_MODEL)
+}
+
+/// [`parse`], with `decision_model` filled into every `decide` step that names no model. A
+/// proposal is parsed this way with the owner's configured decision model, so the model becomes
+/// part of the canonical version the owner approves; a stored version already names its models
+/// and parses the same with any default.
+pub fn parse_deciding_on(bytes: &[u8], decision_model: &str) -> Result<(Value, Canonical), Error> {
     let mut value = canonical::parse(bytes).map_err(Error::Json)?;
     fn integers_only(value: &Value) -> bool {
         match value {
@@ -62,35 +70,35 @@ pub fn parse(bytes: &[u8]) -> Result<(Value, Canonical), Error> {
         object
             .entry("mode")
             .or_insert_with(|| Value::String("parallel".into()));
-        fn fill_models(block: &mut Value) {
+        fn fill_models(block: &mut Value, decision_model: &str) {
             for step in block.as_array_mut().into_iter().flatten() {
                 if let Some(step) = step.as_object_mut() {
                     if step.contains_key("decide") {
                         step.entry("model")
-                            .or_insert_with(|| Value::String(DEFAULT_DECISION_MODEL.into()));
+                            .or_insert_with(|| Value::String(decision_model.into()));
                         if let Some(answers) = step
                             .get_mut("decide")
                             .and_then(|d| d.get_mut("answers"))
                             .and_then(Value::as_object_mut)
                         {
                             for branch in answers.values_mut() {
-                                fill_models(branch);
+                                fill_models(branch, decision_model);
                             }
                         }
                     }
                     for key in ["then", "else"] {
                         if let Some(branch) = step.get_mut(key) {
-                            fill_models(branch);
+                            fill_models(branch, decision_model);
                         }
                     }
                     if let Some(body) = step.get_mut("loop").and_then(|v| v.get_mut("do")) {
-                        fill_models(body);
+                        fill_models(body, decision_model);
                     }
                 }
             }
         }
         if let Some(steps) = object.get_mut("steps") {
-            fill_models(steps);
+            fill_models(steps, decision_model);
         }
     }
     let canonical = canonical::encode(&value).map_err(Error::Json)?;

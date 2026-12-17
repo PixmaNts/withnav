@@ -72,6 +72,8 @@ impl Assignments {
             default_agent,
             agents,
             layers,
+            // The runtime files never hold it: only the database does.
+            workflow_decision: None,
         };
         // A home whose default agent is not among its declared roles keeps the runtime's fallback
         // instead of an assignment it cannot start: the screen shows the roles that do exist.

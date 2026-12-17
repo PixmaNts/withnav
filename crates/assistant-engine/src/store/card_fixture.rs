@@ -187,6 +187,7 @@ pub(crate) fn seed_proposal(path: &Path) {
                     agents: None,
                     models: None,
                     transforms: None,
+                    decision_model: assistant_core::definitions::DEFAULT_DECISION_MODEL.into(),
                 },
             )
             .await
@@ -239,6 +240,7 @@ pub(crate) fn proposal_child(path: &Path, stage: &str) {
                     agents: None,
                     models: None,
                     transforms: None,
+                    decision_model: assistant_core::definitions::DEFAULT_DECISION_MODEL.into(),
                 },
             )
             .await

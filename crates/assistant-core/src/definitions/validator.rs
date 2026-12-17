@@ -107,7 +107,17 @@ fn ptr(path: &str, key: &str) -> String {
 /// Parse and validate a workflow document. The caller supplies the current approved catalogue and
 /// complete affected workflow graph; no definition hash or storage state is changed here.
 pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
-    let (document, _) = match super::parse(bytes) {
+    validate_deciding_on(bytes, context, super::DEFAULT_DECISION_MODEL)
+}
+
+/// [`validate`] for a definition parsed with `decision_model` as its `decide` steps' default, as
+/// the proposal is ([`super::parse_deciding_on`]): the model checked is the one the version stores.
+pub fn validate_deciding_on(
+    bytes: &[u8],
+    context: &Context<'_>,
+    decision_model: &str,
+) -> Vec<shape::Diagnostic> {
+    let (document, _) = match super::parse_deciding_on(bytes, decision_model) {
         Ok(value) => value,
         Err(_) => return vec![diag("parse", "", None, "invalid definition envelope")],
     };

@@ -45,6 +45,13 @@ pub struct Assignments {
     pub agents: BTreeMap<String, AgentAssignment>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layers: BTreeMap<String, AgentAssignment>,
+    /// The decision model a new workflow version's `decide` step runs on when it names none;
+    /// unset means the built-in default. It is not the `instinct` layer: that layer decides
+    /// permissions inside conversations, this one only fills workflow proposals, and the model it
+    /// fills is then part of the version the owner approves. The assistant alone reads it, so it
+    /// stays in the database and is never written to the shared `config.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_decision: Option<String>,
 }
 
 fn one() -> u64 {
@@ -62,6 +69,7 @@ impl Default for Assignments {
             default_agent: default_agent(),
             agents: BTreeMap::new(),
             layers: BTreeMap::new(),
+            workflow_decision: None,
         }
     }
 }
@@ -158,6 +166,15 @@ impl Assignments {
             }
             errors.extend(assignment_errors(&base, assignment));
         }
+        if let Some(model) = &self.workflow_decision
+            && (model.trim().is_empty() || model.trim() != model)
+        {
+            errors.push(diag(
+                "invalid_model_reference",
+                "/workflow_decision".into(),
+                "a model reference is a nonempty alias without surrounding spaces",
+            ));
+        }
         errors
     }
 
@@ -200,6 +217,15 @@ impl Assignments {
                     ),
                 ));
             }
+        }
+        if let Some(model) = &self.workflow_decision
+            && !catalogue.usable_as(model, Api::SystemOne)
+        {
+            errors.push(diag(
+                "wrong_api",
+                "/workflow_decision".into(),
+                format!("{model} is not an enabled model whose api is systemone"),
+            ));
         }
         errors
     }
@@ -254,6 +280,7 @@ impl Assignments {
             .values()
             .chain(self.layers.values())
             .map(|assignment| assignment.model.clone())
+            .chain(self.workflow_decision.clone())
             .collect()
     }
 }

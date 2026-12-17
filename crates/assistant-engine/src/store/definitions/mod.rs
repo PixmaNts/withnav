@@ -124,6 +124,9 @@ pub(crate) struct Host {
     pub(crate) models: Option<Arc<dyn crate::ports::models::Models>>,
     /// The N1 worker, for `transform` steps (none when the host gave no port).
     pub(crate) transforms: Option<Arc<dyn TransformRunner>>,
+    /// The model a proposed `decide` step without one runs on: the owner's configured workflow
+    /// decision model, or the built-in default.
+    pub(crate) decision_model: String,
 }
 
 /// A tool a definition's steps name, as the host describes it to the workflow's persona now.
@@ -212,7 +215,7 @@ fn validate(
         .iter()
         .map(|(kind, schema)| (kind.as_str(), schema))
         .collect();
-    let candidate_id = definitions::parse(bytes)
+    let candidate_id = definitions::parse_deciding_on(bytes, &host.decision_model)
         .ok()
         .and_then(|(definition, _)| definition["id"].as_str().map(str::to_owned));
     let workflows: Vec<references::Workflow<'_>> = catalogue
@@ -225,7 +228,7 @@ fn validate(
             calls: &[],
         })
         .collect();
-    let models = definitions::parse(bytes)
+    let models = definitions::parse_deciding_on(bytes, &host.decision_model)
         .ok()
         .map(|(definition, _)| {
             blocks::all(&definition["steps"])
@@ -261,7 +264,7 @@ fn validate(
             })
             .collect::<Vec<_>>(),
     };
-    validator::validate(bytes, &context)
+    validator::validate_deciding_on(bytes, &context, &host.decision_model)
         .into_iter()
         .map(|d| Diagnostic {
             code: d.code.into(),
@@ -489,7 +492,7 @@ fn checked(
     host: &Host,
     now_ms: i64,
 ) -> rusqlite::Result<Result<Checked, Vec<Diagnostic>>> {
-    let (value, canonical) = match definitions::parse(bytes) {
+    let (value, canonical) = match definitions::parse_deciding_on(bytes, &host.decision_model) {
         Ok(parsed) => parsed,
         Err(_) => {
             return Ok(Err(vec![diagnostic(

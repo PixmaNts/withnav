@@ -288,10 +288,13 @@ does not currently know the provider's actual price or calculate a cost budget. 
 be unavailable, including a reported zero or an invalid response. A committed decision is reused
 after restart; an interrupted call before its checkpoint may be repeated and billed again.
 
-The decision layer's alias is configured by the owner in **Administration** (the `instinct` layer,
-a `systemone` model), never chosen by you. When the owner changes it, the workflows already approved
-keep the model their version names: only a new version, proposed and approved again, runs on the
-new one. Never invent an alias; an unavailable model is refused at proposal as
+Leave `model` out of a `decide` step: the proposal fills in the workflow decision model the owner
+configured in **Administration** (« Modèle de décision des workflows », a `systemone` model), or the
+built-in default when none is set, and the version the owner approves names that model. It is not
+the `instinct` layer, which decides permissions in conversations. When the owner changes the
+setting, workflows already approved keep the model their version names: only a new version,
+proposed and approved again, runs on the new one. Name a model only when the owner asks for a
+specific one; never invent an alias. An unavailable model is refused at proposal as
 `unavailable_model`.
 
 ## Ask the owner to decide

@@ -586,20 +586,25 @@ each role runs on.
 - **Keys.** A key is entered once, written to the home's private `auth.json` (0600), and never
   returned, logged or audited: the screen only reports whether a connection's credential comes from
   that store, from an environment variable, or is missing. Rotating a key on the same connection
-  takes effect at once. Moving a connection whose key is stored to another base URL is refused until
-  the owner ticks an explicit consent next to the new address, so a stored secret is never sent to
-  another host by an edit alone.
-- **Roles and the decision model.** `default_agent`, `agents.<role>` and `layers.<layer>` are
-  assigned from the same screen, and only from models the catalogue enables. The `instinct` layer is
-  the typed decision model (`api: systemone`) and is never a conversation model; `reflex` is the
-  fill-in-the-middle one. A workflow keeps the decision model of its approved version, so changing
-  the layer does not alter existing workflows.
-- **Refusals are total.** A save sends the whole document with the revision it read. A moved
-  revision is a conflict with nothing written, a document that would break a role or a layer is
-  refused with a diagnostic at the field, and the host re-parses the materialised catalogue with the
-  runtime's own parser before either file is written. A model still used by a persona's own
-  definition or by an approved workflow's decision step cannot be dropped either: the screen names
-  what still runs on it, and removing something nothing names stays allowed.
+  takes effect at once. An edit that would send a usable credential (stored key or set environment
+  variable) somewhere it was not sent before — a new base URL, another `api_key_env`, a new
+  connection naming a variable already set — is refused until the owner ticks an explicit consent.
+- **Roles and the decision models.** `default_agent`, `agents.<role>` and `layers.<layer>` are
+  assigned from the same screen, and checked with the session runtime's own resolver before they
+  are saved: an agent role on a `chat` model with a variant it offers, a layer on the API it needs,
+  and a `default_agent` every persona's sessions know. The `instinct` layer decides permissions in
+  conversations. The decision model of workflows is a separate setting (`workflow_decision`, a
+  `systemone` model): a `decide` step proposed without a model gets it, and the approved version
+  keeps it, so changing the setting never alters an approved workflow. Unset, the built-in default
+  applies.
+- **Refusals are total, and the files follow the database.** A save sends the whole document with
+  the revision it read. A moved revision is a conflict with nothing written, and a document the
+  runtime would refuse is refused with a diagnostic. Both files are prepared before either is
+  replaced, put back if the database does not take the save, and repaired from the database at the
+  next start if the host stopped in between. A model a persona's own definition or an approved
+  workflow's decision step runs on cannot be removed, disabled or switched to another API. Files a
+  home could not import are left as they are, the screen says why, and a save replacing them needs
+  the owner's confirmation.
 
 ```
 assistant serve                 # adopts the files on the first start, then serves the screen

@@ -73,6 +73,19 @@ pub enum AdminKeyOutcome {
 }
 
 impl Engine {
+    /// The model a new workflow version's `decide` step without one runs on: the owner's
+    /// configured choice when the stored assignments name one, the built-in default otherwise
+    /// (also when the stored document cannot be read, so a proposal is never blocked by it).
+    pub(crate) fn workflow_decision_model(&self) -> String {
+        self.store
+            .read_admin()
+            .ok()
+            .and_then(|stored| stored.assignments)
+            .and_then(|document| Assignments::check(document).accepted())
+            .and_then(|assignments| assignments.workflow_decision)
+            .unwrap_or_else(|| assistant_core::definitions::DEFAULT_DECISION_MODEL.to_owned())
+    }
+
     /// Give the host's administration environment ([`AdminEnvironment`]): the files to materialise
     /// into, the credential store, the personas' model choices. Without it, a home can still serve
     /// but cannot be administered from the app.
@@ -166,7 +179,7 @@ impl Engine {
             default_agent: assignments.default_agent.clone(),
             last_change,
             files_in_sync,
-            workflow_decision: None,
+            workflow_decision: assignments.workflow_decision.clone(),
             workflow_decision_default: assistant_core::definitions::DEFAULT_DECISION_MODEL
                 .to_owned(),
             import_problem,
@@ -498,6 +511,10 @@ impl Engine {
             )
             .filter(|(_, assignment)| assignment.model == alias)
             .map(|(name, _)| name)
+            .chain(
+                (assignments.workflow_decision.as_deref() == Some(alias))
+                    .then(|| "workflow_decision".to_owned()),
+            )
             .collect();
         let personas = self
             .admin()
@@ -824,6 +841,12 @@ impl UsedAliases {
                 .entry(assignment.model.clone())
                 .or_default()
                 .push(format!("layers.{layer}"));
+        }
+        if let Some(model) = &assignments.workflow_decision {
+            by_alias
+                .entry(model.clone())
+                .or_default()
+                .push("workflow_decision".to_owned());
         }
         for persona in personas {
             by_alias

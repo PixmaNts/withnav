@@ -50,18 +50,26 @@ its own. And a key must never leave the machine in a response, a log, an audit r
   `auth::set_key` into `config/auth.json` (private file, permission-checked), through a route that
   accepts it once and never returns it. Every read path returns `set`/`unset` and the credential's
   source only. Rotating a key on the same connection is an ordinary act and takes effect at once.
-  Moving a connection whose key is stored to another `base_url` is the one edit that could send an
-  existing secret to another host, so the catalogue write carrying it requires an explicit
-  `confirm_redirect` from the owner; without it the write is refused and nothing is materialised.
+  An edit that could send a usable credential (stored key or set environment variable) somewhere it
+  was not sent before — another `base_url`, another `api_key_env`, a new connection naming a set
+  variable — requires an explicit `confirm_redirect` from the owner; without it the write is
+  refused and nothing is materialised.
 - **A proxy connection is a provider with a base URL.** Nothing assumes an upstream vendor per
   connection, an alias id without slashes, or a catalogue the operator did not select: model ids
   are opaque strings inside a gateway, discovered models are a suggestion, and a model can be
   registered by hand. Withdrawal of automatic substitution stays the runtime's: WithNav never
   re-routes a request to a model the definition did not name.
 - **Assignments are explicit and inherited in one order**: the conversation's own choice, then the
-  persona's, then the role's default, then the global default agent. A decision model is a role of
-  its own (`layers.instinct`), separate from any conversational model, and a workflow keeps the
-  decision model its approved version names.
+  persona's, then the role's default, then the global default agent. Assignments are checked with
+  the session runtime's own resolver before they are saved. There are two decision models: the
+  `instinct` layer decides permissions in conversations; `workflow_decision`, stored only in the
+  database, fills the `decide` steps of new workflow proposals that name no model. A workflow keeps
+  the decision model its approved version names, and a model something runs on cannot be removed,
+  disabled or switched to another API.
+- **A save installs both files or neither.** Both are prepared before either is replaced, under one
+  lock, with the previous bytes journaled; they are put back when the database does not take the
+  save, and repaired from the database at the next start after an interruption. Files a home could
+  not import are reported, never silently replaced.
 - **Owner only, never the model.** The coordinator may read the administration state (providers,
   models, assignments, health) and never write it. No administrative write is reachable from a
   conversation, a workflow or a tool.

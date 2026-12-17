@@ -158,7 +158,28 @@ describe("the administration screen", () => {
     fireEvent.change(document.querySelector("[data-provider-url]") as HTMLInputElement, {
       target: { value: "https://elsewhere.example/v1" },
     })
-    expect(await screen.findByText("L’adresse change alors qu’une clé est enregistrée")).toBeTruthy()
+    expect(await screen.findByText("Une clé utilisable serait envoyée ailleurs")).toBeTruthy()
+    fireEvent.click(document.querySelector("[data-confirm-redirect]") as HTMLInputElement)
+    fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+    await waitFor(() => expect(calls.some((call) => call.path === "/api/v1/admin/catalogue")).toBe(true))
+    expect(
+      (calls.find((call) => call.path === "/api/v1/admin/catalogue")!.body as { confirm_redirect: boolean })
+        .confirm_redirect,
+    ).toBe(true)
+  })
+
+  it("asks for consent when a connection keyed by its environment variable names another variable", async () => {
+    const environment = { ...STATE, providers: STATE.providers.map((provider) => ({ ...provider, credential: "environment" })) }
+    serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue"
+      ? { status: 200, body: { ...environment, revision: 8 } }
+      : call.method === "GET" && call.path === "/api/v1/admin" ? { status: 200, body: environment } : readState(call)))
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    expect(screen.queryByText("Une clé utilisable serait envoyée ailleurs")).toBeNull()
+    fireEvent.change(document.querySelector("[data-provider-env]") as HTMLInputElement, {
+      target: { value: "OPENAI_API_KEY" },
+    })
+    expect(await screen.findByText("Une clé utilisable serait envoyée ailleurs")).toBeTruthy()
     fireEvent.click(document.querySelector("[data-confirm-redirect]") as HTMLInputElement)
     fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
     await waitFor(() => expect(calls.some((call) => call.path === "/api/v1/admin/catalogue")).toBe(true))
@@ -223,8 +244,9 @@ describe("the administration screen", () => {
     fireEvent.click(screen.getByRole("button", { name: /Tester et lister les modèles/ }))
     expect(await screen.findByText(/Connexion établie en 42 ms, 2 modèle\(s\) annoncé\(s\)/)).toBeTruthy()
     expect(await screen.findByText("combo/new-thing")).toBeTruthy()
-    // Importing adds only what is missing, in the draft the save will send.
-    fireEvent.click(screen.getByRole("button", { name: /Ajouter les modèles non déclarés/ }))
+    // Importing adds only what the owner ticked, in the draft the save will send.
+    fireEvent.click(screen.getByRole("checkbox", { name: "combo/new-thing" }))
+    fireEvent.click(screen.getByRole("button", { name: /Ajouter la sélection/ }))
     expect(await screen.findByText(/1 modèle\(s\) ajouté\(s\) au brouillon/)).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
     await waitFor(() => expect(calls.some((call) => call.path === "/api/v1/admin/catalogue")).toBe(true))
@@ -320,6 +342,287 @@ describe("the administration screen", () => {
     serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, files_in_sync: false } } : undefined))
     render(<Admin onSignedOut={signedOut} />)
     expect(await screen.findByText(/ne correspondent plus au document enregistré/)).toBeTruthy()
+  })
+
+  describe("selective import of announced models", () => {
+    const announced = [
+      { id: "combo/deepseek-v4-flash", supports_tools: true, declared: true },
+      { id: "combo/alpha", context_window: 64000, max_output_tokens: 8000, supports_tools: true, declared: false },
+      { id: "combo/beta", supports_tools: false, declared: false },
+      { id: "other/gamma", supports_tools: false, declared: false },
+    ]
+    const discover = (state: unknown = STATE, models: unknown[] = announced) =>
+      serve((call) => {
+        if (call.path === "/api/v1/admin/providers/omniroute/test") return { status: 200, body: { provider: "omniroute", ok: true, models: models.length, elapsed_ms: 3 } }
+        if (call.path === "/api/v1/admin/providers/omniroute/models") return { status: 200, body: { provider: "omniroute", ok: true, models } }
+        if (call.method === "POST" && call.path === "/api/v1/admin/catalogue") return { status: 200, body: { ...STATE, revision: 8 } }
+        return call.path === "/api/v1/admin" ? { status: 200, body: state } : undefined
+      })
+    const open = async () => {
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("button", { name: /Tester et lister les modèles/ }))
+      await screen.findByRole("checkbox", { name: "combo/alpha" })
+    }
+    const saved = () => (calls.find((call) => call.path === "/api/v1/admin/catalogue")!.body as { catalogue: { models: Array<Record<string, unknown>> } }).catalogue.models
+
+    it("adds only the models the owner selected, with what the provider announced", async () => {
+      discover()
+      await open()
+      // A model that is already declared is shown as declared and cannot be selected again.
+      expect((screen.getByRole("checkbox", { name: "combo/deepseek-v4-flash" }) as HTMLInputElement).disabled).toBe(true)
+      fireEvent.click(screen.getByRole("checkbox", { name: "combo/alpha" }))
+      expect(screen.getByText(/1 modèle sélectionné/)).toBeTruthy()
+      fireEvent.click(screen.getByRole("button", { name: /Ajouter la sélection/ }))
+      expect(await screen.findByText(/1 modèle\(s\) ajouté\(s\) au brouillon/)).toBeTruthy()
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+      await waitFor(() => expect(calls.some((call) => call.path === "/api/v1/admin/catalogue")).toBe(true))
+      const models = saved()
+      expect(models.map((model) => model.model)).toEqual(["combo/deepseek-v4-flash", "openrouter/typesafe/jev-1.14", "combo/alpha"])
+      expect(models[2]).toMatchObject({ provider: "omniroute", api: "chat", context_window: 64000, max_output_tokens: 8000, supports_tools: true, enabled: true })
+    })
+
+    it("filters the announced list and selects only the visible entries", async () => {
+      discover()
+      await open()
+      fireEvent.change(screen.getByLabelText("Filtrer les modèles annoncés"), { target: { value: "combo/" } })
+      expect(screen.queryByRole("checkbox", { name: "other/gamma" })).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: /Sélectionner les modèles visibles/ }))
+      expect(screen.getByText(/2 modèles sélectionnés/)).toBeTruthy()
+      fireEvent.click(screen.getByRole("button", { name: /Tout désélectionner/ }))
+      expect(screen.getByText(/Aucun modèle sélectionné/)).toBeTruthy()
+    })
+
+    it("lists more than the first 24 announced models", async () => {
+      const many = Array.from({ length: 60 }, (_, at) => ({ id: `bulk/m${at}`, supports_tools: false, declared: false }))
+      discover(STATE, [{ id: "combo/alpha", supports_tools: true, declared: false }, ...many])
+      await open()
+      expect(screen.getByRole("checkbox", { name: "bulk/m59" })).toBeTruthy()
+    })
+
+    it("refuses an import that would pass the 512 models the engine accepts", async () => {
+      const bulk = Array.from({ length: 510 }, (_, at) => ({ ...STATE.models[0], alias: `omniroute/bulk/${at}`, model: `bulk/${at}`, used_by: [] }))
+      discover({ ...STATE, models: [STATE.models[0], ...bulk] })
+      await open()
+      fireEvent.click(screen.getByRole("button", { name: /Sélectionner les modèles visibles/ }))
+      fireEvent.click(screen.getByRole("button", { name: /Ajouter la sélection/ }))
+      expect(await screen.findByText(/dépasserait la limite de 512 modèles/)).toBeTruthy()
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+      await waitFor(() => expect(calls.some((call) => call.path === "/api/v1/admin/catalogue")).toBe(true))
+      expect(saved()).toHaveLength(511)
+    })
+  })
+
+  describe("independent drafts", () => {
+    it("keeps an unsaved catalogue edit when the assignments are saved", async () => {
+      serve((call) => (call.path === "/api/v1/admin/assignments" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.change(document.querySelector("[data-provider-label]") as HTMLInputElement, { target: { value: "Autre nom" } })
+      fireEvent.click(screen.getByRole("tab", { name: "Affectations" }))
+      fireEvent.click(await screen.findByRole("button", { name: /Enregistrer les affectations/ }))
+      await screen.findByText(/Affectations enregistrées/)
+      fireEvent.click(screen.getByRole("tab", { name: "Fournisseurs" }))
+      expect((document.querySelector("[data-provider-label]") as HTMLInputElement).value).toBe("Autre nom")
+    })
+
+    it("keeps an unsaved assignment edit when the catalogue is saved", async () => {
+      serve((call) => (call.path === "/api/v1/admin/catalogue" && call.method === "POST" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("tab", { name: "Affectations" }))
+      fireEvent.change(await screen.findByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+      fireEvent.click(screen.getByRole("tab", { name: "Fournisseurs" }))
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+      await screen.findByText(/Enregistré :/)
+      fireEvent.click(screen.getByRole("tab", { name: "Affectations" }))
+      expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("coordinator")
+    })
+
+    it("keeps both drafts when a key is stored", async () => {
+      serve((call) => (call.path === "/api/v1/admin/providers/omniroute/key" ? { status: 200, body: { provider: "omniroute", credential: "stored", replaced: true } } : readState(call)))
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.change(document.querySelector("[data-provider-label]") as HTMLInputElement, { target: { value: "Autre nom" } })
+      fireEvent.click(screen.getByRole("tab", { name: "Affectations" }))
+      fireEvent.change(await screen.findByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
+      fireEvent.click(screen.getByRole("tab", { name: "Fournisseurs" }))
+      fireEvent.change(document.querySelector("[data-provider-key]") as HTMLInputElement, { target: { value: "sk-new" } })
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer la clé/ }))
+      await screen.findByText(/Clé remplacée/)
+      expect((document.querySelector("[data-provider-label]") as HTMLInputElement).value).toBe("Autre nom")
+      fireEvent.click(screen.getByRole("tab", { name: "Affectations" }))
+      expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("coordinator")
+    })
+  })
+
+  describe("validation before sending", () => {
+    const catalogueWrites = () => calls.filter((call) => call.method === "POST" && call.path === "/api/v1/admin/catalogue")
+    const lastId = () => [...document.querySelectorAll("[data-provider-id]")].at(-1) as HTMLInputElement
+
+    it("refuses a provider without an identifier, at its row, without sending anything", async () => {
+      serve(readState)
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("button", { name: /Ajouter un fournisseur/ }))
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+      expect(await screen.findByText("Identifiant requis : une connexion sans identifiant ne peut pas être enregistrée.")).toBeTruthy()
+      expect(catalogueWrites()).toHaveLength(0)
+    })
+
+    it("refuses two providers with the same identifier", async () => {
+      serve(readState)
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("button", { name: /Ajouter un fournisseur/ }))
+      fireEvent.change(lastId(), { target: { value: "omniroute" } })
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+      expect((await screen.findAllByText(/Identifiant déjà utilisé par une autre connexion/)).length).toBe(2)
+      expect(catalogueWrites()).toHaveLength(0)
+    })
+
+    it("refuses a model declared twice under the same alias, and a model without an identifier", async () => {
+      serve(readState)
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("tab", { name: "Modèles" }))
+      fireEvent.click(await screen.findByRole("button", { name: /Déclarer un modèle/ }))
+      fireEvent.click(screen.getByRole("button", { name: /^Enregistrer$/ }))
+      expect(await screen.findByText("Identifiant distant requis.")).toBeTruthy()
+      const ids = document.querySelectorAll("[data-model-id]")
+      fireEvent.change(ids[ids.length - 1], { target: { value: "combo/deepseek-v4-flash" } })
+      fireEvent.click(screen.getByRole("button", { name: /^Enregistrer$/ }))
+      expect((await screen.findAllByText(/Alias déjà déclaré/)).length).toBe(2)
+      expect(catalogueWrites()).toHaveLength(0)
+    })
+
+    it("removes a provider with its models only after a confirmation", async () => {
+      serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("button", { name: /Retirer ce fournisseur/ }))
+      expect(screen.getByText(/et ses 2 modèles/)).toBeTruthy()
+      fireEvent.click(screen.getByRole("button", { name: /Annuler le retrait/ }))
+      expect(screen.getByText("OmniRoute du homelab")).toBeTruthy()
+      fireEvent.click(screen.getByRole("button", { name: /Retirer ce fournisseur/ }))
+      fireEvent.click(screen.getByRole("button", { name: /Confirmer le retrait/ }))
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+      await waitFor(() => expect(catalogueWrites()).toHaveLength(1))
+      expect(catalogueWrites()[0].body).toMatchObject({ catalogue: { providers: {}, models: [] } })
+    })
+  })
+
+  describe("roles and layers", () => {
+    const assignmentsWrite = () => calls.find((call) => call.method === "POST" && call.path === "/api/v1/admin/assignments")!
+    const documentOf = () => (assignmentsWrite().body as { assignments: Record<string, any> }).assignments
+    const open = async (state: unknown = STATE) => {
+      serve((call) => (call.path === "/api/v1/admin/assignments" ? { status: 200, body: { ...STATE, revision: 8 } } : call.path === "/api/v1/admin" ? { status: 200, body: state } : undefined))
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      fireEvent.click(screen.getByRole("tab", { name: "Affectations" }))
+      await screen.findByText("Couches")
+    }
+
+    it("adds a layer that is not yet present and removes one back to inheritance", async () => {
+      await open()
+      fireEvent.click(screen.getByRole("button", { name: /Réflexe/ }))
+      fireEvent.click(screen.getByRole("button", { name: "Retirer la couche Décision" }))
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les affectations/ }))
+      await waitFor(() => expect(assignmentWritesSeen()).toBe(true))
+      expect(Object.keys(documentOf().layers)).toEqual(["reflex"])
+      expect(documentOf().layers.reflex.model).toBe("omniroute/combo/deepseek-v4-flash")
+      expect(documentOf().agents.assistant).toMatchObject({ model: "omniroute/combo/deepseek-v4-flash", variant: "high" })
+    })
+
+    it("adds an agent role with a model and an optional variant, and removes one", async () => {
+      await open({ ...STATE, agents: [...STATE.agents, { role: "coordinator", model: "omniroute/combo/deepseek-v4-flash" }] })
+      fireEvent.click(screen.getByRole("button", { name: "Retirer le rôle Coordinateur" }))
+      fireEvent.change(screen.getByLabelText("Nom du nouveau rôle"), { target: { value: "researcher" } })
+      fireEvent.change(screen.getByLabelText("Variante du nouveau rôle (facultatif)"), { target: { value: "high" } })
+      fireEvent.click(screen.getByRole("button", { name: /Ajouter le rôle/ }))
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les affectations/ }))
+      await waitFor(() => expect(assignmentWritesSeen()).toBe(true))
+      expect(documentOf().agents).toEqual({
+        assistant: { model: "omniroute/combo/deepseek-v4-flash", variant: "high" },
+        researcher: { model: "omniroute/combo/deepseek-v4-flash", variant: "high" },
+      })
+    })
+
+    it("refuses a role that already exists and states the real priority order", async () => {
+      await open()
+      fireEvent.change(screen.getByLabelText("Nom du nouveau rôle"), { target: { value: "assistant" } })
+      fireEvent.click(screen.getByRole("button", { name: /Ajouter le rôle/ }))
+      expect(await screen.findByText(/Le rôle assistant existe déjà/)).toBeTruthy()
+      expect(screen.getByText(/l’affectation du rôle, puis le modèle que nomme la définition du persona, puis le rôle par défaut/)).toBeTruthy()
+    })
+
+    const assignmentWritesSeen = () => calls.some((call) => call.method === "POST" && call.path === "/api/v1/admin/assignments")
+
+    it("omits the workflow decision model when none is chosen and offers the built-in default", async () => {
+      await open({ ...STATE, workflow_decision: null, workflow_decision_default: "systemone/built-in" })
+      const field = screen.getByLabelText("Modèle de décision des workflows") as HTMLSelectElement
+      expect([...field.options].map((option) => option.value)).toEqual(["", "omniroute/openrouter/typesafe/jev-1.14"])
+      expect(field.options[0].textContent).toBe("Par défaut (systemone/built-in)")
+      expect(screen.getByText(/versions approuvées gardent le leur/)).toBeTruthy()
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les affectations/ }))
+      await waitFor(() => expect(assignmentWritesSeen()).toBe(true))
+      expect("workflow_decision" in documentOf()).toBe(false)
+    })
+
+    it("sends the workflow decision model the owner chose, and shows the stored one", async () => {
+      await open({ ...STATE, workflow_decision: "omniroute/openrouter/typesafe/jev-1.14", workflow_decision_default: "systemone/built-in" })
+      const field = screen.getByLabelText("Modèle de décision des workflows") as HTMLSelectElement
+      expect(field.value).toBe("omniroute/openrouter/typesafe/jev-1.14")
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les affectations/ }))
+      await waitFor(() => expect(assignmentWritesSeen()).toBe(true))
+      expect(documentOf().workflow_decision).toBe("omniroute/openrouter/typesafe/jev-1.14")
+    })
+  })
+
+  describe("a first import that did not succeed", () => {
+    const problem = "models.json : JSON illisible à la ligne 3"
+    const catalogueBody = () => calls.find((call) => call.method === "POST" && call.path === "/api/v1/admin/catalogue")!.body as { confirm_import: boolean }
+
+    it("shows the problem and sends the confirmation only once the owner gave it", async () => {
+      serve((call) => {
+        if (call.method === "POST" && call.path === "/api/v1/admin/catalogue") {
+          const confirmed = (call.body as { confirm_import: boolean }).confirm_import
+          return confirmed
+            ? { status: 200, body: { ...STATE, revision: 8 } }
+            : { status: 409, problem: true, body: { code: "import_unconfirmed", errors: [] } }
+        }
+        return call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, import_problem: problem } } : undefined
+      })
+      render(<Admin onSignedOut={signedOut} />)
+      expect(await screen.findByText(problem)).toBeTruthy()
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+      await screen.findByText(/cochez la confirmation de remplacement des fichiers/)
+      expect(catalogueBody().confirm_import).toBe(false)
+      fireEvent.click(await screen.findByRole("checkbox", { name: /Je confirme remplacer/ }))
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+      await waitFor(() => expect(calls.filter((call) => call.method === "POST")).toHaveLength(2))
+      expect((calls.filter((call) => call.method === "POST")[1].body as { confirm_import: boolean }).confirm_import).toBe(true)
+    })
+
+    it("explains a refusal for an unconfirmed import", async () => {
+      serve((call) => {
+        if (call.method === "POST" && call.path === "/api/v1/admin/catalogue") {
+          return { status: 409, problem: true, body: { code: "import_unconfirmed", errors: [{ code: "import_unconfirmed", path: "", message: "files not importable" }] } }
+        }
+        return call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, import_problem: problem } } : undefined
+      })
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText(problem)
+      fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+      expect(await screen.findByText(/cochez la confirmation de remplacement des fichiers/)).toBeTruthy()
+    })
+
+    it("shows no warning when the import went through", async () => {
+      serve(readState)
+      render(<Admin onSignedOut={signedOut} />)
+      await screen.findByText("OmniRoute du homelab")
+      expect(screen.queryByRole("checkbox", { name: /Je confirme remplacer/ })).toBeNull()
+    })
   })
 
   it("signs the browser out when the session is gone", async () => {

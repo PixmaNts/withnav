@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ArrowClockwiseIcon, CheckIcon, CopySimpleIcon, KeyIcon, PlugsConnectedIcon, PlusIcon, TrashIcon, WarningCircleIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
@@ -30,7 +30,8 @@ function refusal(e: unknown): string {
   if (!(e instanceof EngineError)) return `Enregistrement refusé : ${describe(e)}. Rien n’a été écrit.`
   if (e.unknown) return "Réponse perdue : on ne sait pas si l’enregistrement a abouti. Relisez l’état avant de réessayer ; rien n’a été renvoyé."
   if (e.status === 409 && e.code === "settings_changed") return "Les réglages ont changé depuis votre lecture : lisez-les à nouveau avant d’enregistrer. Rien n’a été écrit."
-  if (e.code === "redirect_unconfirmed") return "Une clé est déjà enregistrée pour cette connexion et l’adresse change : cochez la confirmation avant d’enregistrer, pour consentir à ce que cette clé serve la nouvelle adresse."
+  if (e.code === "redirect_unconfirmed") return "Une clé utilisable (enregistrée ou dans une variable d’environnement) serait envoyée à une adresse ou par une variable qu’elle ne servait pas : cochez la confirmation avant d’enregistrer."
+  if (e.code === "import_unconfirmed") return "Les fichiers existants du service n’ont pas pu être importés et cet enregistrement les remplacerait : cochez la confirmation de remplacement des fichiers avant d’enregistrer."
   if (e.status === 422) {
     const details = e.fields.slice(0, 6).map((field) => `${field.path || "document"} : ${field.message}`).join(" · ")
     return `Refusé${details ? ` — ${details}` : ""}. Rien n’a été écrit.`
@@ -79,22 +80,50 @@ function modelDraftOf(model: AdminModel): ModelDraft {
   }
 }
 
-/** The document a state becomes when it is written again unchanged. */
-function catalogueOf(state: AdminState, providers: ProviderDraft[], models: ModelDraft[]): CatalogueDocument {
+/** The engine refuses a catalogue declaring more models than this (`MAX_MODELS`, assistant-core admin). */
+const MAX_MODELS = 512
+
+/** One message per row the catalogue cannot be sent with, by row index. */
+type CatalogueProblems = { providers: Record<number, string>; models: Record<number, string> }
+
+/**
+ * What stops a catalogue from being sent. A row without an identifier or sharing one with another
+ * row would otherwise be dropped or overwritten when the document is built, silently losing what the
+ * owner typed; the screen names the row instead and sends nothing.
+ */
+function catalogueProblems(providers: ProviderDraft[], models: ModelDraft[]): CatalogueProblems {
+  const problems: CatalogueProblems = { providers: {}, models: {} }
+  const providerIds = providers.map((provider) => provider.id.trim())
+  providerIds.forEach((id, index) => {
+    if (!id) problems.providers[index] = "Identifiant requis : une connexion sans identifiant ne peut pas être enregistrée."
+    else if (providerIds.indexOf(id) !== index || providerIds.lastIndexOf(id) !== index) problems.providers[index] = "Identifiant déjà utilisé par une autre connexion."
+  })
+  const aliases = models.map((model) => aliasFor(model.provider, model.model))
+  models.forEach((model, index) => {
+    if (!model.provider.trim()) problems.models[index] = "Connexion requise."
+    else if (!model.model.trim()) problems.models[index] = "Identifiant distant requis."
+    else if (aliases.indexOf(aliases[index]) !== index || aliases.lastIndexOf(aliases[index]) !== index) problems.models[index] = `Alias déjà déclaré : ${aliases[index]}.`
+  })
+  return problems
+}
+
+const hasProblems = (problems: CatalogueProblems) => Object.keys(problems.providers).length + Object.keys(problems.models).length > 0
+
+/** The document the drafts become; call it only on drafts `catalogueProblems` accepted. */
+function catalogueOf(providers: ProviderDraft[], models: ModelDraft[]): CatalogueDocument {
   const catalogue: CatalogueDocument["providers"] = {}
-  for (const draft of providers) {
-    if (!draft.id.trim()) continue
-    catalogue[draft.id.trim()] = providerOf(draft)
-  }
+  for (const draft of providers) catalogue[draft.id.trim()] = providerOf(draft)
   return {
     version: 1,
     providers: catalogue,
-    models: models.filter((model) => model.provider.trim() && model.model.trim()),
+    models: models.map((model) => ({ ...model, provider: model.provider.trim(), model: model.model.trim() })),
   }
 }
 
-function assignmentsOf(state: AdminState, agents: AdminAssignment[], layers: AdminAssignment[], defaultAgent: string): AssignmentsDocument {
+function assignmentsOf(agents: AdminAssignment[], layers: AdminAssignment[], defaultAgent: string, workflowDecision: string): AssignmentsDocument {
   const document: AssignmentsDocument = { version: 1, default_agent: defaultAgent, agents: {}, layers: {} }
+  // Omitted rather than empty: the engine then keeps the built-in decision model for new workflows.
+  if (workflowDecision) document.workflow_decision = workflowDecision
   for (const agent of agents) document.agents[agent.role] = { model: agent.model, variant: agent.variant }
   for (const layer of layers) document.layers[layer.role] = { model: layer.model, variant: layer.variant }
   return document
@@ -142,20 +171,48 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const [agents, setAgents] = useState<AdminAssignment[]>([])
   const [layers, setLayers] = useState<AdminAssignment[]>([])
   const [defaultAgent, setDefaultAgent] = useState("assistant")
+  const [workflowDecision, setWorkflowDecision] = useState("")
   const [busy, setBusy] = useState(false)
   // The owner's explicit consent to move a stored key to another address: shown by the card that
-  // needs it, sent with the save, and cleared whenever the state is read again.
+  // needs it, sent with the save, and cleared whenever the catalogue draft is read again.
   const [redirectConfirmed, setRedirectConfirmed] = useState(false)
+  // The same kind of consent to replace files the first import could not read.
+  const [importConfirmed, setImportConfirmed] = useState(false)
+  // Row problems stay hidden until a save was refused, so a freshly added empty row is not shouted at.
+  const [showProblems, setShowProblems] = useState(false)
+  // The catalogue and the assignments are two documents with two drafts. A draft is dirty once the
+  // owner edited it; saving one document (or storing a key) must never throw the other one's edits
+  // away, so a read only replaces a draft that is not dirty or that was just saved.
+  const catalogueDirty = useRef(false)
+  const assignmentsDirty = useRef(false)
 
-  const adopt = useCallback((state: AdminState) => {
+  const adopt = useCallback((state: AdminState, saved: "all" | "catalogue" | "assignments" | "none" = "all") => {
     setLoad({ status: "ready", state })
-    setProviders(state.providers.map(draftOf))
-    setModels(state.models.map(modelDraftOf))
-    setAgents(state.agents)
-    setLayers(state.layers)
-    setDefaultAgent(state.default_agent)
-    setRedirectConfirmed(false)
+    if (saved === "all" || saved === "catalogue" || !catalogueDirty.current) {
+      catalogueDirty.current = false
+      setProviders(state.providers.map(draftOf))
+      setModels(state.models.map(modelDraftOf))
+      setRedirectConfirmed(false)
+      setImportConfirmed(false)
+      setShowProblems(false)
+    }
+    if (saved === "all" || saved === "assignments" || !assignmentsDirty.current) {
+      assignmentsDirty.current = false
+      setAgents(state.agents)
+      setLayers(state.layers)
+      setDefaultAgent(state.default_agent)
+      setWorkflowDecision(state.workflow_decision ?? "")
+    }
   }, [])
+
+  const editProviders = useCallback((next: ProviderDraft[]) => { catalogueDirty.current = true; setProviders(next) }, [])
+  const editModels = useCallback((next: ModelDraft[]) => { catalogueDirty.current = true; setModels(next) }, [])
+  const editAgents = useCallback((next: AdminAssignment[]) => { assignmentsDirty.current = true; setAgents(next) }, [])
+  const editLayers = useCallback((next: AdminAssignment[]) => { assignmentsDirty.current = true; setLayers(next) }, [])
+  const editDefaultAgent = useCallback((next: string) => { assignmentsDirty.current = true; setDefaultAgent(next) }, [])
+  const editWorkflowDecision = useCallback((next: string) => { assignmentsDirty.current = true; setWorkflowDecision(next) }, [])
+  // A key was stored or forgotten: only the credentials of the state moved.
+  const adoptCredentials = useCallback((state: AdminState) => adopt(state, "none"), [adopt])
 
   const read = useCallback(async () => {
     setLoad({ status: "loading" })
@@ -178,11 +235,18 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
 
   const saveCatalogue = async () => {
     if (!state) return
+    const problems = catalogueProblems(providers, models)
+    if (hasProblems(problems)) {
+      setShowProblems(true)
+      const count = Object.keys(problems.providers).length + Object.keys(problems.models).length
+      setNote({ tone: "bad", text: `${plural(count, "ligne est à corriger", "lignes sont à corriger")} avant l’enregistrement (fournisseurs ou modèles). Rien n’a été envoyé.` })
+      return
+    }
     setBusy(true)
     setNote(null)
     try {
-      const next = await writeCatalogue(state.revision, catalogueOf(state, providers, models), redirectConfirmed)
-      adopt(next)
+      const next = await writeCatalogue(state.revision, catalogueOf(providers, models), redirectConfirmed, importConfirmed)
+      adopt(next, "catalogue")
       setNote({ tone: "ok", text: "Enregistré : les fichiers du service sont à jour, la prochaine session et le prochain run en tiennent compte." })
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
@@ -203,8 +267,8 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     setNote(null)
     try {
-      const next = await writeAssignments(state.revision, assignmentsOf(state, agents, layers, defaultAgent))
-      adopt(next)
+      const next = await writeAssignments(state.revision, assignmentsOf(agents, layers, defaultAgent, workflowDecision))
+      adopt(next, "assignments")
       setNote({ tone: "ok", text: "Affectations enregistrées : les prochaines conversations et les prochains runs les utilisent." })
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
@@ -233,6 +297,8 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   if (!state) return null
 
   const aliases = state.models.filter((model) => model.enabled && model.provider_enabled).map((model) => model.alias)
+  const decisionAliases = state.models.filter((model) => model.enabled && model.provider_enabled && model.api === "systemone").map((model) => model.alias)
+  const problems = showProblems ? catalogueProblems(providers, models) : { providers: {}, models: {} }
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-4 @3xl:p-6 @5xl:p-8" data-screen="admin">
@@ -244,6 +310,20 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         <Callout tone="warn" title="Les fichiers du service ne correspondent plus au document enregistré">
           Quelqu’un a modifié <code className="font-mono">models.json</code> ou <code className="font-mono">config.json</code> à la main. Le document enregistré fait foi :
           le prochain enregistrement remplace ce qui a été édité.
+        </Callout>
+      )}
+      {state.import_problem && (
+        <Callout tone="warn" title="Les fichiers existants du service n’ont pas pu être importés">
+          <p className="m-0 [overflow-wrap:anywhere]">{state.import_problem}</p>
+          <p className="m-0 mt-1">
+            Enregistrer le catalogue remplacerait <code className="font-mono">models.json</code> et <code className="font-mono">config.json</code> :
+            l’enregistrement est refusé tant que vous ne confirmez pas.
+          </p>
+          <label className="mt-2 flex items-center gap-2 text-sm">
+            <input type="checkbox" data-confirm-import checked={importConfirmed}
+              onChange={(event) => setImportConfirmed(event.target.checked)} />
+            Je confirme remplacer les fichiers existants par ce catalogue.
+          </label>
         </Callout>
       )}
 
@@ -258,13 +338,13 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         <TabsContent value="providers" className="flex flex-col gap-4 pt-4">
           <ProviderList
             providers={providers} models={models} busy={busy} onSignedOut={onSignedOut}
-            replace={setProviders} replaceModels={setModels} note={setNote} revision={state.revision}
-            onSaved={adopt} savedState={state} redirectConfirmed={redirectConfirmed}
-            confirmRedirect={setRedirectConfirmed}
+            replace={editProviders} replaceModels={editModels} note={setNote} revision={state.revision}
+            onSaved={adoptCredentials} savedState={state} redirectConfirmed={redirectConfirmed}
+            confirmRedirect={setRedirectConfirmed} problems={problems.providers}
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" data-action="add-provider" disabled={busy}
-              onClick={() => setProviders([...providers, { id: "", base_url: "", connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true }])}>
+              onClick={() => editProviders([...providers, { id: "", base_url: "", connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true }])}>
               <PlusIcon aria-hidden />Ajouter un fournisseur
             </Button>
             <Button size="sm" data-action="save-catalogue" disabled={busy} onClick={() => void saveCatalogue()}>
@@ -278,10 +358,10 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         </TabsContent>
 
         <TabsContent value="models" className="flex flex-col gap-4 pt-4">
-          <ModelList models={models} providers={providers} replace={setModels} />
+          <ModelList models={models} providers={providers} replace={editModels} problems={problems.models} />
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" data-action="add-model" disabled={busy || providers.length === 0}
-              onClick={() => setModels([...models, { provider: providers[0]?.id.trim() ?? "", model: "", api: "chat", supports_tools: false, enabled: true }])}>
+              onClick={() => editModels([...models, { provider: providers[0]?.id.trim() ?? "", model: "", api: "chat", supports_tools: false, enabled: true }])}>
               <PlusIcon aria-hidden />Déclarer un modèle
             </Button>
             <Button size="sm" data-action="save-models" disabled={busy} onClick={() => void saveCatalogue()}>
@@ -297,7 +377,9 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         <TabsContent value="assignments" className="flex flex-col gap-4 pt-4">
           <AssignmentList
             agents={agents} layers={layers} aliases={aliases} defaultAgent={defaultAgent}
-            replaceAgents={setAgents} replaceLayers={setLayers} replaceDefault={setDefaultAgent}
+            replaceAgents={editAgents} replaceLayers={editLayers} replaceDefault={editDefaultAgent}
+            workflowDecision={workflowDecision} workflowDecisionDefault={state.workflow_decision_default}
+            decisionAliases={decisionAliases} replaceWorkflowDecision={editWorkflowDecision}
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" data-action="save-assignments" disabled={busy} onClick={() => void saveAssignments()}>
@@ -305,9 +387,9 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
             </Button>
           </div>
           <Callout tone="muted" title="Héritage">
-            Une conversation garde le modèle qu’elle a choisi ; sinon le persona, puis le rôle, puis le rôle par défaut.
-            Un workflow garde le modèle de décision de la version approuvée : changer la couche Décision ne modifie pas les
-            workflows existants.
+            Une conversation garde le modèle qu’elle a choisi ; sinon la priorité est l’affectation du rôle, puis le modèle
+            que nomme la définition du persona, puis le rôle par défaut. Un workflow garde le modèle de décision de sa version
+            approuvée : changer le modèle de décision des workflows ne modifie que les nouvelles versions.
           </Callout>
         </TabsContent>
 
@@ -330,7 +412,19 @@ function aliasFor(provider: string, model: string) {
   return `${provider.trim()}/${model.trim()}`
 }
 
-function ProviderList({ providers, models, busy, replace, replaceModels, note, revision, onSaved, savedState, onSignedOut, redirectConfirmed, confirmRedirect }: {
+/**
+ * Whether saving `draft` could send a usable credential somewhere it was not sent: an existing
+ * connection with a credential whose address or key variable changes, or a new connection naming a
+ * variable that may be set. The engine refuses those saves without consent; the screen offers the
+ * consent where the edit is.
+ */
+function redirectsCredential(draft: ProviderDraft, saved: AdminProvider | undefined): boolean {
+  if (!saved) return Boolean(draft.api_key_env?.trim())
+  if (saved.credential === "missing") return false
+  return draft.base_url.trim() !== saved.base_url || (draft.api_key_env?.trim() || undefined) !== (saved.api_key_env || undefined)
+}
+
+function ProviderList({ providers, models, busy, replace, replaceModels, note, revision, onSaved, savedState, onSignedOut, redirectConfirmed, confirmRedirect, problems }: {
   providers: ProviderDraft[]
   models: ModelDraft[]
   busy: boolean
@@ -343,6 +437,7 @@ function ProviderList({ providers, models, busy, replace, replaceModels, note, r
   onSignedOut: () => void
   redirectConfirmed: boolean
   confirmRedirect: (next: boolean) => void
+  problems: Record<number, string>
 }) {
   if (providers.length === 0) {
     return <Callout tone="muted" title="Aucun fournisseur">Ajoutez une connexion : son URL, sa clé, puis ses modèles.</Callout>
@@ -354,14 +449,14 @@ function ProviderList({ providers, models, busy, replace, replaceModels, note, r
           key={`${provider.id}-${index}`} provider={provider} index={index} providers={providers} models={models} busy={busy}
           replace={replace} replaceModels={replaceModels} note={note} revision={revision} onSaved={onSaved}
           saved={savedState.providers.find((p) => p.id === provider.id)} onSignedOut={onSignedOut}
-          redirectConfirmed={redirectConfirmed} confirmRedirect={confirmRedirect}
+          redirectConfirmed={redirectConfirmed} confirmRedirect={confirmRedirect} problem={problems[index]}
         />
       ))}
     </div>
   )
 }
 
-function ProviderCard({ provider, index, providers, models, busy, replace, replaceModels, note, revision, onSaved, saved, onSignedOut, redirectConfirmed, confirmRedirect }: {
+function ProviderCard({ provider, index, providers, models, busy, replace, replaceModels, note, revision, onSaved, saved, onSignedOut, redirectConfirmed, confirmRedirect, problem }: {
   provider: ProviderDraft
   index: number
   providers: ProviderDraft[]
@@ -376,12 +471,17 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
   onSignedOut: () => void
   redirectConfirmed: boolean
   confirmRedirect: (next: boolean) => void
+  problem?: string
 }) {
   const [key, setKey] = useState("")
   const [storing, setStoring] = useState(false)
   const [found, setFound] = useState<AdminDiscovery | null>(null)
   const [tested, setTested] = useState<AdminConnectionTest | null>(null)
   const [probing, setProbing] = useState(false)
+  const [filter, setFilter] = useState("")
+  // The announced ids the owner ticked for import; nothing is added unless it is in here.
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [removing, setRemoving] = useState(false)
 
   const update = (patch: Partial<ProviderDraft>) => {
     const next = providers.map((entry, at) => (at === index ? { ...entry, ...patch } : entry))
@@ -436,6 +536,7 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
     try {
       setTested(await testConnection(provider.id.trim()))
       setFound(await discoverModels(provider.id.trim()))
+      setSelected(new Set())
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
         onSignedOut()
@@ -449,25 +550,48 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
     }
   }
 
-  // Importing keeps every declared model and adds the announced ones that are missing.
-  const importFound = () => {
-    if (!found) return
-    const known = new Set(models.filter((model) => model.provider === provider.id.trim()).map((model) => model.model))
-    const added: ModelDraft[] = found.models
-      .filter((model) => !known.has(model.id))
-      .map((model: AdminDiscoveredModel) => ({
-        provider: provider.id.trim(), model: model.id, api: "chat",
-        context_window: model.context_window, max_output_tokens: model.max_output_tokens,
-        supports_tools: model.supports_tools, enabled: true,
-      }))
-    if (added.length === 0) {
-      note({ tone: "ok", text: "Tous les modèles annoncés sont déjà déclarés." })
+  // An announced model is declared when the provider says so or when the draft already holds it.
+  const known = new Set(models.filter((model) => model.provider.trim() === provider.id.trim()).map((model) => model.model.trim()))
+  const isDeclared = (model: AdminDiscoveredModel) => model.declared || known.has(model.id)
+  const needle = filter.trim().toLowerCase()
+  const visible = (found?.models ?? []).filter((model) => !needle || model.id.toLowerCase().includes(needle))
+  const pickable = visible.filter((model) => !isDeclared(model))
+  // Only ids still announced and not yet declared count, so a stale tick never adds anything.
+  const chosen = (found?.models ?? []).filter((model) => selected.has(model.id) && !isDeclared(model))
+  const overCapacity = models.length + chosen.length > MAX_MODELS
+
+  const toggle = (id: string, on: boolean) => setSelected((current) => {
+    const next = new Set(current)
+    if (on) next.add(id)
+    else next.delete(id)
+    return next
+  })
+
+  // Importing keeps every declared model and adds only the announced ones the owner selected.
+  const importSelected = () => {
+    if (chosen.length === 0) return
+    if (overCapacity) {
+      note({ tone: "bad", text: `Cet ajout dépasserait la limite de ${MAX_MODELS} modèles (${models.length} déclarés, ${chosen.length} sélectionnés) : désélectionnez-en ou retirez des modèles. Rien n’a été ajouté.` })
       return
     }
+    const added: ModelDraft[] = chosen.map((model: AdminDiscoveredModel) => ({
+      provider: provider.id.trim(), model: model.id, api: "chat",
+      context_window: model.context_window, max_output_tokens: model.max_output_tokens,
+      supports_tools: model.supports_tools, enabled: true,
+    }))
     // The same array the model list renders, so the additions are visible in the other tab.
     replaceModels([...models, ...added])
+    setSelected(new Set())
     note({ tone: "ok", text: `${added.length} modèle(s) ajouté(s) au brouillon : enregistrez pour les retenir.` })
   }
+
+  const remove = () => {
+    const id = provider.id.trim()
+    replace(providers.filter((_, at) => at !== index))
+    if (id) replaceModels(models.filter((model) => model.provider.trim() !== id))
+    note({ tone: "ok", text: `${provider.label?.trim() || id || "Fournisseur"} retiré du brouillon avec ses modèles : enregistrez pour le retenir.` })
+  }
+  const declaredCount = provider.id.trim() ? models.filter((model) => model.provider.trim() === provider.id.trim()).length : 0
 
   const credential = CREDENTIAL[saved?.credential ?? "missing"] ?? CREDENTIAL.missing
 
@@ -477,6 +601,7 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
         <h3 className="m-0 font-heading text-lead font-semibold [overflow-wrap:anywhere]">{provider.label?.trim() || provider.id.trim() || "Nouveau fournisseur"}</h3>
         <Pill tone={credential.tone} data-credential={saved?.credential ?? "missing"}>{credential.label}</Pill>
       </div>
+      {problem && <p role="alert" className="m-0 text-meta text-destructive" data-problem>{problem}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Field className="min-w-40 flex-1">
           <FieldLabel htmlFor={`provider-label-${index}`}>Nom affiché</FieldLabel>
@@ -498,7 +623,7 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
       <div className="flex flex-wrap gap-2">
         <Field className="min-w-40 flex-1">
           <FieldLabel htmlFor={`provider-env-${index}`}>Variable de repli</FieldLabel>
-          <Input id={`provider-env-${index}`} value={provider.api_key_env ?? ""} placeholder="ASSISTANT_KEY"
+          <Input id={`provider-env-${index}`} data-provider-env value={provider.api_key_env ?? ""} placeholder="ASSISTANT_KEY"
             onChange={(event: { target: { value: string } }) => update({ api_key_env: event.target.value })} />
         </Field>
         <Field className="min-w-32">
@@ -542,7 +667,28 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
         <Button size="sm" variant="outline" disabled={busy || probing || !provider.id.trim()} data-action="probe" onClick={() => void probe()}>
           <PlugsConnectedIcon aria-hidden />{probing ? "Test…" : "Tester et lister les modèles"}
         </Button>
+        {!removing && (
+          <Button size="sm" variant="ghost" disabled={busy} data-action="remove-provider" onClick={() => setRemoving(true)}>
+            <TrashIcon aria-hidden />Retirer ce fournisseur
+          </Button>
+        )}
       </div>
+      {removing && (
+        <Callout tone="warn" title="Retirer ce fournisseur ?">
+          <p className="m-0">
+            Retirer {provider.label?.trim() || provider.id.trim() || "ce fournisseur"} et {declaredCount === 1 ? "son modèle" : `ses ${declaredCount} modèles`} du
+            brouillon. Rien n’est écrit tant que vous n’enregistrez pas ; un rôle qui nomme encore l’un de ces modèles fera refuser l’enregistrement.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button size="sm" variant="destructive" data-action="confirm-remove-provider" onClick={remove}>
+              <TrashIcon aria-hidden />Confirmer le retrait
+            </Button>
+            <Button size="sm" variant="outline" data-action="cancel-remove-provider" onClick={() => setRemoving(false)}>
+              Annuler le retrait
+            </Button>
+          </div>
+        </Callout>
+      )}
       {tested && (
         <p className="m-0 text-meta" data-connection-test={tested.ok ? "ok" : "failed"}>
           {tested.ok
@@ -551,30 +697,63 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
         </p>
       )}
       {found && found.models.length > 0 && (
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-2" data-section="announced-models">
           <p className="m-0 text-meta text-muted-foreground">
-            {plural(found.models.length, "modèle annoncé", "modèles annoncés")}, dont {found.models.filter((model) => model.declared).length} déjà déclaré(s).
+            {plural(found.models.length, "modèle annoncé", "modèles annoncés")}, dont {found.models.filter(isDeclared).length} déjà déclaré(s).
+            Cochez ceux à ajouter : rien n’est importé sans sélection.
           </p>
-          <div className="flex flex-wrap gap-1">
-            {found.models.slice(0, 24).map((model) => (
-              <Pill key={model.id} tone={model.declared ? "ok" : "muted"} data-announced={model.id}>{model.id}</Pill>
-            ))}
+          <div className="flex flex-wrap items-end gap-2">
+            <Field className="min-w-48 flex-1">
+              <FieldLabel htmlFor={`provider-filter-${index}`}>Filtrer les modèles annoncés</FieldLabel>
+              <Input id={`provider-filter-${index}`} type="search" value={filter} placeholder="claude, gpt, deepseek…" data-announced-filter
+                onChange={(event: { target: { value: string } }) => setFilter(event.target.value)} />
+            </Field>
+            <Button size="sm" variant="outline" disabled={pickable.length === 0} data-action="select-visible"
+              onClick={() => setSelected((current) => new Set([...current, ...pickable.map((model) => model.id)]))}>
+              Sélectionner les modèles visibles
+            </Button>
+            <Button size="sm" variant="ghost" disabled={selected.size === 0} data-action="clear-selection" onClick={() => setSelected(new Set())}>
+              Tout désélectionner
+            </Button>
           </div>
-          <Button size="sm" variant="outline" disabled={busy} data-action="import-models" onClick={importFound}>
-            <CopySimpleIcon aria-hidden />Ajouter les modèles non déclarés
-          </Button>
+          <ul className="m-0 flex max-h-64 list-none flex-col gap-0.5 overflow-y-auto rounded-md border bg-background p-2" data-announced-list>
+            {visible.length === 0 && <li className="text-meta text-muted-foreground">Aucun modèle annoncé ne correspond au filtre.</li>}
+            {visible.map((model) => (
+              <li key={model.id} data-announced={model.id} className="flex flex-wrap items-center gap-2 text-sm">
+                <label className="flex min-w-0 items-center gap-2 [overflow-wrap:anywhere]">
+                  <input type="checkbox" disabled={isDeclared(model)} checked={isDeclared(model) || selected.has(model.id)}
+                    onChange={(event) => toggle(model.id, event.target.checked)} />
+                  <span>{model.id}</span>
+                </label>
+                {isDeclared(model) && <Pill tone="ok">déclaré</Pill>}
+              </li>
+            ))}
+          </ul>
+          <p className={`m-0 text-meta ${overCapacity ? "text-destructive" : "text-muted-foreground"}`} data-import-summary>
+            {chosen.length === 0
+              ? "Aucun modèle sélectionné."
+              : `${plural(chosen.length, "modèle sélectionné", "modèles sélectionnés")} à ajouter : ${models.length + chosen.length} sur ${MAX_MODELS} modèles au total.`}
+            {overCapacity && ` La limite de ${MAX_MODELS} modèles serait dépassée.`}
+          </p>
+          <div>
+            <Button size="sm" variant="outline" disabled={busy || chosen.length === 0} data-action="import-models" onClick={importSelected}>
+              <CopySimpleIcon aria-hidden />Ajouter la sélection
+            </Button>
+          </div>
         </div>
       )}
-      {saved?.credential === "stored" && provider.base_url.trim() !== saved.base_url && (
-        <Callout tone="warn" title="L’adresse change alors qu’une clé est enregistrée">
+      {redirectsCredential(provider, saved) && (
+        <Callout tone="warn" title="Une clé utilisable serait envoyée ailleurs">
           <p className="m-0">
-            La clé déjà enregistrée servirait la nouvelle adresse. L’enregistrement sera refusé tant que vous ne
-            consentez pas explicitement à ce changement.
+            {saved
+              ? "Cette connexion a une clé utilisable (enregistrée ou dans sa variable d’environnement) et son adresse ou sa variable change : la clé servirait la nouvelle configuration."
+              : "Cette nouvelle connexion nomme une variable d’environnement : si elle est définie, sa clé serait envoyée à cette adresse."}{" "}
+            L’enregistrement sera refusé tant que vous ne consentez pas explicitement à ce changement.
           </p>
           <label className="mt-2 flex items-center gap-2 text-sm">
             <input type="checkbox" data-confirm-redirect checked={redirectConfirmed}
               onChange={(event) => confirmRedirect(event.target.checked)} />
-            Je consens à ce que la clé enregistrée serve cette nouvelle adresse.
+            Je consens à ce que cette clé serve cette connexion telle que modifiée.
           </label>
         </Callout>
       )}
@@ -591,7 +770,12 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
   )
 }
 
-function ModelList({ models, providers, replace }: { models: ModelDraft[]; providers: ProviderDraft[]; replace: (next: ModelDraft[]) => void }) {
+function ModelList({ models, providers, replace, problems }: {
+  models: ModelDraft[]
+  providers: ProviderDraft[]
+  replace: (next: ModelDraft[]) => void
+  problems: Record<number, string>
+}) {
   if (models.length === 0) return <Callout tone="muted" title="Aucun modèle">Déclarez un modèle ou importez ceux qu’une connexion annonce.</Callout>
   return (
     <div className="flex flex-col gap-2">
@@ -641,6 +825,7 @@ function ModelList({ models, providers, replace }: { models: ModelDraft[]; provi
               <Button size="sm" variant="ghost" aria-label={`Retirer ${alias}`} disabled={models.length <= 1}
                 onClick={() => replace(models.filter((_, at) => at !== index))}><TrashIcon aria-hidden /></Button>
             </div>
+            {problems[index] && <p role="alert" className="m-0 text-meta text-destructive" data-problem>{problems[index]}</p>}
             <p className="m-0 font-mono text-meta text-muted-foreground [overflow-wrap:anywhere]">
               {alias}
               {model.variants && Object.keys(model.variants).length > 0 && (
@@ -654,7 +839,7 @@ function ModelList({ models, providers, replace }: { models: ModelDraft[]; provi
   )
 }
 
-function AssignmentList({ agents, layers, aliases, defaultAgent, replaceAgents, replaceLayers, replaceDefault }: {
+function AssignmentList({ agents, layers, aliases, defaultAgent, replaceAgents, replaceLayers, replaceDefault, workflowDecision, workflowDecisionDefault, decisionAliases, replaceWorkflowDecision }: {
   agents: AdminAssignment[]
   layers: AdminAssignment[]
   aliases: string[]
@@ -662,13 +847,43 @@ function AssignmentList({ agents, layers, aliases, defaultAgent, replaceAgents, 
   replaceAgents: (next: AdminAssignment[]) => void
   replaceLayers: (next: AdminAssignment[]) => void
   replaceDefault: (next: string) => void
+  workflowDecision: string
+  workflowDecisionDefault: string
+  decisionAliases: string[]
+  replaceWorkflowDecision: (next: string) => void
 }) {
   const used = useMemo(() => new Set([...agents, ...layers].map((assignment) => assignment.model)), [agents, layers])
+  const [newRole, setNewRole] = useState("")
+  const [newModel, setNewModel] = useState("")
+  const [newVariant, setNewVariant] = useState("")
+  const [roleError, setRoleError] = useState<string | null>(null)
+
+  const addRole = () => {
+    const role = newRole.trim()
+    const model = newModel || aliases[0] || ""
+    if (!role) {
+      setRoleError("Nommez le rôle avant de l’ajouter.")
+      return
+    }
+    if (agents.some((agent) => agent.role === role)) {
+      setRoleError(`Le rôle ${role} existe déjà : modifiez son modèle dans la liste.`)
+      return
+    }
+    if (!model) {
+      setRoleError("Aucun modèle activé à affecter : déclarez-en un d’abord.")
+      return
+    }
+    replaceAgents([...agents, { role, model, variant: newVariant.trim() || undefined }])
+    setNewRole("")
+    setNewVariant("")
+    setRoleError(null)
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <section data-section="admin-layers" className="flex flex-col gap-2 rounded-xl border bg-card px-4 py-3">
         <H2>Couches</H2>
-        <p className="m-0 text-meta text-muted-foreground">La couche Décision est le modèle typé des étapes <code className="font-mono">decide</code> ; elle n’est jamais un modèle de conversation.</p>
+        <p className="m-0 text-meta text-muted-foreground">La couche Décision est le modèle typé de la décision des permissions ; elle n’est jamais un modèle de conversation. Le modèle des étapes <code className="font-mono">decide</code> des workflows se règle dans la section « Décision des workflows ».</p>
         {layers.map((layer, index) => (
           <div key={layer.role} data-layer={layer.role} className="flex flex-wrap items-end gap-2">
             <p className="m-0 min-w-36 pb-2 font-medium">{roleLabel(layer.role)}</p>
@@ -680,16 +895,21 @@ function AssignmentList({ agents, layers, aliases, defaultAgent, replaceAgents, 
                 {aliases.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
               </select>
             </Field>
+            <Button size="sm" variant="ghost" aria-label={`Retirer la couche ${roleLabel(layer.role)}`} data-action="remove-layer"
+              onClick={() => replaceLayers(layers.filter((_, at) => at !== index))}>
+              <TrashIcon aria-hidden />
+            </Button>
           </div>
         ))}
         <div className="flex flex-wrap gap-2">
           {["reflex", "instinct", "metacognition"].filter((role) => !layers.some((layer) => layer.role === role)).map((role) => (
             <Button key={role} size="sm" variant="outline"
               onClick={() => replaceLayers([...layers, { role, model: aliases[0] ?? "" }])}>
-              <PlusIcon aria-hidden />{roleLabel(role)}
+              <PlusIcon aria-hidden />Ajouter la couche {roleLabel(role)}
             </Button>
           ))}
         </div>
+        <p className="m-0 text-meta text-muted-foreground">Retirer une couche la fait revenir à l’héritage : le rôle par défaut s’applique.</p>
       </section>
 
       <section data-section="admin-agents" className="flex flex-col gap-2 rounded-xl border bg-card px-4 py-3">
@@ -709,11 +929,57 @@ function AssignmentList({ agents, layers, aliases, defaultAgent, replaceAgents, 
                 {aliases.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
               </select>
             </Field>
+            <Button size="sm" variant="ghost" aria-label={`Retirer le rôle ${roleLabel(agent.role)}`} data-action="remove-agent"
+              disabled={agent.role === defaultAgent} title={agent.role === defaultAgent ? "Le rôle par défaut ne peut pas être retiré." : undefined}
+              onClick={() => replaceAgents(agents.filter((_, at) => at !== index))}>
+              <TrashIcon aria-hidden />
+            </Button>
           </div>
         ))}
+        <div className="flex flex-wrap items-end gap-2" data-section="admin-add-agent">
+          <Field className="min-w-40">
+            <FieldLabel htmlFor="admin-new-role">Nom du nouveau rôle</FieldLabel>
+            <Input id="admin-new-role" value={newRole} placeholder="researcher"
+              onChange={(event: { target: { value: string } }) => { setNewRole(event.target.value); setRoleError(null) }} />
+          </Field>
+          <Field className="min-w-56 flex-1">
+            <FieldLabel htmlFor="admin-new-role-model">Modèle du nouveau rôle</FieldLabel>
+            <select id="admin-new-role-model" className="h-9 rounded-md border bg-background px-2 text-sm"
+              value={newModel || aliases[0] || ""} onChange={(event) => setNewModel(event.target.value)}>
+              {aliases.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
+            </select>
+          </Field>
+          <Field className="min-w-32">
+            <FieldLabel htmlFor="admin-new-role-variant">Variante du nouveau rôle (facultatif)</FieldLabel>
+            <Input id="admin-new-role-variant" value={newVariant} placeholder="high"
+              onChange={(event: { target: { value: string } }) => setNewVariant(event.target.value)} />
+          </Field>
+          <Button size="sm" variant="outline" data-action="add-agent" onClick={addRole}>
+            <PlusIcon aria-hidden />Ajouter le rôle
+          </Button>
+        </div>
+        {roleError && <p role="alert" className="m-0 text-meta text-destructive" data-problem>{roleError}</p>}
         <p className="m-0 text-meta text-muted-foreground">
           {plural(used.size, "modèle utilisé par les affectations", "modèles utilisés par les affectations")}. Les personas
           choisissent le leur dans leur définition ; leurs conversations gardent celui qu’elles ont déjà.
+        </p>
+      </section>
+
+      <section data-section="admin-workflow-decision" className="flex flex-col gap-2 rounded-xl border bg-card px-4 py-3">
+        <H2>Décision des workflows</H2>
+        <Field className="max-w-lg">
+          <FieldLabel htmlFor="admin-workflow-decision">Modèle de décision des workflows</FieldLabel>
+          <select id="admin-workflow-decision" className="h-9 rounded-md border bg-background px-2 text-sm" value={workflowDecision}
+            onChange={(event) => replaceWorkflowDecision(event.target.value)}>
+            <option value="">Par défaut ({workflowDecisionDefault})</option>
+            {workflowDecision && !decisionAliases.includes(workflowDecision) && <option value={workflowDecision}>{workflowDecision} (indisponible)</option>}
+            {decisionAliases.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
+          </select>
+        </Field>
+        <p className="m-0 text-meta text-muted-foreground">
+          S’applique aux nouvelles versions de workflow dont l’étape <code className="font-mono">decide</code> ne nomme aucun modèle ; les
+          versions approuvées gardent le leur. Indépendant de la couche Décision (<code className="font-mono">instinct</code>), qui règle les
+          permissions.
         </p>
       </section>
     </div>

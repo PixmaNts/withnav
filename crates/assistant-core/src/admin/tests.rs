@@ -162,9 +162,9 @@ fn every_shape_problem_is_named_at_its_field() {
             "/models/0/default_variant",
         ),
         (
-            patch(&base, "/models/1/default_variant", json!("high")),
+            patch(&base, "/models/2/default_variant", json!("high")),
             "unknown_default_variant",
-            "/models/1/default_variant",
+            "/models/2/default_variant",
         ),
         (
             patch(&base, "/models/0/max_output_tokens", json!(2000000)),
@@ -423,4 +423,16 @@ fn a_model_alias_is_the_gateway_then_the_verbatim_id() {
         "a connection is on unless it is switched off"
     );
     assert_eq!(provider.connect_timeout_ms, 5_000);
+}
+
+// Given a model with no declared variants, on a connection whose catalogue reports effort tiers
+// When it names a default variant
+// Then it is accepted, as the runtime accepts it: the tiers are discovered from the connection, and
+//   an import that refused it would leave a working home's files unimported
+#[test]
+fn a_default_variant_discovered_from_the_connection_is_accepted() {
+    let mut document = proxy_catalogue();
+    document["models"][1] = json!({"provider": "omniroute", "model": "combo/gpt-6-astra",
+                                   "supports_tools": true, "default_variant": "high"});
+    assert_eq!(codes(refuse(document)), vec![]);
 }

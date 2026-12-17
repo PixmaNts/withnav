@@ -19,7 +19,7 @@ use std::time::Duration;
 use assistant_api::admin::{AdminConnectionTest, CredentialState};
 use assistant_core::admin::{Assignments, CatalogFormat, Catalogue, Provider};
 use assistant_engine::ports::admin::{
-    AdminEnvironment, AnnouncedModel, Materialised, PersonaModel, StoredDocuments,
+    AdminEnvironment, AnnouncedModel, PersonaModel, StoredDocuments,
 };
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -70,6 +70,46 @@ impl HostAdmin {
             .map_err(|error| format!("the catalogue cannot be serialised: {error}"))?;
         ModelsConfig::parse(&text)
             .map_err(|error| format!("the runtime would refuse this catalogue: {error}"))
+    }
+
+    /// Where a save in progress records the files as they were before it.
+    fn journal_path(&self) -> PathBuf {
+        self.config_dir.join(".admin-save.json")
+    }
+
+    /// `config.json` with the assistant-owned keys replaced by `assignments` and every other key
+    /// kept: the bytes a save installs. A file that is not a JSON object stops the save.
+    fn settings_bytes(&self, assignments: &Value) -> Result<Vec<u8>, String> {
+        let mut document: Map<String, Value> = match std::fs::read(&self.settings_path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                format!(
+                    "{} is not a JSON object, so it cannot be edited from here: {error}",
+                    self.settings_path.display()
+                )
+            })?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Map::new(),
+            Err(error) => {
+                return Err(format!(
+                    "{} cannot be read: {error}",
+                    self.settings_path.display()
+                ));
+            }
+        };
+        let owned = assignments
+            .as_object()
+            .ok_or_else(|| "the assignments document is not an object".to_owned())?;
+        for key in OWNED_KEYS {
+            match owned.get(key) {
+                Some(value) => {
+                    document.insert(key.to_owned(), value.clone());
+                }
+                None => {
+                    document.remove(key);
+                }
+            }
+        }
+        serde_json::to_vec_pretty(&Value::Object(document))
+            .map_err(|error| format!("the assignments cannot be serialised: {error}"))
     }
 
     /// A client for `provider`, with the key the runtime would use, ready to read its catalogue.
@@ -155,50 +195,75 @@ impl AdminEnvironment for HostAdmin {
         })
     }
 
-    fn write_documents(
+    fn validate_documents(&self, catalogue: &Value, assignments: &Value) -> Result<(), String> {
+        let config = self.resolved(catalogue)?;
+        // Every persona that serves conversations, with the model its definition names, if any.
+        let named: BTreeMap<String, String> = self
+            .persona_models()
+            .into_iter()
+            .map(|persona| (persona.persona, persona.model))
+            .collect();
+        let personas: Vec<(String, Option<String>)> = self
+            .conversations
+            .keys()
+            .map(|persona| (persona.clone(), named.get(persona).cloned()))
+            .collect();
+        check_assignments(&config, assignments, &personas)
+    }
+
+    fn install_documents(
         &self,
         catalogue: &Value,
         assignments: &Value,
-    ) -> Result<(Materialised, Materialised), String> {
-        // Parsed exactly as the runtime parses it, before anything is written.
+    ) -> Result<StoredDocuments, String> {
+        // Parsed exactly as the runtime parses it, and both files prepared, before anything is
+        // written: a `config.json` that cannot be edited stops the save with `models.json` intact.
         self.resolved(catalogue)?;
         let catalogue_bytes = serde_json::to_vec_pretty(catalogue)
             .map_err(|error| format!("the catalogue cannot be serialised: {error}"))?;
-        let catalogue_outcome = write_if_changed(&self.models_path, &catalogue_bytes)?;
+        let settings_bytes = self.settings_bytes(assignments)?;
+        let previous = self.read_documents()?;
+        write_journal(&self.journal_path(), &previous)?;
+        if let Err(error) = write_if_changed(&self.models_path, &catalogue_bytes) {
+            self.settle_documents();
+            return Err(error);
+        }
+        if let Err(error) = write_if_changed(&self.settings_path, &settings_bytes) {
+            // The first file is put back before the error returns; when even that fails the
+            // journal stays, and the next start repairs both files from the database.
+            return match put_back(&self.models_path, previous.catalogue.as_deref()) {
+                Ok(()) => {
+                    self.settle_documents();
+                    Err(error)
+                }
+                Err(restore) => Err(format!("{error}; {restore}")),
+            };
+        }
+        Ok(previous)
+    }
 
-        // `config.json` keeps every key another client wrote; only the assistant's own are replaced.
-        let mut document: Map<String, Value> = match std::fs::read(&self.settings_path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
-                format!(
-                    "{} is not a JSON object, so it cannot be edited from here: {error}",
-                    self.settings_path.display()
-                )
-            })?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Map::new(),
+    fn restore_documents(&self, previous: &StoredDocuments) -> Result<(), String> {
+        put_back(&self.models_path, previous.catalogue.as_deref())?;
+        put_back(&self.settings_path, previous.assignments.as_deref())
+    }
+
+    fn settle_documents(&self) {
+        match std::fs::remove_file(self.journal_path()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(format!(
-                    "{} cannot be read: {error}",
-                    self.settings_path.display()
-                ));
-            }
-        };
-        let owned = assignments
-            .as_object()
-            .ok_or_else(|| "the assignments document is not an object".to_owned())?;
-        for key in OWNED_KEYS {
-            match owned.get(key) {
-                Some(value) => {
-                    document.insert(key.to_owned(), value.clone());
-                }
-                None => {
-                    document.remove(key);
-                }
+                tracing::warn!(%error, "the administration save journal could not be removed")
             }
         }
-        let settings_bytes = serde_json::to_vec_pretty(&Value::Object(document))
-            .map_err(|error| format!("the assignments cannot be serialised: {error}"))?;
-        let settings_outcome = write_if_changed(&self.settings_path, &settings_bytes)?;
-        Ok((catalogue_outcome, settings_outcome))
+    }
+
+    fn interrupted_save(&self) -> Option<StoredDocuments> {
+        let bytes = std::fs::read(self.journal_path()).ok()?;
+        let journal: Journal = serde_json::from_slice(&bytes).ok()?;
+        Some(StoredDocuments {
+            catalogue: journal.models,
+            assignments: journal.config,
+        })
     }
 
     fn documents_match(&self, catalogue: &Value, assignments: &Value) -> bool {
@@ -415,12 +480,12 @@ fn with_owned_keys(path: &Path, assignments: &Value) -> Value {
     Value::Object(document)
 }
 
-/// Write `bytes` to `path` when they differ, atomically and privately; `Unchanged` otherwise.
-fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<Materialised, String> {
+/// Write `bytes` to `path` when they differ, atomically and privately; nothing otherwise.
+fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Ok(existing) = std::fs::read(path)
         && existing == bytes
     {
-        return Ok(Materialised::Unchanged);
+        return Ok(());
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -428,7 +493,112 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<Materialised, String> {
     }
     crate::persona_editor::write_atomically(path, bytes)
         .map_err(|error| format!("{} cannot be written: {error}", path.display()))?;
-    Ok(Materialised::Written)
+    Ok(())
+}
+
+/// Put `path` back to `previous`: its old bytes, or no file when there was none.
+fn put_back(path: &Path, previous: Option<&[u8]>) -> Result<(), String> {
+    match previous {
+        Some(bytes) => write_if_changed(path, bytes),
+        None => match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("{} cannot be removed: {error}", path.display())),
+        },
+    }
+}
+
+/// The files as they were before a save, kept until the save is committed or rolled back. The
+/// bytes are kept exact (a file another client wrote is not necessarily what this host would
+/// write), in the private configuration directory, like the files themselves.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Journal {
+    models: Option<Vec<u8>>,
+    config: Option<Vec<u8>>,
+}
+
+fn write_journal(path: &Path, previous: &StoredDocuments) -> Result<(), String> {
+    let bytes = serde_json::to_vec(&Journal {
+        models: previous.catalogue.clone(),
+        config: previous.assignments.clone(),
+    })
+    .map_err(|error| format!("the save journal cannot be serialised: {error}"))?;
+    write_if_changed(path, &bytes)
+}
+
+/// The assignments as the session runtime would resolve them, refused when it would not: every
+/// agent role on a `chat` model with a variant it offers, every layer on the API it requires, and
+/// for every persona the default agent present in its roster with a usable model. Each persona's
+/// sessions see only its own agent and the `assistant` alias of it, so a `default_agent` naming
+/// another role leaves every persona but that one unable to open a conversation.
+fn check_assignments(
+    config: &ModelsConfig,
+    assignments: &Value,
+    personas: &[(String, Option<String>)],
+) -> Result<(), String> {
+    use withnav_harness::assignments::{AgentModel, AssignmentResolver, Layer, LayerAssignment};
+    let mut settings = withnav_harness::settings::Settings::default();
+    for key in OWNED_KEYS {
+        if let Some(value) = assignments.get(key) {
+            settings.set_dotted(key, value.clone());
+        }
+    }
+    let resolver = AssignmentResolver::new(config, &settings);
+    let mut problems = Vec::new();
+    for role in assignments
+        .get("agents")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(Map::keys)
+    {
+        match resolver.agent_model(role, None) {
+            Ok(AgentModel::Assigned(_)) | Ok(AgentModel::Unassigned) => {}
+            Ok(AgentModel::Fallback(warning)) => {
+                problems.push(format!("agents.{role}: {}", warning.reason));
+            }
+            Err(error) => problems.push(format!("agents.{role}: {error}")),
+        }
+    }
+    for layer in [Layer::Reflex, Layer::Instinct, Layer::Metacognition] {
+        if assignments
+            .pointer(&format!("/layers/{}", layer.config_key()))
+            .is_none()
+        {
+            continue;
+        }
+        match resolver.layer_assignment(layer) {
+            Ok(LayerAssignment::Enabled(_)) => {}
+            Ok(LayerAssignment::Disabled(reason)) => {
+                problems.push(format!("layers.{layer}: {reason}"));
+            }
+            Err(error) => problems.push(format!("layers.{layer}: {error}")),
+        }
+    }
+    let agent = crate::profile::AGENT;
+    let assigned = settings.agent_assignment(agent).ok().flatten().is_some();
+    for (persona, model) in personas {
+        // The runtime checks the default agent only when the session's agent has a model to run
+        // on; a persona with neither an assignment nor a model of its own is checked when it gets
+        // one.
+        if !assigned && model.is_none() {
+            continue;
+        }
+        let records = [
+            (persona.as_str(), model.as_deref(), true),
+            (agent, model.as_deref(), true),
+        ];
+        if let Err(error) = resolver.default_agent_check(&records) {
+            problems.push(format!("persona {persona}: {error}"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the session runtime would refuse these assignments: {}",
+            problems.join("; ")
+        ))
+    }
 }
 
 /// How many conversations of `path` are pinned to `alias`. The column exists in every persona

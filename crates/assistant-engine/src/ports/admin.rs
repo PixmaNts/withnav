@@ -24,15 +24,6 @@ pub struct StoredDocuments {
     pub assignments: Option<Vec<u8>>,
 }
 
-/// How the host materialises a document, for the paths it writes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Materialised {
-    /// The bytes were written.
-    Written,
-    /// They were already exactly those bytes: nothing was touched.
-    Unchanged,
-}
-
 /// One model a connection announces in its own catalogue.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AnnouncedModel {
@@ -57,16 +48,37 @@ pub trait AdminEnvironment: Send + Sync {
     /// The files as they are now, or an error naming the path that could not be read.
     fn read_documents(&self) -> Result<StoredDocuments, String>;
 
-    /// Materialise the runtime's shapes: `catalogue` as `models.json` reads it and `assignments`
-    /// as `config.json` reads it, both already materialised by the engine from the stored document.
-    /// The implementation re-parses the catalogue with the runtime's own parser before writing, so
-    /// a catalogue the runtime would refuse is never installed; the assistant-owned keys of
-    /// `config.json` are replaced and every other key of that file is kept.
-    fn write_documents(
+    /// Check the runtime's shapes (`catalogue` as `models.json` reads it, `assignments` as the
+    /// assistant-owned keys of `config.json`) with the runtime's own rules, writing nothing: the
+    /// provider crate's parser for the catalogue, and the session runtime's assignment resolver for
+    /// every agent, layer and persona's default agent. The admin document's own validation is a
+    /// subset of these rules, so a document it accepts can still leave a persona unable to open a
+    /// conversation; this is the check that prevents it.
+    fn validate_documents(&self, catalogue: &Value, assignments: &Value) -> Result<(), String>;
+
+    /// Replace both files with the materialised documents and return what they held before.
+    ///
+    /// Both byte strings are prepared before either file is replaced, and a journal holding the
+    /// previous bytes is written first, so a save interrupted between the two replacements is
+    /// repaired at the next start ([`AdminEnvironment::interrupted_save`]). When the second
+    /// replacement fails the first is put back before the error returns. The assistant-owned keys
+    /// of `config.json` are replaced and every other key of that file is kept.
+    fn install_documents(
         &self,
         catalogue: &Value,
         assignments: &Value,
-    ) -> Result<(Materialised, Materialised), String>;
+    ) -> Result<StoredDocuments, String>;
+
+    /// Put both files back to `previous` (a file that did not exist is removed again), after the
+    /// database refused the save the files were installed for.
+    fn restore_documents(&self, previous: &StoredDocuments) -> Result<(), String>;
+
+    /// The save the files were installed for is committed or rolled back: drop its journal.
+    fn settle_documents(&self);
+
+    /// The journal of a save interrupted between the file replacements and the database commit,
+    /// with the files as they were before it.
+    fn interrupted_save(&self) -> Option<StoredDocuments>;
 
     /// Whether the files still hold those exact bytes: `false` means someone edited them by hand,
     /// and the next accepted write overwrites that edit.

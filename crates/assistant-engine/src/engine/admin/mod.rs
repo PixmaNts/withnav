@@ -38,6 +38,24 @@ pub enum AdminWrite {
     Unavailable,
 }
 
+/// The consents a catalogue write carries, each for one edit the engine never makes on its own.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CatalogueConsent {
+    /// A connection with a usable credential may point at another address, or name another
+    /// environment variable: the edits that could send an existing secret somewhere else.
+    pub redirect: bool,
+    /// The runtime files a home could not import may be replaced by this document.
+    pub replace_unimported: bool,
+}
+
+impl CatalogueConsent {
+    /// Only the redirection is consented to.
+    pub const REDIRECT: Self = Self {
+        redirect: true,
+        replace_unimported: false,
+    };
+}
+
 /// What a key write came to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AdminKeyOutcome {
@@ -93,6 +111,13 @@ impl Engine {
             || environment.as_deref().is_none_or(|environment| {
                 environment.documents_match(&catalogue.materialised(), &assignments.materialised())
             });
+        let import_problem = match (&stored.catalogue, environment.as_deref()) {
+            (None, Some(environment)) => match importable(environment) {
+                Importable::Problem(problem) => Some(problem),
+                Importable::Nothing | Importable::Ready(..) => None,
+            },
+            _ => None,
+        };
         let personas = environment
             .as_deref()
             .map(|environment| environment.persona_models())
@@ -141,6 +166,10 @@ impl Engine {
             default_agent: assignments.default_agent.clone(),
             last_change,
             files_in_sync,
+            workflow_decision: None,
+            workflow_decision_default: assistant_core::definitions::DEFAULT_DECISION_MODEL
+                .to_owned(),
+            import_problem,
         })
     }
 
@@ -151,7 +180,7 @@ impl Engine {
         &self,
         expected: u64,
         document: Value,
-        confirm_redirect: bool,
+        consent: CatalogueConsent,
     ) -> Result<AdminWrite, EngineError> {
         let Some(environment) = self.admin() else {
             return Ok(AdminWrite::Unavailable);
@@ -203,8 +232,23 @@ impl Engine {
         if !removed.is_empty() {
             return Ok(AdminWrite::Refused(removed));
         }
+        // A home whose files could not be imported holds a configuration the screen never showed:
+        // replacing it is the owner's decision, made knowing the reason.
+        if stored.catalogue.is_none()
+            && !consent.replace_unimported
+            && let Importable::Problem(problem) = importable(environment.as_ref())
+        {
+            return Ok(AdminWrite::Refused(vec![diagnostic(
+                "import_unconfirmed",
+                "",
+                format!(
+                    "the existing model files could not be imported ({problem}); confirm that this \
+                     catalogue may replace them"
+                ),
+            )]));
+        }
         let redirected = redirected_providers(&stored_catalogue, &catalogue, environment.as_ref());
-        if !redirected.is_empty() && !confirm_redirect {
+        if !redirected.is_empty() && !consent.redirect {
             return Ok(AdminWrite::Refused(
                 redirected
                     .into_iter()
@@ -213,7 +257,8 @@ impl Engine {
                             "redirect_unconfirmed",
                             &format!("/providers/{provider}/base_url"),
                             format!(
-                                "a key is already stored for {provider} at another address;                                  confirm that this connection may point at the new one"
+                                "a key is already stored for {provider} at another address; \
+                                 confirm that this connection may point at the new one"
                             ),
                         )
                     })
@@ -272,46 +317,15 @@ impl Engine {
         let Some(environment) = self.admin() else {
             return Ok(ImportOutcome::Unavailable);
         };
+        self.recover_interrupted_save(environment.as_ref())?;
         let stored = self.store.read_admin()?;
         if stored.catalogue.is_some() {
             return Ok(ImportOutcome::AlreadyHeld);
         }
-        let documents = environment.read_documents().unwrap_or_default();
-        // The files are in the runtime's shape, not the document's: they are converted first, so a
-        // home configured by hand keeps every connection and every alias it already had.
-        let catalogue = documents
-            .catalogue
-            .as_deref()
-            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .and_then(|document| match Catalogue::from_runtime_file(document) {
-                Checked::Ok(catalogue) if catalogue.validate().is_empty() => Some(catalogue),
-                _ => None,
-            });
-        let Some(catalogue) = catalogue else {
-            // Nothing usable to import: the screen starts from an empty document the owner fills,
-            // and the files are left exactly as they are.
-            return Ok(ImportOutcome::NothingToImport);
-        };
-        // A file that holds roles must convert, or the import stops: adopting an empty document in
-        // its place would silently overwrite every role the owner had assigned.
-        let assignments = match documents.assignments.as_deref() {
-            None => Assignments::default(),
-            Some(bytes) => {
-                let converted = serde_json::from_slice::<Value>(bytes)
-                    .ok()
-                    .and_then(|document| match Assignments::from_runtime_file(document) {
-                        Checked::Ok(assignments)
-                            if assignments.validate_against(&catalogue).is_empty() =>
-                        {
-                            Some(assignments)
-                        }
-                        _ => None,
-                    });
-                match converted {
-                    Some(assignments) => assignments,
-                    None => return Ok(ImportOutcome::NothingToImport),
-                }
-            }
+        let (catalogue, assignments) = match importable(environment.as_ref()) {
+            Importable::Nothing => return Ok(ImportOutcome::NothingToImport),
+            Importable::Problem(problem) => return Ok(ImportOutcome::NotImportable(problem)),
+            Importable::Ready(catalogue, assignments) => (catalogue, assignments),
         };
         match self
             .commit(
@@ -325,7 +339,13 @@ impl Engine {
         {
             AdminWrite::Applied(state) => Ok(ImportOutcome::Imported(state.revision)),
             AdminWrite::Stale(_) => Ok(ImportOutcome::AlreadyHeld),
-            AdminWrite::Refused(_) => Ok(ImportOutcome::NothingToImport),
+            AdminWrite::Refused(errors) => Ok(ImportOutcome::NotImportable(
+                errors
+                    .into_iter()
+                    .map(|error| error.message)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            )),
             AdminWrite::Unavailable => Ok(ImportOutcome::Unavailable),
         }
     }
@@ -506,8 +526,13 @@ impl Engine {
         })
     }
 
-    /// Commit one accepted pair: materialise, then store. The files are written before the
-    /// revision advances, so a failed write leaves the stored document exactly as it was.
+    /// Commit one accepted pair: check it with the runtime's rules, install the files, then store.
+    ///
+    /// The whole save runs under one lock, so two saves never interleave between the files and the
+    /// database. The files are installed before the revision advances, and put back whenever the
+    /// database does not take the documents (a lost revision, a refusal, a store error), so the
+    /// files never hold a configuration the database did not accept. A crash between the two is
+    /// repaired at the next start from the journal the host keeps for that window.
     async fn commit(
         &self,
         expected: u64,
@@ -516,10 +541,21 @@ impl Engine {
         environment: &dyn AdminEnvironment,
         seed: bool,
     ) -> Result<AdminWrite, EngineError> {
+        let _save = self.admin_saves.lock().await;
         let catalogue_document = serde_json::to_value(&catalogue)
             .map_err(|error| EngineError::Store(error.to_string()))?;
         let assignments_document = serde_json::to_value(&assignments)
             .map_err(|error| EngineError::Store(error.to_string()))?;
+        let materialised = (catalogue.materialised(), assignments.materialised());
+        // Checked even when the files already say the same thing: matching files prove only that
+        // the two shapes agree, not that the runtime can run on them.
+        if let Err(error) = environment.validate_documents(&materialised.0, &materialised.1) {
+            return Ok(AdminWrite::Refused(vec![diagnostic(
+                "runtime_refused",
+                "",
+                error,
+            )]));
+        }
         // A revision that moved is refused before anything is materialised: a stale screen must not
         // leave the files holding a document the database never accepted.
         if self.store.read_admin()?.revision != expected {
@@ -527,14 +563,14 @@ impl Engine {
         }
         // The files are only rewritten when they say something else: adopting a home that is
         // already exactly as the document describes it must not touch them.
-        if !environment.documents_match(&catalogue.materialised(), &assignments.materialised()) {
-            match environment
-                .write_documents(&catalogue.materialised(), &assignments.materialised())
-            {
-                Ok((_, _)) => {}
+        let previous = if environment.documents_match(&materialised.0, &materialised.1) {
+            None
+        } else {
+            match environment.install_documents(&materialised.0, &materialised.1) {
+                Ok(previous) => Some(previous),
                 Err(error) => return Ok(AdminWrite::Refused(vec![diagnostic("files", "", error)])),
             }
-        }
+        };
         let mut documents = BTreeMap::new();
         documents.insert(CATALOGUE_KEY, catalogue_document);
         documents.insert(ASSIGNMENTS_KEY, assignments_document);
@@ -542,15 +578,21 @@ impl Engine {
         let outcome = self
             .store
             .write_admin(expected, documents, "owner".into(), now, seed)
-            .await?;
-        match outcome {
+            .await;
+        if !matches!(outcome, Ok(WriteResult::Applied(_)))
+            && let Some(previous) = &previous
+            && let Err(error) = environment.restore_documents(previous)
+        {
+            // The journal stays: the next start puts the files back to what the database holds.
+            tracing::error!(%error, "an administrative save was not stored and its files could not be put back");
+            return Err(EngineError::Store(error));
+        }
+        if previous.is_some() {
+            environment.settle_documents();
+        }
+        match outcome? {
             WriteResult::Applied(_) => Ok(AdminWrite::Applied(Box::new(self.admin_state()?))),
-            WriteResult::Stale => {
-                // A concurrent write won between the check and the commit: put the files back to
-                // what the database holds, so the two never disagree.
-                self.rematerialise(environment)?;
-                Ok(AdminWrite::Stale(Box::new(self.admin_state()?)))
-            }
+            WriteResult::Stale => Ok(AdminWrite::Stale(Box::new(self.admin_state()?))),
             WriteResult::Invalid => Ok(AdminWrite::Refused(vec![diagnostic(
                 "admin_invalid",
                 "",
@@ -561,30 +603,39 @@ impl Engine {
 }
 
 impl Engine {
-    /// Rewrite the runtime's files from the stored documents, after a write lost its revision.
+    /// Repair the files after a save that was interrupted between their installation and the
+    /// database commit: the database decides. When it holds a document the files are rewritten
+    /// from it (the interrupted save is in it or not, and either way the files now agree); when it
+    /// holds none (an interrupted first import) the files go back to what they were before.
     ///
     /// Only from documents that read back whole: writing a stand-in for a stored document that no
-    /// longer parses would replace the owner's configuration with nothing, which is worse than the
-    /// divergence the screen already reports. When that happens the files are left as they are and
-    /// the next accepted write repairs them.
-    fn rematerialise(&self, environment: &dyn AdminEnvironment) -> Result<(), EngineError> {
+    /// longer parses would replace the owner's configuration with nothing. In that case the files
+    /// are put back to their previous bytes instead, and the screen reports what it cannot read.
+    fn recover_interrupted_save(
+        &self,
+        environment: &dyn AdminEnvironment,
+    ) -> Result<(), EngineError> {
+        let Some(previous) = environment.interrupted_save() else {
+            return Ok(());
+        };
         let stored = self.store.read_admin()?;
-        let Some(catalogue) = stored
+        let documents = stored
             .catalogue
             .and_then(|document| Catalogue::check(document).accepted())
-        else {
-            return Ok(());
+            .zip(
+                stored
+                    .assignments
+                    .and_then(|document| Assignments::check(document).accepted()),
+            );
+        let repaired = match documents {
+            Some((catalogue, assignments)) => environment
+                .install_documents(&catalogue.materialised(), &assignments.materialised())
+                .map(|_| ()),
+            None => environment.restore_documents(&previous),
         };
-        let Some(assignments) = stored
-            .assignments
-            .and_then(|document| Assignments::check(document).accepted())
-        else {
-            return Ok(());
-        };
-        environment
-            .write_documents(&catalogue.materialised(), &assignments.materialised())
-            .map(|_| ())
-            .map_err(EngineError::Store)
+        repaired.map_err(EngineError::Store)?;
+        environment.settle_documents();
+        Ok(())
     }
 }
 
@@ -626,7 +677,8 @@ fn removed_aliases(
                 "model_in_use",
                 &format!("/models/{alias}"),
                 format!(
-                    "workflow {workflow} names {alias} as its decision model: propose a new version                      on another model first"
+                    "workflow {workflow} names {alias} as its decision model: propose a new version \
+                     on another model first"
                 ),
             ));
         }
@@ -663,9 +715,83 @@ pub enum ImportOutcome {
     Imported(u64),
     /// A catalogue document is already stored: nothing to do.
     AlreadyHeld,
-    /// No usable catalogue on disk: the screen starts empty and the files are untouched.
+    /// No catalogue on disk: the screen starts empty and the files are untouched.
     NothingToImport,
+    /// The files exist but cannot be adopted as they are: the message says why. They are left
+    /// untouched, the screen shows the message, and a save that would replace them needs the
+    /// owner's confirmation.
+    NotImportable(String),
     Unavailable,
+}
+
+/// What the runtime files of a home that holds no document yet come to.
+enum Importable {
+    /// No `models.json`.
+    Nothing,
+    /// Both files convert and pass the runtime's own checks.
+    Ready(Catalogue, Assignments),
+    /// The files are there but would not survive a conversion: why, for the operator.
+    Problem(String),
+}
+
+/// Convert the runtime files to documents. The files are in the runtime's shape, not the
+/// document's: converted first, so a home configured by hand keeps every connection and alias it
+/// already had. A file that holds roles must convert too, or the import stops: adopting an empty
+/// document in its place would silently overwrite every role the owner had assigned.
+fn importable(environment: &dyn AdminEnvironment) -> Importable {
+    let documents = match environment.read_documents() {
+        Ok(documents) => documents,
+        Err(error) => return Importable::Problem(error),
+    };
+    let Some(bytes) = documents.catalogue else {
+        return Importable::Nothing;
+    };
+    let messages = |errors: Vec<assistant_api::web::Diagnostic>| {
+        errors
+            .into_iter()
+            .map(|error| {
+                format!("{} {}", error.path, error.message)
+                    .trim()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let catalogue = match serde_json::from_slice::<Value>(&bytes) {
+        Err(error) => return Importable::Problem(format!("models.json is not JSON: {error}")),
+        Ok(document) => match Catalogue::from_runtime_file(document) {
+            Checked::Invalid(errors) => {
+                return Importable::Problem(format!("models.json: {}", messages(errors)));
+            }
+            Checked::Ok(catalogue) => catalogue,
+        },
+    };
+    let errors = catalogue.validate();
+    if !errors.is_empty() {
+        return Importable::Problem(format!("models.json: {}", messages(errors)));
+    }
+    let assignments = match documents.assignments {
+        None => Assignments::default(),
+        Some(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Err(error) => return Importable::Problem(format!("config.json is not JSON: {error}")),
+            Ok(document) => match Assignments::from_runtime_file(document) {
+                Checked::Invalid(errors) => {
+                    return Importable::Problem(format!("config.json: {}", messages(errors)));
+                }
+                Checked::Ok(assignments) => assignments,
+            },
+        },
+    };
+    let errors = assignments.validate_against(&catalogue);
+    if !errors.is_empty() {
+        return Importable::Problem(format!("config.json: {}", messages(errors)));
+    }
+    if let Err(error) =
+        environment.validate_documents(&catalogue.materialised(), &assignments.materialised())
+    {
+        return Importable::Problem(error);
+    }
+    Importable::Ready(catalogue, assignments)
 }
 
 /// The aliases each role, persona and workflow names, for the `used_by` list of a model.

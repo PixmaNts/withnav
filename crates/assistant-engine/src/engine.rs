@@ -43,7 +43,7 @@ mod timers;
 mod webhook;
 mod workflows;
 
-pub use admin::{AdminKeyOutcome, AdminWrite, ImportOutcome};
+pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ImportOutcome};
 pub use definitions::{
     ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Proposal, UNKNOWN_VERSION,
 };
@@ -136,6 +136,10 @@ pub struct Engine {
     /// The host's administration environment ([`Engine::set_admin_environment`]): the files to
     /// materialise, the credential store, the personas' model choices. None until it gives one.
     admin: Arc<RwLock<Option<Arc<dyn crate::ports::admin::AdminEnvironment>>>>,
+    /// Held across one administrative save, from its file installation to its database commit:
+    /// two saves interleaving there would leave the files holding the loser's documents while the
+    /// database holds the winner's.
+    admin_saves: Arc<tokio::sync::Mutex<()>>,
     /// The host's N1 transform worker ([`Engine::set_transform_runner`]); none until the host
     /// gives one, so a workflow with a `transform` step is refused until then.
     transforms: Arc<RwLock<Option<Arc<dyn crate::ports::transform::TransformRunner>>>>,
@@ -203,6 +207,7 @@ impl Engine {
             agents: Arc::new(RwLock::new(None)),
             models: Arc::new(RwLock::new(None)),
             admin: Arc::new(RwLock::new(None)),
+            admin_saves: Arc::new(tokio::sync::Mutex::new(())),
             transforms: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
             crons: Arc::new(tokio::sync::Notify::new()),

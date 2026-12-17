@@ -21,6 +21,11 @@ fn engine() -> (tempfile::TempDir, Engine, Arc<ScriptedAdmin>) {
     (dir, engine, admin)
 }
 
+/// A second home, for a test whose first one is bound to the name `engine`.
+fn another_home() -> (tempfile::TempDir, Engine, Arc<ScriptedAdmin>) {
+    engine()
+}
+
 fn catalogue() -> serde_json::Value {
     json!({
         "version": 1,
@@ -68,10 +73,16 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
             default_agent: "assistant".into(),
             last_change: None,
             files_in_sync: true,
+            workflow_decision: None,
+            workflow_decision_default: assistant_core::definitions::DEFAULT_DECISION_MODEL.into(),
+            import_problem: None,
         }
     );
 
-    let outcome = engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    let outcome = engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
     let AdminWrite::Applied(state) = outcome else {
         panic!("refused: {outcome:?}");
     };
@@ -158,7 +169,10 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
 #[tokio::test]
 async fn a_write_that_would_break_a_role_is_refused_before_storing() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
     let AdminWrite::Applied(state) = engine.write_assignments(1, assignments()).await.unwrap()
     else {
         panic!("refused");
@@ -195,7 +209,10 @@ async fn a_write_that_would_break_a_role_is_refused_before_storing() {
         "providers": {},
         "models": []
     });
-    let AdminWrite::Refused(errors) = engine.write_catalogue(2, without, false).await.unwrap()
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(2, without, CatalogueConsent::default())
+        .await
+        .unwrap()
     else {
         panic!("accepted a catalogue that orphans the roles");
     };
@@ -215,9 +232,15 @@ async fn a_write_that_would_break_a_role_is_refused_before_storing() {
 #[tokio::test]
 async fn a_stale_revision_writes_nothing_and_returns_the_fresh_state() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
     let before = engine.admin_state().unwrap().revision;
-    let AdminWrite::Stale(state) = engine.write_catalogue(0, catalogue(), false).await.unwrap()
+    let AdminWrite::Stale(state) = engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap()
     else {
         panic!("a stale revision was accepted");
     };
@@ -306,7 +329,7 @@ async fn the_import_keeps_the_roles_a_hand_written_file_states() {
 
 // Given a home whose config.json holds a role the catalogue cannot satisfy
 // When the first import runs
-// Then it adopts nothing rather than replacing those roles with an empty document
+// Then it adopts nothing rather than replacing those roles with an empty document, and says why
 #[tokio::test]
 async fn an_import_never_replaces_unreadable_roles_with_none() {
     let (_dir, engine, admin) = engine();
@@ -323,7 +346,11 @@ async fn an_import_never_replaces_unreadable_roles_with_none() {
     );
     assert_eq!(
         engine.import_admin_documents().await.unwrap(),
-        ImportOutcome::NothingToImport
+        ImportOutcome::NotImportable(
+            "config.json: /agents/assistant/model no enabled model elsewhere/absent; declare it \
+             in the catalogue first"
+                .into()
+        )
     );
     assert_eq!(engine.admin_state().unwrap().revision, 0);
     assert_eq!(admin.writes().count, 0);
@@ -331,20 +358,128 @@ async fn an_import_never_replaces_unreadable_roles_with_none() {
 
 // Given a home whose files hold something the runtime would refuse
 // When the first import runs
-// Then nothing is stored, and the files are left exactly as they are
+// Then nothing is stored, the files are left exactly as they are, the screen shows why, and a
+//   catalogue save replaces them only with the owner's confirmation
 #[tokio::test]
 async fn an_unusable_file_is_not_imported() {
     let (_dir, engine, admin) = engine();
-    admin.with_documents(
-        Some(b"{\"providers\":{\"p\":{\"base_url\":\"ftp://x\"}}}".to_vec()),
-        None,
-    );
+    let held = b"{\"providers\":{\"p\":{\"base_url\":\"ftp://x\"}}}".to_vec();
+    admin.with_documents(Some(held.clone()), None);
+    let ImportOutcome::NotImportable(problem) = engine.import_admin_documents().await.unwrap()
+    else {
+        panic!("imported an unusable file");
+    };
+    assert!(problem.starts_with("models.json: "), "{problem}");
+    let state = engine.admin_state().unwrap();
+    assert_eq!(state.revision, 0);
+    assert_eq!(state.import_problem.as_deref(), Some(problem.as_str()));
+    assert_eq!(admin.writes().count, 0);
+
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap()
+    else {
+        panic!("replaced files it could not import without confirmation");
+    };
+    assert_eq!(errors[0].code, "import_unconfirmed");
+    assert_eq!(admin.documents().catalogue, Some(held));
+
+    let confirmed = CatalogueConsent {
+        replace_unimported: true,
+        ..CatalogueConsent::default()
+    };
+    let outcome = engine
+        .write_catalogue(0, catalogue(), confirmed)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, AdminWrite::Applied(_)), "{outcome:?}");
+    assert_eq!(engine.admin_state().unwrap().import_problem, None);
+}
+
+// Given a save whose files were installed
+// When the runtime's own checks refuse it, or the database does not take it
+// Then nothing is stored and the files are back to their previous bytes, journal settled
+#[tokio::test]
+async fn a_save_the_database_does_not_take_puts_the_files_back() {
+    let (_dir, engine, admin) = engine();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
+    let before = admin.documents();
+
+    // Refused by the runtime's checks: nothing installed at all.
+    admin.refusing_validation("the runtime would refuse this catalogue: bad");
+    let AdminWrite::Refused(errors) = engine.write_assignments(1, assignments()).await.unwrap()
+    else {
+        panic!("stored what the runtime refuses");
+    };
+    assert_eq!(errors[0].code, "runtime_refused");
+    assert_eq!(admin.documents(), before);
+    assert_eq!(engine.admin_state().unwrap().revision, 1);
+
+    // Lost its revision to another writer between the files and the commit: put back.
+    let (scratch, racing, admin) = another_home();
+    racing
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
+    let before = admin.documents();
+    let database = scratch.path().join("engine.db");
+    admin.on_install(move || {
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute(
+                "UPDATE settings_revision SET revision=revision+1 WHERE singleton=1",
+                [],
+            )
+            .unwrap();
+    });
+    let outcome = racing.write_assignments(1, assignments()).await.unwrap();
+    assert!(matches!(outcome, AdminWrite::Stale(_)), "{outcome:?}");
+    assert_eq!(admin.documents(), before);
+    assert_eq!(admin.restores(), 1);
+    assert_eq!(admin.journal(), None);
+}
+
+// Given a save interrupted after installing its files
+// When the host starts again and the import runs
+// Then the files are rewritten from what the database holds and the journal is settled; a first
+//   import interrupted the same way puts the previous files back
+#[tokio::test]
+async fn an_interrupted_save_is_repaired_from_the_database_at_start() {
+    let (_dir, engine, admin) = engine();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
+    let committed = admin.documents();
+    // The files now hold a save that never reached the database.
+    admin.with_documents(Some(b"{\"half\":true}".to_vec()), None);
+    admin.with_interrupted_save(committed.clone());
     assert_eq!(
         engine.import_admin_documents().await.unwrap(),
-        ImportOutcome::NothingToImport
+        ImportOutcome::AlreadyHeld
     );
-    assert_eq!(engine.admin_state().unwrap().revision, 0);
-    assert_eq!(admin.writes().count, 0);
+    let catalogue_now: serde_json::Value =
+        serde_json::from_slice(admin.documents().catalogue.as_deref().unwrap()).unwrap();
+    let catalogue_then: serde_json::Value =
+        serde_json::from_slice(committed.catalogue.as_deref().unwrap()).unwrap();
+    assert_eq!(catalogue_now, catalogue_then);
+    assert_eq!(admin.journal(), None);
+
+    let (_fresh_dir, fresh, admin) = another_home();
+    let previous = crate::ports::admin::StoredDocuments {
+        catalogue: Some(b"{\"previous\":true}".to_vec()),
+        assignments: None,
+    };
+    admin.with_documents(Some(b"{\"half\":true}".to_vec()), None);
+    admin.with_interrupted_save(previous.clone());
+    fresh.import_admin_documents().await.unwrap();
+    assert_eq!(admin.documents(), previous);
+    assert_eq!(admin.restores(), 1);
+    assert_eq!(admin.journal(), None);
 }
 
 // Given a stored catalogue with one connection
@@ -353,7 +488,10 @@ async fn an_unusable_file_is_not_imported() {
 #[tokio::test]
 async fn a_key_is_stored_once_and_never_read_back() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
     let AdminKeyOutcome::Stored {
         credential,
         replaced,
@@ -405,7 +543,10 @@ async fn a_key_is_stored_once_and_never_read_back() {
 #[tokio::test]
 async fn a_stored_key_is_never_redirected_by_an_edit_alone() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
     let stored = engine.store_admin_key("omniroute", "sk-value").unwrap();
     assert!(
         matches!(stored, AdminKeyOutcome::Stored { .. }),
@@ -415,7 +556,7 @@ async fn a_stored_key_is_never_redirected_by_an_edit_alone() {
     let mut moved = catalogue();
     moved["providers"]["omniroute"]["base_url"] = json!("https://elsewhere.example/v1");
     let AdminWrite::Refused(errors) = engine
-        .write_catalogue(current.revision, moved.clone(), false)
+        .write_catalogue(current.revision, moved.clone(), CatalogueConsent::default())
         .await
         .unwrap()
     else {
@@ -440,7 +581,7 @@ async fn a_stored_key_is_never_redirected_by_an_edit_alone() {
 
     // The same write, confirmed, is accepted.
     let AdminWrite::Applied(state) = engine
-        .write_catalogue(current.revision, moved, true)
+        .write_catalogue(current.revision, moved, CatalogueConsent::REDIRECT)
         .await
         .unwrap()
     else {
@@ -463,7 +604,10 @@ async fn a_stored_key_is_never_redirected_by_an_edit_alone() {
 #[tokio::test]
 async fn discovery_and_a_connection_test_report_without_storing() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
     engine.store_admin_key("omniroute", "sk-value").unwrap();
     admin.announcing(
         "omniroute",
@@ -514,7 +658,10 @@ async fn discovery_and_a_connection_test_report_without_storing() {
 #[tokio::test]
 async fn the_usage_of_a_model_names_every_consumer() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
     engine.write_assignments(1, assignments()).await.unwrap();
     admin.with_persona_model("budget", "omniroute/combo/claude-opus-5-5");
     admin.with_conversations("omniroute/combo/claude-opus-5-5", 3);
@@ -544,7 +691,10 @@ async fn the_usage_of_a_model_names_every_consumer() {
 #[tokio::test]
 async fn a_broken_stored_catalogue_is_never_merged_into_a_write() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
     engine
         .store
         .write_admin(
@@ -561,7 +711,7 @@ async fn a_broken_stored_catalogue_is_never_merged_into_a_write() {
         .unwrap();
     let revision = engine.admin_state().unwrap().revision;
     let AdminWrite::Refused(errors) = engine
-        .write_catalogue(revision, catalogue(), false)
+        .write_catalogue(revision, catalogue(), CatalogueConsent::default())
         .await
         .unwrap()
     else {
@@ -592,7 +742,10 @@ async fn a_broken_stored_catalogue_is_never_merged_into_a_write() {
 #[tokio::test]
 async fn a_model_a_persona_or_a_workflow_runs_on_cannot_be_removed() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
     admin.with_persona_model("budget", "omniroute/combo/claude-opus-5-5");
     engine
         .store
@@ -612,7 +765,7 @@ async fn a_model_a_persona_or_a_workflow_runs_on_cannot_be_removed() {
         "models": [{"provider": "omniroute", "model": "openrouter/typesafe/jev-1.14", "api": "systemone"}]
     });
     let AdminWrite::Refused(errors) = engine
-        .write_catalogue(revision, without_opus, false)
+        .write_catalogue(revision, without_opus, CatalogueConsent::default())
         .await
         .unwrap()
     else {
@@ -631,7 +784,7 @@ async fn a_model_a_persona_or_a_workflow_runs_on_cannot_be_removed() {
         "models": [{"provider": "omniroute", "model": "combo/claude-opus-5-5"}]
     });
     let AdminWrite::Refused(errors) = engine
-        .write_catalogue(revision, without_decision, false)
+        .write_catalogue(revision, without_decision, CatalogueConsent::default())
         .await
         .unwrap()
     else {
@@ -653,7 +806,7 @@ async fn a_model_a_persona_or_a_workflow_runs_on_cannot_be_removed() {
         .unwrap()
         .push(json!({"provider": "omniroute", "model": "combo/new-model"}));
     let AdminWrite::Applied(state) = engine
-        .write_catalogue(revision, with_extra, false)
+        .write_catalogue(revision, with_extra, CatalogueConsent::default())
         .await
         .unwrap()
     else {
@@ -673,7 +826,10 @@ async fn a_model_a_persona_or_a_workflow_runs_on_cannot_be_removed() {
 #[tokio::test]
 async fn a_lost_revision_never_overwrites_the_files_with_an_unreadable_document() {
     let (_dir, engine, admin) = engine();
-    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
     let writes_before = admin.writes().count;
     engine
         .store
@@ -690,7 +846,7 @@ async fn a_lost_revision_never_overwrites_the_files_with_an_unreadable_document(
     // that follows must not write a stand-in either.
     let revision = engine.admin_state().unwrap().revision;
     let _ = engine
-        .write_catalogue(revision, catalogue(), false)
+        .write_catalogue(revision, catalogue(), CatalogueConsent::default())
         .await
         .unwrap();
     assert_eq!(
@@ -718,7 +874,7 @@ async fn a_save_from_the_screen_keeps_headers_it_could_not_show() {
         "models": [{"provider": "omniroute", "model": "combo/claude-opus-5-5"}]
     });
     let AdminWrite::Applied(state) = engine
-        .write_catalogue(0, with_headers, false)
+        .write_catalogue(0, with_headers, CatalogueConsent::default())
         .await
         .unwrap()
     else {
@@ -738,7 +894,7 @@ async fn a_save_from_the_screen_keeps_headers_it_could_not_show() {
         "models": [{"provider": "omniroute", "model": "combo/claude-opus-5-5"}]
     });
     let AdminWrite::Applied(state) = engine
-        .write_catalogue(state.revision, from_screen, false)
+        .write_catalogue(state.revision, from_screen, CatalogueConsent::default())
         .await
         .unwrap()
     else {
@@ -782,7 +938,10 @@ async fn a_save_keeps_the_model_fields_the_screen_does_not_edit() {
             "reasoning_history": "omit"
         }]
     });
-    let AdminWrite::Applied(state) = engine.write_catalogue(0, with_fields, false).await.unwrap()
+    let AdminWrite::Applied(state) = engine
+        .write_catalogue(0, with_fields, CatalogueConsent::default())
+        .await
+        .unwrap()
     else {
         panic!("refused");
     };
@@ -809,7 +968,7 @@ async fn a_save_keeps_the_model_fields_the_screen_does_not_edit() {
         }]
     });
     let AdminWrite::Applied(state) = engine
-        .write_catalogue(state.revision, from_screen, false)
+        .write_catalogue(state.revision, from_screen, CatalogueConsent::default())
         .await
         .unwrap()
     else {
@@ -835,7 +994,10 @@ async fn a_save_keeps_the_model_fields_the_screen_does_not_edit() {
 async fn a_failed_materialisation_stores_nothing() {
     let (_dir, engine, admin) = engine();
     admin.refusing_writes("/nowhere/models.json cannot be written: permission denied");
-    let AdminWrite::Refused(errors) = engine.write_catalogue(0, catalogue(), false).await.unwrap()
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap()
     else {
         panic!("stored a document whose files could not be written");
     };
@@ -851,7 +1013,10 @@ async fn without_an_environment_administration_is_unavailable() {
     let dir = tempfile::tempdir().unwrap();
     let engine = Engine::open(dir.path().join("engine.db")).unwrap();
     assert_eq!(
-        engine.write_catalogue(0, catalogue(), false).await.unwrap(),
+        engine
+            .write_catalogue(0, catalogue(), CatalogueConsent::default())
+            .await
+            .unwrap(),
         AdminWrite::Unavailable
     );
     assert_eq!(
@@ -866,7 +1031,10 @@ async fn without_an_environment_administration_is_unavailable() {
 #[tokio::test]
 async fn every_write_is_audited_under_its_own_keys() {
     let (_dir, engine, _admin) = engine();
-    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
     let change = engine.admin_state().unwrap().last_change.unwrap();
     assert_eq!(change.revision, 1);
     assert_eq!(change.actor, "owner");

@@ -123,6 +123,17 @@ pub struct AdminState {
     /// Whether the materialised files still match the stored document. `false` means someone
     /// edited `models.json` or `config.json` by hand, and the next write overwrites that edit.
     pub files_in_sync: bool,
+    /// The model a new workflow version's `decide` step runs on when it names none; absent means
+    /// [`AdminState::workflow_decision_default`]. Independent of the permission layer `instinct`.
+    #[serde(default)]
+    pub workflow_decision: Option<String>,
+    /// The built-in decision model used while `workflow_decision` is unset.
+    #[serde(default)]
+    pub workflow_decision_default: String,
+    /// Why the runtime files of a home that holds no document yet could not be imported. Those
+    /// files are left as they are, and a catalogue save replacing them needs `confirm_import`.
+    #[serde(default)]
+    pub import_problem: Option<String>,
 }
 
 /// The last accepted administrative write.
@@ -188,6 +199,11 @@ pub struct AdminCatalogueRequest {
     /// it, such a change is refused: a stored secret is never redirected by an edit alone.
     #[serde(default)]
     pub confirm_redirect: bool,
+    /// Confirms that the runtime files a home could not import (`AdminState::import_problem`) may
+    /// be replaced by this document. Without it such a save is refused, so a configuration the
+    /// screen could not read is never overwritten by an edit made without seeing it.
+    #[serde(default)]
+    pub confirm_import: bool,
 }
 
 /// A write of the assignments document.

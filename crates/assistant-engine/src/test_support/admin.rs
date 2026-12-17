@@ -10,9 +10,7 @@ use std::sync::{Arc, Mutex};
 use assistant_api::admin::{AdminConnectionTest, CredentialState};
 use assistant_core::admin::Provider;
 
-use crate::ports::admin::{
-    AdminEnvironment, AnnouncedModel, Materialised, PersonaModel, StoredDocuments,
-};
+use crate::ports::admin::{AdminEnvironment, AnnouncedModel, PersonaModel, StoredDocuments};
 
 /// What one document write did to the fake's memory: the runtime's shapes, as the host was given
 /// them.
@@ -43,6 +41,14 @@ pub struct ScriptedAdmin {
     /// Write failures, so a test can prove nothing is stored when the files cannot be written.
     refuse_write: Mutex<Option<String>>,
     conversations: Mutex<BTreeMap<String, u64>>,
+    /// What the runtime's own checks would say, when a test wants them to refuse.
+    refuse_validation: Mutex<Option<String>>,
+    /// The journal of a save between its file installation and its settlement.
+    journal: Mutex<Option<StoredDocuments>>,
+    /// How many times the files were put back after a save the database did not take.
+    restores: Mutex<usize>,
+    /// Run once the files are installed, before the database commit: a concurrent writer.
+    on_install: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl ScriptedAdmin {
@@ -116,6 +122,36 @@ impl ScriptedAdmin {
         Arc::clone(self)
     }
 
+    /// Run `hook` between the file installation and the database commit of the next saves.
+    pub fn on_install(self: &Arc<Self>, hook: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        *self.on_install.lock().unwrap() = Some(Box::new(hook));
+        Arc::clone(self)
+    }
+
+    pub fn refusing_validation(self: &Arc<Self>, message: &str) -> Arc<Self> {
+        *self.refuse_validation.lock().unwrap() = Some(message.to_owned());
+        Arc::clone(self)
+    }
+
+    /// A save was interrupted after installing the files: the journal holds what they were.
+    pub fn with_interrupted_save(self: &Arc<Self>, previous: StoredDocuments) -> Arc<Self> {
+        *self.journal.lock().unwrap() = Some(previous);
+        Arc::clone(self)
+    }
+
+    /// The files as they are now.
+    pub fn documents(&self) -> StoredDocuments {
+        self.documents.lock().unwrap().clone()
+    }
+
+    pub fn journal(&self) -> Option<StoredDocuments> {
+        self.journal.lock().unwrap().clone()
+    }
+
+    pub fn restores(&self) -> usize {
+        *self.restores.lock().unwrap()
+    }
+
     pub fn writes(&self) -> Writes {
         self.writes.lock().unwrap().clone()
     }
@@ -130,11 +166,22 @@ impl AdminEnvironment for ScriptedAdmin {
         Ok(self.documents.lock().unwrap().clone())
     }
 
-    fn write_documents(
+    fn validate_documents(
+        &self,
+        _catalogue: &serde_json::Value,
+        _assignments: &serde_json::Value,
+    ) -> Result<(), String> {
+        match self.refuse_validation.lock().unwrap().clone() {
+            Some(message) => Err(message),
+            None => Ok(()),
+        }
+    }
+
+    fn install_documents(
         &self,
         catalogue: &serde_json::Value,
         assignments: &serde_json::Value,
-    ) -> Result<(Materialised, Materialised), String> {
+    ) -> Result<StoredDocuments, String> {
         if let Some(message) = self.refuse_write.lock().unwrap().clone() {
             return Err(message);
         }
@@ -143,11 +190,32 @@ impl AdminEnvironment for ScriptedAdmin {
         writes.assignments = Some(assignments.clone());
         writes.count += 1;
         drop(writes);
-        *self.documents.lock().unwrap() = StoredDocuments {
+        let mut documents = self.documents.lock().unwrap();
+        let previous = documents.clone();
+        *self.journal.lock().unwrap() = Some(previous.clone());
+        *documents = StoredDocuments {
             catalogue: Some(catalogue.to_string().into_bytes()),
             assignments: Some(assignments.to_string().into_bytes()),
         };
-        Ok((Materialised::Written, Materialised::Written))
+        drop(documents);
+        if let Some(hook) = self.on_install.lock().unwrap().as_ref() {
+            hook();
+        }
+        Ok(previous)
+    }
+
+    fn restore_documents(&self, previous: &StoredDocuments) -> Result<(), String> {
+        *self.documents.lock().unwrap() = previous.clone();
+        *self.restores.lock().unwrap() += 1;
+        Ok(())
+    }
+
+    fn settle_documents(&self) {
+        *self.journal.lock().unwrap() = None;
+    }
+
+    fn interrupted_save(&self) -> Option<StoredDocuments> {
+        self.journal.lock().unwrap().clone()
     }
 
     fn documents_match(

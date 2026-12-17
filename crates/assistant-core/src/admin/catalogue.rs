@@ -508,7 +508,15 @@ impl Catalogue {
                         format!("no variant {default} on this model"),
                     ));
                 }
-            } else if model.default_variant.is_some() {
+            } else if model.default_variant.is_some()
+                // A connection that reads its catalogue reports the effort tiers itself: the
+                // runtime checks the default against them once they are known, and so does not
+                // refuse it here. Refusing it would leave a working home's files unimported.
+                && self
+                    .providers
+                    .get(&model.provider)
+                    .is_none_or(|provider| provider.catalog_format.is_none())
+            {
                 errors.push(diag(
                     "unknown_default_variant",
                     pointer(&base, "default_variant"),

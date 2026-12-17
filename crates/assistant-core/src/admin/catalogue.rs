@@ -557,6 +557,19 @@ impl Catalogue {
             .collect()
     }
 
+    /// Whether `alias` is declared, enabled on an enabled connection, and speaks `api`.
+    pub fn usable_as(&self, alias: &str, api: Api) -> bool {
+        self.models.iter().any(|model| {
+            model.alias() == alias
+                && model.enabled
+                && model.api == api
+                && self
+                    .providers
+                    .get(&model.provider)
+                    .is_some_and(|provider| provider.enabled)
+        })
+    }
+
     /// The aliases declared with the given wire API.
     pub fn aliases_with_api(&self, api: Api) -> BTreeSet<String> {
         self.models

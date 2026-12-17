@@ -223,7 +223,7 @@ impl Engine {
         }
         // A model a persona or an approved workflow names cannot vanish either: that would leave a
         // persona unable to start, or a workflow whose decision model no longer resolves.
-        let removed = removed_aliases(
+        let removed = broken_consumers(
             &stored_catalogue,
             &catalogue,
             environment.as_ref(),
@@ -252,13 +252,14 @@ impl Engine {
             return Ok(AdminWrite::Refused(
                 redirected
                     .into_iter()
-                    .map(|provider| {
+                    .map(|(provider, field)| {
                         diagnostic(
                             "redirect_unconfirmed",
-                            &format!("/providers/{provider}/base_url"),
+                            &format!("/providers/{provider}/{field}"),
                             format!(
-                                "a key is already stored for {provider} at another address; \
-                                 confirm that this connection may point at the new one"
+                                "{provider} has a usable key (stored, or in its environment \
+                                 variable) and this edit would send it somewhere it was not sent \
+                                 before; confirm that this connection may use it"
                             ),
                         )
                     })
@@ -639,72 +640,77 @@ impl Engine {
     }
 }
 
-/// The aliases this write would remove or disable while something still runs on them: a persona's
-/// own model, or the decision model of an enabled workflow version. A role is covered by the
-/// assignments check, which runs before this one.
-fn removed_aliases(
+/// The models this write would make unusable for something that runs on them: a persona's own
+/// model must stay an enabled `chat` model, an enabled workflow version's decision model an
+/// enabled `systemone` one. Keeping the alias is not enough: a model switched to another API, or
+/// disabled, breaks its consumer as surely as a removal. A role is covered by the assignments
+/// checks, which run before this one.
+///
+/// Only a model that is usable now and would stop being so is refused, so a consumer already
+/// broken (its model removed by hand in the files) never blocks the save that repairs it.
+fn broken_consumers(
     before: &Catalogue,
     after: &Catalogue,
     environment: &dyn AdminEnvironment,
     store: &crate::store::Store,
 ) -> Result<Vec<assistant_api::web::Diagnostic>, EngineError> {
-    let remaining = after.enabled_aliases();
-    let mut gone: Vec<String> = before
-        .enabled_aliases()
-        .into_iter()
-        .filter(|alias| !remaining.contains(alias))
-        .collect();
-    gone.sort();
-    if gone.is_empty() {
-        return Ok(Vec::new());
-    }
-    let personas = environment.persona_models();
-    let workflows = store.workflows_needing_models()?;
+    use assistant_core::admin::Api;
+    let breaks =
+        |alias: &str, api: Api| before.usable_as(alias, api) && !after.usable_as(alias, api);
     let mut errors = Vec::new();
-    for alias in gone {
-        for persona in personas.iter().filter(|persona| persona.model == alias) {
+    for persona in environment.persona_models() {
+        if breaks(&persona.model, Api::Chat) {
             errors.push(diagnostic(
                 "model_in_use",
-                &format!("/models/{alias}"),
+                &format!("/models/{}", persona.model),
                 format!(
-                    "persona {} runs on {alias}: give it another model in its definition first",
-                    persona.persona
-                ),
-            ));
-        }
-        for (workflow, _) in workflows.iter().filter(|(_, needed)| *needed == alias) {
-            errors.push(diagnostic(
-                "model_in_use",
-                &format!("/models/{alias}"),
-                format!(
-                    "workflow {workflow} names {alias} as its decision model: propose a new version \
-                     on another model first"
+                    "persona {} runs on {}, which must stay an enabled chat model: give the \
+                     persona another model in its definition first",
+                    persona.persona, persona.model
                 ),
             ));
         }
     }
+    for (workflow, alias) in store.workflows_needing_models()? {
+        if breaks(&alias, Api::SystemOne) {
+            errors.push(diagnostic(
+                "model_in_use",
+                &format!("/models/{alias}"),
+                format!(
+                    "workflow {workflow} names {alias} as its decision model, which must stay an \
+                     enabled systemone model: propose a new version on another model first"
+                ),
+            ));
+        }
+    }
+    errors.sort_by(|a, b| (&a.path, &a.message).cmp(&(&b.path, &b.message)));
+    errors.dedup();
     Ok(errors)
 }
 
-/// The connections whose key is stored and whose base URL the write would change: the one edit that
-/// could send an existing secret somewhere else, so it asks for an explicit confirmation.
+/// The connections this write would let send a usable secret to an address it was not sent to
+/// before: a stored key or a set environment variable, behind a connection whose address moves,
+/// whose `api_key_env` now names another variable, or that is new. Each needs an explicit
+/// confirmation; the path names the field that changed.
 fn redirected_providers(
     before: &Catalogue,
     after: &Catalogue,
     environment: &dyn AdminEnvironment,
-) -> Vec<String> {
+) -> Vec<(String, &'static str)> {
     after
         .providers
         .iter()
-        .filter(|(name, provider)| {
-            before
-                .providers
-                .get(*name)
-                .is_some_and(|previous| previous.base_url != provider.base_url)
-                && environment.credential(name, provider.api_key_env.as_deref())
-                    == assistant_api::admin::CredentialState::Stored
+        .filter_map(|(name, provider)| {
+            let changed = match before.providers.get(name) {
+                None => "base_url",
+                Some(previous) if previous.base_url != provider.base_url => "base_url",
+                Some(previous) if previous.api_key_env != provider.api_key_env => "api_key_env",
+                Some(_) => return None,
+            };
+            (environment.credential(name, provider.api_key_env.as_deref())
+                != assistant_api::admin::CredentialState::Missing)
+                .then(|| (name.clone(), changed))
         })
-        .map(|(name, _)| name.clone())
         .collect()
 }
 

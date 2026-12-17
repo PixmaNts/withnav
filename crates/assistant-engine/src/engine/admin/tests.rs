@@ -796,6 +796,53 @@ async fn a_model_a_persona_or_a_workflow_runs_on_cannot_be_removed() {
             && error.message.contains("tri")),
         "{errors:?}"
     );
+    // Kept under the same name but no longer usable by what runs on it: refused all the same.
+    let mut decision_as_chat = catalogue();
+    decision_as_chat["models"][1]["api"] = json!("chat");
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(revision, decision_as_chat, CatalogueConsent::default())
+        .await
+        .unwrap()
+    else {
+        panic!("an approved workflow's decision model became a chat model");
+    };
+    assert!(
+        errors.iter().any(|error| error.code == "model_in_use"
+            && error.path == "/models/omniroute/openrouter/typesafe/jev-1.14"
+            && error.message.contains("tri")),
+        "{errors:?}"
+    );
+    let mut persona_disabled = catalogue();
+    persona_disabled["models"][0]["enabled"] = json!(false);
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(revision, persona_disabled, CatalogueConsent::default())
+        .await
+        .unwrap()
+    else {
+        panic!("a persona's own model was disabled");
+    };
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.code == "model_in_use" && error.message.contains("budget")),
+        "{errors:?}"
+    );
+    let mut persona_as_decision = catalogue();
+    persona_as_decision["models"][0] = json!({"provider": "omniroute",
+        "model": "combo/claude-opus-5-5", "api": "systemone"});
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(revision, persona_as_decision, CatalogueConsent::default())
+        .await
+        .unwrap()
+    else {
+        panic!("a persona's own model became a decision model");
+    };
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.code == "model_in_use" && error.message.contains("budget")),
+        "{errors:?}"
+    );
     assert_eq!(engine.admin_state().unwrap().revision, revision);
     assert_eq!(admin.writes().count, 1, "a refused removal touches no file");
 
@@ -1049,4 +1096,79 @@ async fn every_write_is_audited_under_its_own_keys() {
         credential_states.map(CredentialState::as_str),
         ["stored", "environment"]
     );
+}
+
+// Given a connection whose credential comes from an environment variable, no key stored
+// When its address moves, it names another variable that is set, or a new connection would use a
+//   variable already set
+// Then each is refused until confirmed: any usable secret is protected, not only a stored key
+#[tokio::test]
+async fn an_environment_credential_is_never_redirected_by_an_edit_alone() {
+    let (_dir, engine, admin) = engine();
+    engine
+        .write_catalogue(0, catalogue(), CatalogueConsent::default())
+        .await
+        .unwrap();
+    admin.with_environment_key("omniroute", "ASSISTANT_OMNIROUTE_KEY");
+    let revision = engine.admin_state().unwrap().revision;
+    let refused = |errors: &[assistant_api::web::Diagnostic], path: &str| {
+        errors
+            .iter()
+            .any(|error| error.code == "redirect_unconfirmed" && error.path == path)
+    };
+
+    let mut moved = catalogue();
+    moved["providers"]["omniroute"]["base_url"] = json!("https://elsewhere.example/v1");
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(revision, moved, CatalogueConsent::default())
+        .await
+        .unwrap()
+    else {
+        panic!("an environment credential was redirected");
+    };
+    assert!(
+        refused(&errors, "/providers/omniroute/base_url"),
+        "{errors:?}"
+    );
+
+    let mut renamed = catalogue();
+    renamed["providers"]["omniroute"]["api_key_env"] = json!("OPENAI_API_KEY");
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(revision, renamed, CatalogueConsent::default())
+        .await
+        .unwrap()
+    else {
+        panic!("another secret was sent to the connection");
+    };
+    assert!(
+        refused(&errors, "/providers/omniroute/api_key_env"),
+        "{errors:?}"
+    );
+
+    admin.with_environment_key("borrowed", "ASSISTANT_OMNIROUTE_KEY");
+    let mut added = catalogue();
+    added["providers"]["borrowed"] = json!({"base_url": "https://new.example/v1",
+                                            "api_key_env": "ASSISTANT_OMNIROUTE_KEY"});
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(revision, added.clone(), CatalogueConsent::default())
+        .await
+        .unwrap()
+    else {
+        panic!("a new connection borrowed a set secret without confirmation");
+    };
+    assert!(
+        refused(&errors, "/providers/borrowed/base_url"),
+        "{errors:?}"
+    );
+    assert_eq!(
+        admin.writes().count,
+        1,
+        "a refused redirection touches no file"
+    );
+
+    let outcome = engine
+        .write_catalogue(revision, added, CatalogueConsent::REDIRECT)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, AdminWrite::Applied(_)), "{outcome:?}");
 }

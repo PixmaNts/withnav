@@ -428,13 +428,10 @@ async fn a_save_the_database_does_not_take_puts_the_files_back() {
     let before = admin.documents();
     let database = scratch.path().join("engine.db");
     admin.on_install(move || {
-        rusqlite::Connection::open(&database)
-            .unwrap()
-            .execute(
-                "UPDATE settings_revision SET revision=revision+1 WHERE singleton=1",
-                [],
-            )
-            .unwrap();
+        crate::store::execute_beside_for_test(
+            &database,
+            "UPDATE settings_revision SET revision=revision+1 WHERE singleton=1",
+        );
     });
     let outcome = racing.write_assignments(1, assignments()).await.unwrap();
     assert!(matches!(outcome, AdminWrite::Stale(_)), "{outcome:?}");

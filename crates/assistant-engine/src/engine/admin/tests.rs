@@ -667,6 +667,39 @@ async fn a_model_a_persona_or_a_workflow_runs_on_cannot_be_removed() {
     );
 }
 
+// Given a stored document that no longer parses, and a write that loses its revision
+// When the engine would put the files back from the database
+// Then it leaves them as they are rather than replacing the owner's configuration with nothing
+#[tokio::test]
+async fn a_lost_revision_never_overwrites_the_files_with_an_unreadable_document() {
+    let (_dir, engine, admin) = engine();
+    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    let writes_before = admin.writes().count;
+    engine
+        .store
+        .write_admin(
+            engine.admin_state().unwrap().revision,
+            BTreeMap::from([(CATALOGUE_KEY, json!("not a document"))]),
+            "owner".into(),
+            engine.now_ms(),
+            false,
+        )
+        .await
+        .unwrap();
+    // The revision check refuses this write before anything is materialised, and the repair path
+    // that follows must not write a stand-in either.
+    let revision = engine.admin_state().unwrap().revision;
+    let _ = engine
+        .write_catalogue(revision, catalogue(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        admin.writes().count,
+        writes_before,
+        "no file was written from a document that does not parse"
+    );
+}
+
 // Given a home whose files cannot be written
 // When a catalogue is accepted by validation
 // Then nothing is stored: the revision stays where it was

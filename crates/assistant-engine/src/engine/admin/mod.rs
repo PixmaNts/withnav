@@ -558,16 +558,25 @@ impl Engine {
 
 impl Engine {
     /// Rewrite the runtime's files from the stored documents, after a write lost its revision.
+    ///
+    /// Only from documents that read back whole: writing a stand-in for a stored document that no
+    /// longer parses would replace the owner's configuration with nothing, which is worse than the
+    /// divergence the screen already reports. When that happens the files are left as they are and
+    /// the next accepted write repairs them.
     fn rematerialise(&self, environment: &dyn AdminEnvironment) -> Result<(), EngineError> {
         let stored = self.store.read_admin()?;
-        let catalogue = stored
+        let Some(catalogue) = stored
             .catalogue
-            .and_then(|document| serde_json::from_value::<Catalogue>(document).ok())
-            .unwrap_or_default();
-        let assignments = stored
+            .and_then(|document| Catalogue::check(document).accepted())
+        else {
+            return Ok(());
+        };
+        let Some(assignments) = stored
             .assignments
-            .and_then(|document| serde_json::from_value::<Assignments>(document).ok())
-            .unwrap_or_default();
+            .and_then(|document| Assignments::check(document).accepted())
+        else {
+            return Ok(());
+        };
         environment
             .write_documents(&catalogue.materialised(), &assignments.materialised())
             .map(|_| ())

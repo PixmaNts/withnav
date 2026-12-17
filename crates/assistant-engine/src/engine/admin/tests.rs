@@ -585,6 +585,88 @@ async fn a_broken_stored_catalogue_is_never_merged_into_a_write() {
     assert_eq!(admin.writes().count, 1, "a refused write touches no file");
 }
 
+// Given a persona that runs on its own model, and an enabled workflow whose decision model is one
+//   the catalogue declares
+// When a catalogue drops either of them
+// Then each write is refused naming what still runs on the model, and nothing is stored
+#[tokio::test]
+async fn a_model_a_persona_or_a_workflow_runs_on_cannot_be_removed() {
+    let (_dir, engine, admin) = engine();
+    engine.write_catalogue(0, catalogue(), false).await.unwrap();
+    admin.with_persona_model("budget", "omniroute/combo/claude-opus-5-5");
+    engine
+        .store
+        .execute_batch_for_test(
+            r#"INSERT INTO persona(id,state) VALUES ('budget','enabled');
+             INSERT INTO definition_version VALUES ('workflow','tri',1,'h',
+               '{"steps":[{"id":"choose","model":"omniroute/openrouter/typesafe/jev-1.14","decide":{"question":"q","answers":{"a":[],"unsure":[]}}}]}');
+             INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('tri','budget','parallel','enabled',1);"#
+                .into(),
+        )
+        .await;
+    let revision = engine.admin_state().unwrap().revision;
+
+    let without_opus = json!({
+        "version": 1,
+        "providers": {"omniroute": {"base_url": "https://omniroute.example/v1"}},
+        "models": [{"provider": "omniroute", "model": "openrouter/typesafe/jev-1.14", "api": "systemone"}]
+    });
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(revision, without_opus, false)
+        .await
+        .unwrap()
+    else {
+        panic!("a persona's own model was removed");
+    };
+    assert!(
+        errors.iter().any(|error| error.code == "model_in_use"
+            && error.path == "/models/omniroute/combo/claude-opus-5-5"
+            && error.message.contains("budget")),
+        "{errors:?}"
+    );
+
+    let without_decision = json!({
+        "version": 1,
+        "providers": {"omniroute": {"base_url": "https://omniroute.example/v1"}},
+        "models": [{"provider": "omniroute", "model": "combo/claude-opus-5-5"}]
+    });
+    let AdminWrite::Refused(errors) = engine
+        .write_catalogue(revision, without_decision, false)
+        .await
+        .unwrap()
+    else {
+        panic!("an approved workflow's decision model was removed");
+    };
+    assert!(
+        errors.iter().any(|error| error.code == "model_in_use"
+            && error.path == "/models/omniroute/openrouter/typesafe/jev-1.14"
+            && error.message.contains("tri")),
+        "{errors:?}"
+    );
+    assert_eq!(engine.admin_state().unwrap().revision, revision);
+    assert_eq!(admin.writes().count, 1, "a refused removal touches no file");
+
+    // A model nothing names can still be added, and removing a connection nothing runs on works.
+    let mut with_extra = catalogue();
+    with_extra["models"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"provider": "omniroute", "model": "combo/new-model"}));
+    let AdminWrite::Applied(state) = engine
+        .write_catalogue(revision, with_extra, false)
+        .await
+        .unwrap()
+    else {
+        panic!("adding a model was refused");
+    };
+    assert!(
+        state
+            .models
+            .iter()
+            .any(|model| model.alias == "omniroute/combo/new-model")
+    );
+}
+
 // Given a home whose files cannot be written
 // When a catalogue is accepted by validation
 // Then nothing is stored: the revision stays where it was

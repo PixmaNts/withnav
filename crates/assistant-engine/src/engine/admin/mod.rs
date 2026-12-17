@@ -188,6 +188,17 @@ impl Engine {
         if !broken.is_empty() {
             return Ok(AdminWrite::Refused(broken));
         }
+        // A model a persona or an approved workflow names cannot vanish either: that would leave a
+        // persona unable to start, or a workflow whose decision model no longer resolves.
+        let removed = removed_aliases(
+            &stored_catalogue,
+            &catalogue,
+            environment.as_ref(),
+            &self.store,
+        )?;
+        if !removed.is_empty() {
+            return Ok(AdminWrite::Refused(removed));
+        }
         let redirected = redirected_providers(&stored_catalogue, &catalogue, environment.as_ref());
         if !redirected.is_empty() && !confirm_redirect {
             return Ok(AdminWrite::Refused(
@@ -562,6 +573,52 @@ impl Engine {
             .map(|_| ())
             .map_err(EngineError::Store)
     }
+}
+
+/// The aliases this write would remove or disable while something still runs on them: a persona's
+/// own model, or the decision model of an enabled workflow version. A role is covered by the
+/// assignments check, which runs before this one.
+fn removed_aliases(
+    before: &Catalogue,
+    after: &Catalogue,
+    environment: &dyn AdminEnvironment,
+    store: &crate::store::Store,
+) -> Result<Vec<assistant_api::web::Diagnostic>, EngineError> {
+    let remaining = after.enabled_aliases();
+    let mut gone: Vec<String> = before
+        .enabled_aliases()
+        .into_iter()
+        .filter(|alias| !remaining.contains(alias))
+        .collect();
+    gone.sort();
+    if gone.is_empty() {
+        return Ok(Vec::new());
+    }
+    let personas = environment.persona_models();
+    let workflows = store.workflows_needing_models()?;
+    let mut errors = Vec::new();
+    for alias in gone {
+        for persona in personas.iter().filter(|persona| persona.model == alias) {
+            errors.push(diagnostic(
+                "model_in_use",
+                &format!("/models/{alias}"),
+                format!(
+                    "persona {} runs on {alias}: give it another model in its definition first",
+                    persona.persona
+                ),
+            ));
+        }
+        for (workflow, needed) in workflows.iter().filter(|(_, needed)| *needed == alias) {
+            errors.push(diagnostic(
+                "model_in_use",
+                &format!("/models/{alias}"),
+                format!(
+                    "workflow {workflow} names {alias} as its decision model: propose a new version                      on another model first"
+                ),
+            ));
+        }
+    }
+    Ok(errors)
 }
 
 /// The connections whose key is stored and whose base URL the write would change: the one edit that

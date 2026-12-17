@@ -593,7 +593,9 @@ each role runs on.
 - **Refusals are total.** A save sends the whole document with the revision it read. A moved
   revision is a conflict with nothing written, a document that would break a role or a layer is
   refused with a diagnostic at the field, and the host re-parses the materialised catalogue with the
-  runtime's own parser before either file is written.
+  runtime's own parser before either file is written. A model still used by a persona's own
+  definition or by an approved workflow's decision step cannot be dropped either: the screen names
+  what still runs on it, and removing something nothing names stays allowed.
 
 ```
 assistant serve                 # adopts the files on the first start, then serves the screen

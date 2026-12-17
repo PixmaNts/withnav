@@ -76,7 +76,8 @@ its own. And a key must never leave the machine in a response, a log, an audit r
 - The files remain the runtime's input, so an offline tool (or a recovery edit) still works, and a
   divergence between file and database is a visible, reported state rather than a silent fork.
 - Removing a provider or a model that a persona, a role or an approved workflow names is refused
-  until those references are cleared, or accepted as a disable, so an approved workflow is never
-  invalidated by an administrative edit.
+  until those references are cleared, so an approved workflow is never invalidated by an
+  administrative edit and a persona is never left unable to start. The refusal names what still runs
+  on the model; removing something nothing names stays allowed.
 - No budget or price enforcement is added here: prices remain the separate settings section the
   specification describes, and financial budgets stay deprioritised by the owner.

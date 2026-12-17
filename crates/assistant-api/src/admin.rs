@@ -69,10 +69,21 @@ pub struct AdminModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_message_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
     pub supports_tools: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_parallel_tool_calls: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
+    /// The provider's own thinking flag, passed through untouched: the screen does not edit it, and a
+    /// save must not drop what the file stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    /// `preserve` or `omit`, as the runtime reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_history: Option<String>,
     /// The effort variants this alias declares, verbatim: the screen shows their names and sends
     /// them back unchanged, so a save never drops a body the form does not edit.
     pub variants: BTreeMap<String, Value>,

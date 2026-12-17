@@ -68,7 +68,11 @@ function modelDraftOf(model: AdminModel): ModelDraft {
     provider: model.provider, model: model.model, label: model.label,
     api: model.api === "fim" ? "fim" : model.api === "systemone" ? "systemone" : "chat",
     context_window: model.context_window, max_input_tokens: model.max_input_tokens,
-    max_output_tokens: model.max_output_tokens, supports_tools: model.supports_tools,
+    max_message_tokens: model.max_message_tokens, max_output_tokens: model.max_output_tokens,
+    supports_tools: model.supports_tools,
+    // Fields the form does not edit are carried through verbatim: a save never drops them.
+    supports_parallel_tool_calls: model.supports_parallel_tool_calls, thinking: model.thinking,
+    reasoning_history: model.reasoning_history,
     images: model.images, default_variant: model.default_variant, enabled: model.enabled,
     // The form does not edit a variant's body, so it is carried through untouched.
     variants: Object.keys(model.variants).length ? model.variants : undefined,

@@ -761,6 +761,73 @@ async fn a_save_from_the_screen_keeps_headers_it_could_not_show() {
     );
 }
 
+// Given a stored model that states the fields the screen does not edit (parallel tool calls, the
+//   provider's thinking flag, a message bound, an omitted reasoning history)
+// When the owner saves the catalogue from the screen
+// Then every one of them is still in the runtime's file
+#[tokio::test]
+async fn a_save_keeps_the_model_fields_the_screen_does_not_edit() {
+    let (_dir, engine, admin) = engine();
+    let with_fields = json!({
+        "version": 1,
+        "providers": {"omniroute": {"base_url": "https://omniroute.example/v1"}},
+        "models": [{
+            "provider": "omniroute",
+            "model": "combo/parallel",
+            "supports_tools": true,
+            "supports_parallel_tool_calls": false,
+            "thinking": "medium",
+            "max_message_tokens": 4000,
+            "max_output_tokens": 128000,
+            "reasoning_history": "omit"
+        }]
+    });
+    let AdminWrite::Applied(state) = engine.write_catalogue(0, with_fields, false).await.unwrap()
+    else {
+        panic!("refused");
+    };
+    let model = &state.models[0];
+    assert_eq!(model.supports_parallel_tool_calls, Some(false));
+    assert_eq!(model.thinking.as_deref(), Some("medium"));
+    assert_eq!(model.max_message_tokens, Some(4_000));
+    assert_eq!(model.reasoning_history.as_deref(), Some("omit"));
+
+    // The screen sends back what it shows, plus nothing it cannot edit.
+    let from_screen = json!({
+        "version": 1,
+        "providers": {"omniroute": {"base_url": "https://omniroute.example/v1"}},
+        "models": [{
+            "provider": "omniroute",
+            "model": "combo/parallel",
+            "supports_tools": true,
+            "supports_parallel_tool_calls": false,
+            "thinking": "medium",
+            "max_message_tokens": 4000,
+            "max_output_tokens": 128000,
+            "reasoning_history": "omit",
+            "label": "Parallèle"
+        }]
+    });
+    let AdminWrite::Applied(state) = engine
+        .write_catalogue(state.revision, from_screen, false)
+        .await
+        .unwrap()
+    else {
+        panic!("refused");
+    };
+    let written = admin.writes().catalogue.unwrap();
+    let entry = &written["models"]["omniroute/combo/parallel"];
+    assert_eq!(entry["supports_parallel_tool_calls"], json!(false));
+    assert_eq!(entry["thinking"], json!("medium"));
+    assert_eq!(entry["max_message_tokens"], json!(4_000));
+    assert_eq!(entry["reasoning_history"], json!("omit"));
+    assert!(
+        entry["label"].is_null(),
+        "a display label never reaches the runtime"
+    );
+    assert_eq!(state.models[0].max_output_tokens, Some(128_000));
+}
+
 // Given a home whose files cannot be written
 // When a catalogue is accepted by validation
 // Then nothing is stored: the revision stays where it was

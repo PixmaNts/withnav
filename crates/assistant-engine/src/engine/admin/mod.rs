@@ -777,9 +777,15 @@ fn models_of(
                 api: model.api.as_str().to_owned(),
                 context_window: model.context_window,
                 max_input_tokens: model.max_input_tokens,
+                max_message_tokens: model.max_message_tokens,
                 max_output_tokens: model.max_output_tokens,
                 supports_tools: model.supports_tools,
+                supports_parallel_tool_calls: model.supports_parallel_tool_calls,
                 images: model.images,
+                thinking: model.thinking.clone(),
+                reasoning_history: (model.reasoning_history
+                    != assistant_core::admin::ReasoningHistory::Preserve)
+                    .then(|| model.reasoning_history.as_str().to_owned()),
                 variants: model
                     .variants
                     .iter()

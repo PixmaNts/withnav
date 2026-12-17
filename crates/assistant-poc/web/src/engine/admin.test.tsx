@@ -37,7 +37,7 @@ const STATE = {
     { id: "omniroute", label: "OmniRoute du homelab", base_url: "https://omniroute.example/v1", api_key_env: "ASSISTANT_OMNIROUTE_KEY", header_names: ["X-Title"], connect_timeout_ms: 5000, request_timeout_ms: 600000, catalog_format: "omniroute", enabled: true, credential: "stored", models: 1 },
   ],
   models: [
-    { alias: "omniroute/combo/deepseek-v4-flash", provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, supports_tools: true, variants: { high: { reasoning_effort: "high" } }, default_variant: "high", enabled: true, provider_enabled: true, used_by: ["agents.assistant"] },
+    { alias: "omniroute/combo/deepseek-v4-flash", provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, max_message_tokens: 4000, supports_tools: true, supports_parallel_tool_calls: false, thinking: "medium", reasoning_history: "omit", variants: { high: { reasoning_effort: "high" } }, default_variant: "high", enabled: true, provider_enabled: true, used_by: ["agents.assistant"] },
     { alias: "omniroute/openrouter/typesafe/jev-1.14", provider: "omniroute", model: "openrouter/typesafe/jev-1.14", api: "systemone", supports_tools: false, variants: {}, enabled: true, provider_enabled: true, used_by: ["layers.instinct"] },
   ],
   agents: [{ role: "assistant", model: "omniroute/combo/deepseek-v4-flash", variant: "high" }],
@@ -86,8 +86,13 @@ describe("the administration screen", () => {
     const document = (write.body as { catalogue: { providers: Record<string, { base_url: string }>; models: unknown[] } }).catalogue
     expect(document.providers.omniroute.base_url).toBe("https://omniroute.example/v1")
     expect(document.models).toHaveLength(2)
-    // The effort variants a form does not edit are sent back unchanged: a save never drops them.
-    expect((document.models as Array<{ variants?: Record<string, unknown> }>)[0].variants).toEqual({ high: { reasoning_effort: "high" } })
+    // Fields the form does not edit are sent back unchanged: a save never drops them.
+    const first = (document.models as Array<Record<string, unknown>>)[0]
+    expect(first.variants).toEqual({ high: { reasoning_effort: "high" } })
+    expect(first.max_message_tokens).toBe(4000)
+    expect(first.supports_parallel_tool_calls).toBe(false)
+    expect(first.thinking).toBe("medium")
+    expect(first.reasoning_history).toBe("omit")
     expect(write.headers["x-assistant-request"]).toBe("1")
     expect(await screen.findByText(/Enregistré/)).toBeTruthy()
   })

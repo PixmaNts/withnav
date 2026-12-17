@@ -29,9 +29,14 @@ export type AdminModel = {
   api: string
   context_window?: number
   max_input_tokens?: number
+  max_message_tokens?: number
   max_output_tokens?: number
   supports_tools: boolean
+  supports_parallel_tool_calls?: boolean
   images?: boolean
+  thinking?: string
+  /** `preserve` or `omit`; absent means the runtime's own default. */
+  reasoning_history?: string
   /** The effort variants this alias declares, verbatim: the form shows their names and sends the bodies back unchanged. */
   variants: Record<string, Record<string, unknown>>
   default_variant?: string
@@ -114,9 +119,13 @@ export type ModelDraft = {
   api: "chat" | "fim" | "systemone"
   context_window?: number
   max_input_tokens?: number
+  max_message_tokens?: number
   max_output_tokens?: number
   supports_tools: boolean
+  supports_parallel_tool_calls?: boolean
   images?: boolean
+  thinking?: string
+  reasoning_history?: string
   variants?: Record<string, Record<string, unknown>>
   default_variant?: string
   enabled: boolean
@@ -159,7 +168,11 @@ function model(v: unknown): AdminModel | null {
   return {
     alias: o.alias, provider: str(o.provider) ?? "", model: str(o.model) ?? "", label: str(o.label),
     api: str(o.api) ?? "chat", context_window: num(o.context_window), max_input_tokens: num(o.max_input_tokens),
-    max_output_tokens: num(o.max_output_tokens), supports_tools: o.supports_tools === true, images: typeof o.images === "boolean" ? o.images : undefined,
+    max_message_tokens: num(o.max_message_tokens),
+    max_output_tokens: num(o.max_output_tokens), supports_tools: o.supports_tools === true,
+    supports_parallel_tool_calls: typeof o.supports_parallel_tool_calls === "boolean" ? o.supports_parallel_tool_calls : undefined,
+    images: typeof o.images === "boolean" ? o.images : undefined,
+    thinking: str(o.thinking), reasoning_history: str(o.reasoning_history),
     variants: objectValue(o.variants) as Record<string, Record<string, unknown>> | undefined ?? {}, default_variant: str(o.default_variant), enabled: o.enabled === true,
     provider_enabled: o.provider_enabled === true, used_by: strings(o.used_by),
   }

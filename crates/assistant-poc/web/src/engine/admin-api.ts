@@ -97,7 +97,13 @@ export type ProviderDraft = {
   request_timeout_ms: number
   catalog_format?: "omniroute"
   enabled: boolean
-  headers: Record<string, string>
+  /**
+   * Extra headers. The state exposes only their names, never their values, so the form cannot send
+   * them back: `undefined` means "keep the stored ones", `{}` clears them.
+   */
+  headers?: Record<string, string>
+  /** The header names this connection already has, as the state reports them (read-only). */
+  header_names?: string[]
 }
 
 /** One model as the screen edits it. */

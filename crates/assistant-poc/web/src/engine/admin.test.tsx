@@ -34,7 +34,7 @@ function serve(route: Route) {
 const STATE = {
   revision: 7,
   providers: [
-    { id: "omniroute", label: "OmniRoute du homelab", base_url: "https://omniroute.example/v1", api_key_env: "ASSISTANT_OMNIROUTE_KEY", header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, catalog_format: "omniroute", enabled: true, credential: "stored", models: 1 },
+    { id: "omniroute", label: "OmniRoute du homelab", base_url: "https://omniroute.example/v1", api_key_env: "ASSISTANT_OMNIROUTE_KEY", header_names: ["X-Title"], connect_timeout_ms: 5000, request_timeout_ms: 600000, catalog_format: "omniroute", enabled: true, credential: "stored", models: 1 },
   ],
   models: [
     { alias: "omniroute/combo/deepseek-v4-flash", provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, supports_tools: true, variants: { high: { reasoning_effort: "high" } }, default_variant: "high", enabled: true, provider_enabled: true, used_by: ["agents.assistant"] },
@@ -294,6 +294,21 @@ describe("the administration screen", () => {
     // The role is shown by its human name, so "layers.instinct" reads as the decision layer.
     expect(await screen.findByText("couche Décision")).toBeTruthy()
     expect(screen.getByText("tri")).toBeTruthy()
+  })
+
+  it("shows which extra headers a connection has, and sends none of them back", async () => {
+    serve((call) => (call.method === "POST" && call.path === "/api/v1/admin/catalogue" ? { status: 200, body: { ...STATE, revision: 8 } } : readState(call)))
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    // The names are visible; the values never are, and the page says so.
+    expect(await screen.findByText(/En-têtes supplémentaires de cette connexion : X-Title/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /Enregistrer les fournisseurs et les modèles/ }))
+    await waitFor(() => expect(calls.some((call) => call.path === "/api/v1/admin/catalogue")).toBe(true))
+    const document = (calls.find((call) => call.path === "/api/v1/admin/catalogue")!.body as {
+      catalogue: { providers: Record<string, { headers?: Record<string, string> }> }
+    }).catalogue
+    // Omitted, not emptied: the engine keeps the stored values, which the page never saw.
+    expect(document.providers.omniroute.headers).toBeUndefined()
   })
 
   it("warns when the runtime's files no longer match the stored document", async () => {

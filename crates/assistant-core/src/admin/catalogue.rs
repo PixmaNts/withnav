@@ -101,8 +101,11 @@ pub struct Provider {
     /// The environment variable the runtime falls back to; the stored key always wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub headers: BTreeMap<String, String>,
+    /// Extra request headers. `None` means "keep whatever is stored": the screen shows the header
+    /// names but never their values, so it cannot send them back, and a save that omitted them must
+    /// not silently drop them. `Some({})` clears them, `Some({...})` replaces them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, String>>,
     #[serde(default = "default_connect_timeout")]
     pub connect_timeout_ms: u64,
     #[serde(default = "default_request_timeout")]
@@ -124,7 +127,7 @@ impl Default for Provider {
             label: None,
             base_url: String::new(),
             api_key_env: None,
-            headers: BTreeMap::new(),
+            headers: None,
             connect_timeout_ms: default_connect_timeout(),
             request_timeout_ms: default_request_timeout(),
             catalog_format: None,
@@ -371,14 +374,15 @@ impl Catalogue {
                     "an environment variable name: letters, digits and _, not starting with a digit",
                 ));
             }
-            if provider.headers.len() > MAX_HEADERS {
+            let headers = provider.headers.clone().unwrap_or_default();
+            if headers.len() > MAX_HEADERS {
                 errors.push(diag(
                     "admin_too_many_headers",
                     pointer(&base, "headers"),
                     format!("at most {MAX_HEADERS} headers"),
                 ));
             }
-            for (header, value) in &provider.headers {
+            for (header, value) in &headers {
                 if !valid_header_name(header) {
                     errors.push(diag(
                         "invalid_header_name",
@@ -515,6 +519,21 @@ impl Catalogue {
         errors
     }
 
+    /// This catalogue with every connection that omits `headers` given the ones `previous` held for
+    /// it. A save from the screen never shows a header value, so it omits the field entirely; keeping
+    /// what is stored is what makes that save lossless instead of destructive.
+    pub fn with_kept_headers(mut self, previous: &Self) -> Self {
+        for (name, provider) in &mut self.providers {
+            if provider.headers.is_none()
+                && let Some(stored) = previous.providers.get(name)
+                && let Some(headers) = &stored.headers
+            {
+                provider.headers = Some(headers.clone());
+            }
+        }
+        self
+    }
+
     /// The enabled aliases, for the assignment checks.
     pub fn enabled_aliases(&self) -> BTreeSet<String> {
         self.models
@@ -552,10 +571,12 @@ impl Catalogue {
                 if let Some(env) = &provider.api_key_env {
                     entry.insert("api_key_env".into(), Value::String(env.clone()));
                 }
-                if !provider.headers.is_empty() {
+                if let Some(headers) = &provider.headers
+                    && !headers.is_empty()
+                {
                     entry.insert(
                         "headers".into(),
-                        serde_json::to_value(&provider.headers).unwrap_or(Value::Null),
+                        serde_json::to_value(headers).unwrap_or(Value::Null),
                     );
                 }
                 // A timeout equal to the runtime's own default is left out, so a file written by

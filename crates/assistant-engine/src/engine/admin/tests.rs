@@ -700,6 +700,67 @@ async fn a_lost_revision_never_overwrites_the_files_with_an_unreadable_document(
     );
 }
 
+// Given a stored connection carrying extra headers, as a hand-written file states them
+// When the owner saves the catalogue from the screen, which only ever knew the header names
+// Then the stored values survive in the runtime's file
+#[tokio::test]
+async fn a_save_from_the_screen_keeps_headers_it_could_not_show() {
+    let (_dir, engine, admin) = engine();
+    let with_headers = json!({
+        "version": 1,
+        "providers": {
+            "omniroute": {
+                "base_url": "https://omniroute.example/v1",
+                "api_key_env": "ASSISTANT_OMNIROUTE_KEY",
+                "headers": {"X-Title": "assistant", "HTTP-Referer": "https://example.test"}
+            }
+        },
+        "models": [{"provider": "omniroute", "model": "combo/claude-opus-5-5"}]
+    });
+    let AdminWrite::Applied(state) = engine
+        .write_catalogue(0, with_headers, false)
+        .await
+        .unwrap()
+    else {
+        panic!("refused");
+    };
+    assert_eq!(state.providers[0].header_names, ["HTTP-Referer", "X-Title"]);
+    // What the screen sends: the same connection, its label edited, and no `headers` field at all.
+    let from_screen = json!({
+        "version": 1,
+        "providers": {
+            "omniroute": {
+                "base_url": "https://omniroute.example/v1",
+                "api_key_env": "ASSISTANT_OMNIROUTE_KEY",
+                "label": "OmniRoute du homelab"
+            }
+        },
+        "models": [{"provider": "omniroute", "model": "combo/claude-opus-5-5"}]
+    });
+    let AdminWrite::Applied(state) = engine
+        .write_catalogue(state.revision, from_screen, false)
+        .await
+        .unwrap()
+    else {
+        panic!("refused");
+    };
+    assert_eq!(
+        state.providers[0].label.as_deref(),
+        Some("OmniRoute du homelab")
+    );
+    assert_eq!(
+        state.providers[0].header_names,
+        ["HTTP-Referer", "X-Title"],
+        "a save never drops a header it could not show"
+    );
+    let written = admin.writes().catalogue.unwrap();
+    assert_eq!(
+        written["providers"]["omniroute"]["headers"]["X-Title"],
+        json!("assistant"),
+        "the runtime's file still holds the header value"
+    );
+}
+
 // Given a home whose files cannot be written
 // When a catalogue is accepted by validation
 // Then nothing is stored: the revision stays where it was

@@ -160,10 +160,6 @@ impl Engine {
             Checked::Ok(catalogue) => catalogue,
             Checked::Invalid(errors) => return Ok(AdminWrite::Refused(errors)),
         };
-        let errors = catalogue.validate();
-        if !errors.is_empty() {
-            return Ok(AdminWrite::Refused(errors));
-        }
         // Assignments first: a catalogue that drops a model a role still names would leave the
         // stored pair inconsistent, and the runtime without a model for that role.
         let stored = self.store.read_admin()?;
@@ -177,6 +173,14 @@ impl Engine {
             },
             None => Catalogue::default(),
         };
+        // A connection whose `headers` the document omits keeps the ones already stored: the screen
+        // shows header names but never their values, so it cannot send them back, and a save must
+        // not drop a header the owner set by hand.
+        let catalogue = catalogue.with_kept_headers(&stored_catalogue);
+        let errors = catalogue.validate();
+        if !errors.is_empty() {
+            return Ok(AdminWrite::Refused(errors));
+        }
         let assignments = match stored.assignments {
             Some(document) => match Assignments::check(document) {
                 Checked::Ok(assignments) => assignments,
@@ -715,7 +719,12 @@ fn providers(
             label: provider.label.clone(),
             base_url: provider.base_url.clone(),
             api_key_env: provider.api_key_env.clone(),
-            header_names: provider.headers.keys().cloned().collect(),
+            header_names: provider
+                .headers
+                .iter()
+                .flatten()
+                .map(|(name, _)| name.clone())
+                .collect(),
             connect_timeout_ms: provider.connect_timeout_ms,
             request_timeout_ms: provider.request_timeout_ms,
             catalog_format: provider.catalog_format.map(|format| {

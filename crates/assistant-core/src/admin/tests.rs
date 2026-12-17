@@ -2,6 +2,7 @@
 //! opaque model id with slashes, variant rules, and the role assignments that name them.
 
 use serde_json::json;
+use std::collections::BTreeMap;
 
 use super::assignments::{Assignments, DEFAULT_AGENT, LAYERS};
 use super::{Api, CatalogFormat, Catalogue, Checked, Model, Provider};
@@ -289,6 +290,65 @@ fn assignments_are_checked_against_the_catalogue_and_the_layers_api() {
     };
     assert_eq!(empty.default_agent, DEFAULT_AGENT);
     assert_eq!(LAYERS.len(), 3);
+}
+
+// Given a stored catalogue whose connection carries headers, as a hand-written file states them
+// When the document a screen sends omits `headers` (it only ever knows the names), and another
+//   document clears them explicitly
+// Then the omitted field keeps the stored values, and an explicit empty object clears them
+#[test]
+fn a_connection_that_omits_its_headers_keeps_the_stored_ones() {
+    let stored = json!({
+        "providers": {
+            "openrouter": {
+                "base_url": "https://openrouter.example/v1",
+                "headers": {"HTTP-Referer": "https://example.test", "X-Title": "assistant"}
+            }
+        },
+        "models": [{"provider": "openrouter", "model": "vendor/model"}]
+    });
+    let Checked::Ok(stored) = Catalogue::check(stored) else {
+        panic!("refused");
+    };
+    assert_eq!(
+        stored.providers["openrouter"]
+            .headers
+            .as_ref()
+            .unwrap()
+            .len(),
+        2
+    );
+    // The screen shows the names only, so its document carries none of them.
+    let from_screen = json!({
+        "providers": {"openrouter": {"base_url": "https://openrouter.example/v1", "label": "OR"}},
+        "models": [{"provider": "openrouter", "model": "vendor/model"}]
+    });
+    let Checked::Ok(from_screen) = Catalogue::check(from_screen) else {
+        panic!("refused");
+    };
+    let kept = from_screen.clone().with_kept_headers(&stored);
+    assert_eq!(
+        kept.providers["openrouter"].headers.as_ref().unwrap().len(),
+        2,
+        "a save that never saw the values keeps them"
+    );
+    assert_eq!(
+        kept.materialised()["providers"]["openrouter"]["headers"]["X-Title"],
+        json!("assistant")
+    );
+    // The screen's own document, unsaved, materialises none: nothing invents a header.
+    assert!(
+        from_screen.materialised()["providers"]["openrouter"]["headers"].is_null(),
+        "an omitted field is not a made-up header"
+    );
+    // Clearing is explicit.
+    let mut cleared = from_screen;
+    cleared.providers.get_mut("openrouter").unwrap().headers = Some(BTreeMap::new());
+    let cleared = cleared.with_kept_headers(&stored);
+    assert!(
+        cleared.materialised()["providers"]["openrouter"]["headers"].is_null(),
+        "an explicit empty object clears the stored headers"
+    );
 }
 
 // Given a disabled model and a catalogue where its provider is off

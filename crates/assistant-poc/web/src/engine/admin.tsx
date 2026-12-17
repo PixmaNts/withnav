@@ -49,7 +49,8 @@ function providerOf(draft: ProviderDraft): CatalogueDocument["providers"][string
     request_timeout_ms: draft.request_timeout_ms,
     catalog_format: draft.catalog_format,
     enabled: draft.enabled,
-    headers: draft.headers,
+    // Omitted unless the form actually holds values: the engine then keeps the stored ones.
+    headers: draft.headers && Object.keys(draft.headers).length > 0 ? draft.headers : undefined,
   }
 }
 
@@ -58,7 +59,7 @@ function draftOf(provider: AdminProvider): ProviderDraft {
     id: provider.id, label: provider.label, base_url: provider.base_url, api_key_env: provider.api_key_env,
     connect_timeout_ms: provider.connect_timeout_ms, request_timeout_ms: provider.request_timeout_ms,
     catalog_format: provider.catalog_format === "omniroute" ? "omniroute" : undefined,
-    enabled: provider.enabled, headers: {},
+    enabled: provider.enabled, header_names: provider.header_names,
   }
 }
 
@@ -259,7 +260,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" data-action="add-provider" disabled={busy}
-              onClick={() => setProviders([...providers, { id: "", base_url: "", connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true, headers: {} }])}>
+              onClick={() => setProviders([...providers, { id: "", base_url: "", connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true }])}>
               <PlusIcon aria-hidden />Ajouter un fournisseur
             </Button>
             <Button size="sm" data-action="save-catalogue" disabled={busy} onClick={() => void saveCatalogue()}>
@@ -572,6 +573,12 @@ function ProviderCard({ provider, index, providers, models, busy, replace, repla
             Je consens à ce que la clé enregistrée serve cette nouvelle adresse.
           </label>
         </Callout>
+      )}
+      {saved && saved.header_names.length > 0 && (
+        <p className="m-0 text-meta text-muted-foreground" data-header-names>
+          En-têtes supplémentaires de cette connexion : {saved.header_names.join(", ")}. Leurs valeurs ne sont
+          jamais affichées ; un enregistrement les conserve.
+        </p>
       )}
       <p className="m-0 text-meta text-muted-foreground">
         Révision {revision}. Une clé n’est jamais réaffichée ni journalisée ; elle est écrite dans le fichier privé du foyer.

@@ -342,10 +342,12 @@ fn probe_catalogue(provider: &str, entry: &Provider) -> Value {
     if let Some(env) = &entry.api_key_env {
         provider_entry.insert("api_key_env".into(), Value::String(env.clone()));
     }
-    if !entry.headers.is_empty() {
+    if let Some(headers) = &entry.headers
+        && !headers.is_empty()
+    {
         provider_entry.insert(
             "headers".into(),
-            serde_json::to_value(&entry.headers).unwrap_or(Value::Null),
+            serde_json::to_value(headers).unwrap_or(Value::Null),
         );
     }
     provider_entry.insert(

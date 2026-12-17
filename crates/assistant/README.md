@@ -575,6 +575,10 @@ each role runs on.
 - **First start adopts what exists.** A home configured by hand keeps every connection and every
   alias: the first `serve` reads both files, converts them, and stores them as the first revision.
   A file the runtime would refuse is not adopted, and is left exactly as it is.
+- **What the screen cannot show, a save does not erase.** A connection's extra headers are listed by
+  name only, and the fields of a model the form does not edit (parallel tool calls, the provider's
+  thinking flag, a message bound, the reasoning-history mode, the bodies of the effort variants) are
+  carried through untouched: saving from the page round-trips a catalogue instead of trimming it.
 - **A connection is a base URL.** OmniRoute, OpenRouter, a local server: the base URL, an optional
   fallback environment variable, extra headers, two timeouts, and — for OmniRoute — the catalogue
   format that reports effort tiers. A model id is opaque, so `combo/claude-opus-5-5` through a proxy

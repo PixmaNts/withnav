@@ -446,6 +446,59 @@ export type McpCall = { step: string; server: string; name: string; arguments: [
 const MCP_RIGHT = /^mcp:([a-z0-9_-]+)\/(.+)$/s
 const SERVER_ID = /^[a-z0-9_-]+$/
 
+/** One declared `tool` or `transform` result field, read from the JSON Schema subset the engine admits. */
+type ResultShape =
+  | { kind: "primitive"; type: string }
+  | { kind: "array"; items: ResultShape }
+  | { kind: "object"; properties: { name: string; shape: ResultShape; optional: boolean }[] }
+const RESULT_PRIMITIVES = new Set(["boolean", "integer", "number", "string"])
+const MAX_RESULT_CONTAINERS = 3
+
+function readResultField(value: unknown, containers: number): ResultShape | null {
+  if (!isObject(value) || typeof value.type !== "string") return null
+  const type = value.type
+  const keys = Object.keys(value)
+  if (RESULT_PRIMITIVES.has(type)) return keys.length === 1 ? { kind: "primitive", type } : null
+  if (type === "array") {
+    if (containers >= MAX_RESULT_CONTAINERS || keys.length !== 2 || !keys.includes("items") || keys.some((key) => key !== "type" && key !== "items")) return null
+    const items = readResultField(value.items, containers + 1)
+    return items ? { kind: "array", items } : null
+  }
+  if (type === "object") {
+    if (containers >= MAX_RESULT_CONTAINERS || !keys.includes("properties") || keys.some((key) => !["type", "properties", "required"].includes(key))) return null
+    const properties = objectValue(value.properties)
+    if (!properties) return null
+    const rawRequired = value.required
+    const required = rawRequired === undefined ? [] : Array.isArray(rawRequired) && rawRequired.every((name) => typeof name === "string") ? rawRequired as string[] : null
+    if (!required || required.some((name) => !Object.prototype.hasOwnProperty.call(properties, name))) return null
+    const fields: { name: string; shape: ResultShape; optional: boolean }[] = []
+    for (const [name, child] of Object.entries(properties)) {
+      const shape = readResultField(child, containers + 1)
+      if (!shape) return null
+      fields.push({ name, shape, optional: !required.includes(name) })
+    }
+    return { kind: "object", properties: fields }
+  }
+  return null
+}
+
+function formatResultProperties(properties: { name: string; shape: ResultShape; optional: boolean }[]): string {
+  return properties.map(({ name, shape, optional }) => `${name} (${formatResultShape(shape)}${optional ? ", facultatif" : ""})`).join(", ")
+}
+
+function formatResultShape(shape: ResultShape): string {
+  if (shape.kind === "primitive") return shape.type
+  if (shape.kind === "object") return `objet : ${formatResultProperties(shape.properties)}`
+  if (shape.items.kind === "object") return `liste de : ${formatResultProperties(shape.items.properties)}`
+  return `liste de ${formatResultShape(shape.items)}`
+}
+
+/** The French text of one declared result field, or null when its shape is outside the engine's result schema. */
+function resultFieldText(field: unknown): string | null {
+  const shape = readResultField(field, 0)
+  return shape && formatResultShape(shape)
+}
+
 /** A `tool` step as the call it makes, or null when it is not in the shape the engine validates. */
 export function toolCall(step: unknown): McpCall | null {
   if (!isObject(step) || typeof step.id !== "string") return null
@@ -453,11 +506,16 @@ export function toolCall(step: unknown): McpCall | null {
   if (!isObject(tool) || typeof tool.server !== "string" || !SERVER_ID.test(tool.server) || typeof tool.name !== "string" || !tool.name) return null
   const args = tool.arguments ?? {}
   const result = tool.result
-  if (!isObject(args) || !isObject(result) || Object.values(args).some((v) => typeof v !== "string")
-    || Object.values(result).some((v) => !isObject(v) || typeof v.type !== "string")) return null
+  if (!isObject(args) || !isObject(result) || Object.values(args).some((v) => typeof v !== "string")) return null
+  const fields: [string, string][] = []
+  for (const [name, field] of Object.entries(result)) {
+    const text = resultFieldText(field)
+    if (text === null) return null
+    fields.push([name, text])
+  }
   return { step: step.id, server: tool.server, name: tool.name,
     arguments: Object.entries(args).map(([k, v]) => [k, v as string]),
-    result: Object.entries(result).map(([k, v]) => [k, (v as { type: string }).type]) }
+    result: fields }
 }
 
 /**
@@ -501,7 +559,6 @@ export type AgentAsk = { step: string; goal: string; arguments: [string, string]
 export type DecisionSpec = { step: string; model: string; defaultModel: boolean; question: string; arguments: [string, string][]; branches: string[] }
 export type TransformAsk = { step: string; program: string; arguments: [string, string][]; result: [string, string][]; limits: { cpu_ms: number; memory_bytes: number; output_bytes: number } }
 const TRANSFORM_NAME = /^[a-z_][a-z0-9_]{0,31}$/
-const TRANSFORM_TYPES = new Set(["boolean", "integer", "number", "string"])
 const TRANSFORM_DEFAULTS = { cpu_ms: 1000, memory_bytes: 67_108_864, output_bytes: 1_048_576 }
 const TRANSFORM_BOUNDS = { cpu_ms: [1, 10_000], memory_bytes: [1, 268_435_456], output_bytes: [1, 8_388_608] } as const
 
@@ -512,7 +569,12 @@ export function transformAsk(step: unknown): TransformAsk | null {
     || !isObject(transform.arguments) || !isObject(transform.result) || Object.keys(transform.result).length === 0
     || Object.keys(transform).some((key) => !["program", "arguments", "result", "limits"].includes(key))) return null
   if (Object.entries(transform.arguments).some(([name, expression]) => !TRANSFORM_NAME.test(name) || typeof expression !== "string" || !expression.trim())) return null
-  if (Object.entries(transform.result).some(([name, field]) => !TRANSFORM_NAME.test(name) || !isObject(field) || Object.keys(field).some((key) => key !== "type") || !TRANSFORM_TYPES.has(str(field.type) ?? ""))) return null
+  const result: [string, string][] = []
+  for (const [name, field] of Object.entries(transform.result)) {
+    const text = TRANSFORM_NAME.test(name) ? resultFieldText(field) : null
+    if (text === null) return null
+    result.push([name, text])
+  }
   const rawLimits = transform.limits === undefined ? {} : objectValue(transform.limits)
   if (!rawLimits || Object.keys(rawLimits).some((key) => !(key in TRANSFORM_DEFAULTS))) return null
   const limits = { ...TRANSFORM_DEFAULTS }
@@ -521,7 +583,7 @@ export function transformAsk(step: unknown): TransformAsk | null {
     if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max)) return null
     if (value !== undefined) limits[key] = value as number
   }
-  return { step: step.id, program: transform.program, arguments: Object.entries(transform.arguments).map(([name, expression]) => [name, expression as string]), result: Object.entries(transform.result).map(([name, field]) => [name, (field as { type: string }).type]), limits }
+  return { step: step.id, program: transform.program, arguments: Object.entries(transform.arguments).map(([name, expression]) => [name, expression as string]), result, limits }
 }
 
 export function transformAsks(definition: string): { asks: TransformAsk[] } | null {

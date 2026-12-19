@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { createRef } from "react"
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, decisions, rightsCheck, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { activatable, decisions, rightsCheck, toolCall, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
 import { answerAndDescribe, CardView } from "./cards"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
+import { EngineWorkflows } from "./workflows"
+
+const jsonReply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
+const settle = () => act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)) })
 
 // The workflow night-runs/workflow-mcp.py proposes: one MCP call, then a condition on its result,
 // here with a second call nested in the condition's then branch and the first repeated in else.
@@ -42,7 +46,7 @@ const cardWith = (added: string[], extra: { removed?: string[]; request?: string
   }
 }
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.location.hash = "" })
 
 describe("a change card asking for MCP calls", () => {
   it("is approvable only with exactly the distinct calls of its tool steps, nested ones included", () => {
@@ -109,6 +113,42 @@ describe("a change card asking for MCP calls", () => {
     expect(screen.getByText("Droits demandés : ajoute mcp:fixture/lookup, mcp:fixture/notify")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Activer fixture-note version 1" }))
     expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-mcp" }), "approve")
+  })
+
+  it("describes list and object result shapes in French on the card and in the call reader", () => {
+    const offers = { type: "array", items: { type: "object", required: ["title", "url", "price"], properties: {
+      title: { type: "string" }, url: { type: "string" }, price: { type: "number" }, note: { type: "string" },
+    } } }
+    const meta = { type: "object", required: ["name", "tags"], properties: {
+      name: { type: "string" }, tags: { type: "array", items: { type: "string" } }, description: { type: "string" },
+    } }
+    const deep = { type: "array", items: { type: "object", required: ["tags"], properties: {
+      tags: { type: "array", items: { type: "string" } },
+    } } }
+    const shaped = { ...lookup, tool: { ...lookup.tool, result: { offers, meta, deep } } }
+    expect(toolCall(shaped)?.result).toEqual([
+      ["offers", "liste de : title (string), url (string), price (number), note (string, facultatif)"],
+      ["meta", "objet : name (string), tags (liste de string), description (string, facultatif)"],
+      ["deep", "liste de : tags (liste de string)"],
+    ])
+    const body = { ...definition, steps: [shaped, { id: "reference", output: { reference: "event.payload.reference" } }] }
+    render(<CardView card={cardWith(["mcp:fixture/lookup"], { definition: body })} onAnswer={async () => {}} />)
+    const section = screen.getByRole("region", { name: "Appels d’outils MCP demandés" })
+    expect(section.textContent).toContain("lookup.offers (liste de : title (string), url (string), price (number), note (string, facultatif))")
+    expect(section.textContent).toContain("lookup.meta (objet : name (string), tags (liste de string), description (string, facultatif))")
+  })
+
+  it.each([
+    ["an unknown keyword", { type: "array", items: { type: "string" }, minItems: 1 }],
+    ["four nested containers", { type: "array", items: { type: "array", items: { type: "array", items: { type: "array", items: { type: "string" } } } } }],
+    ["an undeclared required property", { type: "object", properties: { title: { type: "string" } }, required: ["titel"] }],
+  ])("treats %s in a tool result field as unreadable", (_, field) => {
+    const bad = { ...lookup, tool: { ...lookup.tool, result: { offers: field } } }
+    expect(toolCall(bad)).toBeNull()
+    const badCard = cardWith(["mcp:fixture/lookup"], { definition: { ...definition, steps: [bad, definition.steps[2]] } })
+    expect(activatable(badCard)).toBe(false)
+    render(<CardView card={badCard} onAnswer={async () => {}} />)
+    expect(screen.getByText(/illisible ou un appel d’outil est mal formé/)).toBeTruthy()
   })
 
   it("shows explicit and normalized default decision models, declared data, branches and cost limits", () => {
@@ -249,5 +289,40 @@ describe("an MCP tool step on the canvas and in a run", () => {
     expect([card.dataset.effect, card.dataset.trace]).toEqual(["refused", "stopped"])
     expect(card.getAttribute("aria-label")).toBe("Outil MCP : lookup. Appel refusé avant l’envoi : rien n’est parti")
     expect(["match", "yes", "no", "reference"].map((id) => document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!.dataset.trace)).toEqual(["off", "off", "off", "off"])
+  })
+})
+
+describe("the workflow inspector of a tool step", () => {
+  it("describes a list of objects rather than printing its raw type", async () => {
+    window.location.hash = "#workflows/fixture-note"
+    const shaped = { ...lookup, tool: { ...lookup.tool, result: { offers: { type: "array", items: {
+      type: "object", required: ["title", "url", "price"], properties: {
+        title: { type: "string" }, url: { type: "string" }, price: { type: "number" }, note: { type: "string" },
+      },
+    } } } } }
+    const body = { ...definition, steps: [shaped, { id: "reference", output: { reference: "event.payload.reference" } }] }
+    const detail: WorkflowDetail = {
+      ...workflow, persona: "coordinator", graph: {
+        nodes: [{ id: "lookup", kind: "tool", label: "outil fixture/lookup" }, { id: "reference", kind: "output", label: "reference = event.payload.reference" }],
+        edges: [{ from: "lookup", to: "reference" }],
+      },
+    }
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path.startsWith("/api/v1/workflows?")) return jsonReply({ items: [detail], watermark: 0 })
+      if (path === "/api/v1/workflows/fixture-note") return jsonReply(detail)
+      if (path === "/api/v1/workflows/fixture-note/definition") return jsonReply({ definition: body, persona: "coordinator", version: 1 })
+      if (path.startsWith("/api/v1/runs?")) return jsonReply({ items: [], watermark: 0 })
+      if (path === "/api/v1/sources/webhook") return jsonReply({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
+      return new Response(null, { status: 404 })
+    }))
+    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    await settle()
+    await waitFor(() => expect(document.querySelector('[data-step-id="lookup"]')).toBeTruthy())
+    fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))
+    fireEvent.click(document.querySelector('[data-step-id="lookup"]')!)
+    await settle()
+    const settings = document.querySelector<HTMLElement>('[data-section="tool-settings"]')!
+    expect(settings.textContent).toContain("lookup.offers (liste de : title (string), url (string), price (number), note (string, facultatif))")
   })
 })

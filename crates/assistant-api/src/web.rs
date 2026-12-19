@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Default number of items in a list page.
 pub const DEFAULT_LIMIT: u32 = 50;
@@ -64,6 +65,10 @@ pub struct TaskItem {
     /// Present only while the owner has manually put this task on hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_reason: Option<String>,
+    /// Structured pairs a workflow-created task waits for, present only while an ordinary task
+    /// is in state `waiting` and its stored wait is not the owner's manual marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_pairs: Option<BTreeMap<String, String>>,
     /// Provenance of `title` and `description`.
     pub provenance: Provenance,
     /// Sent back as `If-Match` by an edit; also the task detail's `ETag`.
@@ -871,6 +876,7 @@ mod tests {
         let detail = TaskDetail {
             item: TaskItem {
                 wait_reason: None,
+                waiting_pairs: None,
                 id: "t".into(),
                 title: "Pay EDF".into(),
                 description: String::new(),

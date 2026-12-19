@@ -5,6 +5,7 @@
 use super::{Store, StoreError};
 use assistant_api::web::{CardItem, CardSubject, Page, Party, Provenance, TaskDetail, TaskItem};
 use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
+use std::collections::BTreeMap;
 
 /// Validated task list filters. `after` is the creation sequence of the last item already read.
 #[derive(Clone, Debug, Default)]
@@ -232,10 +233,22 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
     let revision: i64 = row.get(15)?;
     let kind: String = row.get(4)?;
     let state: String = row.get(6)?;
-    let wait_reason = if kind == "task" && state == "waiting" && !row.get::<_, bool>(24)? {
+    let task_waiting = kind == "task" && state == "waiting";
+    let stored_wait = if task_waiting {
         row.get::<_, Option<String>>(20)?
             .and_then(|text| serde_json::from_str(&text).ok())
-            .and_then(|marker| crate::kanban::owner_wait_reason(&marker).map(str::to_owned))
+    } else {
+        None
+    };
+    let wait_reason = if task_waiting && !row.get::<_, bool>(24)? {
+        stored_wait
+            .as_ref()
+            .and_then(|marker| crate::kanban::owner_wait_reason(marker).map(str::to_owned))
+    } else {
+        None
+    };
+    let waiting_pairs = if task_waiting {
+        stored_wait.as_ref().and_then(structured_wait)
     } else {
         None
     };
@@ -259,9 +272,23 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         expires_at: instant(row, 13)?,
         source_label: row.get(14)?,
         wait_reason,
+        waiting_pairs,
         provenance,
         revision: u64::try_from(revision).map_err(|_| invalid(15, "negative revision"))?,
     })
+}
+
+/// The structured pairs of a workflow wait, when `value` is an object whose values are all text
+/// and is not the owner's manual wait marker.
+fn structured_wait(value: &serde_json::Value) -> Option<BTreeMap<String, String>> {
+    if crate::kanban::owner_wait_reason(value).is_some() {
+        return None;
+    }
+    value
+        .as_object()?
+        .iter()
+        .map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+        .collect()
 }
 
 fn card_item(row: &Row<'_>) -> rusqlite::Result<CardRecord> {

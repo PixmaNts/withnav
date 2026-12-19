@@ -4,6 +4,7 @@ use super::*;
 
 use super::ask::{approved, pending_card, run_state, step_cards};
 use super::branch::{fresh, reopen, started};
+use std::collections::BTreeMap;
 
 const WAIT_CATEGORY: &str = "attentes";
 const ROUTED_CLOSE_ID: &str = "route-wait";
@@ -1094,6 +1095,46 @@ async fn a_find_tasks_empty_block_goes_to_the_step_after() {
             .items
             .is_empty()
     );
+}
+
+// Given a workflow-created waiting task
+// When the task list is read while it waits and again after it is closed
+// Then the waiting item lists its structured pairs and no wait reason, and the done item lists
+//   neither
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_task_lists_its_structured_pairs_and_loses_them_once_closed() {
+    let (_dir, _clock, engine, _path) = note_home().await;
+    let opened = open_wait(&engine, "open-view", "Facture V").await;
+    let [id] = <[_; 1]>::try_from(opened.task_ids).unwrap();
+    let waiting = engine
+        .tasks(&TaskQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|task| task.id == id)
+        .unwrap();
+    assert_eq!(waiting.state, "waiting");
+    assert_eq!(
+        waiting.waiting_pairs,
+        Some(BTreeMap::from([(
+            "reference".to_owned(),
+            "Facture V".to_owned()
+        )]))
+    );
+    assert_eq!(waiting.wait_reason, None);
+
+    let closed = started(close_wait(&engine, "close-view", "Facture V").await);
+    assert_eq!(closed.state.as_deref(), Some("succeeded"));
+    let done = engine
+        .tasks(&TaskQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|task| task.id == id)
+        .unwrap();
+    assert_eq!(done.state, "done");
+    assert_eq!(done.waiting_pairs, None);
+    assert_eq!(done.wait_reason, None);
 }
 
 // Given a workflow creating a task with no waiting_for

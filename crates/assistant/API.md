@@ -134,7 +134,9 @@ unrecognized failure details are generic. This does not change conversation trac
 1–200 characters on one line, with no control characters. Supply it only with `state: "waiting"`.
 List items and details expose `wait_reason` (string) only for a manual wait; details also show
 `waiting_for: {"kind":"owner","reason":"Delivery confirmation"}`. Automated waits retain their
-existing detail and have no `wait_reason`. PATCH `state: "todo"`, `"done"` or `"cancelled"` (or
+existing detail and have no `wait_reason`; a workflow wait in state `waiting` also exposes its
+structured pairs as `waiting_pairs` (an object of text values), absent for a manual wait and once
+the task leaves `waiting`. PATCH `state: "todo"`, `"done"` or `"cancelled"` (or
 POST `/done`) clears the manual wait. This is a task edit, not a scheduled wake or dispatch.
 
 **Lists.** Newest first on the creation order, `limit` 1 to 200 (default 50); pass the page's

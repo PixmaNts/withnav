@@ -1373,6 +1373,7 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
         .unwrap();
     assert_eq!(listed["wait_reason"], "Tracking number");
     assert!(listed.get("waiting_for").is_none());
+    assert!(listed.get("waiting_pairs").is_none());
 
     let Host { dir, app, engine } = host;
     drop(app);
@@ -1444,6 +1445,40 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
         [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).unwrap();
     assert_eq!(effects, (0, 0, 0));
+}
+
+// Given a waiting task created by a workflow, with its structured pairs in the stored wait
+// When the owner reads the waiting task list over HTTP
+// Then that item carries its pairs as `waiting_pairs` and neither `wait_reason` nor `waiting_for`
+#[tokio::test]
+async fn the_task_list_shows_a_workflow_wait_as_structured_pairs() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,required_rights,evidence,waiting_for)
+               VALUES ('wf-wait','Facture F-1','','task','factures','waiting','owner','workflow','budget','[]','[]','{"reference":"F-1","supplier":"EDF"}');
+           INSERT INTO waiting_task_key(task_id,key,value) VALUES ('wf-wait','reference','F-1'),('wf-wait','supplier','EDF');"#,
+    )
+    .unwrap();
+    let list = json_body(host.get("/api/v1/tasks?state=waiting", &owner).await).await;
+    let waiting = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "wf-wait")
+        .unwrap();
+    assert_eq!(
+        waiting["waiting_pairs"],
+        json!({"reference": "F-1", "supplier": "EDF"})
+    );
+    assert!(waiting.get("wait_reason").is_none());
+    assert!(waiting.get("waiting_for").is_none());
 }
 
 // Given a paired browser

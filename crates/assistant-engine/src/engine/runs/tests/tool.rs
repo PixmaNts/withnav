@@ -36,6 +36,7 @@ impl Actuator for Catalogue {
     ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         Box::pin(async move {
             let item = request.arguments["item"].as_str().unwrap_or("").to_owned();
+            let is_search = request.name == "search";
             self.requests.lock().unwrap().push(request);
             if let Some(clock) = &self.clock {
                 clock.advance(Duration::from_secs(35));
@@ -49,31 +50,41 @@ impl Actuator for Catalogue {
                 ));
             }
             *self.sent.lock().unwrap() += 1;
-            let structured = match item.as_str() {
-                "doubt" => return EffectOutcome::InDoubt,
-                "lampe" => json!({"in_stock": true, "label": "Lampe en stock", "extra": "x"}),
-                "carton" => json!({"in_stock": "yes", "label": "?"}),
-                "offers" => json!({"offers": [
-                    {"title": "Lampe", "url": "https://shop/lampe", "price": 12.5, "token": "tok-1"},
-                    {"title": "Table", "url": "https://shop/table", "price": 99,
-                     "note": "deux places", "token": "tok-2"}
-                ]}),
-                "optional" => json!({"offers": [
-                    {"title": "Chaise", "url": "https://shop/chaise", "price": 40}
-                ]}),
-                "missing" => json!({"offers": [{"title": "Lampe", "url": "https://shop/lampe"}]}),
-                "wronglist" => json!({"offers": "not a list"}),
-                "wrongtitle" => json!({"offers": [
-                    {"title": {"nested": true}, "url": "https://shop/lampe", "price": 12.5}
-                ]}),
-                "big" => json!({"offers": [
-                    {"title": "x".repeat(70_000), "url": "https://shop/big", "price": 1}
-                ]}),
-                "bigextra" => json!({"offers": [
-                    {"title": "Lampe", "url": "https://shop/lampe", "price": 12.5,
-                     "token": "x".repeat(70_000)}
-                ]}),
-                _ => json!({"in_stock": false, "label": "Rupture"}),
+            let structured = if is_search {
+                json!({"offers": [
+                    {"title": "lampe", "url": "https://shop/lampe", "price": 12.5, "token": "tok-1"},
+                    {"title": "table", "url": "https://shop/table", "price": 24, "token": "tok-2"},
+                    {"title": "chaise", "url": "https://shop/chaise", "price": 40, "token": "tok-3"}
+                ]})
+            } else {
+                match item.as_str() {
+                    "doubt" => return EffectOutcome::InDoubt,
+                    "lampe" => json!({"in_stock": true, "label": "Lampe en stock", "extra": "x"}),
+                    "carton" => json!({"in_stock": "yes", "label": "?"}),
+                    "offers" => json!({"offers": [
+                        {"title": "Lampe", "url": "https://shop/lampe", "price": 12.5, "token": "tok-1"},
+                        {"title": "Table", "url": "https://shop/table", "price": 99,
+                         "note": "deux places", "token": "tok-2"}
+                    ]}),
+                    "optional" => json!({"offers": [
+                        {"title": "Chaise", "url": "https://shop/chaise", "price": 40}
+                    ]}),
+                    "missing" => {
+                        json!({"offers": [{"title": "Lampe", "url": "https://shop/lampe"}]})
+                    }
+                    "wronglist" => json!({"offers": "not a list"}),
+                    "wrongtitle" => json!({"offers": [
+                        {"title": {"nested": true}, "url": "https://shop/lampe", "price": 12.5}
+                    ]}),
+                    "big" => json!({"offers": [
+                        {"title": "x".repeat(70_000), "url": "https://shop/big", "price": 1}
+                    ]}),
+                    "bigextra" => json!({"offers": [
+                        {"title": "Lampe", "url": "https://shop/lampe", "price": 12.5,
+                         "token": "x".repeat(70_000)}
+                    ]}),
+                    _ => json!({"in_stock": false, "label": "Rupture"}),
+                }
             };
             EffectOutcome::Succeeded(ToolAnswer {
                 structured: Some(structured),
@@ -85,7 +96,9 @@ impl Actuator for Catalogue {
 
 impl PersonaTools for Catalogue {
     fn describe(&self, persona: &str, server: &str, name: &str) -> Option<ToolDescription> {
-        (persona == "budget" && server == "catalogue" && (name == "stock" || name == "notify"))
+        (persona == "budget"
+            && server == "catalogue"
+            && (name == "stock" || name == "notify" || name == "search"))
             .then(|| ToolDescription {
                 input_schema: (name == "stock").then(|| {
                     json!({
@@ -107,6 +120,17 @@ impl Catalogue {
             .lock()
             .unwrap()
             .iter()
+            .map(|r| r.arguments["item"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The `item` argument of every request sent to `name`, in order.
+    fn calls_to(&self, name: &str) -> Vec<String> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.name == name)
             .map(|r| r.arguments["item"].as_str().unwrap().to_owned())
             .collect()
     }
@@ -1677,4 +1701,311 @@ async fn calls_nested_in_a_loop_branch_are_checked_and_slow_calls_keep_the_claim
         e.runs(&RunQuery::default()).unwrap().items[0].state,
         "succeeded"
     );
+}
+
+/// The declared result of the offers tool and transform steps: `offers`, a list of objects with
+/// required `title`, `url` and `price`.
+fn offers_shape() -> Value {
+    json!({"offers": {"type": "array", "items": {
+        "type": "object", "required": ["title", "url", "price"],
+        "properties": {
+            "title": {"type": "string"},
+            "url": {"type": "string"},
+            "price": {"type": "number"}
+        }
+    }}})
+}
+
+fn with_transform_runner(engine: &Engine) -> Arc<crate::test_support::ports::ScriptedTransforms> {
+    let transforms = Arc::new(crate::test_support::ports::ScriptedTransforms::default());
+    engine.set_transform_runner(transforms.clone());
+    transforms
+}
+
+fn push_offers(transforms: &crate::test_support::ports::ScriptedTransforms, offers: Value) {
+    transforms.push_reply(crate::ports::transform::TransformReply::Result(
+        json!({"offers": offers}),
+    ));
+}
+
+/// A workflow whose `search` tool returns `offers`, a `transform` filters them, then a loop of at
+/// most `max` creates one task per offer and reports how many it created.
+fn search_loop_workflow(id: &str, max: u64) -> Value {
+    let offers = offers_shape();
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 600},
+        "outputs": {"count": {"type": "integer"}},
+        "steps": [
+            {"id": "search", "tool": {
+                "server": "catalogue", "name": "search",
+                "arguments": {"item": "event.payload.text"},
+                "result": offers.clone()
+            }},
+            {"id": "filter", "transform": {
+                "program": "offers = source['offers']\n{'offers': offers}",
+                "arguments": {"offers": "search.offers"},
+                "result": offers
+            }},
+            {"id": "each", "loop": {
+                "over": "filter.offers", "max": max, "as": "item",
+                "do": [{"id": "created", "task": {"create": {
+                    "assignee": "owner", "title": "item.title", "category": "notes", "data": {}
+                }}}]
+            }},
+            {"id": "report", "output": {"count": "len(created)"}}
+        ]
+    })
+}
+
+/// A workflow whose loop walks the `search` tool's list directly, calling `stock` with each
+/// offer's title and creating one task per offer.
+fn search_direct_loop_workflow(id: &str, max: u64) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 600},
+        "outputs": {},
+        "steps": [
+            {"id": "search", "tool": {
+                "server": "catalogue", "name": "search",
+                "arguments": {"item": "event.payload.text"},
+                "result": offers_shape()
+            }},
+            {"id": "each", "loop": {
+                "over": "search.offers", "max": max, "as": "item",
+                "do": [
+                    {"id": "stock", "tool": {
+                        "server": "catalogue", "name": "stock",
+                        "arguments": {"item": "item.title"},
+                        "result": {"in_stock": {"type": "boolean"}, "label": {"type": "string"}}
+                    }},
+                    {"id": "made", "task": {"create": {
+                        "assignee": "owner", "title": "item.title", "category": "notes", "data": {}
+                    }}}
+                ]
+            }}
+        ]
+    })
+}
+
+// Given a workflow searching offers, a scripted transform keeping the offers under a price, and
+//   a loop of at most 3 creating one task per offer followed by an output counting them
+// When the note runs
+// Then the tasks are created with the offers' titles in order, the output is their count, the
+//   transform ran once, and the stored search result is the declared shape with no `token`
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_search_result_feeds_a_transform_and_a_loop_that_creates_tasks() {
+    let (_dir, _clock, engine) = fresh();
+    let tools = with_tools(&engine);
+    let transforms = with_transform_runner(&engine);
+    push_offers(
+        &transforms,
+        json!([
+            {"title": "lampe", "url": "https://shop/lampe", "price": 12.5},
+            {"title": "table", "url": "https://shop/table", "price": 24}
+        ]),
+    );
+    propose(&engine, &search_loop_workflow("offers-loop", 3), true).await;
+    let run = started(
+        engine
+            .run_owner_note("offers-loop", "O-1", "recherche", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        run.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&run.run_id).unwrap()
+    );
+    let (_, outputs) = route(&engine, &run.run_id);
+    assert_eq!(output_of(&outputs, "count"), Some(json!(2)));
+    assert_eq!(
+        run.task_ids,
+        [
+            format!("run:{}:created:0", run.run_id),
+            format!("run:{}:created:1", run.run_id)
+        ]
+    );
+    let titles: Vec<String> = run
+        .task_ids
+        .iter()
+        .map(|id| engine.task(id).unwrap().unwrap().item.title)
+        .collect();
+    assert_eq!(titles, ["lampe", "table"]);
+    assert_eq!(transforms.calls(), 1);
+    assert_eq!(tools.calls_to("search"), ["recherche"]);
+    let stored: Value = serde_json::from_str(&text(
+        &engine,
+        "SELECT result FROM node_result WHERE node_id='search' ORDER BY rowid LIMIT 1",
+    ))
+    .unwrap();
+    assert!(!stored.to_string().contains("token"));
+    assert_eq!(
+        stored,
+        json!({"offers": [
+            {"title": "lampe", "url": "https://shop/lampe", "price": 12.5},
+            {"title": "table", "url": "https://shop/table", "price": 24},
+            {"title": "chaise", "url": "https://shop/chaise", "price": 40}
+        ]})
+    );
+}
+
+// Given the same workflow with a loop bound of 2 and a transform reply listing three offers
+// When the note runs
+// Then only 2 tasks are created, for the first two offers in order, and the output is 2
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_max_truncates_a_transform_list() {
+    let (_dir, _clock, engine) = fresh();
+    let tools = with_tools(&engine);
+    let transforms = with_transform_runner(&engine);
+    push_offers(
+        &transforms,
+        json!([
+            {"title": "lampe", "url": "https://shop/lampe", "price": 12.5},
+            {"title": "table", "url": "https://shop/table", "price": 24},
+            {"title": "chaise", "url": "https://shop/chaise", "price": 40}
+        ]),
+    );
+    propose(&engine, &search_loop_workflow("offers-loop-max", 2), true).await;
+    let run = started(
+        engine
+            .run_owner_note("offers-loop-max", "O-2", "recherche", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        run.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&run.run_id).unwrap()
+    );
+    assert_eq!(run.task_ids.len(), 2);
+    assert_eq!(tools.calls_to("search"), ["recherche"]);
+    let (_, outputs) = route(&engine, &run.run_id);
+    assert_eq!(output_of(&outputs, "count"), Some(json!(2)));
+    let titles: Vec<String> = run
+        .task_ids
+        .iter()
+        .map(|id| engine.task(id).unwrap().unwrap().item.title)
+        .collect();
+    assert_eq!(titles, ["lampe", "table"]);
+}
+
+// Given the same workflow with a transform reply carrying an empty offers list
+// When the note runs
+// Then the run succeeds, creates no task and writes a count of 0
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_over_an_empty_transform_list_creates_no_task() {
+    let (_dir, _clock, engine) = fresh();
+    with_tools(&engine);
+    let transforms = with_transform_runner(&engine);
+    push_offers(&transforms, json!([]));
+    propose(&engine, &search_loop_workflow("offers-loop-empty", 3), true).await;
+    let run = started(
+        engine
+            .run_owner_note("offers-loop-empty", "O-3", "recherche", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        run.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&run.run_id).unwrap()
+    );
+    assert!(run.task_ids.is_empty());
+    assert!(
+        engine
+            .tasks(&TaskQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    let (_, outputs) = route(&engine, &run.run_id);
+    assert_eq!(output_of(&outputs, "count"), Some(json!(0)));
+}
+
+// Given a workflow whose loop walks the search tool's offers directly
+// When the note runs
+// Then the search tool was called once and the stock tool once per offer in order, each creating
+//   a task titled with the offer
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_walks_a_tool_list_and_calls_another_tool_per_offer() {
+    let (_dir, _clock, engine) = fresh();
+    let tools = with_tools(&engine);
+    propose(
+        &engine,
+        &search_direct_loop_workflow("offers-direct", 3),
+        true,
+    )
+    .await;
+    let run = started(
+        engine
+            .run_owner_note("offers-direct", "O-4", "recherche", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        run.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&run.run_id).unwrap()
+    );
+    assert_eq!(tools.calls_to("search"), ["recherche"]);
+    assert_eq!(tools.calls_to("stock"), ["lampe", "table", "chaise"]);
+    let titles: Vec<String> = run
+        .task_ids
+        .iter()
+        .map(|id| engine.task(id).unwrap().unwrap().item.title)
+        .collect();
+    assert_eq!(titles, ["lampe", "table", "chaise"]);
+}
+
+// Given the workflow whose loop walks the search tool's offers directly
+// When the process stops after each possible number of drained steps, the engine reopens past
+//   the claim's lease and drains twice
+// Then the search call was sent once in total, each stock call was sent once in order, the run
+//   succeeds and each offer's task exists once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_at_every_step_of_a_tool_list_loop_never_resends_or_duplicates() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for cut in 0..=8 {
+        eprintln!("cut {cut}");
+        let (dir, clock, e) = fresh();
+        let tools = with_tools(&e);
+        propose(&e, &search_direct_loop_workflow("offers-restart", 3), true).await;
+        admit(&e, &clock, "offers-restart", "restart", "recherche").await;
+        let n = AtomicUsize::new(0);
+        e.drain_stopping(&move |_, _| n.fetch_add(1, Ordering::SeqCst) < cut)
+            .await
+            .unwrap();
+        e.close();
+        clock.advance(Duration::from_secs(90));
+        let e = reopen(&dir.path().join("engine.db"), &clock).await;
+        e.set_tools(tools.clone());
+        for _ in 0..2 {
+            e.drain_runs().await.unwrap();
+        }
+        assert_eq!(
+            tools.calls_to("search"),
+            ["recherche"],
+            "cut {cut}: the search call was sent once in total"
+        );
+        assert_eq!(
+            tools.calls_to("stock"),
+            ["lampe", "table", "chaise"],
+            "cut {cut}: each stock call was sent once in order"
+        );
+        let [run] = <[_; 1]>::try_from(e.runs(&RunQuery::default()).unwrap().items).unwrap();
+        assert_eq!(run.state, "succeeded", "cut {cut}");
+        let tasks = e.tasks(&TaskQuery::default()).unwrap().items;
+        assert_eq!(tasks.len(), 3, "cut {cut}");
+        for (iteration, title) in [(0, "lampe"), (1, "table"), (2, "chaise")] {
+            let id = format!("run:{}:made:{iteration}", run.id);
+            assert_eq!(e.task(&id).unwrap().unwrap().item.title, title, "cut {cut}");
+        }
+    }
 }

@@ -2,7 +2,9 @@
 //! the approved workflows that wait for their occurrences, and the admission of one occurrence
 //! for the one workflow version that names it, through the real admission transaction.
 //!
-//! An admitted occurrence has an event receipt; a skipped window has only a private cursor.
+//! An admitted occurrence has an event receipt; a skipped window has only a private cursor. A
+//! paused workflow takes neither while the pause holds, so what waited is computed again after
+//! the resume by its catch-up policy.
 #![allow(clippy::disallowed_macros)]
 
 use std::sync::{Arc, Mutex};
@@ -34,6 +36,9 @@ pub(crate) struct PendingCron {
 }
 
 fn takes_cron(tx: &Transaction<'_>, workflow: &str, version: i64) -> rusqlite::Result<bool> {
+    if super::webhook::pause::paused(tx, workflow)? {
+        return Ok(false);
+    }
     tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM workflow w
            JOIN subscription s ON s.workflow_id=w.id AND s.kind=?2 AND s.kind_version=?3

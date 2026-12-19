@@ -7,8 +7,9 @@
 //! An instant that passed while the host was off is admitted once when it comes back, with its
 //! own time: the event's id is the receipt, so a second worker, a second start or a second wake
 //! finds it there and admits nothing. While the workflow is not enabled at the version that
-//! names the instant, or its persona is paused, nothing is admitted: the same instant of the
-//! same version is admitted once that changes, never another version's.
+//! names the instant, its persona is paused, or the owner paused the workflow, nothing is
+//! admitted: the same instant of the same version is admitted once that changes, never another
+//! version's.
 
 use std::time::{Duration, SystemTime};
 

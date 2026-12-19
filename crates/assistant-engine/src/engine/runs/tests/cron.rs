@@ -551,3 +551,137 @@ async fn the_worker_wakes_once_a_minute_and_runs_through_the_loop() {
         ["2026-12-09T09:01:00Z", "2026-12-09T09:02:00Z"]
     );
 }
+
+use crate::engine::webhook::pause::PauseConfirmed;
+use crate::store::webhook::pause::PauseAction;
+
+async fn transition(engine: &Engine, workflow: &str, action: PauseAction) {
+    let preview = engine.workflow_pause_preview(workflow, action).unwrap();
+    let token = preview
+        .token
+        .unwrap_or_else(|| panic!("refused: {:?}", preview.snapshot.blockers));
+    let confirmed = engine
+        .confirm_workflow_pause(workflow, action, &token)
+        .await
+        .unwrap();
+    assert!(
+        matches!(confirmed, PauseConfirmed::Applied { .. }),
+        "{confirmed:?}"
+    );
+}
+
+// Given three recurring workflows every five minutes with policies once, all and skip, all paused
+//   at 09:00 and the clock woken every five minutes for twenty minutes
+// When each is resumed at 09:20 and the clock is woken
+// Then nothing was admitted during the pause; once runs the latest occurrence once, all runs
+//   every missed occurrence, skip runs only the on-time occurrence and none of the missed ones
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_recurring_workflow_waits_and_catches_up_per_policy() {
+    let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    for policy in ["once", "all", "skip"] {
+        approved(
+            &engine,
+            &cron_workflow(policy, "*/5 * * * *", "UTC", Some(policy)),
+        )
+        .await;
+        transition(&engine, policy, PauseAction::Pause).await;
+    }
+    for _ in 0..4 {
+        clock.advance(Duration::from_secs(300));
+        assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+        for policy in ["once", "all", "skip"] {
+            assert!(occurrences(&engine, policy).is_empty(), "{policy}");
+            assert!(runs_of(&engine, policy).is_empty(), "{policy}");
+        }
+    }
+    for policy in ["once", "all", "skip"] {
+        transition(&engine, policy, PauseAction::Resume).await;
+    }
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 6);
+    assert_eq!(occurrences(&engine, "once"), ["2026-12-09T09:20:00Z"]);
+    assert_eq!(
+        occurrences(&engine, "all"),
+        [
+            "2026-12-09T09:05:00Z",
+            "2026-12-09T09:10:00Z",
+            "2026-12-09T09:15:00Z",
+            "2026-12-09T09:20:00Z"
+        ]
+    );
+    assert_eq!(occurrences(&engine, "skip"), ["2026-12-09T09:20:00Z"]);
+    assert_eq!(runs_of(&engine, "once").len(), 1);
+    assert_eq!(runs_of(&engine, "all").len(), 4);
+    assert_eq!(runs_of(&engine, "skip").len(), 1);
+    assert!(
+        runs_of(&engine, "all")
+            .iter()
+            .all(|(_, state)| state == "succeeded")
+    );
+    let view = cron_of(&engine, "once");
+    assert_eq!((view.state.as_str(), view.waiting), ("scheduled", 0));
+}
+
+// Given a skip-policy warning workflow every five minutes paused at 09:00
+// When the clock reaches 09:18 while paused and is woken, then the workflow is resumed and woken
+//   at 09:18, then at 09:20
+// Then the paused scan advances no skipped cursor and admits nothing; once resumed the missed
+//   window is skipped, and the next on-time occurrence runs
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_scan_never_advances_a_skipped_window() {
+    let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    approved(
+        &engine,
+        &cron_workflow("skip", "*/5 * * * *", "UTC", Some("skip")),
+    )
+    .await;
+    transition(&engine, "skip", PauseAction::Pause).await;
+    clock.advance(Duration::from_secs(18 * 60));
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert!(occurrences(&engine, "skip").is_empty());
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM kv_entry WHERE owner_kind='cron.skip'"
+        ),
+        "0"
+    );
+    transition(&engine, "skip", PauseAction::Resume).await;
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert!(occurrences(&engine, "skip").is_empty());
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM kv_entry WHERE owner_kind='cron.skip'"
+        ),
+        "1"
+    );
+    clock.advance(Duration::from_secs(2 * 60));
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 1);
+    assert_eq!(occurrences(&engine, "skip"), ["2026-12-09T09:20:00Z"]);
+}
+
+// Given a recurring workflow every five minutes paused before the engine closes
+// When the engine is reopened twenty minutes later and woken while still paused, then resumed
+// Then nothing is admitted during the pause after the restart, and one catch-up run follows
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_while_paused_admits_nothing_and_catches_up_after_resume() {
+    let (dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    approved(
+        &engine,
+        &cron_workflow("cinq", "*/5 * * * *", "UTC", Some("once")),
+    )
+    .await;
+    transition(&engine, "cinq", PauseAction::Pause).await;
+    engine.close();
+    clock.advance(Duration::from_secs(20 * 60));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert!(occurrences(&engine, "cinq").is_empty());
+    assert!(runs_of(&engine, "cinq").is_empty());
+    transition(&engine, "cinq", PauseAction::Resume).await;
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 1);
+    assert_eq!(occurrences(&engine, "cinq"), ["2026-12-09T09:20:00Z"]);
+    let runs = runs_of(&engine, "cinq");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "succeeded");
+}

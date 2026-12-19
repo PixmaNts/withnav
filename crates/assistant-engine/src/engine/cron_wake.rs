@@ -8,9 +8,9 @@
 //! occurrences after the last one handled. That last one is the greatest of the version's
 //! receipts (the ids of the events already admitted), the approval of the version, and the
 //! private skipped-window cursor. Within one process it also includes the previous scan. While
-//! the workflow is not enabled at the version that names the occurrences, or its persona is
-//! paused, nothing is admitted and nothing is forgotten: they are admitted, by the workflow's
-//! catch-up policy, once that changes. The occurrence's id is the receipt, so a second worker,
+//! the workflow is not enabled at the version that names the occurrences, its persona is paused,
+//! or the owner paused the workflow, nothing is admitted and nothing is forgotten: they are
+//! admitted, by the workflow's catch-up policy, once that changes. The occurrence's id is the receipt, so a second worker,
 //! a second start or a second scan admits nothing twice.
 
 use std::time::Duration;
@@ -170,7 +170,8 @@ impl Engine {
                 {
                     Ok(Admission::Admitted { .. }) => admitted = true,
                     Ok(Admission::Duplicate { .. }) => {}
-                    // Not enabled at that version, or its persona paused: the rest waits.
+                    // Not enabled at that version, its persona paused or the workflow paused:
+                    // the rest waits.
                     Ok(Admission::Invalid { .. }) => {
                         taken = false;
                         break;

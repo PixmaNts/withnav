@@ -1,6 +1,7 @@
 //! The clock's occurrences as events: the `clock` source and the `clock.once@1` kind, the
 //! approved workflows still waiting for their instant, and the admission of one instant for the
-//! one workflow version that names it, through the real admission transaction.
+//! one workflow version that names it, through the real admission transaction. A paused workflow
+//! keeps its outstanding instant without taking it, whatever the instant's age, until the resume.
 #![allow(clippy::disallowed_macros)]
 
 use std::sync::{Arc, Mutex};
@@ -53,6 +54,9 @@ impl Policy for ClockPolicy {
         _: &str,
         _: &ParsedEvent,
     ) -> rusqlite::Result<Vec<String>> {
+        if super::webhook::pause::paused(tx, &self.workflow)? {
+            return Ok(vec![format!("{} is paused", self.workflow)]);
+        }
         let takes: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM workflow w
                JOIN subscription s ON s.workflow_id=w.id AND s.kind=?2 AND s.kind_version=?3

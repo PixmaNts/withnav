@@ -636,3 +636,54 @@ async fn a_tool_call_is_refused_by_a_cancel_or_pause_committed_just_before_it() 
         assert!(tools.calls.lock().unwrap().is_empty(), "{sql}");
     }
 }
+
+use crate::engine::webhook::pause::PauseConfirmed;
+use crate::store::webhook::pause::PauseAction;
+
+async fn transition(engine: &Engine, workflow: &str, action: PauseAction) {
+    let preview = engine.workflow_pause_preview(workflow, action).unwrap();
+    let token = preview
+        .token
+        .unwrap_or_else(|| panic!("refused: {:?}", preview.snapshot.blockers));
+    let confirmed = engine
+        .confirm_workflow_pause(workflow, action, &token)
+        .await
+        .unwrap();
+    assert!(
+        matches!(confirmed, PauseConfirmed::Applied { .. }),
+        "{confirmed:?}"
+    );
+}
+
+// Given a clock-once workflow due at 11:00 Paris, paused after approval
+// When the clock passes its instant by one hour and by three hours while paused and the worker
+//   is woken, then the workflow is resumed and woken
+// Then nothing runs while paused and the overdue instant runs once after resume, with its own
+//   time; no later wake runs it again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_clock_keeps_its_instant_and_runs_it_once_after_resume() {
+    let (_dir, clock, engine) = fresh();
+    approved(&engine, &clock_workflow("matin", &paris(11, 0))).await;
+    transition(&engine, "matin", PauseAction::Pause).await;
+    clock.advance(Duration::from_secs(2 * 3600));
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
+    assert!(runs_of(&engine, "matin").is_empty());
+    assert_eq!(clock_of(&engine, "matin").state, "due");
+    clock.advance(Duration::from_secs(2 * 3600));
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
+    assert!(runs_of(&engine, "matin").is_empty());
+    transition(&engine, "matin", PauseAction::Resume).await;
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
+    let runs = runs_of(&engine, "matin");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "succeeded");
+    let detail = engine.run(&runs[0].0).unwrap().unwrap();
+    assert_eq!(detail.item.definition_version, Some(1));
+    assert_eq!(detail.outputs[0].value, json!(11));
+    assert_eq!(
+        detail.item.occurred_at.as_deref(),
+        Some("2026-12-09T10:00:00Z")
+    );
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
+    assert_eq!(runs_of(&engine, "matin").len(), 1);
+}

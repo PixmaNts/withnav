@@ -524,6 +524,16 @@ fn source_facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option
     }))
 }
 
+/// Whether `workflow` is under the pause barrier: its control row reads paused. Every writer
+/// transaction that admits a trigger's work or advances a schedule reads this one predicate.
+pub(crate) fn paused(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workflow_pause_control WHERE workflow_id=?1 AND paused=1)",
+        [workflow],
+        |r| r.get(0),
+    )
+}
+
 fn control_facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<ControlFacts> {
     Ok(tx
         .query_row(

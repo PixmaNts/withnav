@@ -928,6 +928,7 @@ export type RunItem = {
   occurred_at?: string
   finished_at?: string
   failure_cause?: string
+  stalled?: boolean
 }
 export type RunDetail = RunItem & {
   path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number }; decision?: string; failure?: string }[]
@@ -985,6 +986,7 @@ function runItem(v: unknown): RunItem | null {
   return {
     id: v.id, workflow_id: str(v.workflow_id) ?? "", definition_version: num(v.definition_version), state: v.state,
     event_kind: str(v.event_kind), occurred_at: str(v.occurred_at), finished_at: str(v.finished_at), failure_cause: str(v.failure_cause),
+    stalled: v.stalled === true ? true : undefined,
   }
 }
 

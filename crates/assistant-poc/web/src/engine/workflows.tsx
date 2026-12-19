@@ -750,6 +750,7 @@ function RunRow({ run, workflow, onSignedOut, show }: { run: RunItem; workflow: 
         className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2.5 text-left hover:bg-foreground/4">
         <CaretRightIcon aria-hidden className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none", open && "rotate-90")} />
         <Pill tone={runTone(run.state)}>{RUN_STATE[run.state] ?? run.state}</Pill>
+        {run.stalled && <Pill tone="warn">n'avance plus</Pill>}
         <span className="min-w-0 flex-[1_1_12rem] text-meta [overflow-wrap:anywhere]">{run.event_kind ?? "événement inconnu"}{run.occurred_at && <> · {dateFr(run.occurred_at)}</>}</span>
         {run.definition_version !== undefined && <span className="font-mono text-[11px] text-muted-foreground">v{run.definition_version}</span>}
       </button>

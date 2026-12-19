@@ -4593,8 +4593,13 @@ async fn a_throttled_answer_is_retried_a_few_times_and_then_dropped() {
 /// A workflow that fails at its first step for a one-character reference (it divides by zero),
 /// and writes nothing else.
 fn dividing_workflow() -> Value {
+    dividing_workflow_named("tri")
+}
+
+/// [`dividing_workflow`] under another workflow id.
+fn dividing_workflow_named(id: &str) -> Value {
     json!({
-        "lang": 1, "kind": "workflow", "id": "tri", "persona": "budget",
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
         "mode": "parallel", "sensitivity": "private", "inputs": [],
         "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
         "outputs": {"matched": {"type": "boolean"}},
@@ -4604,6 +4609,69 @@ fn dividing_workflow() -> Value {
              "else": [{"id": "no", "output": {"matched": "False"}}]}
         ]
     })
+}
+
+/// A one-shot agent workflow on the owner's notes, for Budget.
+fn agent_note_workflow(id: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"urgent": {"type": "boolean"}},
+        "steps": [
+            {"id": "classify", "agent": {
+                "goal": "Classify this note. Answer urgent or ordinary.",
+                "arguments": {"text": "event.payload.text"},
+                "tools": [], "max_turns": 1, "max_output_tokens": 64, "timeout_s": 15}},
+            {"id": "route", "if": "classify.answer == 'urgent'",
+             "then": [{"id": "flag", "output": {"urgent": "True"}}],
+             "else": [{"id": "calm", "output": {"urgent": "False"}}]}
+        ]
+    })
+}
+
+/// A provider answering from the last user message: `DOWN` gets a 500 (the model is
+/// unreachable), `BLANK` a blank answer, anything else `done`.
+async fn outage_model() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let last_user = body["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+                .find(|m| m["role"] == "user")
+                .map(|m| m["content"].to_string())
+                .unwrap_or_default();
+            if last_user.contains("DOWN") {
+                ResponseTemplate::new(500)
+            } else if last_user.contains("BLANK") {
+                support::text("   ")
+            } else {
+                support::text("done")
+            }
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+/// `HH:MM` in Europe/Paris for `seconds` since the Unix epoch.
+fn paris_minute(seconds: u64) -> String {
+    let instant = time::OffsetDateTime::from_unix_timestamp(seconds as i64).unwrap();
+    let local =
+        assistant_core::time::zone::to_local(instant, &assistant_core::time::zone::PARIS).unwrap();
+    format!("{:02}:{:02}", local.hour(), local.minute())
+}
+
+/// The opening or reminder line for an episode.
+fn episode_line_text(workflow: &str, count: u64, since: u64, cause: &str) -> String {
+    format!(
+        "{workflow} : {count} exécution(s) en échec depuis {} ({cause})",
+        paris_minute(since)
+    )
 }
 
 impl Host {
@@ -4654,15 +4722,29 @@ impl Host {
         };
         assert_eq!(run.state.as_deref(), Some("failed"), "{reference}");
     }
+
+    /// Runs one owner's note for `workflow` and returns its id and final state.
+    async fn note_state(&self, workflow: &str, reference: &str, text: &str) -> (String, String) {
+        let submitted = self
+            .engine
+            .run_owner_note(workflow, reference, text, None)
+            .await
+            .unwrap();
+        let assistant_engine::NoteSubmitted::Started(run) = submitted else {
+            panic!("not started: {submitted:?}");
+        };
+        (run.run_id, run.state.unwrap_or_default())
+    }
 }
 
 // Given the private chat with notify on and at most 2 messages an hour, a workflow that fails
 //   once before the channel first starts, and the channel given the engine
 // When the channel polls; a run fails; it polls again; two more runs fail one after the other,
 //   with a new channel for the last poll
-// Then nothing is said at the first start (what failed before is not news); each new failure is
-//   announced once, in one line with the workflow id and the cause and none of the note's text;
-//   past the hour's two messages the third waits, a new channel included
+// Then nothing is said at the first start (what failed before is not news); each new failure
+//   opens an episode announced once with the workflow id, the count, the Paris minute and the
+//   cause in French, and none of the note's text; past the hour's two messages the third waits,
+//   a new channel included
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_run_is_announced_once_within_the_hourly_bound() {
     let bot = FakeBot::start().await;
@@ -4680,7 +4762,8 @@ async fn a_failed_run_is_announced_once_within_the_hourly_bound() {
     host.notifying_channel(&bot).poll_once().await.unwrap();
     let sent = bot.sent().await;
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0], "Run failed: tri (cause: failure).");
+    let since = host.state()["episodes"][0]["since"].as_u64().unwrap();
+    assert_eq!(sent[0], episode_line_text("tri", 1, since, "échec"));
     assert!(!sent[0].contains("privée") && !sent[0].contains(BOT_TOKEN));
     host.notifying_channel(&bot).poll_once().await.unwrap();
     assert_eq!(bot.sent().await.len(), 1, "announced once");
@@ -4697,6 +4780,540 @@ async fn a_failed_run_is_announced_once_within_the_hourly_bound() {
     assert_eq!(bot.sent().await.len(), 2, "over the hour's bound it waits");
     let state = std::fs::read_to_string(host.dirs.data_dir.join("telegram-state.json")).unwrap();
     assert!(!state.contains(BOT_TOKEN));
+    host.personas.close().await;
+}
+
+// Given notify on and an agent workflow whose model is unreachable
+// When 200 notes fail with the same cause, then one note succeeds
+// Then one opening line counts 200 failed runs and the Paris minute of the first failure, a
+//   later poll repeats nothing, and the success gives one recovery line and empties the episodes
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outage_of_200_failed_runs_opens_one_line_and_a_success_recovers() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(outage_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&agent_note_workflow("classify")).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    for n in 0..200 {
+        let (_, state) = host.note_state("classify", &format!("R-{n}"), "DOWN").await;
+        assert_eq!(state, "failed", "run {n}");
+    }
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let state = host.state();
+    assert_eq!(state["episodes"].as_array().unwrap().len(), 1);
+    assert_eq!(state["episodes"][0]["count"], json!(200));
+    let since = state["episodes"][0]["since"].as_u64().unwrap();
+    assert_eq!(
+        sent[0],
+        episode_line_text("classify", 200, since, "service extérieur indisponible")
+    );
+    assert!(!sent[0].contains("DOWN") && !sent[0].contains(BOT_TOKEN));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1, "the episode is not repeated");
+
+    let (_, state) = host.note_state("classify", "OK-1", "note").await;
+    assert_eq!(state, "succeeded");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1], "classify fonctionne de nouveau");
+    assert!(host.state().get("episodes").is_none());
+    host.personas.close().await;
+}
+
+// Given notify on and two different workflows each failing once
+// When the channel polls
+// Then one message carries one opening line per workflow, in finish order, with the French
+//   cause
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_workflows_failing_get_one_line_each() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow_named("tri")).await;
+    host.activate(&dividing_workflow_named("tri-deux")).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let (_, state) = host.note_state("tri", "A", "note").await;
+    assert_eq!(state, "failed");
+    let (_, state) = host.note_state("tri-deux", "B", "note").await;
+    assert_eq!(state, "failed");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let state = host.state();
+    let expected: Vec<String> = state["episodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|episode| {
+            episode_line_text(
+                episode["workflow"].as_str().unwrap(),
+                1,
+                episode["since"].as_u64().unwrap(),
+                "échec",
+            )
+        })
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(sent[0].split('\n').collect::<Vec<_>>(), expected);
+    host.personas.close().await;
+}
+
+// Given notify on and one workflow whose notes fail with an unreachable model, then with a
+//   blank answer
+// When the channel polls
+// Then the workflow has two open episodes, one per cause, and two lines name both French causes
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_workflow_with_two_causes_gets_two_lines() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(outage_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&agent_note_workflow("classify")).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let (_, state) = host.note_state("classify", "A", "DOWN").await;
+    assert_eq!(state, "failed");
+    let (_, state) = host.note_state("classify", "B", "BLANK").await;
+    assert_eq!(state, "failed");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let state = host.state();
+    let expected: Vec<String> = state["episodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|episode| {
+            let cause = episode["cause"].as_str().unwrap();
+            let french = match cause {
+                "outside_service_unavailable" => "service extérieur indisponible",
+                "timeout" => "délai dépassé",
+                _ => "échec",
+            };
+            episode_line_text(
+                episode["workflow"].as_str().unwrap(),
+                1,
+                episode["since"].as_u64().unwrap(),
+                french,
+            )
+        })
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(sent[0].split('\n').collect::<Vec<_>>(), expected);
+    assert!(
+        sent[0].contains("(service extérieur indisponible)"),
+        "{sent:?}"
+    );
+    assert!(sent[0].contains("(échec)"), "{sent:?}");
+    host.personas.close().await;
+}
+
+// Given notify on, one failing workflow whose episode was announced, and a second failure in
+//   the same episode
+// When the channel polls before six hours, then again with the last announcement made over six
+//   hours ago
+// Then nothing is sent before the six hours, and then one reminder carries the new count
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reminder_comes_after_six_hours_with_the_new_count() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(outage_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&agent_note_workflow("classify")).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let (_, state) = host.note_state("classify", "A", "DOWN").await;
+    assert_eq!(state, "failed");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1);
+    let since = host.state()["episodes"][0]["since"].as_u64().unwrap();
+
+    let (_, state) = host.note_state("classify", "B", "DOWN").await;
+    assert_eq!(state, "failed");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1, "no reminder before six hours");
+    let state = host.state();
+    assert_eq!(state["episodes"][0]["count"], json!(2));
+    assert_eq!(state["episodes"][0]["announced_count"], json!(1));
+
+    let mut state = host.state();
+    state["episodes"][0]["announced_at"] = json!(0);
+    std::fs::write(
+        host.dirs.data_dir.join("telegram-state.json"),
+        state.to_string(),
+    )
+    .unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(
+        sent[1],
+        episode_line_text("classify", 2, since, "service extérieur indisponible")
+    );
+    let state = host.state();
+    assert_eq!(state["episodes"][0]["announced_count"], json!(2));
+    assert_ne!(state["episodes"][0]["announced_at"], json!(0));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 2, "the reminder is not repeated");
+    host.personas.close().await;
+}
+
+// Given notify on with one message an hour, the hour's slot already spent, and three failing
+//   workflows whose first one fails again while the budget is full
+// When the channel polls twice while the budget is full, then after the hour is free
+// Then no line is lost: the next allowed message carries the three openings, the first with its
+//   up-to-date count, and a later poll repeats none
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn budget_held_episode_lines_go_out_later_with_up_to_date_counts() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 1}}));
+    for id in ["tri-a", "tri-b", "tri-c"] {
+        host.activate(&dividing_workflow_named(id)).await;
+    }
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let spent = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut state = host.state();
+    state["notices"] = json!([spent]);
+    std::fs::write(
+        host.dirs.data_dir.join("telegram-state.json"),
+        state.to_string(),
+    )
+    .unwrap();
+    for (workflow, reference) in [("tri-a", "A"), ("tri-b", "B"), ("tri-c", "C")] {
+        let (_, state) = host.note_state(workflow, reference, "note").await;
+        assert_eq!(state, "failed");
+    }
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(
+        bot.sent().await.is_empty(),
+        "over the hour's budget it waits"
+    );
+    let (_, state) = host.note_state("tri-a", "D", "note").await;
+    assert_eq!(state, "failed");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty());
+    let state = host.state();
+    assert_eq!(state["episodes"].as_array().unwrap().len(), 3);
+    assert_eq!(state["episodes"][0]["count"], json!(2));
+    assert!(state["episodes"][0]["announced_at"].is_null());
+
+    let mut state = host.state();
+    state["notices"] = json!([]);
+    std::fs::write(
+        host.dirs.data_dir.join("telegram-state.json"),
+        state.to_string(),
+    )
+    .unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let state = host.state();
+    let expected: Vec<String> = state["episodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|episode| {
+            episode_line_text(
+                episode["workflow"].as_str().unwrap(),
+                episode["count"].as_u64().unwrap(),
+                episode["since"].as_u64().unwrap(),
+                "échec",
+            )
+        })
+        .collect();
+    assert_eq!(expected.len(), 3);
+    assert_eq!(sent[0].split('\n').collect::<Vec<_>>(), expected);
+    assert!(sent[0].contains("tri-a : 2 exécution(s)"), "{sent:?}");
+    for episode in state["episodes"].as_array().unwrap() {
+        assert_eq!(episode["announced_count"], episode["count"]);
+        assert!(!episode["announced_at"].is_null());
+    }
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1, "nothing is repeated");
+    host.personas.close().await;
+}
+
+// Given notify on and failures that finished before the channel's first poll
+// When the channel first polls
+// Then nothing is announced, the cursor starts at the latest finished run and no episode opens
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_time_notifications_with_past_failures_announce_nothing() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    let past = host.note_state("tri", "A", "note").await;
+    assert_eq!(past.1, "failed");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty(), "{:?}", bot.sent().await);
+    let state = host.state();
+    assert_eq!(
+        state["finished_cursor"].as_i64(),
+        host.engine.latest_finished_sequence().unwrap()
+    );
+    assert!(state.get("episodes").is_none());
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty());
+    host.personas.close().await;
+}
+
+// Given notify on and a workflow failing three times in a row
+// When the channel polls, then polls again
+// Then one message carries the episode opening line and one « désactivé » line naming the
+//   workflow and the incident task, and later polls repeat neither
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_failing_three_times_announces_the_episode_and_one_disabled_line() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    for reference in ["A", "B", "C"] {
+        let (_, state) = host.note_state("tri", reference, "note").await;
+        assert_eq!(state, "failed", "{reference}");
+    }
+    let incidents = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery {
+            category: Some("workflow_failure".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(incidents.len(), 1);
+    let incident = incidents[0].id.clone();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let since = host.state()["episodes"][0]["since"].as_u64().unwrap();
+    assert_eq!(
+        sent[0].split('\n').collect::<Vec<_>>(),
+        [
+            episode_line_text("tri", 3, since, "échec"),
+            format!(
+                "tri désactivé après trois échecs ; voir la fiche dans l'application ({incident})"
+            ),
+        ]
+    );
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1, "neither line is repeated");
+    host.personas.close().await;
+}
+
+// Given notify on with a web_url and a workflow failing three times
+// When the channel polls
+// Then the disabled line ends at the incident's page in the web app
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_disabled_line_links_to_the_incident_page_when_web_url_is_set() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "web_url": "https://assistant.example/",
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    for reference in ["A", "B", "C"] {
+        let (_, state) = host.note_state("tri", reference, "note").await;
+        assert_eq!(state, "failed", "{reference}");
+    }
+    let incidents = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery {
+            category: Some("workflow_failure".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    let incident = incidents[0].id.clone();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let disabled = sent[0]
+        .split('\n')
+        .find(|line| line.contains("désactivé après trois échecs"))
+        .expect("a disabled line");
+    assert_eq!(
+        disabled,
+        format!(
+            "tri désactivé après trois échecs ; https://assistant.example/#taches/{}",
+            incident.replace(':', "%3A")
+        )
+    );
+    assert!(!disabled.contains("voir la fiche"), "{disabled}");
+    host.personas.close().await;
+}
+
+// Given notify on and a webhook source stopped at generation 1, then replaced at generation 2
+//   and stopped again
+// When the channel polls after each change
+// Then the first stop is one line, the replacement says nothing, the second stop is one more
+//   line, and later polls repeat nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_the_webhook_source_is_announced_once_per_stop() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let first = "1".repeat(64);
+    let second = "2".repeat(64);
+    assert_eq!(
+        host.engine
+            .provision_webhook("relance", &first, false)
+            .await
+            .unwrap(),
+        assistant_engine::WebhookProvisioned::Provisioned { generation: 1 }
+    );
+    host.engine.stop_webhook(1).await.unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let line = "Source Webhook arrêtée : les envois sont refusés jusqu'à sa remise en service.";
+    assert_eq!(bot.sent().await, [line]);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await, [line], "the stop is announced once");
+
+    assert_eq!(
+        host.engine
+            .provision_webhook("relance", &second, true)
+            .await
+            .unwrap(),
+        assistant_engine::WebhookProvisioned::Provisioned { generation: 2 }
+    );
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 1, "an active source says nothing");
+    host.engine.stop_webhook(2).await.unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await, [line, line]);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(
+        bot.sent().await.len(),
+        2,
+        "the second stop is announced once"
+    );
+    host.personas.close().await;
+}
+
+// Given notify on with an existing workflow-failure incident and a stopped webhook source
+// When the channel first polls
+// Then nothing is announced and later polls announce nothing either
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_time_notifications_with_an_incident_and_stopped_source_announce_nothing() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    for reference in ["A", "B", "C"] {
+        let (_, state) = host.note_state("tri", reference, "note").await;
+        assert_eq!(state, "failed", "{reference}");
+    }
+    let incidents = host
+        .engine
+        .tasks(&assistant_api::web::TaskQuery {
+            category: Some("workflow_failure".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(
+        host.engine
+            .provision_webhook("relance", &"3".repeat(64), false)
+            .await
+            .unwrap(),
+        assistant_engine::WebhookProvisioned::Provisioned { generation: 1 }
+    );
+    host.engine.stop_webhook(1).await.unwrap();
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty(), "{:?}", bot.sent().await);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty());
+    host.personas.close().await;
+}
+
+/// Inserts the running, waiting and reclaimed runs for the stalled-run tests, on workflow `tri`.
+fn insert_stalled_runs(host: &Host, base: i64) {
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute_batch(&format!(
+        "INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,remaining_allowance_ms)
+           VALUES
+             ('stalled-six','tri',1,'running',901,'w',1,{},60000),
+             ('stalled-four','tri',1,'running',902,'w',1,{},60000),
+             ('waiting-old','tri',1,'waiting',903,'w',1,{},60000),
+             ('reclaimed','tri',1,'running',904,'w',1,{},60000);",
+        base - 6 * 60 * 1000,
+        base - 4 * 60 * 1000,
+        base - 10 * 60 * 1000,
+        base + 60 * 1000,
+    ))
+    .unwrap();
+}
+
+// Given notify on and four runs: one running whose claim expired six minutes ago, one whose
+//   claim expired four minutes ago, a waiting run with an old expiry and one reclaimed with a
+//   future expiry
+// When the channel polls, then polls again
+// Then only the six-minute run is in the stalled read and announced once, with the Paris minute
+//   of its claim expiry
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_runs_are_announced_once_and_only_past_the_claim_grace() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let base = now_ms();
+    insert_stalled_runs(&host, base);
+    let stalled = host.engine.stalled_runs().unwrap();
+    assert_eq!(
+        stalled
+            .iter()
+            .map(|run| run.id.as_str())
+            .collect::<Vec<_>>(),
+        ["stalled-six"]
+    );
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let line = format!(
+        "tri : une exécution n'avance plus depuis {}",
+        paris_minute(((base - 6 * 60 * 1000) / 1000) as u64)
+    );
+    assert_eq!(bot.sent().await, [line]);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(
+        bot.sent().await.len(),
+        1,
+        "the stalled run is announced once"
+    );
+    host.personas.close().await;
+}
+
+// Given notify on and a stalled running run already present when the channel first polls
+// When the channel first polls
+// Then nothing is announced and later polls announce nothing either
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_time_notifications_with_a_stalled_run_announce_nothing() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    insert_stalled_runs(&host, now_ms());
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty(), "{:?}", bot.sent().await);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty());
     host.personas.close().await;
 }
 

@@ -1,9 +1,13 @@
 use super::*;
 use crate::demo;
+use crate::run::ClaimToken;
+use crate::store::runs::FinishOutcome;
+use crate::test_support::clock::ControlledClock;
 use assistant_api::web::{
-    Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration, RunItem, RunOutput, RunQuery,
-    WorkflowItem, WorkflowQuery,
+    FinishedRun, Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration, RunItem, RunOutput,
+    RunQuery, WorkflowItem, WorkflowQuery,
 };
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 2026-12-09 10:00 in Paris (UTC+1), outside quiet hours.
@@ -415,6 +419,7 @@ fn runs_list_by_workflow_and_state_and_each_shows_its_path_and_outputs() {
         occurred_at: Some("2026-12-07T08:30:00Z".into()),
         finished_at: Some("2026-12-09T09:00:00Z".into()),
         failure_cause: None,
+        stalled: false,
     };
     assert_eq!(all.items[1], item);
     let detail = engine.run(&matin_run).unwrap().unwrap();
@@ -506,6 +511,197 @@ fn reopening_shows_the_same_workflows_runs_and_outputs() {
     assert_eq!(reopened.workflow(MATIN).unwrap(), detail);
     assert_eq!(reopened.runs(&RunQuery::default()).unwrap(), all);
     assert_eq!(reopened.run(&format!("event:1:{MATIN}")).unwrap(), run);
+}
+
+#[test]
+fn an_empty_store_has_no_finished_run_and_no_finished_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::open(dir.path().join("engine.db")).unwrap();
+    assert_eq!(engine.latest_finished_sequence().unwrap(), None);
+    assert!(engine.finished_runs_after(None, 10).unwrap().is_empty());
+    assert!(engine.finished_runs_after(Some(0), 10).unwrap().is_empty());
+}
+
+#[test]
+fn finished_runs_come_back_in_finishing_order_past_the_cursor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(morning());
+    let engine = Engine::open_with_clock(&path, Arc::new(clock.clone())).unwrap();
+    runtime().block_on(async {
+        engine
+            .store
+            .execute_batch_for_test(
+                "INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}');
+                 INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1);
+                 INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms)
+                   VALUES
+                     ('admitted-first','wf',1,'running',1,'w',1,9999999999999,'done',50),
+                     ('admitted-second','wf',1,'running',2,'w',1,9999999999999,'done',50),
+                     ('admitted-third','wf',1,'running',3,'w',1,9999999999999,'done',50),
+                     ('still-running','wf',1,'running',4,'w',1,9999999999999,'done',50);"
+                    .into(),
+            )
+            .await;
+        let finish = |id: &str, outcome| {
+            engine.store.finish_run(
+                ClaimToken::new(id.into(), "w".into(), 1).unwrap(),
+                outcome,
+                "done".into(),
+                0,
+                "coordinator".into(),
+                engine.clock.clone(),
+            )
+        };
+        finish("admitted-second", FinishOutcome::Succeeded)
+            .await
+            .unwrap();
+        clock.advance(Duration::from_secs(60));
+        finish("admitted-first", FinishOutcome::Failed)
+            .await
+            .unwrap();
+        clock.advance(Duration::from_secs(60));
+        finish("admitted-third", FinishOutcome::TimedOut)
+            .await
+            .unwrap();
+    });
+
+    let ids =
+        |runs: &[FinishedRun]| -> Vec<String> { runs.iter().map(|run| run.id.clone()).collect() };
+    let all = engine.finished_runs_after(None, 10).unwrap();
+    assert_eq!(
+        ids(&all),
+        ["admitted-second", "admitted-first", "admitted-third"]
+    );
+    assert_eq!(
+        all,
+        [
+            FinishedRun {
+                id: "admitted-second".into(),
+                workflow_id: "wf".into(),
+                state: "succeeded".into(),
+                failure_cause: None,
+                finished_at: Some("2026-12-09T09:00:00Z".into()),
+                finished_sequence: 1,
+            },
+            FinishedRun {
+                id: "admitted-first".into(),
+                workflow_id: "wf".into(),
+                state: "failed".into(),
+                failure_cause: Some("failure".into()),
+                finished_at: Some("2026-12-09T09:01:00Z".into()),
+                finished_sequence: 2,
+            },
+            FinishedRun {
+                id: "admitted-third".into(),
+                workflow_id: "wf".into(),
+                state: "timed_out".into(),
+                failure_cause: Some("timeout".into()),
+                finished_at: Some("2026-12-09T09:02:00Z".into()),
+                finished_sequence: 3,
+            },
+        ]
+    );
+    assert!(all.iter().all(|run| run.id != "still-running"));
+    assert_eq!(engine.latest_finished_sequence().unwrap(), Some(3));
+
+    let after_one = engine.finished_runs_after(Some(1), 10).unwrap();
+    assert_eq!(ids(&after_one), ["admitted-first", "admitted-third"]);
+    assert!(engine.finished_runs_after(Some(3), 10).unwrap().is_empty());
+    assert_eq!(
+        ids(&engine.finished_runs_after(None, 2).unwrap()),
+        ["admitted-second", "admitted-first"]
+    );
+    assert_eq!(
+        ids(&engine.finished_runs_after(Some(1), 1).unwrap()),
+        ["admitted-first"]
+    );
+    for limit in [0, 501] {
+        assert!(matches!(
+            engine.finished_runs_after(None, limit),
+            Err(EngineError::Invalid(_))
+        ));
+    }
+}
+
+#[test]
+fn stalled_runs_lists_only_running_runs_past_the_claim_grace() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(morning());
+    let engine = Engine::open_with_clock(&path, Arc::new(clock)).unwrap();
+    let now = 1_796_806_800_000_i64;
+    runtime().block_on(engine.store.execute_batch_for_test(format!(
+        "INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{{}}');
+         INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1);
+         INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,remaining_allowance_ms)
+           VALUES
+             ('six','wf',1,'running',1,'w',1,{six},60000),
+             ('four','wf',1,'running',2,'w',1,{four},60000),
+             ('waiting','wf',1,'waiting',3,'w',1,{waiting},60000),
+             ('reclaimed','wf',1,'running',4,'w',1,{reclaimed},60000),
+             ('unclaimed','wf',1,'running',5,NULL,1,NULL,60000);",
+        six = now - 6 * 60 * 1000,
+        four = now - 4 * 60 * 1000,
+        waiting = now - 10 * 60 * 1000,
+        reclaimed = now + 60 * 1000,
+    )));
+    let stalled = engine.stalled_runs().unwrap();
+    assert_eq!(
+        stalled
+            .iter()
+            .map(|run| (run.id.as_str(), run.workflow_id.as_str(), run.claim_expiry))
+            .collect::<Vec<_>>(),
+        [
+            ("six", "wf", Some(now - 6 * 60 * 1000)),
+            ("unclaimed", "wf", None),
+        ]
+    );
+}
+
+#[test]
+fn run_items_and_details_mark_only_stalled_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(morning());
+    let engine = Engine::open_with_clock(&path, Arc::new(clock)).unwrap();
+    let now = 1_796_806_800_000_i64;
+    runtime().block_on(engine.store.execute_batch_for_test(format!(
+        "INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{{}}');
+         INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1);
+         INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,remaining_allowance_ms)
+           VALUES
+             ('six','wf',1,'running',1,'w',1,{six},60000),
+             ('four','wf',1,'running',2,'w',1,{four},60000),
+             ('waiting','wf',1,'waiting',3,'w',1,{waiting},60000),
+             ('reclaimed','wf',1,'running',4,'w',1,{reclaimed},60000),
+             ('unclaimed','wf',1,'running',5,NULL,1,NULL,60000);",
+        six = now - 6 * 60 * 1000,
+        four = now - 4 * 60 * 1000,
+        waiting = now - 10 * 60 * 1000,
+        reclaimed = now + 60 * 1000,
+    )));
+    let running = engine
+        .runs(&RunQuery {
+            state: Some("running".into()),
+            ..RunQuery::default()
+        })
+        .unwrap();
+    let flag = |id: &str| {
+        running
+            .items
+            .iter()
+            .find(|run| run.id == id)
+            .unwrap()
+            .stalled
+    };
+    assert!(flag("six"));
+    assert!(!flag("four"));
+    assert!(!flag("reclaimed"));
+    assert!(flag("unclaimed"));
+    assert!(engine.run("six").unwrap().unwrap().item.stalled);
+    assert!(!engine.run("four").unwrap().unwrap().item.stalled);
+    assert!(!engine.run("waiting").unwrap().unwrap().item.stalled);
 }
 
 #[test]

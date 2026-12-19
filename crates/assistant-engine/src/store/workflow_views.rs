@@ -8,7 +8,9 @@
 use super::views::{instant, invalid, page};
 use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
-use assistant_api::web::{ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput};
+use assistant_api::web::{
+    FinishedRun, ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput, StalledRun,
+};
 use rusqlite::{OptionalExtension, Row, params, types::Type};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -39,6 +41,8 @@ pub(crate) struct RunFilter {
     pub(crate) state: Option<String>,
     pub(crate) after: Option<i64>,
     pub(crate) limit: u32,
+    /// A running run whose claim expiry is before this instant (Unix milliseconds) is stalled.
+    pub(crate) stalled_before: i64,
 }
 
 /// A workflow row with its subscriptions and its active version's stored definition.
@@ -169,7 +173,7 @@ const WORKFLOW_COLUMNS: &str = concat!(
 );
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
     ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version";
-const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust";
+const RUN_COLUMNS: &str = "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry";
 const RUN_FROM: &str = "run r LEFT JOIN event e ON e.admission_id=r.event_admission_id";
 
 fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
@@ -219,20 +223,24 @@ fn utc(text: Option<String>) -> Option<String> {
     parsed.to_offset(time::UtcOffset::UTC).format(&Rfc3339).ok()
 }
 
-fn run_item(row: &Row<'_>) -> rusqlite::Result<RunItem> {
+fn run_item(row: &Row<'_>, stalled_before: i64) -> rusqlite::Result<RunItem> {
     let kind: Option<String> = row.get(5)?;
     let version: Option<i64> = row.get(6)?;
+    let state: String = row.get(4)?;
+    let claim_expiry: Option<i64> = row.get(11)?;
+    let stalled = state == "running" && claim_expiry.is_none_or(|expiry| expiry < stalled_before);
     Ok(RunItem {
         id: row.get(1)?,
         workflow_id: row.get(2)?,
         definition_version: optional_unsigned(row, 3)?,
-        state: row.get(4)?,
+        state,
         event_kind: kind
             .zip(version)
             .map(|(kind, version)| format!("{kind}@{version}")),
         occurred_at: utc(row.get(7)?),
         finished_at: instant(row, 8)?,
         failure_cause: row.get(9)?,
+        stalled,
     })
 }
 
@@ -339,10 +347,73 @@ impl Store {
                         filter.after,
                         i64::from(filter.limit) + 1
                     ],
-                    |row| Ok((row.get::<_, i64>(0)?, run_item(row)?)),
+                    |row| Ok((row.get::<_, i64>(0)?, run_item(row, filter.stalled_before)?)),
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             page(tx, rows, filter.limit)
+        })
+    }
+
+    /// Running runs whose claim expired before `stalled_before`, or that carry no claim, oldest
+    /// expiry first then id. Waiting runs are excluded.
+    pub(crate) fn stalled_runs(&self, stalled_before: i64) -> Result<Vec<StalledRun>, StoreError> {
+        self.read(move |tx| {
+            tx.prepare(
+                "SELECT id,workflow_id,claim_expiry FROM run
+                 WHERE state='running' AND (claim_expiry IS NULL OR claim_expiry<?1)
+                 ORDER BY claim_expiry IS NULL, claim_expiry, id",
+            )?
+            .query_map([stalled_before], |row| {
+                Ok(StalledRun {
+                    id: row.get(0)?,
+                    workflow_id: row.get(1)?,
+                    claim_expiry: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+    }
+
+    /// Terminal runs with a finished sequence past `sequence`, oldest finish first, at most
+    /// `limit`. A run that has not finished carries no sequence and is absent.
+    pub(crate) fn finished_runs_after(
+        &self,
+        sequence: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<FinishedRun>, StoreError> {
+        self.read(move |tx| {
+            tx.prepare(
+                "SELECT r.id,r.workflow_id,r.state,r.failure_cause,r.finished_at,r.finished_sequence
+                 FROM run r
+                 WHERE r.finished_sequence IS NOT NULL
+                   AND (?1 IS NULL OR r.finished_sequence>?1)
+                 ORDER BY r.finished_sequence ASC LIMIT ?2",
+            )?
+            .query_map(
+                params![sequence, i64::from(limit)],
+                |row| {
+                    Ok(FinishedRun {
+                        id: row.get(0)?,
+                        workflow_id: row.get(1)?,
+                        state: row.get(2)?,
+                        failure_cause: row.get(3)?,
+                        finished_at: instant(row, 4)?,
+                        finished_sequence: row.get(5)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+    }
+
+    /// The highest finished sequence in the store, or `None` when no run has finished.
+    pub(crate) fn latest_finished_sequence(&self) -> Result<Option<i64>, StoreError> {
+        self.read(|tx| {
+            tx.query_row(
+                "SELECT MAX(finished_sequence) FROM run WHERE finished_sequence IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
         })
     }
 
@@ -351,6 +422,7 @@ impl Store {
         &self,
         id: String,
         nodes: usize,
+        stalled_before: i64,
     ) -> Result<Option<RunRecord>, StoreError> {
         let nodes = i64::try_from(nodes).unwrap_or(i64::MAX);
         self.read(move |tx| {
@@ -358,7 +430,12 @@ impl Store {
                 .query_row(
                     &format!("SELECT {RUN_COLUMNS} FROM {RUN_FROM} WHERE r.id=?1"),
                     [&id],
-                    |row| Ok((run_item(row)?, row.get::<_, Option<String>>(10)?)),
+                    |row| {
+                        Ok((
+                            run_item(row, stalled_before)?,
+                            row.get::<_, Option<String>>(10)?,
+                        ))
+                    },
                 )
                 .optional()?
             else {

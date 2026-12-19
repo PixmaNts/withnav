@@ -26,13 +26,14 @@ pub mod webhook;
 pub mod workers;
 
 pub use engine::{
-    ALREADY_ACTIVE, AdminKeyOutcome, AdminWrite, Awaiting, CancelTimer, CardAnswered,
-    CatalogueConsent, CheckedMission, ClaimedMission, DelegatedTask, DelegationEnd, Edit, Engine,
-    EngineError, Finish, ImportOutcome, IntakeCounts, IntakeEntry, IntakeState, InvoiceSubmitted,
-    MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES, MAX_TIMER_MINUTES, NOT_FOUND,
-    NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted, Proposal, Quarantined, Recorded,
-    Screened, StopMission, TaskEdit, TimerCreator, UNKNOWN_VERSION, WebhookEvent,
-    WebhookProvisioned, WebhookStop, WorkflowPauseAction, WorkflowPauseOutcome, local_today,
+    ALREADY_ACTIVE, AdminKeyOutcome, AdminWrite, AutoTaskCounts, Awaiting, CancelTimer,
+    CardAnswered, CatalogueConsent, CheckedMission, ClaimedMission, DelegatedTask, DelegationEnd,
+    Edit, Engine, EngineError, Finish, ImportOutcome, IntakeCounts, IntakeEntry, IntakeState,
+    InvoiceSubmitted, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES,
+    MAX_TIMER_MINUTES, NOT_FOUND, NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted,
+    PersonaAutoTaskCounts, Proposal, Quarantined, Recorded, Screened, StopMission, TaskEdit,
+    TimerCreator, UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop,
+    WorkflowPauseAction, WorkflowPauseOutcome, local_today,
 };
 pub use guard::Permit;
 

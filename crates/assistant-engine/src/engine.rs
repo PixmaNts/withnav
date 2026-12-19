@@ -47,7 +47,7 @@ pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ImportOutcome};
 pub use definitions::{
     ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Proposal, UNKNOWN_VERSION,
 };
-pub use delegation::{DelegatedTask, DelegationEnd};
+pub use delegation::{AutoTaskCounts, DelegatedTask, DelegationEnd, PersonaAutoTaskCounts};
 pub use mail_intake::{
     Awaiting, IntakeCounts, IntakeEntry, IntakeState, Quarantined, Recorded, Screened,
 };

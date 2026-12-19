@@ -14,7 +14,7 @@ use assistant::personas::Persona;
 use assistant::personas::Roster;
 use assistant::profile;
 use assistant::web::{Conversations, HostConfig, HostState, router};
-use assistant_engine::{Engine, demo};
+use assistant_engine::{DelegationEnd, Engine, demo};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -960,6 +960,50 @@ fn definition_edit(view: &Value, on: bool) -> Value {
         "mcp": mcp,
         "auto_tasks": on
     })
+}
+
+/// Runs `sql` against `host`'s engine database from a connection of its own.
+fn engine_sql(host: &Host, sql: &str) {
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(2)).unwrap();
+    db.execute_batch(sql).unwrap();
+}
+
+/// Claims one automatic task directly through the engine, returning its id, lock and
+/// generation.
+async fn claim_auto(
+    host: &Host,
+    personas: &[&str],
+    per_persona: usize,
+    total: usize,
+    per_hour: usize,
+    attempt: &str,
+) -> (String, String, u64) {
+    let personas: Vec<String> = personas
+        .iter()
+        .map(|persona| (*persona).to_owned())
+        .collect();
+    let (lock, started) = host
+        .engine
+        .claim_auto_task(
+            &personas,
+            per_persona,
+            total,
+            per_hour,
+            attempt,
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap()
+        .expect("an automatic task is claimed");
+    (started.task.item.id, lock, started.generation)
+}
+
+/// Asserts the task detail's `auto_hold` code and returns the detail.
+async fn assert_auto_hold(host: &Host, id: &str, code: &str) -> Value {
+    let task = host.task_detail(id).await;
+    assert_eq!(task["auto_hold"], code, "{task}");
+    task
 }
 
 /// Polls task `path` until `until` matches, within `bound`.
@@ -1939,6 +1983,370 @@ async fn the_loop_never_retries_a_blocked_task() {
         }
     }
     worker.abort();
+    host.personas.close().await;
+}
+
+// Given a host serving the Coordinator and Budget, with automatic tasks on for Budget alone
+// When the owner reads GET /api/v1/auto-tasks
+// Then it reports the three bounds, the total running and one entry per persona the host knows,
+//   with served, switch, pause, running and hourly-start values; an invalid bearer is refused
+//   as for GET /api/v1/tasks
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_auto_tasks_status_reports_the_bounds_and_each_persona() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let response = host.read("/api/v1/auto-tasks").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(response).await,
+        json!({
+            "per_persona": 1,
+            "total": 4,
+            "per_hour": 6,
+            "total_running": 0,
+            "personas": [
+                {"persona": "coordinator", "served": true, "on": false, "paused": false,
+                 "running": 0, "started_this_hour": 0},
+                {"persona": "budget", "served": true, "on": true, "paused": false,
+                 "running": 0, "started_this_hour": 0},
+                {"persona": "ops", "served": false, "on": false, "paused": false,
+                 "running": 0, "started_this_hour": 0},
+                {"persona": "shopper", "served": false, "on": false, "paused": false,
+                 "running": 0, "started_this_hour": 0}
+            ]
+        })
+    );
+    let task_id = host
+        .new_task("Status running task", "", "persona:budget")
+        .await;
+    let (claimed, _, _) = claim_auto(&host, &["budget"], 1, 4, 6, "status-1").await;
+    assert_eq!(claimed, task_id);
+    engine_sql(
+        &host,
+        "INSERT INTO persona(id,state) VALUES ('ops','paused')
+         ON CONFLICT(id) DO UPDATE SET state='paused';",
+    );
+    let body = json_body(host.read("/api/v1/auto-tasks").await).await;
+    assert_eq!(body["total_running"], 1, "{body}");
+    let entry = |persona: &str| {
+        body["personas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["persona"] == persona)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        entry("budget"),
+        json!({"persona": "budget", "served": true, "on": true, "paused": false,
+               "running": 1, "started_this_hour": 1})
+    );
+    assert_eq!(
+        entry("ops"),
+        json!({"persona": "ops", "served": false, "on": false, "paused": true,
+               "running": 0, "started_this_hour": 0})
+    );
+    let bearer = format!("Bearer {TOKEN}");
+    let allowed = host
+        .send(
+            "GET",
+            "/api/v1/auto-tasks",
+            "",
+            &[("authorization", bearer.as_str())],
+        )
+        .await;
+    assert_eq!(allowed.status(), StatusCode::OK);
+    let wrong = format!("Bearer {}", "0".repeat(32));
+    let refused = host
+        .send(
+            "GET",
+            "/api/v1/auto-tasks",
+            "",
+            &[("authorization", wrong.as_str())],
+        )
+        .await;
+    assert_problem(refused, StatusCode::UNAUTHORIZED, "unauthenticated").await;
+    let tasks_refused = host
+        .send(
+            "GET",
+            "/api/v1/tasks",
+            "",
+            &[("authorization", wrong.as_str())],
+        )
+        .await;
+    assert_eq!(tasks_refused.status(), StatusCode::UNAUTHORIZED);
+    host.personas.close().await;
+}
+
+// Given Budget switched on and a workflow-created todo task assigned to it
+// When the detail and the single automatic start are read
+// Then auto_hold is workflow_task and the start claims nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_created_todo_task_says_workflow_task_and_is_not_claimed() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let id = host
+        .new_task("Workflow-held task", "", "persona:budget")
+        .await;
+    engine_sql(
+        &host,
+        &format!("UPDATE task SET creator_kind='workflow', creator_id='budget' WHERE id='{id}';"),
+    );
+    assert_auto_hold(&host, &id, "workflow_task").await;
+    assert!(!host.state.start_auto_task().await);
+    host.personas.close().await;
+}
+
+// Given Budget switched on and a todo task with required rights assigned to it
+// When the detail and the single automatic start are read
+// Then auto_hold is required_rights and the start claims nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_task_with_required_rights_says_required_rights_and_is_not_claimed() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let id = host
+        .new_task("Rights-held task", "", "persona:budget")
+        .await;
+    engine_sql(
+        &host,
+        &format!("UPDATE task SET required_rights='[\"read\"]' WHERE id='{id}';"),
+    );
+    assert_auto_hold(&host, &id, "required_rights").await;
+    assert!(!host.state.start_auto_task().await);
+    host.personas.close().await;
+}
+
+// Given Budget switched on, a persona the host does not serve switched on, and a todo task
+//   assigned to that unserved persona
+// When the detail and the single automatic start are read
+// Then auto_hold is not_served and the start claims nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_task_for_an_unserved_persona_says_not_served_and_is_not_claimed() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    host.set_auto_tasks("ops", true).await;
+    let id = host.new_task("Unserved task", "", "persona:ops").await;
+    assert_auto_hold(&host, &id, "not_served").await;
+    assert!(!host.state.start_auto_task().await);
+    host.personas.close().await;
+}
+
+// Given Budget served with automatic tasks off and a todo task assigned to it
+// When the detail and the single automatic start are read
+// Then auto_hold is switched_off and the start claims nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_task_for_a_switched_off_persona_says_switched_off_and_is_not_claimed() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    let id = host
+        .new_task("Switched-off task", "", "persona:budget")
+        .await;
+    assert_auto_hold(&host, &id, "switched_off").await;
+    assert!(!host.state.start_auto_task().await);
+    host.personas.close().await;
+}
+
+// Given Budget switched on and paused, with a todo task assigned to it
+// When the detail and the single automatic start are read
+// Then auto_hold is paused and the start claims nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_task_for_a_paused_persona_says_paused_and_is_not_claimed() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let id = host.new_task("Paused task", "", "persona:budget").await;
+    engine_sql(
+        &host,
+        "INSERT INTO persona(id,state) VALUES ('budget','paused')
+         ON CONFLICT(id) DO UPDATE SET state='paused';",
+    );
+    assert_auto_hold(&host, &id, "paused").await;
+    assert!(!host.state.start_auto_task().await);
+    host.personas.close().await;
+}
+
+// Given a home whose total bound is one, one automatic task already running for another
+//   persona, Budget switched on and a todo task for it
+// When the detail and the single automatic start are read
+// Then auto_hold is total_bound and the start claims nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_task_while_the_total_bound_is_full_says_total_bound_and_is_not_claimed() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving_with(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        ServingSettings {
+            assistant_json: Some(json!({"auto_tasks": {"total": 1}})),
+            ..ServingSettings::default()
+        },
+        |roster| roster,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    host.new_task("Ops automatic task", "", "persona:ops").await;
+    claim_auto(&host, &["ops"], 1, 1, 6, "total-1").await;
+    let id = host.new_task("Total-held task", "", "persona:budget").await;
+    assert_auto_hold(&host, &id, "total_bound").await;
+    assert!(!host.state.start_auto_task().await);
+    host.personas.close().await;
+}
+
+// Given Budget switched on with one automatic task running for it and another todo task
+//   assigned to it
+// When the second task's detail and the single automatic start are read
+// Then auto_hold is persona_busy and the start claims nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_task_while_its_persona_is_busy_says_persona_busy_and_is_not_claimed() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    host.new_task("Running automatic task", "", "persona:budget")
+        .await;
+    claim_auto(&host, &["budget"], 1, 4, 6, "busy-1").await;
+    let id = host.new_task("Busy-held task", "", "persona:budget").await;
+    assert_auto_hold(&host, &id, "persona_busy").await;
+    assert!(!host.state.start_auto_task().await);
+    host.personas.close().await;
+}
+
+// Given a home whose hourly bound is one, one automatic start already recorded for Budget
+//   and its task closed, and another todo task for Budget
+// When the second task's detail and the single automatic start are read
+// Then auto_hold is hourly_bound and the start claims nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_todo_task_after_the_hourly_bound_says_hourly_bound_and_is_not_claimed() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving_with(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        ServingSettings {
+            assistant_json: Some(json!({"auto_tasks": {"per_hour": 1}})),
+            ..ServingSettings::default()
+        },
+        |roster| roster,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    host.new_task("First hourly task", "", "persona:budget")
+        .await;
+    let (first, lock, generation) = claim_auto(&host, &["budget"], 1, 4, 1, "hourly-1").await;
+    host.engine
+        .close_delegated_task(
+            &first,
+            &lock,
+            generation,
+            DelegationEnd::Done {
+                answer: "done".into(),
+                evidence: vec![],
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let id = host.new_task("Hour-held task", "", "persona:budget").await;
+    assert_auto_hold(&host, &id, "hourly_bound").await;
+    assert!(!host.state.start_auto_task().await);
+    host.personas.close().await;
+}
+
+// Given Budget served and switched on with no bound reached and one todo task assigned to it
+// When the detail and the single automatic start are read
+// Then auto_hold is queued, the start claims the task and the finished detail has no auto_hold
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_eligible_todo_task_says_queued_and_the_single_start_claims_it() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(
+        provider,
+        &base,
+        &[Persona::Coordinator, Persona::Budget],
+        None,
+        None,
+        false,
+    )
+    .await;
+    host.set_auto_tasks("budget", true).await;
+    let id = host.new_task("Queued task", "", "persona:budget").await;
+    assert_auto_hold(&host, &id, "queued").await;
+    assert!(host.state.start_auto_task().await);
+    let path = format!("/api/v1/tasks/{id}");
+    let done = wait_task(&host, &path, Duration::from_secs(5), |task| {
+        task["state"] == "done"
+    })
+    .await;
+    assert!(done.get("auto_hold").is_none(), "{done}");
     host.personas.close().await;
 }
 

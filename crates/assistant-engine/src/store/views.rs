@@ -29,7 +29,7 @@ pub(crate) struct CardFilter {
 // The creation sequence is the row id. Tasks and cards are never deleted, and the store never
 // runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
 // may renumber row ids of a table keyed by text; a renumbering would reorder pages.
-const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason,EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id),EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id)";
+const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason,EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id),EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id),lock_owner";
 const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.change_id,card.run_id,card.node_id,card.iteration,card.request,card.options,card.urgent,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,card.replaced_by,w.reason,d.target_kind,d.target_id,d.proposed_version,d.base_version,d.proposed_hash,v.content_hash,v.definition,bv.definition";
 /// A change card's change and the version it proposes, joined on that exact version; the base
 /// version's definition is joined for a modification's card.
@@ -252,6 +252,14 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
     } else {
         None
     };
+    let started_by = if state == "running" {
+        row.get::<_, Option<String>>(25)?
+            .as_deref()
+            .and_then(crate::store::kanban::started_by)
+            .map(str::to_owned)
+    } else {
+        None
+    };
     Ok(TaskItem {
         id: row.get(1)?,
         title: row.get(2)?,
@@ -274,6 +282,7 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         wait_reason,
         waiting_pairs,
         provenance,
+        started_by,
         revision: u64::try_from(revision).map_err(|_| invalid(15, "negative revision"))?,
     })
 }

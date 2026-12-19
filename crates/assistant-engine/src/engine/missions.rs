@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use assistant_api::web::{Diagnostic, MissionItem};
 
 use super::{Engine, EngineError};
+use crate::store::kanban::MISSION_LOCK;
 use crate::store::missions::{NewMissionRow, Stopped};
 
 /// The most active missions at once.
@@ -210,7 +211,7 @@ impl Engine {
     ) -> Result<Option<ClaimedMission>, EngineError> {
         let now = self.clock.now();
         let task_id = super::fresh_id("task", now);
-        let lock = format!("mission:{task_id}");
+        let lock = format!("{MISSION_LOCK}{task_id}");
         let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
         let claimed = self
             .store

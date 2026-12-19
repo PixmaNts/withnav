@@ -99,6 +99,7 @@ const ADMIN_KEY_CLEAR: &str = "/api/v1/admin/providers/{id}/key/clear";
 const ADMIN_DISCOVER: &str = "/api/v1/admin/providers/{id}/models";
 const ADMIN_TEST: &str = "/api/v1/admin/providers/{id}/test";
 const ADMIN_USAGE: &str = "/api/v1/admin/models/usage";
+const AUTO_TASKS: &str = "/api/v1/auto-tasks";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -111,6 +112,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/tasks", Class::Read),
     route("POST", "/api/v1/tasks", Class::Owner),
     route("GET", "/api/v1/tasks/{id}", Class::Read),
+    route("GET", AUTO_TASKS, Class::Read),
     route("PATCH", "/api/v1/tasks/{id}", Class::Owner),
     route("POST", "/api/v1/tasks/{id}/done", Class::Owner),
     route("POST", "/api/v1/tasks/{id}/start", Class::Owner),
@@ -304,6 +306,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/tasks") => get(handlers::tasks),
         ("POST", "/api/v1/tasks") => post(handlers::create_task),
         ("GET", "/api/v1/tasks/{id}") => get(handlers::task),
+        ("GET", AUTO_TASKS) => get(auto_tasks::status),
         ("PATCH", "/api/v1/tasks/{id}") => patch(handlers::edit_task),
         ("POST", "/api/v1/tasks/{id}/done") => post(handlers::finish_task),
         ("POST", "/api/v1/tasks/{id}/start") => post(handlers::start_task),

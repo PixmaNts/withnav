@@ -1,6 +1,6 @@
 ---
 name: workflow-steps
-description: Load before writing a workflow transform, decide, ask, agent or MCP tool step, or a loop — transform, decide, ask, agent, tool, loop.
+description: Load before writing a workflow transform, decide, ask, agent, MCP tool or seen step, or a loop — transform, decide, ask, agent, tool, loop, seen.
 ---
 
 # Workflow steps
@@ -123,7 +123,7 @@ must already exist: the event's (a note's `items`) or a list field of a `tool` o
 step that runs before the loop (`search.offers`); for a list of objects, `item.title` reads a
 property. One loop per workflow.
 
-- The body may hold `task`, `if`, `transform`, `decide`, `ask` and MCP `tool` steps, and an `if`,
+- The body may hold `task`, `if`, `transform`, `decide`, `ask`, `seen` and MCP `tool` steps, and an `if`,
   `decide` or `ask` in it may hold the same kinds in its branches. Refused in a body, at any
   depth: `output` (outputs are written once per run), `find_tasks`, `agent` (its turn can outlive
   the run's claim) and another `loop`.
@@ -198,3 +198,59 @@ and `stock` stand for a real server and tool the persona is granted; never inven
 ```
 
 The search's other reply properties are not kept; only `title` and `url` reach the tasks.
+
+## Remember what earlier runs saw
+
+A `seen` step keeps keys across runs of the same workflow (every version, never another workflow):
+`{"id": "known", "seen": {"set": "offers", "key": <N0 text>, "mode": "check"}}` exposes
+`known.seen` (was the key added by an earlier commit?); `"mode": "add"` records the key and exposes
+`known.added` (`true` when it was new). `set` is 1 to 32 lowercase letters, digits or `_`; the key
+is trimmed and must hold 1 to 200 characters, else the run fails (`seen_key_invalid`). A set keeps
+its newest 10 000 keys; older ones are dropped and may come back. The workflow's page shows each
+set's count.
+
+- Check at the start of an iteration, do the work (Jev's `decide`, the owner's `ask`, the task),
+  and `add` only after it: a run that stops before `add` leaves the item unseen, so the next run
+  offers it again (its earlier work may then be repeated). A resumed run never re-checks: it reads
+  what was committed.
+- Use `"mode": "queued"` when runs may overlap; otherwise two runs can both see an item as new.
+  Adding first and gating on `added` is atomic but marks the item seen even if the later work
+  fails: say which the owner prefers.
+- A search server that answers JSON inside its text (for example SearXNG with
+  `"response_format": "'json'"`) counts as a structured reply: declare the fields you keep.
+
+« Chaque matin à 8 h, cherche les lampes de bureau d'occasion ; pour chaque nouvelle annonce, demande
+à Jev si elle vaut le coup et fais-moi une tâche si oui »:
+
+```json
+{
+  "lang": 1, "kind": "workflow", "id": "new-offers", "persona": "budget",
+  "mode": "queued", "sensitivity": "private", "inputs": [],
+  "subscribe": [{"event": "clock.cron@1", "expression": "0 8 * * *", "timezone": "Europe/Paris"}],
+  "limits": {"allowance_s": 600}, "outputs": {},
+  "steps": [
+    {"id": "search", "tool": {"server": "searxng", "name": "searxng_web_search",
+      "arguments": {"query": "'lampe de bureau occasion'", "response_format": "'json'"},
+      "result": {"results": {"type": "array", "items": {"type": "object",
+        "properties": {"title": {"type": "string"}, "url": {"type": "string"}},
+        "required": ["title", "url"]}}}}},
+    {"id": "each", "loop": {"over": "search.results", "max": 10, "as": "item", "do": [
+      {"id": "known", "seen": {"set": "offers", "key": "item.url", "mode": "check"}},
+      {"id": "fresh", "if": "not known.seen", "then": [
+        {"id": "judge", "decide": {
+          "question": "Is this offer worth a closer look for the owner?",
+          "arguments": {"title": "item.title"},
+          "answers": {
+            "yes": [{"id": "study", "task": {"create": {"assignee": "owner",
+              "title": "item.title", "category": "offers", "data": {"url": "item.url"}}}}],
+            "no": [], "unsure": []}}},
+        {"id": "remember", "seen": {"set": "offers", "key": "item.url", "mode": "add"}}
+      ], "else": []}
+    ]}}
+  ]
+}
+```
+
+`searxng` and `searxng_web_search` stand for the owner's real search server and tool; check their
+names for the workflow's persona. One search each morning, at most 10 results walked, one billed
+decision per new result.

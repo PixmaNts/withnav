@@ -3,7 +3,7 @@
 use super::branch::{fresh, reopen, route, started};
 use super::*;
 use crate::ports::transform::TransformReply;
-use crate::test_support::ports::ScriptedTransforms;
+use crate::test_support::ports::{ScriptedModels, ScriptedTransforms};
 
 /// Admit an owner's note for `workflow` with optional items without driving its run.
 async fn admit_note(
@@ -396,4 +396,140 @@ async fn keys_of_one_workflow_are_invisible_to_another() {
     assert_eq!(second.state.as_deref(), Some("succeeded"));
     let (_, outputs) = route(&engine, &second.run_id);
     assert_eq!(outputs, [("present".to_owned(), json!(false))]);
+}
+
+/// A search server answering, for every call, the results it holds now: the owner's SearXNG as
+/// the `workflow-steps` skill names it, for the Budget persona.
+#[derive(Default)]
+struct Search {
+    results: std::sync::Mutex<Vec<Value>>,
+    calls: std::sync::Mutex<usize>,
+}
+
+impl crate::ports::actuator::Actuator for Search {
+    type Request = crate::ports::tools::ToolRequest;
+    type Response = crate::ports::tools::ToolAnswer;
+    type Error = crate::ports::tools::ToolFailure;
+
+    fn effect_class(&self, _: &Self::Request) -> crate::ports::actuator::EffectClass {
+        crate::ports::actuator::EffectClass::NonIdempotent
+    }
+
+    fn perform(
+        &self,
+        _permit: crate::Permit,
+        _request: Self::Request,
+    ) -> crate::ports::actuator::ActuatorFuture<'_, Self::Response, Self::Error> {
+        Box::pin(async move {
+            *self.calls.lock().unwrap() += 1;
+            let results = self.results.lock().unwrap().clone();
+            crate::ports::actuator::EffectOutcome::Succeeded(crate::ports::tools::ToolAnswer {
+                structured: Some(json!({"query": "lampe", "results": results})),
+                is_error: false,
+            })
+        })
+    }
+}
+
+impl crate::ports::tools::PersonaTools for Search {
+    fn describe(
+        &self,
+        persona: &str,
+        server: &str,
+        name: &str,
+    ) -> Option<crate::ports::tools::ToolDescription> {
+        (persona == "budget" && server == "searxng" && name == "searxng_web_search")
+            .then_some(crate::ports::tools::ToolDescription { input_schema: None })
+    }
+}
+
+fn offer(n: u32) -> Value {
+    json!({"title": format!("lampe {n}"), "url": format!("https://shop.example/{n}"),
+        "content": "annonce", "score": 1})
+}
+
+// The workflow-steps skill documents this definition under "Remember what earlier runs saw"
+// (crates/assistant/assets/skills/workflow-steps/SKILL.md): the two must be changed together.
+// Given the documented morning search, approved, and a search answering three offers
+// When the first 8 o'clock occurrence runs, the engine restarts, the search then answers the same
+//   three offers plus a fourth, and the next morning runs
+// Then Jev is asked about the three offers on the first morning and only about the fourth on the
+//   second; a task exists for each offer Jev kept; the set holds four keys
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_documented_morning_search_asks_jev_only_about_new_offers() {
+    use crate::ports::models::{Decision, ModelCall, Usage};
+    let skill = include_str!("../../../../../assistant/assets/skills/workflow-steps/SKILL.md");
+    let section = &skill[skill
+        .find("## Remember what earlier runs saw")
+        .expect("the skill documents seen keys")..];
+    let start = section
+        .find("```json\n")
+        .expect("the section holds a definition")
+        + 8;
+    let end = start + section[start..].find("```").expect("the definition ends");
+    let flow: Value = serde_json::from_str(&section[start..end]).expect("documented JSON parses");
+
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(
+        time::OffsetDateTime::parse(
+            "2026-12-09T06:55:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap()
+        .into(),
+    );
+    let db = dir.path().join("engine.db");
+    let engine = open(&db, &clock);
+    let search = Arc::new(Search::default());
+    *search.results.lock().unwrap() = vec![offer(1), offer(2), offer(3)];
+    engine.set_tools(search.clone());
+    let models = Arc::new(ScriptedModels::default());
+    let decide = |models: &ScriptedModels, answers: &[usize]| {
+        for &answer in answers {
+            models.push_decision(ModelCall {
+                result: Ok(Decision::Answer(answer)),
+                usage: Usage::default(),
+                elapsed: Duration::ZERO,
+            });
+        }
+    };
+    // A decision's answers are offered sorted by name, `unsure` apart: "no" is 0, "yes" is 1.
+    decide(&models, &[1, 0, 0]);
+    engine.set_models(models.clone());
+    propose(&engine, &flow, true).await;
+
+    clock.advance(Duration::from_secs(10 * 60));
+    engine.wake_due_crons().await.unwrap();
+    engine.drain_runs().await.unwrap();
+    let titles = |models: &ScriptedModels| -> Vec<String> {
+        models
+            .decision_requests()
+            .into_iter()
+            .map(|request| {
+                serde_json::from_str::<Value>(&request.state).unwrap()["title"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    };
+    assert_eq!(titles(&models), ["lampe 1", "lampe 2", "lampe 3"]);
+    assert_eq!(task_count(&engine), 1);
+    engine.close();
+
+    let engine = reopen(&db, &clock).await;
+    engine.set_tools(search.clone());
+    let models = Arc::new(ScriptedModels::default());
+    decide(&models, &[1]);
+    engine.set_models(models.clone());
+    *search.results.lock().unwrap() = vec![offer(1), offer(2), offer(3), offer(4)];
+    clock.advance(Duration::from_secs(24 * 3600));
+    engine.wake_due_crons().await.unwrap();
+    engine.drain_runs().await.unwrap();
+    assert_eq!(titles(&models), ["lampe 4"]);
+    assert_eq!(*search.calls.lock().unwrap(), 2);
+    assert_eq!(task_count(&engine), 2);
+    let summary = engine.store.seen_summary("new-offers".to_owned()).unwrap();
+    assert_eq!(summary.len(), 1);
+    assert_eq!(summary[0].count, 4);
 }

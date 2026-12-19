@@ -204,7 +204,7 @@ the task unchanged. A `todo` task the owner or another persona's workflow create
 reach; a `waiting` task may be
 closed by any workflow that finds it, and by the owner by hand (done, cancelled or back to do,
 nothing else while it waits). A refused lookup or transition writes nothing in its step; what
-earlier steps committed stays. A loop body accepts `task`, `if`, `transform`, `decide`, `ask` and MCP `tool` steps (and those
+earlier steps committed stays. A loop body accepts `task`, `if`, `transform`, `decide`, `ask`, `seen` and MCP `tool` steps (and those
 kinds in their branches); `output`, `find_tasks`, `agent` and a nested loop are refused there.
 See the [task-step example](assets/skills/workflow-tasks/SKILL.md#close-the-task-a-receipt-answers)
 and the [wait example](assets/skills/workflow-tasks/SKILL.md#open-a-wait-in-one-run-close-it-in-another).
@@ -217,10 +217,23 @@ Only the declared fields of the structured response are kept and available to la
 field is a primitive, a list or an object (at most three nested lists or objects), and properties
 the declaration does not name are dropped at every depth before the result is stored, so a
 property the declaration does not name, such as a token, never reaches the run history; a
-declared field keeps the reply's value. A list field can feed a `loop`. A server can act even if
+declared field keeps the reply's value. A reply without `structuredContent` whose content is
+exactly one text block holding a JSON object (SearXNG with `response_format: "json"`, for
+example) counts as its structured response, redacted and bounded the same way. A list field can
+feed a `loop`. A server can act even if
 its response is unusable. If the outcome is uncertain, the engine stops the run
 and opens an incident rather than sending the call again. See the
 [MCP step contract](assets/skills/workflow-steps/SKILL.md#call-an-mcp-tool).
+
+A `seen` step remembers keys across runs of its workflow: `check` exposes `seen` (did an earlier
+commit add this key to the set?), `add` records it and exposes `added` (`true` when it was new).
+The key is an N0 text of 1 to 200 characters after trimming, else the run fails
+(`seen_key_invalid`). The answer is computed inside the step's commit, so a resumed run reads the
+same value and two runs adding the same key get one `true`. Keys belong to the workflow id and
+outlive its versions; a set keeps its newest 10 000 keys (older ones may come back). The
+workflow's detail lists each set's count and last key (`seen`). See
+[remember what earlier runs saw](assets/skills/workflow-steps/SKILL.md#remember-what-earlier-runs-saw)
+and ADR 0030.
 
 An approved `decide` step asks a configured System One model a fixed question and follows one of
 its declared branches, including `unsure`. The workflow selects which scalar data expressions

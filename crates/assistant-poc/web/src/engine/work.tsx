@@ -26,7 +26,7 @@ import { turnFailureFr } from "./turn-failure"
 import { WorkBoard } from "./work-board"
 import {
   KIND_FR, PartyMark, STATES, partyInline, STATE_HINT, StateBadge, assigneeValue, dateFr, dateTimeFr, dayOf, dueSoon, isClosed, nextMove, partyFr,
-  canLaunch, canStartWait, manualWait, ownerPersonaTask, stateFr, taskHref, todayDay,
+  canLaunch, canStartWait, manualWait, ownerPersonaTask, stateFr, taskHref, todayDay, waitingPairs,
 } from "./task-words"
 
 type Props = { tasks: EngineTask[]; at: Date; reread: () => void; onSignedOut: () => void }
@@ -375,6 +375,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   const task = detail.task
   const can = editable(task)
   const held = manualWait(task)
+  const pairs = waitingPairs(task)
   const unavailable = busy || !!notice?.stale
   const currentStop = task.state === "running" && stopRequest && (stopRequest.phase === "verify" || stopRequest.revision === task.revision) ? stopRequest : null
   const stopReady = canStopTask(task) && !currentStop && !unavailable
@@ -502,7 +503,8 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
               )}
                {task.block_reason && task.state !== "cancelled" && <><dt className="text-muted-foreground">{task.state === "failure" ? "Échouée parce que" : "Bloquée parce que"}</dt><dd data-section="task-block-reason" className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
               {held ? <><dt className="text-muted-foreground">Motif de l’attente</dt><dd data-section="wait-reason" className="m-0 [overflow-wrap:anywhere]">{task.wait_reason}</dd></>
-                : task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}
+                : pairs ? <><dt className="text-muted-foreground">En attente de</dt><dd data-section="waiting-pairs" className="m-0 text-meta [overflow-wrap:anywhere]"><ul className="m-0 flex list-none flex-col gap-0.5 p-0">{Object.entries(pairs).map(([key, value]) => <li key={key}><code className="font-mono">{key}</code> = {value}</li>)}</ul></dd></>
+                  : task.state === "waiting" && task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}
               {task.wake_reason && <><dt className="text-muted-foreground">Réveillée par</dt><dd className="m-0 [overflow-wrap:anywhere]">{task.wake_reason}</dd></>}
               {task.expires_at && <><dt className="text-muted-foreground">Expire</dt><dd className="m-0">{dateTimeFr(task.expires_at)}, sans rappel</dd></>}
                {following && <><dt className="text-muted-foreground">Exécution</dt><dd className="m-0" data-section="task-turn-running" role={currentStop ? (currentStop.phase === "verify" ? "alert" : "status") : undefined}>{currentStop?.text ?? `${partyFr(task.assignee)} travaille en arrière-plan. Le résultat apparaîtra ici.`}</dd></>}

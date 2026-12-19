@@ -11,6 +11,7 @@ export type EngineTask = {
   category: string
   state: string
   wait_reason?: string
+  waiting_pairs?: Record<string, string>
   assignee: Party
   creator: Party
   due_at?: string
@@ -219,12 +220,18 @@ async function all(path: string): Promise<unknown[]> {
 
 const party = (v: unknown): Party => (isObject(v) && typeof v.kind === "string" ? { kind: v.kind, id: str(v.id) } : { kind: "inconnu" })
 
+function waitingPairs(v: unknown): Record<string, string> | undefined {
+  if (!isObject(v)) return undefined
+  const entries = Object.entries(v)
+  return entries.every(([, value]) => typeof value === "string") ? Object.fromEntries(entries) as Record<string, string> : undefined
+}
+
 function task(v: unknown): EngineTask | null {
   if (!isObject(v) || typeof v.id !== "string" || typeof v.title !== "string" || typeof v.state !== "string") return null
   return {
     id: v.id, title: v.title, description: str(v.description) ?? "", kind: str(v.kind) ?? "task", category: str(v.category) ?? "",
     state: v.state, assignee: party(v.assignee), creator: party(v.creator), due_at: str(v.due_at), expires_at: str(v.expires_at), parent_id: str(v.parent_id), source_label: str(v.source_label),
-    wait_reason: str(v.wait_reason), provenance: str(v.provenance) ?? "external", revision: typeof v.revision === "number" ? v.revision : 0,
+    wait_reason: str(v.wait_reason), waiting_pairs: waitingPairs(v.waiting_pairs), provenance: str(v.provenance) ?? "external", revision: typeof v.revision === "number" ? v.revision : 0,
   }
 }
 

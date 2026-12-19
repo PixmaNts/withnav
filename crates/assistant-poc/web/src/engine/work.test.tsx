@@ -32,7 +32,10 @@ function board(): Task[] {
 }
 const detailOf = (x: Task) => ({ required_rights: [], evidence: x.id === "t-blocked" ? ["mail:abc"] : [], ...x,
   ...(x.id === "t-blocked" ? { block_reason: "Il faut une photo d’identité récente." } : {}),
-  ...(x.wait_reason ? { waiting_for: { kind: "owner", reason: x.wait_reason } } : x.state === "waiting" ? { waiting_for: { kind: "receipt" } } : {}),
+  ...(x.wait_reason ? { waiting_for: { kind: "owner", reason: x.wait_reason } }
+    : x.waiting_pairs ? { waiting_for: x.waiting_pairs }
+    : x.waiting_for !== undefined ? {}
+    : x.state === "waiting" ? { waiting_for: { kind: "receipt" } } : {}),
 })
 
 /** The host, with the board it serves and an override per request. */
@@ -506,6 +509,41 @@ describe("Manual task waits", () => {
     submitReason()
     await settle()
     expect(sent()[1]).toEqual(['"4"', { state: "waiting", waiting_for: "Mon motif" }])
+  })
+
+  it("shows a workflow wait's structured pairs on the board and in detail, and hides an old raw wait", async () => {
+    const tasks = host()
+    tasks.push(
+      t("t-pairs", { title: "Facture EDF", state: "waiting", creator: { kind: "workflow", id: "budget" }, provenance: "workflow",
+        waiting_pairs: { reference: "F-2026-118", supplier: "EDF" } }),
+      t("t-manual", { title: "Attente manuelle", state: "waiting", wait_reason: "Relire le devis" }),
+      t("t-oldwait", { title: "Ancienne attente", state: "done", waiting_for: { reference: "F-0" } }),
+    )
+    await open("taches")
+    expect(card("t-pairs").querySelector('[data-section="waiting-pairs"]')?.textContent)
+      .toContain("En attente de : reference = F-2026-118, supplier = EDF")
+    expect(card("t-pairs").querySelector('[data-section="wait-reason"]')).toBeNull()
+    expect(card("t-manual").querySelector('[data-section="wait-reason"]')?.textContent).toContain("Attente manuelle : Relire le devis")
+    expect(card("t-manual").querySelector('[data-section="waiting-pairs"]')).toBeNull()
+
+    await go("taches/t-pairs")
+    const detailPairs = document.querySelector<HTMLElement>('[data-section="waiting-pairs"]')!
+    expect(screen.getByText("En attente de")).toBeTruthy()
+    expect(detailPairs.textContent).toContain("reference")
+    expect(detailPairs.textContent).toContain("F-2026-118")
+    expect(detailPairs.textContent).toContain("supplier")
+    expect(detailPairs.textContent).toContain("EDF")
+    expect(detailPairs.textContent).not.toContain('"reference"')
+
+    await go("taches/t-manual")
+    expect(document.querySelector('[data-section="wait-reason"]')?.textContent).toBe("Relire le devis")
+    expect(screen.queryByText("En attente de")).toBeNull()
+    expect(document.querySelector('[data-section="waiting-pairs"]')).toBeNull()
+
+    await go("taches/t-oldwait")
+    expect(screen.queryByText("En attente de")).toBeNull()
+    expect(document.querySelector('[data-section="waiting-pairs"]')).toBeNull()
+    expect(screen.queryByText(/F-0|kind : receipt/)).toBeNull()
   })
 
   it("keeps the board draft but does not overwrite a new automatic wait, and excludes incidents and suggestions", async () => {

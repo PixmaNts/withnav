@@ -73,6 +73,11 @@ export const ownerTodo = (t: EngineTask) => t.kind === "task" && t.state === "to
 export const canStartWait = (t: EngineTask) => t.kind === "task" && t.state === "todo"
 export const manualWait = (t: EngineTask) => t.kind === "task" && t.state === "waiting" && !!t.wait_reason
 
+/** The structured pairs a workflow waits on, while an ordinary task waits and is not on manual hold. */
+export const waitingPairs = (t: EngineTask) => t.kind === "task" && t.state === "waiting" && !manualWait(t) ? t.waiting_pairs : undefined
+/** The pairs as one line, keys in the object's order: « reference = F-2026-118, supplier = EDF ». */
+export const waitingPairsLine = (pairs: Record<string, string>) => Object.entries(pairs).map(([key, value]) => `${key} = ${value}`).join(", ")
+
 export const ownerPersonaTask = (t: EngineTask) => t.kind === "task" && t.creator.kind === "owner"
   && t.assignee.kind === "persona" && !!t.assignee.id
 export const startCandidate = (t: EngineTask, personas: string[]) => ownerPersonaTask(t) && t.state === "todo"

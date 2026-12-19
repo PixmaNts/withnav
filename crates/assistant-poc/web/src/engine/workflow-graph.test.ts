@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { RunDetail, WorkflowDetail } from "./api"
-import { CARD_WIDTH, cardPosition, definitionSteps, layoutGraph, runTrace, recordedDecision, decisionUsageWords, type WorkflowGraph } from "./workflow-graph"
+import { CARD_WIDTH, branchWords, cardPosition, definitionPlaces, definitionSteps, layoutGraph, portsOf, runTrace, recordedDecision, decisionUsageWords, type WorkflowGraph } from "./workflow-graph"
 
 const graph: WorkflowGraph = {
   nodes: [
@@ -41,7 +41,43 @@ describe("workflow canvas graph", () => {
     expect(steps.get("create")?.task).toBeDefined()
     expect(layoutGraph({ nodes: [{ id: "each", kind: "loop", label: "repeat" }, { id: "create", kind: "task", label: "create" }], edges: [{ from: "each", to: "create", label: "each" }] }, steps).nodes.map((node) => node.id)).toEqual(["each", "create"])
   })
-  it("routes branches to their real targets and keeps a join after all predecessors", () => {
+  it("reads a find_tasks step's three arms, labels them in French and rejoins the next step", () => {
+    const definition = { steps: [
+      { id: "match", find_tasks: {
+        category: "'attentes'",
+        none: [{ id: "n1", output: {} }, { id: "n2", output: {} }],
+        one: [{ id: "o1", output: {} }],
+        several: [{ id: "s1", output: {} }, { id: "s2", output: {} }],
+      } },
+      { id: "after", output: {} },
+    ] }
+    const steps = definitionSteps(definition)
+    expect(steps.get("o1")?.output).toEqual({})
+    const places = definitionPlaces(definition)
+    expect(places.get("n2")).toEqual({ within: [{ step: "match", branch: "none" }], after: undefined })
+    expect(places.get("o1")).toEqual({ within: [{ step: "match", branch: "one" }], after: undefined })
+    expect(places.get("s2")).toEqual({ within: [{ step: "match", branch: "several" }], after: undefined })
+    expect(places.get("after")).toEqual({ within: [], after: "match" })
+    const found: WorkflowGraph = {
+      nodes: ["match", "n1", "n2", "o1", "s1", "s2", "after"].map((id) => ({
+        id, kind: id === "match" ? "find_tasks" : "output", label: id,
+      })),
+      edges: [
+        { from: "match", to: "n1", label: "none" }, { from: "n1", to: "n2" },
+        { from: "match", to: "o1", label: "one" },
+        { from: "match", to: "s1", label: "several" }, { from: "s1", to: "s2" },
+        { from: "n2", to: "after" }, { from: "o1", to: "after" }, { from: "s2", to: "after" },
+      ],
+    }
+    const ports = portsOf(found.nodes[0], found.edges, steps.get("match"))
+    expect(ports.map(({ label, to }) => [branchWords("find_tasks", label), to]))
+      .toEqual([["aucune", "n1"], ["une seule", "o1"], ["plusieurs", "s1"]])
+    for (const last of ["n2", "o1", "s2"]) {
+      expect(found.edges).toContainEqual({ from: last, to: "after" })
+    }
+  })
+
+  it("routes branches to their real targets and keeps a join after a branching step", () => {
     const definition = { steps: [{ id: "choice", decide: { answers: { yes: [{ id: "write", output: { matched: "True" } }], no: [], unsure: [], stop: [] } } }] }
     const steps = definitionSteps(definition)
     expect(steps.get("write")?.output).toEqual({ matched: "True" })

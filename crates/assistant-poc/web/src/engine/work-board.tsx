@@ -5,7 +5,7 @@ import { EngineError, editTask, editable, getTask, type EngineTask, type EngineT
 import { colorOf, nameOf } from "./persona"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskWaitDialog } from "./task-wait"
-import { KIND_FR, StateBadge, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, ownerPersonaTask, partyFr, partyInline, startCandidate, stateFr, taskHref } from "./task-words"
+import { KIND_FR, StateBadge, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, ownerPersonaTask, partyFr, partyInline, startCandidate, stateFr, taskHref, waitingPairs, waitingPairsLine } from "./task-words"
 
 /**
  * Travail as a board, after the v4 design (docs/design/v4/Main.dc.html): four columns read from the engine's seven
@@ -354,6 +354,7 @@ function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDra
   const assignee = partyKey(task.assignee)
   const due = dateFr(task.due_at)
   const closed = isClosed(task)
+  const pairs = waitingPairs(task)
   const flagged = task.state === "blocked" || task.state === "failure" || task.state === "cancelled"
   const locked = lockedReason(task)
   const canDrag = !unavailable && !needsRead && COLUMNS.some(({ id }) => dropMove(task, id))
@@ -384,6 +385,9 @@ function Card({ task, busy, unavailable, needsRead, dragging, onDragStart, onDra
         <p data-section="wait-reason" className="m-0 [overflow-wrap:anywhere]"><span className="font-medium text-foreground">Attente manuelle :</span> {task.wait_reason}</p>
         {!needsRead && <button type="button" disabled={unavailable} data-action="board-wait-edit" onClick={(e) => { e.currentTarget.focus(); onEditWait() }} className="min-h-7 rounded-sm text-foreground underline underline-offset-4 @max-[40rem]:min-h-11 [@media(pointer:coarse)]:min-h-11">Modifier le motif</button>}
       </div>}
+      {pairs && <p data-section="waiting-pairs" className="m-0 rounded-md bg-muted px-2 py-1.5 text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+        <span className="font-medium text-foreground">En attente de :</span> {waitingPairsLine(pairs)}
+      </p>}
       {locked && <p className="m-0 text-xs leading-snug text-muted-foreground">{locked}</p>}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
         <span className="min-w-0 flex-[1_1_5rem] [overflow-wrap:anywhere]">{[task.kind !== "task" && KIND_FR[task.kind], task.category, task.creator.kind === "workflow" && partyFr(task.creator), task.source_label].filter(Boolean).join(" · ") || "Sans catégorie"}</span>

@@ -1345,7 +1345,9 @@ async fn an_automatic_task_start_runs_the_persona_turn_and_returns_done() {
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(done["result"]["answer"], "done");
     assert_eq!(done["revision"], 2);
-    let evidence = done["evidence"][0].as_str().unwrap();
+    // The board's start is recorded first, then the turn's conversation.
+    assert_eq!(done["evidence"][0], "start:board:1", "{done}");
+    let evidence = done["evidence"][1].as_str().unwrap();
     assert!(evidence.starts_with("conversation:budget/"), "{evidence}");
     let requests = support::model_requests(&host.provider).await;
     assert_eq!(requests.len(), 1, "{requests:?}");
@@ -1893,7 +1895,9 @@ async fn the_loop_runs_an_owner_created_task_assigned_to_a_switched_on_persona()
     assert_eq!(done["result"]["answer"], "done", "{done}");
     assert_eq!(done["revision"], 2);
     assert_eq!(done["creator"]["kind"], "owner");
-    let evidence = done["evidence"][0].as_str().unwrap();
+    // The board's start is recorded first, then the turn's conversation.
+    assert_eq!(done["evidence"][0], "start:board:1", "{done}");
+    let evidence = done["evidence"][1].as_str().unwrap();
     assert!(evidence.starts_with("conversation:budget/"), "{evidence}");
     let requests = wait_requests(&host, Duration::from_secs(2), |requests| {
         requests.len() == 1
@@ -1979,8 +1983,9 @@ async fn the_loop_runs_a_task_the_coordinator_creates_in_the_owners_conversation
         ),
         (Some("persona"), Some("coordinator"))
     );
+    assert_eq!(done["evidence"][0], "start:board:1", "{done}");
     assert!(
-        done["evidence"][0]
+        done["evidence"][1]
             .as_str()
             .unwrap()
             .starts_with("conversation:budget/"),

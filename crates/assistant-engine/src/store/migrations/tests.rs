@@ -318,7 +318,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
-    assert_eq!(latest, 21);
+    assert_eq!(latest, 22);
     assert_eq!(latest, MIGRATIONS.len() as i64);
     let store = Store::open(&path).unwrap();
     let tables = [
@@ -338,7 +338,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
         "seen_key",
         "change_log",
     ];
-    let (found, missing, violations) = store
+    let (found, missing, finished_index, violations) = store
         .read(|tx| {
             let found: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
             let mut missing = Vec::new();
@@ -352,15 +352,21 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
                     missing.push(table);
                 }
             }
+            let finished_index: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='run_by_finished_sequence')",
+                [],
+                |r| r.get(0),
+            )?;
             let violations: i64 =
                 tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
                     r.get(0)
                 })?;
-            Ok((found, missing, violations))
+            Ok((found, missing, finished_index, violations))
         })
         .unwrap();
     assert_eq!(found, latest);
     assert!(missing.is_empty(), "missing tables: {missing:?}");
+    assert!(finished_index, "missing run_by_finished_sequence index");
     assert_eq!(violations, 0);
     assert!(!sidecar(&path, ".migration-in-progress").exists());
     store.close();
@@ -735,7 +741,11 @@ fn version_21_adds_an_empty_seen_key_table_and_keeps_every_earlier_row() {
         .iter()
         .position(|m| m.version == 20)
         .expect("migration 20 is registered");
-    assert_eq!(MIGRATIONS.last().unwrap().version, 21);
+    let twenty_one = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 21)
+        .expect("migration 21 is registered");
+    assert_eq!(MIGRATIONS[twenty_one].version, 21);
     apply(&mut db, &path, &MIGRATIONS[..=twenty]).unwrap();
     db.execute_batch(
         "INSERT INTO definition_version VALUES ('workflow', 'w', 1, 'hash', '{}');
@@ -756,7 +766,7 @@ fn version_21_adds_an_empty_seen_key_table_and_keeps_every_earlier_row() {
     };
     let before = snapshot(&db);
 
-    migrate(&mut db, &path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..=twenty_one]).unwrap();
     assert_eq!(version(&db), 21);
     assert_eq!(snapshot(&db), before);
     assert_eq!(
@@ -775,7 +785,7 @@ fn version_21_adds_an_empty_seen_key_table_and_keeps_every_earlier_row() {
 
     drop(db);
     let mut reopened = open_writer(&path).unwrap();
-    migrate(&mut reopened, &path).unwrap();
+    apply(&mut reopened, &path, &MIGRATIONS[..=twenty_one]).unwrap();
     assert_eq!(version(&reopened), 21);
     assert_eq!(snapshot(&reopened), before);
     assert!(!sidecar(&path, ".migration-in-progress").exists());
@@ -801,5 +811,96 @@ fn version_21_adds_an_empty_seen_key_table_and_keeps_every_earlier_row() {
          VALUES ('not-an-integer','w','offers','https://b','2026-01-01T00:00:00Z','run-2')",
     ] {
         assert!(reopened.execute(refused, []).is_err(), "{refused}");
+    }
+}
+
+// Given a home at version 21 holding a workflow, a running run, a finished run with its
+//   finished sequence and a run with none
+// When the registered upgrade runs, then runs again after a reopen
+// Then version 22 adds only the partial index on finished_sequence, every earlier row is
+//   byte-identical, the pre-upgrade backup still reads as version 21 with the same rows, the
+//   second run changes nothing, no foreign key is broken, and the index serves the finished-run
+//   read and the MAX lookup
+#[test]
+fn version_22_adds_the_finished_sequence_index_and_keeps_every_earlier_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    let twenty_one = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 21)
+        .expect("migration 21 is registered");
+    apply(&mut db, &path, &MIGRATIONS[..=twenty_one]).unwrap();
+    db.execute_batch(
+        "INSERT INTO definition_version VALUES ('workflow', 'w', 1, 'hash', '{}');
+         INSERT INTO workflow (id, mode, state, active_version) VALUES ('w', 'parallel', 'enabled', 1);
+         INSERT INTO run (id, workflow_id, definition_version, state, admission_sequence, remaining_allowance_ms)
+           VALUES ('running', 'w', 1, 'running', 1, 180000),
+                  ('done', 'w', 1, 'succeeded', 2, 180000),
+                  ('failed', 'w', 1, 'failed', 3, 180000);
+         UPDATE run SET finished_at=10, finished_sequence=1, failure_cause='failure' WHERE id='failed';
+         UPDATE run SET finished_at=11, finished_sequence=2 WHERE id='done';",
+    )
+    .unwrap();
+    let snapshot = |db: &Connection| {
+        [
+            rows(db, "SELECT * FROM workflow ORDER BY id"),
+            rows(db, "SELECT * FROM run ORDER BY id"),
+        ]
+    };
+    let before = snapshot(&db);
+    let index_exists = |db: &Connection| -> bool {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='run_by_finished_sequence')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert!(!index_exists(&db));
+
+    migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 22);
+    assert_eq!(snapshot(&db), before);
+    assert!(index_exists(&db));
+    let backup_path = sidecar(&path, ".pre-migration-21-to-22.db");
+    let backup =
+        Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(version(&backup), 21);
+    assert_eq!(snapshot(&backup), before);
+    assert!(!index_exists(&backup));
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+
+    drop(db);
+    let mut reopened = open_writer(&path).unwrap();
+    migrate(&mut reopened, &path).unwrap();
+    assert_eq!(version(&reopened), 22);
+    assert_eq!(snapshot(&reopened), before);
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+    let violations: Vec<String> = reopened
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(violations.is_empty(), "{violations:?}");
+    for sql in [
+        "EXPLAIN QUERY PLAN SELECT id FROM run WHERE finished_sequence IS NOT NULL AND (1 IS NULL OR finished_sequence>1) ORDER BY finished_sequence ASC LIMIT 10",
+        "EXPLAIN QUERY PLAN SELECT MAX(finished_sequence) FROM run WHERE finished_sequence IS NOT NULL",
+    ] {
+        let plan = reopened
+            .prepare(sql)
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|row| row.contains("run_by_finished_sequence")),
+            "{sql}: {plan:?}"
+        );
     }
 }

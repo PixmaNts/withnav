@@ -8,7 +8,9 @@
 use super::views::{instant, invalid, page};
 use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
-use assistant_api::web::{ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput};
+use assistant_api::web::{
+    FinishedRun, ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput,
+};
 use rusqlite::{OptionalExtension, Row, params, types::Type};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -343,6 +345,49 @@ impl Store {
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             page(tx, rows, filter.limit)
+        })
+    }
+
+    /// Terminal runs with a finished sequence past `sequence`, oldest finish first, at most
+    /// `limit`. A run that has not finished carries no sequence and is absent.
+    pub(crate) fn finished_runs_after(
+        &self,
+        sequence: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<FinishedRun>, StoreError> {
+        self.read(move |tx| {
+            tx.prepare(
+                "SELECT r.id,r.workflow_id,r.state,r.failure_cause,r.finished_at,r.finished_sequence
+                 FROM run r
+                 WHERE r.finished_sequence IS NOT NULL
+                   AND (?1 IS NULL OR r.finished_sequence>?1)
+                 ORDER BY r.finished_sequence ASC LIMIT ?2",
+            )?
+            .query_map(
+                params![sequence, i64::from(limit)],
+                |row| {
+                    Ok(FinishedRun {
+                        id: row.get(0)?,
+                        workflow_id: row.get(1)?,
+                        state: row.get(2)?,
+                        failure_cause: row.get(3)?,
+                        finished_at: instant(row, 4)?,
+                        finished_sequence: row.get(5)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+    }
+
+    /// The highest finished sequence in the store, or `None` when no run has finished.
+    pub(crate) fn latest_finished_sequence(&self) -> Result<Option<i64>, StoreError> {
+        self.read(|tx| {
+            tx.query_row(
+                "SELECT MAX(finished_sequence) FROM run WHERE finished_sequence IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
         })
     }
 

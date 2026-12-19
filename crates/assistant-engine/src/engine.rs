@@ -13,9 +13,9 @@ use std::time::{Duration, SystemTime};
 use time::OffsetDateTime;
 
 use assistant_api::web::{
-    CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT,
-    OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, SeenSet, TaskDetail, TaskItem,
-    TaskQuery, WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
+    CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, FinishedRun, KindRef,
+    MAX_LIMIT, OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, SeenSet, TaskDetail,
+    TaskItem, TaskQuery, WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
 };
 use assistant_core::execution::RunState;
 use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
@@ -524,6 +524,28 @@ impl Engine {
             after,
             limit,
         })?)
+    }
+
+    /// Terminal runs (`succeeded`, `failed`, `timed_out`, `stopped` or `cancelled`) whose
+    /// finished sequence is past `sequence`, oldest finish first, at most `limit` (1 to 500);
+    /// `None` reads from the oldest. A run that has not finished has no sequence and is absent.
+    pub fn finished_runs_after(
+        &self,
+        sequence: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<FinishedRun>, EngineError> {
+        if !(1..=500).contains(&limit) {
+            return Err(EngineError::Invalid(vec![diagnostic(
+                "limit",
+                "between 1 and 500",
+            )]));
+        }
+        Ok(self.store.finished_runs_after(sequence, limit)?)
+    }
+
+    /// The highest finished sequence in the store, or `None` when no run has finished.
+    pub fn latest_finished_sequence(&self) -> Result<Option<i64>, EngineError> {
+        Ok(self.store.latest_finished_sequence()?)
     }
 
     /// One run: its path and numeric usage in commit order, its outputs and its effects.

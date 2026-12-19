@@ -791,6 +791,23 @@ pub struct RunItem {
     pub failure_cause: Option<String>,
 }
 
+/// One terminal run in the order it finished, as the notification loop consumes it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct FinishedRun {
+    pub id: String,
+    pub workflow_id: String,
+    /// `succeeded`, `failed`, `timed_out`, `stopped` or `cancelled`.
+    pub state: String,
+    /// The stable failure cause recorded when the run failed or timed out; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_cause: Option<String>,
+    /// When the run finished, as RFC 3339 in UTC.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    /// Position in finish order: strictly increasing across finished runs.
+    pub finished_sequence: i64,
+}
+
 /// Token counts reported for a model call; missing counts remain unknown.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ModelUsage {

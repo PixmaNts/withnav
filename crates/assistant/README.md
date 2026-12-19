@@ -204,7 +204,8 @@ the task unchanged. A `todo` task the owner or another persona's workflow create
 reach; a `waiting` task may be
 closed by any workflow that finds it, and by the owner by hand (done, cancelled or back to do,
 nothing else while it waits). A refused lookup or transition writes nothing in its step; what
-earlier steps committed stays. A loop body accepts only `task` steps, so `find_tasks` cannot appear there.
+earlier steps committed stays. A loop body accepts `task`, `if`, `transform`, `decide`, `ask` and MCP `tool` steps (and those
+kinds in their branches); `output`, `find_tasks`, `agent` and a nested loop are refused there.
 See the [task-step example](assets/skills/workflow-tasks/SKILL.md#close-the-task-a-receipt-answers)
 and the [wait example](assets/skills/workflow-tasks/SKILL.md#open-a-wait-in-one-run-close-it-in-another).
 

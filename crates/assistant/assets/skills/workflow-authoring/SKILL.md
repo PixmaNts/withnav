@@ -91,7 +91,7 @@ In a demo home, « Une tâche pour chaque facture »:
 - N0 expressions read `now` (the event's time, for example `dates.hour(now)`) and, in a workflow subscribed to exactly one kind that declares a payload (`owner.note@1`, `demo.invoice@1`), `event.payload.<field>`. N0 has no string concatenation: use `event.payload.subject` for a readable title. `subject` is built by the server for the demonstration kind only; a real event kind will not carry one.
 - Numbers are integers; keys appear once.
 
-The `agent`, `decide`, `ask`, `find_tasks`, MCP `tool` and `transform` steps are described in the `workflow-steps` and `workflow-tasks` skills; a `loop` repeats only `task` steps. Other steps — native tool, schedule from a step, calling another workflow, a general LLM call — are refused: say so plainly, never approximate them with another action.
+The `agent`, `decide`, `ask`, `find_tasks`, MCP `tool` and `transform` steps are described in the `workflow-steps` and `workflow-tasks` skills; a `loop` body may hold `task`, `if`, `transform`, `decide`, `ask` and MCP `tool` steps (see **Repeat steps for each item** in `workflow-steps`). Other steps — native tool, schedule from a step, calling another workflow, a general LLM call — are refused: say so plainly, never approximate them with another action.
 
 For example, to create a task only when the note text is exactly `urgent`, replace `outputs` and `steps` in the note workflow above with these fields:
 

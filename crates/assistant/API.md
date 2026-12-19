@@ -224,7 +224,9 @@ node result. `find_tasks` takes the same criteria and three required blocks `non
 `none`, exactly one runs `one`, more run `several`; the step never fails on the count and never
 chooses between several tasks. Its node result is `{"outcome": "none"|"one"|"several"}`, with
 `task_id` and `revision` on `one`, and `<id>.task_id`/`<id>.revision` are exposed inside `one`
-only. A loop body accepts only `task` steps. `update` names its task, target state and the
+only. A loop body accepts `task`, `if`, `transform`, `decide`, `ask` and MCP `tool` steps, and
+those kinds in their branches; `output`, `find_tasks`, `agent` and a nested loop are refused
+there (`loop_body_step`). `update` names its task, target state and the
 `revision` it read (required), plus optionally a `result` to record; the stored revision is read
 and the transition written in the node's own checkpoint, so a task that moved is refused as
 `task_revision_changed` and a move the board forbids as `task_transition_refused`, either with the

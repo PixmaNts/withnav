@@ -1299,3 +1299,49 @@ async fn a_loop_body_tool_call_is_listed_in_the_card_rights_and_an_ungranted_per
         "{errors:?}"
     );
 }
+
+// The workflow-steps skill documents this definition under "Repeat steps for each item"
+// (crates/assistant/assets/skills/workflow-steps/SKILL.md): the two must be changed together.
+// Given the documented definition, approved, and a note with three items
+// When the run finishes
+// Then the catalogue is called once per item and a task is created only for the item in stock
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_documented_loop_example_calls_the_tool_per_item_and_creates_tasks_when_in_stock() {
+    let skill = include_str!("../../../../../assistant/assets/skills/workflow-steps/SKILL.md");
+    let section = &skill[skill
+        .find("## Repeat steps for each item")
+        .expect("the skill documents loops")..];
+    let start = section
+        .find("```json\n")
+        .expect("the section holds a definition")
+        + 8;
+    let end = start + section[start..].find("```").expect("the definition ends");
+    let flow: Value = serde_json::from_str(&section[start..end]).expect("documented JSON parses");
+    let (_dir, _clock, engine) = fresh();
+    let tools = with_tools(&engine);
+    propose(&engine, &flow, true).await;
+    let run = started(
+        engine
+            .run_owner_note(
+                "stock-notes",
+                "doc",
+                "note",
+                Some(vec!["lampe".into(), "table".into(), "chaise".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        run.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&run.run_id).unwrap()
+    );
+    assert_eq!(tools.items(), ["lampe", "table", "chaise"]);
+    assert_eq!(tools.sent(), 3);
+    assert_eq!(run.task_ids.len(), 1);
+    assert_eq!(
+        engine.task(&run.task_ids[0]).unwrap().unwrap().item.title,
+        "Lampe en stock"
+    );
+}

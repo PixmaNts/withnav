@@ -1,6 +1,6 @@
 ---
 name: workflow-steps
-description: Load before writing a workflow transform, decide, ask, agent or MCP tool step — transform, decide, ask, agent, tool.
+description: Load before writing a workflow transform, decide, ask, agent or MCP tool step, or a loop — transform, decide, ask, agent, tool, loop.
 ---
 
 # Workflow steps
@@ -114,3 +114,48 @@ For example, **only if** server `catalog` offers `lookup` with this contract, on
 - Keep `inputs` empty. Explain the exact calls and potential effects before proposing. The activation card lists each `mcp:server/tool` right, including tools in branches. Activation does not grant tools to a persona or create permission rules. Unattended calls also require the persona's current grant and a written allow rule. A permission question means refusal, not consent.
 - A refusal sends nothing. A missing or invalid result fails the step even if the server acted. If the outcome is unknown, check what happened with the owner before any new attempt. Never retry with another reference to get past a failure.
 
+## Repeat steps for each item
+
+A `loop` runs its body once per element of a list, in order, at most `max` times (1 to 100):
+`{"id": "each", "loop": {"over": <N0 list>, "max": 20, "as": "item", "do": [...]}}`. The list
+must already exist: today it comes from the event (a note's `items`) or a payload, because a
+`tool` or `transform` result holds only scalar fields. One loop per workflow.
+
+- The body may hold `task`, `if`, `transform`, `decide`, `ask` and MCP `tool` steps, and an `if`,
+  `decide` or `ask` in it may hold the same kinds in its branches. Refused in a body, at any
+  depth: `output` (outputs are written once per run), `find_tasks`, `agent` (its turn can outlive
+  the run's claim) and another `loop`.
+- Inside an iteration, `item` and the results of the iteration's earlier steps are readable.
+  After the loop, a direct body step's result is the list of its per-iteration results
+  (`check[0].condition`, `stock[1].label`, `len(created)`); a step inside a branch of the body is
+  not readable after the loop, and `ask` exposes no result anywhere.
+- Each step kind repeats its effect per element: `max` 20 with a `tool` and a `decide` means up
+  to 20 calls to the tool and 20 billed decisions. Say so to the owner before proposing; the
+  approval card says it too. An `ask` waits for the owner on one card per element, in order.
+- A tool call in a body is one effect per element, under the same rights and rules as outside a
+  loop. A call whose outcome is unknown is never sent again: the run stops there with an
+  incident, and the remaining elements are not processed.
+
+« Pour chaque article de ma note, vérifie le stock et crée une tâche s'il est disponible »:
+
+```json
+{
+  "lang": 1, "kind": "workflow", "id": "stock-notes", "persona": "budget",
+  "mode": "parallel", "sensitivity": "private", "inputs": [],
+  "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 600}, "outputs": {},
+  "steps": [{"id": "guard", "if": "is_set(event.payload.items)",
+    "then": [{"id": "each", "loop": {"over": "event.payload.items", "max": 20, "as": "item", "do": [
+      {"id": "stock", "tool": {"server": "catalogue", "name": "stock",
+        "arguments": {"item": "item"},
+        "result": {"in_stock": {"type": "boolean"}, "label": {"type": "string"}}}},
+      {"id": "check", "if": "stock.in_stock",
+        "then": [{"id": "found", "task": {"create": {"assignee": "owner",
+          "title": "stock.label", "category": "stock", "data": {}}}}],
+        "else": []}
+    ]}}],
+    "else": []}]
+}
+```
+
+`event.payload.items` is optional on a note, so the loop sits under `is_set(...)`. `catalogue`
+and `stock` stand for a real server and tool the persona is granted; never invent one.

@@ -829,6 +829,20 @@ mod tests {
             .id
     }
 
+    async fn workflow_task(engine: &Engine, id: &str, persona: &str, state: &str, marked: bool) {
+        let mark = if marked {
+            format!("INSERT INTO task_auto_start(task_id) VALUES ('{id}');")
+        } else {
+            String::new()
+        };
+        engine
+            .store
+            .execute_batch_for_test(format!(
+                "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence) VALUES ('{id}','Workflow task','D','task','test','{state}','persona','{persona}','workflow','budget','[]','[]');{mark}"
+            ))
+            .await;
+    }
+
     async fn auto_claim(
         engine: &Engine,
         personas: &[&str],
@@ -1202,6 +1216,112 @@ mod tests {
         assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
         assert_eq!(usage(&engine, "budget", TEST_HOUR), None);
         assert_eq!(usage(&engine, "ops", TEST_HOUR), None);
+    }
+
+    // Given an unmarked workflow task and a newer marked workflow task, both todo for Shopper
+    // When one automatic claim is made
+    // Then the marked task starts and the unmarked one stays to do
+    #[tokio::test]
+    async fn an_automatic_claim_takes_a_marked_workflow_task_and_not_an_unmarked_one() {
+        let (_dir, _clock, engine) = auto_engine();
+        workflow_task(&engine, "wf-unmarked", "shopper", "todo", false).await;
+        workflow_task(&engine, "wf-marked", "shopper", "todo", true).await;
+        let (_, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
+            .await
+            .expect("a marked workflow task starts");
+        assert_eq!(started.task.item.id, "wf-marked");
+        assert_eq!(
+            task_row(&engine, "wf-marked"),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:auto:one".to_owned(),
+                1
+            )
+        );
+        assert_eq!(
+            task_row(&engine, "wf-unmarked"),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+    }
+
+    // Given a marked waiting workflow task for Shopper, a marked todo workflow task for paused
+    //   Budget and a marked todo workflow task for served Shopper
+    // When one automatic claim is made for Budget and Shopper
+    // Then only the ready Shopper task starts; the waiting and paused tasks stay untouched
+    #[tokio::test]
+    async fn an_automatic_claim_skips_a_marked_waiting_task_and_a_paused_persona() {
+        let (_dir, _clock, engine) = auto_engine();
+        engine
+            .store
+            .execute_batch_for_test(
+                "INSERT INTO persona(id,state) VALUES ('budget','paused')
+                 ON CONFLICT(id) DO UPDATE SET state='paused';"
+                    .into(),
+            )
+            .await;
+        workflow_task(&engine, "wf-waiting", "shopper", "waiting", true).await;
+        workflow_task(&engine, "wf-paused", "budget", "todo", true).await;
+        workflow_task(&engine, "wf-ready", "shopper", "todo", true).await;
+        let (_, started) = auto_claim(&engine, &["budget", "shopper"], 1, 4, 6, "one")
+            .await
+            .expect("the ready marked task starts");
+        assert_eq!(started.task.item.id, "wf-ready");
+        assert_eq!(
+            task_row(&engine, "wf-ready"),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:auto:one".to_owned(),
+                1
+            )
+        );
+        assert_eq!(
+            task_row(&engine, "wf-waiting"),
+            ("waiting".to_owned(), String::new(), 0)
+        );
+        assert_eq!(
+            task_row(&engine, "wf-paused"),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+        assert_eq!(usage(&engine, "budget", TEST_HOUR), None);
+    }
+
+    // Given an older marked workflow task and a newer owner task, both todo for Shopper
+    // When one automatic claim is made, the first task closes, and another claim is made
+    // Then the older marked workflow task starts first, the owner task stays to do, and it
+    //   starts after the close
+    #[tokio::test]
+    async fn the_oldest_task_starts_first_between_a_marked_workflow_task_and_an_owner_task() {
+        let (_dir, _clock, engine) = auto_engine();
+        workflow_task(&engine, "wf-older", "shopper", "todo", true).await;
+        let owner = owner_todo(&engine, "shopper", "Owner newer").await;
+        let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
+            .await
+            .expect("the older marked task starts");
+        assert_eq!(started.task.item.id, "wf-older");
+        assert_eq!(
+            task_row(&engine, &owner),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        let closed = engine
+            .close_delegated_task(
+                "wf-older",
+                &lock,
+                started.generation,
+                DelegationEnd::Done {
+                    answer: "done".into(),
+                    evidence: vec![],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.item.state, "done");
+        let (_, next) = auto_claim(&engine, &["shopper"], 1, 4, 6, "two")
+            .await
+            .expect("the owner task starts after the close");
+        assert_eq!(next.task.item.id, owner);
     }
 
     // Given a manual claim running for Shopper and another todo task for it

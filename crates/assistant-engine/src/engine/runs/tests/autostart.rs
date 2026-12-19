@@ -136,3 +136,71 @@ async fn a_loop_creating_automatically_started_tasks_marks_each_one() {
         Some("2:2")
     );
 }
+
+// Given an approved loop workflow creating three marked tasks for Shopper after its run ends,
+//   and the per-persona bound of one
+// When automatic claims are made while the first task runs and after it closes
+// Then the first task starts, the second claim starts nothing and the other two stay to do,
+//   then the second task starts after the close
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_creating_three_marked_tasks_claims_one_at_a_time() {
+    let (_dir, _clock, engine) = fresh();
+    propose(&engine, &loop_workflow(), true).await;
+    let run = started(
+        engine
+            .run_owner_note(
+                "auto-loop",
+                "R-1",
+                "note",
+                Some(vec!["one".into(), "two".into(), "three".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    let personas = vec!["shopper".to_owned()];
+    let lease = Duration::from_secs(60);
+    let (lock, first) = engine
+        .claim_auto_task(&personas, 1, 4, 6, "one", lease)
+        .await
+        .unwrap()
+        .expect("the oldest marked task starts");
+    let first_id = format!("run:{}:created:0", run.run_id);
+    assert_eq!(first.task.item.id, first_id);
+    assert_eq!(first.task.item.state, "running");
+    assert!(
+        engine
+            .claim_auto_task(&personas, 1, 4, 6, "blocked", lease)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for n in 1..3 {
+        let id = format!("run:{}:created:{n}", run.run_id);
+        assert_eq!(
+            engine.task(&id).unwrap().unwrap().item.state,
+            "todo",
+            "{id}"
+        );
+    }
+    let closed = engine
+        .close_delegated_task(
+            &first_id,
+            &lock,
+            first.generation,
+            crate::DelegationEnd::Done {
+                answer: "done".into(),
+                evidence: vec![],
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(closed.item.state, "done");
+    let (_, second) = engine
+        .claim_auto_task(&personas, 1, 4, 6, "two", lease)
+        .await
+        .unwrap()
+        .expect("the next marked task starts after the close");
+    assert_eq!(second.task.item.id, format!("run:{}:created:1", run.run_id));
+}

@@ -200,7 +200,7 @@ fn auto_hold(
         return None;
     }
     let persona = item.assignee.id.as_deref()?;
-    if item.creator.kind == "workflow" {
+    if item.creator.kind == "workflow" && !item.auto_start {
         return Some("workflow_task");
     }
     if !task.required_rights.is_empty() {

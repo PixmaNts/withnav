@@ -243,10 +243,12 @@ impl Store {
         })
     }
 
-    /// Starts at most one ordinary task for the personas in `personas` in one transaction,
+    /// Starts at most one eligible task for the personas in `personas` in one transaction,
     /// within `per_persona` and `total` automatic starts running at once and `per_hour`
-    /// starts per persona in `clock`'s current UTC hour. Takes the oldest eligible task
-    /// across personas, under `owner-task:auto:<attempt>`, and counts the committed start in
+    /// starts per persona in `clock`'s current UTC hour. A workflow-created task is eligible
+    /// only when its workflow asked for an automatic start (`task_auto_start`); every other
+    /// task carries its creator as before. Takes the oldest eligible task across personas,
+    /// under `owner-task:auto:<attempt>`, and counts the committed start in
     /// `dispatcher_usage`. Nothing is written when no task starts.
     pub(crate) async fn claim_auto_task(
         &self,
@@ -297,7 +299,9 @@ impl Store {
                 "SELECT t.id, t.assignee_id FROM task t
                  WHERE t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
                    AND t.required_rights='[]' AND t.assignee_kind='persona'
-                   AND t.creator_kind IN ('owner','persona')
+                   AND (t.creator_kind IN ('owner','persona')
+                        OR (t.creator_kind='workflow'
+                            AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))
                    AND t.assignee_id IN ({placeholders})
                    AND NOT EXISTS(SELECT 1 FROM persona p
                                   WHERE p.id=t.assignee_id AND p.state='paused')

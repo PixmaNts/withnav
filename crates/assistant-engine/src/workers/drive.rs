@@ -2156,3 +2156,47 @@ async fn ask_agent(
         Err(AgentFailure::Rejected(reason)) => fail(FinishOutcome::Failed, reason),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given a declared result shape with three nested containers and an answer carrying an
+    //   undeclared token and secret, a missing required object, wrong types, or invalid JSON kinds
+    // When each answer is projected onto the declared shape at its exact size bound and one byte
+    //   less, and primitive answers are projected as `number` and `integer`
+    // Then the projection drops undeclared properties before the size check, refuses every
+    //   malformed answer, and preserves primitive JSON text exactly
+    #[test]
+    fn declared_result_projects_nested_objects_bounds_the_projection_and_keeps_primitives() {
+        let shape = json!({"x": {"type": "array", "items": {
+            "type": "object", "required": ["a"],
+            "properties": {"a": {"type": "object", "properties": {"b": {"type": "integer"}}}}
+        }}});
+        let raw = json!({"x": [{
+            "token": "z".repeat(70_000),
+            "a": {"b": 0, "secret": 1}
+        }]});
+        let want = json!({"x": [{"a": {"b": 0}}]});
+        let size = want.to_string().len();
+        assert_eq!(declared_result(&raw, &shape, size), Some(want));
+        assert_eq!(declared_result(&raw, &shape, size - 1), None);
+        for value in [
+            json!(null),
+            json!([null]),
+            json!([{}]),
+            json!([{"a": null}]),
+            json!([{"a": {"b": false}}]),
+        ] {
+            assert_eq!(declared_result(&json!({"x": value}), &shape, 65_536), None);
+        }
+        for value in [json!(12), json!(12.0), json!(12.5)] {
+            let raw = json!({"x": value.clone()});
+            for kind in ["number", "integer"] {
+                let result = declared_result(&raw, &json!({"x": {"type": kind}}), 65_536);
+                let expected = (kind == "number" || value.is_i64()).then(|| raw.to_string());
+                assert_eq!(result.map(|kept| kept.to_string()), expected);
+            }
+        }
+    }
+}

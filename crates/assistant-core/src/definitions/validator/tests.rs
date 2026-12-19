@@ -2719,3 +2719,59 @@ fn an_ask_step_id_is_not_readable_in_or_after_a_loop_body() {
         );
     }
 }
+
+// Given a tool result offering a list of objects and a loop over that list whose body reads a
+//   required field of each item
+// When the offer object also declares an optional `tags` list, an output is declared with the
+//   result shape, the loop precedes its search, the loop body reads the optional `note` without
+//   a guard, or `tags` is replaced by four nested containers, an object with an undeclared
+//   required property, or a schema with an unknown keyword
+// Then the first validates; each other form is refused
+#[test]
+fn result_shapes_validate_typing_and_loop_rules_and_refuse_malformed_fields() {
+    let schema = loop_schema();
+    let schemas = [("demo.list@1", &schema)];
+    let ctx = loop_context(&schemas);
+    let mut steps = serde_json::json!([
+        {"id": "search", "tool": {
+            "server": "shop", "name": "stock", "arguments": {},
+            "result": offers_result()
+        }},
+        {"id": "walk", "loop": {
+            "over": "search.offers", "max": 1, "as": "row",
+            "do": [loop_task("make", "row.title")]
+        }}
+    ]);
+    let check = |steps: &serde_json::Value, outputs: &str| {
+        validate(
+            &document(&steps.to_string(), outputs, r#"[{"event":"demo.list@1"}]"#),
+            &ctx,
+        )
+    };
+    let tags = "/0/tool/result/offers/items/properties/tags";
+    steps[0]["tool"]["result"]["offers"]["items"]["properties"]["tags"] =
+        serde_json::json!({"type": "array", "items": {"type": "string"}});
+    assert_eq!(check(&steps, "{}"), vec![]);
+    assert!(!check(&steps, &offers_result().to_string()).is_empty());
+    let mut late = steps.clone();
+    late.as_array_mut().unwrap().reverse();
+    assert!(
+        check(&late, "{}")
+            .iter()
+            .any(|e| e.path == "/steps/0/loop/over")
+    );
+    let mut optional = steps.clone();
+    optional[1]["loop"]["do"][0] = loop_task("make", "row.note");
+    assert!(!check(&optional, "{}").is_empty());
+    for bad in [
+        serde_json::json!({
+            "type": "array",
+            "items": {"type": "array", "items": {"type": "integer"}}
+        }),
+        serde_json::json!({"type": "object", "properties": {}, "required": ["absent"]}),
+        serde_json::json!({"type": "integer", "min": 1}),
+    ] {
+        *steps.pointer_mut(tags).unwrap() = bad;
+        assert!(!check(&steps, "{}").is_empty());
+    }
+}

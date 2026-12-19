@@ -460,3 +460,23 @@ async fn a_transform_result_bound_is_its_output_bytes_limit_after_projection() {
         "only the projection counts against output_bytes"
     );
 }
+
+// Given an offers transform workflow with an 80 000-byte result ceiling
+// When its reply declares an offer whose title puts the stored result over 64 KiB and whose
+//   price is written `12.0`
+// Then the run stores exactly the declared JSON, preserving the fractional number text
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transform_result_over_64_kib_under_output_bytes_keeps_its_exact_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open(
+        &dir.path().join("engine.db"),
+        &ControlledClock::new(morning()),
+    );
+    let reply = json!({"offers": [{
+        "title": "x".repeat(66_000),
+        "url": "u",
+        "price": 12.0
+    }]});
+    let (_transforms, _run_id) = run_offers(&engine, 80_000, reply.clone()).await;
+    assert_eq!(stored_offers(&engine).await, reply);
+}

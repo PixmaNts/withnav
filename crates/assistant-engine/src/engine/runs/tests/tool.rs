@@ -2102,3 +2102,77 @@ async fn the_documented_list_example_searches_filters_and_creates_a_task_per_off
         ]
     );
 }
+
+// Given the direct tool-list loop with a bound of 2 and a note admitted
+// When the process stops after three drained steps, reopens past the claim's lease and drains
+// Then the search call was sent once, stock was called once for the first two offers in order,
+//   two tasks exist and no stored node result contains the undeclared token
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restarted_tool_list_loop_after_three_drained_steps_keeps_calls_and_tasks_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (dir, clock, engine) = fresh();
+    let tools = with_tools(&engine);
+    propose(&engine, &search_direct_loop_workflow("bounded", 2), true).await;
+    admit(&engine, &clock, "bounded", "cut", "desk").await;
+    let drained = AtomicUsize::new(0);
+    engine
+        .drain_stopping(&move |_, _| drained.fetch_add(1, Ordering::SeqCst) < 3)
+        .await
+        .unwrap();
+    engine.close();
+    clock.advance(Duration::from_secs(90));
+    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
+    engine.set_tools(tools.clone());
+    engine.drain_runs().await.unwrap();
+    assert_eq!(tools.calls_to("search"), ["desk"]);
+    assert_eq!(tools.calls_to("stock"), ["lampe", "table"]);
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 2);
+    assert!(
+        !engine
+            .store
+            .text_for_test("SELECT group_concat(result) FROM node_result")
+            .unwrap()
+            .contains("token")
+    );
+}
+
+// Given the last JSON example in the workflow-steps skill and a scripted transform answering an
+//   empty kept list
+// When the cheap-offers workflow is proposed, approved and run on a note
+// Then the run succeeds with no task and the transform received the three declared offers
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_documented_list_example_sends_three_declared_offers_when_none_are_kept() {
+    let skill = include_str!("../../../../../assistant/assets/skills/workflow-steps/SKILL.md");
+    let flow: Value = serde_json::from_str(
+        skill
+            .rsplit_once("```json\n")
+            .unwrap()
+            .1
+            .split("```")
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let (_dir, _clock, engine) = fresh();
+    let _tools = with_tools(&engine);
+    let transforms = with_transform_runner(&engine);
+    transforms.push_reply(crate::ports::transform::TransformReply::Result(
+        json!({"kept": []}),
+    ));
+    propose(&engine, &flow, true).await;
+    let run = started(
+        engine
+            .run_owner_note("cheap-offers", "none", "desk", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    assert!(run.task_ids.is_empty());
+    assert_eq!(
+        transforms.requests()[0].source["offers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}

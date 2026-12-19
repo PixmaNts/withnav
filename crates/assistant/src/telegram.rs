@@ -63,10 +63,43 @@ use crate::personas::Persona;
 pub const CONFIG_FILE: &str = "telegram.json";
 /// The environment variable `serve` reads the bot token from.
 pub const TOKEN_ENV: &str = "ASSISTANT_TELEGRAM_BOT_TOKEN";
+/// The environment variable that overrides the Bot API address, for a test's local fake: only a
+/// loopback `http` address is accepted.
+pub const API_ENV: &str = "ASSISTANT_TELEGRAM_API";
 /// The channel's state, in the assistant's data directory.
 const STATE_FILE: &str = "telegram-state.json";
 /// The Bot API.
 const API: &str = "https://api.telegram.org";
+
+/// The Bot API address: [`API`], or the override from [`API_ENV`] when set. The override exists
+/// for a test's local fake, so it is accepted only as a loopback `http` address without path,
+/// query, fragment or user info; anything else refuses the channel rather than send the token
+/// elsewhere.
+fn bot_api(api: Option<String>) -> Result<String, String> {
+    let Some(api) = api else {
+        return Ok(API.to_owned());
+    };
+    let refused = || {
+        format!(
+            "{API_ENV} accepts only a loopback http address \
+             (http://127.0.0.1:<port> or http://[::1]:<port>)"
+        )
+    };
+    let url = reqwest::Url::parse(&api).map_err(|_| refused())?;
+    let ok = url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        && url.port().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.path(), "" | "/")
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if !ok {
+        return Err(refused());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
 /// How long one `getUpdates` waits for a message.
 const POLL: Duration = Duration::from_secs(25);
 /// How long the owner's message may take to be answered before the reply says so.
@@ -393,13 +426,22 @@ impl std::fmt::Debug for TelegramChannel {
 impl PersonaHost {
     /// The owner's Telegram channel over this host, when `config/telegram.json` opts in and
     /// `token` (the bot token, from [`TOKEN_ENV`]) is given; `Ok(None)` otherwise, nothing read
-    /// from Telegram.
+    /// from Telegram. `api` is the Bot API override read from [`API_ENV`], when set.
     ///
     /// # Errors
-    /// A malformed opt-in file, a topic naming a persona this host does not run, or the file
-    /// without a token.
-    pub fn telegram(&self, token: Option<String>) -> Result<Option<TelegramChannel>, String> {
-        self.telegram_at(token, API, POLL)
+    /// A malformed opt-in file, a topic naming a persona this host does not run, a refused
+    /// `api` override, or the file without a token.
+    pub fn telegram(
+        &self,
+        token: Option<String>,
+        api: Option<String>,
+    ) -> Result<Option<TelegramChannel>, String> {
+        let core = self.core();
+        if config(&core.dirs.config_dir)?.is_none() {
+            return Ok(None);
+        }
+        let api = bot_api(api)?;
+        self.telegram_at(token, &api, POLL)
     }
 
     /// [`PersonaHost::telegram`] against another Bot API address and poll wait: a test's local
@@ -1670,5 +1712,30 @@ mod tests {
         assert!(!inner.callback_is_owners(&callback(7, 8, false)));
         assert!(!inner.callback_is_owners(&callback(7, 7, true)));
         assert!(!inner.callback_is_owners(&json!({"from": {"id": 7}})));
+    }
+
+    #[test]
+    fn the_bot_api_override_takes_only_a_loopback_http_address() {
+        assert_eq!(bot_api(None).unwrap(), API);
+        for (given, expected) in [
+            ("http://127.0.0.1:9", "http://127.0.0.1:9"),
+            ("http://[::1]:9/", "http://[::1]:9"),
+        ] {
+            assert_eq!(bot_api(Some(given.to_owned())).unwrap(), expected);
+        }
+        for bad in [
+            "https://api.telegram.org",
+            "http://example.com:9",
+            "http://127.0.0.1.example.com:9",
+            "http://user@127.0.0.1:9",
+            "http://127.0.0.1:9/x",
+            "http://127.0.0.1:9?a=b",
+            "ftp://127.0.0.1:9",
+            "",
+        ] {
+            let error = bot_api(Some(bad.to_owned())).unwrap_err();
+            assert!(error.contains(API_ENV), "{bad}: {error}");
+            assert!(error.contains("loopback http address"), "{bad}: {error}");
+        }
     }
 }

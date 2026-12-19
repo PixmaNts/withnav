@@ -4093,6 +4093,44 @@ async fn telegram_is_off_unless_the_owner_opts_in() {
     host.personas.close().await;
 }
 
+// Given telegram.json opting the owner in, a token, and a refused ASSISTANT_TELEGRAM_API value
+// When the host builds its Telegram channel
+// Then it refuses to start naming the variable and saying only a loopback http address is
+//   accepted, without echoing the token; a loopback override is accepted with nothing requested
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_api_override_off_loopback_refuses_to_start() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
+    for bad in [
+        "http://example.com:9",
+        "https://api.telegram.org",
+        "http://127.0.0.1.example.com:9",
+    ] {
+        let refused = host
+            .personas
+            .telegram(Some(BOT_TOKEN.into()), Some(bad.to_owned()))
+            .unwrap_err();
+        assert!(
+            refused.contains("ASSISTANT_TELEGRAM_API"),
+            "{bad}: {refused}"
+        );
+        assert!(
+            refused.contains("loopback http address"),
+            "{bad}: {refused}"
+        );
+        assert!(!refused.contains(BOT_TOKEN), "{bad}: {refused}");
+    }
+    assert!(
+        host.personas
+            .telegram(Some(BOT_TOKEN.into()), Some(bot.server.uri()))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(bot.requests().await, 0);
+    host.personas.close().await;
+}
+
 // Given telegram.json naming the owner's private chat, a fake Bot API holding 150 messages that
 //   waited before the first start (more than one page), and a scripted model
 // When the channel polls: the backlog; a first fresh message; then messages from another user,

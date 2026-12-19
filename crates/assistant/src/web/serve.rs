@@ -64,7 +64,10 @@ pub async fn serve(
     // bound, so a host that fails to start never reads or answers a Telegram message.
     // The engine is given to it only to read failures from, when the file turns notifications on.
     let telegram = personas
-        .telegram(std::env::var(crate::telegram::TOKEN_ENV).ok())
+        .telegram(
+            std::env::var(crate::telegram::TOKEN_ENV).ok(),
+            std::env::var(crate::telegram::API_ENV).ok(),
+        )
         .map_err(anyhow::Error::msg)?
         .map(|channel| channel.with_engine(engine.clone()));
     // The inbound mail poller, only when config/mail-intake.json opts in; its reader starts

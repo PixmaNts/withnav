@@ -136,7 +136,8 @@ must already exist: today it comes from the event (a note's `items`) or a payloa
   loop. A call whose outcome is unknown is never sent again: the run stops there with an
   incident, and the remaining elements are not processed.
 
-« Pour chaque article de ma note, vérifie le stock et crée une tâche s'il est disponible »:
+« Pour chaque article de ma note, vérifie le stock, nettoie l'intitulé et crée une tâche s'il est
+disponible »:
 
 ```json
 {
@@ -148,14 +149,19 @@ must already exist: today it comes from the event (a note's `items`) or a payloa
       {"id": "stock", "tool": {"server": "catalogue", "name": "stock",
         "arguments": {"item": "item"},
         "result": {"in_stock": {"type": "boolean"}, "label": {"type": "string"}}}},
-      {"id": "check", "if": "stock.in_stock",
+      {"id": "shaped", "transform": {
+        "program": "a = source['answer']\n{'available': a['in_stock'], 'label': a['label'].strip()}",
+        "arguments": {"answer": "stock"},
+        "result": {"available": {"type": "boolean"}, "label": {"type": "string"}}}},
+      {"id": "check", "if": "shaped.available",
         "then": [{"id": "found", "task": {"create": {"assignee": "owner",
-          "title": "stock.label", "category": "stock", "data": {}}}}],
+          "title": "shaped.label", "category": "stock", "data": {}}}}],
         "else": []}
     ]}}],
     "else": []}]
 }
 ```
 
-`event.payload.items` is optional on a note, so the loop sits under `is_set(...)`. `catalogue`
+Per element: one tool call, one transform run, one condition, at most one task. `event.payload.items`
+is optional on a note, so the loop sits under `is_set(...)`. `catalogue`
 and `stock` stand for a real server and tool the persona is granted; never invent one.

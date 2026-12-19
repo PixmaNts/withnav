@@ -131,7 +131,7 @@ export type DefinitionGroup = { id: string; whole: boolean; whole_allowed: boole
  */
 export type DefinitionServer = { id: string; declared: boolean; state: string | null; granted: string[]; whole: boolean; offered: string[] | null }
 /** The fields a definition holds, as the server names them in `pending_restart` and `applied`. */
-export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root" | "memory"
+export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "root" | "memory" | "auto_tasks"
 /**
  * `GET /api/v1/personas/{persona}/definition` (crates/assistant/src/persona_editor.rs): the definition file as it holds
  * it now, its revision (an edit must name it), the model layers and the grants. `applied` only answers a save.
@@ -150,6 +150,10 @@ export type DefinitionView = {
   mcp: { servers: DefinitionServer[]; error?: string }
   /** Whether the persona's new conversations read its remembered facts; absent from an older host. */
   memory?: boolean
+  /** Whether the persona runs the ordinary tasks assigned to it by itself; absent from an older host. */
+  auto_tasks?: boolean
+  /** The host's own note for the switch; the page shows its French wording instead. */
+  auto_tasks_note?: string
   pending_restart: DefinitionField[]
   applied?: { new_conversations: DefinitionField[]; restart: DefinitionField[] }
 }
@@ -166,6 +170,8 @@ export type DefinitionEdit = {
   mcp: { server: string; whole: boolean; tools: string[] }[]
   /** Turns the memory on or off; left out, it stays as it is. */
   memory?: boolean
+  /** Turns automatic tasks on or off; left out, it stays as it is. */
+  auto_tasks?: boolean
 }
 
 /** One fact the owner asked a persona to remember. */

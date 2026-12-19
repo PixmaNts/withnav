@@ -78,12 +78,38 @@ export const waitingPairs = (t: EngineTask) => t.kind === "task" && t.state === 
 /** The pairs as one line, keys in the object's order: « reference = F-2026-118, supplier = EDF ». */
 export const waitingPairsLine = (pairs: Record<string, string>) => Object.entries(pairs).map(([key, value]) => `${key} = ${value}`).join(", ")
 
-export const ownerPersonaTask = (t: EngineTask) => t.kind === "task" && t.creator.kind === "owner"
-  && t.assignee.kind === "persona" && !!t.assignee.id
-export const startCandidate = (t: EngineTask, personas: string[]) => ownerPersonaTask(t) && t.state === "todo"
+/** Whether a task is an ordinary task assigned to a persona.
+ * The owner may launch it by hand whatever created it (owner, Coordinator or workflow), unless it requires rights
+ * or is a mission's task. */
+export const personaTask = (t: EngineTask) => t.kind === "task" && t.assignee.kind === "persona" && !!t.assignee.id
+export const startCandidate = (t: EngineTask, personas: string[]) => personaTask(t) && t.state === "todo"
   && personas.includes(t.assignee.id ?? "")
 export const canLaunch = (t: EngineTaskDetail, personas: string[]) => startCandidate(t, personas) && t.required_rights.length === 0
   && !(t.data && typeof t.data === "object" && "mission_id" in t.data && typeof t.data.mission_id === "string")
+
+/** Who started a running turn, as the board card and task detail show it; absent for other tasks. */
+export const STARTED_BY_FR: Record<string, string> = {
+  board: "Lancée automatiquement",
+  owner: "Lancée par vous",
+  mission: "Lancée par une mission",
+  coordinator: "Confiée par le Coordinateur",
+}
+export const startedByWords = (t: EngineTask) => (t.state === "running" && t.started_by ? STARTED_BY_FR[t.started_by] ?? null : null)
+
+/** Why an ordinary todo task assigned to a persona waits, as the server's code reads in French. */
+export const AUTO_HOLD_FR: Record<string, string> = {
+  workflow_task: "créée par un workflow : à lancer à la main",
+  required_rights: "demande des droits : à lancer à la main",
+  not_served: "persona non servi par cette instance",
+  switched_off: "désactivé pour ce persona",
+  paused: "persona en pause",
+  total_bound: "nombre maximal de tâches automatiques en cours atteint",
+  persona_busy: "ce persona a déjà une tâche automatique en cours",
+  hourly_bound: "limite horaire atteinte pour ce persona",
+  queued: "en file : démarre au prochain passage",
+}
+export const autoHoldWords = (t: EngineTaskDetail) =>
+  t.state === "todo" && t.kind === "task" && t.assignee.kind === "persona" && t.auto_hold ? AUTO_HOLD_FR[t.auto_hold] ?? null : null
 
 /**
  * Who the task waits on, in the order the owner reads the board: the owner first, then what is stuck, then the team,

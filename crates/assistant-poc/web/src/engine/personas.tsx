@@ -9,11 +9,13 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOptGroup, NativeSelectOption } from "@/components/ui/native-select"
+import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import { Markdown } from "../lib/markdown"
 import { Callout, Loading } from "../ui"
 import { useHashArg } from "../app"
+import { EngineError, getAutoTasks, type AutoTasksStatus } from "./api"
 import {
   assistantSessionClient, getDefinition, listPersonas, personaModels, putDefinition,
   type DefinitionField, type DefinitionGroup, type DefinitionServer, type DefinitionView,
@@ -205,6 +207,7 @@ function RosterItem({ id, current }: { id: string; current: boolean }) {
 }
 
 const ROLE_HINT = "Le contrat du persona : le premier message système de ses nouvelles conversations. Les règles propres de l’assistant (vous demander avant une action importante) s’ajoutent à part et ne se modifient pas ici."
+const AUTO_TASKS_TEXT = "Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par le Coordinateur. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow se lance toujours à la main."
 
 /** Which section a refused field belongs to: `/tools/files` to the rights, `/role` to the identity… */
 const sectionOf = (field: string) => field.split("/").filter(Boolean)[0] ?? ""
@@ -228,12 +231,25 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
   }, [atRights, ready])
   const [models, setModels] = useState<{ name: string; gateway?: string; provider_group?: string }[] | null>(null)
   const [conversations, setConversations] = useState<SessionListEntry[] | null>(null)
+  const [autoStatus, setAutoStatus] = useState<AutoTasksStatus | null>(null)
+  const autoSwitch = useId()
+  const refreshAutoStatus = useCallback(async () => {
+    try {
+      setAutoStatus(await getAutoTasks())
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 401) onUnauthorized()
+    }
+  }, [onUnauthorized])
   useEffect(() => {
     let live = true
     personaModels(persona, onUnauthorized).then((m) => { if (live) setModels(m) }, () => { if (live) setModels([]) })
     assistantSessionClient(persona, onUnauthorized).list().then((c) => { if (live) setConversations(c.filter((r) => !r.parent_session_id)) }, () => {})
     return () => { live = false }
   }, [persona, onUnauthorized])
+  useEffect(() => {
+    setAutoStatus(null)
+    void refreshAutoStatus()
+  }, [persona, refreshAutoStatus])
   const edit = useCallback((f: (d: Draft) => Draft) => store.update(persona, (x) => ({ ...x, draft: f(x.draft), notice: x.notice?.kind === "saved" ? null : x.notice })), [persona])
 
   if (!e || e.status === "loading") return <div className="min-w-0 flex-1 p-6"><Loading rows={4} label={`Lecture de ${nameOf(persona)}`} /></div>
@@ -247,6 +263,10 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
   const definitionDirty = changed(base, draft)
   const dirty = unsavedOf(persona)
   const invalid = notice?.kind === "invalid" ? sectionOf(notice.field) : null
+  const autoEntry = autoStatus?.personas.find((entry) => entry.persona === persona)
+  const autoStatusLine = autoStatus && autoEntry
+    ? `En cours : ${autoEntry.running} sur ${autoStatus.per_persona} · lancées cette heure : ${autoEntry.started_this_hour} sur ${autoStatus.per_hour}${autoEntry.paused ? " · en pause" : ""}${autoEntry.served ? "" : " · non servi par cette instance"}`
+    : null
 
   const save = async () => {
     store.update(persona, (x) => ({ ...x, saving: true }))
@@ -254,6 +274,7 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
     // stays to be saved again.
     if (definitionDirty.length > 0) await saveDefinition()
     if (memoryDirty(persona)) await saveMemory(persona, onUnauthorized)
+    await refreshAutoStatus()
     store.update(persona, (x) => ({ ...x, saving: false }))
   }
   const saveDefinition = async () => {
@@ -367,6 +388,15 @@ function Editor({ persona, atRights, onUnauthorized }: { persona: string; atRigh
         {view.memory === undefined
           ? <p className="m-0 text-muted-foreground">Cet assistant ne connaît pas encore la mémoire des personas.</p>
           : <MemorySection persona={persona} enabled={draft.memory} onToggle={(memory) => edit((d) => ({ ...d, memory }))} onUnauthorized={onUnauthorized} />}
+      </Section>
+
+      <Section id="pz-h-auto" title="Tâches automatiques" invalid={invalid === "auto_tasks"}>
+        <div className="flex flex-wrap items-center gap-3">
+          <Switch id={autoSwitch} checked={draft.autoTasks} onCheckedChange={(on) => edit((d) => ({ ...d, autoTasks: on === true }))} data-action="auto-tasks-toggle" />
+          <label htmlFor={autoSwitch} className="font-medium">Tâches automatiques activées</label>
+        </div>
+        <p className="m-0 text-meta text-muted-foreground">{AUTO_TASKS_TEXT}</p>
+        {autoStatusLine && <p data-section="auto-tasks-status" className="m-0 text-meta text-accent-text">{autoStatusLine}</p>}
       </Section>
 
       <Section id="pz-h-conv" title="Conversations">

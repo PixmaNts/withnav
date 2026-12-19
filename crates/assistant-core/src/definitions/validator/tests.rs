@@ -1333,6 +1333,66 @@ fn a_task_step_finds_by_structured_waiting_for() {
     }
 }
 
+// Given an engine that runs `task` and `find_tasks` steps
+// When a find names both waiting_for and the literal waiting in either N0 quote style
+// Then both validate for task.find and find_tasks; another literal or a non-literal is refused
+#[test]
+fn a_waiting_find_accepts_both_n0_quote_styles_for_the_literal_waiting() {
+    let ctx = task_context(&[]);
+    for fields in [
+        r#""waiting_for":{"reference":"'F-1'"},"state":"'waiting'""#,
+        r#""waiting_for":{"reference":"'F-1'"},"state":"\"waiting\"""#,
+    ] {
+        assert_eq!(
+            validate(&document(&find_step(fields), "{}", "[]"), &ctx),
+            vec![],
+            "{fields}"
+        );
+    }
+    let find_tasks = find_tasks_context();
+    for state in ["'waiting'", "\"waiting\""] {
+        let steps = serde_json::json!([{"id": "match", "find_tasks": {
+            "category": "'attentes'",
+            "waiting_for": {"reference": "'F-1'"},
+            "state": state,
+            "none": [], "one": [], "several": []
+        }}]);
+        assert_eq!(
+            validate(&document(&steps.to_string(), "{}", "[]"), &find_tasks),
+            vec![],
+            "{state}"
+        );
+    }
+    for fields in [
+        r#""waiting_for":{"reference":"'F-1'"},"state":"'todo'""#,
+        r#""waiting_for":{"reference":"'F-1'"},"state":"event.payload.text""#,
+    ] {
+        let errors = validate(&document(&find_step(fields), "{}", "[]"), &ctx);
+        assert!(
+            errors.iter().any(
+                |e| e.code == "task_find_state_waiting" && e.path == "/steps/0/task/find/state"
+            ),
+            "{fields}: {errors:?}"
+        );
+    }
+    for state in ["'todo'", "event.payload.text"] {
+        let steps = serde_json::json!([{"id": "match", "find_tasks": {
+            "category": "'attentes'",
+            "waiting_for": {"reference": "'F-1'"},
+            "state": state,
+            "none": [], "one": [], "several": []
+        }}]);
+        let errors = validate(&document(&steps.to_string(), "{}", "[]"), &find_tasks);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "task_find_state_waiting"
+                    && e.path == "/steps/0/find_tasks/state"),
+            "{state}: {errors:?}"
+        );
+    }
+}
+
 // Given the same engine
 // When a find's waiting_for has no keys, a bad key, the reserved key kind, a non-text value, or
 //   names a state other than the literal waiting

@@ -447,21 +447,8 @@ fn walk(
         };
         let location = ptr(path, &index.to_string());
         let id = step["id"].as_str().unwrap_or_default();
-        for kind in [
-            "output",
-            "decide",
-            "ask",
-            "find_tasks",
-            "task",
-            "if",
-            "loop",
-            "tool",
-            "agent",
-            "transform",
-        ] {
-            if step.get(kind).is_some()
-                && (!CHECKED_EXECUTORS.contains(&kind) || !context.supported_kinds.contains(&kind))
-            {
+        for kind in CHECKED_EXECUTORS {
+            if step.get(kind).is_some() && !context.supported_kinds.contains(&kind) {
                 errors.push(diag(
                     "unregistered_executor",
                     &ptr(&location, kind),
@@ -1049,6 +1036,14 @@ fn task_waiting_for(
     }
 }
 
+/// Whether `expression` is an N0 string literal whose value is `waiting`, in either quote style.
+fn is_waiting_literal(expression: &Value) -> bool {
+    expression
+        .as_str()
+        .and_then(|text| syntax::parse(text, &syntax::Limits::default()).ok())
+        .is_some_and(|expr| matches!(expr.kind, syntax::Kind::Str(ref value) if value == "waiting"))
+}
+
 /// Check a `task` step that looks one task up: its criteria follow [`task_find_criteria`].
 fn task_find(
     walker: &Walker<'_>,
@@ -1083,7 +1078,7 @@ fn task_find_criteria(
     if let Some(waiting_for) = criteria.get("waiting_for") {
         task_waiting_for(walker, waiting_for, &ptr(path, "waiting_for"), id, errors);
         if let Some(state) = criteria.get("state")
-            && state.as_str().map(str::trim) != Some("'waiting'")
+            && !is_waiting_literal(state)
         {
             errors.push(diag(
                 "task_find_state_waiting",

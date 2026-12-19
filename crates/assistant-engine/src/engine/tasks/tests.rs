@@ -470,6 +470,43 @@ fn the_owner_moves_a_workflow_wait_to_done_cancelled_or_todo() {
 }
 
 // Given a workflow's structured wait
+// When the owner marks it done through the finish path
+// Then it is done at the next revision, its index rows are gone and the list shows no pairs
+#[test]
+fn the_owner_finishes_a_workflow_wait_through_finish_task() {
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    let id = seed_workflow_wait(&engine, &rt);
+    let outcome = rt.block_on(engine.finish_task_as_owner(&id, 1)).unwrap();
+    let Finish::Done(done) = outcome else {
+        panic!("the workflow wait was not finished: {outcome:?}");
+    };
+    assert_eq!(done.item.state, "done");
+    assert_eq!(done.item.revision, 2);
+    assert_eq!(done.item.waiting_pairs, None);
+    assert_eq!(done.item.wait_reason, None);
+    assert_eq!(wait_rows(&engine, &id), 0);
+    let item = engine
+        .tasks(&TaskQuery::default())
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|task| task.id == id)
+        .unwrap();
+    assert_eq!(item.state, "done");
+    assert_eq!(item.revision, 2);
+    assert_eq!(item.waiting_pairs, None);
+    let waiting = engine
+        .tasks(&TaskQuery {
+            state: Some("waiting".into()),
+            ..TaskQuery::default()
+        })
+        .unwrap()
+        .items;
+    assert!(!waiting.iter().any(|task| task.id == id));
+}
+
+// Given a workflow's structured wait
 // When the owner changes another field, turns it into a manual wait, moves it to running, or
 //   quotes a stale revision
 // Then it is refused and nothing is written

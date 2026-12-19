@@ -1560,6 +1560,55 @@ async fn the_owner_moves_a_workflow_wait_to_done_but_cannot_edit_its_fields() {
     assert_eq!(rows, (0, 1));
 }
 
+// Given a waiting task created by a workflow, with its structured pairs indexed
+// When the owner marks it done over HTTP with POST .../done
+// Then it answers 200 with the next ETag, leaves the waiting list and removes its index rows
+#[tokio::test]
+async fn the_owner_finishes_a_workflow_wait_by_post_done() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,required_rights,evidence,waiting_for) VALUES
+               ('wf-done','Facture F-3','','task','factures','waiting','owner','workflow','budget','[]','[]','{"reference":"F-3"}');
+           INSERT INTO waiting_task_key(task_id,key,value) VALUES ('wf-done','reference','F-3');"#,
+    )
+    .unwrap();
+    let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
+    let done = host
+        .send("POST", "/api/v1/tasks/wf-done/done", "", &at("\"0\""))
+        .await;
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(done.headers()[header::ETAG], "\"1\"");
+    let done = json_body(done).await;
+    assert_eq!(
+        (done["state"].as_str(), done["revision"].as_u64()),
+        (Some("done"), Some(1))
+    );
+    assert!(done.get("waiting_pairs").is_none() && done.get("wait_reason").is_none());
+    let waiting = json_body(host.get("/api/v1/tasks?state=waiting", &owner).await).await;
+    assert!(
+        waiting["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["id"] != "wf-done")
+    );
+    let rows: i64 = db
+        .query_row(
+            "SELECT count(*) FROM waiting_task_key WHERE task_id='wf-done'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
 // Given a paired browser
 // When the owner creates a task (with a creator, a state or an unknown persona, by bearer and
 //   without CSRF), reads it, edits its fields, cancels it, reopens it, and edits it on an old

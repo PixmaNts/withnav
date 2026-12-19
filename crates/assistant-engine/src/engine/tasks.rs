@@ -210,17 +210,19 @@ pub enum Finish {
     Missing,
     /// The task changed since the revision the owner saw: nothing was written.
     Changed,
-    /// The owner finishes only a task to do, blocked, or manually waiting. Nothing was written.
+    /// The owner finishes only a task to do, blocked, manually waiting or a workflow's structured
+    /// wait. Nothing was written.
     Refused,
 }
 
 impl Engine {
-    /// Mark task `id` done for the owner, if it is still at `expected_revision` and to do or
-    /// blocked or manually waiting. The caller authenticated the owner. An ordinary task moved
-    /// from to do to done wakes, in the same write, every approved workflow subscribed to that
-    /// task at `expected_revision` (`kanban.owner_done@1`). The state is read first; the write then
-    /// checks the revision in its own transaction, so a task that moved in between (its
-    /// revision changed) is [`Finish::Changed`], never finished from a state not checked.
+    /// Mark task `id` done for the owner, if it is still at `expected_revision` and to do,
+    /// blocked, manually waiting or a workflow's structured wait. The caller authenticated the
+    /// owner. An ordinary task moved from to do to done wakes, in the same write, every approved
+    /// workflow subscribed to that task at `expected_revision` (`kanban.owner_done@1`). The state
+    /// is read first; the write then checks the revision in its own transaction, so a task that
+    /// moved in between (its revision changed) is [`Finish::Changed`], never finished from a
+    /// state not checked.
     pub async fn finish_task_as_owner(
         &self,
         id: &str,
@@ -232,7 +234,13 @@ impl Engine {
         if current.item.revision != expected_revision {
             return Ok(Finish::Changed);
         }
-        if current.item.wait_reason.is_some() {
+        let workflow_wait = current.item.state == "waiting"
+            && current
+                .item
+                .waiting_pairs
+                .as_ref()
+                .is_some_and(|pairs| !pairs.is_empty());
+        if current.item.wait_reason.is_some() || workflow_wait {
             let edit = TaskEdit {
                 state: Some("done".into()),
                 ..TaskEdit::default()

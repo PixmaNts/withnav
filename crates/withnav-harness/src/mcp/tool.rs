@@ -536,17 +536,19 @@ impl Payload {
     }
 }
 
+/// The note left where structured content over the bound was refused.
+fn structured_too_large() -> String {
+    format!(
+        "[structured content omitted: larger than {} MiB]",
+        mib(MAX_STRUCTURED_BYTES)
+    )
+}
+
 /// Redacts `structuredContent` and measures it, before and after redaction (a replacement can
 /// be longer than the secret it hides). `Err` is the note naming why it was dropped.
 fn bounded_structured(structured: &Value, secrets: &[String]) -> Result<(Value, usize), String> {
-    let too_large = || {
-        format!(
-            "[structured content omitted: larger than {} MiB]",
-            mib(MAX_STRUCTURED_BYTES)
-        )
-    };
     let invalid = |error| match error {
-        JsonLimit::TooLarge => too_large(),
+        JsonLimit::TooLarge => structured_too_large(),
         JsonLimit::Invalid => "[structured content omitted: not serialisable]".to_string(),
     };
     json_within(structured, MAX_STRUCTURED_BYTES, false).map_err(invalid)?;
@@ -939,9 +941,11 @@ pub enum DirectOutcome {
     /// The server is not connected now, or its connection no longer advertises this tool:
     /// no request was sent.
     NotSent,
-    /// The server answered the call. `structured` is its `structuredContent`, redacted and
-    /// bounded as a session's result is; `None` when it sent none, or when it was dropped, and
-    /// then `omitted` says why. `is_error` is the server's own `isError`.
+    /// The server answered the call. `structured` is its `structuredContent`, or when that is
+    /// absent or null and the reply is not an error, the JSON object a single text block holds;
+    /// redacted and bounded as a session's structured content is. `None` when it sent none, or
+    /// when it was dropped, and then `omitted` says why. `is_error` is the server's own
+    /// `isError`.
     Answered {
         structured: Option<Value>,
         is_error: bool,
@@ -1002,18 +1006,60 @@ impl McpTool {
             return DirectOutcome::Unknown(UnknownOutcome::InvalidResponse);
         }
         let is_error = value.get("isError") == Some(&Value::Bool(true));
-        let (structured, omitted) = match value.get("structuredContent").filter(|v| !v.is_null()) {
-            None => (None, None),
-            Some(structured) => match bounded_structured(structured, &self.server.secrets()) {
-                Ok((redacted, _)) => (Some(redacted), None),
-                Err(note) => (None, Some(note)),
-            },
-        };
+        let (structured, omitted) = direct_structured(&value, is_error, &self.server.secrets());
         DirectOutcome::Answered {
             structured,
             is_error,
             omitted,
         }
+    }
+}
+
+/// The structured reply of a direct call: its `structuredContent`, or when that is absent or
+/// null and the reply is not an error, the JSON object a single text block holds; redacted and
+/// bounded as a session's structured content is. A reply that sent `structuredContent` never
+/// falls back to its text, even when that content was dropped. `omitted` says why a value was
+/// dropped.
+fn direct_structured(
+    value: &Value,
+    is_error: bool,
+    secrets: &[String],
+) -> (Option<Value>, Option<String>) {
+    if let Some(structured) = value.get("structuredContent").filter(|v| !v.is_null()) {
+        return match bounded_structured(structured, secrets) {
+            Ok((redacted, _)) => (Some(redacted), None),
+            Err(note) => (None, Some(note)),
+        };
+    }
+    if is_error {
+        return (None, None);
+    }
+    let Some([block]) = value
+        .get("content")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return (None, None);
+    };
+    if block["type"] != "text" {
+        return (None, None);
+    }
+    let Some(text) = block["text"].as_str() else {
+        return (None, None);
+    };
+    // Bound the text before parsing: a large reply must not be handed to the JSON parser.
+    if text.len() > MAX_STRUCTURED_BYTES {
+        return (None, Some(structured_too_large()));
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+        return (None, None);
+    };
+    if !parsed.is_object() {
+        return (None, None);
+    }
+    match bounded_structured(&parsed, secrets) {
+        Ok((redacted, _)) => (Some(redacted), None),
+        Err(note) => (None, Some(note)),
     }
 }
 
@@ -1624,6 +1670,195 @@ mod tests {
             normalize(json!({"unknownKeyword":{}})).unwrap(),
             json!({"type":"object"})
         );
+    }
+
+    fn answer(value: Value) -> (Option<Value>, Option<String>) {
+        let is_error = value.get("isError") == Some(&Value::Bool(true));
+        direct_structured(&value, is_error, &[])
+    }
+
+    async fn direct_fixture(env: Value) -> (McpTool, CancellationToken) {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/mcp_server.py"
+        );
+        let declaration = json!({
+            "command": [crate::mcp::test_python::python(), fixture],
+            "env": env,
+            "enabled": false,
+        });
+        let config: crate::mcp::config::ServerConfig = serde_json::from_value(declaration).unwrap();
+        let (changed, _) = tokio::sync::watch::channel(0u64);
+        let server = Arc::new(crate::mcp::Server {
+            id: "fake".into(),
+            config,
+            tool_allowlist: None,
+            ready: std::sync::Mutex::new(None),
+            status: std::sync::Mutex::new(crate::mcp::ServerStatus {
+                server_id: "fake".into(),
+                state: "starting",
+                tool_count: 0,
+                skipped_tools: vec![],
+                error: None,
+                stderr_tail: String::new(),
+            }),
+            stderr: std::sync::Mutex::new(Default::default()),
+            secrets: std::sync::Mutex::new(vec![]),
+            changed,
+        });
+        let cancel = CancellationToken::new();
+        let (task_server, task_cancel) = (server.clone(), cancel.clone());
+        tokio::spawn(async move {
+            crate::mcp::connection::supervise(
+                task_server,
+                task_cancel,
+                Arc::new(tokio::sync::Semaphore::new(4)),
+            )
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if server
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .state
+                    == "ready"
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let definition = rmcp::model::Tool::new(
+            "echo".to_owned(),
+            "echo".to_owned(),
+            json!({"type": "object"}).as_object().unwrap().clone(),
+        );
+        (McpTool::new(server, definition).unwrap(), cancel)
+    }
+
+    #[tokio::test]
+    async fn a_json_object_in_one_text_block_is_the_direct_calls_structured_reply() {
+        let (tool, cancel) = direct_fixture(json!({"TOOL_NAMES": "[\"echo\"]"})).await;
+        let outcome = tool
+            .call_direct(
+                json!({"results": [{"title": "a", "url": "u"}]})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                &cancel,
+            )
+            .await;
+        assert_eq!(
+            outcome,
+            DirectOutcome::Answered {
+                structured: Some(json!({"results": [{"title": "a", "url": "u"}]})),
+                is_error: false,
+                omitted: None,
+            }
+        );
+        cancel.cancel();
+    }
+
+    #[test]
+    fn json_text_is_structured_only_as_one_object_in_one_non_error_text_block() {
+        let (structured, omitted) = answer(json!({
+            "content": [{"type": "text", "text": "{\"results\":[{\"title\":\"a\",\"url\":\"u\"}]}"}]
+        }));
+        assert_eq!(
+            structured,
+            Some(json!({"results": [{"title": "a", "url": "u"}]}))
+        );
+        assert_eq!(omitted, None);
+
+        for text in ["[1,2]", "\"x\"", "not json", "42", "true", "null"] {
+            let (structured, omitted) =
+                answer(json!({"content": [{"type": "text", "text": text}]}));
+            assert_eq!(structured, None, "{text}");
+            assert_eq!(omitted, None, "{text}");
+        }
+        for content in [
+            json!([{"type": "text", "text": "{}"}, {"type": "text", "text": "{}"}]),
+            json!([
+                {"type": "text", "text": "{}"},
+                {"type": "image", "mimeType": "image/png", "data": "AA=="}
+            ]),
+            json!([{"type": "image", "mimeType": "image/png", "data": "AA=="}]),
+            json!([]),
+        ] {
+            let (structured, omitted) = answer(json!({"content": content}));
+            assert_eq!(structured, None, "{content}");
+            assert_eq!(omitted, None, "{content}");
+        }
+        let (structured, omitted) = answer(json!({
+            "isError": true,
+            "content": [{"type": "text", "text": "{\"a\":1}"}]
+        }));
+        assert_eq!(structured, None);
+        assert_eq!(omitted, None);
+    }
+
+    #[test]
+    fn json_text_secrets_are_redacted_in_the_direct_structured_reply() {
+        let secret = "TOKEN-SENTINEL";
+        let text = json!({"token": secret}).to_string();
+        let (structured, omitted) = direct_structured(
+            &json!({"content": [{"type": "text", "text": text}]}),
+            false,
+            &[secret.to_string()],
+        );
+        assert_eq!(structured, Some(json!({"token": "[redacted]"})));
+        assert_eq!(omitted, None);
+    }
+
+    #[test]
+    fn real_structured_content_wins_over_json_text_even_when_dropped() {
+        let (structured, omitted) = answer(json!({
+            "content": [{"type": "text", "text": "{\"from\":\"text\"}"}],
+            "structuredContent": {"from": "structured"}
+        }));
+        assert_eq!(structured, Some(json!({"from": "structured"})));
+        assert_eq!(omitted, None);
+
+        let (structured, omitted) = answer(json!({
+            "content": [{"type": "text", "text": "{\"from\":\"text\"}"}],
+            "structuredContent": {"blob": "x".repeat(MAX_STRUCTURED_BYTES)}
+        }));
+        assert_eq!(structured, None);
+        assert!(omitted.unwrap().contains("larger than 4 MiB"));
+
+        // A null `structuredContent` is no structured content: the JSON text is still read.
+        let (structured, omitted) = answer(json!({
+            "content": [{"type": "text", "text": "{\"a\":1}"}],
+            "structuredContent": null
+        }));
+        assert_eq!(structured, Some(json!({"a": 1})));
+        assert_eq!(omitted, None);
+    }
+
+    #[test]
+    fn json_text_over_the_bound_is_refused_before_parsing() {
+        // Not valid JSON, yet over the bound: the refusal comes from the size, not the parse.
+        let text = "x".repeat(MAX_STRUCTURED_BYTES + 1);
+        let (structured, omitted) = answer(json!({"content": [{"type": "text", "text": text}]}));
+        assert_eq!(structured, None);
+        assert!(omitted.unwrap().contains("larger than 4 MiB"));
+    }
+
+    #[test]
+    fn a_session_result_keeps_json_text_as_text() {
+        let text = "{\"results\":[{\"title\":\"a\",\"url\":\"u\"}]}";
+        let result = convert(
+            &json!({"content": [{"type": "text", "text": text}]}),
+            "fake",
+            "echo",
+            &[],
+        );
+        assert_eq!(result.output, text);
+        assert!(result.metadata.get("mcp_structured").is_none());
     }
 
     #[test]

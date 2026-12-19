@@ -9,11 +9,33 @@ use crate::run::clock_ms;
 use std::sync::Arc;
 
 pub(crate) const OWNER_TASK_LOCK: &str = "owner-task:";
+/// The prefix of an automatic start's lock, after the delegation prefix. An automatic claim
+/// takes `owner-task:auto:<attempt>`, stored as `delegation:owner-task:auto:<attempt>`.
+pub(crate) const AUTO_TASK_LOCK: &str = "owner-task:auto:";
 
 /// What a delegated task's lock owner starts with, before its session's id: it tells a
 /// delegation's lock from a dispatcher reservation's (a bare session id) in the task row
 /// itself, so recovery never needs another table to recognise one.
 const LOCK_PREFIX: &str = "delegation:";
+
+/// A task an automatic claim started: its id, the lock it holds, that generation and the
+/// persona assigned to it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AutoTaskClaim {
+    pub task_id: String,
+    pub lock: String,
+    pub generation: u64,
+    pub persona: String,
+}
+
+/// The bounds of an automatic start: running automatic tasks per persona and across
+/// personas, and automatic starts per persona in one UTC hour.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct AutoTaskBounds {
+    pub per_persona: usize,
+    pub total: usize,
+    pub per_hour: usize,
+}
 
 fn lock_owner(session_id: &str) -> String {
     format!("{LOCK_PREFIX}{session_id}")
@@ -89,6 +111,109 @@ pub(in crate::store) fn start_locked(
 }
 
 impl Store {
+    /// Starts at most one ordinary task for the personas in `personas` in one transaction,
+    /// within `per_persona` and `total` automatic starts running at once and `per_hour`
+    /// starts per persona in `clock`'s current UTC hour. Takes the oldest eligible task
+    /// across personas, under `owner-task:auto:<attempt>`, and counts the committed start in
+    /// `dispatcher_usage`. Nothing is written when no task starts.
+    pub(crate) async fn claim_auto_task(
+        &self,
+        personas: Vec<String>,
+        bounds: AutoTaskBounds,
+        attempt: String,
+        lease_ms: i64,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Option<AutoTaskClaim>, StoreError> {
+        self.write(move |tx| {
+            if personas.is_empty() || attempt.is_empty() {
+                return Ok(None);
+            }
+            let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let bucket = format!("hour:{}", now / 3_600_000);
+            let auto_prefix = format!("{LOCK_PREFIX}{AUTO_TASK_LOCK}");
+            let per_persona_limit =
+                i64::try_from(bounds.per_persona).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let total_limit =
+                i64::try_from(bounds.total).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let per_hour_limit =
+                i64::try_from(bounds.per_hour).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let total_running: i64 = tx.query_row(
+                "SELECT count(*) FROM task
+                 WHERE state='running' AND lock_owner IS NOT NULL
+                   AND substr(lock_owner,1,length(?1))=?1",
+                [&auto_prefix],
+                |row| row.get(0),
+            )?;
+            if total_running >= total_limit {
+                return Ok(None);
+            }
+            let mut unique: Vec<String> = Vec::new();
+            for id in personas {
+                if !unique.contains(&id) {
+                    unique.push(id);
+                }
+            }
+            let placeholders = (1..=unique.len())
+                .map(|at| format!("?{at}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let prefix_at = unique.len() + 1;
+            let per_persona_at = prefix_at + 1;
+            let bucket_at = per_persona_at + 1;
+            let per_hour_at = bucket_at + 1;
+            let sql = format!(
+                "SELECT t.id, t.assignee_id FROM task t
+                 WHERE t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
+                   AND t.required_rights='[]' AND t.assignee_kind='persona'
+                   AND t.creator_kind IN ('owner','persona')
+                   AND t.assignee_id IN ({placeholders})
+                   AND NOT EXISTS(SELECT 1 FROM persona p
+                                  WHERE p.id=t.assignee_id AND p.state='paused')
+                   AND (SELECT count(*) FROM task r
+                        WHERE r.state='running' AND r.assignee_id=t.assignee_id
+                          AND r.lock_owner IS NOT NULL
+                          AND substr(r.lock_owner,1,length(?{prefix_at}))=?{prefix_at}) < ?{per_persona_at}
+                   AND coalesce((SELECT d.deliveries FROM dispatcher_usage d
+                                 WHERE d.persona_id=t.assignee_id AND d.bucket=?{bucket_at}),0) < ?{per_hour_at}
+                 ORDER BY t.rowid LIMIT 1"
+            );
+            let mut values: Vec<rusqlite::types::Value> =
+                unique.into_iter().map(Into::into).collect();
+            values.push(auto_prefix.into());
+            values.push(per_persona_limit.into());
+            values.push(bucket.clone().into());
+            values.push(per_hour_limit.into());
+            let chosen: Option<(String, String)> = tx
+                .query_row(&sql, rusqlite::params_from_iter(values.iter()), |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .optional()?;
+            let Some((task_id, persona)) = chosen else {
+                return Ok(None);
+            };
+            let lock = format!("{AUTO_TASK_LOCK}{attempt}");
+            let Some(generation) = start_locked(tx, &task_id, &lock, now, lease_ms)? else {
+                return Ok(None);
+            };
+            tx.execute(
+                "INSERT INTO dispatcher_usage(persona_id,bucket,deliveries) VALUES (?1,?2,1)
+                 ON CONFLICT(persona_id,bucket) DO UPDATE SET deliveries=deliveries+1",
+                params![persona, bucket],
+            )?;
+            tx.execute(
+                "DELETE FROM dispatcher_usage WHERE persona_id=?1 AND bucket<>?2",
+                params![persona, bucket],
+            )?;
+            Ok(Some(AutoTaskClaim {
+                task_id,
+                lock,
+                generation,
+                persona,
+            }))
+        })
+        .await
+    }
+
     /// Claims the existing ordinary `todo` task `id` at `revision`, assigned to `persona`
     /// (not paused), with no required rights, whoever created it, under `lock` for `lease_ms`.
     /// Returns the lock's generation, or `None` when the task is not eligible.

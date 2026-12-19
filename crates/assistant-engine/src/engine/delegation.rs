@@ -13,7 +13,9 @@ use serde_json::json;
 use super::tasks::{ID_ATTEMPTS, task_id};
 use super::{Engine, EngineError, NewTask};
 use crate::kanban::UpdateResult;
-use crate::store::kanban::{DelegationClose, DelegationStart, OWNER_TASK_LOCK};
+use crate::store::kanban::{
+    AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart, OWNER_TASK_LOCK,
+};
 
 /// A delegated task, running under its turn's session.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +85,55 @@ impl Engine {
         let task = self
             .task(id)?
             .ok_or_else(|| EngineError::Store("a started task could not be read back".into()))?;
+        Ok(Some((lock, DelegatedTask { task, generation })))
+    }
+
+    /// Starts at most one automatic task among `personas` within the bounds `per_persona`,
+    /// `total` and `per_hour`, and returns its lock with the started task. The host passes the
+    /// personas served now whose definition has automatic tasks on.
+    ///
+    /// # Errors
+    /// [`EngineError::Store`] when the store cannot claim or read the task back.
+    pub async fn claim_auto_task(
+        &self,
+        personas: &[String],
+        per_persona: usize,
+        total: usize,
+        per_hour: usize,
+        attempt: &str,
+        lease: Duration,
+    ) -> Result<Option<(String, DelegatedTask)>, EngineError> {
+        let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
+        let Some(AutoTaskClaim {
+            task_id,
+            lock,
+            generation,
+            persona,
+        }) = self
+            .store
+            .claim_auto_task(
+                personas.to_vec(),
+                AutoTaskBounds {
+                    per_persona,
+                    total,
+                    per_hour,
+                },
+                attempt.to_owned(),
+                lease_ms,
+                self.clock.clone(),
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let task = self
+            .task(&task_id)?
+            .ok_or_else(|| EngineError::Store("a started task could not be read back".into()))?;
+        if task.item.assignee.id.as_deref() != Some(persona.as_str()) {
+            return Err(EngineError::Store(
+                "a started task is not assigned to the claimed persona".into(),
+            ));
+        }
         Ok(Some((lock, DelegatedTask { task, generation })))
     }
 
@@ -214,6 +265,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn engine() -> (tempfile::TempDir, Engine) {
         let dir = tempfile::tempdir().unwrap();
@@ -669,5 +721,500 @@ mod tests {
             (all.items[0].id.as_str(), all.items[0].state.as_str()),
             (id.as_str(), "running")
         );
+    }
+
+    use crate::test_support::clock::ControlledClock;
+
+    const HOUR_MS: i64 = 3_600_000;
+    const TEST_HOUR: i64 = 10;
+
+    fn auto_now() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_millis((TEST_HOUR * HOUR_MS) as u64 + 123_456)
+    }
+
+    fn auto_engine() -> (tempfile::TempDir, ControlledClock, Engine) {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = ControlledClock::new(auto_now());
+        let engine =
+            Engine::open_with_clock(dir.path().join("engine.db"), Arc::new(clock.clone())).unwrap();
+        engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
+        (dir, clock, engine)
+    }
+
+    async fn owner_todo(engine: &Engine, assignee: &str, title: &str) -> String {
+        engine
+            .create_owner_task(
+                NewTask {
+                    title: title.into(),
+                    description: "Do it".into(),
+                    category: "test".into(),
+                    due_at: None,
+                    assignee: format!("persona:{assignee}"),
+                },
+                SystemTime::now(),
+            )
+            .await
+            .unwrap()
+            .item
+            .id
+    }
+
+    async fn auto_claim(
+        engine: &Engine,
+        personas: &[&str],
+        per_persona: usize,
+        total: usize,
+        per_hour: usize,
+        attempt: &str,
+    ) -> Option<(String, DelegatedTask)> {
+        let personas: Vec<String> = personas.iter().map(|p| (*p).to_owned()).collect();
+        engine
+            .claim_auto_task(
+                &personas,
+                per_persona,
+                total,
+                per_hour,
+                attempt,
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn task_row(engine: &Engine, id: &str) -> (String, String, u64) {
+        let sql: &'static str = Box::leak(
+            format!(
+                "SELECT state || '|' || coalesce(lock_owner,'') || '|' || revision FROM task WHERE id='{id}'"
+            )
+            .into_boxed_str(),
+        );
+        let text = engine.store.text_for_test(sql).unwrap();
+        let mut parts = text.split('|');
+        let state = parts.next().unwrap().to_owned();
+        let lock = parts.next().unwrap().to_owned();
+        let revision = parts.next().unwrap().parse().unwrap();
+        (state, lock, revision)
+    }
+
+    fn usage(engine: &Engine, persona: &str, hour: i64) -> Option<i64> {
+        let sql: &'static str = Box::leak(
+            format!(
+                "SELECT CAST(coalesce((SELECT deliveries FROM dispatcher_usage WHERE persona_id='{persona}' AND bucket='hour:{hour}'), -1) AS TEXT)"
+            )
+            .into_boxed_str(),
+        );
+        engine
+            .store
+            .text_for_test(sql)
+            .and_then(|text| text.parse().ok())
+            .filter(|value| *value >= 0)
+    }
+
+    fn usage_rows(engine: &Engine, persona: &str) -> String {
+        let sql: &'static str = Box::leak(
+            format!(
+                "SELECT coalesce(group_concat(bucket || '=' || deliveries, ','), '') FROM dispatcher_usage WHERE persona_id='{persona}'"
+            )
+            .into_boxed_str(),
+        );
+        engine.store.text_for_test(sql).unwrap_or_default()
+    }
+
+    // Given one todo task the owner assigned to Shopper
+    // When an automatic claim starts it
+    // Then it is running at revision 1 under the automatic lock, generation 1, and the hour's
+    //   usage is 1
+    #[tokio::test]
+    async fn an_automatic_claim_starts_an_eligible_task_and_counts_it() {
+        let (_dir, _clock, engine) = auto_engine();
+        let id = owner_todo(&engine, "shopper", "Auto task").await;
+        let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
+            .await
+            .expect("an eligible task starts");
+        assert_eq!(lock, "owner-task:auto:one");
+        assert_eq!(started.task.item.id, id);
+        assert_eq!(started.generation, 1);
+        assert_eq!(started.task.item.state, "running");
+        assert_eq!(started.task.item.revision, 1);
+        assert_eq!(
+            task_row(&engine, &id),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:auto:one".to_owned(),
+                1
+            )
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+    }
+
+    // Given one todo task assigned to Shopper
+    // When two automatic claims race with different attempt ids
+    // Then exactly one starts it, its row is running under that attempt's lock at revision 1,
+    //   and the hour's usage is 1
+    #[tokio::test]
+    async fn racing_automatic_claims_start_one_task_and_count_once() {
+        let (_dir, _clock, engine) = auto_engine();
+        let id = owner_todo(&engine, "shopper", "Race").await;
+        let personas = vec!["shopper".to_owned()];
+        let lease = Duration::from_secs(60);
+        let (first, second) = tokio::join!(
+            engine.claim_auto_task(&personas, 1, 4, 6, "race-a", lease),
+            engine.claim_auto_task(&personas, 1, 4, 6, "race-b", lease),
+        );
+        let started: Vec<_> = [first.unwrap(), second.unwrap()]
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(started.len(), 1, "{started:?}");
+        let (lock, task) = &started[0];
+        assert_eq!(task.task.item.id, id);
+        assert_eq!(task.generation, 1);
+        assert_eq!(task.task.item.state, "running");
+        assert_eq!(task.task.item.revision, 1);
+        let attempt = lock.strip_prefix("owner-task:auto:").unwrap();
+        assert!(matches!(attempt, "race-a" | "race-b"), "{lock}");
+        assert_eq!(
+            task_row(&engine, &id),
+            (
+                "running".to_owned(),
+                format!("delegation:owner-task:auto:{attempt}"),
+                1
+            )
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+    }
+
+    // Given two todo tasks assigned to Shopper and the per-persona bound of 1
+    // When the first is claimed, a second claim is made while it runs, then the first closes,
+    //   then a third claim is made
+    // Then the second claim starts nothing; after the close the next claim starts the other
+    //   task; the hour counts both starts
+    #[tokio::test]
+    async fn the_per_persona_bound_holds_until_the_running_task_closes() {
+        let (_dir, _clock, engine) = auto_engine();
+        let first = owner_todo(&engine, "shopper", "First").await;
+        let second = owner_todo(&engine, "shopper", "Second").await;
+        let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 6, "one")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, first);
+        assert!(
+            auto_claim(&engine, &["shopper"], 1, 4, 6, "blocked")
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            task_row(&engine, &second),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+        let closed = engine
+            .close_delegated_task(
+                &first,
+                &lock,
+                started.generation,
+                DelegationEnd::Done {
+                    answer: "done".into(),
+                    evidence: vec![],
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed.item.state, "done");
+        let (next_lock, next) = auto_claim(&engine, &["shopper"], 1, 4, 6, "two")
+            .await
+            .unwrap();
+        assert_eq!(next.task.item.id, second);
+        assert_eq!(next_lock, "owner-task:auto:two");
+        assert_eq!(
+            task_row(&engine, &second),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:auto:two".to_owned(),
+                1
+            )
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(2));
+    }
+
+    // Given three personas each holding one todo task, and the total bound of 2
+    // When three automatic claims are made
+    // Then the first two start the older tasks, the third starts nothing, and only the two
+    //   started personas have usage this hour
+    #[tokio::test]
+    async fn the_total_bound_holds_across_personas() {
+        let (_dir, _clock, engine) = auto_engine();
+        let first = owner_todo(&engine, "budget", "Budget task").await;
+        let second = owner_todo(&engine, "shopper", "Shopper task").await;
+        let third = owner_todo(&engine, "ops", "Ops task").await;
+        let list = ["budget", "shopper", "ops"];
+        let (_, started) = auto_claim(&engine, &list, 1, 2, 6, "one").await.unwrap();
+        assert_eq!(started.task.item.id, first);
+        let (_, started) = auto_claim(&engine, &list, 1, 2, 6, "two").await.unwrap();
+        assert_eq!(started.task.item.id, second);
+        assert!(auto_claim(&engine, &list, 1, 2, 6, "three").await.is_none());
+        assert_eq!(
+            task_row(&engine, &third),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        assert_eq!(usage(&engine, "budget", TEST_HOUR), Some(1));
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+        assert_eq!(usage(&engine, "ops", TEST_HOUR), None);
+    }
+
+    // Given three todo tasks assigned to Shopper and the per-hour bound of 2
+    // When two are started and closed in one hour, a third claim is made, the clock passes
+    //   the hour, and another claim is made
+    // Then the third is not started in the first hour; after the hour it starts, the new
+    //   hour's usage is 1 and the old hour's row is gone
+    #[tokio::test]
+    async fn the_per_hour_bound_holds_until_the_clock_passes_the_hour() {
+        let (_dir, clock, engine) = auto_engine();
+        let first = owner_todo(&engine, "shopper", "First").await;
+        let second = owner_todo(&engine, "shopper", "Second").await;
+        let third = owner_todo(&engine, "shopper", "Third").await;
+        for (at, task, attempt) in [(0, &first, "one"), (1, &second, "two")] {
+            let (lock, started) = auto_claim(&engine, &["shopper"], 1, 4, 2, attempt)
+                .await
+                .unwrap();
+            assert_eq!(&started.task.item.id, task);
+            assert_eq!(
+                task_row(&engine, task),
+                (
+                    "running".to_owned(),
+                    format!("delegation:owner-task:auto:{attempt}"),
+                    1
+                )
+            );
+            assert_eq!(
+                usage(&engine, "shopper", TEST_HOUR),
+                Some(i64::from(at + 1))
+            );
+            engine
+                .close_delegated_task(
+                    task,
+                    &lock,
+                    started.generation,
+                    DelegationEnd::Done {
+                        answer: "done".into(),
+                        evidence: vec![],
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert!(
+            auto_claim(&engine, &["shopper"], 1, 4, 2, "three")
+                .await
+                .is_none()
+        );
+        assert_eq!(
+            task_row(&engine, &third),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(2));
+        clock.advance(Duration::from_millis(3_600_000));
+        let (_, started) = auto_claim(&engine, &["shopper"], 1, 4, 2, "next")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, third);
+        assert_eq!(
+            task_row(&engine, &third),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:auto:next".to_owned(),
+                1
+            )
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR + 1), Some(1));
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), None);
+        assert_eq!(
+            usage_rows(&engine, "shopper"),
+            format!("hour:{}={}", TEST_HOUR + 1, 1)
+        );
+    }
+
+    // Given an older todo task for Budget and a newer one for Shopper
+    // When one automatic claim is made listing Shopper before Budget
+    // Then the older Budget task starts and only Budget has usage this hour
+    #[tokio::test]
+    async fn the_oldest_task_across_personas_starts_first() {
+        let (_dir, _clock, engine) = auto_engine();
+        let older = owner_todo(&engine, "budget", "Older").await;
+        let newer = owner_todo(&engine, "shopper", "Newer").await;
+        let (_, started) = auto_claim(&engine, &["shopper", "budget"], 1, 4, 6, "one")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, older);
+        assert_eq!(
+            task_row(&engine, &older),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:auto:one".to_owned(),
+                1
+            )
+        );
+        assert_eq!(
+            task_row(&engine, &newer),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        assert_eq!(usage(&engine, "budget", TEST_HOUR), Some(1));
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), None);
+    }
+
+    // Given workflow-created, rights-required, owner-assigned, unassigned, unlisted-persona,
+    //   paused-persona, non-todo and locked tasks older than one eligible Shopper task
+    // When one automatic claim is made for Shopper and Budget
+    // Then only the eligible Shopper task starts, every other row is untouched, and only
+    //   Shopper has usage this hour
+    #[tokio::test]
+    async fn an_automatic_claim_never_takes_an_ineligible_task() {
+        let (_dir, _clock, engine) = auto_engine();
+        engine
+            .store
+            .execute_batch_for_test(
+                r#"INSERT INTO persona(id,state) VALUES ('budget','paused')
+                       ON CONFLICT(id) DO UPDATE SET state='paused';
+                   INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence) VALUES
+                     ('bad-wf','Workflow task','D','task','test','todo','persona','shopper','workflow','budget','[]','[]'),
+                     ('bad-rights','Rights task','D','task','test','todo','persona','shopper','owner',NULL,'["read"]','[]'),
+                     ('bad-owner','Owner task','D','task','test','todo','owner',NULL,'owner',NULL,'[]','[]'),
+                     ('bad-unassigned','Nobody task','D','task','test','todo','unassigned',NULL,'owner',NULL,'[]','[]'),
+                     ('bad-unlisted','Ops task','D','task','test','todo','persona','ops','owner',NULL,'[]','[]'),
+                     ('bad-paused','Paused task','D','task','test','todo','persona','budget','owner',NULL,'[]','[]'),
+                     ('bad-blocked','Blocked task','D','task','test','blocked','persona','shopper','owner',NULL,'[]','[]');
+                   INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,lock_owner,lock_expiry,last_lock_generation,revision) VALUES
+                     ('bad-locked','Locked task','D','task','test','running','persona','shopper','owner','[]','[]','delegation:owner-task:manual',9999999999999,1,1);"#
+                    .into(),
+            )
+            .await;
+        let good = owner_todo(&engine, "shopper", "Eligible task").await;
+        let (_, started) = auto_claim(&engine, &["shopper", "budget"], 1, 10, 10, "one")
+            .await
+            .unwrap();
+        assert_eq!(started.task.item.id, good);
+        assert_eq!(
+            task_row(&engine, &good),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:auto:one".to_owned(),
+                1
+            )
+        );
+        for id in [
+            "bad-wf",
+            "bad-rights",
+            "bad-owner",
+            "bad-unassigned",
+            "bad-unlisted",
+            "bad-paused",
+        ] {
+            assert_eq!(
+                task_row(&engine, id),
+                ("todo".to_owned(), String::new(), 0),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            task_row(&engine, "bad-blocked"),
+            ("blocked".to_owned(), String::new(), 0)
+        );
+        assert_eq!(
+            task_row(&engine, "bad-locked"),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:manual".to_owned(),
+                1
+            )
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+        assert_eq!(usage(&engine, "budget", TEST_HOUR), None);
+        assert_eq!(usage(&engine, "ops", TEST_HOUR), None);
+    }
+
+    // Given a manual claim running for Shopper and another todo task for it
+    // When an automatic claim with both bounds 1 runs, then a manual claim of another task
+    // Then the manual start does not count against the automatic bounds, the automatic start
+    //   does not stop the manual claim, and only the automatic start uses the hour
+    #[tokio::test]
+    async fn manual_and_automatic_starts_do_not_count_each_other() {
+        let (_dir, _clock, engine) = auto_engine();
+        let manual_task = owner_todo(&engine, "shopper", "Manual task").await;
+        let auto_task = owner_todo(&engine, "shopper", "Auto task").await;
+        let manual_other = owner_todo(&engine, "shopper", "Manual other").await;
+        let (manual_lock, manual_started) = engine
+            .claim_owner_task(
+                &manual_task,
+                0,
+                "shopper",
+                "manual-1",
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(manual_lock, "owner-task:manual-1");
+        assert_eq!(manual_started.task.item.id, manual_task);
+        assert_eq!(
+            task_row(&engine, &manual_task),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:manual-1".to_owned(),
+                1
+            )
+        );
+        let (_, started) = auto_claim(&engine, &["shopper"], 1, 1, 1, "auto-1")
+            .await
+            .expect("the manual start does not count");
+        assert_eq!(started.task.item.id, auto_task);
+        assert_eq!(
+            task_row(&engine, &auto_task),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:auto:auto-1".to_owned(),
+                1
+            )
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+        let (other_lock, other_started) = engine
+            .claim_owner_task(
+                &manual_other,
+                0,
+                "shopper",
+                "manual-2",
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(other_lock, "owner-task:manual-2");
+        assert_eq!(other_started.task.item.id, manual_other);
+        assert_eq!(
+            task_row(&engine, &manual_other),
+            (
+                "running".to_owned(),
+                "delegation:owner-task:manual-2".to_owned(),
+                1
+            )
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), Some(1));
+    }
+
+    // Given one eligible task for Shopper
+    // When an automatic claim is made with an empty persona list
+    // Then nothing starts and no usage row exists
+    #[tokio::test]
+    async fn an_empty_persona_list_starts_nothing() {
+        let (_dir, _clock, engine) = auto_engine();
+        let id = owner_todo(&engine, "shopper", "Waiting").await;
+        assert!(auto_claim(&engine, &[], 4, 4, 6, "none").await.is_none());
+        assert_eq!(
+            task_row(&engine, &id),
+            ("todo".to_owned(), String::new(), 0)
+        );
+        assert_eq!(usage(&engine, "shopper", TEST_HOUR), None);
+        assert_eq!(usage_rows(&engine, "shopper"), "");
     }
 }

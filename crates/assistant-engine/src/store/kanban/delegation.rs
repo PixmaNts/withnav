@@ -89,6 +89,9 @@ pub(in crate::store) fn start_locked(
 }
 
 impl Store {
+    /// Claims the existing ordinary `todo` task `id` at `revision`, assigned to `persona`
+    /// (not paused), with no required rights, whoever created it, under `lock` for `lease_ms`.
+    /// Returns the lock's generation, or `None` when the task is not eligible.
     pub(crate) async fn claim_owner_task(
         &self,
         id: String,
@@ -101,7 +104,7 @@ impl Store {
         self.write(move |tx| {
             let eligible: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM task t WHERE t.id=?1 AND t.revision=?2 AND t.kind='task'
-                  AND t.state='todo' AND t.creator_kind='owner' AND t.assignee_kind='persona'
+                  AND t.state='todo' AND t.assignee_kind='persona'
                   AND t.assignee_id=?3 AND t.required_rights='[]' AND t.lock_owner IS NULL
                   AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=?3 AND p.state='paused'))",
                 params![id, i64::try_from(revision).map_err(|_| rusqlite::Error::InvalidQuery)?, persona],

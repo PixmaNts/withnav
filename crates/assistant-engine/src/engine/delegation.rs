@@ -54,8 +54,9 @@ pub enum DelegationEnd {
 const INTERRUPTED: &str = "the assistant stopped before the delegated turn ended";
 
 impl Engine {
-    /// Claims the existing owner-authored task under a turn fence. The serving host has
-    /// authenticated the owner and checked the target service before calling this.
+    /// Claims the existing ordinary `todo` task, whoever created it, under a turn fence. The
+    /// serving host has authenticated the owner and checked the target service before calling
+    /// this.
     pub async fn claim_owner_task(
         &self,
         id: &str,

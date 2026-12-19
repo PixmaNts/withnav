@@ -702,6 +702,62 @@ async fn a_delegated_task_refused_or_unstartable_writes_nothing() {
     assert_eq!(store.load_task("forged".into()).await.unwrap(), None);
 }
 
+#[tokio::test]
+async fn claiming_a_workflow_task_takes_it_once_among_racing_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let writer = open_writer(&path).unwrap();
+    writer
+        .execute_batch(include_str!("../migrations/task.sql"))
+        .unwrap();
+    writer
+        .execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
+        .unwrap();
+    writer
+        .execute_batch(
+            "INSERT INTO persona(id,state) VALUES ('shopper','enabled');
+             INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence)
+             VALUES ('wf','Compare chairs','Compare two chairs','task','delegation','todo','persona','shopper','workflow','budget','[]','[]');",
+        )
+        .unwrap();
+    let store = Store::start_writer(path, writer, 4).unwrap();
+    let now = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_000_000);
+    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> =
+        std::sync::Arc::new(crate::test_support::clock::ControlledClock::new(now));
+    let (first, second) = tokio::join!(
+        store.claim_owner_task(
+            "wf".into(),
+            0,
+            "shopper".into(),
+            "lock-a".into(),
+            5_000,
+            clock.clone(),
+        ),
+        store.claim_owner_task(
+            "wf".into(),
+            0,
+            "shopper".into(),
+            "lock-b".into(),
+            5_000,
+            clock.clone(),
+        ),
+    );
+    let (first, second) = (first.unwrap(), second.unwrap());
+    assert_eq!(
+        usize::from(first.is_some()) + usize::from(second.is_some()),
+        1,
+        "{first:?} {second:?}"
+    );
+    let task = store.load_task("wf".into()).await.unwrap().unwrap();
+    assert_eq!(task.state, TaskState::Running);
+    assert_eq!(task.revision, 1);
+    let owner = task.lock.as_ref().unwrap().owner.clone();
+    assert!(
+        owner == "delegation:lock-a" || owner == "delegation:lock-b",
+        "{owner}"
+    );
+}
+
 #[test]
 fn task_schema_rejects_duplicate_incident_and_reversed_monotonic_fields() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();

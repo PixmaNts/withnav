@@ -410,7 +410,9 @@ pub(super) async fn edit_task(
     }
 }
 
-/// `POST /api/v1/tasks/{id}/start`: claim one existing chore before opening a conversation.
+/// `POST /api/v1/tasks/{id}/start`: claim one existing ordinary `todo` task, whoever created
+/// it, assigned to a served, unpaused persona with no required rights, before opening a
+/// conversation.
 pub(super) async fn start_task(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
@@ -451,7 +453,6 @@ async fn claim_task_turn(state: HostState, id: String, revision: u64) -> Respons
     }
     if task.item.state != "todo"
         || task.item.kind != "task"
-        || task.item.creator.kind != "owner"
         || task.item.assignee.kind != "persona"
         || !task.required_rights.is_empty()
     {

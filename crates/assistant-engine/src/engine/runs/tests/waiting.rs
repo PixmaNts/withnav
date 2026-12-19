@@ -2,6 +2,96 @@
 
 use super::*;
 
+use super::branch::{fresh, reopen, started};
+
+const WAIT_CATEGORY: &str = "attentes";
+
+/// The workflow that opens a wait from a note: the note's text is what it waits for.
+fn note_open_workflow() -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": "open-wait", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [{"id": "opened", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.text", "category": WAIT_CATEGORY,
+            "data": {}, "waiting_for": {"reference": "event.payload.text"}
+        }}}]
+    })
+}
+
+/// The workflow that closes the one wait a note's text names, with the revision it read.
+fn note_close_workflow() -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": "close-wait", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [
+            {"id": "found", "task": {"find": {
+                "category": format!("'{WAIT_CATEGORY}'"),
+                "waiting_for": {"reference": "event.payload.text"}
+            }}},
+            {"id": "closed", "task": {
+                "update": "found.task_id", "state": "'done'",
+                "revision": "found.revision", "result": "'réglée'"
+            }}
+        ]
+    })
+}
+
+/// A fresh home with both note workflows approved, and its database path.
+async fn note_home() -> (
+    tempfile::TempDir,
+    ControlledClock,
+    Engine,
+    std::path::PathBuf,
+) {
+    let (dir, clock, engine) = fresh();
+    propose(&engine, &note_open_workflow(), true).await;
+    propose(&engine, &note_close_workflow(), true).await;
+    let path = dir.path().join("engine.db");
+    (dir, clock, engine, path)
+}
+
+async fn open_wait(engine: &Engine, reference: &str, text: &str) -> NoteRun {
+    started(
+        engine
+            .run_owner_note("open-wait", reference, text, None)
+            .await
+            .unwrap(),
+    )
+}
+
+async fn close_wait(engine: &Engine, reference: &str, text: &str) -> NoteSubmitted {
+    engine
+        .run_owner_note("close-wait", reference, text, None)
+        .await
+        .unwrap()
+}
+
+/// The waiting index rows of one task, in key order, as `key=value` joined by commas.
+fn task_key_rows(engine: &Engine, task_id: &str) -> String {
+    let sql: &'static str = Box::leak(
+        format!(
+            "SELECT coalesce(group_concat(pair, ','), '') FROM (SELECT key || '=' || value AS pair FROM waiting_task_key WHERE task_id='{task_id}' ORDER BY key)"
+        )
+        .into_boxed_str(),
+    );
+    engine.store.text_for_test(sql).unwrap_or_default()
+}
+
+fn close_runs(engine: &Engine) -> Vec<(String, String)> {
+    engine
+        .runs(&RunQuery {
+            workflow: Some("close-wait".into()),
+            ..RunQuery::default()
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|run| (run.id, run.state))
+        .collect()
+}
+
 /// A create step whose `waiting_for` is the given JSON expression object.
 fn waiting_workflow(title: &str, waiting_for: Value) -> Value {
     json!({
@@ -217,6 +307,9 @@ async fn a_waiting_find_matching_several_fails_and_lists_them() {
             result.contains(&task.id),
             "the candidates are listed: {result}"
         );
+        let detail = engine.task(&task.id).unwrap().unwrap();
+        assert_eq!(detail.result, None);
+        assert_eq!(task_key_rows(engine, &task.id), "reference=F-2026-403");
     }
     let detail = engine.run(&invoice_runs(engine)[0].0).unwrap().unwrap();
     assert_eq!(
@@ -298,6 +391,212 @@ async fn a_category_only_find_is_unchanged() {
         .text_for_test("SELECT result FROM node_result WHERE node_id='found'")
         .unwrap();
     assert!(result.contains(&tasks[0].id), "{result}");
+}
+
+// Given two waits opened by notes and a closing note naming only the first task's text
+// When the closing note runs
+// Then the first task is done at revision 1 with its result and its index rows gone; the second
+//   stays waiting at revision 0 with its result unset and its index row intact
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_note_wait_closes_only_the_named_task_and_drops_its_index_rows() {
+    let (_dir, _clock, engine, _path) = note_home().await;
+    let opened_a = open_wait(&engine, "open-a", "Facture A").await;
+    let opened_b = open_wait(&engine, "open-b", "Facture B").await;
+    assert_eq!(opened_a.state.as_deref(), Some("succeeded"));
+    assert_eq!(opened_b.state.as_deref(), Some("succeeded"));
+    let [id_a] = <[_; 1]>::try_from(opened_a.task_ids).unwrap();
+    let [id_b] = <[_; 1]>::try_from(opened_b.task_ids).unwrap();
+    assert_eq!(task_key_rows(&engine, &id_a), "reference=Facture A");
+    assert_eq!(task_key_rows(&engine, &id_b), "reference=Facture B");
+
+    let closed = started(close_wait(&engine, "close-a", "Facture A").await);
+    assert_eq!(closed.state.as_deref(), Some("succeeded"));
+    let run = engine.run(&closed.run_id).unwrap().unwrap();
+    assert_eq!(run.item.failure_cause, None);
+    assert_eq!(
+        run.path
+            .iter()
+            .map(|step| step.node_id.as_str())
+            .collect::<Vec<_>>(),
+        ["found", "closed"]
+    );
+
+    let task_a = engine.task(&id_a).unwrap().unwrap();
+    assert_eq!(task_a.item.state, "done");
+    assert_eq!(task_a.item.revision, 1);
+    assert_eq!(task_a.result, Some(json!("réglée")));
+    assert_eq!(task_key_rows(&engine, &id_a), "");
+
+    let task_b = engine.task(&id_b).unwrap().unwrap();
+    assert_eq!(task_b.item.state, "waiting");
+    assert_eq!(task_b.item.revision, 0);
+    assert_eq!(task_b.result, None);
+    assert_eq!(task_key_rows(&engine, &id_b), "reference=Facture B");
+}
+
+// Given a waiting task opened before the engine stops
+// When the engine starts again on the same database file and a closing note arrives
+// Then the task is still waiting with its index row, and the closing note finds and closes it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_wait_survives_a_restart_and_is_closed_after_it() {
+    let (_dir, clock, engine, path) = note_home().await;
+    let opened = open_wait(&engine, "open-restart", "Facture R").await;
+    assert_eq!(opened.state.as_deref(), Some("succeeded"));
+    let [id] = <[_; 1]>::try_from(opened.task_ids).unwrap();
+    engine.close();
+
+    let engine = reopen(&path, &clock).await;
+    let before = engine.task(&id).unwrap().unwrap();
+    assert_eq!(before.item.state, "waiting");
+    assert_eq!(before.item.revision, 0);
+    assert_eq!(task_key_rows(&engine, &id), "reference=Facture R");
+
+    let closed = started(close_wait(&engine, "close-restart", "Facture R").await);
+    assert_eq!(closed.state.as_deref(), Some("succeeded"));
+    let run = engine.run(&closed.run_id).unwrap().unwrap();
+    assert_eq!(run.item.failure_cause, None);
+    let task = engine.task(&id).unwrap().unwrap();
+    assert_eq!(task.item.state, "done");
+    assert_eq!(task.item.revision, 1);
+    assert_eq!(task.result, Some(json!("réglée")));
+    assert_eq!(task_key_rows(&engine, &id), "");
+}
+
+// Given a closing note delivered twice with the same workflow and reference
+// When both deliveries are made
+// Then admission deduplicates the second: one closing run exists and the task moved once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_closing_note_delivered_twice_closes_once() {
+    let (_dir, _clock, engine, _path) = note_home().await;
+    let opened = open_wait(&engine, "open-dup", "Facture D").await;
+    let [id] = <[_; 1]>::try_from(opened.task_ids).unwrap();
+    let first = started(close_wait(&engine, "close-dup", "Facture D").await);
+    assert_eq!(first.state.as_deref(), Some("succeeded"));
+    let first_detail = engine.run(&first.run_id).unwrap().unwrap();
+    assert_eq!(first_detail.item.failure_cause, None);
+    assert_eq!(
+        first_detail
+            .path
+            .iter()
+            .map(|step| step.node_id.as_str())
+            .collect::<Vec<_>>(),
+        ["found", "closed"]
+    );
+
+    let NoteSubmitted::Duplicate(second) = close_wait(&engine, "close-dup", "Facture D").await
+    else {
+        panic!("the repeated closing note was admitted again");
+    };
+    assert_eq!(second.run_id, first.run_id);
+    assert_eq!(second.state.as_deref(), Some("succeeded"));
+    assert_eq!(
+        close_runs(&engine),
+        [(first.run_id.clone(), "succeeded".into())]
+    );
+
+    let task = engine.task(&id).unwrap().unwrap();
+    assert_eq!(task.item.state, "done");
+    assert_eq!(task.item.revision, 1);
+    assert_eq!(task.result, Some(json!("réglée")));
+    assert_eq!(task_key_rows(&engine, &id), "");
+    assert_eq!(
+        engine
+            .store
+            .text_for_test("SELECT CAST(COUNT(*) AS TEXT) FROM node_result WHERE node_id='closed'")
+            .as_deref(),
+        Some("1")
+    );
+}
+
+// Given a wait already closed by one note
+// When a second closing note with another reference but the same text arrives
+// Then its run fails at the find step under task_not_found and the closed task is unchanged
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_closing_note_finds_nothing_and_leaves_the_closed_task_alone() {
+    let (_dir, _clock, engine, _path) = note_home().await;
+    let opened = open_wait(&engine, "open-second", "Facture E").await;
+    let [id] = <[_; 1]>::try_from(opened.task_ids).unwrap();
+    let first = started(close_wait(&engine, "close-first", "Facture E").await);
+    assert_eq!(first.state.as_deref(), Some("succeeded"));
+
+    let second = started(close_wait(&engine, "close-second", "Facture E").await);
+    assert_ne!(second.run_id, first.run_id);
+    assert_eq!(second.state.as_deref(), Some("failed"));
+    let detail = engine.run(&second.run_id).unwrap().unwrap();
+    assert_eq!(detail.item.failure_cause.as_deref(), Some("failure"));
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|step| (step.node_id.as_str(), step.failure.as_deref()))
+            .collect::<Vec<_>>(),
+        [("found", Some("task_not_found"))]
+    );
+    assert_eq!(close_runs(&engine).len(), 2);
+
+    let task = engine.task(&id).unwrap().unwrap();
+    assert_eq!(task.item.state, "done");
+    assert_eq!(task.item.revision, 1);
+    assert_eq!(task.result, Some(json!("réglée")));
+    assert_eq!(task_key_rows(&engine, &id), "");
+}
+
+// Given a closing run paused after the find step and a concurrent change to the found task
+// When the run resumes at its update step with the revision it read
+// Then it fails under task_revision_changed and the task keeps the concurrent change
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_revision_between_find_and_update_is_refused() {
+    let (_dir, clock, engine, path) = note_home().await;
+    let opened = open_wait(&engine, "open-stale", "Facture S").await;
+    let [id] = <[_; 1]>::try_from(opened.task_ids).unwrap();
+    let bytes = crate::notes::event(
+        "close-wait",
+        "close-stale",
+        "Facture S",
+        None,
+        "2026-12-09T09:00:00Z",
+    )
+    .unwrap();
+    engine
+        .store
+        .admit_owner_note(
+            ParsedEvent::parse(&bytes).unwrap(),
+            "close-wait".into(),
+            Arc::new(clock.clone()),
+        )
+        .await
+        .unwrap();
+    let task_id = id.clone();
+    let race_path = path.clone();
+    let race = move |_: &str, step: &str| {
+        if step == "closed" {
+            let sql = format!(
+                "UPDATE task SET state='todo', revision=revision+1, title='Modifiée ailleurs' WHERE id='{task_id}'; DELETE FROM waiting_task_key WHERE task_id='{task_id}';"
+            );
+            crate::store::execute_beside_for_test(&race_path, &sql);
+        }
+        true
+    };
+    assert_eq!(engine.drain_stopping(&race).await.unwrap(), 1);
+    let runs = close_runs(&engine);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "failed");
+    let detail = engine.run(&runs[0].0).unwrap().unwrap();
+    assert_eq!(detail.item.failure_cause.as_deref(), Some("failure"));
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|step| (step.node_id.as_str(), step.failure.as_deref()))
+            .collect::<Vec<_>>(),
+        [("found", None), ("closed", Some("task_revision_changed"))]
+    );
+    let task = engine.task(&id).unwrap().unwrap();
+    assert_eq!(task.item.state, "todo");
+    assert_eq!(task.item.revision, 1);
+    assert_eq!(task.item.title, "Modifiée ailleurs");
+    assert_eq!(task.result, None);
+    assert_eq!(task_key_rows(&engine, &id), "");
 }
 
 // Given a workflow creating a task with no waiting_for

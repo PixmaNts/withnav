@@ -772,10 +772,22 @@ fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
 
 /// The Coordinator's skills, by id, with their text. Embedded in the binary and written out at
 /// every start, so an upgrade replaces them and a local edit does not survive.
-pub const COORDINATOR_SKILLS: [(&str, &str); 2] = [
+pub const COORDINATOR_SKILLS: [(&str, &str); 5] = [
     (
         "workflow-authoring",
         include_str!("../assets/skills/workflow-authoring/SKILL.md"),
+    ),
+    (
+        "workflow-tasks",
+        include_str!("../assets/skills/workflow-tasks/SKILL.md"),
+    ),
+    (
+        "workflow-triggers",
+        include_str!("../assets/skills/workflow-triggers/SKILL.md"),
+    ),
+    (
+        "workflow-steps",
+        include_str!("../assets/skills/workflow-steps/SKILL.md"),
     ),
     (
         "persona-authoring",
@@ -1050,8 +1062,8 @@ mod tests {
 
     // Given a fresh home
     // When the persona host starts twice
-    // Then only the Coordinator's sessions find the shipped skill, under its definitions
-    //   folder, validated once for its exact content; no root holds a skill
+    // Then only the Coordinator's sessions find its shipped skills, under its definitions
+    //   folder, validated once for each exact content; no root holds a skill
     #[tokio::test]
     async fn the_shipped_skill_is_installed_and_validated_for_the_coordinator_only() {
         let (_root, dirs, engine) = home();
@@ -1072,6 +1084,21 @@ mod tests {
                 &settings,
             );
             assert_eq!(found.is_empty(), !persona.is_coordinator(), "{persona:?}");
+            if persona.is_coordinator() {
+                let mut names: Vec<_> = found.listed().iter().map(|s| s.name.clone()).collect();
+                names.sort();
+                assert_eq!(
+                    names,
+                    [
+                        "persona-authoring",
+                        "workflow-authoring",
+                        "workflow-steps",
+                        "workflow-tasks",
+                        "workflow-triggers",
+                    ],
+                    "{persona:?}"
+                );
+            }
             assert!(
                 std::fs::read_dir(host.workspace(persona))
                     .unwrap()
@@ -1195,7 +1222,53 @@ mod tests {
         host.close().await;
     }
 
-    // Given a file added next to the shipped skill, or a configured skills path
+    // Given a home whose Coordinator skill folder holds only an earlier workflow-authoring skill,
+    //   with stale content
+    // When the persona host starts
+    // Then every shipped skill is written with its embedded content, the stale file replaced,
+    //   and each recorded as validated for the Coordinator
+    #[tokio::test]
+    async fn upgrading_a_home_that_already_had_one_shipped_skill_installs_all_of_them() {
+        let (_root, dirs, engine) = home();
+        let old = dirs
+            .personas_dir
+            .join("coordinator/.agents/skills/workflow-authoring");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(
+            old.join("SKILL.md"),
+            "---\nname: workflow-authoring\ndescription: old\n---\nold text\n",
+        )
+        .unwrap();
+        let host = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+        let skills = dirs.personas_dir.join("coordinator/.agents/skills");
+        let mut names: Vec<String> = std::fs::read_dir(&skills)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "persona-authoring",
+                "workflow-authoring",
+                "workflow-steps",
+                "workflow-tasks",
+                "workflow-triggers",
+            ],
+            "{names:?}"
+        );
+        for (id, text) in COORDINATOR_SKILLS {
+            assert_eq!(
+                std::fs::read_to_string(skills.join(id).join("SKILL.md")).unwrap(),
+                text,
+                "{id}"
+            );
+        }
+        assert_eq!(validations(&dirs).len(), COORDINATOR_SKILLS.len());
+        host.close().await;
+    }
+
+    // Given a file added next to one of the shipped skills, or a configured skills path
     // When the persona host starts
     // Then it refuses, and validates nothing
     #[tokio::test]
@@ -1205,15 +1278,20 @@ mod tests {
             .unwrap()
             .close()
             .await;
-        let extra = dirs
-            .personas_dir
-            .join("coordinator/.agents/skills/workflow-authoring/extra.md");
-        std::fs::write(&extra, "do something else").unwrap();
-        assert!(matches!(
-            PersonaHost::start(&dirs, None, &engine, Presence::Owner),
-            Err(HostError::Skills(_))
-        ));
-        std::fs::remove_file(&extra).unwrap();
+        for (id, _) in COORDINATOR_SKILLS {
+            let extra = dirs
+                .personas_dir
+                .join(format!("coordinator/.agents/skills/{id}/extra.md"));
+            std::fs::write(&extra, "do something else").unwrap();
+            assert!(
+                matches!(
+                    PersonaHost::start(&dirs, None, &engine, Presence::Owner),
+                    Err(HostError::Skills(_))
+                ),
+                "{id}"
+            );
+            std::fs::remove_file(&extra).unwrap();
+        }
 
         let (_root, dirs, engine) = home();
         let other = dirs.data_dir.join("other-skills/rogue");

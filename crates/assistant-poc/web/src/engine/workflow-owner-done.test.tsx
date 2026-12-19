@@ -7,7 +7,7 @@ import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { EngineWorkflows, OwnerDoneStatus } from "./workflows"
 
 // A workflow started once when the owner finishes one ordinary task to do, at the revision it had
-// before (kanban.owner_done@1 in the workflow-authoring skill).
+// before (kanban.owner_done@1 in the workflow-tasks skill).
 const TASK = "task-7f3a"
 const definition = {
   lang: 1, kind: "workflow", id: "after-task", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],

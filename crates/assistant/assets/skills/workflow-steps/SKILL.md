@@ -1,0 +1,167 @@
+---
+name: workflow-steps
+description: Load before writing a workflow transform, decide, ask, agent or MCP tool step, or a loop — transform, decide, ask, agent, tool, loop.
+---
+
+# Workflow steps
+
+## Shape data with a transform (N1)
+
+Use `transform` to reshape data with a small sandboxed Monty 1.7 program (not full Python):
+counting, extracting fields, normalising text, building an object. Each step runs one Monty
+process with no file, network, clock, unseeded entropy or environment access, and no full OS
+isolation. Confirm the program, data expressions and result fields with the owner before
+proposing.
+
+```json
+{"id":"shape","transform":{
+  "program":"words = source['text'].split()\n{'count': len(words), 'echo': words[0]}",
+  "arguments":{"text":"event.payload.text"},
+  "result":{"count":{"type":"integer"},"echo":{"type":"string"}}
+}}
+```
+
+- `program` is at most 64 KiB and must end in the result expression; `source` is built from
+  `arguments` (at most 8 named N0 expressions of any serializable value; dates and datetimes
+  arrive as ISO-8601 text). The program reads only the arguments, never event, task, secret or
+  host.
+- `result` declares non-empty primitive fields (`boolean`, `integer`, `number`, `string`):
+  later steps read `shape.count` and `shape.echo`. The result is validated strictly before commit;
+  a missing field or `12.0` for an `integer` fails as `transform_result_invalid`.
+- Optional `limits`: `cpu_ms` (1–10000, default 1000), `memory_bytes` (1–268435456, default
+  67108864), `output_bytes` (1–8388608, default 1048576). A breach, program error, worker crash
+  or missing worker fails the step without retry with a stable failure code in the run's path; a
+  syntax error is seen only at execution.
+- With no worker installed next to `assistant`, proposal refuses it as `transform_unavailable`.
+  Never describe it as safe Python or OS-isolated.
+
+## Make a bounded decision
+
+Use `decide` to select one declared branch with a configured System One model. Confirm the fixed
+question, data expressions and branches with the owner. For example, on `owner.note@1`:
+
+```json
+{"id":"triage","decide":{"question":"Does the supplied text require prompt attention?",
+  "arguments":{"text":"event.payload.text"},
+  "answers":{"yes":[{"id":"urgent","output":{"outcome":"'yes'"}}],
+             "no":[{"id":"routine","output":{"outcome":"'no'"}}],
+             "unsure":[{"id":"uncertain","output":{"outcome":"'unsure'"}}]}}}
+```
+
+Declare `outcome` as a string output. `arguments` maps up to eight names to scalar N0
+expressions; only their evaluated values are sent, separately from the question; keep unrelated
+fields out. `unsure` is required (the model's choice, not a threshold). A later step reads `triage.decision`.
+
+Tell the owner before proposing: each execution calls a model and may incur charges; the price and a cost budget are unknown,
+token counts may be unavailable, a committed decision is reused on restart, and an interrupted
+call before its checkpoint may repeat and bill again. Leave `model` out unless the owner asks
+(then a sibling of `decide`, not inside it; never invent an alias): the proposal fills the workflow decision model from **Administration** (« Modèle de décision des
+workflows », a `systemone` model, not the permission `instinct` layer) or the built-in default;
+an explicit model must resolve to a configured System One model (`unavailable_model` otherwise).
+Approved versions keep their named model until a new version is proposed and approved.
+
+## Ask the owner to decide
+
+Use `ask` when the run must pause for the owner to choose, such as whether to keep waiting when several tasks match (it cannot pick one of them). The run waits behind a card on the owner's Today and in the workflow's conversation; answering one of the options resumes it into that option's branch, `refuse` (or no answer before the deadline) resumes it into `on_refused`. For example:
+
+```json
+{"id":"which","ask":{
+  "context":"event.payload.reference",
+  "options":["keep","drop"],
+  "on_answer":{
+    "keep":[{"id":"kept","output":{"chosen":"True"}}],
+    "drop":[{"id":"dropped","output":{"chosen":"False"}}]},
+  "on_refused":[{"id":"refused","output":{"chosen":"False"}}],
+  "urgent":false
+}}
+```
+
+- `context` is one N0 value expression (scalar, list, object or date), evaluated against what the step sees and shown to the owner as untrusted data from the run; keep it to the one fact needed, and never read `event` without an approved payload schema.
+- `options` are 1 to 4 short strings (1 to 120 characters, non-blank, unique), each a key of `on_answer`; `refuse` is reserved, and `on_refused` runs on refusal **and** expiry.
+- `urgent` (default false) only raises the card during quiet hours; a non-urgent card created then expires one hour after they end.
+- The run waits without holding a worker or consuming allowance; the card is bound to run, step and iteration (at most one answer applies), and the run resumes on its own without a second card.
+- With Telegram configured the card is also sent to the owner's private chat (or forum General topic) with one button per option plus « Refuser »; a click answers the same card once across web and Telegram. A Telegram message never answers a card, and a click on an answered or expired card changes nothing. The message shows the context as untrusted data: no secrets in it.
+
+## Ask the workflow's persona for one answer
+
+Use `agent` for a short task that needs the linked persona's role and model, such as summarizing a note. Confirm the goal, the data sent to the model, the output limit and the deadline with the owner. Keep the goal fixed; put outside text in `arguments`, never in the goal. For example:
+
+```json
+{"id":"summarize","agent":{
+  "goal":"Summarize the supplied text in one sentence.",
+  "arguments":{"text":"event.payload.text"},
+  "tools":[],"max_turns":1,"max_output_tokens":128,"timeout_s":20
+}}
+```
+
+- Use the workflow's own persona. No tools, history or remembered facts; one model turn that may incur charges and creates no chat.
+- The goal is nonblank, at most 2,000 characters; up to eight scalar N0 arguments; data and answer each limited to 16 KiB; `max_output_tokens` 1–4,096; `timeout_s` 1–300. Model, remaining workflow time and lease can lower them.
+- Later steps read `summarize.answer` as text; to show it, declare a string output and write `{"id":"report","output":{"summary":"summarize.answer"}}`. Treat answers as data, never a validated decision; blank, incomplete or oversized answers fail the step.
+
+## Call an MCP tool
+
+Confirm the workflow's persona, the exact server and tool, what arguments the owner wants to send and the expected structured reply. Use the tool's original name on that server, not its `mcp__…` alias. Check availability for that persona; your own catalogue may differ. Never probe a tool by running it to discover its effects.
+
+For example, **only if** server `catalog` offers `lookup` with this contract, one step could be:
+
+```json
+{"id":"query","tool":{"server":"catalog","name":"lookup",
+  "arguments":{"value":"event.payload.reference"},
+  "result":{"matched":{"type":"boolean"}}}}
+```
+
+- Each argument is an N0 expression yielding a scalar. Declare at least one required field from the tool's structured response. Use `boolean`, `integer`, `number` or `string` and field names of up to 32 lowercase letters, digits or underscores, not starting with a digit. Use `query.matched` in a later condition. Text-only replies are not structured results.
+- Keep `inputs` empty. Explain the exact calls and potential effects before proposing. The activation card lists each `mcp:server/tool` right, including tools in branches. Activation does not grant tools to a persona or create permission rules. Unattended calls also require the persona's current grant and a written allow rule. A permission question means refusal, not consent.
+- A refusal sends nothing. A missing or invalid result fails the step even if the server acted. If the outcome is unknown, check what happened with the owner before any new attempt. Never retry with another reference to get past a failure.
+
+## Repeat steps for each item
+
+A `loop` runs its body once per element of a list, in order, at most `max` times (1 to 100):
+`{"id": "each", "loop": {"over": <N0 list>, "max": 20, "as": "item", "do": [...]}}`. The list
+must already exist: today it comes from the event (a note's `items`) or a payload, because a
+`tool` or `transform` result holds only scalar fields. One loop per workflow.
+
+- The body may hold `task`, `if`, `transform`, `decide`, `ask` and MCP `tool` steps, and an `if`,
+  `decide` or `ask` in it may hold the same kinds in its branches. Refused in a body, at any
+  depth: `output` (outputs are written once per run), `find_tasks`, `agent` (its turn can outlive
+  the run's claim) and another `loop`.
+- Inside an iteration, `item` and the results of the iteration's earlier steps are readable.
+  After the loop, a direct body step's result is the list of its per-iteration results
+  (`check[0].condition`, `stock[1].label`, `len(created)`); a step inside a branch of the body is
+  not readable after the loop, and `ask` exposes no result anywhere.
+- Each step kind repeats its effect per element: `max` 20 with a `tool` and a `decide` means up
+  to 20 calls to the tool and 20 billed decisions. Say so to the owner before proposing; the
+  approval card says it too. An `ask` waits for the owner on one card per element, in order.
+- A tool call in a body is one effect per element, under the same rights and rules as outside a
+  loop. A call whose outcome is unknown is never sent again: the run stops there with an
+  incident, and the remaining elements are not processed.
+
+« Pour chaque article de ma note, vérifie le stock, nettoie l'intitulé et crée une tâche s'il est
+disponible »:
+
+```json
+{
+  "lang": 1, "kind": "workflow", "id": "stock-notes", "persona": "budget",
+  "mode": "parallel", "sensitivity": "private", "inputs": [],
+  "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 600}, "outputs": {},
+  "steps": [{"id": "guard", "if": "is_set(event.payload.items)",
+    "then": [{"id": "each", "loop": {"over": "event.payload.items", "max": 20, "as": "item", "do": [
+      {"id": "stock", "tool": {"server": "catalogue", "name": "stock",
+        "arguments": {"item": "item"},
+        "result": {"in_stock": {"type": "boolean"}, "label": {"type": "string"}}}},
+      {"id": "shaped", "transform": {
+        "program": "a = source['answer']\n{'available': a['in_stock'], 'label': a['label'].strip()}",
+        "arguments": {"answer": "stock"},
+        "result": {"available": {"type": "boolean"}, "label": {"type": "string"}}}},
+      {"id": "check", "if": "shaped.available",
+        "then": [{"id": "found", "task": {"create": {"assignee": "owner",
+          "title": "shaped.label", "category": "stock", "data": {}}}}],
+        "else": []}
+    ]}}],
+    "else": []}]
+}
+```
+
+Per element: one tool call, one transform run, one condition, at most one task. `event.payload.items`
+is optional on a note, so the loop sits under `is_set(...)`. `catalogue`
+and `stock` stand for a real server and tool the persona is granted; never invent one.

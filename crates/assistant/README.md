@@ -161,7 +161,7 @@ French, the zone, the next occurrence, the catch-up policy and the last run.
 
 The clock supplies no business data. `now` refers to the scheduled instant, not the time of
 catch-up. A step can fetch data through an approved MCP tool. See the
-[clock trigger](assets/skills/workflow-authoring/SKILL.md#schedule-one-run) for the format.
+[clock trigger](assets/skills/workflow-triggers/SKILL.md#schedule-one-run) for the format.
 
 To start a workflow when you finish a task, ask the Coordinator to bind it to that task's
 current revision. After approval, use **Terminer** or move the task from **À faire** to **Fait**.
@@ -204,9 +204,10 @@ the task unchanged. A `todo` task the owner or another persona's workflow create
 reach; a `waiting` task may be
 closed by any workflow that finds it, and by the owner by hand (done, cancelled or back to do,
 nothing else while it waits). A refused lookup or transition writes nothing in its step; what
-earlier steps committed stays. A loop body accepts only `task` steps, so `find_tasks` cannot appear there.
-See the [task-step example](assets/skills/workflow-authoring/SKILL.md#close-the-task-a-receipt-answers)
-and the [wait example](assets/skills/workflow-authoring/SKILL.md#open-a-wait-in-one-run-close-it-in-another).
+earlier steps committed stays. A loop body accepts `task`, `if`, `transform`, `decide`, `ask` and MCP `tool` steps (and those
+kinds in their branches); `output`, `find_tasks`, `agent` and a nested loop are refused there.
+See the [task-step example](assets/skills/workflow-tasks/SKILL.md#close-the-task-a-receipt-answers)
+and the [wait example](assets/skills/workflow-tasks/SKILL.md#open-a-wait-in-one-run-close-it-in-another).
 
 An MCP `tool` step calls an exact server and tool through the workflow persona's running service,
 without a model turn. The activation card lists the requested calls. At execution, the workflow
@@ -215,7 +216,7 @@ must allow the call. A rule that asks for confirmation cannot authorize an unatt
 Only declared scalar fields of the structured response are available to later steps. A server
 can act even if its response is unusable. If the outcome is uncertain, the engine stops the run
 and opens an incident rather than sending the call again. See the
-[MCP step contract](assets/skills/workflow-authoring/SKILL.md#call-an-mcp-tool).
+[MCP step contract](assets/skills/workflow-steps/SKILL.md#call-an-mcp-tool).
 
 An approved `decide` step asks a configured System One model a fixed question and follows one of
 its declared branches, including `unsure`. The workflow selects which scalar data expressions
@@ -223,7 +224,7 @@ to send; it does not send the entire event or a persona conversation. `unsure` i
 not a locally applied confidence threshold. The run can show the recorded branch and available
 token counts. Price and actual cost are not calculated; unavailable token counts remain unknown.
 An interrupted call before checkpointing can be repeated and billed again. See the
-[decision example](assets/skills/workflow-authoring/SKILL.md#make-a-bounded-decision).
+[decision example](assets/skills/workflow-steps/SKILL.md#make-a-bounded-decision).
 
 An `agent` step asks the workflow's own persona for one bounded text answer. It uses that
 persona's role and model, but no tools, remembered facts or existing conversation. The model
@@ -231,7 +232,7 @@ receives the approved goal and the values selected by the step's argument expres
 chat appears in the persona's history. The answer is saved as `<step_id>.answer` in the run.
 If interrupted before that save, the turn may be repeated and billed again. A saved answer is
 reused on restart. The output token limit is not a cap on total cost. See the
-[persona step example](assets/skills/workflow-authoring/SKILL.md#ask-the-workflows-persona-for-one-answer).
+[persona step example](assets/skills/workflow-steps/SKILL.md#ask-the-workflows-persona-for-one-answer).
 
 The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_draft`) may be
 granted to the Coordinator alone, and no built-in definition grants it. `persona_draft`, guided by
@@ -555,8 +556,9 @@ token, its provider keys).
 
 Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
 at each start and validated for that exact content (`assistant` records the validation in
-`data/withnav.db`; revoking it keeps it revoked): the Coordinator's `workflow-authoring` and
-`persona-authoring`, and `python` for every persona granted `bash` (written or removed when the
+`data/withnav.db`; revoking it keeps it revoked): the Coordinator's `workflow-authoring`,
+`workflow-tasks`, `workflow-triggers`, `workflow-steps` and `persona-authoring`, and `python`
+for every persona granted `bash` (written or removed when the
 owner saves its definition). Granting `bash` does not grant `skill`: the persona lists and loads
 `python` only when its definition also grants `skill` (Agentic).
 Each persona's skill discovery reads only `config/personas/<persona>/` and its root: the start is

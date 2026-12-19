@@ -3,7 +3,7 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Pill } from "../ui"
-import { EngineError, activatable, agentAsks, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { EngineError, activatable, agentAsks, allSteps, askSteps, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, mcpRight, rightsCheck, shown, subscribesToInvoices, taskWaits, transformAsks, type AgentAsk, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { PersonaMark } from "./workflow-canvas"
 import { taskHref } from "./task-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
@@ -177,14 +177,7 @@ function DecisionRequest({ card }: { card: EngineCard }) {
   const hasDecision = (() => {
     try {
       const root: unknown = JSON.parse(card.change!.definition)
-      const scan = (items: unknown): boolean => Array.isArray(items) && items.some((item) => {
-        if (!item || typeof item !== "object" || Array.isArray(item)) return false
-        const step = item as Record<string, unknown>
-        const decide = step.decide && typeof step.decide === "object" ? step.decide as Record<string, unknown> : undefined
-        const answers = decide?.answers && typeof decide.answers === "object" ? Object.values(decide.answers) : []
-        return "decide" in step || scan(step.then) || scan(step.else) || answers.some(scan)
-      })
-      return !!root && typeof root === "object" && scan((root as Record<string, unknown>).steps)
+      return isObject(root) && allSteps(root.steps).some((item) => isObject(item) && "decide" in item)
     } catch { return false }
   })()
   if (!hasDecision) return null
@@ -267,26 +260,82 @@ function CronRequest({ card }: { card: EngineCard }) {
 /** What a start on the owner's completion of one task does and does not do; shown before activation and on the workflow. */
 export const OWNER_DONE_LIMITS = "Une seule exécution, quand vous faites passer cette tâche de « À faire » à « Fait », par le bouton Terminer ou en déplaçant sa carte, depuis cette révision. Toute modification de la tâche avant cela rend la règle caduque, et la rouvrir ne la réarme pas. Si le workflow est désactivé ou son persona en pause au moment où vous la terminez, l’occasion est perdue : elle n’est pas rattrapée. Il n’y a pas de commande pour annuler cette attente. Ce déclencheur ne transmet pas le contenu de la tâche et ne donne aucun droit de la lire."
 
-export const LOOP_LIMITS = "Une seule boucle par workflow, avec un corps exécuté séquentiellement. Le nombre d’itérations ne dépasse jamais la limite indiquée. Après la boucle, les résultats du corps sont disponibles sous forme de listes ordonnées. Chaque étape de création de tâche dans le corps crée une tâche pour chaque élément parcouru."
+export const LOOP_LIMITS = "Une seule boucle par workflow, avec un corps exécuté une fois par élément, dans l’ordre, et au plus le maximum indiqué. Après la boucle, les résultats des étapes directes du corps sont disponibles sous forme de listes ordonnées."
+
+type LoopKind = "task.create" | "task.find" | "task.update" | "if" | "transform" | "decide" | "ask" | "tool"
+const LOOP_KIND_ORDER: LoopKind[] = ["tool", "decide", "ask", "transform", "if", "task.create", "task.find", "task.update"]
+const LOOP_KIND_TEXT: Record<LoopKind, { actions: [string, string]; totals: [string, string] }> = {
+  "task.create": { actions: ["1 tâche créée", "tâches créées"], totals: ["1 tâche créée", "tâches créées"] },
+  "task.find": { actions: ["1 recherche de tâche", "recherches de tâche"], totals: ["1 recherche de tâche", "recherches de tâche"] },
+  "task.update": { actions: ["1 mise à jour de tâche", "mises à jour de tâche"], totals: ["1 mise à jour de tâche", "mises à jour de tâche"] },
+  "if": { actions: ["1 condition", "conditions"], totals: ["1 condition", "conditions"] },
+  transform: { actions: ["1 transformation de données", "transformations de données"], totals: ["1 transformation de données", "transformations de données"] },
+  decide: { actions: ["1 décision par modèle (facturable)", "décisions par modèle (facturables)"], totals: ["1 décision", "décisions"] },
+  ask: {
+    actions: [
+      "1 question pour vous (le corps attend votre réponse : une carte par élément, dans l’ordre)",
+      "questions pour vous (le corps attend votre réponse sur une carte à chaque fois, dans l’ordre)",
+    ],
+    totals: ["1 question", "questions"],
+  },
+  tool: { actions: ["1 appel d’outil MCP (action externe)", "appels d’outil MCP (actions externes)"], totals: ["1 appel d’outil", "appels d’outil"] },
+}
+
+function loopStepKind(step: unknown): LoopKind | undefined {
+  if (!isObject(step)) return undefined
+  if ("tool" in step) return "tool"
+  if ("decide" in step) return "decide"
+  if ("ask" in step) return "ask"
+  if ("transform" in step) return "transform"
+  if ("if" in step) return "if"
+  const task = isObject(step.task) ? step.task : undefined
+  if (!task) return undefined
+  if ("create" in task) return "task.create"
+  if ("find" in task) return "task.find"
+  if ("update" in task) return "task.update"
+  return undefined
+}
+
+const joinFr = (items: string[]) =>
+  items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} et ${items[items.length - 1]}`
+
+/** The loop's limits and, built from its body's steps at any depth, what each kind repeats per element. */
+export function loopLimits(body: unknown, max: unknown): string {
+  const counts = new Map<LoopKind, number>()
+  for (const step of allSteps(body)) {
+    const kind = loopStepKind(step)
+    if (kind) counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  const kinds = LOOP_KIND_ORDER.filter((kind) => counts.has(kind))
+  const limit = typeof max === "number" && Number.isSafeInteger(max) && max > 0 ? max : undefined
+  const per = kinds.map((kind) => {
+    const count = counts.get(kind)!
+    const [one, many] = LOOP_KIND_TEXT[kind].actions
+    return count === 1 ? one : `${count} ${many}`
+  })
+  const totals = kinds.map((kind) => {
+    const total = counts.get(kind)! * (limit ?? 1)
+    const [one, many] = LOOP_KIND_TEXT[kind].totals
+    return total === 1 ? one : `${total} ${many}`
+  })
+  const perSentence = per.length > 0 ? `Par élément : ${per.join(", ")}.` : ""
+  const maxSentence = limit !== undefined && totals.length > 0
+    ? `Au plus ${limit} ${limit === 1 ? "élément" : "éléments"}, donc au plus ${joinFr(totals)}.`
+    : ""
+  return [LOOP_LIMITS, perSentence, maxSentence].filter(Boolean).join(" ")
+}
 
 function LoopRequest({ card }: { card: EngineCard }) {
   if (!card.change) return null
   let definition: unknown
   try { definition = JSON.parse(card.change.definition) } catch { return null }
-  if (!definition || typeof definition !== "object") return null
+  if (!isObject(definition)) return null
   const loops: { id: string; loop: Record<string, unknown> }[] = []
-  const visit = (block: unknown) => {
-    if (!Array.isArray(block)) return
-    for (const raw of block) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue
-      const step = raw as Record<string, unknown>
-      if (step.loop && typeof step.loop === "object" && !Array.isArray(step.loop)) loops.push({ id: String(step.id ?? ""), loop: step.loop as Record<string, unknown> })
-      visit(step.then); visit(step.else)
-      const loop = step.loop && typeof step.loop === "object" ? step.loop as Record<string, unknown> : undefined
-      if (loop) visit(loop.do)
-    }
+  for (const raw of allSteps(definition.steps)) {
+    if (!isObject(raw)) continue
+    const loop = raw.loop
+    if (isObject(loop)) loops.push({ id: String(raw.id ?? ""), loop })
   }
-  visit((definition as Record<string, unknown>).steps)
   if (!loops.length) return null
   if (loops.length !== 1) return <p data-loop-check="unreadable" className="m-0 text-meta text-destructive">Boucle illisible : cette page ne peut pas vérifier les limites de chaque boucle, ni activer cette carte.</p>
   const { id, loop } = loops[0]
@@ -303,7 +352,7 @@ function LoopRequest({ card }: { card: EngineCard }) {
       <dt className="text-muted-foreground">Élément courant</dt><dd className="m-0"><code className="font-mono">{loop.as}</code></dd>
       <dt className="text-muted-foreground">Corps</dt><dd className="m-0">{body.length} {body.length === 1 ? "étape" : "étapes"}</dd>
     </dl>
-    <p className="m-0 text-meta text-muted-foreground">{LOOP_LIMITS}</p>
+    <p className="m-0 text-meta text-muted-foreground">{loopLimits(body, loop.max)}</p>
   </section>
 }
 
@@ -385,6 +434,34 @@ function WaitsRequest({ card }: { card: EngineCard }) {
   )
 }
 
+/** What a workflow's `ask` steps wait for and how answers resume the run. */
+export const ASK_STEPS_LIMITS = "Quand l’exécution arrive à une étape « demander », elle s’arrête et attend votre réponse sur une carte dans Aujourd’hui ou dans la conversation du workflow : une seule carte en attente à la fois. Choisir une option reprend l’exécution dans la branche de cette option ; refuser ou laisser la carte expirer la reprend dans la branche de refus. Dans une boucle, chaque élément pose sa question l’un après l’autre, dans l’ordre."
+
+function AskStepsRequest({ card }: { card: EngineCard }) {
+  if (!card.change) return null
+  const read = askSteps(card.change.definition)
+  if (read?.asks.length === 0) return null
+  if (!read) {
+    return <p role="alert" data-ask-steps-check="unreadable" className="m-0 text-meta text-destructive">Étape « demander » illisible : cette page ne peut pas montrer sa question, ses options ou ce qui suit votre réponse. Cette carte ne peut pas être activée.</p>
+  }
+  return (
+    <section data-section="card-ask-steps" aria-label="Questions posées au propriétaire" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+      <p className="m-0 font-medium">Questions posées au propriétaire</p>
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {read.asks.map((ask) => <li key={ask.step} data-ask-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0">
+          <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
+            <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono [overflow-wrap:anywhere]">{ask.step}</dd>
+            <dt className="text-muted-foreground">Contexte</dt><dd className="m-0"><code className="font-mono [overflow-wrap:anywhere]">{ask.context}</code></dd>
+            <dt className="text-muted-foreground">Options</dt><dd className="m-0">{ask.options.join(" · ")}</dd>
+            <dt className="text-muted-foreground">Carte</dt><dd className="m-0">{ask.urgent ? "urgente pendant les heures calmes" : "ordinaire"}</dd>
+          </dl>
+        </li>)}
+      </ul>
+      <p className="m-0 text-meta text-muted-foreground">{ASK_STEPS_LIMITS}</p>
+    </section>
+  )
+}
+
 /** The MCP calls a change card asks for, or why the page cannot approve its rights. */
 function ToolRequest({ card }: { card: EngineCard }) {
   if (!card.change?.rights_delta) return null
@@ -442,6 +519,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
            <AgentRequest card={card} />
            <TransformRequest card={card} />
           <WaitsRequest card={card} />
+          <AskStepsRequest card={card} />
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
           <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
         </>

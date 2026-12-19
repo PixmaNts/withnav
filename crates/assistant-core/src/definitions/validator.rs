@@ -33,6 +33,12 @@ pub struct Tool<'a> {
     pub input_schema: Option<&'a Value>,
 }
 
+/// Step kinds refused anywhere inside a loop body: an output is written once per run, a
+/// `find_tasks` result is route-scoped, an `agent` turn can outlive the run's claim, and a run's
+/// position carries a single iteration number so a loop inside a loop has no place to record its
+/// own. A kind is admitted by removing its entry here.
+const REFUSED_IN_LOOP_BODY: [&str; 4] = ["output", "find_tasks", "agent", "loop"];
+
 /// The step executors this validator can check completely; a caller may support fewer.
 const CHECKED_EXECUTORS: [&str; 10] = [
     "output",
@@ -269,6 +275,7 @@ pub fn validate_deciding_on(
         context,
         checker: &checker,
         scope: &initial_scope,
+        in_loop_body: false,
     };
     walk(
         &document["steps"],
@@ -352,6 +359,8 @@ struct Walker<'a> {
     context: &'a Context<'a>,
     checker: &'a N0Checker,
     scope: &'a scope::Scope,
+    /// True while walking a loop body at any depth, including branches inside it.
+    in_loop_body: bool,
 }
 
 /// The outputs written before a step, by name: `true` when every route to it wrote the output,
@@ -444,9 +453,22 @@ fn walk(
             context,
             checker: outer.checker,
             scope: &visible,
+            in_loop_body: outer.in_loop_body,
         };
         let location = ptr(path, &index.to_string());
         let id = step["id"].as_str().unwrap_or_default();
+        if outer.in_loop_body
+            && let Some(kind) = REFUSED_IN_LOOP_BODY
+                .iter()
+                .find(|kind| step.get(**kind).is_some())
+        {
+            errors.push(diag(
+                "loop_body_step",
+                &location,
+                Some(id),
+                &format!("step kind `{kind}` is not allowed in a loop body"),
+            ));
+        }
         for kind in CHECKED_EXECUTORS {
             if step.get(kind).is_some() && !context.supported_kinds.contains(&kind) {
                 errors.push(diag(
@@ -608,6 +630,7 @@ fn walk(
                 context,
                 checker: outer.checker,
                 scope: &body_scope,
+                in_loop_body: true,
             };
             walk(
                 &loop_def["do"],
@@ -771,6 +794,7 @@ fn walk(
                     context,
                     checker: outer.checker,
                     scope: &branch_scope,
+                    in_loop_body: outer.in_loop_body,
                 };
                 let base = if key == "decide" {
                     ptr(&node_path, "answers")
@@ -821,6 +845,7 @@ fn walk(
                     context,
                     checker: outer.checker,
                     scope: &arm_scope,
+                    in_loop_body: outer.in_loop_body,
                 };
                 let mut arm = writes.clone();
                 walk(

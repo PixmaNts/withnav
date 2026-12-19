@@ -1204,9 +1204,9 @@ async fn a_wait_closed_by_the_owner_is_not_found_by_a_closing_run() {
     assert_eq!(task_key_rows(&engine, &id), "");
 }
 
-// The authoring skill documents these two definitions under "Open a wait in one run, close it in
-// another"; the JSON here and the two blocks in
-// crates/assistant/assets/skills/workflow-authoring/SKILL.md must be changed together.
+// The workflow-tasks skill documents these two definitions under "Open a wait in one run, close
+// it in another"; the JSON here and the two blocks in
+// crates/assistant/assets/skills/workflow-tasks/SKILL.md must be changed together.
 // When the opening note creates the wait and the closing note repeats its reference
 // Then both runs succeed and the waiting task ends done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

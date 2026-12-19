@@ -623,7 +623,7 @@ describe("Workflow task waits", () => {
 })
 
 describe("Automatic task reporting", () => {
-  it("offers launch on a workflow-created todo task and still not for required rights or a mission task", async () => {
+  it("offers launch on a workflow-created todo task and a reopened mission task, never for required rights", async () => {
     const tasks = host()
     tasks.push(t("wf-start", { title: "Tâche de workflow", assignee: { kind: "persona", id: "budget" }, creator: { kind: "workflow", id: "budget" } }),
       t("detail-rights", { title: "Tâche avec droits", assignee: { kind: "persona", id: "budget" }, required_rights: ["send_mail"] }),
@@ -637,7 +637,25 @@ describe("Automatic task reporting", () => {
     expect(screen.queryByRole("button", { name: "Lancer" })).toBeNull()
     await go("taches/detail-mission")
     expect(await screen.findByRole("heading", { level: 1, name: "Tâche de mission" })).toBeTruthy()
-    expect(screen.queryByRole("button", { name: "Lancer" })).toBeNull()
+    expect(await screen.findByRole("button", { name: "Lancer" })).toBeTruthy()
+  })
+
+  it("allows manual reruns and treats workflow mission_id as data", async () => {
+    const tasks = host()
+    for (const kind of ["owner", "workflow"] as const) {
+      tasks.push(t(`rerun-${kind}`, {
+        title: `Rerun ${kind}`,
+        category: kind === "owner" ? "mission" : "test",
+        creator: { kind, id: kind === "owner" ? null : "budget" },
+        assignee: { kind: "persona", id: "budget" },
+        data: { mission_id: "rent" },
+      }))
+    }
+    await open("taches")
+    for (const kind of ["owner", "workflow"]) {
+      await go(`taches/rerun-${kind}`)
+      expect(await screen.findByRole("button", { name: "Lancer" })).toBeTruthy()
+    }
   })
 
   it.each([

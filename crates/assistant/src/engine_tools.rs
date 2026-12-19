@@ -165,7 +165,7 @@ impl Kind {
                 })),
             ),
             Self::TaskCreate => (
-                "Create one task on the owner's board, in state todo, recorded as created by you. Use it only when the owner asks for a task. The result is the created task; say it was created only when the result shows it. A task assigned to a persona whose automatic tasks the owner switched on is started by the board soon after, in a model turn the owner does not watch: say so when you create one. For a weekday or a relative date, read today's date with tasks_read first.",
+                "Create one task on the owner's board, in state todo, recorded as created by you. Use it only when the owner asks for a task. The result is the created task; say it was created only when the result shows it. A task assigned to a persona whose automatic tasks the owner switched on may be started by the board, without the owner, in a model turn he does not watch, as soon as that persona's limits allow (one running at a time, a few per hour by default): say so when you create one. For a weekday or a relative date, read today's date with tasks_read first.",
                 json!({
                     "type": "object",
                     "properties": {

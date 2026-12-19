@@ -79,13 +79,12 @@ export const waitingPairs = (t: EngineTask) => t.kind === "task" && t.state === 
 export const waitingPairsLine = (pairs: Record<string, string>) => Object.entries(pairs).map(([key, value]) => `${key} = ${value}`).join(", ")
 
 /** Whether a task is an ordinary task assigned to a persona.
- * The owner may launch it by hand whatever created it (owner, Coordinator or workflow), unless it requires rights
- * or is a mission's task. */
+ * The owner may launch it by hand whatever created it (owner, Coordinator, workflow, or a mission whose task was
+ * reopened: starting it again is a plain rerun on its title and description), unless it requires rights. */
 export const personaTask = (t: EngineTask) => t.kind === "task" && t.assignee.kind === "persona" && !!t.assignee.id
 export const startCandidate = (t: EngineTask, personas: string[]) => personaTask(t) && t.state === "todo"
   && personas.includes(t.assignee.id ?? "")
 export const canLaunch = (t: EngineTaskDetail, personas: string[]) => startCandidate(t, personas) && t.required_rights.length === 0
-  && !(t.data && typeof t.data === "object" && "mission_id" in t.data && typeof t.data.mission_id === "string")
 
 /** Who started a running turn, as the board card and task detail show it; absent for other tasks. */
 export const STARTED_BY_FR: Record<string, string> = {

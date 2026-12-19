@@ -644,6 +644,7 @@ mod modify;
 mod owner_done;
 mod tool;
 mod transform;
+mod waiting;
 mod webhook;
 
 // Given a workflow that creates an owner task, finds it by its own category, then closes it

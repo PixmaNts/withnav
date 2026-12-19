@@ -8,10 +8,25 @@ pub const MAX_TITLE: usize = 200;
 pub const MAX_DESCRIPTION: usize = 4000;
 pub const MAX_CATEGORY: usize = 64;
 
+/// The most keys a workflow task's `waiting_for` may name, the longest key, and the longest value
+/// a pair may hold, in characters.
+pub const MAX_WAITING_FOR_KEYS: usize = 8;
+pub const MAX_WAITING_FOR_KEY: usize = 40;
+pub const MAX_WAITING_FOR_VALUE: usize = 200;
+
 /// Whether `text`, trimmed, is a title, description or category of 1 to `max` characters.
 pub fn fits(text: &str, max: usize) -> bool {
     let text = text.trim();
     !text.is_empty() && text.chars().count() <= max
+}
+
+/// Whether `name` is a structured wait key: a lowercase letter, then lowercase letters, digits or
+/// underscores, at most [`MAX_WAITING_FOR_KEY`] characters.
+pub fn valid_waiting_for_key(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && name.len() <= MAX_WAITING_FOR_KEY
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

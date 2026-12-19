@@ -881,8 +881,9 @@ fn scalar(value: &schema::Type) -> bool {
     }
 }
 
-/// Check a `task.create` step the schema shaped: a text title, a bounded literal category, and a
-/// few named scalar fields projected from what the step can read, never a whole object.
+/// Check a `task.create` step the schema shaped: a text title, a bounded literal category, a
+/// few named scalar fields projected from what the step can read, never a whole object, and an
+/// optional structured wait naming its text expressions under bounded keys.
 fn task_create(
     walker: &Walker<'_>,
     create: &serde_json::Map<String, Value>,
@@ -968,6 +969,64 @@ fn task_create(
                 Some(id),
                 "a task field holds one projected value (text, number, truth value), never a whole object or list",
             )),
+        }
+    }
+    let waiting_path = ptr(path, "waiting_for");
+    if let Some(waiting_for) = create.get("waiting_for") {
+        let waiting = waiting_for.as_object().expect("schema checked");
+        if waiting.is_empty() || waiting.len() > crate::kanban::MAX_WAITING_FOR_KEYS {
+            errors.push(diag(
+                "task_waiting_for_count",
+                &waiting_path,
+                Some(id),
+                &format!(
+                    "a structured wait names 1 to {} keys",
+                    crate::kanban::MAX_WAITING_FOR_KEYS
+                ),
+            ));
+        }
+        for (name, expression) in waiting {
+            let field_path = ptr(&waiting_path, name);
+            if name == "kind" {
+                errors.push(diag(
+                    "reserved_task_waiting_for_name",
+                    &field_path,
+                    Some(id),
+                    "kind is reserved for the owner's manual wait",
+                ));
+            } else if !crate::kanban::valid_waiting_for_key(name) {
+                errors.push(diag(
+                    "invalid_task_waiting_for_name",
+                    &field_path,
+                    Some(id),
+                    "a wait key is a lowercase letter followed by lowercase letters, digits or _",
+                ));
+            }
+            let checked_value = checked(
+                walker,
+                &scope::Expression {
+                    text: expression.as_str().unwrap_or_default(),
+                    path: &field_path,
+                    step_id: id,
+                    kind: scope::ExpressionKind::Value,
+                },
+            );
+            let accepted = match checked_value {
+                Err(error) => {
+                    errors.push(error);
+                    continue;
+                }
+                Ok(Some(schema::Type::Str | schema::Type::Enum(_))) => true,
+                Ok(_) => false,
+            };
+            if !accepted {
+                errors.push(diag(
+                    "task_waiting_for_type",
+                    &field_path,
+                    Some(id),
+                    "a wait value is text: the expression must give a str, never None",
+                ));
+            }
         }
     }
 }

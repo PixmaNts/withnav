@@ -160,7 +160,8 @@
                     "assignee": { "type": "string", "minLength": 1 },
                     "title": { "type": "string", "minLength": 1 },
                     "category": { "type": "string", "minLength": 1 },
-                    "data": { "type": "object", "additionalProperties": { "type": "string" } }
+                    "data": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "waiting_for": { "type": "object", "additionalProperties": { "type": "string" } }
                   }
                 }
               }

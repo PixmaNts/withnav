@@ -27,7 +27,8 @@ use assistant_core::definitions::validator::{
     DEFAULT_TRANSFORM_CPU_MS, DEFAULT_TRANSFORM_MEMORY_BYTES, DEFAULT_TRANSFORM_OUTPUT_BYTES,
 };
 use assistant_core::kanban::{
-    Assignee, Creator, MAX_CATEGORY, MAX_TITLE, TaskKind, TaskState, fits, task::Task,
+    Assignee, Creator, MAX_CATEGORY, MAX_TITLE, MAX_WAITING_FOR_KEYS, MAX_WAITING_FOR_VALUE,
+    TaskKind, TaskState, fits, task::Task,
 };
 use assistant_core::n0::{eval, schema, syntax, value};
 use serde_json::{Map, Value, json};
@@ -431,13 +432,8 @@ impl StepDone {
 }
 
 /// What a step did, ready for its checkpoint; `None` when the step cannot run (an unsupported
-/// executor, an expression that fails, a title out of bounds).
-fn execute(
-    step: &Value,
-    reading: &Reading,
-    origin: &Origin<'_>,
-    iteration: i64,
-) -> Option<StepDone> {
+/// executor or an expression that fails).
+fn execute(step: &Value, reading: &Reading, origin: &Origin<'_>) -> Option<StepDone> {
     let env = reading.env();
     if let Some(writes) = step.get("output").and_then(Value::as_object) {
         let outputs = writes
@@ -471,7 +467,72 @@ fn execute(
     if step.pointer("/task/update").is_some() {
         return update_step(step.get("task")?, &env, origin.persona);
     }
-    let create = step.pointer("/task/create")?.as_object()?;
+    None
+}
+
+/// A `task.create` step: the task and the result to commit with it, or `None` when the step
+/// cannot run. A `waiting_for` value that is not usable text fails the step under its own stable
+/// code so the owner sees which rule stopped it.
+fn create_step(
+    step: &Value,
+    reading: &Reading,
+    origin: &Origin<'_>,
+    iteration: i64,
+) -> Result<Option<StepDone>, &'static str> {
+    let Some(create) = step.pointer("/task/create").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let env = reading.env();
+    let waiting_for = waiting_for(create, &env)?;
+    Ok(build_task(
+        step,
+        create,
+        &env,
+        origin,
+        iteration,
+        waiting_for,
+    ))
+}
+
+/// The evaluated structured wait of a create step: each named expression must give text, and
+/// after trimming the value must be 1 to [`MAX_WAITING_FOR_VALUE`] characters. Any other value
+/// fails the step under `task_waiting_for_invalid` before a task is written.
+fn waiting_for(
+    create: &Map<String, Value>,
+    env: &eval::Env,
+) -> Result<Option<Value>, &'static str> {
+    let Some(value) = create.get("waiting_for") else {
+        return Ok(None);
+    };
+    let object = value.as_object().ok_or("task_waiting_for_invalid")?;
+    if object.is_empty() || object.len() > MAX_WAITING_FOR_KEYS {
+        return Err("task_waiting_for_invalid");
+    }
+    let mut pairs = Map::new();
+    for (key, expression) in object {
+        let text = match evaluate(expression, env) {
+            Some(Value::String(text)) => text,
+            _ => return Err("task_waiting_for_invalid"),
+        };
+        let text = text.trim().to_owned();
+        if !fits(&text, MAX_WAITING_FOR_VALUE) {
+            return Err("task_waiting_for_invalid");
+        }
+        pairs.insert(key.clone(), Value::String(text));
+    }
+    Ok(Some(Value::Object(pairs)))
+}
+
+/// Build the task a `task.create` step commits: a `waiting` task when it names a structured wait,
+/// a `todo` task otherwise.
+fn build_task(
+    step: &Value,
+    create: &Map<String, Value>,
+    env: &eval::Env,
+    origin: &Origin<'_>,
+    iteration: i64,
+    waiting_for: Option<Value>,
+) -> Option<StepDone> {
     let assignee = match create.get("assignee")?.as_str()? {
         "owner" => Assignee::Owner,
         other => match other.strip_prefix("persona:") {
@@ -479,7 +540,7 @@ fn execute(
             _ => return None,
         },
     };
-    let title = match evaluate(create.get("title")?, &env)? {
+    let title = match evaluate(create.get("title")?, env)? {
         Value::String(title) if fits(&title, MAX_TITLE) => title.trim().to_owned(),
         _ => return None,
     };
@@ -491,16 +552,26 @@ fn execute(
         .get("data")?
         .as_object()?
         .iter()
-        .map(|(name, expression)| Some((name.clone(), evaluate(expression, &env)?)))
+        .map(|(name, expression)| Some((name.clone(), evaluate(expression, env)?)))
         .collect::<Option<Map<String, Value>>>()?;
-    // Outside text is a title or projected data computed from the triggering event; a literal,
-    // `now` or an earlier engine result is not outside text, whoever created the task is.
+    // Outside text is a title, projected data or waiting value computed from the triggering
+    // event; a literal, `now` or an earlier engine result is not outside text, whoever created
+    // the task is.
     let external_text = reads_event(create.get("title")?)
-        || create.get("data")?.as_object()?.values().any(reads_event);
+        || create.get("data")?.as_object()?.values().any(reads_event)
+        || create
+            .get("waiting_for")
+            .and_then(Value::as_object)
+            .is_some_and(|waiting| waiting.values().any(reads_event));
     let node = step.get("id")?.as_str()?;
     let task_id = format!("run:{}:{node}:{iteration}", origin.run_id);
     let creator = Creator::Workflow {
         linked_persona: origin.persona.to_owned(),
+    };
+    let state = if waiting_for.is_some() {
+        TaskState::Waiting
+    } else {
+        TaskState::Todo
     };
     let task = Task {
         id: task_id.clone(),
@@ -508,7 +579,7 @@ fn execute(
         description: format!("Créée par le workflow « {} ».", origin.workflow_id),
         kind: TaskKind::Task,
         category: category.trim().to_owned(),
-        state: TaskState::Todo,
+        state,
         assignee,
         creator: creator.clone(),
         parent: None,
@@ -519,7 +590,7 @@ fn execute(
         source_label: origin.label.clone(),
         result: None,
         evidence: vec![],
-        waiting_for: None,
+        waiting_for,
         block_reason: None,
         wake_reason: None,
         lock: None,
@@ -1338,6 +1409,28 @@ async fn drive(
                     .await;
                     }
                 }
+            } else if located.step.pointer("/task/create").is_some() {
+                match create_step(located.step, &reading, &origin, at.iteration) {
+                    Ok(done) => done,
+                    Err(code) => {
+                        tracing::warn!(
+                            run_id = token.run_id(),
+                            step = %at.next_node,
+                            code,
+                            "a create step's waiting_for is not usable text; nothing is created and the run fails there"
+                        );
+                        return finish_with_code(
+                            store,
+                            &token,
+                            &at,
+                            started,
+                            clock,
+                            code,
+                            json!({}),
+                        )
+                        .await;
+                    }
+                }
             } else {
                 match located.step.get("if") {
                     _ if answered.is_some() => answered
@@ -1361,7 +1454,7 @@ async fn drive(
                             None
                         }
                     },
-                    None => execute(located.step, &reading, &origin, at.iteration),
+                    None => execute(located.step, &reading, &origin),
                 }
             };
         }

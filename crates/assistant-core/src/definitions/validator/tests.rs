@@ -437,6 +437,120 @@ fn task_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<
     ctx
 }
 
+fn waiting_task_step(waiting_for: &str) -> String {
+    format!(
+        r#"[{{"id":"invoice_task","task":{{"create":{{"assignee":"owner","title":"event.payload.reference","category":"factures","data":{{}},"waiting_for":{waiting_for}}}}}}}]"#
+    )
+}
+
+// Given a workflow creating an owner task with a structured wait
+// When each waiting_for value is a text expression over the event or a literal
+// Then it validates
+#[test]
+fn a_task_step_creates_a_waiting_task_with_text_expressions() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = task_context(&schemas);
+    let good = document(
+        &waiting_task_step(r#"{"reference":"event.payload.reference","sent":"'2026-12-01'"}"#),
+        "{}",
+        r#"[{"event":"invoice.received@1"}]"#,
+    );
+    assert_eq!(validate(&good, &ctx), vec![]);
+}
+
+// Given the same engine
+// When waiting_for is not an object, names no keys, names more than eight keys, has a key that
+//   breaks the name rule, names the reserved key kind, or matches on a value that is not text or
+//   may be None
+// Then each is refused at its path
+#[test]
+fn a_task_step_waiting_for_outside_its_rules_is_refused_at_its_path() {
+    let schema = invoice_schema();
+    let schemas = [("invoice.received@1", &schema)];
+    let ctx = task_context(&schemas);
+    let subscribed = r#"[{"event":"invoice.received@1"}]"#;
+    let many: String = format!(
+        "{{{}}}",
+        (0..9)
+            .map(|n| format!(r#""k{n}":"event.payload.reference""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    for (waiting_for, code, path) in [
+        ("[]", "schema", "/steps/0"),
+        (r#"{"reference":1}"#, "schema", "/steps/0"),
+        (
+            "{}",
+            "task_waiting_for_count",
+            "/steps/0/task/create/waiting_for",
+        ),
+        (
+            many.as_str(),
+            "task_waiting_for_count",
+            "/steps/0/task/create/waiting_for",
+        ),
+        (
+            r#"{"Bad-Name":"event.payload.reference"}"#,
+            "invalid_task_waiting_for_name",
+            "/steps/0/task/create/waiting_for/Bad-Name",
+        ),
+        (
+            r#"{"1ref":"event.payload.reference"}"#,
+            "invalid_task_waiting_for_name",
+            "/steps/0/task/create/waiting_for/1ref",
+        ),
+        (
+            r#"{"kind":"'receipt'"}"#,
+            "reserved_task_waiting_for_name",
+            "/steps/0/task/create/waiting_for/kind",
+        ),
+        (
+            r#"{"reference":"1"}"#,
+            "task_waiting_for_type",
+            "/steps/0/task/create/waiting_for/reference",
+        ),
+    ] {
+        let errors = validate(
+            &document(&waiting_task_step(waiting_for), "{}", subscribed),
+            &ctx,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == code && e.path.starts_with(path)),
+            "{waiting_for}: {code} {path}: {errors:?}"
+        );
+        if code != "schema" {
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.code == code && e.step_id.as_deref() == Some("invoice_task")),
+                "{errors:?}"
+            );
+        }
+    }
+    let optional = serde_json::json!({
+        "type": "object",
+        "properties": {"reference": {"type": "string"}}
+    });
+    let schemas = [("invoice.received@1", &optional)];
+    let ctx = task_context(&schemas);
+    let errors = validate(
+        &document(
+            &waiting_task_step(r#"{"reference":"event.payload.reference"}"#),
+            "{}",
+            subscribed,
+        ),
+        &ctx,
+    );
+    assert!(
+        errors.iter().any(|e| e.code == "task_waiting_for_type"
+            && e.path == "/steps/0/task/create/waiting_for/reference"),
+        "{errors:?}"
+    );
+}
+
 // Given an engine that runs `task` steps and an approved kind with a payload schema
 // When a workflow creates an owner task titled from the event, with projected scalar fields
 // Then it validates; a task step is refused where the engine does not run it

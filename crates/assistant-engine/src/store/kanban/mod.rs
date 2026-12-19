@@ -32,7 +32,6 @@ pub(super) fn insert_incident(
 mod records;
 pub(super) use records::{check_task, insert_task};
 mod delegation;
-mod waiting;
 pub(in crate::store) use delegation::start_locked;
 pub(crate) use delegation::{DelegationClose, OWNER_TASK_LOCK};
 
@@ -142,6 +141,19 @@ impl Store {
             if let Some(category) = find.category {
                 sql.push_str(" AND category=?");
                 values.push(category);
+            }
+            if !find.waiting_for.is_empty() {
+                // A find by what it waits for selects waiting tasks only; every named pair must be
+                // one of the task's indexed rows, matched exactly. Pairs are bound parameters and
+                // apply before the limit.
+                sql.push_str(" AND state='waiting'");
+                for (key, value) in find.waiting_for {
+                    sql.push_str(
+                        " AND EXISTS(SELECT 1 FROM waiting_task_key k WHERE k.task_id=task.id AND k.key=? AND k.value=?)",
+                    );
+                    values.push(key);
+                    values.push(value);
+                }
             }
             sql.push_str(&format!(" ORDER BY id LIMIT {MAX_FIND}"));
             tx.prepare(&sql)?

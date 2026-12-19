@@ -483,7 +483,7 @@ fn create_step(
         return Ok(None);
     };
     let env = reading.env();
-    let waiting_for = waiting_for(create, &env)?;
+    let waiting_for = waiting_for(create, &env)?.map(Value::Object);
     Ok(build_task(
         step,
         create,
@@ -494,14 +494,14 @@ fn create_step(
     ))
 }
 
-/// The evaluated structured wait of a create step: each named expression must give text, and
-/// after trimming the value must be 1 to [`MAX_WAITING_FOR_VALUE`] characters. Any other value
-/// fails the step under `task_waiting_for_invalid` before a task is written.
+/// The evaluated structured wait of a create or find step: each named expression must give text,
+/// and after trimming the value must be 1 to [`MAX_WAITING_FOR_VALUE`] characters. Any other
+/// value fails the step under `task_waiting_for_invalid` before a task is written or read.
 fn waiting_for(
-    create: &Map<String, Value>,
+    step: &Map<String, Value>,
     env: &eval::Env,
-) -> Result<Option<Value>, &'static str> {
-    let Some(value) = create.get("waiting_for") else {
+) -> Result<Option<Map<String, Value>>, &'static str> {
+    let Some(value) = step.get("waiting_for") else {
         return Ok(None);
     };
     let object = value.as_object().ok_or("task_waiting_for_invalid")?;
@@ -520,7 +520,7 @@ fn waiting_for(
         }
         pairs.insert(key.clone(), Value::String(text));
     }
-    Ok(Some(Value::Object(pairs)))
+    Ok(Some(pairs))
 }
 
 /// Build the task a `task.create` step commits: a `waiting` task when it names a structured wait,
@@ -618,17 +618,33 @@ fn build_task(
 /// The largest result a task step records on the task it updates.
 const MAX_TASK_RESULT: usize = 4000;
 
+/// Why a find step cannot be answered. A waiting pair that is not usable text has its own stable
+/// code; any other unusable field ends the run as a plain failure.
+enum FindFailure {
+    WaitingForInvalid,
+    Unusable(String),
+}
+
 /// The ids a find step's literal fields select, in id order. A field that is not text, or a state
 /// the domain does not have, makes the step unusable rather than empty: a typo must not read as
 /// "no such task".
-fn find_step(store: &Store, find: &Value, env: &eval::Env) -> Result<Vec<(String, u64)>, String> {
+fn find_step(
+    store: &Store,
+    find: &Value,
+    env: &eval::Env,
+) -> Result<Vec<(String, u64)>, FindFailure> {
+    let find_object = find
+        .as_object()
+        .ok_or_else(|| FindFailure::Unusable("a find step is not an object".into()))?;
     let literal = |name: &str| match find.get(name) {
         None => Ok(None),
         Some(expression) => match evaluate(expression, env) {
             Some(Value::String(text)) if !text.trim().is_empty() => {
                 Ok(Some(text.trim().to_owned()))
             }
-            _ => Err(format!("the {name} a find step names is not text")),
+            _ => Err(FindFailure::Unusable(format!(
+                "the {name} a find step names is not text"
+            ))),
         },
     };
     let state = literal("state")?;
@@ -636,15 +652,29 @@ fn find_step(store: &Store, find: &Value, env: &eval::Env) -> Result<Vec<(String
         .as_deref()
         .is_some_and(|state| TaskState::from_name(state).is_none())
     {
-        return Err("a find step names a state the domain does not have".into());
+        return Err(FindFailure::Unusable(
+            "a find step names a state the domain does not have".into(),
+        ));
     }
+    let waiting_for = waiting_for(find_object, env)
+        .map_err(|_| FindFailure::WaitingForInvalid)?
+        .map(|pairs| {
+            pairs
+                .into_iter()
+                .map(|(key, value)| (key, value.as_str().unwrap_or_default().to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
     store
         .find_task_ids(TaskFind {
             state,
             assignee: literal("assignee")?,
             category: literal("category")?,
+            waiting_for,
         })
-        .map_err(|error| format!("a find step could not read tasks: {error}"))
+        .map_err(|error| {
+            FindFailure::Unusable(format!("a find step could not read tasks: {error}"))
+        })
 }
 
 /// A step that moves an existing task: the target id and state are expressions over what the
@@ -1354,7 +1384,25 @@ async fn drive(
             } else if let Some(find) = located.step.pointer("/task/find") {
                 let ids = match find_step(store, find, &reading.env()) {
                     Ok(ids) => ids,
-                    Err(reason) => {
+                    Err(FindFailure::WaitingForInvalid) => {
+                        tracing::warn!(
+                            run_id = token.run_id(),
+                            step = %at.next_node,
+                            code = "task_waiting_for_invalid",
+                            "a find step's waiting_for is not usable text; nothing is read or chosen and the run fails there"
+                        );
+                        return finish_with_code(
+                            store,
+                            &token,
+                            &at,
+                            started,
+                            clock,
+                            "task_waiting_for_invalid",
+                            json!({}),
+                        )
+                        .await;
+                    }
+                    Err(FindFailure::Unusable(reason)) => {
                         tracing::warn!(
                             run_id = token.run_id(),
                             step = %at.next_node,

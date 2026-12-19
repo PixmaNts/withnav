@@ -1327,6 +1327,74 @@ fn a_task_step_finds_one_task_by_literal_fields_or_is_refused() {
     }
 }
 
+// Given an engine that runs task steps
+// When a find names only a structured wait, with the literal state waiting, or with a category
+// Then each validates
+#[test]
+fn a_task_step_finds_by_structured_waiting_for() {
+    let ctx = task_context(&[]);
+    for fields in [
+        r#""waiting_for":{"reference":"'F-1'"}"#,
+        r#""waiting_for":{"reference":"'F-1'"},"state":"'waiting'""#,
+        r#""waiting_for":{"reference":"'F-1'"},"category":"'factures'""#,
+    ] {
+        assert_eq!(
+            validate(&document(&find_step(fields), "{}", "[]"), &ctx),
+            vec![],
+            "{fields}"
+        );
+    }
+}
+
+// Given the same engine
+// When a find's waiting_for has no keys, a bad key, the reserved key kind, a non-text value, or
+//   names a state other than the literal waiting
+// Then each is refused at its path
+#[test]
+fn a_task_step_find_waiting_for_outside_its_rules_is_refused_at_its_path() {
+    let ctx = task_context(&[]);
+    for (fields, code, path) in [
+        (
+            r#""waiting_for":{}"#,
+            "task_waiting_for_count",
+            "/steps/0/task/find/waiting_for",
+        ),
+        (
+            r#""waiting_for":{"Bad-Name":"'F-1'"}"#,
+            "invalid_task_waiting_for_name",
+            "/steps/0/task/find/waiting_for/Bad-Name",
+        ),
+        (
+            r#""waiting_for":{"kind":"'owner'"}"#,
+            "reserved_task_waiting_for_name",
+            "/steps/0/task/find/waiting_for/kind",
+        ),
+        (
+            r#""waiting_for":{"reference":"1"}"#,
+            "task_waiting_for_type",
+            "/steps/0/task/find/waiting_for/reference",
+        ),
+        (
+            r#""waiting_for":{"reference":"'F-1'"},"state":"'todo'""#,
+            "task_find_state_waiting",
+            "/steps/0/task/find/state",
+        ),
+        (
+            r#""waiting_for":{"reference":"'F-1'"},"state":"'done'""#,
+            "task_find_state_waiting",
+            "/steps/0/task/find/state",
+        ),
+    ] {
+        let errors = validate(&document(&find_step(fields), "{}", "[]"), &ctx);
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == code && e.path == path && e.step_id.as_deref() == Some("found")),
+            "{fields}: {code} {path}: {errors:?}"
+        );
+    }
+}
+
 // Given the engine's approved demonstration invoice kind
 // When the workflow the authoring skill documents, which finds the waiting reconciliation task
 //   and closes it, is validated

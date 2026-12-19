@@ -971,69 +971,83 @@ fn task_create(
             )),
         }
     }
-    let waiting_path = ptr(path, "waiting_for");
     if let Some(waiting_for) = create.get("waiting_for") {
-        let waiting = waiting_for.as_object().expect("schema checked");
-        if waiting.is_empty() || waiting.len() > crate::kanban::MAX_WAITING_FOR_KEYS {
+        task_waiting_for(walker, waiting_for, &ptr(path, "waiting_for"), id, errors);
+    }
+}
+
+/// Check a structured wait object shared by `task.create` and `task.find`: its keys follow the
+/// wait name rule, `kind` is reserved for the owner's manual wait, and each value is a text
+/// expression, so the driver never has to guess what a non-text value meant.
+fn task_waiting_for(
+    walker: &Walker<'_>,
+    waiting_for: &Value,
+    path: &str,
+    id: &str,
+    errors: &mut Vec<shape::Diagnostic>,
+) {
+    let waiting = waiting_for.as_object().expect("schema checked");
+    if waiting.is_empty() || waiting.len() > crate::kanban::MAX_WAITING_FOR_KEYS {
+        errors.push(diag(
+            "task_waiting_for_count",
+            path,
+            Some(id),
+            &format!(
+                "a structured wait names 1 to {} keys",
+                crate::kanban::MAX_WAITING_FOR_KEYS
+            ),
+        ));
+    }
+    for (name, expression) in waiting {
+        let field_path = ptr(path, name);
+        if name == "kind" {
             errors.push(diag(
-                "task_waiting_for_count",
-                &waiting_path,
+                "reserved_task_waiting_for_name",
+                &field_path,
                 Some(id),
-                &format!(
-                    "a structured wait names 1 to {} keys",
-                    crate::kanban::MAX_WAITING_FOR_KEYS
-                ),
+                "kind is reserved for the owner's manual wait",
+            ));
+        } else if !crate::kanban::valid_waiting_for_key(name) {
+            errors.push(diag(
+                "invalid_task_waiting_for_name",
+                &field_path,
+                Some(id),
+                "a wait key is a lowercase letter followed by lowercase letters, digits or _",
             ));
         }
-        for (name, expression) in waiting {
-            let field_path = ptr(&waiting_path, name);
-            if name == "kind" {
-                errors.push(diag(
-                    "reserved_task_waiting_for_name",
-                    &field_path,
-                    Some(id),
-                    "kind is reserved for the owner's manual wait",
-                ));
-            } else if !crate::kanban::valid_waiting_for_key(name) {
-                errors.push(diag(
-                    "invalid_task_waiting_for_name",
-                    &field_path,
-                    Some(id),
-                    "a wait key is a lowercase letter followed by lowercase letters, digits or _",
-                ));
+        let checked_value = checked(
+            walker,
+            &scope::Expression {
+                text: expression.as_str().unwrap_or_default(),
+                path: &field_path,
+                step_id: id,
+                kind: scope::ExpressionKind::Value,
+            },
+        );
+        let accepted = match checked_value {
+            Err(error) => {
+                errors.push(error);
+                continue;
             }
-            let checked_value = checked(
-                walker,
-                &scope::Expression {
-                    text: expression.as_str().unwrap_or_default(),
-                    path: &field_path,
-                    step_id: id,
-                    kind: scope::ExpressionKind::Value,
-                },
-            );
-            let accepted = match checked_value {
-                Err(error) => {
-                    errors.push(error);
-                    continue;
-                }
-                Ok(Some(schema::Type::Str | schema::Type::Enum(_))) => true,
-                Ok(_) => false,
-            };
-            if !accepted {
-                errors.push(diag(
-                    "task_waiting_for_type",
-                    &field_path,
-                    Some(id),
-                    "a wait value is text: the expression must give a str, never None",
-                ));
-            }
+            Ok(Some(schema::Type::Str | schema::Type::Enum(_))) => true,
+            Ok(_) => false,
+        };
+        if !accepted {
+            errors.push(diag(
+                "task_waiting_for_type",
+                &field_path,
+                Some(id),
+                "a wait value is text: the expression must give a str, never None",
+            ));
         }
     }
 }
 
 /// Check a `task` step that looks one task up: each field it names is a text expression, so the
-/// driver never has to guess what a non-text value meant. The schema already refuses a find that
-/// names no field at all, because that would select the whole board.
+/// driver never has to guess what a non-text value meant, and a structured wait follows the same
+/// rules as on creation. A `waiting_for` find already selects waiting tasks, so `state` together
+/// with it may only be the literal `'waiting'`. The schema already refuses a find that names no
+/// field at all, because that would select the whole board.
 fn task_find(
     walker: &Walker<'_>,
     find: &serde_json::Map<String, Value>,
@@ -1041,7 +1055,23 @@ fn task_find(
     id: &str,
     errors: &mut Vec<shape::Diagnostic>,
 ) {
+    if let Some(waiting_for) = find.get("waiting_for") {
+        task_waiting_for(walker, waiting_for, &ptr(path, "waiting_for"), id, errors);
+        if let Some(state) = find.get("state")
+            && state.as_str().map(str::trim) != Some("'waiting'")
+        {
+            errors.push(diag(
+                "task_find_state_waiting",
+                &ptr(path, "state"),
+                Some(id),
+                "a find by waiting_for already selects waiting tasks: state may only be 'waiting'",
+            ));
+        }
+    }
     for (name, expression) in find {
+        if name == "waiting_for" {
+            continue;
+        }
         let field_path = ptr(path, name);
         let checked_value = checked(
             walker,

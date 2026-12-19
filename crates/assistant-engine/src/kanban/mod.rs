@@ -2,49 +2,6 @@
 
 use assistant_core::kanban::TaskState;
 
-/// A checked N0 match with decoded incoming fields; its internals cannot be forged.
-///
-/// ```compile_fail
-/// use assistant_engine::kanban::ValidatedMatch;
-/// let value = ValidatedMatch { expression: (), waiting_type: (), fields: () };
-/// ```
-#[derive(Clone, Debug)]
-pub struct ValidatedMatch {
-    expression: assistant_core::n0::syntax::Expr,
-    waiting_type: assistant_core::n0::schema::Type,
-    fields: assistant_core::n0::value::Value,
-}
-
-impl ValidatedMatch {
-    pub fn new(
-        expression: assistant_core::n0::syntax::Expr,
-        waiting_type: assistant_core::n0::schema::Type,
-        fields_type: assistant_core::n0::schema::Type,
-        fields: &serde_json::Value,
-    ) -> Result<Self, assistant_core::n0::diagnostics::Diagnostic> {
-        use assistant_core::n0::{check, value::Value};
-        let scope = check::Scope::new(std::collections::BTreeMap::from([
-            ("waiting_for".into(), waiting_type.clone()),
-            ("fields".into(), fields_type.clone()),
-        ]))?;
-        check::check_condition(&expression, &scope)?;
-        Ok(Self {
-            expression,
-            waiting_type,
-            fields: Value::from_json(fields, &fields_type)?,
-        })
-    }
-    pub(crate) fn parts(
-        &self,
-    ) -> (
-        &assistant_core::n0::syntax::Expr,
-        &assistant_core::n0::schema::Type,
-        &assistant_core::n0::value::Value,
-    ) {
-        (&self.expression, &self.waiting_type, &self.fields)
-    }
-}
-
 /// Only task-session interruption identity is specified here. Other incident
 /// identities require their own domain decisions.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -131,13 +88,17 @@ pub struct TaskStepUpdate {
     pub acting_persona: String,
 }
 
-/// What a definition's find step looks a task up by: the literal fields it names, each matched
-/// exactly. A query that names nothing is refused by the validator, never answered here.
+/// What a definition's find step looks a task up by: the literal fields it names and the waiting
+/// pairs it matches, each matched exactly. A query that names nothing is refused by the validator,
+/// never answered here.
 #[derive(Clone, Debug, Default)]
 pub struct TaskFind {
     pub state: Option<String>,
     pub assignee: Option<String>,
     pub category: Option<String>,
+    /// Named waiting pairs; when non-empty, only waiting tasks whose index holds every named pair
+    /// are selected.
+    pub waiting_for: Vec<(String, String)>,
 }
 
 /// Why a workflow step's task update wrote nothing. Each has a name the run log carries, so an

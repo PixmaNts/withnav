@@ -345,6 +345,242 @@ async fn task_revision_cas_serializes_updates_and_preserves_terminal_and_generat
     );
 }
 
+#[tokio::test]
+async fn a_find_by_waiting_for_matches_every_named_pair_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_writer(&dir.path().join("engine.db")).unwrap();
+    db.execute_batch(include_str!("../migrations/task.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/waiting_task.sql"))
+        .unwrap();
+    db.execute_batch(
+        r#"
+        INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence,ever_terminal,waiting_for) VALUES
+         ('t1','t','d','task','invoices','waiting','owner','owner','[]','[]',0,'{"reference":"F1"}'),
+         ('t2','t','d','task','invoices','waiting','owner','owner','[]','[]',0,'{"reference":"F2"}'),
+         ('t3','t','d','task','invoices','waiting','owner','owner','[]','[]',0,'{"reference":"F3"}'),
+         ('t4','t','d','task','other','waiting','owner','owner','[]','[]',0,'{"reference":"F1"}'),
+         ('t5','t','d','task','invoices','done','owner','owner','[]','[]',1,'{"reference":"F1"}'),
+         ('t6','t','d','task','invoices','waiting','owner','owner','[]','[]',0,'{"reference":"F1","supplier":"EDF"}'),
+         ('t7','t','d','task','invoices','waiting','owner','owner','[]','[]',0,'{"reference":"O''Brien"}');
+        INSERT INTO waiting_task_key(task_id,key,value) VALUES
+         ('t1','reference','F1'),('t1','amount','82'),
+         ('t2','reference','F2'),
+         ('t3','reference','F3'),
+         ('t4','reference','F1'),
+         ('t6','reference','F1'),('t6','supplier','EDF'),
+         ('t7','reference','O''Brien');
+        "#,
+    )
+    .unwrap();
+    let store = Store::start_writer(dir.path().join("engine.db"), db, 4).unwrap();
+    let query = |pairs: &[(&str, &str)], category: Option<&str>| TaskFind {
+        category: category.map(str::to_owned),
+        waiting_for: pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect(),
+        ..TaskFind::default()
+    };
+    let ids = |find: TaskFind| -> Vec<String> {
+        store
+            .find_task_ids(find)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    };
+    assert_eq!(ids(query(&[("reference", "F2")], None)), vec!["t2"]);
+    assert_eq!(ids(query(&[("reference", "F3")], None)), vec!["t3"]);
+    assert_eq!(
+        ids(query(&[("reference", "F1"), ("amount", "82")], None)),
+        vec!["t1"]
+    );
+    assert_eq!(
+        ids(query(&[("reference", "F1"), ("supplier", "EDF")], None)),
+        vec!["t6"]
+    );
+    assert_eq!(
+        ids(query(&[("reference", "F1")], None)),
+        vec!["t1", "t4", "t6"],
+        "a task holding the pair and another matches; the done task without index rows does not"
+    );
+    assert_eq!(
+        ids(query(&[("reference", "F1")], Some("invoices"))),
+        vec!["t1", "t6"],
+        "category and waiting_for combine"
+    );
+    assert_eq!(ids(query(&[("reference", "O'Brien")], None)), vec!["t7"]);
+    assert!(
+        ids(query(&[("reference", "O'Brien' OR 1=1 --")], None)).is_empty(),
+        "the pair value is bound, never read as SQL"
+    );
+    assert_eq!(
+        ids(query(&[], Some("invoices"))),
+        vec!["t1", "t2", "t3", "t5", "t6", "t7"],
+        "a find without waiting_for still ignores state and the index"
+    );
+}
+
+#[tokio::test]
+async fn two_concurrent_closes_of_a_waiting_task_apply_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let db = open_writer(&path).unwrap();
+    db.execute_batch(include_str!("../migrations/task.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/waiting_task.sql"))
+        .unwrap();
+    db.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence,waiting_for) VALUES ('invoice','t','d','task','invoice','waiting','owner','owner','[]','[]','{\"reference\":\"F1\"}'); INSERT INTO waiting_task_key VALUES ('invoice','reference','F1');").unwrap();
+    let store = Store::start_writer(path, db, 4).unwrap();
+    let find = || TaskFind {
+        waiting_for: vec![("reference".into(), "F1".into())],
+        ..TaskFind::default()
+    };
+    let first = store.find_task_ids(find()).unwrap();
+    let second = store.find_task_ids(find()).unwrap();
+    assert_eq!(first, second);
+    let [(id, revision)] = <[(String, u64); 1]>::try_from(first).unwrap();
+    let update = StateUpdate {
+        task_id: id,
+        expected_revision: revision,
+        target: TaskState::Done,
+        actor: Actor::Workflow,
+    };
+    let (a, b) = tokio::join!(
+        store.close_with_receipt(update.clone(), "receipt-1".into()),
+        store.close_with_receipt(update, "receipt-2".into())
+    );
+    let outcomes = [a.unwrap(), b.unwrap()];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|r| **r == UpdateResult::Applied { revision: 1 })
+            .count(),
+        1
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|r| **r == UpdateResult::Stale)
+            .count(),
+        1
+    );
+    let remaining = store
+        .write(|tx| {
+            tx.query_row(
+                "SELECT count(*) FROM waiting_task_key WHERE task_id='invoice'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    let receipts = store
+        .write(|tx| {
+            tx.query_row(
+                "SELECT count(*) FROM task_receipt WHERE task_id='invoice'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(receipts, 1);
+}
+
+#[tokio::test]
+async fn receipt_insert_failure_rolls_back_close_and_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_writer(&dir.path().join("engine.db")).unwrap();
+    db.execute_batch(include_str!("../migrations/task.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/waiting_task.sql"))
+        .unwrap();
+    db.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence,waiting_for) VALUES ('t','t','d','task','invoice','waiting','owner','owner','[]','[]','{\"reference\":\"F1\"}'); INSERT INTO waiting_task_key VALUES ('t','reference','F1'); CREATE TRIGGER reject_receipt BEFORE INSERT ON task_receipt BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
+    let store = Store::start_writer(dir.path().join("engine.db"), db, 4).unwrap();
+    let invalid = StateUpdate {
+        task_id: "t".into(),
+        expected_revision: 0,
+        target: TaskState::Done,
+        actor: Actor::Workflow,
+    };
+    assert_eq!(
+        store
+            .enter_waiting(invalid, serde_json::json!({"reference":"other"}))
+            .await
+            .unwrap(),
+        UpdateResult::Refused
+    );
+    let update = StateUpdate {
+        task_id: "t".into(),
+        expected_revision: 0,
+        target: TaskState::Done,
+        actor: Actor::Workflow,
+    };
+    assert!(
+        store
+            .close_with_receipt(update, "receipt".into())
+            .await
+            .is_err()
+    );
+    let state = store.write(|tx| tx.query_row("SELECT state,revision,(SELECT count(*) FROM waiting_task_key WHERE task_id='t'),(SELECT count(*) FROM task_receipt WHERE task_id='t') FROM task WHERE id='t'", [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?)))).await.unwrap();
+    assert_eq!(state, ("waiting".into(), 0, 1, 0));
+}
+
+#[tokio::test]
+async fn create_waiting_task_populates_index_in_same_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_writer(&dir.path().join("engine.db")).unwrap();
+    db.execute_batch(include_str!("../migrations/task.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/waiting_task.sql"))
+        .unwrap();
+    let store = Store::start_writer(dir.path().join("engine.db"), db, 4).unwrap();
+    let creator = Creator::Workflow {
+        linked_persona: "p".into(),
+    };
+    let task = Task {
+        id: "w".into(),
+        title: "t".into(),
+        description: "d".into(),
+        kind: TaskKind::Task,
+        category: "invoice".into(),
+        state: TaskState::Waiting,
+        assignee: Assignee::Owner,
+        creator: creator.clone(),
+        parent: None,
+        required_rights: vec![],
+        due_at_ms: None,
+        expires_at_ms: None,
+        data: None,
+        source_label: None,
+        result: None,
+        evidence: vec![],
+        waiting_for: Some(serde_json::json!({"reference":"F1"})),
+        block_reason: None,
+        wake_reason: None,
+        lock: None,
+        last_lock_generation: 0,
+        ever_terminal: false,
+        revision: 0,
+    };
+    assert_eq!(
+        store
+            .create_task(CreateTask {
+                task,
+                creator,
+                coordinator: "coord".into(),
+                incident: None
+            })
+            .await
+            .unwrap(),
+        CreateResult::Created
+    );
+    assert_eq!(store.write(|tx| tx.query_row("SELECT count(*) FROM waiting_task_key WHERE task_id='w' AND key='reference' AND value='F1'", [], |r| r.get::<_,i64>(0))).await.unwrap(), 1);
+}
+
 #[test]
 fn task_schema_rejects_duplicate_incident_and_reversed_monotonic_fields() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();

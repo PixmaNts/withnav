@@ -106,6 +106,200 @@ async fn a_waiting_for_expression_reading_the_event_marks_the_task_outside_text(
     assert_eq!(tasks[0].provenance, Provenance::External);
 }
 
+// Given a workflow that creates a waiting task and then finds it by its structured wait
+// When the owner sends a sample invoice
+// Then the run succeeds and the find names the task it matched
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_find_step_matches_a_waiting_task_by_its_structured_wait() {
+    let home = demo_home(steps_workflow(json!([
+        {"id": "created", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.subject", "category": "attentes",
+            "data": {}, "waiting_for": {"reference": "event.payload.reference"}
+        }}},
+        {"id": "found", "task": {"find": {
+            "waiting_for": {"reference": "event.payload.reference"}
+        }}}
+    ])))
+    .await;
+    let engine = &home.engine;
+    engine
+        .submit_demo_invoice(&invoice("F-2026-401", "EDF", 8200))
+        .await
+        .unwrap();
+    assert_eq!(invoice_runs(engine)[0].1, "succeeded");
+    let tasks = invoice_tasks(engine);
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].state, "waiting");
+    let result = engine
+        .store
+        .text_for_test("SELECT result FROM node_result WHERE node_id='found'")
+        .unwrap();
+    assert!(
+        result.contains(&tasks[0].id),
+        "the find names the matched task: {result}"
+    );
+}
+
+// Given a waiting task and a find naming a pair value no task holds
+// When the workflow runs
+// Then it fails at the find step under task_not_found and no task changes
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_find_matching_nothing_fails_under_task_not_found() {
+    let home = demo_home(steps_workflow(json!([
+        {"id": "created", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.subject", "category": "attentes",
+            "data": {}, "waiting_for": {"reference": "event.payload.reference"}
+        }}},
+        {"id": "found", "task": {"find": {
+            "waiting_for": {"reference": "'F-absent'"}
+        }}}
+    ])))
+    .await;
+    let engine = &home.engine;
+    engine
+        .submit_demo_invoice(&invoice("F-2026-402", "EDF", 8200))
+        .await
+        .unwrap();
+    assert_eq!(invoice_runs(engine)[0].1, "failed");
+    let tasks = invoice_tasks(engine);
+    assert_eq!(tasks.len(), 1);
+    assert_eq!((tasks[0].state.as_str(), tasks[0].revision), ("waiting", 0));
+    let detail = engine.run(&invoice_runs(engine)[0].0).unwrap().unwrap();
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|s| (s.node_id.as_str(), s.failure.as_deref()))
+            .collect::<Vec<_>>(),
+        [("created", None), ("found", Some("task_not_found"))]
+    );
+}
+
+// Given two waiting tasks holding the same pair and a find naming it
+// When the workflow runs
+// Then it fails at the find step under task_ambiguous listing both candidates, and neither task
+//   changes
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_find_matching_several_fails_and_lists_them() {
+    let pair = json!({"reference": "event.payload.reference"});
+    let home = demo_home(steps_workflow(json!([
+        {"id": "first", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.subject", "category": "attentes",
+            "data": {}, "waiting_for": pair.clone()
+        }}},
+        {"id": "second", "task": {"create": {
+            "assignee": "owner", "title": "event.payload.subject", "category": "attentes",
+            "data": {}, "waiting_for": pair.clone()
+        }}},
+        {"id": "found", "task": {"find": {"waiting_for": pair}}}
+    ])))
+    .await;
+    let engine = &home.engine;
+    engine
+        .submit_demo_invoice(&invoice("F-2026-403", "EDF", 8200))
+        .await
+        .unwrap();
+    assert_eq!(invoice_runs(engine)[0].1, "failed");
+    let tasks = invoice_tasks(engine);
+    assert_eq!(tasks.len(), 2);
+    assert!(
+        tasks
+            .iter()
+            .all(|task| task.state == "waiting" && task.revision == 0)
+    );
+    let result = engine
+        .store
+        .text_for_test("SELECT result FROM node_result WHERE node_id='found'")
+        .unwrap();
+    assert!(result.contains("task_ambiguous"), "{result}");
+    for task in &tasks {
+        assert!(
+            result.contains(&task.id),
+            "the candidates are listed: {result}"
+        );
+    }
+    let detail = engine.run(&invoice_runs(engine)[0].0).unwrap().unwrap();
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|s| (s.node_id.as_str(), s.failure.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("first", None),
+            ("second", None),
+            ("found", Some("task_ambiguous"))
+        ]
+    );
+}
+
+// Given a find whose waiting_for value is blank after trimming or longer than 200 characters
+// When the workflow runs
+// Then it fails at the find step under task_waiting_for_invalid and no task changes
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_find_with_an_invalid_value_fails_and_changes_nothing() {
+    for value in ["'   '".to_owned(), format!("'{}'", "x".repeat(201))] {
+        let home = demo_home(steps_workflow(json!([
+            {"id": "created", "task": {"create": {
+                "assignee": "owner", "title": "event.payload.subject", "category": "attentes",
+                "data": {}, "waiting_for": {"reference": "event.payload.reference"}
+            }}},
+            {"id": "found", "task": {"find": {
+                "waiting_for": {"reference": value}
+            }}}
+        ])))
+        .await;
+        let engine = &home.engine;
+        engine
+            .submit_demo_invoice(&invoice("F-2026-404", "EDF", 8200))
+            .await
+            .unwrap();
+        assert_eq!(invoice_runs(engine)[0].1, "failed");
+        let tasks = invoice_tasks(engine);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!((tasks[0].state.as_str(), tasks[0].revision), ("waiting", 0));
+        assert_eq!(wait_key_rows(engine), "reference=F-2026-404");
+        let detail = engine.run(&invoice_runs(engine)[0].0).unwrap().unwrap();
+        assert_eq!(
+            detail
+                .path
+                .iter()
+                .map(|s| (s.node_id.as_str(), s.failure.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("created", None),
+                ("found", Some("task_waiting_for_invalid"))
+            ]
+        );
+    }
+}
+
+// Given a workflow creating a todo task and finding it by category only
+// When the workflow runs
+// Then the find succeeds and names that task
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_category_only_find_is_unchanged() {
+    let home = demo_home(steps_workflow(json!([
+        create_step("created", "plain-cat"),
+        {"id": "found", "task": {"find": {"category": "'plain-cat'"}}}
+    ])))
+    .await;
+    let engine = &home.engine;
+    engine
+        .submit_demo_invoice(&invoice("F-2026-405", "EDF", 8200))
+        .await
+        .unwrap();
+    assert_eq!(invoice_runs(engine)[0].1, "succeeded");
+    let tasks = invoice_tasks(engine);
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].state, "todo");
+    let result = engine
+        .store
+        .text_for_test("SELECT result FROM node_result WHERE node_id='found'")
+        .unwrap();
+    assert!(result.contains(&tasks[0].id), "{result}");
+}
+
 // Given a workflow creating a task with no waiting_for
 // When the workflow runs
 // Then the task stays in todo, stores no waiting_for, has no index row, and the step result is

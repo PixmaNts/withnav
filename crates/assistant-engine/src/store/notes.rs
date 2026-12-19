@@ -1,7 +1,8 @@
 //! The owner's notes as events: the owner source and the `owner.note@1` kind, installed in every
 //! home, and the admission of one note for one named workflow through the real admission
 //! transaction. The workflow must be enabled, at an active version, subscribed to the kind, its
-//! persona not paused; the run is that workflow's alone, never another subscriber's.
+//! persona not paused, and the workflow itself not paused: a paused workflow refuses with
+//! `workflow_paused`. The run is that workflow's alone, never another subscriber's.
 #![allow(clippy::disallowed_macros)]
 
 use std::sync::{Arc, Mutex};
@@ -48,6 +49,9 @@ impl Policy for NotePolicy {
 
 /// Why `workflow` takes no note now, if it does not.
 fn refusal(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<String>> {
+    if super::webhook::pause::paused(tx, workflow)? {
+        return Ok(Some("workflow_paused".into()));
+    }
     let row: Option<(String, Option<i64>, Option<String>, bool)> = tx
         .query_row(
             "SELECT w.state, w.active_version, p.state,

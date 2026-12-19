@@ -5571,6 +5571,79 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
     host.personas.close().await;
 }
 
+/// Pauses or resumes `workflow` through the engine's own transition, as the web app does.
+async fn transition_pause(
+    engine: &Engine,
+    workflow: &str,
+    action: assistant_engine::WorkflowPauseAction,
+) {
+    let preview = engine
+        .preview_workflow_pause(workflow, action)
+        .unwrap()
+        .expect("a workflow");
+    let token = preview.preview_token.expect("a token").0;
+    let outcome = engine
+        .apply_workflow_pause(workflow, action, &token)
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, assistant_engine::WorkflowPauseOutcome::Applied(_)),
+        "{outcome:?}"
+    );
+}
+
+// Given a fresh judged home with workflow_run_note granted and an approved note workflow paused,
+//   then resumed
+// When the Coordinator calls workflow_run_note for that workflow
+// Then while paused the tool answers workflow_paused with the pause message and nothing runs;
+//   after resume the same call starts the run
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_is_told_when_the_workflow_is_paused() {
+    let judge = support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    };
+    let host = Host::judged(support::scripted_model_judging(Some(judge)).await).await;
+    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    set_group(&mut edit, "workflow_notes", false, &["workflow_run_note"]);
+    host.save("coordinator", &edit).await;
+    let id = host.create("coordinator").await;
+    let proposed = host
+        .coordinator_call(
+            &id,
+            "workflow_propose",
+            &json!({"definition": note_workflow("notes-a").to_string()}),
+        )
+        .await;
+    let card = proposed["result"]["card_id"].as_str().unwrap().to_owned();
+    host.approve(&card).await;
+    transition_pause(
+        &host.engine,
+        "notes-a",
+        assistant_engine::WorkflowPauseAction::Pause,
+    )
+    .await;
+    let note = json!({"workflow": "notes-a", "reference": "R-1", "text": "Rappeler le plombier"});
+    let refused = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    assert_eq!(refused["error"]["code"], "workflow_paused", "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("notes-a") && message.contains("en pause"),
+        "{refused}"
+    );
+    assert_eq!(host.engine_counts(), (0, 0));
+    transition_pause(
+        &host.engine,
+        "notes-a",
+        assistant_engine::WorkflowPauseAction::Resume,
+    )
+    .await;
+    let started = host.coordinator_call(&id, "workflow_run_note", &note).await;
+    assert_eq!(started["outcome"], "started", "{started}");
+    assert_eq!(host.engine_counts(), (1, 1));
+    host.personas.close().await;
+}
+
 /// A model that answers a one-shot turn by the keyword its data carries, and anything else
 /// `done`: `ANSWER-LAMP` and `ANSWER-CHAIR` give two different answers, `TOOL` asks for the
 /// search tool, `READ-FILE` asks to read a file, `ASK-OWNER` asks the owner a question, `BLANK`

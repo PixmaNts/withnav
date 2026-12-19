@@ -705,6 +705,74 @@ async fn a_note_workflow_pauses_and_resumes_its_queued_run() {
     assert_eq!(runs_of(&engine, "notes")[0].1, "succeeded");
 }
 
+// Given an approved owner-note workflow paused before any note
+// When a note is sent through the engine and the shared admission predicate directly, then the
+//   workflow is resumed and the same note is sent
+// Then both refuse with the stable reason without storing an event or a run; after resume the
+//   note is accepted and runs once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_note_workflow_refuses_notes_until_resume() {
+    let (_dir, clock, engine) = fresh();
+    let card = propose(&engine, &note_workflow("notes")).await;
+    assert!(matches!(
+        approve(&engine, &card).await,
+        crate::CardAnswered::Answered(_)
+    ));
+    let paused = token(&preview_for(&engine, "notes", PauseAction::Pause));
+    assert_eq!(
+        confirm_for(&engine, "notes", PauseAction::Pause, &paused).await,
+        PauseConfirmed::Applied { revision: 1 }
+    );
+    assert_eq!(
+        engine.store.note_refusal("notes".into()).unwrap(),
+        Some("workflow_paused".into())
+    );
+    assert_eq!(
+        engine
+            .run_owner_note("notes", "R-1", "Rappeler le plombier", None)
+            .await
+            .unwrap(),
+        NoteSubmitted::Refused("workflow_paused".into())
+    );
+    let bytes =
+        crate::notes::event("notes", "R-2", "Rappeler", None, "2026-12-09T09:00:00Z").unwrap();
+    assert_eq!(
+        engine
+            .store
+            .admit_owner_note(
+                ParsedEvent::parse(&bytes).unwrap(),
+                "notes".into(),
+                Arc::new(clock.clone()),
+            )
+            .await
+            .unwrap(),
+        assistant_api::input::Admission::Invalid {
+            errors: vec!["workflow_paused".into()]
+        }
+    );
+    assert_eq!(
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM event"),
+        "0"
+    );
+    assert!(runs_of(&engine, "notes").is_empty());
+
+    let resume = token(&preview_for(&engine, "notes", PauseAction::Resume));
+    assert_eq!(
+        confirm_for(&engine, "notes", PauseAction::Resume, &resume).await,
+        PauseConfirmed::Applied { revision: 2 }
+    );
+    assert!(matches!(
+        engine
+            .run_owner_note("notes", "R-1", "Rappeler le plombier", None)
+            .await
+            .unwrap(),
+        NoteSubmitted::Started(_)
+    ));
+    let runs = runs_of(&engine, "notes");
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "succeeded");
+}
+
 // Given an approved owner-note workflow whose only run was claimed before the pause
 // When the owner pauses it
 // Then the preview names the run as started; its claim renews during the pause, it finishes with

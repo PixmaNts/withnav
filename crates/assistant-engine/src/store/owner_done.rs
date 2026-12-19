@@ -69,12 +69,13 @@ fn abort(reason: String) -> rusqlite::Error {
 
 /// The workflows the owner's finishing of `task`, to do at `before`, wakes now: enabled at an
 /// active version whose one subscription is `kanban.owner_done@1` naming that task at that
-/// revision, with their persona not paused. A disabled workflow or a paused persona is not
-/// woken and gets no held run: the transition it missed is not replayed later. A stored
-/// definition that is not JSON is never read past `json_valid` (SQLite's CASE is lazy), so a
-/// legacy row cannot fail the owner's task write.
+/// revision, with their persona not paused and the workflow not paused by the owner. A disabled
+/// workflow, a paused persona or a paused workflow is not woken and gets no held run: the
+/// transition it missed is not replayed later. A stored definition that is not JSON is never
+/// read past `json_valid` (SQLite's CASE is lazy), so a legacy row cannot fail the owner's task
+/// write.
 fn eligible(tx: &Transaction<'_>, task: &str, before: i64) -> rusqlite::Result<Vec<String>> {
-    tx.prepare(
+    let mut statement = tx.prepare(
         "SELECT w.id FROM workflow w
            JOIN subscription s ON s.workflow_id=w.id AND s.kind=?1 AND s.kind_version=?2
            JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
@@ -88,9 +89,18 @@ fn eligible(tx: &Transaction<'_>, task: &str, before: i64) -> rusqlite::Result<V
                  AND json_extract(v.definition,'$.subscribe[0].revision')=?4
                END
          ORDER BY w.id",
-    )?
-    .query_map(params![KIND, KIND_VERSION, task, before], |r| r.get(0))?
-    .collect()
+    )?;
+    let candidates: Vec<String> = statement
+        .query_map(params![KIND, KIND_VERSION, task, before], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(statement);
+    let mut eligible = Vec::with_capacity(candidates.len());
+    for workflow in candidates {
+        if !super::webhook::pause::paused(tx, &workflow)? {
+            eligible.push(workflow);
+        }
+    }
+    Ok(eligible)
 }
 
 /// Admits the owner's move of ordinary task `task` from to do to done, from revision `before`

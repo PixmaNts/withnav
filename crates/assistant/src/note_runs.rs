@@ -115,6 +115,14 @@ impl Tool for RunNote {
                          another reference"
                     ),
                 ),
+                Ok(NoteSubmitted::Refused(reason)) if reason == "workflow_paused" => {
+                    ToolResult::error(
+                        "workflow_paused",
+                        format!(
+                            "le workflow « {workflow} » est en pause ; reprenez-le depuis l'application"
+                        ),
+                    )
+                }
                 Ok(NoteSubmitted::Refused(reason)) => {
                     ToolResult::error("workflow_unavailable", reason)
                 }

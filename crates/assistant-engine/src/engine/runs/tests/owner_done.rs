@@ -401,6 +401,54 @@ async fn one_completion_wakes_every_eligible_workflow_and_no_other() {
     assert_eq!(wake_of(&engine, "elsewhere").state, "pending");
 }
 
+// Given a task to do at revision 0 and two workflows approved to wake when it is done, one of
+//   them paused
+// When the owner finishes the task, the owner-done worker drives, then the paused workflow is
+//   resumed and the worker drives again
+// Then the task is done, the active workflow runs once, the paused one has no run and never
+//   wakes for the closure even after resume
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paused_workflow_misses_a_task_closure_and_never_replays_it() {
+    let (_dir, clock, engine) = fresh();
+    let task = owner_task(&engine, &clock).await;
+    for id in ["active", "paused"] {
+        propose(&engine, &done_workflow(id, &task, 0), true).await;
+    }
+    transition(&engine, "paused", PauseAction::Pause).await;
+    let Finish::Done(done) = finish(&engine, &task, 0).await else {
+        panic!("the owner could not finish the task");
+    };
+    assert_eq!((done.item.state.as_str(), done.item.revision), ("done", 1));
+    assert_eq!(kanban_events(&engine), 1);
+    assert_eq!(engine.drive_owner_done().await.unwrap(), 1);
+    let active = runs_of(&engine, "active");
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].1, "succeeded");
+    assert!(runs_of(&engine, "paused").is_empty());
+    transition(&engine, "paused", PauseAction::Resume).await;
+    assert_eq!(engine.drive_owner_done().await.unwrap(), 0);
+    assert!(runs_of(&engine, "paused").is_empty());
+    assert_eq!(kanban_events(&engine), 1);
+}
+
+use crate::engine::webhook::pause::PauseConfirmed;
+use crate::store::webhook::pause::PauseAction;
+
+async fn transition(engine: &Engine, workflow: &str, action: PauseAction) {
+    let preview = engine.workflow_pause_preview(workflow, action).unwrap();
+    let token = preview
+        .token
+        .unwrap_or_else(|| panic!("refused: {:?}", preview.snapshot.blockers));
+    let confirmed = engine
+        .confirm_workflow_pause(workflow, action, &token)
+        .await
+        .unwrap();
+    assert!(
+        matches!(confirmed, PauseConfirmed::Applied { .. }),
+        "{confirmed:?}"
+    );
+}
+
 // Given a task with two approved workflows bound to it, and a store that refuses the second run
 //   of any one event, so the event and the first run are already written when it fails
 // When the owner finishes the task, by either path

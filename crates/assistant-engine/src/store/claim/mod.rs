@@ -66,10 +66,10 @@ pub(crate) trait Limits: Send + Sync {
     }
 }
 
-// A webhook run of a workflow with a pause control row is not started while the workflow is
-// paused, nor while its persona is paused or missing: the paused admission pins those runs to a
-// version without holding them, so this barrier is what keeps them from starting. Without a row,
-// and for every other source, selection is unchanged. Claims already taken, their renewal and
+// A queued run of a workflow with a pause control row is not started while the workflow is
+// paused, nor while its persona is paused or missing, whatever source started it: a paused
+// workflow keeps its new events as queued pinned runs, so this barrier is what keeps them from
+// starting. Without a row selection is unchanged. Claims already taken, their renewal and
 // expired-claim recovery are not affected.
 const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.remaining_allowance_ms, w.mode,
     (SELECT count(*) FROM run busy WHERE busy.workflow_id=r.workflow_id
@@ -82,9 +82,9 @@ const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.rema
     e.source_id
     FROM run r JOIN workflow w ON w.id=r.workflow_id LEFT JOIN event e ON e.admission_id=r.event_admission_id
     WHERE w.state='enabled' AND r.state='queued' AND r.claim_owner IS NULL
-    AND NOT (e.source_id IS ?1 AND EXISTS(SELECT 1 FROM workflow_pause_control c
+    AND NOT EXISTS(SELECT 1 FROM workflow_pause_control c
       WHERE c.workflow_id=r.workflow_id AND (c.paused=1 OR (w.persona_id IS NOT NULL AND
-        NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='enabled')))))
+        NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='enabled'))))
     ORDER BY r.admission_sequence, r.id";
 
 impl Store {
@@ -199,7 +199,7 @@ impl Store {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
             let Some(expiry) = now.checked_add(lease_ms) else { return Ok(Err(RunError::InvalidExpiry)); };
             let mut statement = tx.prepare(CANDIDATES)?;
-            let mut rows = statement.query([crate::webhook::SOURCE])?;
+            let mut rows = statement.query([])?;
             let mut exhausted = false;
             while let Some(row) = rows.next()? {
                 let id: String = row.get(0)?;

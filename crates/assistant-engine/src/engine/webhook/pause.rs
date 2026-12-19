@@ -1,5 +1,5 @@
-//! The owner's pause and resume of a workflow woken only by the webhook source, as the engine
-//! offers them to a host: a preview, then a confirmation with the preview's token
+//! The owner's pause and resume of any workflow, as the engine offers them to a host: a preview,
+//! then a confirmation with the preview's token
 //! ([`crate::store::webhook::pause`]). The host reaches them through [`Engine::preview_workflow_pause`]
 //! and [`Engine::apply_workflow_pause`], which map the stored facts to the wire bodies of
 //! [`assistant_api::web`]: never the signed encoding, the key or the source's verifier.
@@ -100,8 +100,8 @@ impl Engine {
     }
 
     /// Applies the transition `token` previewed, if the facts it signed are still those the
-    /// writer reads. A resume wakes the webhook worker once committed; the worker also drains at
-    /// start and every minute, so a lost wake only delays the backlog.
+    /// writer reads. A resume wakes every worker that may now have work once committed; each
+    /// worker also wakes at start and every minute, so a lost wake only delays the backlog.
     pub(crate) async fn confirm_workflow_pause(
         &self,
         workflow: &str,
@@ -122,6 +122,11 @@ impl Engine {
         Ok(match confirmed {
             Confirmed::Applied { revision } => {
                 if action == PauseAction::Resume {
+                    self.answers.notify_one();
+                    self.owner_done.notify_one();
+                    self.clocks.notify_one();
+                    self.crons.notify_one();
+                    self.cron_drive.notify_one();
                     self.webhook.notify_one();
                 }
                 PauseConfirmed::Applied { revision }
@@ -193,9 +198,7 @@ fn blocker(blocker: &Blocker) -> Option<PauseNotice> {
         Blocker::WorkflowMissing => return None,
         Blocker::WorkflowNotEnabled => notice("workflow_not_enabled", None),
         Blocker::NoActiveVersion => notice("no_active_version", None),
-        Blocker::NotWebhookOnly => notice("not_webhook_only", None),
         Blocker::VersionDrift { runs } => notice("version_drift", Some(*runs)),
-        Blocker::MixedOrigin { runs } => notice("mixed_origin", Some(*runs)),
         Blocker::AlreadyPaused => notice("already_paused", None),
         Blocker::NotPaused => notice("not_paused", None),
         Blocker::PersonaUnavailable => notice("persona_unavailable", None),

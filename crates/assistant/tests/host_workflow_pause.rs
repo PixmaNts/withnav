@@ -517,11 +517,12 @@ async fn only_the_owner_with_csrf_and_a_strict_body_reaches_the_transition() {
     );
 }
 
-// Given a workflow not woken by the webhook source alone
-// When its preview is read and a confirmation is sent with a token for another workflow
-// Then the preview names the blocker without a token and nothing changes
+// Given a demonstration workflow woken by its own event kind alone
+// When its pause is previewed, then confirmed with another workflow's token, then with its own
+// Then the preview has no blocker, no webhook source and a token; the foreign token is stale with
+//   nothing written; its own token pauses it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_workflow_not_webhook_only_is_never_paused() {
+async fn a_non_webhook_workflow_can_be_paused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     std::fs::write(assistant_engine::demo::marker(&path), "demo\n").unwrap();
@@ -533,8 +534,9 @@ async fn a_workflow_not_webhook_only_is_never_paused() {
     let response = host.preview_response("demo-releve-matin", "pause").await;
     assert_eq!(response.status(), StatusCode::OK);
     let preview = body(response).await;
-    assert_eq!(codes(&preview, "blockers"), ["not_webhook_only"]);
-    assert_eq!(preview["preview_token"], Value::Null);
+    assert_eq!(preview["blockers"], json!([]));
+    assert_eq!(preview["source"], Value::Null);
+    let own = token(&preview);
     let other = token(&host.preview("pause").await);
     let response = host
         .confirm_body(
@@ -554,6 +556,18 @@ async fn a_workflow_not_webhook_only_is_never_paused() {
         })
         .unwrap();
     assert_eq!(count, 0);
+    let applied = host
+        .confirm_body(
+            "demo-releve-matin",
+            "pause",
+            &json!({"preview_token": own, "acknowledge": PAUSE_ACK}).to_string(),
+        )
+        .await;
+    assert_eq!(applied.status(), StatusCode::OK);
+    assert_eq!(
+        body(applied).await,
+        json!({"revision": "1", "paused": true})
+    );
 }
 
 // Given an approved webhook-only workflow

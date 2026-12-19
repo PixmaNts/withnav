@@ -1,5 +1,6 @@
-//! The owner's pause and resume of a workflow woken only by the home's webhook source: what a
-//! preview shows, the key that signs it, and the transition its confirmation applies.
+//! The owner's pause and resume of any workflow: what a preview shows, the key that signs it,
+//! and the transition its confirmation applies. A webhook workflow's binding and the home's
+//! source facts appear in its preview only; other workflows carry neither.
 //!
 //! A preview is one read transaction's facts about the workflow, its subscription, persona,
 //! source, pause control and runs not finished, signed with HMAC-SHA256 under a key drawn at
@@ -170,15 +171,8 @@ pub(crate) enum Blocker {
     /// Disabled or invalid.
     WorkflowNotEnabled,
     NoActiveVersion,
-    /// The workflow is not subscribed to `webhook.wake@1` alone, bound to the home's source.
-    NotWebhookOnly,
     /// Runs not finished pinned to another version than the active one.
     VersionDrift {
-        runs: i64,
-    },
-    /// Queued or started runs of the workflow that no webhook event started: a pause would not
-    /// hold them back.
-    MixedOrigin {
         runs: i64,
     },
     AlreadyPaused,
@@ -616,9 +610,23 @@ fn snapshot(
 ) -> rusqlite::Result<PauseSnapshot> {
     let workflow = workflow_facts(tx, workflow_id)?;
     let subscriptions = subscriptions(tx, workflow_id)?;
-    let binding = binding(tx, workflow_id)?;
+    // Only a workflow subscribed to `webhook.wake@1` alone has a binding and depends on the
+    // home's webhook source.
+    let webhook = matches!(
+        subscriptions.as_slice(),
+        [sub] if sub.kind == KIND && sub.kind_version == KIND_VERSION
+    );
+    let binding = if webhook {
+        binding(tx, workflow_id)?
+    } else {
+        None
+    };
     let persona = persona_facts(tx, workflow_id)?;
-    let source = source_facts(tx, workflow_id)?;
+    let source = if webhook {
+        source_facts(tx, workflow_id)?
+    } else {
+        None
+    };
     let control = control_facts(tx, workflow_id)?;
     let counts = run_counts(tx, workflow_id)?;
     let last_admission: Option<i64> = tx.query_row(
@@ -632,16 +640,14 @@ fn snapshot(
         Vec::new()
     };
     // Counted on every run, listed or not, so a backlog over the limit still names them.
-    let (drift, mixed): (i64, i64) = tx.query_row(
+    let drift: i64 = tx.query_row(
         &format!(
-            "SELECT count(*) FILTER (WHERE r.state<>'held' AND r.definition_version IS NOT w.active_version),
-               count(*) FILTER (WHERE r.state<>'held' AND e.source_id IS NOT ?2)
+            "SELECT count(*) FILTER (WHERE r.state<>'held' AND r.definition_version IS NOT w.active_version)
              FROM run r JOIN workflow w ON w.id=r.workflow_id
-               LEFT JOIN event e ON e.admission_id=r.event_admission_id
              WHERE r.workflow_id=?1 AND r.state IN {NOT_FINISHED}"
         ),
-        params![workflow_id, SOURCE],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        [workflow_id],
+        |r| r.get(0),
     )?;
 
     let mut blockers = Vec::new();
@@ -654,21 +660,10 @@ fn snapshot(
             if w.active_version.is_none() || w.definition_hash.is_none() {
                 blockers.push(Blocker::NoActiveVersion);
             }
-            let only_webhook = matches!(
-                subscriptions.as_slice(),
-                [sub] if sub.kind == KIND && sub.kind_version == KIND_VERSION
-            );
-            let bound = binding.as_ref().is_some_and(|(source, _)| source == SOURCE);
-            if !only_webhook || !bound {
-                blockers.push(Blocker::NotWebhookOnly);
-            }
         }
     }
     if drift > 0 {
         blockers.push(Blocker::VersionDrift { runs: drift });
-    }
-    if mixed > 0 {
-        blockers.push(Blocker::MixedOrigin { runs: mixed });
     }
     let persona_available = persona
         .as_ref()
@@ -717,13 +712,15 @@ fn snapshot(
         });
     }
     let bound_generation = binding.as_ref().map(|(_, generation)| *generation);
-    match &source {
-        Some(s) if s.target_matches && Some(s.generation) == bound_generation => {
-            if s.state == SourceState::Stopped {
-                warnings.push(Warning::SourceStopped);
+    if webhook {
+        match &source {
+            Some(s) if s.target_matches && Some(s.generation) == bound_generation => {
+                if s.state == SourceState::Stopped {
+                    warnings.push(Warning::SourceStopped);
+                }
             }
+            _ => warnings.push(Warning::SourceNotBound),
         }
-        _ => warnings.push(Warning::SourceNotBound),
     }
     if action == PauseAction::Pause && !persona_available {
         warnings.push(Warning::PersonaUnavailable);

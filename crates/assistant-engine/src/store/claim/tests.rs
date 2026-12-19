@@ -472,14 +472,14 @@ async fn expired_claims_are_listed_by_source() {
     );
 }
 
-// Given a webhook run whose workflow names a persona that does not exist, with an open pause
-//   control row, and a mail run and an eventless run of a workflow whose control row is paused
-// When runs are claimed, then the first workflow's control row is removed
-// Then the webhook run is kept back while its control row exists (a missing persona blocks like
-//   a paused one), the mail and eventless runs are claimed as before since the barrier only
-//   concerns webhook runs, and without a row the webhook run is claimed as it always was
+// Given a run whose workflow names a persona that does not exist, with an open pause control
+//   row, and a mail run and an eventless run of a workflow whose control row is paused
+// When runs are claimed, then each workflow's control row is removed
+// Then every queued run of a controlled workflow is kept back whatever started it: the first
+//   while its missing persona blocks like a paused one, the mail and eventless runs while their
+//   workflow is paused; without a row each run is claimed as it always was
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_pause_barrier_holds_only_webhook_runs_of_controlled_workflows() {
+async fn the_pause_barrier_holds_every_run_of_a_controlled_workflow() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
@@ -508,15 +508,13 @@ async fn the_pause_barrier_holds_only_webhook_runs_of_controlled_workflows() {
     "#).unwrap();
     let store = Store::start_writer(path, db, 8).unwrap();
     let clock = Arc::new(Time(AtomicI64::new(10)));
-    let mut claimed = Vec::new();
-    while let Some(run) = store
-        .claim_next("w".into(), 10, clock.clone(), Arc::new(Limit))
-        .await
-        .unwrap()
-    {
-        claimed.push(run.token.run_id().to_owned());
-    }
-    assert_eq!(claimed, ["mail", "bare"]);
+    assert_eq!(
+        store
+            .claim_next("w".into(), 10, clock.clone(), Arc::new(Limit))
+            .await
+            .unwrap(),
+        None
+    );
     store
         .write(|tx| {
             tx.execute(
@@ -527,9 +525,27 @@ async fn the_pause_barrier_holds_only_webhook_runs_of_controlled_workflows() {
         .await
         .unwrap();
     let run = store
-        .claim_next("w".into(), 10, clock, Arc::new(Limit))
+        .claim_next("w".into(), 10, clock.clone(), Arc::new(Limit))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(run.token.run_id(), "hook");
+    store
+        .write(|tx| {
+            tx.execute(
+                "DELETE FROM workflow_pause_control WHERE workflow_id='free'",
+                [],
+            )
+        })
+        .await
+        .unwrap();
+    let mut claimed = Vec::new();
+    while let Some(run) = store
+        .claim_next("w".into(), 10, clock.clone(), Arc::new(Limit))
+        .await
+        .unwrap()
+    {
+        claimed.push(run.token.run_id().to_owned());
+    }
+    assert_eq!(claimed, ["mail", "bare"]);
 }

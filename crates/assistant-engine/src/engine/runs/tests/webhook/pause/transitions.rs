@@ -484,10 +484,12 @@ async fn a_token_confirms_only_its_own_action_and_workflow() {
     assert_eq!(transition(&engine, PauseAction::Pause).await, 1);
 }
 
-// Given a workflow subscribed to owner notes, a missing one, a disabled webhook workflow, and
-//   webhook workflows with a run no webhook event started or pinned to another version
+// Given a missing workflow, an approved owner-note workflow in a home with a webhook source, and
+//   a webhook workflow with a queued run no webhook event started, then pinned to another version
 // When a pause is previewed
-// Then each is refused with its typed reason and no token, and nothing is repaired or written
+// Then the missing one is refused; the note workflow is allowed with no source, binding or source
+//   warning; the run of another origin does not refuse the pause; version drift and a disabled
+//   workflow still refuse it; nothing is repaired or written
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unsupported_workflows_are_refused_without_repair() {
     let (_dir, _clock, engine) = approved_home(&wake_workflow(WORKFLOW, 1)).await;
@@ -508,7 +510,16 @@ async fn unsupported_workflows_are_refused_without_repair() {
     let notes = engine
         .workflow_pause_preview("notes", PauseAction::Pause)
         .unwrap();
-    assert_eq!(notes.snapshot.blockers, [Blocker::NotWebhookOnly]);
+    assert_eq!(notes.snapshot.blockers, []);
+    assert!(notes.token.is_some());
+    assert_eq!(notes.snapshot.binding, None);
+    assert_eq!(notes.snapshot.source, None);
+    for warning in &notes.snapshot.warnings {
+        assert!(
+            !matches!(warning, Warning::SourceStopped | Warning::SourceNotBound),
+            "{warning:?}"
+        );
+    }
     assert!(
         engine
             .workflow_pause_preview("", PauseAction::Pause)
@@ -523,10 +534,7 @@ async fn unsupported_workflows_are_refused_without_repair() {
                 .into(),
         )
         .await;
-    assert_eq!(
-        preview(&engine, PauseAction::Pause).snapshot.blockers,
-        [Blocker::MixedOrigin { runs: 1 }]
-    );
+    assert_eq!(preview(&engine, PauseAction::Pause).snapshot.blockers, []);
     engine
         .store
         .execute_batch_for_test(
@@ -539,10 +547,7 @@ async fn unsupported_workflows_are_refused_without_repair() {
         .await;
     assert_eq!(
         preview(&engine, PauseAction::Pause).snapshot.blockers,
-        [
-            Blocker::VersionDrift { runs: 1 },
-            Blocker::MixedOrigin { runs: 1 }
-        ]
+        [Blocker::VersionDrift { runs: 1 }]
     );
     engine
         .store
@@ -559,6 +564,209 @@ async fn unsupported_workflows_are_refused_without_repair() {
         text(&engine, "SELECT state FROM workflow WHERE id='relance'"),
         "disabled"
     );
+}
+
+fn preview_for(engine: &Engine, workflow: &str, action: PauseAction) -> PausePreview {
+    engine.workflow_pause_preview(workflow, action).unwrap()
+}
+
+async fn confirm_for(
+    engine: &Engine,
+    workflow: &str,
+    action: PauseAction,
+    token: &str,
+) -> PauseConfirmed {
+    engine
+        .confirm_workflow_pause(workflow, action, token)
+        .await
+        .unwrap()
+}
+
+/// Admit an owner's note for `workflow` without driving its run.
+async fn admit_note(
+    engine: &Engine,
+    clock: &ControlledClock,
+    workflow: &str,
+    reference: &str,
+) -> i64 {
+    engine.install_owner_note().await.unwrap();
+    let bytes = crate::notes::event(
+        workflow,
+        reference,
+        "Rappeler le plombier",
+        None,
+        "2026-12-09T09:00:00Z",
+    )
+    .unwrap();
+    let event = ParsedEvent::parse(&bytes).unwrap();
+    match engine
+        .store
+        .admit_owner_note(event, workflow.to_owned(), Arc::new(clock.clone()))
+        .await
+        .unwrap()
+    {
+        assistant_api::input::Admission::Admitted { admission_id } => admission_id,
+        other => panic!("not admitted: {other:?}"),
+    }
+}
+
+struct AnySource;
+
+impl crate::store::claim::Limits for AnySource {
+    fn parallel_limit(&self, _: &str) -> Option<u32> {
+        Some(1)
+    }
+}
+
+// Given an approved owner-note workflow with a queued run admitted before any pause
+// When the owner pauses it while the event-run worker waits, then resumes it
+// Then the preview carries no webhook source, binding or source warning; while paused the worker
+//   claims nothing and the run stays queued; the resume preview lists the run and its wake drives
+//   it to success without the clock moving
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_workflow_pauses_and_resumes_its_queued_run() {
+    let (_dir, clock, engine) = fresh();
+    let card = propose(&engine, &note_workflow("notes")).await;
+    assert!(matches!(
+        approve(&engine, &card).await,
+        crate::CardAnswered::Answered(_)
+    ));
+    let admission = admit_note(&engine, &clock, "notes", "R-1").await;
+    let run_id = format!("event:{admission}:notes");
+    assert_eq!(
+        runs_of(&engine, "notes"),
+        [(run_id.clone(), "queued".to_owned())]
+    );
+
+    let paused = preview_for(&engine, "notes", PauseAction::Pause);
+    assert_eq!(paused.snapshot.blockers, []);
+    assert_eq!(paused.snapshot.binding, None);
+    assert_eq!(paused.snapshot.source, None);
+    assert!(
+        !paused
+            .snapshot
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::SourceStopped | Warning::SourceNotBound))
+    );
+    assert!(
+        paused
+            .snapshot
+            .warnings
+            .contains(&Warning::QueuedRuns { runs: 1 })
+    );
+    assert_eq!(run_ids(&paused), vec![run_id.clone()]);
+    assert_eq!(paused.snapshot.runs[0].class, RunClass::Queued);
+    assert!(!paused.snapshot.runs[0].webhook);
+    assert_eq!(
+        confirm_for(&engine, "notes", PauseAction::Pause, &token(&paused)).await,
+        PauseConfirmed::Applied { revision: 1 }
+    );
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT paused || ' ' || revision FROM workflow_pause_control WHERE workflow_id='notes'"
+        ),
+        "1 1"
+    );
+    assert_eq!(engine.drive_event_runs().await.unwrap(), 0);
+    assert_eq!(
+        runs_of(&engine, "notes"),
+        [(run_id.clone(), "queued".to_owned())]
+    );
+
+    let worker = tokio::spawn(engine.clone().run_event_runs());
+    let resume = preview_for(&engine, "notes", PauseAction::Resume);
+    assert_eq!(resume.snapshot.binding, None);
+    assert_eq!(resume.snapshot.source, None);
+    assert_eq!(run_ids(&resume), [run_id]);
+    assert_eq!(resume.snapshot.runs[0].class, RunClass::Queued);
+    assert_eq!(
+        confirm_for(&engine, "notes", PauseAction::Resume, &token(&resume)).await,
+        PauseConfirmed::Applied { revision: 2 }
+    );
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT paused || ' ' || revision FROM workflow_pause_control WHERE workflow_id='notes'"
+        ),
+        "0 2"
+    );
+    for _ in 0..200 {
+        if runs_of(&engine, "notes")
+            .first()
+            .is_some_and(|(_, state)| state == "succeeded")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    worker.abort();
+    assert_eq!(runs_of(&engine, "notes")[0].1, "succeeded");
+}
+
+// Given an approved owner-note workflow whose only run was claimed before the pause
+// When the owner pauses it
+// Then the preview names the run as started; its claim renews during the pause, it finishes with
+//   its own token, and the drain finds nothing more to claim
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_started_note_run_keeps_its_claim_renews_and_finishes_while_paused() {
+    let (_dir, clock, engine) = fresh();
+    let card = propose(&engine, &note_workflow("notes")).await;
+    assert!(matches!(
+        approve(&engine, &card).await,
+        crate::CardAnswered::Answered(_)
+    ));
+    let admission = admit_note(&engine, &clock, "notes", "R-1").await;
+    let run_id = format!("event:{admission}:notes");
+    let claimed = engine
+        .store
+        .claim_next(
+            "worker".into(),
+            LEASE_MS,
+            Arc::new(clock.clone()),
+            Arc::new(AnySource),
+        )
+        .await
+        .unwrap()
+        .expect("claimed before the pause");
+    assert_eq!(claimed.token.run_id(), run_id);
+    let paused = token(&preview_for(&engine, "notes", PauseAction::Pause));
+    assert_eq!(
+        confirm_for(&engine, "notes", PauseAction::Pause, &paused).await,
+        PauseConfirmed::Applied { revision: 1 }
+    );
+    let resume = preview_for(&engine, "notes", PauseAction::Resume);
+    assert_eq!(resume.snapshot.runs[0].class, RunClass::Started);
+    assert!(
+        resume
+            .snapshot
+            .warnings
+            .contains(&Warning::StartedMayContinue { runs: 1 })
+    );
+    let expiry = engine
+        .store
+        .renew_claim(claimed.token.clone(), LEASE_MS, Arc::new(clock.clone()))
+        .await
+        .unwrap();
+    assert!(expiry >= claimed.expires_at);
+    engine
+        .store
+        .finish_run(
+            claimed.token,
+            crate::store::runs::FinishOutcome::Succeeded,
+            "note_task".into(),
+            0,
+            "coordinator".into(),
+            Arc::new(clock.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        runs_of(&engine, "notes"),
+        [(format!("event:{admission}:notes"), "succeeded".to_owned())]
+    );
+    assert_eq!(engine.drive_event_runs().await.unwrap(), 0);
 }
 
 // Given a webhook workflow in queued mode, paused with two events admitted

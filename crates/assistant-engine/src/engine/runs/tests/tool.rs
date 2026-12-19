@@ -53,6 +53,26 @@ impl Actuator for Catalogue {
                 "doubt" => return EffectOutcome::InDoubt,
                 "lampe" => json!({"in_stock": true, "label": "Lampe en stock", "extra": "x"}),
                 "carton" => json!({"in_stock": "yes", "label": "?"}),
+                "offers" => json!({"offers": [
+                    {"title": "Lampe", "url": "https://shop/lampe", "price": 12.5, "token": "tok-1"},
+                    {"title": "Table", "url": "https://shop/table", "price": 99,
+                     "note": "deux places", "token": "tok-2"}
+                ]}),
+                "optional" => json!({"offers": [
+                    {"title": "Chaise", "url": "https://shop/chaise", "price": 40}
+                ]}),
+                "missing" => json!({"offers": [{"title": "Lampe", "url": "https://shop/lampe"}]}),
+                "wronglist" => json!({"offers": "not a list"}),
+                "wrongtitle" => json!({"offers": [
+                    {"title": {"nested": true}, "url": "https://shop/lampe", "price": 12.5}
+                ]}),
+                "big" => json!({"offers": [
+                    {"title": "x".repeat(70_000), "url": "https://shop/big", "price": 1}
+                ]}),
+                "bigextra" => json!({"offers": [
+                    {"title": "Lampe", "url": "https://shop/lampe", "price": 12.5,
+                     "token": "x".repeat(70_000)}
+                ]}),
                 _ => json!({"in_stock": false, "label": "Rupture"}),
             };
             EffectOutcome::Succeeded(ToolAnswer {
@@ -384,6 +404,169 @@ async fn a_refused_or_unusable_call_fails_the_run_visibly() {
     assert_eq!(
         text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM effect"),
         "2"
+    );
+}
+
+/// A workflow whose tool step declares `offers`, a list of objects with required `title`, `url`,
+/// `price` and optional `note`, and whose output counts the offers.
+fn offers_workflow(id: &str) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"count": {"type": "integer"}},
+        "steps": [
+            {"id": "search", "tool": {"server": "catalogue", "name": "stock",
+                "arguments": {"item": "event.payload.text"},
+                "result": {"offers": {"type": "array", "items": {
+                    "type": "object", "required": ["title", "url", "price"],
+                    "properties": {
+                        "title": {"type": "string"}, "url": {"type": "string"},
+                        "price": {"type": "number"}, "note": {"type": "string"}
+                    }
+                }}}}},
+            {"id": "out", "output": {"count": "len(search.offers)"}}
+        ]
+    })
+}
+
+// Given the offers workflow and a tool answer whose offers carry undeclared `token` properties
+// When the note runs
+// Then the run succeeds and the stored result is exactly the declared shape, with no `token`
+//   anywhere and the optional `note` kept only where the answer had it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_result_projects_nested_objects_and_drops_undeclared_properties() {
+    let (_dir, _clock, engine) = fresh();
+    let tools = with_tools(&engine);
+    propose(&engine, &offers_workflow("offers"), true).await;
+    let run = started(
+        engine
+            .run_owner_note("offers", "O-1", "offers", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        run.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&run.run_id).unwrap()
+    );
+    assert_eq!(tools.sent(), 1);
+    let stored: Value = serde_json::from_str(&text(
+        &engine,
+        "SELECT result FROM node_result WHERE node_id='search' ORDER BY rowid LIMIT 1",
+    ))
+    .unwrap();
+    assert_eq!(
+        stored,
+        json!({"offers": [
+            {"title": "Lampe", "url": "https://shop/lampe", "price": 12.5},
+            {"title": "Table", "url": "https://shop/table", "price": 99, "note": "deux places"}
+        ]})
+    );
+    assert!(!stored.to_string().contains("token"));
+}
+
+// Given the offers workflow and an answer whose first element omits the optional `note`
+// When the note runs
+// Then the run succeeds and the stored offer has no `note` key
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_result_accepts_a_missing_optional_property_and_omits_it() {
+    let (_dir, _clock, engine) = fresh();
+    with_tools(&engine);
+    propose(&engine, &offers_workflow("offers"), true).await;
+    let run = started(
+        engine
+            .run_owner_note("offers", "O-2", "optional", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    let stored: Value = serde_json::from_str(&text(
+        &engine,
+        "SELECT result FROM node_result WHERE node_id='search' ORDER BY rowid LIMIT 1",
+    ))
+    .unwrap();
+    assert_eq!(
+        stored,
+        json!({"offers": [{"title": "Chaise", "url": "https://shop/chaise", "price": 40}]})
+    );
+}
+
+// Given the offers workflow
+// When the tool answers an element missing a required property, a string where the list is
+//   declared, or an object where an element's string is declared
+// Then each run fails as an invalid answer, the port was sent exactly once and a later drain
+//   sends nothing again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_result_outside_the_declared_shape_fails_and_is_never_resent() {
+    for item in ["missing", "wronglist", "wrongtitle"] {
+        let (_dir, _clock, engine) = fresh();
+        let tools = with_tools(&engine);
+        propose(&engine, &offers_workflow("offers"), true).await;
+        let run = started(
+            engine
+                .run_owner_note("offers", "O-bad", item, None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(run.state.as_deref(), Some("failed"), "{item}");
+        assert_eq!(tools.sent(), 1, "{item}");
+        assert_eq!(tools.items(), vec![item.to_owned()], "{item}");
+        assert_eq!(
+            text(
+                &engine,
+                "SELECT group_concat(state || ':' || outcome) FROM effect"
+            ),
+            "sent:the answer does not hold the declared result",
+            "{item}"
+        );
+        engine.drain_runs().await.unwrap();
+        assert_eq!(tools.sent(), 1, "{item} was resent after a drain");
+        assert_eq!(tools.items().len(), 1, "{item}");
+    }
+}
+
+// Given the offers workflow and two answers: one whose declared projection exceeds 64 KiB, and
+//   one over 64 KiB only because of an undeclared token
+// When each note runs
+// Then the first fails the step and the second succeeds, storing only the small declared shape
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_result_bound_measures_the_projection_before_storing() {
+    let (_dir, _clock, engine) = fresh();
+    let tools = with_tools(&engine);
+    propose(&engine, &offers_workflow("offers"), true).await;
+    let big = started(
+        engine
+            .run_owner_note("offers", "O-big", "big", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(big.state.as_deref(), Some("failed"));
+    assert_eq!(tools.sent(), 1);
+
+    let extra = started(
+        engine
+            .run_owner_note("offers", "O-extra", "bigextra", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        extra.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&extra.run_id).unwrap()
+    );
+    let stored = text(
+        &engine,
+        "SELECT result FROM node_result WHERE node_id='search' AND run_id=(SELECT id FROM run WHERE state='succeeded' ORDER BY rowid DESC LIMIT 1) ORDER BY rowid LIMIT 1",
+    );
+    assert!(stored.len() < 64 * 1024, "stored projection is small");
+    assert!(!stored.contains("token"));
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(
+        stored,
+        json!({"offers": [{"title": "Lampe", "url": "https://shop/lampe", "price": 12.5}]})
     );
 }
 

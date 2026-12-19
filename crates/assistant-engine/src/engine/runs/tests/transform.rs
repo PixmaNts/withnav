@@ -40,6 +40,64 @@ async fn start(engine: &Engine, reference: &str, text: &str) -> String {
     }
 }
 
+/// A workflow whose transform step declares `offers`, a list of objects with required `title`,
+/// `url`, `price` and optional `note`, with `output_bytes` as its result reply ceiling, and whose
+/// output counts the offers.
+fn offers_transform_workflow(output_bytes: u64) -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": "offers", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"count": {"type": "integer"}},
+        "steps": [
+            {"id": "shape", "transform": {
+                "program": "offers = []\n{'offers': offers}",
+                "arguments": {"text": "event.payload.text"},
+                "result": {"offers": {"type": "array", "items": {
+                    "type": "object", "required": ["title", "url", "price"],
+                    "properties": {
+                        "title": {"type": "string"}, "url": {"type": "string"},
+                        "price": {"type": "number"}, "note": {"type": "string"}
+                    }
+                }}},
+                "limits": {"output_bytes": output_bytes}
+            }},
+            {"id": "out", "output": {"count": "len(shape.offers)"}}
+        ]
+    })
+}
+
+async fn run_offers(
+    engine: &Engine,
+    output_bytes: u64,
+    reply: Value,
+) -> (Arc<ScriptedTransforms>, String) {
+    let transforms = runner(engine);
+    transforms.push_reply(TransformReply::Result(reply));
+    propose(engine, &offers_transform_workflow(output_bytes), true).await;
+    let submitted = engine
+        .run_owner_note("offers", "offers", "note", None)
+        .await
+        .unwrap();
+    let run_id = match submitted {
+        crate::engine::runs::NoteSubmitted::Started(run) => run.run_id,
+        other => panic!("{other:?}"),
+    };
+    (transforms, run_id)
+}
+
+async fn stored_offers(engine: &Engine) -> Value {
+    serde_json::from_str(
+        &engine
+            .store
+            .text_for_test(
+                "SELECT result FROM node_result WHERE node_id='shape' ORDER BY rowid LIMIT 1",
+            )
+            .unwrap(),
+    )
+    .unwrap()
+}
+
 // Given an engine with no worker, then one whose worker reports it available, then unavailable
 // When a workflow with a transform step is proposed
 // Then the proposal is refused under `transform_unavailable` while no worker is available, and
@@ -247,5 +305,158 @@ async fn a_transform_step_is_not_run_again_after_its_checkpoint() {
         transforms.calls(),
         1,
         "the transform ran once before the stop, not again"
+    );
+}
+
+// Given the offers transform workflow and a worker reply whose offers carry undeclared `token`
+//   properties
+// When the note runs
+// Then the run succeeds, the transform ran once, and the stored result is exactly the declared
+//   shape, with no `token` anywhere and the optional `note` kept only where the reply had it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transform_result_projects_nested_objects_and_drops_undeclared_properties() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let (transforms, run_id) = run_offers(
+        &engine,
+        100_000,
+        json!({"offers": [
+            {"title": "Lampe", "url": "https://shop/lampe", "price": 12.5, "token": "tok-1"},
+            {"title": "Table", "url": "https://shop/table", "price": 99,
+             "note": "deux places", "token": "tok-2"}
+        ]}),
+    )
+    .await;
+    let detail = engine.run(&run_id).unwrap().unwrap();
+    assert_eq!(detail.item.state, "succeeded", "{detail:?}");
+    let stored = stored_offers(&engine).await;
+    assert_eq!(
+        stored,
+        json!({"offers": [
+            {"title": "Lampe", "url": "https://shop/lampe", "price": 12.5},
+            {"title": "Table", "url": "https://shop/table", "price": 99, "note": "deux places"}
+        ]})
+    );
+    assert!(!stored.to_string().contains("token"));
+    assert_eq!(transforms.calls(), 1);
+}
+
+// Given the offers transform workflow
+// When the worker answers an element missing a required property, a string where the list is
+//   declared, or an object where an element's string is declared
+// Then each run fails at the transform node under `transform_result_invalid`, once, with no output
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transform_offers_result_outside_the_declared_shape_fails_by_its_code() {
+    for reply in [
+        json!({"offers": [{"title": "Lampe", "url": "https://shop/lampe"}]}),
+        json!({"offers": "not a list"}),
+        json!({"offers": [{"title": {"nested": true}, "url": "https://shop/lampe", "price": 1}]}),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = ControlledClock::new(morning());
+        let engine = open(&dir.path().join("engine.db"), &clock);
+        let (transforms, run_id) = run_offers(&engine, 100_000, reply.clone()).await;
+        let detail = engine.run(&run_id).unwrap().unwrap();
+        assert_eq!(detail.item.state, "failed", "{reply}");
+        assert_eq!(detail.path.len(), 1, "{reply}");
+        assert_eq!(
+            detail.path[0].failure.as_deref(),
+            Some("transform_result_invalid"),
+            "{reply}"
+        );
+        assert!(detail.outputs.is_empty(), "{reply}");
+        assert_eq!(transforms.calls(), 1, "{reply}");
+    }
+}
+
+// Given the offers transform workflow and a reply whose only element omits the optional `note`
+// When the note runs
+// Then the run succeeds and the stored offer has no `note` key
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transform_result_accepts_a_missing_optional_property_and_omits_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let (_transforms, run_id) = run_offers(
+        &engine,
+        100_000,
+        json!({"offers": [
+            {"title": "Chaise", "url": "https://shop/chaise", "price": 40}
+        ]}),
+    )
+    .await;
+    let detail = engine.run(&run_id).unwrap().unwrap();
+    assert_eq!(detail.item.state, "succeeded", "{detail:?}");
+    assert_eq!(
+        stored_offers(&engine).await,
+        json!({"offers": [{"title": "Chaise", "url": "https://shop/chaise", "price": 40}]})
+    );
+}
+
+// Given the offers transform workflow with a 100 000-byte result ceiling
+// When the reply projects above 64 KiB but under the ceiling, above the ceiling, or over the
+//   ceiling only because of an undeclared token
+// Then the first succeeds with a stored result over 64 KiB, the second fails under
+//   `transform_result_invalid`, and the third succeeds with only the tiny declared shape stored
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transform_result_bound_is_its_output_bytes_limit_after_projection() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let (_transforms, run_id) = run_offers(
+        &engine,
+        100_000,
+        json!({"offers": [{"title": "x".repeat(70_000), "url": "https://shop/big", "price": 1}]}),
+    )
+    .await;
+    let detail = engine.run(&run_id).unwrap().unwrap();
+    assert_eq!(detail.item.state, "succeeded", "{detail:?}");
+    let stored = engine
+        .store
+        .text_for_test(
+            "SELECT CAST(length(result) AS TEXT) FROM node_result WHERE node_id='shape' ORDER BY rowid LIMIT 1",
+        )
+        .unwrap_or_default();
+    assert!(
+        stored.parse::<usize>().unwrap() > 64 * 1024,
+        "stored result is over 64 KiB: {stored}"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let (transforms, run_id) = run_offers(
+        &engine,
+        100_000,
+        json!({"offers": [{"title": "x".repeat(120_000), "url": "https://shop/big", "price": 1}]}),
+    )
+    .await;
+    let detail = engine.run(&run_id).unwrap().unwrap();
+    assert_eq!(detail.item.state, "failed");
+    assert_eq!(detail.path.len(), 1);
+    assert_eq!(
+        detail.path[0].failure.as_deref(),
+        Some("transform_result_invalid")
+    );
+    assert_eq!(transforms.calls(), 1);
+
+    let dir = tempfile::tempdir().unwrap();
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    let (_transforms, run_id) = run_offers(
+        &engine,
+        1_000,
+        json!({"offers": [
+            {"title": "Lampe", "url": "https://shop/lampe", "price": 12.5,
+             "token": "x".repeat(70_000)}
+        ]}),
+    )
+    .await;
+    let detail = engine.run(&run_id).unwrap().unwrap();
+    assert_eq!(detail.item.state, "succeeded", "{detail:?}");
+    let stored = stored_offers(&engine).await;
+    assert!(!stored.to_string().contains("token"));
+    assert!(
+        stored.to_string().len() < 1_000,
+        "only the projection counts against output_bytes"
     );
 }

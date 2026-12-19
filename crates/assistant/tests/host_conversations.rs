@@ -2167,7 +2167,13 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
         .collect();
     assert_eq!(
         names,
-        ["persona-authoring", "workflow-authoring"],
+        [
+            "persona-authoring",
+            "workflow-authoring",
+            "workflow-steps",
+            "workflow-tasks",
+            "workflow-triggers",
+        ],
         "{skills}"
     );
     let context = host

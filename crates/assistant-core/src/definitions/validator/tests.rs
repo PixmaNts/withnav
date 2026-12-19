@@ -1639,8 +1639,8 @@ fn a_task_find_result_is_still_readable_by_the_next_step() {
 }
 
 // Given the engine's approved demonstration invoice kind
-// When the workflow the authoring skill documents, which finds the waiting reconciliation task
-//   and closes it, is validated
+// When the workflow the workflow-tasks skill documents, which finds the waiting reconciliation
+//   task and closes it, is validated
 // Then it validates: the documented example stays valid as the validator changes
 #[test]
 fn the_documented_find_and_update_example_validates() {

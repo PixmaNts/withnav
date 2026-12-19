@@ -987,7 +987,6 @@ async fn drive(
                     return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
                 }
                 if in_body
-                    && blocks::first(body) == Some(at.next_node.as_str())
                     && expires_at
                         .saturating_sub(crate::run::clock_ms(clock.as_ref()).map_err(run_error)?)
                         <= LOOP_BODY_ESTIMATE_MS

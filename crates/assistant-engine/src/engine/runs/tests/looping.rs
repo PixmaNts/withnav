@@ -1,5 +1,8 @@
 use super::branch::{fresh, started};
 use super::*;
+use crate::ports::models::{Decision, ModelCall, Usage};
+use crate::ports::transform::{TransformReply, TransformRequest, TransformRunner};
+use crate::test_support::ports::{ScriptedModels, ScriptedTransforms};
 
 fn workflow() -> Value {
     json!({
@@ -402,4 +405,562 @@ async fn exhausted_allowance_prevents_the_next_local_step() {
     let run = engine.runs(&RunQuery::default()).unwrap().items.remove(0);
     assert_eq!(run.state, "timed_out");
     assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 0);
+}
+
+async fn admit_items(
+    engine: &Engine,
+    clock: &ControlledClock,
+    workflow: &str,
+    reference: &str,
+    items: Vec<String>,
+) {
+    let bytes = crate::notes::event(
+        workflow,
+        reference,
+        "note",
+        Some(&items),
+        "2026-12-09T09:00:00Z",
+    )
+    .unwrap();
+    engine
+        .store
+        .admit_owner_note(
+            ParsedEvent::parse(&bytes).unwrap(),
+            workflow.to_owned(),
+            Arc::new(clock.clone()),
+        )
+        .await
+        .unwrap();
+}
+
+fn output_of(outputs: &[(String, Value)], name: &str) -> Option<Value> {
+    outputs
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
+}
+
+// Given an approved workflow looping over three note items
+// When an `if` in the body checks each item and creates a task in its `then` branch
+// Then only the matching items create a task and after the loop the `if`'s conditions are the
+//   list of the three values
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_if_in_a_loop_body_creates_tasks_only_for_matching_items_and_exposes_conditions_as_a_list()
+ {
+    let (_dir, _clock, engine) = fresh();
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "loop-if", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"first": {"type": "boolean"}, "second": {"type": "boolean"}, "third": {"type": "boolean"}},
+        "steps": [
+            {"id": "guard", "if": "is_set(event.payload.items)",
+             "then": [
+                {"id": "each", "loop": {"over": "event.payload.items", "max": 3, "as": "item", "do": [
+                    {"id": "check", "if": "item.startswith('urgent')",
+                     "then": [{"id": "made", "task": {"create": {
+                         "assignee": "owner", "title": "item", "category": "notes", "data": {}}}}],
+                     "else": []}
+                ]}},
+                {"id": "report", "output": {
+                    "first": "check[0].condition", "second": "check[1].condition", "third": "check[2].condition"
+                }}
+             ],
+             "else": [{"id": "none", "output": {
+                 "first": "False", "second": "False", "third": "False"
+             }}]}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    let run = started(
+        engine
+            .run_owner_note(
+                "loop-if",
+                "r1",
+                "note",
+                Some(vec![
+                    "urgent one".into(),
+                    "calm".into(),
+                    "urgent two".into(),
+                ]),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        run.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&run.run_id).unwrap()
+    );
+    let (_, outputs) = super::branch::route(&engine, &run.run_id);
+    assert_eq!(output_of(&outputs, "first"), Some(json!(true)));
+    assert_eq!(output_of(&outputs, "second"), Some(json!(false)));
+    assert_eq!(output_of(&outputs, "third"), Some(json!(true)));
+    let tasks = engine.tasks(&TaskQuery::default()).unwrap().items;
+    let mut ids: Vec<String> = tasks.into_iter().map(|task| task.id).collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        [
+            format!("run:{}:made:0", run.run_id),
+            format!("run:{}:made:2", run.run_id),
+        ]
+    );
+    assert_eq!(
+        engine
+            .task(&format!("run:{}:made:0", run.run_id))
+            .unwrap()
+            .unwrap()
+            .item
+            .title,
+        "urgent one"
+    );
+    assert_eq!(
+        engine
+            .task(&format!("run:{}:made:2", run.run_id))
+            .unwrap()
+            .unwrap()
+            .item
+            .title,
+        "urgent two"
+    );
+}
+
+// Given an approved workflow whose loop body ends with an `if` whose taken branch ends with a
+//   `task`
+// When the workflow runs over three items
+// Then each iteration starts again at the body's first step, only matching items create a task,
+//   the loop ends after the last item, and the step after the loop runs once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_if_branch_ending_the_loop_body_advances_to_the_next_iteration_and_ends_the_loop() {
+    let (_dir, _clock, engine) = fresh();
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "loop-branch-end", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"done": {"type": "boolean"}},
+        "steps": [
+            {"id": "guard", "if": "is_set(event.payload.items)",
+             "then": [
+                {"id": "each", "loop": {"over": "event.payload.items", "max": 3, "as": "item", "do": [
+                    {"id": "gate", "if": "item.startswith('go')",
+                     "then": [{"id": "made", "task": {"create": {
+                         "assignee": "owner", "title": "item", "category": "notes", "data": {}}}}],
+                     "else": []}
+                ]}},
+                {"id": "after", "output": {"done": "True"}}
+             ],
+             "else": [{"id": "none", "output": {"done": "True"}}]}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    let run = started(
+        engine
+            .run_owner_note(
+                "loop-branch-end",
+                "r1",
+                "note",
+                Some(vec!["go-1".into(), "go-2".into(), "stop".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        run.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&run.run_id).unwrap()
+    );
+    let (path, outputs) = super::branch::route(&engine, &run.run_id);
+    assert_eq!(output_of(&outputs, "done"), Some(json!(true)));
+    assert_eq!(path.iter().filter(|node| *node == "gate").count(), 3);
+    assert_eq!(path.iter().filter(|node| *node == "made").count(), 2);
+    assert_eq!(path.iter().filter(|node| *node == "after").count(), 1);
+    assert_eq!(path.last().map(String::as_str), Some("after"));
+    let tasks = engine.tasks(&TaskQuery::default()).unwrap().items;
+    assert_eq!(tasks.len(), 2);
+    for (iteration, title) in [(0, "go-1"), (1, "go-2")] {
+        let task = engine
+            .task(&format!("run:{}:made:{iteration}", run.run_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.item.title, title);
+    }
+}
+
+// Given a scripted transform worker answering one result per item
+// When a transform in the loop body runs over three items
+// Then the worker is called once per item with that item as `source`, and after the loop the
+//   transform's field is the list of the three results
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transform_in_a_loop_body_receives_each_item_once_and_exposes_results_as_a_list() {
+    let (_dir, _clock, engine) = fresh();
+    let transforms = Arc::new(ScriptedTransforms::default());
+    engine.set_transform_runner(transforms.clone());
+    for n in [1, 2, 3] {
+        transforms.push_reply(TransformReply::Result(json!({"n": n})));
+    }
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "loop-transform", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"a": {"type": "integer"}, "b": {"type": "integer"}, "c": {"type": "integer"}},
+        "steps": [
+            {"id": "guard", "if": "is_set(event.payload.items)",
+             "then": [
+                {"id": "each", "loop": {"over": "event.payload.items", "max": 3, "as": "item", "do": [
+                    {"id": "shape", "transform": {
+                        "program": "{'n': 1}",
+                        "arguments": {"text": "item"},
+                        "result": {"n": {"type": "integer"}}
+                    }}
+                ]}},
+                {"id": "report", "output": {"a": "shape[0].n", "b": "shape[1].n", "c": "shape[2].n"}}
+             ],
+             "else": [{"id": "none", "output": {"a": "0", "b": "0", "c": "0"}}]}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    let run = started(
+        engine
+            .run_owner_note(
+                "loop-transform",
+                "r1",
+                "note",
+                Some(vec!["one".into(), "two".into(), "three".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        run.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&run.run_id).unwrap()
+    );
+    let (_, outputs) = super::branch::route(&engine, &run.run_id);
+    assert_eq!(output_of(&outputs, "a"), Some(json!(1)));
+    assert_eq!(output_of(&outputs, "b"), Some(json!(2)));
+    assert_eq!(output_of(&outputs, "c"), Some(json!(3)));
+    assert_eq!(transforms.calls(), 3);
+    let sources: Vec<Value> = transforms
+        .requests()
+        .into_iter()
+        .map(|request| request.source)
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            json!({"text": "one"}),
+            json!({"text": "two"}),
+            json!({"text": "three"}),
+        ]
+    );
+}
+
+// Given a scripted decision port answering once per item
+// When a decide step in the loop body runs over three items
+// Then each item is decided once, the taken branch creates its task only for matching items, and
+//   after the loop the decision is the list of the three answers
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_decide_in_a_loop_body_answers_per_item_and_exposes_decisions_as_a_list() {
+    let (_dir, _clock, engine) = fresh();
+    let models = Arc::new(ScriptedModels::default());
+    for answer in [
+        Decision::Answer(0),
+        Decision::Answer(1),
+        Decision::Answer(0),
+    ] {
+        models.push_decision(ModelCall {
+            result: Ok(answer),
+            usage: Usage::default(),
+            elapsed: Duration::ZERO,
+        });
+    }
+    engine.set_models(models.clone());
+    let body = json!([{
+        "id": "pick", "decide": {
+            "question": "Keep it?",
+            "arguments": {"text": "item"},
+            "answers": {
+                "a": [{"id": "chosen", "task": {"create": {
+                    "assignee": "owner", "title": "item", "category": "notes", "data": {}}}}],
+                "b": [],
+                "unsure": []
+            }
+        }
+    }]);
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "loop-decide", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"a": {"type": "string"}, "b": {"type": "string"}, "c": {"type": "string"}},
+        "steps": [
+            {"id": "guard", "if": "is_set(event.payload.items)",
+             "then": [
+                {"id": "each", "loop": {"over": "event.payload.items", "max": 3, "as": "item", "do": body}},
+                {"id": "report", "output": {
+                    "a": "pick[0].decision", "b": "pick[1].decision", "c": "pick[2].decision"
+                }}
+             ],
+             "else": [{"id": "none", "output": {"a": "''", "b": "''", "c": "''"}}]}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    let run = started(
+        engine
+            .run_owner_note(
+                "loop-decide",
+                "r1",
+                "note",
+                Some(vec!["one".into(), "two".into(), "three".into()]),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        run.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&run.run_id).unwrap()
+    );
+    let (_, outputs) = super::branch::route(&engine, &run.run_id);
+    assert_eq!(output_of(&outputs, "a"), Some(json!("a")));
+    assert_eq!(output_of(&outputs, "b"), Some(json!("b")));
+    assert_eq!(output_of(&outputs, "c"), Some(json!("a")));
+    assert_eq!(models.counts().0, 3);
+    let states: Vec<String> = models
+        .decision_requests()
+        .into_iter()
+        .map(|request| request.state)
+        .collect();
+    assert_eq!(
+        states,
+        [
+            r#"{"text":"one"}"#.to_owned(),
+            r#"{"text":"two"}"#.to_owned(),
+            r#"{"text":"three"}"#.to_owned(),
+        ]
+    );
+    let tasks = engine.tasks(&TaskQuery::default()).unwrap().items;
+    let mut ids: Vec<String> = tasks.into_iter().map(|task| task.id).collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        [
+            format!("run:{}:chosen:0", run.run_id),
+            format!("run:{}:chosen:2", run.run_id),
+        ]
+    );
+    assert_eq!(
+        engine
+            .task(&format!("run:{}:chosen:0", run.run_id))
+            .unwrap()
+            .unwrap()
+            .item
+            .title,
+        "one"
+    );
+    assert_eq!(
+        engine
+            .task(&format!("run:{}:chosen:2", run.run_id))
+            .unwrap()
+            .unwrap()
+            .item
+            .title,
+        "three"
+    );
+}
+
+// Given a loop body running a transform then a decide per item, stopped after the transform
+//   committed for item 2 and reopened on the same file
+// When the run is driven to the end
+// Then no step of item 1 or of item 2's first step runs again, each transform and decision is
+//   called once per item, and each item creates its task once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_body_resumes_mid_iteration_without_repeating_committed_steps() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (dir, clock, engine) = fresh();
+    let transforms = Arc::new(ScriptedTransforms::default());
+    for n in [1, 2, 3] {
+        transforms.push_reply(TransformReply::Result(json!({"n": n})));
+    }
+    engine.set_transform_runner(transforms.clone());
+    let models = Arc::new(ScriptedModels::default());
+    for _ in 0..3 {
+        models.push_decision(ModelCall {
+            result: Ok(Decision::Answer(0)),
+            usage: Usage::default(),
+            elapsed: Duration::ZERO,
+        });
+    }
+    engine.set_models(models.clone());
+    let body = json!([
+        {"id": "shape", "transform": {
+            "program": "{'n': 1}",
+            "arguments": {"text": "item"},
+            "result": {"n": {"type": "integer"}}
+        }},
+        {"id": "pick", "decide": {
+            "question": "Keep it?",
+            "arguments": {"text": "item"},
+            "answers": {
+                "a": [{"id": "chosen", "task": {"create": {
+                    "assignee": "owner", "title": "str(shape.n)", "category": "notes", "data": {}}}}],
+                "b": [],
+                "unsure": []
+            }
+        }}
+    ]);
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "loop-resume", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"first": {"type": "string"}},
+        "steps": [
+            {"id": "guard", "if": "is_set(event.payload.items)",
+             "then": [
+                {"id": "each", "loop": {"over": "event.payload.items", "max": 3, "as": "item", "do": body}},
+                {"id": "report", "output": {"first": "pick[0].decision"}}
+             ],
+             "else": [{"id": "none", "output": {"first": "''"}}]}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    admit_items(
+        &engine,
+        &clock,
+        "loop-resume",
+        "r1",
+        vec!["one".into(), "two".into(), "three".into()],
+    )
+    .await;
+    let pick_visits = AtomicUsize::new(0);
+    let stop = move |_: &str, node: &str| {
+        if node == "pick" {
+            pick_visits.fetch_add(1, Ordering::SeqCst) == 0
+        } else {
+            true
+        }
+    };
+    assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
+    let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
+    assert_eq!(run.state, "running");
+    assert_eq!(transforms.calls(), 2);
+    assert_eq!(models.counts().0, 1);
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 1);
+
+    engine.close();
+    clock.advance(Duration::from_secs(90));
+    let engine = super::branch::reopen(&dir.path().join("engine.db"), &clock).await;
+    engine.set_transform_runner(transforms.clone());
+    engine.set_models(models.clone());
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    assert_eq!(
+        engine.run(&run.id).unwrap().unwrap().item.state,
+        "succeeded"
+    );
+    assert_eq!(transforms.calls(), 3);
+    let sources: Vec<Value> = transforms
+        .requests()
+        .into_iter()
+        .map(|request| request.source)
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            json!({"text": "one"}),
+            json!({"text": "two"}),
+            json!({"text": "three"}),
+        ]
+    );
+    assert_eq!(models.counts().0, 3);
+    let states: Vec<String> = models
+        .decision_requests()
+        .into_iter()
+        .map(|request| request.state)
+        .collect();
+    assert_eq!(
+        states,
+        [
+            r#"{"text":"one"}"#.to_owned(),
+            r#"{"text":"two"}"#.to_owned(),
+            r#"{"text":"three"}"#.to_owned(),
+        ]
+    );
+    let (_, outputs) = super::branch::route(&engine, &run.id);
+    assert_eq!(output_of(&outputs, "first"), Some(json!("a")));
+    let tasks = engine.tasks(&TaskQuery::default()).unwrap().items;
+    assert_eq!(tasks.len(), 3);
+    for (iteration, title) in [(0, "1"), (1, "2"), (2, "3")] {
+        let task = engine
+            .task(&format!("run:{}:chosen:{iteration}", run.id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.item.title, title);
+    }
+}
+
+/// A transform worker that advances the controlled clock while it "runs".
+struct AdvancingTransforms {
+    clock: ControlledClock,
+    advance: Duration,
+}
+
+impl TransformRunner for AdvancingTransforms {
+    fn available(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn run(&self, _: TransformRequest) -> TransformReply {
+        self.clock.advance(self.advance);
+        TransformReply::Result(json!({"n": 1}))
+    }
+}
+
+// Given a loop body of two transform steps, the first taking 35 seconds of the claim's 60-second
+//   lease (past the 30-second renewal estimate) and the second another 35
+// When the run is driven
+// Then the claim is renewed before the second step and the run succeeds; without the renewal the
+//   claim expires before that step's checkpoint and the run is lost
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_claim_is_renewed_before_a_later_step_of_a_loop_body() {
+    let (_dir, clock, engine) = fresh();
+    engine.set_transform_runner(Arc::new(AdvancingTransforms {
+        clock: clock.clone(),
+        advance: Duration::from_secs(35),
+    }));
+    let flow = json!({
+        "lang": 1, "kind": "workflow", "id": "loop-lease", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 600},
+        "outputs": {"done": {"type": "boolean"}},
+        "steps": [
+            {"id": "guard", "if": "is_set(event.payload.items)",
+             "then": [
+                {"id": "each", "loop": {"over": "event.payload.items", "max": 1, "as": "item", "do": [
+                    {"id": "first", "transform": {
+                        "program": "{'n': 1}",
+                        "arguments": {"text": "item"},
+                        "result": {"n": {"type": "integer"}}
+                    }},
+                    {"id": "second", "transform": {
+                        "program": "{'n': 2}",
+                        "arguments": {"text": "item"},
+                        "result": {"n": {"type": "integer"}}
+                    }}
+                ]}},
+                {"id": "report", "output": {"done": "True"}}
+             ],
+             "else": [{"id": "none", "output": {"done": "True"}}]}
+        ]
+    });
+    propose(&engine, &flow, true).await;
+    admit_items(&engine, &clock, "loop-lease", "r1", vec!["one".into()]).await;
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
+    assert_eq!(run.state, "succeeded");
+    let (_, outputs) = super::branch::route(&engine, &run.id);
+    assert_eq!(output_of(&outputs, "done"), Some(json!(true)));
 }

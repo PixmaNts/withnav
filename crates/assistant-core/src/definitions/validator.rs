@@ -34,9 +34,10 @@ pub struct Tool<'a> {
 }
 
 /// Step kinds refused anywhere inside a loop body: an output is written once per run, a
-/// `find_tasks` result is route-scoped, an `agent` turn can outlive the run's claim, a nested
-/// loop cannot be bounded, and an MCP `tool` call is not admitted until its effect and the loop's
-/// next position commit together. A kind is admitted by removing its entry here.
+/// `find_tasks` result is route-scoped, an `agent` turn can outlive the run's claim, a run's
+/// position carries a single iteration number so a loop inside a loop has no place to record its
+/// own, and an MCP `tool` call is not admitted until its effect and the loop's next position
+/// commit together. A kind is admitted by removing its entry here.
 const REFUSED_IN_LOOP_BODY: [&str; 5] = ["output", "find_tasks", "agent", "loop", "tool"];
 
 /// The step executors this validator can check completely; a caller may support fewer.

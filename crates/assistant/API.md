@@ -271,8 +271,11 @@ task a later event answers:
 ```
 
 A `transform` step runs one N1 program in a supervised `assistant-n1-worker` process: `program`,
-`arguments` (named N0 expressions projected as the worker's `source`), `result` (primitive fields
-later steps read under the step's id) and optional `limits` (`cpu_ms`, `memory_bytes`,
+`arguments` (named N0 expressions projected as the worker's `source`), `result` (fields later steps
+read under the step's id: primitives, lists `{"type":"array","items":...}` or objects
+`{"type":"object","properties":...,"required":[...]}`, at most three nested containers
+(`result_container_depth`); an MCP `tool` step's `result` takes the same fields, and only the
+declared shape of a reply or a result is stored) and optional `limits` (`cpu_ms`, `memory_bytes`,
 `output_bytes`). The result is validated strictly before checkpointing; a failure ends the run at
 that step with a stable code in `path[].failure` (`transform_error`, `transform_time_limit`,
 `transform_memory_limit`, `transform_output_limit`, `transform_invalid_task`,

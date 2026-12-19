@@ -25,7 +25,8 @@ proposing.
   `arguments` (at most 8 named N0 expressions of any serializable value; dates and datetimes
   arrive as ISO-8601 text). The program reads only the arguments, never event, task, secret or
   host.
-- `result` declares non-empty primitive fields (`boolean`, `integer`, `number`, `string`):
+- `result` declares non-empty fields, primitive (`boolean`, `integer`, `number`, `string`) or a
+  list or object as for a tool (see **Call an MCP tool**):
   later steps read `shape.count` and `shape.echo`. The result is validated strictly before commit;
   a missing field or `12.0` for an `integer` fails as `transform_result_invalid`.
 - Optional `limits`: `cpu_ms` (1–10000, default 1000), `memory_bytes` (1–268435456, default
@@ -110,7 +111,7 @@ For example, **only if** server `catalog` offers `lookup` with this contract, on
   "result":{"matched":{"type":"boolean"}}}}
 ```
 
-- Each argument is an N0 expression yielding a scalar. Declare at least one required field from the tool's structured response. Use `boolean`, `integer`, `number` or `string` and field names of up to 32 lowercase letters, digits or underscores, not starting with a digit. Use `query.matched` in a later condition. Text-only replies are not structured results.
+- Each argument is an N0 expression yielding a scalar. Declare at least one required field from the tool's structured response. Use `boolean`, `integer`, `number` or `string`, a list `{"type":"array","items":<field>}` or an object `{"type":"object","properties":{...},"required":[...]}` (at most 3 nested lists or objects; a property outside `required` reads as optional and must be guarded with `is_set`), and field names of up to 32 lowercase letters, digits or underscores, not starting with a digit. Only what you declare is kept: other properties of the reply are dropped at every depth, so declare only what later steps need. Use `query.matched` in a later condition. Text-only replies are not structured results.
 - Keep `inputs` empty. Explain the exact calls and potential effects before proposing. The activation card lists each `mcp:server/tool` right, including tools in branches. Activation does not grant tools to a persona or create permission rules. Unattended calls also require the persona's current grant and a written allow rule. A permission question means refusal, not consent.
 - A refusal sends nothing. A missing or invalid result fails the step even if the server acted. If the outcome is unknown, check what happened with the owner before any new attempt. Never retry with another reference to get past a failure.
 
@@ -118,8 +119,9 @@ For example, **only if** server `catalog` offers `lookup` with this contract, on
 
 A `loop` runs its body once per element of a list, in order, at most `max` times (1 to 100):
 `{"id": "each", "loop": {"over": <N0 list>, "max": 20, "as": "item", "do": [...]}}`. The list
-must already exist: today it comes from the event (a note's `items`) or a payload, because a
-`tool` or `transform` result holds only scalar fields. One loop per workflow.
+must already exist: the event's (a note's `items`) or a list field of a `tool` or `transform`
+step that runs before the loop (`search.offers`); for a list of objects, `item.title` reads a
+property. One loop per workflow.
 
 - The body may hold `task`, `if`, `transform`, `decide`, `ask` and MCP `tool` steps, and an `if`,
   `decide` or `ask` in it may hold the same kinds in its branches. Refused in a body, at any
@@ -165,3 +167,34 @@ disponible »:
 Per element: one tool call, one transform run, one condition, at most one task. `event.payload.items`
 is optional on a note, so the loop sits under `is_set(...)`. `catalogue`
 and `stock` stand for a real server and tool the persona is granted; never invent one.
+
+« Cherche les lampes de ma note, garde celles à moins de 30 € et fais-moi une tâche pour chacune »
+(a search tool whose reply lists offers, a transform keeping the cheap ones, a loop over its list):
+
+```json
+{
+  "lang": 1, "kind": "workflow", "id": "cheap-offers", "persona": "budget",
+  "mode": "parallel", "sensitivity": "private", "inputs": [],
+  "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 600}, "outputs": {},
+  "steps": [
+    {"id": "search", "tool": {"server": "catalogue", "name": "search",
+      "arguments": {"query": "event.payload.text"},
+      "result": {"offers": {"type": "array", "items": {"type": "object",
+        "properties": {"title": {"type": "string"}, "url": {"type": "string"},
+          "price": {"type": "number"}},
+        "required": ["title", "url", "price"]}}}}},
+    {"id": "cheap", "transform": {
+      "program": "{'kept': [o for o in source['offers'] if o['price'] < 30]}",
+      "arguments": {"offers": "search.offers"},
+      "result": {"kept": {"type": "array", "items": {"type": "object",
+        "properties": {"title": {"type": "string"}, "url": {"type": "string"}},
+        "required": ["title", "url"]}}}}},
+    {"id": "each", "loop": {"over": "cheap.kept", "max": 10, "as": "item", "do": [
+      {"id": "offer", "task": {"create": {"assignee": "owner", "title": "item.title",
+        "category": "offers", "data": {"url": "item.url"}}}}
+    ]}}
+  ]
+}
+```
+
+The search's other reply properties are not kept; only `title` and `url` reach the tasks.

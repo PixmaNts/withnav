@@ -213,7 +213,10 @@ An MCP `tool` step calls an exact server and tool through the workflow persona's
 without a model turn. The activation card lists the requested calls. At execution, the workflow
 version must hold that right, the persona must still have the tool and a written permission rule
 must allow the call. A rule that asks for confirmation cannot authorize an unattended call.
-Only declared scalar fields of the structured response are available to later steps. A server
+Only the declared fields of the structured response are kept and available to later steps: a
+field is a primitive, a list or an object (at most three nested lists or objects), and properties
+the declaration does not name are dropped at every depth before the result is stored, so a token
+or an address in the reply never reaches the run history. A list field can feed a `loop`. A server
 can act even if its response is unusable. If the outcome is uncertain, the engine stops the run
 and opens an incident rather than sending the call again. See the
 [MCP step contract](assets/skills/workflow-steps/SKILL.md#call-an-mcp-tool).

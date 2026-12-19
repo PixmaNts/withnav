@@ -35,7 +35,12 @@ impl Actuator for Catalogue {
         request: ToolRequest,
     ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         Box::pin(async move {
-            let item = request.arguments["item"].as_str().unwrap_or("").to_owned();
+            let item = request
+                .arguments
+                .get("item")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
             let is_search = request.name == "search";
             self.requests.lock().unwrap().push(request);
             if let Some(clock) = &self.clock {
@@ -2008,4 +2013,92 @@ async fn a_restart_at_every_step_of_a_tool_list_loop_never_resends_or_duplicates
             assert_eq!(e.task(&id).unwrap().unwrap().item.title, title, "cut {cut}");
         }
     }
+}
+
+// The workflow-steps skill documents this definition at the end of "Repeat steps for each item"
+// (crates/assistant/assets/skills/workflow-steps/SKILL.md): the two must be changed together.
+// Given the documented search, transform and loop, approved, and a transform that answers what
+//   the real worker returns for its program (the offers under 30, still carrying their price)
+// When a note runs it
+// Then the search is called once with the note's text, the transform receives the declared
+//   offers without `token`, and one task per kept offer is created with its title and its url,
+//   never the price the transform's declared result does not keep
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_documented_list_example_searches_filters_and_creates_a_task_per_offer() {
+    let skill = include_str!("../../../../../assistant/assets/skills/workflow-steps/SKILL.md");
+    let section = &skill[skill
+        .find("## Repeat steps for each item")
+        .expect("the skill documents loops")..];
+    let start = section
+        .rfind("```json\n")
+        .expect("the section ends with the list example")
+        + 8;
+    let end = start + section[start..].find("```").expect("the definition ends");
+    let flow: Value = serde_json::from_str(&section[start..end]).expect("documented JSON parses");
+    assert_eq!(flow["id"], "cheap-offers");
+    let (_dir, _clock, engine) = fresh();
+    let tools = with_tools(&engine);
+    let transforms = with_transform_runner(&engine);
+    transforms.push_reply(crate::ports::transform::TransformReply::Result(
+        json!({"kept": [
+            {"title": "lampe", "url": "https://shop/lampe", "price": 12.5},
+            {"title": "table", "url": "https://shop/table", "price": 24}
+        ]}),
+    ));
+    propose(&engine, &flow, true).await;
+    let run = started(
+        engine
+            .run_owner_note("cheap-offers", "doc", "lampes", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        run.state.as_deref(),
+        Some("succeeded"),
+        "{:?}",
+        engine.run(&run.run_id).unwrap()
+    );
+    let searches: Vec<Value> = tools
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|request| request.name == "search")
+        .map(|request| Value::Object(request.arguments.clone()))
+        .collect();
+    assert_eq!(searches, [json!({"query": "lampes"})]);
+    let sources: Vec<Value> = transforms
+        .requests()
+        .into_iter()
+        .map(|request| request.source["offers"].clone())
+        .collect();
+    assert_eq!(
+        sources,
+        [json!([
+            {"title": "lampe", "url": "https://shop/lampe", "price": 12.5},
+            {"title": "table", "url": "https://shop/table", "price": 24},
+            {"title": "chaise", "url": "https://shop/chaise", "price": 40}
+        ])]
+    );
+    let tasks: Vec<(String, Option<Value>)> = run
+        .task_ids
+        .iter()
+        .map(|id| {
+            let task = engine.task(id).unwrap().unwrap();
+            (task.item.title, task.data)
+        })
+        .collect();
+    assert_eq!(
+        tasks,
+        [
+            (
+                "lampe".to_owned(),
+                Some(json!({"url": "https://shop/lampe"}))
+            ),
+            (
+                "table".to_owned(),
+                Some(json!({"url": "https://shop/table"}))
+            ),
+        ]
+    );
 }

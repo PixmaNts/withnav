@@ -55,7 +55,9 @@ faster than one minute is accepted, and an invalid or never-occurring expression
 with a diagnostic. `timezone` is `Europe/Paris` or `UTC`. `catch_up` is `once` (default: one
 run for the latest missed occurrence), `all` (each missed occurrence, up to 24, then one run for
 the latest) or `skip` (missed occurrences do not run). The occurrence is the event
-`cron:<workflow>:<version>:<UTC instant>`; a restart does not replay it. A wall time that does
+`cron:<workflow>:<version>:<UTC instant>`; a restart does not replay it. The owner can pause any
+workflow from the web app: while paused a cron catches up at resume per `catch_up`, a note is
+refused (`workflow_paused`: tell the owner it is paused) and a task closure is missed. A wall time that does
 not exist at the spring change runs once at the change; one that exists twice at the autumn
 change runs once, at the first.
 

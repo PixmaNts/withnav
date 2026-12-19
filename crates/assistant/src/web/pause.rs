@@ -1,4 +1,4 @@
-//! The owner's pause and resume of a workflow woken only by the webhook source (class Owner):
+//! The owner's pause and resume of any workflow, whatever wakes it (class Owner):
 //! `GET /api/v1/workflows/{id}/pause?action=pause|resume` previews the transition and returns
 //! the token that confirms exactly it; `POST /api/v1/workflows/{id}/pause` and `/resume` confirm
 //! it with that token and the acknowledgement the preview names.

@@ -400,6 +400,19 @@ No resource, MCP App or prompt is opened by a connection. The harness still chec
 call permissions: in a conversation the owner answers a permission card, as in nav. Search
 terms are sent to the configured adapter.
 
+## Pausing a workflow
+
+The owner pauses and resumes a workflow from its page in the web app (`GET`/`POST
+/api/v1/workflows/{id}/pause`, `/resume`, each confirmed with the preview's token). A pause does
+not stop what already started; it keeps new work from starting, per trigger: a cron's missed
+occurrences are caught up at resume as its `catch_up` says (`once` one run, `all` each, `skip`
+none); a one-off instant that passed runs once at resume; a note is refused (`workflow_paused`,
+which the Coordinator reports); a task closure is missed and never replayed (the task still
+closes and other workflows still wake); webhook events are kept, at most 100, and run after
+resume. The pause preview says this for the workflow's own trigger before confirming; the resume
+preview lists what will start, computed as the workers compute it, and a confirmation refused as
+`preview_changed` means it changed since.
+
 ## Webhook wake
 
 One source per home, `webhook`, wakes one workflow each time an external service signals an event,

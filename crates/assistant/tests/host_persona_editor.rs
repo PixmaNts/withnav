@@ -4825,6 +4825,30 @@ async fn an_automatic_task_ending_done_is_announced_once_without_its_result() {
     host.personas.close().await;
 }
 
+// Given the private chat with notify on and a web_url with a trailing slash, a board-started task
+// When it ends done and the channel polls
+// Then the one sent line names the task and ends with the web app's page for it, without the
+//   result
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_task_line_links_the_web_app_when_configured() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "web_url": "https://assistant.example/",
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let (id, lock, generation) = host.board_started_task("Pay the invoice").await;
+    host.finish_board_task(&id, &lock, generation, "SECRET RESULT")
+        .await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let sent = bot.sent().await;
+    let expected =
+        format!("budget finished: Pay the invoice (done); https://assistant.example/#taches/{id}");
+    assert_eq!(sent, [expected.as_str()]);
+    assert!(!sent[0].contains("SECRET"), "{sent:?}");
+    host.personas.close().await;
+}
+
 // Given the private chat with notify on, a board-started task failed by the restart recovery
 // When the channel polls
 // Then the failure is announced as that task's ending

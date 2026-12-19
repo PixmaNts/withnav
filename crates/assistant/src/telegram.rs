@@ -50,6 +50,7 @@ use std::time::{Duration, SystemTime};
 use assistant_api::web::{CardItem, CardQuery, CardSubject, RunQuery, TaskQuery};
 use assistant_engine::cards::Surface;
 use assistant_engine::{CardAnswered, Engine};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
@@ -66,6 +67,19 @@ pub const TOKEN_ENV: &str = "ASSISTANT_TELEGRAM_BOT_TOKEN";
 /// The environment variable that overrides the Bot API address, for a test's local fake: only a
 /// loopback `http` address is accepted.
 pub const API_ENV: &str = "ASSISTANT_TELEGRAM_API";
+/// The characters `encodeURIComponent` leaves unencoded, so a task id in the web app's page link
+/// keeps the same form the app's own router produces.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
 /// The channel's state, in the assistant's data directory.
 const STATE_FILE: &str = "telegram-state.json";
 /// The Bot API.
@@ -142,8 +156,8 @@ const ASK_CONTEXT_BUDGET: usize = 3500;
 /// What the opt-in file looks like, in an error.
 const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
     \"forum\": {\"chat_id\": <number>, \"topics\": {\"<topic id>\": \"<persona>\"}}, \
-    \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>}}; chat_id, forum and \
-    notify are optional";
+    \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>}, \
+    \"web_url\": \"<http(s) URL>\"}; chat_id, forum, notify and web_url are optional";
 
 /// `config/telegram.json` as written, before it is checked.
 #[derive(Debug, Deserialize)]
@@ -156,6 +170,8 @@ struct RawConfig {
     forum: Option<RawForum>,
     #[serde(default)]
     notify: Option<RawNotify>,
+    #[serde(default)]
+    web_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -189,6 +205,8 @@ pub struct TelegramConfig {
     /// The forum supergroup, when the owner uses one.
     pub forum: Option<ForumConfig>,
     pub notify: NotifyConfig,
+    /// The web app's address, for task links in notifications; absent keeps the generic hint.
+    pub web_url: Option<String>,
 }
 
 /// The owner's forum supergroup and the persona each of its topics talks to.
@@ -223,7 +241,8 @@ impl Default for NotifyConfig {
 /// An unreadable or malformed file, a non-positive owner id, a private chat that is not the
 /// owner's (a private chat's id is the user's id), no place to talk in, a forum that is not a
 /// supergroup id, a topic id that is not a whole number above 1 or names no persona, or a
-/// notification bound outside 1 to 60. A topic's persona is checked against the host's own
+/// notification bound outside 1 to 60, or a `web_url` that is not an absolute `http` or `https`
+/// URL with a host and no query or fragment. A topic's persona is checked against the host's own
 /// personas when the channel is built ([`PersonaHost::telegram`]).
 pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
     let path = config_dir.join(CONFIG_FILE);
@@ -303,12 +322,33 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
             ));
         }
     };
+    let web_url = raw
+        .web_url
+        .map(|web_url| web_app_url(&web_url).map_err(|error| format!("{shown}: {error}")))
+        .transpose()?;
     Ok(Some(TelegramConfig {
         owner_user_id: raw.owner_user_id,
         private_chat: raw.chat_id,
         forum,
         notify,
+        web_url,
     }))
+}
+
+/// Checks `web_url`: an absolute `http` or `https` URL with a host, without query or fragment,
+/// its trailing `/` dropped so a task page path can be appended directly.
+fn web_app_url(value: &str) -> Result<String, String> {
+    let refused =
+        || "web_url is an absolute http or https URL with a host, without query or fragment";
+    let url = reqwest::Url::parse(value).map_err(|_| refused().to_owned())?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(refused().to_owned());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
 /// The conversation Telegram continues in one place: which persona's, and which session.
@@ -841,7 +881,8 @@ impl Inner {
         let Some(engine) = self.engine.get().filter(|_| notify.enabled).cloned() else {
             return Ok(());
         };
-        let found = tokio::task::spawn_blocking(move || alerts(&engine))
+        let web_url = self.config.web_url.clone();
+        let found = tokio::task::spawn_blocking(move || alerts(&engine, web_url.as_deref()))
             .await
             .map_err(|_| ChannelError::Alerts("the read stopped".into()))??;
         let now = unix_now();
@@ -1278,8 +1319,9 @@ impl Drop for Claim {
 /// The failures and endings the owner is told about, oldest first: runs that failed or timed
 /// out, the incidents of effects whose outcome is unknown, and the terminal tasks whose last
 /// attempt the board started. Each line holds ids, a cause or state and, for a task, its title,
-/// never a run's handled data, a result, a description or a block reason.
-fn alerts(engine: &Engine) -> Result<Vec<Alert>, ChannelError> {
+/// never a run's handled data, a result, a description or a block reason. With `web_url` set, a
+/// task's line ends at its page in the web app.
+fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Vec<Alert>, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
     let mut found = Vec::new();
     for (state, shown) in [("failed", "failed"), ("timed_out", "timed out")] {
@@ -1333,15 +1375,31 @@ fn alerts(engine: &Engine) -> Result<Vec<Alert>, ChannelError> {
                 .unwrap_or(task.assignee.kind.as_str());
             found.push(Alert {
                 key: format!("task-end:{}:{}", task.id, generation),
-                line: format!(
-                    "{persona} finished: {} ({}); see the task in the web app.",
-                    clip(&task.title, 80),
-                    task.state
-                ),
+                line: task_end_line(persona, &task.title, &task.state, &task.id, web_url),
             });
         }
     }
     Ok(found)
+}
+
+/// The line announcing a board-started task that ended: the persona, the title and the state,
+/// then where to open it — its page in the web app when `web_url` is set (the task id
+/// percent-encoded as the app's own links do), the generic hint otherwise.
+fn task_end_line(
+    persona: &str,
+    title: &str,
+    state: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let head = format!("{persona} finished: {} ({state})", clip(title, 80));
+    match web_url {
+        Some(base) => format!(
+            "{head}; {base}/#taches/{}",
+            utf8_percent_encode(id, URI_COMPONENT)
+        ),
+        None => format!("{head}; see the task in the web app."),
+    }
 }
 
 /// `text` without control characters, cut to `max` characters.
@@ -1548,6 +1606,61 @@ mod tests {
     }
 
     #[test]
+    fn a_web_url_is_an_http_or_https_address_without_query_or_fragment() {
+        for (given, expected) in [
+            ("https://assistant.example/", "https://assistant.example"),
+            ("https://assistant.example", "https://assistant.example"),
+            (
+                "http://127.0.0.1:8711/assistant/",
+                "http://127.0.0.1:8711/assistant",
+            ),
+        ] {
+            let config = written(&format!(
+                r#"{{"owner_user_id": 7, "chat_id": 7, "web_url": "{given}"}}"#
+            ))
+            .unwrap()
+            .unwrap();
+            assert_eq!(config.web_url.as_deref(), Some(expected), "{given}");
+        }
+        for bad in ["ftp://x", "https://x/?a=1", "https://x/#f", "not a url", ""] {
+            let error = written(&format!(
+                r#"{{"owner_user_id": 7, "chat_id": 7, "web_url": "{bad}"}}"#
+            ))
+            .unwrap_err();
+            assert!(error.contains("web_url"), "{bad}: {error}");
+        }
+        let absent = written(r#"{"owner_user_id": 7, "chat_id": 7}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(absent.web_url, None);
+    }
+
+    #[test]
+    fn a_finished_task_line_ends_at_the_web_task_page_when_configured() {
+        let id = "tâche/1 a-_.!~*'()";
+        let line = task_end_line(
+            "budget",
+            "Pay the invoice",
+            "done",
+            id,
+            Some("https://assistant.example"),
+        );
+        assert!(
+            line.ends_with("https://assistant.example/#taches/t%C3%A2che%2F1%20a-_.!~*'()"),
+            "{line}"
+        );
+        assert!(
+            line.starts_with("budget finished: Pay the invoice (done); "),
+            "{line}"
+        );
+        let unchanged = task_end_line("budget", "Pay the invoice", "done", "task-1", None);
+        assert_eq!(
+            unchanged,
+            "budget finished: Pay the invoice (done); see the task in the web app."
+        );
+    }
+
+    #[test]
     fn a_file_that_cannot_work_is_refused_without_echoing_what_it_held() {
         for bad in [
             r#"{"owner_user_id": 7}"#,
@@ -1577,6 +1690,7 @@ mod tests {
                 private_chat: Some(7),
                 forum: None,
                 notify: NotifyConfig::default(),
+                web_url: None,
             },
             topics: BTreeMap::new(),
             token: "t".into(),
@@ -1694,6 +1808,7 @@ mod tests {
                 private_chat: Some(7),
                 forum: None,
                 notify: NotifyConfig::default(),
+                web_url: None,
             },
             topics: BTreeMap::new(),
             token: "t".into(),

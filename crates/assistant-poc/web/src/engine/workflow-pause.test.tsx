@@ -29,6 +29,8 @@ const preview = (action: "pause" | "resume", over: Preview = {}): Preview => ({
   control: { paused: action === "resume", revision: action === "resume" ? "1" : "0", watermark: "0" },
   counts: { total: 0, legacy_held: 0, queued: 0, started: 0, cancel_requested: 0 },
   limit: 100, complete: true, runs: [], blockers: [], warnings: [{ code: "runtime_checks_apply", runs: null }],
+  sentences: action === "pause" ? ["Les nouveaux webhooks sont gardés en file, au plus 100 exécutions non terminées (en file, retenues, en cours et en attente). Au-delà, l’expéditeur reçoit un refus temporaire."] : [],
+  clock_once: null, cron_occurrences: [],
   acknowledge: action === "pause" ? "pause_does_not_stop_started_runs" : "resume_may_start_calls_and_costs",
   preview_token: TOKEN_A,
   ...over,
@@ -248,6 +250,79 @@ describe("resuming a paused workflow", () => {
   })
 })
 
+describe("pausing and resuming any workflow", () => {
+  const cronOnly: WorkflowItem = { ...webhookOnly, subscriptions: [{ kind: "clock.cron", version: 1 }] }
+  const noteOnly: WorkflowItem = { ...webhookOnly, subscriptions: [{ kind: "owner.note", version: 1 }] }
+  const paused = preview("pause", {
+    control: { paused: true, revision: "1", watermark: "0" },
+    blockers: [{ code: "already_paused", runs: null }],
+    sentences: [],
+    preview_token: null,
+  })
+
+  it("lists the cron pause sentence before confirming a pause", async () => {
+    const sentence = "Les échéances du cron manquées seront rattrapées à la reprise selon catch_up (once : une seule exécution)."
+    host({ pause: preview("pause", { source: null, sentences: [sentence] }) })
+    render(<WorkflowPause workflow={cronOnly} onSignedOut={() => {}} />)
+    await settle()
+    await open("pause")
+    expect(q("[data-pause-sentence]")!.textContent).toBe(sentence)
+    expect(q("[data-pause-risks]")!.textContent).toContain(sentence)
+    expect(dialog()!.textContent).not.toMatch(/indisponible/i)
+    expect(dialog()!.textContent).not.toMatch(/webhook/i)
+  })
+
+  it("shows a note workflow's panel and its pause sentence", async () => {
+    const sentence = "Une note envoyée pendant la pause sera refusée."
+    host({ pause: preview("pause", { source: null, sentences: [sentence] }) })
+    render(<WorkflowPause workflow={noteOnly} onSignedOut={() => {}} />)
+    await settle()
+    expect(panel().dataset.pauseState).toBe("active")
+    await open("pause")
+    expect(q("[data-pause-sentence]")!.textContent).toBe(sentence)
+    expect(dialog()!.textContent).not.toMatch(/indisponible/i)
+    expect(dialog()!.textContent).not.toMatch(/webhook/i)
+  })
+
+  it("lists the cron occurrences a resume will start", async () => {
+    host({
+      pause: paused,
+      resume: preview("resume", {
+        source: null,
+        counts: { total: 0, legacy_held: 0, queued: 0, started: 0, cancel_requested: 0 },
+        warnings: [{ code: "runtime_checks_apply", runs: null }],
+        cron_occurrences: ["2026-12-09T09:05:00Z", "2026-12-09T09:10:00Z"],
+      }),
+    })
+    render(<WorkflowPause workflow={cronOnly} onSignedOut={() => {}} />)
+    await settle()
+    await open("resume")
+    const line = q("[data-pause-cron-occurrences]")!.textContent!
+    expect(line).toContain("2 échéances du cron :")
+    expect(line).toContain("09:05")
+    expect(line).toContain("09:10")
+    expect(dialog()!.textContent).toContain("2 échéances du cron :")
+  })
+
+  it("lists the overdue clock-once instant and queued runs a resume will start", async () => {
+    host({
+      pause: paused,
+      resume: preview("resume", {
+        source: null,
+        counts: { total: 1, legacy_held: 0, queued: 1, started: 0, cancel_requested: 0 },
+        runs: [run(1)],
+        warnings: [{ code: "queued_runs", runs: 1 }, { code: "runtime_checks_apply", runs: null }],
+        clock_once: "2026-12-09T11:00:00+01:00",
+      }),
+    })
+    render(<WorkflowPause workflow={{ ...webhookOnly, subscriptions: [{ kind: "clock.once", version: 1 }] }} onSignedOut={() => {}} />)
+    await settle()
+    await open("resume")
+    expect(q("[data-pause-clock-once]")!.textContent).toContain("échéance ponctuelle de 11:00")
+    expect(q("[data-pause-starting]")!.textContent).toContain(`event:1:${ID}`)
+  })
+})
+
 describe("over the limit and unreadable previews", () => {
   it("101 unfinished runs: exact count, no list presented as complete, no confirmation", async () => {
     host({ pause: preview("pause", { control: { paused: true, revision: "1", watermark: "101" }, blockers: [{ code: "already_paused", runs: null }], preview_token: null }),
@@ -317,21 +392,21 @@ describe("over the limit and unreadable previews", () => {
 })
 
 describe("which workflows show the control", () => {
-  it("shows nothing for another trigger and reads nothing", async () => {
-    route = () => new Response(null, { status: 404 })
+  it("shows the control for a clock workflow and reads its preview", async () => {
+    host({ pause: preview("pause", { source: null, sentences: ["L'échéance ponctuelle passée pendant la pause s'exécutera une fois à la reprise."] }) })
     render(<WorkflowPause workflow={{ ...webhookOnly, subscriptions: [{ kind: "clock.once", version: 1 }] }} onSignedOut={() => {}} />)
     await settle()
-    expect(panel()).toBeNull()
-    expect(calls).toHaveLength(0)
+    expect(panel()).toBeTruthy()
+    expect(panel().dataset.pauseState).toBe("active")
+    expect(calls[0].path).toContain("/pause?action=pause")
   })
 
-  it("explains, without a button, when webhook is one trigger among others", async () => {
-    route = () => new Response(null, { status: 404 })
+  it("shows the control when webhook is one trigger among others", async () => {
+    host({ pause: preview("pause", { source: null, sentences: ["Les nouveaux webhooks sont gardés en file, au plus 100 exécutions non terminées (en file, retenues, en cours et en attente). Au-delà, l’expéditeur reçoit un refus temporaire."] }) })
     render(<WorkflowPause workflow={{ ...webhookOnly, subscriptions: [{ kind: "webhook.wake", version: 1 }, { kind: "demo.invoice", version: 1 }] }} onSignedOut={() => {}} />)
     await settle()
-    expect(panel().dataset.pauseState).toBe("unavailable")
-    expect(panel().querySelector("button")).toBeNull()
-    expect(calls).toHaveLength(0)
+    expect(panel().dataset.pauseState).toBe("active")
+    expect(q('[data-action="pause-open"]')).toBeTruthy()
   })
 
   it("sits in the workflow inspector beside the existing source stop, without any mail wording", async () => {

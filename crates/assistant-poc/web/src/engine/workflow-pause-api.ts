@@ -1,31 +1,22 @@
-// The owner's pause and resume of a workflow woken only by the webhook source
-// (crates/assistant/src/web/pause.rs). A preview is read with GET and confirmed once with POST; a confirmation whose
-// answer is lost or unclear is never sent again: the page reads the preview again and the owner decides again.
-import { EngineError, type WorkflowItem } from "./api"
+// The owner's pause and resume of a workflow (crates/assistant/src/web/pause.rs). A preview is read with GET and
+// confirmed once with POST; a confirmation whose answer is lost or unclear is never sent again: the page reads the
+// preview again and the owner decides again.
+import { EngineError } from "./api"
 
 export type PauseAction = "pause" | "resume"
-export const WEBHOOK_KIND = { kind: "webhook.wake", version: 1 }
 /** The acknowledgement each confirmation must carry, as the server names it. */
 export const ACKNOWLEDGE: Record<PauseAction, string> = {
   pause: "pause_does_not_stop_started_runs",
   resume: "resume_may_start_calls_and_costs",
 }
 export const BLOCKERS = [
-  "workflow_not_enabled", "no_active_version", "not_webhook_only", "version_drift", "mixed_origin", "already_paused",
+  "workflow_not_enabled", "no_active_version", "version_drift", "already_paused",
   "not_paused", "persona_unavailable", "backlog_over_limit", "revision_exhausted",
 ] as const
 export const WARNINGS = [
   "started_may_continue", "legacy_held_not_delivered", "queued_runs", "cancel_requested", "source_stopped",
   "source_not_bound", "persona_unavailable", "runtime_checks_apply",
 ] as const
-
-/** Which of the pause controls a workflow can show, from its subscriptions alone. */
-export function pauseEligibility(w: WorkflowItem): "webhook_only" | "mixed" | "none" {
-  const webhook = w.subscriptions.filter((s) => s.kind === WEBHOOK_KIND.kind)
-  if (webhook.length === 0) return "none"
-  const only = w.subscriptions.length === 1 && webhook[0].version === WEBHOOK_KIND.version
-  return only ? "webhook_only" : "mixed"
-}
 
 export type PauseNotice = { code: string; runs: number | null }
 export type PauseRun = { id: string; sequence: string; version: string | null; class: "legacy_held" | "queued" | "started"; cancel_requested: boolean; claim_generation: string }
@@ -40,6 +31,12 @@ export type PausePreview = {
   limit: number
   complete: boolean
   runs: PauseRun[]
+  /** One French sentence per trigger of this workflow, saying what pausing it does; empty on resume. */
+  sentences: string[]
+  /** Resume only: the overdue one-shot clock instant, as the approved version wrote it; null when none. */
+  clock_once: string | null
+  /** Resume only: the cron occurrence instants the next scan would admit, oldest first, UTC RFC 3339. */
+  cron_occurrences: string[]
   blockers: PauseNotice[]
   warnings: PauseNotice[]
   acknowledge: string
@@ -54,6 +51,7 @@ const count = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) &
 const TOKEN = /^[0-9a-f]{64}$/
 const DECIMAL = /^\d+$/
 const INTEGER = /^-?\d+$/
+const strings = (v: unknown): string[] | null => Array.isArray(v) && v.every((x) => typeof x === "string") ? v as string[] : null
 
 const notices = (v: unknown): PauseNotice[] | null => {
   if (!Array.isArray(v)) return null
@@ -113,6 +111,9 @@ export function parsePausePreview(body: unknown, action: PauseAction, id: string
   // A token beside a blocker, or no token without one, is a preview this page cannot trust.
   if ((token === null) !== (blockers.length > 0)) return null
   if (!body.complete && token !== null) return null
+  const sentences = strings(body.sentences)
+  const cron_occurrences = strings(body.cron_occurrences)
+  if (!sentences || !cron_occurrences || !(body.clock_once === null || typeof body.clock_once === "string")) return null
   const unknown = [
     ...blockers.filter((b) => !(BLOCKERS as readonly string[]).includes(b.code)),
     ...warnings.filter((x) => !(WARNINGS as readonly string[]).includes(x.code)),
@@ -123,7 +124,7 @@ export function parsePausePreview(body: unknown, action: PauseAction, id: string
     source: s === null ? null : { state: s.state as "active" | "stopped", generation: s.generation as string, target_matches: s.target_matches as boolean, approved: s.approved as boolean },
     control: { paused: c.paused, revision: c.revision, watermark: c.watermark },
     counts: { total: counts.total, legacy_held: counts.legacy_held, queued: counts.queued, started: counts.started, cancel_requested: counts.cancel_requested },
-    limit, complete: body.complete, runs, blockers, warnings, acknowledge: body.acknowledge as string,
+    limit, complete: body.complete, runs, sentences, clock_once: body.clock_once, cron_occurrences, blockers, warnings, acknowledge: body.acknowledge as string,
     preview_token: token as string | null, unknown,
   }
 }

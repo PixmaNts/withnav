@@ -4,6 +4,7 @@
 //! for the test; nothing leaves the process.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use assistant::pairing::PairingStore;
@@ -17,6 +18,10 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
+
+#[path = "support/clock.rs"]
+mod clock;
+use clock::HandClock;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
@@ -92,16 +97,17 @@ struct Host {
     app: Router,
     engine: Engine,
     cookie: String,
+    clock: Arc<HandClock>,
 }
 
-async fn open_engine(path: &Path) -> Engine {
-    let mut engine = Engine::open(path);
+async fn open_engine(path: &Path, clock: Arc<HandClock>) -> Engine {
+    let mut engine = Engine::open_with_clock(path, clock.clone());
     for _ in 0..100 {
         if !matches!(engine, Err(assistant_engine::EngineError::InUse(_))) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
-        engine = Engine::open(path);
+        engine = Engine::open_with_clock(path, clock.clone());
     }
     let engine = engine.unwrap();
     engine.set_personas(["coordinator", "budget", "ops", "shopper"]);
@@ -121,7 +127,12 @@ impl Host {
     }
 
     async fn on(dir: tempfile::TempDir) -> Self {
-        let engine = open_engine(&dir.path().join("engine.db")).await;
+        let clock = Arc::new(HandClock::new(std::time::SystemTime::now()));
+        Self::on_with_clock(dir, clock).await
+    }
+
+    async fn on_with_clock(dir: tempfile::TempDir, clock: Arc<HandClock>) -> Self {
+        let engine = open_engine(&dir.path().join("engine.db"), clock.clone()).await;
         let state = HostState::new(
             engine.clone(),
             dir.path().join("browser.db"),
@@ -134,6 +145,7 @@ impl Host {
             app: router(state),
             engine,
             cookie: String::new(),
+            clock,
         };
         let code = PairingStore::open(&host.dir.path().join("browser.db"))
             .unwrap()
@@ -156,11 +168,15 @@ impl Host {
     /// The same home after the host stopped and started again: a new engine, a new key.
     async fn restart(self) -> Self {
         let Self {
-            dir, app, engine, ..
+            dir,
+            app,
+            engine,
+            clock,
+            ..
         } = self;
         drop(app);
         engine.close();
-        Self::on(dir).await
+        Self::on_with_clock(dir, clock).await
     }
 
     async fn send(
@@ -515,6 +531,140 @@ async fn only_the_owner_with_csrf_and_a_strict_body_reaches_the_transition() {
         body(applied).await,
         json!({"revision": "1", "paused": true})
     );
+}
+
+// Given an approved cron workflow every five minutes with policy once
+// When its pause is previewed and confirmed through the routes, the clock moves twenty minutes
+//   while paused, the cron wake is driven, then the resume is previewed, confirmed and woken
+// Then the pause preview names the cron sentence; no run is admitted during the pause; the
+//   resume preview lists one catch-up occurrence; after confirmation one run succeeds
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_pauses_and_resumes_a_cron_workflow_through_the_routes() {
+    let host = Host::new().await;
+    approve(
+        &host.engine,
+        json!({
+            "lang": 1, "kind": "workflow", "id": "cron", "persona": "budget",
+            "mode": "parallel", "sensitivity": "private", "inputs": [],
+            "subscribe": [{"event": "clock.cron@1", "expression": "*/5 * * * *",
+                           "timezone": "UTC", "catch_up": "once"}],
+            "limits": {"allowance_s": 60},
+            "outputs": {"woken": {"type": "boolean"}},
+            "steps": [{"id": "mark", "output": {"woken": "True"}}]
+        }),
+    )
+    .await;
+    let preview = body(host.preview_response("cron", "pause").await).await;
+    assert_eq!(
+        preview["sentences"],
+        json!([
+            "Les échéances du cron manquées seront rattrapées à la reprise selon catch_up (once : une seule exécution)."
+        ])
+    );
+    let paused = host
+        .confirm_body(
+            "cron",
+            "pause",
+            &json!({"preview_token": token(&preview), "acknowledge": PAUSE_ACK}).to_string(),
+        )
+        .await;
+    assert_eq!(paused.status(), StatusCode::OK);
+
+    host.clock.advance(Duration::from_secs(20 * 60));
+    assert_eq!(host.engine.wake_due_crons().await.unwrap(), 0);
+    let runs: i64 = host
+        .db()
+        .query_row(
+            "SELECT count(*) FROM run WHERE workflow_id='cron'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(runs, 0);
+
+    let resume = body(host.preview_response("cron", "resume").await).await;
+    let occurrences = resume["cron_occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 1, "{resume}");
+    assert_eq!(resume["clock_once"], Value::Null);
+    let resumed = host
+        .confirm_body(
+            "cron",
+            "resume",
+            &json!({"preview_token": token(&resume), "acknowledge": RESUME_ACK}).to_string(),
+        )
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    assert_eq!(host.engine.wake_due_crons().await.unwrap(), 1);
+    let finished: i64 = host
+        .db()
+        .query_row(
+            "SELECT count(*) FROM run WHERE workflow_id='cron' AND state='succeeded'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(finished, 1);
+}
+
+// Given an approved owner-note workflow
+// When its pause is previewed and confirmed through the routes, a note is sent, then the resume
+//   is confirmed and the same note is sent
+// Then the pause preview names the note sentence; the note is refused as workflow_paused while
+//   paused; after resume the note starts its run
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_pauses_and_resumes_a_note_workflow_through_the_routes() {
+    let host = Host::new().await;
+    approve(
+        &host.engine,
+        json!({
+            "lang": 1, "kind": "workflow", "id": "notes", "persona": "budget",
+            "mode": "parallel", "sensitivity": "private", "inputs": [],
+            "subscribe": [{"event": "owner.note@1"}],
+            "limits": {"allowance_s": 60},
+            "outputs": {},
+            "steps": [{"id": "note_task", "task": {"create": {
+                "assignee": "owner", "title": "event.payload.text", "category": "notes",
+                "data": {"reference": "event.payload.reference"}
+            }}}]
+        }),
+    )
+    .await;
+    let preview = body(host.preview_response("notes", "pause").await).await;
+    assert_eq!(
+        preview["sentences"],
+        json!(["Une note envoyée pendant la pause sera refusée."])
+    );
+    let paused = host
+        .confirm_body(
+            "notes",
+            "pause",
+            &json!({"preview_token": token(&preview), "acknowledge": PAUSE_ACK}).to_string(),
+        )
+        .await;
+    assert_eq!(paused.status(), StatusCode::OK);
+    assert_eq!(
+        host.engine
+            .run_owner_note("notes", "R-1", "Rappeler le plombier", None)
+            .await
+            .unwrap(),
+        assistant_engine::NoteSubmitted::Refused("workflow_paused".into())
+    );
+    let resume = body(host.preview_response("notes", "resume").await).await;
+    let resumed = host
+        .confirm_body(
+            "notes",
+            "resume",
+            &json!({"preview_token": token(&resume), "acknowledge": RESUME_ACK}).to_string(),
+        )
+        .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    assert!(matches!(
+        host.engine
+            .run_owner_note("notes", "R-1", "Rappeler le plombier", None)
+            .await
+            .unwrap(),
+        assistant_engine::NoteSubmitted::Started(_)
+    ));
 }
 
 // Given a demonstration workflow woken by its own event kind alone

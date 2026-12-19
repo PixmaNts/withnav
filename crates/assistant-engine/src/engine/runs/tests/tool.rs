@@ -2025,16 +2025,7 @@ async fn a_restart_at_every_step_of_a_tool_list_loop_never_resends_or_duplicates
 //   never the price the transform's declared result does not keep
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_documented_list_example_searches_filters_and_creates_a_task_per_offer() {
-    let skill = include_str!("../../../../../assistant/assets/skills/workflow-steps/SKILL.md");
-    let section = &skill[skill
-        .find("## Repeat steps for each item")
-        .expect("the skill documents loops")..];
-    let start = section
-        .rfind("```json\n")
-        .expect("the section ends with the list example")
-        + 8;
-    let end = start + section[start..].find("```").expect("the definition ends");
-    let flow: Value = serde_json::from_str(&section[start..end]).expect("documented JSON parses");
+    let flow = documented_list_example();
     assert_eq!(flow["id"], "cheap-offers");
     let (_dir, _clock, engine) = fresh();
     let tools = with_tools(&engine);
@@ -2142,17 +2133,7 @@ async fn a_restarted_tool_list_loop_after_three_drained_steps_keeps_calls_and_ta
 // Then the run succeeds with no task and the transform received the three declared offers
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_documented_list_example_sends_three_declared_offers_when_none_are_kept() {
-    let skill = include_str!("../../../../../assistant/assets/skills/workflow-steps/SKILL.md");
-    let flow: Value = serde_json::from_str(
-        skill
-            .rsplit_once("```json\n")
-            .unwrap()
-            .1
-            .split("```")
-            .next()
-            .unwrap(),
-    )
-    .unwrap();
+    let flow = documented_list_example();
     let (_dir, _clock, engine) = fresh();
     let _tools = with_tools(&engine);
     let transforms = with_transform_runner(&engine);
@@ -2175,4 +2156,23 @@ async fn the_documented_list_example_sends_three_declared_offers_when_none_are_k
             .len(),
         3
     );
+}
+
+/// The last JSON definition of the skill's "Repeat steps for each item" section, which ends at
+/// the next heading: the search, transform and loop example.
+fn documented_list_example() -> Value {
+    let skill = include_str!("../../../../../assistant/assets/skills/workflow-steps/SKILL.md");
+    let from = skill
+        .find("## Repeat steps for each item")
+        .expect("the skill documents loops");
+    let section = &skill[from..];
+    let section = section[3..]
+        .find("\n## ")
+        .map_or(section, |next| &section[..next + 3]);
+    let start = section
+        .rfind("```json\n")
+        .expect("the section ends with the list example")
+        + 8;
+    let end = start + section[start..].find("```").expect("the definition ends");
+    serde_json::from_str(&section[start..end]).expect("documented JSON parses")
 }

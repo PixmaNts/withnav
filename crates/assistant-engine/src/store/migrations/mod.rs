@@ -127,6 +127,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 20,
         sql: include_str!("task_auto_start.sql"),
     },
+    Migration {
+        version: 21,
+        sql: include_str!("seen_key.sql"),
+    },
 ];
 
 pub(super) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), MigrationError> {

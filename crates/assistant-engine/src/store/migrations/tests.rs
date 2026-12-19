@@ -318,7 +318,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
-    assert_eq!(latest, 20);
+    assert_eq!(latest, 21);
     assert_eq!(latest, MIGRATIONS.len() as i64);
     let store = Store::open(&path).unwrap();
     let tables = [
@@ -335,6 +335,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
         "dispatcher_reservation",
         "waiting_task_key",
         "task_auto_start",
+        "seen_key",
         "change_log",
     ];
     let (found, missing, violations) = store
@@ -608,7 +609,10 @@ fn version_20_adds_an_empty_auto_start_table_and_keeps_every_earlier_row() {
         .iter()
         .position(|m| m.version == 19)
         .expect("migration 19 is registered");
-    assert_eq!(MIGRATIONS.last().unwrap().version, 20);
+    let twenty = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 20)
+        .expect("migration 20 is registered");
     apply(&mut db, &path, &MIGRATIONS[..=nineteen]).unwrap();
     db.execute_batch(
         "INSERT INTO definition_version VALUES ('workflow', 'w', 1, 'hash', '{}');
@@ -627,7 +631,7 @@ fn version_20_adds_an_empty_auto_start_table_and_keeps_every_earlier_row() {
     };
     let before = snapshot(&db);
 
-    migrate(&mut db, &path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..=twenty]).unwrap();
     assert_eq!(version(&db), 20);
     assert_eq!(snapshot(&db), before);
     assert_eq!(
@@ -647,7 +651,7 @@ fn version_20_adds_an_empty_auto_start_table_and_keeps_every_earlier_row() {
 
     drop(db);
     let mut reopened = open_writer(&path).unwrap();
-    migrate(&mut reopened, &path).unwrap();
+    apply(&mut reopened, &path, &MIGRATIONS[..=twenty]).unwrap();
     assert_eq!(version(&reopened), 20);
     assert_eq!(snapshot(&reopened), before);
     assert!(!sidecar(&path, ".migration-in-progress").exists());
@@ -691,6 +695,10 @@ fn an_upgrade_to_auto_start_schema_adds_no_mark_to_existing_tasks() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("db");
         let mut db = open_writer(&path).unwrap();
+        let twenty = MIGRATIONS
+            .iter()
+            .position(|m| m.version == 20)
+            .expect("migration 20 is registered");
         if old {
             apply(&mut db, &path, &MIGRATIONS[..19]).unwrap();
             assert_eq!(version(&db), 19);
@@ -699,7 +707,7 @@ fn an_upgrade_to_auto_start_schema_adds_no_mark_to_existing_tasks() {
             )
             .unwrap();
         }
-        apply(&mut db, &path, MIGRATIONS).unwrap();
+        apply(&mut db, &path, &MIGRATIONS[..=twenty]).unwrap();
         assert_eq!(version(&db), 20);
         assert_eq!(
             db.query_row(
@@ -710,5 +718,88 @@ fn an_upgrade_to_auto_start_schema_adds_no_mark_to_existing_tasks() {
             .unwrap(),
             old
         );
+    }
+}
+
+// Given a home at version 20 holding a workflow, its task marks and a legacy task
+// When the registered upgrade runs, then runs again after a reopen
+// Then version 21 adds only the empty seen-key table, every earlier row is byte-identical, the
+//   pre-upgrade backup still reads as version 20 with the same rows, the second run changes
+//   nothing, no foreign key is broken, and the new table refuses a duplicate and non-text values
+#[test]
+fn version_21_adds_an_empty_seen_key_table_and_keeps_every_earlier_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    let twenty = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 20)
+        .expect("migration 20 is registered");
+    assert_eq!(MIGRATIONS.last().unwrap().version, 21);
+    apply(&mut db, &path, &MIGRATIONS[..=twenty]).unwrap();
+    db.execute_batch(
+        "INSERT INTO definition_version VALUES ('workflow', 'w', 1, 'hash', '{}');
+         INSERT INTO workflow (id, mode, state, active_version) VALUES ('w', 'parallel', 'enabled', 1);
+         INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence)
+           VALUES ('legacy-task','Facture','','task','factures','todo','persona','shopper','workflow','budget','[]','[]');
+         INSERT INTO task_external_text(task_id) VALUES ('legacy-task');
+         INSERT INTO task_auto_start(task_id) VALUES ('legacy-task');",
+    )
+    .unwrap();
+    let snapshot = |db: &Connection| {
+        [
+            rows(db, "SELECT * FROM workflow ORDER BY id"),
+            rows(db, "SELECT * FROM task ORDER BY id"),
+            rows(db, "SELECT * FROM task_external_text ORDER BY task_id"),
+            rows(db, "SELECT * FROM task_auto_start ORDER BY task_id"),
+        ]
+    };
+    let before = snapshot(&db);
+
+    migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 21);
+    assert_eq!(snapshot(&db), before);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM seen_key", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let backup_path = sidecar(&path, ".pre-migration-20-to-21.db");
+    let backup =
+        Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(version(&backup), 20);
+    assert_eq!(snapshot(&backup), before);
+    assert!(backup.prepare("SELECT 1 FROM seen_key").is_err());
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+
+    drop(db);
+    let mut reopened = open_writer(&path).unwrap();
+    migrate(&mut reopened, &path).unwrap();
+    assert_eq!(version(&reopened), 21);
+    assert_eq!(snapshot(&reopened), before);
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+    let violations: Vec<String> = reopened
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(violations.is_empty(), "{violations:?}");
+    reopened
+        .execute(
+            "INSERT INTO seen_key (workflow_id,set_name,key,added_at,run_id)
+             VALUES ('w','offers','https://a','2026-01-01T00:00:00Z','run-1')",
+            [],
+        )
+        .unwrap();
+    for refused in [
+        "INSERT INTO seen_key (workflow_id,set_name,key,added_at,run_id)
+         VALUES ('w','offers','https://a','2026-01-01T00:00:00Z','run-2')",
+        "INSERT INTO seen_key (seq,workflow_id,set_name,key,added_at,run_id)
+         VALUES ('not-an-integer','w','offers','https://b','2026-01-01T00:00:00Z','run-2')",
+    ] {
+        assert!(reopened.execute(refused, []).is_err(), "{refused}");
     }
 }

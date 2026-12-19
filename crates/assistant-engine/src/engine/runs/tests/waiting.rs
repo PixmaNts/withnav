@@ -2,9 +2,11 @@
 
 use super::*;
 
+use super::ask::{approved, pending_card, run_state, step_cards};
 use super::branch::{fresh, reopen, started};
 
 const WAIT_CATEGORY: &str = "attentes";
+const ROUTED_CLOSE_ID: &str = "route-wait";
 
 /// The workflow that opens a wait from a note: the note's text is what it waits for.
 fn note_open_workflow() -> Value {
@@ -50,6 +52,94 @@ async fn note_home() -> (
     propose(&engine, &note_close_workflow(), true).await;
     let path = dir.path().join("engine.db");
     (dir, clock, engine, path)
+}
+
+/// The routed closing workflow: the same lookup as the closing note, with the three routes and a
+/// step after them.
+fn routed_close_workflow() -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": ROUTED_CLOSE_ID, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"route": {"type": "string"}, "after": {"type": "boolean"}},
+        "steps": [
+            {"id": "match", "find_tasks": {
+                "category": format!("'{WAIT_CATEGORY}'"),
+                "waiting_for": {"reference": "event.payload.text"},
+                "none": [{"id": "none_out", "output": {"route": "'none'"}}],
+                "one": [
+                    {"id": "closed", "task": {
+                        "update": "match.task_id", "state": "'done'",
+                        "revision": "match.revision", "result": "'réglée'"
+                    }},
+                    {"id": "one_out", "output": {"route": "'one'"}}
+                ],
+                "several": [{"id": "several_out", "output": {"route": "'several'"}}]
+            }},
+            {"id": "after", "output": {"after": "True"}}
+        ]
+    })
+}
+
+async fn routed_home() -> (
+    tempfile::TempDir,
+    ControlledClock,
+    Engine,
+    std::path::PathBuf,
+) {
+    let (dir, clock, engine, path) = note_home().await;
+    propose(&engine, &routed_close_workflow(), true).await;
+    (dir, clock, engine, path)
+}
+
+/// The routed workflow whose `several` block asks the owner instead of guessing.
+fn routed_ask_workflow() -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": "route-ask", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"route": {"type": "string"}},
+        "steps": [{"id": "match", "find_tasks": {
+            "category": format!("'{WAIT_CATEGORY}'"),
+            "waiting_for": {"reference": "event.payload.text"},
+            "none": [{"id": "none_out", "output": {"route": "'none'"}}],
+            "one": [{"id": "one_out", "output": {"route": "'one'"}}],
+            "several": [{"id": "choose", "ask": {
+                "context": "event.payload.text",
+                "options": ["keep", "drop"],
+                "on_answer": {
+                    "keep": [{"id": "kept", "output": {"route": "'kept'"}}],
+                    "drop": [{"id": "dropped", "output": {"route": "'dropped'"}}]
+                },
+                "on_refused": [{"id": "refused", "output": {"route": "'refused'"}}]
+            }}]
+        }}]
+    })
+}
+
+async fn routed_ask_home() -> (tempfile::TempDir, ControlledClock, Engine) {
+    let (dir, clock, engine) = fresh();
+    propose(&engine, &note_open_workflow(), true).await;
+    approved(&engine, &routed_ask_workflow()).await;
+    (dir, clock, engine)
+}
+
+/// A routed workflow whose blocks are all empty, with a step after it.
+fn routed_empty_workflow() -> Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": "route-empty", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"after": {"type": "boolean"}},
+        "steps": [
+            {"id": "match", "find_tasks": {
+                "category": format!("'{WAIT_CATEGORY}'"),
+                "waiting_for": {"reference": "'absent'"},
+                "none": [], "one": [], "several": []
+            }},
+            {"id": "after", "output": {"after": "True"}}
+        ]
+    })
 }
 
 async fn open_wait(engine: &Engine, reference: &str, text: &str) -> NoteRun {
@@ -597,6 +687,413 @@ async fn a_stale_revision_between_find_and_update_is_refused() {
     assert_eq!(task.item.title, "Modifiée ailleurs");
     assert_eq!(task.result, None);
     assert_eq!(task_key_rows(&engine, &id), "");
+}
+
+// Given an opened wait and a routed closing workflow whose find matches it once
+// When the closing note runs
+// Then the `one` block updates the found task to done at revision 1, its index rows are gone,
+//   and the run's path is the find, the one block's steps, then the step after
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_find_tasks_one_route_closes_the_matched_wait_and_joins_the_next_step() {
+    let (_dir, _clock, engine, _path) = routed_home().await;
+    let opened = open_wait(&engine, "open-routed-one", "Facture R1").await;
+    let [id] = <[_; 1]>::try_from(opened.task_ids).unwrap();
+    let run = started(
+        engine
+            .run_owner_note(ROUTED_CLOSE_ID, "close-routed-one", "Facture R1", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    let detail = engine.run(&run.run_id).unwrap().unwrap();
+    assert_eq!(detail.item.failure_cause, None);
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|step| step.node_id.as_str())
+            .collect::<Vec<_>>(),
+        ["match", "closed", "one_out", "after"]
+    );
+    let output = |name: &str| {
+        detail
+            .outputs
+            .iter()
+            .find(|output| output.name == name)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(output("route"), json!("one"));
+    assert_eq!(output("after"), json!(true));
+    let result: Value = serde_json::from_str(
+        &engine
+            .store
+            .text_for_test("SELECT result FROM node_result WHERE node_id='match'")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        json!({"outcome": "one", "task_id": id, "revision": 0})
+    );
+    let task = engine.task(&id).unwrap().unwrap();
+    assert_eq!(task.item.state, "done");
+    assert_eq!(task.item.revision, 1);
+    assert_eq!(task.result, Some(json!("réglée")));
+    assert_eq!(task_key_rows(&engine, &id), "");
+}
+
+// Given no matching task and a routed find
+// When the closing note runs
+// Then its `none` block runs, succeeds, writes no task and joins the step after
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_find_tasks_none_route_runs_its_block_and_succeeds() {
+    let (_dir, _clock, engine, _path) = routed_home().await;
+    let run = started(
+        engine
+            .run_owner_note(
+                ROUTED_CLOSE_ID,
+                "close-routed-none",
+                "Facture absente",
+                None,
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    let detail = engine.run(&run.run_id).unwrap().unwrap();
+    assert_eq!(detail.item.failure_cause, None);
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|step| step.node_id.as_str())
+            .collect::<Vec<_>>(),
+        ["match", "none_out", "after"]
+    );
+    let output = |name: &str| {
+        detail
+            .outputs
+            .iter()
+            .find(|output| output.name == name)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(output("route"), json!("none"));
+    assert_eq!(output("after"), json!(true));
+    let result: Value = serde_json::from_str(
+        &engine
+            .store
+            .text_for_test("SELECT result FROM node_result WHERE node_id='match'")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result, json!({"outcome": "none"}));
+    assert!(
+        engine
+            .tasks(&TaskQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    assert_eq!(wait_key_rows(&engine), "");
+}
+
+// Given two waiting tasks holding the same pair and a routed find naming it
+// When the closing note runs
+// Then its `several` block runs, succeeds, and neither task changes
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_find_tasks_several_route_runs_its_block_and_changes_no_task() {
+    let (_dir, _clock, engine, _path) = routed_home().await;
+    let first = open_wait(&engine, "open-routed-many-a", "Facture M").await;
+    let second = open_wait(&engine, "open-routed-many-b", "Facture M").await;
+    let [id_a] = <[_; 1]>::try_from(first.task_ids).unwrap();
+    let [id_b] = <[_; 1]>::try_from(second.task_ids).unwrap();
+    let run = started(
+        engine
+            .run_owner_note(ROUTED_CLOSE_ID, "close-routed-many", "Facture M", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    let detail = engine.run(&run.run_id).unwrap().unwrap();
+    assert_eq!(detail.item.failure_cause, None);
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|step| step.node_id.as_str())
+            .collect::<Vec<_>>(),
+        ["match", "several_out", "after"]
+    );
+    let output = |name: &str| {
+        detail
+            .outputs
+            .iter()
+            .find(|output| output.name == name)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(output("route"), json!("several"));
+    assert_eq!(output("after"), json!(true));
+    assert_eq!(
+        serde_json::from_str::<Value>(
+            &engine
+                .store
+                .text_for_test("SELECT result FROM node_result WHERE node_id='match'")
+                .unwrap()
+        )
+        .unwrap(),
+        json!({"outcome": "several"})
+    );
+    for id in [&id_a, &id_b] {
+        let task = engine.task(id).unwrap().unwrap();
+        assert_eq!(
+            (task.item.state.as_str(), task.item.revision),
+            ("waiting", 0)
+        );
+        assert_eq!(task.result, None);
+        assert_eq!(task_key_rows(&engine, id), "reference=Facture M");
+    }
+    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 2);
+}
+
+// Given two waiting tasks holding the same pair and a routed find whose `several` block asks
+// When the note runs, the owner answers an option or refuses, and the engine drains
+// Then the run waits behind one card, resumes into the chosen or refused branch, and no task
+//   changes
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_find_tasks_several_route_can_ask_the_owner_and_resume() {
+    for (option, branch, expected) in [
+        ("keep", "kept", "kept"),
+        ("drop", "dropped", "dropped"),
+        ("refuse", "refused", "refused"),
+    ] {
+        let (_dir, _clock, engine) = routed_ask_home().await;
+        let first = open_wait(&engine, &format!("open-routed-ask-{option}-a"), "Facture A").await;
+        let second = open_wait(&engine, &format!("open-routed-ask-{option}-b"), "Facture A").await;
+        let [id_a] = <[_; 1]>::try_from(first.task_ids).unwrap();
+        let [id_b] = <[_; 1]>::try_from(second.task_ids).unwrap();
+        let run = started(
+            engine
+                .run_owner_note(
+                    "route-ask",
+                    &format!("close-routed-ask-{option}"),
+                    "Facture A",
+                    None,
+                )
+                .await
+                .unwrap(),
+        );
+        assert_eq!(run.state.as_deref(), Some("waiting"));
+        let card = pending_card(&engine, &run.run_id).await;
+        assert_eq!(card.options, ["keep", "drop"]);
+        assert_eq!(
+            card.subject,
+            assistant_api::web::CardSubject::Step {
+                run_id: run.run_id.clone(),
+                node_id: "choose".into(),
+                iteration: 0,
+            }
+        );
+        engine
+            .answer_card(&card.id, &card.binding, option, Surface::Web)
+            .await
+            .unwrap();
+        assert_eq!(engine.drain_runs().await.unwrap(), 1);
+        assert_eq!(step_cards(&engine), 1);
+        assert_eq!(run_state(&engine, &run.run_id), "succeeded");
+        let detail = engine.run(&run.run_id).unwrap().unwrap();
+        assert_eq!(
+            detail
+                .path
+                .iter()
+                .map(|step| step.node_id.as_str())
+                .collect::<Vec<_>>(),
+            ["match", "choose", branch]
+        );
+        assert_eq!(detail.outputs[0].name, "route");
+        assert_eq!(detail.outputs[0].value, json!(expected));
+        for id in [&id_a, &id_b] {
+            let task = engine.task(id).unwrap().unwrap();
+            assert_eq!(
+                (task.item.state.as_str(), task.item.revision),
+                ("waiting", 0)
+            );
+            assert_eq!(task.result, None);
+            assert_eq!(task_key_rows(&engine, id), "reference=Facture A");
+        }
+        assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 2);
+    }
+}
+
+// Given a run stopped after its `find_tasks` step committed and before its `one` block runs
+// When the engine is reopened on the same database file and the run finishes
+// Then its update still uses the task id and revision the find committed
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_find_tasks_result_survives_a_restart_before_the_one_block_runs() {
+    let (_dir, clock, engine, path) = routed_home().await;
+    let opened = open_wait(&engine, "open-routed-restart", "Facture R2").await;
+    let [id] = <[_; 1]>::try_from(opened.task_ids).unwrap();
+    let bytes = crate::notes::event(
+        ROUTED_CLOSE_ID,
+        "close-routed-restart",
+        "Facture R2",
+        None,
+        "2026-12-09T09:00:00Z",
+    )
+    .unwrap();
+    engine
+        .store
+        .admit_owner_note(
+            ParsedEvent::parse(&bytes).unwrap(),
+            ROUTED_CLOSE_ID.into(),
+            Arc::new(clock.clone()),
+        )
+        .await
+        .unwrap();
+    let stop = |_: &str, node: &str| node != "closed";
+    assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
+    let runs = engine
+        .runs(&RunQuery {
+            workflow: Some(ROUTED_CLOSE_ID.into()),
+            ..RunQuery::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].state, "running");
+    let result: Value = serde_json::from_str(
+        &engine
+            .store
+            .text_for_test("SELECT result FROM node_result WHERE node_id='match'")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        json!({"outcome": "one", "task_id": id, "revision": 0})
+    );
+    let before = engine.task(&id).unwrap().unwrap();
+    assert_eq!(
+        (before.item.state.as_str(), before.item.revision),
+        ("waiting", 0)
+    );
+    engine.close();
+    clock.advance(Duration::from_secs(90));
+
+    let engine = reopen(&path, &clock).await;
+    assert_eq!(engine.drain_runs().await.unwrap(), 1);
+    let detail = engine.run(&runs[0].id).unwrap().unwrap();
+    assert_eq!(detail.item.state, "succeeded");
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|step| step.node_id.as_str())
+            .collect::<Vec<_>>(),
+        ["match", "closed", "one_out", "after"]
+    );
+    let task = engine.task(&id).unwrap().unwrap();
+    assert_eq!(task.item.state, "done");
+    assert_eq!(task.item.revision, 1);
+    assert_eq!(task.result, Some(json!("réglée")));
+    assert_eq!(task_key_rows(&engine, &id), "");
+}
+
+// Given a routed find whose waiting_for value is blank after trimming
+// When the run reaches the find
+// Then it fails under task_waiting_for_invalid and no task is written
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_find_tasks_invalid_waiting_value_fails_under_its_code() {
+    let (_dir, _clock, engine) = fresh();
+    let workflow = json!({
+        "lang": 1, "kind": "workflow", "id": "route-invalid", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 60},
+        "outputs": {"after": {"type": "boolean"}},
+        "steps": [
+            {"id": "match", "find_tasks": {
+                "category": format!("'{WAIT_CATEGORY}'"),
+                "waiting_for": {"reference": "'   '"},
+                "none": [], "one": [], "several": []
+            }},
+            {"id": "after", "output": {"after": "True"}}
+        ]
+    });
+    propose(&engine, &workflow, true).await;
+    let run = started(
+        engine
+            .run_owner_note("route-invalid", "close-routed-invalid", "Facture I", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("failed"));
+    let detail = engine.run(&run.run_id).unwrap().unwrap();
+    assert_eq!(detail.item.failure_cause.as_deref(), Some("failure"));
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|step| (step.node_id.as_str(), step.failure.as_deref()))
+            .collect::<Vec<_>>(),
+        [("match", Some("task_waiting_for_invalid"))]
+    );
+    assert!(
+        engine
+            .tasks(&TaskQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+// Given a routed find whose `none` block is empty and one step after it
+// When the find matches no task
+// Then the run goes straight to the step after and succeeds
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_find_tasks_empty_block_goes_to_the_step_after() {
+    let (_dir, _clock, engine) = fresh();
+    propose(&engine, &routed_empty_workflow(), true).await;
+    let run = started(
+        engine
+            .run_owner_note("route-empty", "close-routed-empty", "Facture V", None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(run.state.as_deref(), Some("succeeded"));
+    let detail = engine.run(&run.run_id).unwrap().unwrap();
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|step| step.node_id.as_str())
+            .collect::<Vec<_>>(),
+        ["match", "after"]
+    );
+    assert_eq!(detail.outputs.len(), 1);
+    assert_eq!(detail.outputs[0].name, "after");
+    assert_eq!(detail.outputs[0].value, json!(true));
+    assert_eq!(
+        serde_json::from_str::<Value>(
+            &engine
+                .store
+                .text_for_test("SELECT result FROM node_result WHERE node_id='match'")
+                .unwrap()
+        )
+        .unwrap(),
+        json!({"outcome": "none"})
+    );
+    assert!(
+        engine
+            .tasks(&TaskQuery::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
 }
 
 // Given a workflow creating a task with no waiting_for

@@ -43,6 +43,7 @@ const SUPPORTED_STEPS: &[&str] = &[
     "decide",
     "transform",
     "ask",
+    "find_tasks",
 ];
 const TARGET: &str = "workflow";
 

@@ -352,7 +352,7 @@ async fn workflow_propose_refuses_without_storing() {
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
     let propose = tool(Kind::WorkflowPropose, &engine);
     let output = json!({"id": "morning_check", "output": {"morning": "true"}});
-    let unsupported = json!({"id": "find_owner", "find_tasks": {"where": "True", "none": [], "one": [], "several": []}});
+    let unsupported = json!({"id": "find_owner", "schedule": {}});
     let cases = [
         (json!({"definition": {"lang": 1}}), "invalid_arguments", ""),
         (
@@ -363,7 +363,7 @@ async fn workflow_propose_refuses_without_storing() {
         (
             json!({"definition": proposal("m", json!([]), unsupported)}),
             "invalid_definition",
-            "unregistered_executor at /steps/0/find_tasks (step find_owner)",
+            "/steps/0: value must match exactly one supported shape",
         ),
         (
             json!({"definition": proposal("m", json!(["mail"]), output.clone())}),

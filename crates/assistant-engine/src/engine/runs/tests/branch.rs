@@ -278,8 +278,8 @@ async fn a_run_stopped_after_its_branch_task_resumes_within_the_branch_without_a
 
 // Given a fresh home
 // When a branching workflow puts its task in an arm while reading a kind without a server-built
-//   payload, nests a step the engine does not run, has a condition that is not a bool, or omits
-//   `else`
+//   payload, nests a step the schema does not support, has a condition that is not a bool, or
+//   omits `else`
 // Then each is refused with its code before any card, and nothing is stored
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unsupported_branch_is_refused_before_any_card() {
@@ -309,14 +309,13 @@ async fn an_unsupported_branch_is_refused_before_any_card() {
     let mut nested_reading = triage_workflow("e", "event.payload.text == 'x'");
     nested_reading["subscribe"] = json!([{"event": "demo.reading@1"}]);
     let mut nested_find = triage_workflow("b", URGENT);
-    nested_find["steps"][0]["else"] = json!([{"id": "a", "find_tasks": {
-        "where": "True", "none": [], "one": [], "several": []}}]);
+    nested_find["steps"][0]["else"] = json!([{"id": "a", "schedule": {}}]);
     let not_bool = triage_workflow("c", "event.payload.text");
     let mut no_else = triage_workflow("d", URGENT);
     no_else["steps"][0].as_object_mut().unwrap().remove("else");
     for (workflow, code) in [
         (nested_reading, "event_schema_unavailable"),
-        (nested_find, "unregistered_executor"),
+        (nested_find, "schema"),
         (not_bool, "n0."),
         (no_else, "schema"),
     ] {

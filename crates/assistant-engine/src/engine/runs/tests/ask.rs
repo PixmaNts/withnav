@@ -22,7 +22,7 @@ fn ask_workflow() -> Value {
 }
 
 /// Proposes and approves `workflow` in `engine`; returns the workflow id it names.
-async fn approved(engine: &Engine, workflow: &Value) -> String {
+pub(super) async fn approved(engine: &Engine, workflow: &Value) -> String {
     let id = workflow["id"].as_str().unwrap().to_owned();
     let Proposal::Proposed { card, .. } = engine
         .propose_workflow(serde_json::to_vec(workflow).unwrap())
@@ -38,7 +38,7 @@ async fn approved(engine: &Engine, workflow: &Value) -> String {
     id
 }
 
-async fn pending_card(engine: &Engine, run_id: &str) -> assistant_api::web::CardItem {
+pub(super) async fn pending_card(engine: &Engine, run_id: &str) -> assistant_api::web::CardItem {
     let cards = engine
         .cards(&CardQuery {
             state: Some("pending".into()),
@@ -57,7 +57,7 @@ async fn pending_card(engine: &Engine, run_id: &str) -> assistant_api::web::Card
     matching.remove(0)
 }
 
-fn run_state(engine: &Engine, run_id: &str) -> String {
+pub(super) fn run_state(engine: &Engine, run_id: &str) -> String {
     engine
         .runs(&RunQuery::default())
         .unwrap()
@@ -69,7 +69,7 @@ fn run_state(engine: &Engine, run_id: &str) -> String {
 }
 
 /// The number of step cards (ask cards), excluding the change card a proposal left behind.
-fn step_cards(engine: &Engine) -> usize {
+pub(super) fn step_cards(engine: &Engine) -> usize {
     engine
         .cards(&CardQuery::default())
         .unwrap()

@@ -269,6 +269,14 @@ impl Reading {
         let Some(located) = blocks::locate(&definition["steps"], node) else {
             return;
         };
+        // A routed find's result is readable only on its `one` route; another outcome binds
+        // nothing under the step's id, so a resumed run sees the same thing as a live one.
+        if located.step.get("find_tasks").is_some()
+            && result.get("outcome").and_then(Value::as_str) != Some("one")
+        {
+            self.results.remove(node);
+            return;
+        }
         let loop_step = blocks::all(&definition["steps"])
             .into_iter()
             .find(|s| s.get("loop").is_some());
@@ -1381,6 +1389,59 @@ async fn drive(
                     }
                     _ => None,
                 }
+            } else if let Some(find_tasks) = located
+                .step
+                .pointer("/find_tasks")
+                .and_then(Value::as_object)
+            {
+                let criteria: Map<String, Value> = find_tasks
+                    .iter()
+                    .filter(|(name, _)| !["none", "one", "several"].contains(&name.as_str()))
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect();
+                let ids = match find_step(store, &Value::Object(criteria), &reading.env()) {
+                    Ok(ids) => ids,
+                    Err(FindFailure::WaitingForInvalid) => {
+                        tracing::warn!(
+                            run_id = token.run_id(),
+                            step = %at.next_node,
+                            code = "task_waiting_for_invalid",
+                            "a routed find step's waiting_for is not usable text; nothing is read or chosen and the run fails there"
+                        );
+                        return finish_with_code(
+                            store,
+                            &token,
+                            &at,
+                            started,
+                            clock,
+                            "task_waiting_for_invalid",
+                            json!({}),
+                        )
+                        .await;
+                    }
+                    Err(FindFailure::Unusable(reason)) => {
+                        tracing::warn!(
+                            run_id = token.run_id(),
+                            step = %at.next_node,
+                            %reason,
+                            "a routed find step's fields are unusable; the run fails there"
+                        );
+                        return finish(store, &token, FinishOutcome::Failed, &at, clock, None)
+                            .await;
+                    }
+                };
+                let outcome = match ids.as_slice() {
+                    [] => "none",
+                    [_] => "one",
+                    _ => "several",
+                };
+                next = blocks::first(&located.step["find_tasks"][outcome]).or(next);
+                Some(StepDone::result(match ids.first() {
+                    Some((task_id, revision)) if ids.len() == 1 => {
+                        json!({"outcome": "one", "task_id": task_id, "revision": revision})
+                    }
+                    _ => json!({"outcome": outcome}),
+                }))
             } else if let Some(find) = located.step.pointer("/task/find") {
                 let ids = match find_step(store, find, &reading.env()) {
                     Ok(ids) => ids,

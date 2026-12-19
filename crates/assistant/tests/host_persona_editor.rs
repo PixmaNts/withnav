@@ -1878,7 +1878,7 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
             && note.contains("unattended model turn")
             && note.contains("charges")
             && note.contains("workflow")
-            && note.contains("by hand"),
+            && note.contains("asked for an automatic start"),
         "{note}"
     );
     assert_eq!(view["memory"], true, "{view}");

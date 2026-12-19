@@ -223,7 +223,7 @@ describe("Personas", () => {
     await open("personas/shopper")
     const sw = await screen.findByRole("switch", { name: "Tâches automatiques activées" })
     expect(sw.getAttribute("aria-checked")).toBe("false")
-    expect(screen.getByText("Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par le Coordinateur. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow se lance toujours à la main.")).toBeTruthy()
+    expect(screen.getByText("Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par le Coordinateur. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow ne démarre seule que si son workflow approuvé l’a demandé ; sinon elle se lance à la main.")).toBeTruthy()
     expect(screen.queryByText(/SERVER AUTO-TASKS NOTE/)).toBeNull()
     const status = () => document.querySelector<HTMLElement>('[data-section="auto-tasks-status"]')
     await waitFor(() => expect(status()?.textContent).toBe("En cours : 1 sur 2 · lancées cette heure : 2 sur 6"))

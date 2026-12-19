@@ -63,8 +63,9 @@ const MEMORY_NOTE: &str = "memory_remember lets the persona write down a fact th
 to remember in the owner's conversation, for its next conversations, only while its memory is \
 on. Its facts show as written by the persona; the owner removes them in Memory.";
 const AUTO_TASKS_NOTE: &str = "When on, the persona works by itself on the ordinary tasks \
-assigned to it that the owner or the Coordinator created; each task runs one unattended model \
-turn, which may incur charges. A task a workflow created is still started by hand.";
+assigned to it that the owner or the Coordinator created, and on a workflow's task only when the \
+workflow's approved definition asked for an automatic start; each task runs one unattended model \
+turn, which may incur charges.";
 const WORKFLOW_NOTES_NOTE: &str = "workflow_run_note runs one approved, enabled workflow \
 subscribed to owner.note@1 on one note the owner asks the Coordinator to send it, in the owner's \
 conversations only; a card for it allows that one call. It never activates a workflow.";

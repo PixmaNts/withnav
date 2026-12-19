@@ -5241,6 +5241,82 @@ async fn first_time_notifications_with_an_incident_and_stopped_source_announce_n
     host.personas.close().await;
 }
 
+/// Inserts the running, waiting and reclaimed runs for the stalled-run tests, on workflow `tri`.
+fn insert_stalled_runs(host: &Host, base: i64) {
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute_batch(&format!(
+        "INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,remaining_allowance_ms)
+           VALUES
+             ('stalled-six','tri',1,'running',901,'w',1,{},60000),
+             ('stalled-four','tri',1,'running',902,'w',1,{},60000),
+             ('waiting-old','tri',1,'waiting',903,'w',1,{},60000),
+             ('reclaimed','tri',1,'running',904,'w',1,{},60000);",
+        base - 6 * 60 * 1000,
+        base - 4 * 60 * 1000,
+        base - 10 * 60 * 1000,
+        base + 60 * 1000,
+    ))
+    .unwrap();
+}
+
+// Given notify on and four runs: one running whose claim expired six minutes ago, one whose
+//   claim expired four minutes ago, a waiting run with an old expiry and one reclaimed with a
+//   future expiry
+// When the channel polls, then polls again
+// Then only the six-minute run is in the stalled read and announced once, with the Paris minute
+//   of its claim expiry
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_runs_are_announced_once_and_only_past_the_claim_grace() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let base = now_ms();
+    insert_stalled_runs(&host, base);
+    let stalled = host.engine.stalled_runs().unwrap();
+    assert_eq!(
+        stalled
+            .iter()
+            .map(|run| run.id.as_str())
+            .collect::<Vec<_>>(),
+        ["stalled-six"]
+    );
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let line = format!(
+        "tri : une exécution n'avance plus depuis {}",
+        paris_minute(((base - 6 * 60 * 1000) / 1000) as u64)
+    );
+    assert_eq!(bot.sent().await, [line]);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(
+        bot.sent().await.len(),
+        1,
+        "the stalled run is announced once"
+    );
+    host.personas.close().await;
+}
+
+// Given notify on and a stalled running run already present when the channel first polls
+// When the channel first polls
+// Then nothing is announced and later polls announce nothing either
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_time_notifications_with_a_stalled_run_announce_nothing() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    host.activate(&dividing_workflow()).await;
+    insert_stalled_runs(&host, now_ms());
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty(), "{:?}", bot.sent().await);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert!(bot.sent().await.is_empty());
+    host.personas.close().await;
+}
+
 // Given a workflow that fails and the channel given the engine, with no notify setting, then
 //   with notify present but disabled
 // When runs fail and the channel polls

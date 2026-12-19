@@ -789,6 +789,20 @@ pub struct RunItem {
     /// `failure`, `timeout`, `revoked` or `outside_service_unavailable` for a failed run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure_cause: Option<String>,
+    /// A running run whose claim expired more than five minutes ago, or that has no claim at
+    /// all: no worker is advancing it. Absent unless true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stalled: bool,
+}
+
+/// One running run with no worker left advancing it, as the notification loop reports it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct StalledRun {
+    pub id: String,
+    pub workflow_id: String,
+    /// The claim expiry in Unix milliseconds; absent when a running row has no claim.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim_expiry: Option<i64>,
 }
 
 /// One terminal run in the order it finished, as the notification loop consumes it.

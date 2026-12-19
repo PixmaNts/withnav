@@ -14,8 +14,9 @@ use time::OffsetDateTime;
 
 use assistant_api::web::{
     CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, FinishedRun, KindRef,
-    MAX_LIMIT, OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, SeenSet, TaskDetail,
-    TaskItem, TaskQuery, WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
+    MAX_LIMIT, OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, SeenSet, StalledRun,
+    TaskDetail, TaskItem, TaskQuery, WorkflowDefinition, WorkflowDetail, WorkflowItem,
+    WorkflowQuery,
 };
 use assistant_core::execution::RunState;
 use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
@@ -63,6 +64,8 @@ pub use webhook::{WebhookEvent, WebhookProvisioned, WebhookStop};
 
 /// The most nodes a run detail lists; a longer path is marked truncated.
 const PATH_LIMIT: usize = 200;
+/// How long a running run's expired claim must stay untaken before it is reported as stalled.
+const STALLED_CLAIM_MS: i64 = 5 * 60 * 1000;
 
 const TASK_STATES: &[&str] = &[
     "todo",
@@ -523,7 +526,15 @@ impl Engine {
             state: query.state.clone(),
             after,
             limit,
+            stalled_before: self.now_ms() - STALLED_CLAIM_MS,
         })?)
+    }
+
+    /// Running runs whose claim expired more than five minutes ago, or that have no claim at
+    /// all (the run table allows a running row with both claim columns NULL), ordered by claim
+    /// expiry then id. A waiting run is never returned.
+    pub fn stalled_runs(&self) -> Result<Vec<StalledRun>, EngineError> {
+        Ok(self.store.stalled_runs(self.now_ms() - STALLED_CLAIM_MS)?)
     }
 
     /// Terminal runs (`succeeded`, `failed`, `timed_out`, `stopped` or `cancelled`) whose
@@ -551,7 +562,12 @@ impl Engine {
     /// One run: its path and numeric usage in commit order, its outputs and its effects.
     pub fn run(&self, id: &str) -> Result<Option<RunDetail>, EngineError> {
         // One node past the bound, so the projection can say the path was cut.
-        let Some(record) = self.store.run_detail(id.to_owned(), PATH_LIMIT + 1)? else {
+        let Some(record) = self.store.run_detail(
+            id.to_owned(),
+            PATH_LIMIT + 1,
+            self.now_ms() - STALLED_CLAIM_MS,
+        )?
+        else {
             return Ok(None);
         };
         let state = RUN_STATES

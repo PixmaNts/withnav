@@ -39,8 +39,8 @@
 //! and timed-out runs are grouped per workflow and cause into one line while the problem lasts,
 //! with one reminder after six hours and one line when the workflow works again; an effect's
 //! outcome unknown or a workflow disabled after three failures is an incident to resolve in the
-//! web app, a stopped webhook source is told once per stop, and board-started task endings are
-//! told too. Lines carry no message text and no data, only ids, counts and causes; events are
+//! web app, a stopped webhook source is told once per stop, a running run whose claim expired
+//! long ago with no taker is told once, and board-started task endings are told too. Lines carry no message text and no data, only ids, counts and causes; events are
 //! grouped into one message, and at most `max_per_hour` messages go out per hour (the rest wait
 //! for the next one). What already existed when notifications were first switched on is never
 //! announced.
@@ -1599,13 +1599,14 @@ fn workflow_failure_line(
     format!("{subject} désactivé après trois échecs ; {reference}")
 }
 
-/// The incidents, stopped webhook source and task endings the owner is told about, oldest
-/// first: the incidents of effects whose outcome is unknown, the workflows disabled after three
-/// failures, a webhook source the owner stopped, and the terminal tasks whose last attempt the
-/// board started. Each line holds ids, a cause or state and, for a task, its title, never a
-/// run's handled data, a result, a description or a block reason. With `web_url` set, a task's
-/// line ends at its page in the web app. With `results` on, a board-started task ended done with
-/// a text answer becomes a result of its own instead of a line.
+/// The incidents, stopped webhook source, stalled runs and task endings the owner is told
+/// about, oldest first: the incidents of effects whose outcome is unknown, the workflows
+/// disabled after three failures, a webhook source the owner stopped, running runs whose claim
+/// expired long ago with no taker, and the terminal tasks whose last attempt the board started.
+/// Each line holds ids, a cause or state and, for a task, its title, never a run's handled data,
+/// a result, a description or a block reason. With `web_url` set, a task's line ends at its page
+/// in the web app. With `results` on, a board-started task ended done with a text answer becomes
+/// a result of its own instead of a line.
 fn alerts(engine: &Engine, web_url: Option<&str>, results: bool) -> Result<Alerts, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
     let mut found = Alerts::default();
@@ -1646,6 +1647,19 @@ fn alerts(engine: &Engine, web_url: Option<&str>, results: bool) -> Result<Alert
             key: format!("webhook-stopped:{}", source.generation),
             line: "Source Webhook arrêtée : les envois sont refusés jusqu'à sa remise en service."
                 .to_owned(),
+        });
+    }
+    for run in engine.stalled_runs().map_err(failed)? {
+        let since = run
+            .claim_expiry
+            .unwrap_or_else(|| i64::try_from(unix_now()).unwrap_or(0) * 1000);
+        found.lines.push(Alert {
+            key: format!("stalled:{}", run.id),
+            line: format!(
+                "{} : une exécution n'avance plus depuis {}",
+                clip(&run.workflow_id, 60),
+                paris_minute_of_ms(since)
+            ),
         });
     }
     let tasks = engine.terminal_board_tasks(ALERT_SCAN).map_err(failed)?;
@@ -1845,6 +1859,12 @@ fn paris_minute(seconds: u64) -> String {
     };
     let local = to_local(instant, &PARIS).unwrap_or(instant);
     format!("{:02}:{:02}", local.hour(), local.minute())
+}
+
+/// `HH:MM` in Europe/Paris at `ms` milliseconds since the Unix epoch.
+fn paris_minute_of_ms(ms: i64) -> String {
+    let seconds = u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
+    paris_minute(seconds)
 }
 
 /// The French name of an episode's cause.

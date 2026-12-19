@@ -419,6 +419,7 @@ fn runs_list_by_workflow_and_state_and_each_shows_its_path_and_outputs() {
         occurred_at: Some("2026-12-07T08:30:00Z".into()),
         finished_at: Some("2026-12-09T09:00:00Z".into()),
         failure_cause: None,
+        stalled: false,
     };
     assert_eq!(all.items[1], item);
     let detail = engine.run(&matin_run).unwrap().unwrap();
@@ -621,6 +622,86 @@ fn finished_runs_come_back_in_finishing_order_past_the_cursor() {
             Err(EngineError::Invalid(_))
         ));
     }
+}
+
+#[test]
+fn stalled_runs_lists_only_running_runs_past_the_claim_grace() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(morning());
+    let engine = Engine::open_with_clock(&path, Arc::new(clock)).unwrap();
+    let now = 1_796_806_800_000_i64;
+    runtime().block_on(engine.store.execute_batch_for_test(format!(
+        "INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{{}}');
+         INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1);
+         INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,remaining_allowance_ms)
+           VALUES
+             ('six','wf',1,'running',1,'w',1,{six},60000),
+             ('four','wf',1,'running',2,'w',1,{four},60000),
+             ('waiting','wf',1,'waiting',3,'w',1,{waiting},60000),
+             ('reclaimed','wf',1,'running',4,'w',1,{reclaimed},60000),
+             ('unclaimed','wf',1,'running',5,NULL,1,NULL,60000);",
+        six = now - 6 * 60 * 1000,
+        four = now - 4 * 60 * 1000,
+        waiting = now - 10 * 60 * 1000,
+        reclaimed = now + 60 * 1000,
+    )));
+    let stalled = engine.stalled_runs().unwrap();
+    assert_eq!(
+        stalled
+            .iter()
+            .map(|run| (run.id.as_str(), run.workflow_id.as_str(), run.claim_expiry))
+            .collect::<Vec<_>>(),
+        [
+            ("six", "wf", Some(now - 6 * 60 * 1000)),
+            ("unclaimed", "wf", None),
+        ]
+    );
+}
+
+#[test]
+fn run_items_and_details_mark_only_stalled_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(morning());
+    let engine = Engine::open_with_clock(&path, Arc::new(clock)).unwrap();
+    let now = 1_796_806_800_000_i64;
+    runtime().block_on(engine.store.execute_batch_for_test(format!(
+        "INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{{}}');
+         INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1);
+         INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,remaining_allowance_ms)
+           VALUES
+             ('six','wf',1,'running',1,'w',1,{six},60000),
+             ('four','wf',1,'running',2,'w',1,{four},60000),
+             ('waiting','wf',1,'waiting',3,'w',1,{waiting},60000),
+             ('reclaimed','wf',1,'running',4,'w',1,{reclaimed},60000),
+             ('unclaimed','wf',1,'running',5,NULL,1,NULL,60000);",
+        six = now - 6 * 60 * 1000,
+        four = now - 4 * 60 * 1000,
+        waiting = now - 10 * 60 * 1000,
+        reclaimed = now + 60 * 1000,
+    )));
+    let running = engine
+        .runs(&RunQuery {
+            state: Some("running".into()),
+            ..RunQuery::default()
+        })
+        .unwrap();
+    let flag = |id: &str| {
+        running
+            .items
+            .iter()
+            .find(|run| run.id == id)
+            .unwrap()
+            .stalled
+    };
+    assert!(flag("six"));
+    assert!(!flag("four"));
+    assert!(!flag("reclaimed"));
+    assert!(flag("unclaimed"));
+    assert!(engine.run("six").unwrap().unwrap().item.stalled);
+    assert!(!engine.run("four").unwrap().unwrap().item.stalled);
+    assert!(!engine.run("waiting").unwrap().unwrap().item.stalled);
 }
 
 #[test]

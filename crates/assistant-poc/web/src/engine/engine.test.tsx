@@ -971,6 +971,22 @@ describe("engine host", () => {
     } finally { localStorage.clear() }
   })
 
+  it("marks a stalled running run as no longer advancing", async () => {
+    const host = engineHost({ paired: true })
+    serve((c) => {
+      if (c.path.startsWith("/api/v1/runs?workflow=demo-releve-matin")) return { status: 200, body: { watermark: 0, items: [
+        { ...RUNS["demo-releve-matin"], id: "event:2:demo-releve-matin", state: "running", finished_at: undefined, stalled: true },
+        { ...RUNS["demo-releve-matin"], id: "event:1:demo-releve-matin" },
+      ] } }
+      return host(c)
+    })
+    await open("workflows/demo-releve-matin")
+    fireEvent.click(await screen.findByRole("tab", { name: "Exécutions" }))
+    const history = await screen.findByRole("region", { name: "Historique de demo-releve-matin" })
+    expect(within(history).getAllByText("n'avance plus")).toHaveLength(1)
+    expect(within(history).getByRole("button", { name: /n'avance plus/ })).toBeTruthy()
+  })
+
   it("shows a workflow's own runs, each opening its path, outputs and effects", async () => {
     serve(engineHost({ paired: true }))
     await open("workflows/demo-releve-matin")

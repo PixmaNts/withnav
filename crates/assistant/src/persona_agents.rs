@@ -49,12 +49,7 @@ fn failure(error: OneShotError) -> AgentFailure {
 
 impl PersonaAgents for HostAgents {
     fn serves(&self, persona: &str) -> bool {
-        self.core.upgrade().is_some_and(|core| {
-            core.live
-                .current()
-                .persona(persona)
-                .is_some_and(|persona| core.services.contains_key(persona))
-        })
+        self.core.upgrade().is_some_and(|core| core.serves(persona))
     }
 
     fn run(&self, request: AgentRequest) -> AgentFuture<'_> {

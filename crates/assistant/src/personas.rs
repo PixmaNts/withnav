@@ -449,6 +449,10 @@ pub struct Definition {
     /// ([`crate::persona_memory`]); off unless the header says `memory: true`. Off keeps the
     /// facts.
     pub memory: bool,
+    /// Whether the persona runs the ordinary tasks assigned to it that the owner or the
+    /// Coordinator created, one unattended turn each; off unless the header says
+    /// `auto_tasks: true`. A workflow-created task is still started by hand.
+    pub auto_tasks: bool,
 }
 
 impl Definition {
@@ -877,6 +881,12 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         .transpose()
         .map_err(|e| refused("memory", e.to_string()))?
         .unwrap_or(false);
+    let auto_tasks: bool = extra
+        .remove("auto_tasks")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| refused("auto_tasks", e.to_string()))?
+        .unwrap_or(false);
     let mcp_servers: Vec<String> = extra
         .remove("mcp_servers")
         .map(serde_json::from_value)
@@ -893,7 +903,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         return Err(refused(
             key,
             "not a persona header field; the fields are description, model, mode, access, \
-             tools, groups, mcp, mcp_servers, memory and root"
+             tools, groups, mcp, mcp_servers, memory, auto_tasks and root"
                 .into(),
         ));
     }
@@ -1001,6 +1011,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         mcp_servers,
         root,
         memory,
+        auto_tasks,
     })
 }
 
@@ -1137,6 +1148,34 @@ mod tests {
     /// An Ops agent file with `header` lines added to its header.
     fn ops(header: &str) -> String {
         format!("---\ndescription: Plans\n{header}\n---\nPlan.\n")
+    }
+
+    // Given Ops definitions without auto_tasks, with it true and with it false, and with
+    //   non-boolean values at that field
+    // When the roster loads each
+    // Then absent and false are off, true is on, and every other value refuses that field
+    #[test]
+    fn auto_tasks_is_read_only_as_an_optional_boolean() {
+        let file = std::path::Path::new("ops.md");
+        let definition = |value: Option<&str>| {
+            let line = value.map_or_else(String::new, |value| format!("auto_tasks: {value}\n"));
+            parse(
+                &Persona::Ops,
+                file,
+                &format!("---\ndescription: Plans\n{line}---\nPlan.\n"),
+            )
+        };
+        assert!(!definition(None).unwrap().auto_tasks);
+        assert!(definition(Some("true")).unwrap().auto_tasks);
+        assert!(!definition(Some("false")).unwrap().auto_tasks);
+        for value in ["\"yes\"", "1", "[]", "null"] {
+            let error = definition(Some(value)).unwrap_err();
+            assert_eq!(
+                error.field.as_deref(),
+                Some("auto_tasks"),
+                "{value}: {error}"
+            );
+        }
     }
 
     // Given agent files with an unknown header key, a subagent or written `all` mode, an oversized

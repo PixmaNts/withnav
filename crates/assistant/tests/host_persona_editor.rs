@@ -27,6 +27,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const BUDGET: &str = "/api/v1/personas/budget/definition";
+/// Budget's definition in the editor's canonical output shape, carrying other header fields.
+const BUDGET_AUTO: &str = "---\ndescription: \"Budgets du foyer\"\nmodel: \"mock/mock-model\"\naccess: full\ntools:\n  \"grep\": true\n  \"read\": true\nmemory: true\n---\nTiens les comptes du foyer.\n";
 
 struct Host {
     _root: tempfile::TempDir,
@@ -1850,6 +1852,102 @@ async fn the_owner_tells_a_persona_what_to_remember() {
         )
         .await;
     assert_eq!(again.status(), StatusCode::NOT_FOUND);
+    host.personas.close().await;
+}
+
+// Given Budget's definition file with other header fields and a body
+// When the owner reads it, turns automatic tasks on and off, and a bearer tries to change it
+// Then the view carries the switch (off) and its note; the save reports the field applied to
+//   new conversations at once; the file gains auto_tasks: true keeping every other byte of the
+//   header and body, the next view shows it on; turning it off removes the line and restores
+//   the original bytes; an absent field keeps it on; the bearer is refused and writes nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_switches_automatic_tasks_on_and_off() {
+    let provider = support::scripted_model().await;
+    let host = Host::with_definitions(provider, None, &[("budget.md", BUDGET_AUTO)]).await;
+    let file = definition_file(&host.dirs.personas_dir, Persona::Budget);
+    let baseline = std::fs::read(&file).unwrap();
+    let view = host.definition().await;
+    assert_eq!(view["auto_tasks"], false, "{view}");
+    let note = view["auto_tasks_note"]
+        .as_str()
+        .expect("the switch's note")
+        .to_owned();
+    assert!(
+        note.contains("owner or the Coordinator")
+            && note.contains("unattended model turn")
+            && note.contains("charges")
+            && note.contains("workflow")
+            && note.contains("by hand"),
+        "{note}"
+    );
+    assert_eq!(view["memory"], true, "{view}");
+    assert_eq!(view["pending_restart"], json!([]));
+
+    let mut edit = edit_of(&view);
+    edit["auto_tasks"] = json!(true);
+    let bearer = format!("Bearer {TOKEN}");
+    let refused = host
+        .send(
+            "PUT",
+            BUDGET,
+            &edit.to_string(),
+            &[
+                ("authorization", bearer.as_str()),
+                ("x-assistant-request", "1"),
+                ("origin", ORIGIN),
+            ],
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json_body(refused).await["code"], "owner_only");
+    assert_eq!(std::fs::read(&file).unwrap(), baseline);
+
+    let saved = host.save("budget", &edit).await;
+    assert_eq!(saved["auto_tasks"], true, "{saved}");
+    assert_eq!(saved["auto_tasks_note"], note);
+    assert_eq!(saved["memory"], true, "{saved}");
+    assert_eq!(saved["pending_restart"], json!([]));
+    assert_eq!(
+        saved["applied"],
+        json!({"new_conversations": ["auto_tasks"], "restart": []}),
+        "{saved}"
+    );
+    let on = String::from_utf8(baseline.clone())
+        .unwrap()
+        .replace("memory: true\n---", "memory: true\nauto_tasks: true\n---");
+    assert_ne!(on.as_bytes(), baseline.as_slice());
+    assert_eq!(std::fs::read(&file).unwrap(), on.as_bytes());
+    let reread = host.definition().await;
+    assert_eq!(reread["auto_tasks"], true, "{reread}");
+    assert_eq!(reread["memory"], true, "{reread}");
+    assert_eq!(reread["pending_restart"], json!([]));
+
+    let mut off = edit_of(&reread);
+    off["auto_tasks"] = json!(false);
+    let saved = host.save("budget", &off).await;
+    assert_eq!(saved["auto_tasks"], false, "{saved}");
+    assert_eq!(saved["pending_restart"], json!([]));
+    assert_eq!(
+        saved["applied"],
+        json!({"new_conversations": ["auto_tasks"], "restart": []}),
+        "{saved}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), baseline);
+    assert_eq!(host.definition().await["auto_tasks"], false);
+
+    let mut again = edit_of(&host.definition().await);
+    again["auto_tasks"] = json!(true);
+    host.save("budget", &again).await;
+    let mut unrelated = edit_of(&host.definition().await);
+    unrelated["description"] = json!("Budgets du mois");
+    let saved = host.save("budget", &unrelated).await;
+    assert_eq!(saved["auto_tasks"], true, "{saved}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("auto_tasks: true") && text.contains("\"Budgets du mois\""),
+        "{text}"
+    );
     host.personas.close().await;
 }
 

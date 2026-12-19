@@ -7,12 +7,13 @@
 //!
 //! When a saved edit takes effect:
 //!
-//! - `description`, `role`, `model`, `access` and the native `tools`: at the persona's next
-//!   session (a new conversation, a resumed one, a new child), through
-//!   [`withnav_harness::session::Service::replace_composition`]. A session already running keeps
-//!   the contract, model and tools it was built with, so a running turn never changes under it.
-//!   A revoked grant still reaches every session's next action: the gates read the definitions
-//!   in effect ([`crate::persona_host::LiveRoster`]).
+//! - `description`, `role`, `model`, `access`, the native `tools`, `memory` and `auto_tasks`: at
+//!   the persona's next session (a new conversation, a resumed one, a new child), through
+//!   [`withnav_harness::session::Service::replace_composition`], and for `auto_tasks` read from
+//!   the live definitions at once. A session already running keeps the contract, model and tools
+//!   it was built with, so a running turn never changes under it. A revoked grant still reaches
+//!   every session's next action: the gates read the definitions in effect
+//!   ([`crate::persona_host::LiveRoster`]).
 //! - `mcp` and `root`: at the next start of the assistant. The persona service's MCP servers
 //!   and its working folder are built once; the view lists such a field in `pending_restart`
 //!   until then. The engine tools read `access` when each session starts.
@@ -61,6 +62,9 @@ skill (in Agentic).";
 const MEMORY_NOTE: &str = "memory_remember lets the persona write down a fact the owner asks it \
 to remember in the owner's conversation, for its next conversations, only while its memory is \
 on. Its facts show as written by the persona; the owner removes them in Memory.";
+const AUTO_TASKS_NOTE: &str = "When on, the persona works by itself on the ordinary tasks \
+assigned to it that the owner or the Coordinator created; each task runs one unattended model \
+turn, which may incur charges. A task a workflow created is still started by hand.";
 const WORKFLOW_NOTES_NOTE: &str = "workflow_run_note runs one approved, enabled workflow \
 subscribed to owner.note@1 on one note the owner asks the Coordinator to send it, in the owner's \
 conversations only; a card for it allows that one call. It never activates a workflow.";
@@ -132,6 +136,11 @@ pub struct DefinitionView {
     /// Whether new conversations read the persona's remembered facts
     /// (`/api/v1/personas/{persona}/memory`); off keeps them.
     pub memory: bool,
+    /// Whether the persona runs the ordinary tasks assigned to it that the owner or the
+    /// Coordinator created; off by default.
+    pub auto_tasks: bool,
+    /// What turning automatic tasks on does, for the owner.
+    pub auto_tasks_note: &'static str,
     /// For a saved edit: the changed fields, by when they apply. Absent on a read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub applied: Option<Applied>,
@@ -241,6 +250,9 @@ pub struct DefinitionEdit {
     /// Turns the persona's memory on or off; absent keeps it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<bool>,
+    /// Turns automatic tasks on or off; absent keeps it as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_tasks: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -356,6 +368,7 @@ impl DefinitionView {
                 })
                 .collect(),
             memory: None,
+            auto_tasks: None,
         }
     }
 }
@@ -379,11 +392,12 @@ pub fn blank_edit(description: &str, role: &str) -> DefinitionEdit {
             .collect(),
         mcp: Vec::new(),
         memory: None,
+        auto_tasks: None,
     }
 }
 
 /// The fields of an edit, in the order they are reported.
-const FIELDS: [&str; 8] = [
+const FIELDS: [&str; 9] = [
     "description",
     "role",
     "model",
@@ -392,6 +406,7 @@ const FIELDS: [&str; 8] = [
     "mcp",
     "root",
     "memory",
+    "auto_tasks",
 ];
 
 impl PersonaEditor {
@@ -770,6 +785,9 @@ impl PersonaEditor {
         if edit.memory.unwrap_or(before.memory) {
             header.push_str("memory: true\n");
         }
+        if edit.auto_tasks.unwrap_or(before.auto_tasks) {
+            header.push_str("auto_tasks: true\n");
+        }
         let text = format!("---\n{header}---\n{role}\n");
         if text.len() > withnav_harness::agent::definitions::MAX_FILE_BYTES {
             return Err(EditError::invalid(
@@ -832,6 +850,8 @@ impl PersonaEditor {
             mcp: self.mcp_view(persona, definition, offers),
             pending_restart,
             memory: definition.memory,
+            auto_tasks: definition.auto_tasks,
+            auto_tasks_note: AUTO_TASKS_NOTE,
             applied,
         }
     }
@@ -1163,6 +1183,7 @@ fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
         "mcp" => a.mcp != b.mcp || a.mcp_servers != b.mcp_servers,
         "root" => a.root != b.root,
         "memory" => a.memory != b.memory,
+        "auto_tasks" => a.auto_tasks != b.auto_tasks,
         _ => false,
     }
 }

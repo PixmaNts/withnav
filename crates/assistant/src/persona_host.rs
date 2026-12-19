@@ -627,6 +627,27 @@ impl PersonaHost {
 }
 
 impl HostCore {
+    /// Whether `persona` is served now: its definition is in effect and its service runs.
+    pub(crate) fn serves(&self, persona: &str) -> bool {
+        self.live
+            .current()
+            .persona(persona)
+            .is_some_and(|persona| self.services.contains_key(persona))
+    }
+
+    /// The ids of the personas served now whose live definition has automatic tasks on.
+    pub(crate) fn auto_task_personas(&self) -> Vec<String> {
+        let live = self.live.current();
+        self.services
+            .keys()
+            .filter(|persona| {
+                live.definition(*persona)
+                    .is_some_and(|definition| definition.auto_tasks)
+            })
+            .map(|persona| persona.id().to_owned())
+            .collect()
+    }
+
     /// `persona`'s composition from `roster`, with the host's grants and file confinement.
     /// With its memory on, the contract carries the persona's remembered facts after its role.
     pub(crate) fn composition(&self, roster: &Roster, persona: &Persona) -> Arc<HostComposition> {
@@ -1117,6 +1138,57 @@ mod tests {
         if let Ok(id) = id {
             assert!(service.session_handle(id).is_none());
         }
+    }
+
+    // Given a home serving only the Coordinator
+    // When the owner turns automatic tasks on for the Coordinator, then off, and turns them on
+    //   for the unserved Budget
+    // Then the accessor lists only the served persona while its live definition has them on,
+    //   never Budget, and lists nothing after it is turned off, with no restart
+    #[tokio::test]
+    async fn automatic_task_personas_are_the_served_ones_switched_on() {
+        let (_root, dirs, engine) = home();
+        let host = PersonaHost::start_only(
+            &dirs,
+            None,
+            &[Persona::Coordinator],
+            &engine,
+            Presence::Owner,
+        )
+        .unwrap();
+        assert!(host.core.auto_task_personas().is_empty());
+        let editor = host.editor();
+
+        let mut coordinator = editor.view(&Persona::Coordinator).await.unwrap().as_edit();
+        coordinator.auto_tasks = Some(true);
+        let saved = editor
+            .save(&Persona::Coordinator, coordinator)
+            .await
+            .unwrap();
+        assert!(saved.auto_tasks);
+        assert_eq!(
+            host.core.auto_task_personas(),
+            vec!["coordinator".to_owned()]
+        );
+
+        let mut budget = editor.view(&Persona::Budget).await.unwrap().as_edit();
+        budget.auto_tasks = Some(true);
+        let saved = editor.save(&Persona::Budget, budget).await.unwrap();
+        assert!(saved.auto_tasks);
+        assert_eq!(
+            host.core.auto_task_personas(),
+            vec!["coordinator".to_owned()]
+        );
+
+        let mut coordinator = editor.view(&Persona::Coordinator).await.unwrap().as_edit();
+        coordinator.auto_tasks = Some(false);
+        let saved = editor
+            .save(&Persona::Coordinator, coordinator)
+            .await
+            .unwrap();
+        assert!(!saved.auto_tasks);
+        assert!(host.core.auto_task_personas().is_empty());
+        host.close().await;
     }
 
     // Given a file added next to the shipped skill, or a configured skills path

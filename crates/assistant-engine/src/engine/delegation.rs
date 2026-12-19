@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use assistant_api::web::TaskDetail;
+use assistant_api::web::{TaskDetail, TaskItem};
 use assistant_core::kanban::{Actor, Creator, TaskState};
 use serde_json::json;
 
@@ -134,6 +134,13 @@ impl Engine {
             total_running: read.total_running,
             personas,
         })
+    }
+
+    /// Terminal tasks whose last attempt the board started, at most `limit`, newest created
+    /// first: the tasks a Telegram ending notice may announce, with `board_start` carrying the
+    /// generation to key the notice by.
+    pub fn terminal_board_tasks(&self, limit: u32) -> Result<Vec<TaskItem>, EngineError> {
+        Ok(self.store.terminal_board_tasks(limit)?)
     }
 
     /// Starts at most one automatic task among `personas` within the bounds `per_persona`,

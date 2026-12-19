@@ -63,6 +63,25 @@ pub(crate) struct CardRecord {
 }
 
 impl Store {
+    /// Terminal tasks whose last attempt was started by the board (its evidence holds
+    /// `start:board:<last_lock_generation>`), newest created first, at most `limit`. The state
+    /// and mark filters run before the limit, so a task created long ago that ends now is not
+    /// pushed out by newer tasks; the table records no ended instant, so creation order is the
+    /// only available order.
+    pub(crate) fn terminal_board_tasks(&self, limit: u32) -> Result<Vec<TaskItem>, StoreError> {
+        self.read(move |tx| {
+            tx.prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM task
+                 WHERE state IN ('done','blocked','failure','cancelled')
+                   AND EXISTS(SELECT 1 FROM json_each(task.evidence) entry
+                              WHERE entry.value = 'start:board:' || task.last_lock_generation)
+                 ORDER BY rowid DESC LIMIT ?1"
+            ))?
+            .query_map([i64::from(limit)], task_item)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+    }
+
     pub(crate) fn task_page(&self, filter: TaskFilter) -> Result<Page<TaskItem>, StoreError> {
         self.read(move |tx| {
             let (assignee_kind, assignee_id) = filter.assignee.clone().unzip();

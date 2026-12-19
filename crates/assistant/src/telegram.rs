@@ -1599,10 +1599,11 @@ fn workflow_failure_line(
     format!("{subject} désactivé après trois échecs ; {reference}")
 }
 
-/// The incidents, stopped webhook source, stalled runs and task endings the owner is told
-/// about, oldest first: the incidents of effects whose outcome is unknown, the workflows
-/// disabled after three failures, a webhook source the owner stopped, running runs whose claim
-/// expired long ago with no taker, and the terminal tasks whose last attempt the board started.
+/// The incidents, stopped webhook source, capped workflows, stalled runs and task endings the
+/// owner is told about, oldest first: the incidents of effects whose outcome is unknown, the
+/// workflows disabled after three failures, a webhook source the owner stopped, each workflow
+/// whose daily cap stopped something on a Paris day, running runs whose claim expired long ago
+/// with no taker, and the terminal tasks whose last attempt the board started.
 /// Each line holds ids, a cause or state and, for a task, its title, never a run's handled data,
 /// a result, a description or a block reason. With `web_url` set, a task's line ends at its page
 /// in the web app. With `results` on, a board-started task ended done with a text answer becomes
@@ -1647,6 +1648,16 @@ fn alerts(engine: &Engine, web_url: Option<&str>, results: bool) -> Result<Alert
             key: format!("webhook-stopped:{}", source.generation),
             line: "Source Webhook arrêtée : les envois sont refusés jusqu'à sa remise en service."
                 .to_owned(),
+        });
+    }
+    for hit in engine.cap_hits().map_err(failed)? {
+        found.lines.push(Alert {
+            key: format!("cap:{}:{}", hit.workflow_id, hit.day),
+            line: format!(
+                "{} : plafond de {} exécutions par jour atteint ; les suivantes sont ignorées jusqu'à minuit",
+                clip(&hit.workflow_id, 60),
+                hit.runs_per_day
+            ),
         });
     }
     for run in engine.stalled_runs().map_err(failed)? {

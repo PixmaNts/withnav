@@ -773,6 +773,45 @@ async fn a_resume_preview_stales_when_a_new_occurrence_becomes_due() {
     assert_eq!(occurrences(&engine, "cinq"), ["2026-12-09T09:20:00Z"]);
 }
 
+// Given a recurring workflow every five minutes with catch_up once and a cap of two runs per day
+// When the clock passes four occurrences on the same day, then a later one that day, then one
+//   after midnight in Paris
+// Then only the first two occurrences are admitted and run; the rest are skipped and never
+//   replayed; the next Paris day admits one new occurrence
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_daily_cap_skips_cron_occurrences_and_keeps_them_unreplayed() {
+    let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    let mut workflow = cron_workflow("cap", "*/5 * * * *", "UTC", Some("once"));
+    workflow["limits"]["runs_per_day"] = json!(2);
+    approved(&engine, &workflow).await;
+    for _ in 0..4 {
+        clock.advance(Duration::from_secs(5 * 60));
+        engine.wake_due_crons().await.unwrap();
+    }
+    assert_eq!(
+        occurrences(&engine, "cap"),
+        ["2026-12-09T09:05:00Z", "2026-12-09T09:10:00Z"]
+    );
+    assert_eq!(runs_of(&engine, "cap").len(), 2);
+    clock.advance(Duration::from_secs(15 * 60));
+    engine.wake_due_crons().await.unwrap();
+    assert_eq!(
+        occurrences(&engine, "cap"),
+        ["2026-12-09T09:05:00Z", "2026-12-09T09:10:00Z"]
+    );
+    clock.advance(Duration::from_secs(14 * 3600 + 30 * 60));
+    engine.wake_due_crons().await.unwrap();
+    assert_eq!(
+        occurrences(&engine, "cap"),
+        [
+            "2026-12-09T09:05:00Z",
+            "2026-12-09T09:10:00Z",
+            "2026-12-10T00:05:00Z"
+        ]
+    );
+    assert_eq!(runs_of(&engine, "cap").len(), 3);
+}
+
 // Given a recurring workflow every five minutes paused before the engine closes
 // When the engine is reopened twenty minutes later and woken while still paused, then resumed
 // Then nothing is admitted during the pause after the restart, and one catch-up run follows

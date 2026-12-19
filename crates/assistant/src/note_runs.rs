@@ -123,6 +123,14 @@ impl Tool for RunNote {
                         ),
                     )
                 }
+                Ok(NoteSubmitted::Refused(reason)) if reason == "runs_per_day_reached" => {
+                    ToolResult::error(
+                        "runs_per_day_reached",
+                        format!(
+                            "le workflow « {workflow} » a atteint son plafond d'exécutions par jour ; réessayez demain"
+                        ),
+                    )
+                }
                 Ok(NoteSubmitted::Refused(reason)) => {
                     ToolResult::error("workflow_unavailable", reason)
                 }

@@ -222,6 +222,7 @@ impl Policy for WebhookPolicy {
         _: &Transaction<'_>,
         _: &str,
         event: &ParsedEvent,
+        _: i64,
     ) -> rusqlite::Result<Vec<String>> {
         let envelope = event.envelope();
         Ok(crate::webhook::new_event_errors(
@@ -387,12 +388,21 @@ fn admit_webhook_within(
         Identity::InvalidNew(errors) => Outcome::Invalid(errors),
         Identity::Duplicate(id) => Outcome::Duplicate(id),
         Identity::Conflict(_) => Outcome::Conflict,
-        Identity::NewIdentity => match pause_control(tx, &policy.workflow)? {
-            Some((true, watermark)) => admit_paused(tx, &proof, &event, now, &policy, watermark)?,
-            None | Some((false, _)) => {
-                Outcome::Admitted(persist_new(tx, &proof, &event, now, &policy, true)?)
+        Identity::NewIdentity => {
+            if super::webhook::pause::cap_reached(tx, &policy.workflow, now)? {
+                super::webhook::pause::record_cap_hit(tx, &policy.workflow, now)?;
+                Outcome::Unavailable
+            } else {
+                match pause_control(tx, &policy.workflow)? {
+                    Some((true, watermark)) => {
+                        admit_paused(tx, &proof, &event, now, &policy, watermark)?
+                    }
+                    None | Some((false, _)) => {
+                        Outcome::Admitted(persist_new(tx, &proof, &event, now, &policy, true)?)
+                    }
+                }
             }
-        },
+        }
         // Identity resolution never stores; reaching this would mean it did.
         Identity::Admitted(_) => return Err(rusqlite::Error::InvalidQuery),
     })

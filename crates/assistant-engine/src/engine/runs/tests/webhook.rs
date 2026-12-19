@@ -806,3 +806,33 @@ async fn a_replacement_before_approval_needs_a_fresh_card_and_never_targets_a_cr
         WebhookEvent::Unauthorized
     );
 }
+
+// Given a webhook workflow with a cap of one run per day
+// When a first event is admitted, the same event is sent again, a new event arrives, and the
+//   first event is sent again
+// Then the first event's run reaches the cap; the new event is refused for now as unavailable
+//   with nothing stored; both resends are still acknowledged as duplicates
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_webhook_workflow_at_its_daily_cap_refuses_new_events_but_keeps_duplicates() {
+    let mut workflow = wake_workflow("relance", 1);
+    workflow["limits"]["runs_per_day"] = json!(1);
+    let (_dir, _clock, engine) = approved_home(&workflow).await;
+    let body = event("e-1", "2026-12-09T09:00:00Z");
+    let id = admitted(send(&engine, VERIFIER, &body).await);
+    assert_eq!(
+        send(&engine, VERIFIER, &body).await,
+        WebhookEvent::Duplicate { admission_id: id }
+    );
+    assert_eq!(
+        send(&engine, VERIFIER, &event("e-2", "2026-12-09T09:00:00Z")).await,
+        WebhookEvent::Unavailable
+    );
+    assert_eq!(
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM event"),
+        "1"
+    );
+    assert_eq!(
+        send(&engine, VERIFIER, &body).await,
+        WebhookEvent::Duplicate { admission_id: id }
+    );
+}

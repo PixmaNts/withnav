@@ -812,3 +812,118 @@ async fn a_find_step_that_matches_several_fails_and_lists_them() {
         );
     }
 }
+
+// Given a note workflow with a cap of two runs per day, approved at 10:00 Paris
+// When two notes run, a third is sent, an admitted note is resent, then the clock passes the
+//   next Paris midnight and the third note is sent again
+// Then the third note is refused as runs_per_day_reached without storing an event or run; the
+//   duplicate stays a duplicate; next day the same note starts its run
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_note_workflow_limits_its_runs_per_paris_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(morning());
+    let engine = open(&path, &clock);
+    let mut notes = note_workflow("notes");
+    notes["limits"]["runs_per_day"] = json!(2);
+    propose(&engine, &notes, true).await;
+    for reference in ["R-1", "R-2"] {
+        let submitted = engine
+            .run_owner_note("notes", reference, "Rappeler le plombier", None)
+            .await
+            .unwrap();
+        assert!(
+            matches!(submitted, NoteSubmitted::Started(_)),
+            "{reference}: {submitted:?}"
+        );
+    }
+    assert_eq!(
+        engine
+            .run_owner_note("notes", "R-3", "Rappeler le plombier", None)
+            .await
+            .unwrap(),
+        NoteSubmitted::Refused("runs_per_day_reached".into())
+    );
+    let runs = engine
+        .runs(&RunQuery {
+            workflow: Some("notes".into()),
+            ..RunQuery::default()
+        })
+        .unwrap()
+        .items;
+    assert_eq!(runs.len(), 2);
+    let duplicate = engine
+        .run_owner_note("notes", "R-1", "Rappeler le plombier", None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(duplicate, NoteSubmitted::Duplicate(_)),
+        "{duplicate:?}"
+    );
+    clock.advance(Duration::from_secs(14 * 3600 + 1));
+    let next_day = engine
+        .run_owner_note("notes", "R-3", "Rappeler le plombier", None)
+        .await
+        .unwrap();
+    assert!(
+        matches!(next_day, NoteSubmitted::Started(_)),
+        "{next_day:?}"
+    );
+}
+
+// Given a note workflow with a cap of one run per day and a clock at 23:30 on the 24th of October
+//   in Paris, the day clocks go back
+// When one note runs, then another thirty minutes later in UTC but after Paris midnight, then
+//   another on the same Paris day, then one after the 25-hour day's midnight
+// Then the cap follows the Paris day: the first after Paris midnight is accepted even though
+//   the UTC date is unchanged, the same Paris day refuses, and the next Paris day accepts
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daily_cap_follows_the_paris_day_across_the_dst_change() {
+    let start: SystemTime = time::OffsetDateTime::parse(
+        "2026-10-24T23:30:00+02:00",
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap()
+    .into();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let clock = ControlledClock::new(start);
+    let engine = open(&path, &clock);
+    let mut notes = note_workflow("notes");
+    notes["limits"]["runs_per_day"] = json!(1);
+    propose(&engine, &notes, true).await;
+    assert!(matches!(
+        engine
+            .run_owner_note("notes", "R-1", "Rappeler", None)
+            .await
+            .unwrap(),
+        NoteSubmitted::Started(_)
+    ));
+    // 00:30 Paris on the 25th (22:30 UTC on the 24th): a new Paris day, same UTC day.
+    clock.advance(Duration::from_secs(3600));
+    assert!(matches!(
+        engine
+            .run_owner_note("notes", "R-2", "Rappeler", None)
+            .await
+            .unwrap(),
+        NoteSubmitted::Started(_)
+    ));
+    // 23:30 Paris on the 25th (25 hours after midnight, 22:30 UTC): still the same Paris day.
+    clock.advance(Duration::from_secs(23 * 3600));
+    assert_eq!(
+        engine
+            .run_owner_note("notes", "R-3", "Rappeler", None)
+            .await
+            .unwrap(),
+        NoteSubmitted::Refused("runs_per_day_reached".into())
+    );
+    // 00:00:01 Paris on the 26th: the next Paris day after the 25-hour day.
+    clock.advance(Duration::from_secs(5401));
+    assert!(matches!(
+        engine
+            .run_owner_note("notes", "R-3", "Rappeler", None)
+            .await
+            .unwrap(),
+        NoteSubmitted::Started(_)
+    ));
+}

@@ -111,3 +111,14 @@ describe("a clock workflow after activation", () => {
     expect(nodeRunStatus(trigger, { reached: new Set(["event"]), wires: new Set(), stopped: undefined, branches: new Map() }, run)).toBe("Instant atteint")
   })
 })
+
+describe("a workflow's daily cap on the approval card", () => {
+  it("shows the cap when the definition sets one and shows nothing new when absent", () => {
+    const capped = { ...definition, limits: { ...definition.limits, runs_per_day: 3 } }
+    render(<CardView card={cardOf(capped)} onAnswer={async () => {}} />)
+    expect(document.querySelector("[data-run-cap]")!.textContent).toBe("au plus 3 exécutions par jour")
+    cleanup()
+    render(<CardView card={cardOf(definition)} onAnswer={async () => {}} />)
+    expect(document.querySelector("[data-run-cap]")).toBeNull()
+  })
+})

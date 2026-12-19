@@ -804,6 +804,16 @@ pub struct RunItem {
     pub stalled: bool,
 }
 
+/// One workflow whose daily run cap stopped something on a Paris day, as the notification loop
+/// reports it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CapHit {
+    pub workflow_id: String,
+    /// The Europe/Paris day, `YYYY-MM-DD`.
+    pub day: String,
+    pub runs_per_day: i64,
+}
+
 /// One running run with no worker left advancing it, as the notification loop reports it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StalledRun {

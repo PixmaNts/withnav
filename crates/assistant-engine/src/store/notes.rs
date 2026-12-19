@@ -34,8 +34,14 @@ impl Policy for NotePolicy {
         tx: &Transaction<'_>,
         _: &str,
         _: &ParsedEvent,
+        now_ms: i64,
     ) -> rusqlite::Result<Vec<String>> {
-        Ok(refusal(tx, &self.workflow)?.into_iter().collect())
+        let mut errors: Vec<String> = refusal(tx, &self.workflow)?.into_iter().collect();
+        if errors.is_empty() && super::webhook::pause::cap_reached(tx, &self.workflow, now_ms)? {
+            super::webhook::pause::record_cap_hit(tx, &self.workflow, now_ms)?;
+            errors.push(super::webhook::pause::RUNS_PER_DAY_REACHED.into());
+        }
+        Ok(errors)
     }
 
     fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {

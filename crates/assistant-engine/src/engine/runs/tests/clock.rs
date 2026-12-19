@@ -637,6 +637,49 @@ async fn a_tool_call_is_refused_by_a_cancel_or_pause_committed_just_before_it() 
     }
 }
 
+// Given a clock-once workflow due at 11:00 Paris with a cap of one run per day, already at its
+//   cap from an earlier run received today
+// When the instant passes and the clock is woken today, then again the next day
+// Then the instant is skipped: no clock event or run is stored, and it is not retried tomorrow
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_capped_clock_instant_is_skipped_and_never_waits_for_tomorrow() {
+    let (_dir, clock, engine) = fresh();
+    let mut workflow = clock_workflow("matin", &paris(11, 0));
+    workflow["limits"]["runs_per_day"] = json!(1);
+    approved(&engine, &workflow).await;
+    let now = crate::run::clock_ms(&clock).unwrap();
+    engine
+        .store
+        .execute_batch_for_test(format!(
+            "INSERT OR IGNORE INTO source(id,kind) VALUES ('owner','owner');
+             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
+               VALUES (9000,'owner','prior','owner.note@1',1,'external','2026-12-09T09:00:00Z',{now},9000,'h','{{}}');
+             INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
+               VALUES ('prior-run',9000,'matin',1,'succeeded',9000,60000);"
+        ))
+        .await;
+    clock.advance(Duration::from_secs(2 * 3600));
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM event WHERE source_id='clock'"
+        ),
+        "0"
+    );
+    assert_eq!(runs_of(&engine, "matin").len(), 1);
+    clock.advance(Duration::from_secs(24 * 3600));
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM event WHERE source_id='clock'"
+        ),
+        "0"
+    );
+    assert_eq!(runs_of(&engine, "matin").len(), 1);
+}
+
 // Given a clock-once workflow due at 11:00 Paris, paused after approval
 // When a resume preview is read before and after its instant passes, then confirmed with the old
 //   token, then the fresh token

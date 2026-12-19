@@ -32,7 +32,10 @@
     },
     "limits": {
       "type": "object", "additionalProperties": false, "required": ["allowance_s"],
-      "properties": { "allowance_s": { "type": "integer", "minimum": 1 } }
+      "properties": {
+        "allowance_s": { "type": "integer", "minimum": 1 },
+        "runs_per_day": { "type": "integer" }
+      }
     },
     "outputSchema": {
       "$comment": "Only the primitive type subset shown in the illustrative example is admitted; field optionality and richer schemas remain unsettled.",

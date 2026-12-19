@@ -73,6 +73,7 @@ impl Policy for DemoPolicy {
         _: &Transaction<'_>,
         _: &str,
         _: &ParsedEvent,
+        _: i64,
     ) -> rusqlite::Result<Vec<String>> {
         Ok(vec![])
     }

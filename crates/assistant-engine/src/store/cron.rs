@@ -130,6 +130,26 @@ pub(crate) fn due_cron(
     Some(DueCron { schedule, due })
 }
 
+/// Advances the skipped-window cursor of `workflow`'s `version` through `through_ms`, never
+/// backwards.
+fn record_cron_skip(
+    tx: &Transaction<'_>,
+    workflow: &str,
+    version: i64,
+    through_ms: i64,
+) -> rusqlite::Result<()> {
+    let value = through_ms.to_string();
+    tx.execute(
+        "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
+         VALUES ('cron.skip',?1,?2,length(?3),?3)
+         ON CONFLICT(owner_kind,owner_id,key) DO UPDATE
+         SET size=excluded.size, value=excluded.value
+         WHERE CAST(excluded.value AS INTEGER) > CAST(kv_entry.value AS INTEGER)",
+        params![workflow, version.to_string(), value],
+    )?;
+    Ok(())
+}
+
 fn takes_cron(tx: &Transaction<'_>, workflow: &str, version: i64) -> rusqlite::Result<bool> {
     if super::webhook::pause::paused(tx, workflow)? {
         return Ok(false);
@@ -172,16 +192,21 @@ impl Policy for CronPolicy {
         tx: &Transaction<'_>,
         _: &str,
         _: &ParsedEvent,
+        now: i64,
     ) -> rusqlite::Result<Vec<String>> {
         let takes = takes_cron(tx, &self.workflow, self.version)?;
-        Ok(if takes {
-            Vec::new()
-        } else {
-            vec![format!(
+        if !takes {
+            return Ok(vec![format!(
                 "{} does not take its occurrence now: not enabled at version {}, or its persona is paused",
                 self.workflow, self.version
-            )]
-        })
+            )]);
+        }
+        if super::webhook::pause::cap_reached(tx, &self.workflow, now)? {
+            super::webhook::pause::record_cap_hit(tx, &self.workflow, now)?;
+            record_cron_skip(tx, &self.workflow, self.version, self.due_ms)?;
+            return Ok(vec![super::webhook::pause::RUNS_PER_DAY_REACHED.into()]);
+        }
+        Ok(Vec::new())
     }
 
     fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {
@@ -231,15 +256,7 @@ impl Store {
             if !takes_cron(tx, &workflow, version)? {
                 return Ok(false);
             }
-            let value = cutoff.to_string();
-            tx.execute(
-                "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
-                 VALUES ('cron.skip',?1,?2,length(?3),?3)
-                 ON CONFLICT(owner_kind,owner_id,key) DO UPDATE
-                 SET size=excluded.size, value=excluded.value
-                 WHERE CAST(excluded.value AS INTEGER) > CAST(kv_entry.value AS INTEGER)",
-                params![workflow, version.to_string(), value],
-            )?;
+            record_cron_skip(tx, &workflow, version, cutoff)?;
             Ok(true)
         })
         .await

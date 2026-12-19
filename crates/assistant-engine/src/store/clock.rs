@@ -37,6 +37,8 @@ pub(crate) fn pending_clock_in(
          JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
          WHERE NOT EXISTS (SELECT 1 FROM event e WHERE e.source_id=?3
            AND e.event_id='once:' || w.id || ':' || w.active_version)
+           AND NOT EXISTS (SELECT 1 FROM kv_entry k WHERE k.owner_kind='clock.skip'
+             AND k.owner_id=w.id AND k.key=CAST(w.active_version AS TEXT))
            AND (?4 IS NULL OR w.id=?4)
          ORDER BY w.id",
     )?
@@ -78,6 +80,7 @@ impl Policy for ClockPolicy {
         tx: &Transaction<'_>,
         _: &str,
         _: &ParsedEvent,
+        now: i64,
     ) -> rusqlite::Result<Vec<String>> {
         if super::webhook::pause::paused(tx, &self.workflow)? {
             return Ok(vec![format!("{} is paused", self.workflow)]);
@@ -93,14 +96,18 @@ impl Policy for ClockPolicy {
             params![self.workflow, KIND, KIND_VERSION, self.version, self.at],
             |r| r.get(0),
         )?;
-        Ok(if takes {
-            Vec::new()
-        } else {
-            vec![format!(
+        if !takes {
+            return Ok(vec![format!(
                 "{} does not take its instant now: not enabled at version {}, or its persona is paused",
                 self.workflow, self.version
-            )]
-        })
+            )]);
+        }
+        if super::webhook::pause::cap_reached(tx, &self.workflow, now)? {
+            super::webhook::pause::record_cap_hit(tx, &self.workflow, now)?;
+            super::webhook::pause::record_clock_skip(tx, &self.workflow, self.version)?;
+            return Ok(vec![super::webhook::pause::RUNS_PER_DAY_REACHED.into()]);
+        }
+        Ok(Vec::new())
     }
 
     fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64> {

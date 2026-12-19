@@ -401,6 +401,46 @@ async fn one_completion_wakes_every_eligible_workflow_and_no_other() {
     assert_eq!(wake_of(&engine, "elsewhere").state, "pending");
 }
 
+// Given a task to do at revision 0 and two workflows approved to wake when it is done, one at
+//   its cap of one run per day from an earlier run received today
+// When the owner finishes the task and the owner-done worker drives
+// Then the task is done, the other workflow runs once, and the capped workflow gets no run for
+//   the closure
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_at_its_daily_cap_misses_a_task_closure() {
+    let (_dir, clock, engine) = fresh();
+    let task = owner_task(&engine, &clock).await;
+    let mut capped = done_workflow("capped", &task, 0);
+    capped["limits"]["runs_per_day"] = json!(1);
+    propose(&engine, &capped, true).await;
+    propose(&engine, &done_workflow("other", &task, 0), true).await;
+    let now = crate::run::clock_ms(&clock).unwrap();
+    engine
+        .store
+        .execute_batch_for_test(format!(
+            "INSERT OR IGNORE INTO source(id,kind) VALUES ('owner','owner');
+             INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload)
+               VALUES (9050,'owner','prior-cap','owner.note@1',1,'external','2026-12-09T09:00:00Z',{now},9050,'h','{{}}');
+             INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
+               VALUES ('prior-cap',9050,'capped',1,'succeeded',9050,60000);"
+        ))
+        .await;
+    assert!(matches!(finish(&engine, &task, 0).await, Finish::Done(_)));
+    assert_eq!(engine.drive_owner_done().await.unwrap(), 1);
+    let other = runs_of(&engine, "other");
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].1, "succeeded");
+    let capped_runs = runs_of(&engine, "capped");
+    assert_eq!(
+        capped_runs
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        ["prior-cap"]
+    );
+    assert_eq!(kanban_events(&engine), 1);
+}
+
 // Given a task to do at revision 0 and two workflows approved to wake when it is done, one of
 //   them paused
 // When the owner finishes the task, the owner-done worker drives, then the paused workflow is

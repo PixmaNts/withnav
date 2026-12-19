@@ -41,6 +41,7 @@ pub(super) trait Policy: Send + Sync {
         tx: &Transaction<'_>,
         source: &str,
         event: &ParsedEvent,
+        now_ms: i64,
     ) -> rusqlite::Result<Vec<String>>;
     fn allowance_ms(&self, tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<i64>;
     /// Whether an event of this admission starts a run of `workflow`, one of those subscribed
@@ -179,7 +180,7 @@ pub(super) fn resolve_identity(
         )?;
         return Ok(Outcome::Conflict(id));
     }
-    let errors = policy.accepts_new(tx, &proof.source_id, event)?;
+    let errors = policy.accepts_new(tx, &proof.source_id, event, now)?;
     if !errors.is_empty() {
         return Ok(Outcome::InvalidNew(errors));
     }

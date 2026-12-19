@@ -5317,6 +5317,53 @@ async fn first_time_notifications_with_a_stalled_run_announce_nothing() {
     host.personas.close().await;
 }
 
+// Given notify on and an approved note workflow capped at one run per day
+// When the channel first polls, one note runs, a second note is refused by the cap, the channel
+//   polls twice, the clock passes to the next Paris day, another note is refused there, and the
+//   channel polls
+// Then the cap line is announced once for the first day and once for the next day, with the
+//   workflow id, the cap and midnight
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_daily_cap_stopping_runs_is_announced_once_per_workflow_and_paris_day() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID,
+                               "notify": {"enabled": true, "max_per_hour": 5}}));
+    let mut capped = note_workflow("capped");
+    capped["limits"]["runs_per_day"] = json!(1);
+    host.activate(&capped).await;
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    host.note_state("capped", "R-1", "note").await;
+    let refused = host
+        .engine
+        .run_owner_note("capped", "R-2", "note", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        refused,
+        assistant_engine::NoteSubmitted::Refused("runs_per_day_reached".into())
+    );
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    let line = "capped : plafond de 1 exécutions par jour atteint ; les suivantes sont ignorées jusqu'à minuit";
+    assert_eq!(bot.sent().await, [line]);
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await, [line], "one line per workflow and day");
+    host.clock.advance(Duration::from_secs(24 * 3600));
+    host.note_state("capped", "R-3", "note").await;
+    let refused = host
+        .engine
+        .run_owner_note("capped", "R-4", "note", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        refused,
+        assistant_engine::NoteSubmitted::Refused("runs_per_day_reached".into())
+    );
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await, [line, line]);
+    host.personas.close().await;
+}
+
 // Given a workflow that fails and the channel given the engine, with no notify setting, then
 //   with notify present but disabled
 // When runs fail and the channel polls
@@ -6258,6 +6305,61 @@ async fn the_coordinator_is_told_when_the_workflow_is_paused() {
     let started = host.coordinator_call(&id, "workflow_run_note", &note).await;
     assert_eq!(started["outcome"], "started", "{started}");
     assert_eq!(host.engine_counts(), (1, 1));
+    host.personas.close().await;
+}
+
+// Given a judged home with workflow_run_note granted and an approved note workflow capped at one
+//   run per day
+// When the Coordinator sends a first note, a second note the same day, then the second note on
+//   the next Paris day
+// Then the second note is refused with runs_per_day_reached and a plain message naming the cap;
+//   the next day the same note starts
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_coordinator_is_told_when_the_daily_cap_is_reached() {
+    let judge = support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    };
+    let host = Host::judged(support::scripted_model_judging(Some(judge)).await).await;
+    let mut edit = edit_of(&host.definition_of("coordinator").await);
+    set_group(&mut edit, "workflow_notes", false, &["workflow_run_note"]);
+    host.save("coordinator", &edit).await;
+    let id = host.create("coordinator").await;
+    let mut capped = note_workflow("capped");
+    capped["limits"]["runs_per_day"] = json!(1);
+    let proposed = host
+        .coordinator_call(
+            &id,
+            "workflow_propose",
+            &json!({"definition": capped.to_string()}),
+        )
+        .await;
+    let card = proposed["result"]["card_id"].as_str().unwrap().to_owned();
+    host.approve(&card).await;
+    let first = json!({"workflow": "capped", "reference": "R-1", "text": "Rappeler le plombier"});
+    let started = host
+        .coordinator_call(&id, "workflow_run_note", &first)
+        .await;
+    assert_eq!(started["outcome"], "started", "{started}");
+    let second = json!({"workflow": "capped", "reference": "R-2", "text": "Rappeler le plombier"});
+    let refused = host
+        .coordinator_call(&id, "workflow_run_note", &second)
+        .await;
+    assert_eq!(
+        refused["error"]["code"], "runs_per_day_reached",
+        "{refused}"
+    );
+    let message = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("capped") && message.contains("plafond") && message.contains("par jour"),
+        "{refused}"
+    );
+    assert_eq!(host.engine_counts(), (1, 1));
+    host.clock.advance(Duration::from_secs(24 * 3600));
+    let next_day = host
+        .coordinator_call(&id, "workflow_run_note", &second)
+        .await;
+    assert_eq!(next_day["outcome"], "started", "{next_day}");
     host.personas.close().await;
 }
 

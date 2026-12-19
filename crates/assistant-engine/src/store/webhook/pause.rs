@@ -38,12 +38,15 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use assistant_api::web::CapHit;
 use assistant_core::time::cron::policy_name;
 use assistant_core::time::schedule::CatchUp;
+use assistant_core::time::zone::{self, PARIS, Resolved};
 use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 use sha2::Sha256;
+use time::OffsetDateTime;
 
 use super::{PAUSED_BACKLOG_LIMIT, approved, configuration};
 use crate::store::clock::pending_clock_in;
@@ -573,6 +576,109 @@ pub(crate) fn paused(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<b
     )
 }
 
+/// The stable reason a trigger gives when the workflow's daily run cap is reached.
+pub(crate) const RUNS_PER_DAY_REACHED: &str = "runs_per_day_reached";
+
+/// The active version's `limits.runs_per_day`, when it sets one.
+fn cap_of(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<i64>> {
+    let cap: Option<Option<i64>> = tx
+        .query_row(
+            "SELECT CASE WHEN json_valid(v.definition) THEN
+                    json_extract(v.definition,'$.limits.runs_per_day')
+                  END
+             FROM workflow w
+             JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id
+               AND v.version=w.active_version
+             WHERE w.id=?1",
+            [workflow],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(cap.flatten().filter(|n| *n > 0))
+}
+
+fn paris_day_bounds(now_ms: i64) -> rusqlite::Result<(i64, i64, String)> {
+    let invalid = || rusqlite::Error::InvalidQuery;
+    let instant = OffsetDateTime::from_unix_timestamp_nanos(i128::from(now_ms) * 1_000_000)
+        .map_err(|_| invalid())?;
+    let local = zone::to_local(instant, &PARIS).map_err(|_| invalid())?;
+    let date = local.date();
+    let next = date.next_day().ok_or_else(invalid)?;
+    let midnight =
+        |date: time::Date| match zone::resolve(date.with_time(time::Time::MIDNIGHT), &PARIS) {
+            Ok(Resolved::One(at) | Resolved::Twice(at, _)) => Ok(at),
+            Ok(Resolved::Skipped { next }) => Ok(next),
+            Err(_) => Err(invalid()),
+        };
+    let ms = |at: OffsetDateTime| -> rusqlite::Result<i64> {
+        i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000)).map_err(|_| invalid())
+    };
+    let day = format!(
+        "{:04}-{:02}-{:02}",
+        date.year(),
+        u8::from(date.month()),
+        date.day()
+    );
+    Ok((ms(midnight(date)?)?, ms(midnight(next)?)?, day))
+}
+
+/// Whether `workflow` has reached `limits.runs_per_day` of its active version for the current
+/// Europe/Paris day, counting runs whose event was received between Paris midnights.
+pub(crate) fn cap_reached(
+    tx: &Transaction<'_>,
+    workflow: &str,
+    now_ms: i64,
+) -> rusqlite::Result<bool> {
+    let Some(cap) = cap_of(tx, workflow)? else {
+        return Ok(false);
+    };
+    let (start, end, _) = paris_day_bounds(now_ms)?;
+    let runs: i64 = tx.query_row(
+        "SELECT count(*) FROM run r JOIN event e ON e.admission_id=r.event_admission_id
+         WHERE r.workflow_id=?1 AND e.received>=?2 AND e.received<?3",
+        params![workflow, start, end],
+        |r| r.get(0),
+    )?;
+    Ok(runs >= cap)
+}
+
+/// Records that `workflow`'s cap stopped something on the Paris day of `now_ms`, once per day,
+/// for the alert line and its key.
+pub(crate) fn record_cap_hit(
+    tx: &Transaction<'_>,
+    workflow: &str,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    let Some(cap) = cap_of(tx, workflow)? else {
+        return Ok(());
+    };
+    let (_, _, day) = paris_day_bounds(now_ms)?;
+    let value = cap.to_string();
+    tx.execute(
+        "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
+         VALUES ('cap.hit',?1,?2,length(?3),?3)
+         ON CONFLICT(owner_kind,owner_id,key) DO NOTHING",
+        params![workflow, day, value],
+    )?;
+    Ok(())
+}
+
+/// Marks a one-shot clock instant of `workflow`'s `version` skipped, so the pending scan never
+/// takes it on a later day.
+pub(crate) fn record_clock_skip(
+    tx: &Transaction<'_>,
+    workflow: &str,
+    version: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
+         VALUES ('clock.skip',?1,?2,1,'1')
+         ON CONFLICT(owner_kind,owner_id,key) DO NOTHING",
+        params![workflow, version.to_string()],
+    )?;
+    Ok(())
+}
+
 fn control_facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<ControlFacts> {
     Ok(tx
         .query_row(
@@ -947,6 +1053,24 @@ fn apply(tx: &Transaction<'_>, s: &PauseSnapshot) -> rusqlite::Result<i64> {
 }
 
 impl Store {
+    /// The workflows whose daily cap stopped something, by workflow then Paris day.
+    pub(crate) fn cap_hits(&self) -> Result<Vec<CapHit>, StoreError> {
+        self.read(|tx| {
+            tx.prepare(
+                "SELECT owner_id,key,CAST(value AS INTEGER) FROM kv_entry
+                 WHERE owner_kind='cap.hit' ORDER BY owner_id,key",
+            )?
+            .query_map([], |r| {
+                Ok(CapHit {
+                    workflow_id: r.get(0)?,
+                    day: r.get(1)?,
+                    runs_per_day: r.get(2)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
     /// The facts a transition of `workflow` depends on, read in one snapshot, and the token that
     /// confirms them when nothing refuses it. A blocking read.
     pub(crate) fn workflow_pause_preview(

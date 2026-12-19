@@ -37,6 +37,7 @@ impl Policy for FixturePolicy {
         _: &Transaction<'_>,
         _: &str,
         _: &ParsedEvent,
+        _: i64,
     ) -> rusqlite::Result<Vec<String>> {
         Ok(vec![])
     }

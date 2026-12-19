@@ -134,6 +134,14 @@ impl Engine {
                 {
                     Ok(Admission::Admitted { .. }) => admitted = true,
                     Ok(Admission::Duplicate { .. }) => {}
+                    Ok(Admission::Invalid { errors })
+                        if errors.iter().any(|error| {
+                            error == crate::store::webhook::pause::RUNS_PER_DAY_REACHED
+                        }) =>
+                    {
+                        // The daily cap skipped this occurrence, recorded by the admission
+                        // transaction; the scan goes on and later ones are skipped the same way.
+                    }
                     // Not enabled at that version, its persona paused or the workflow paused:
                     // the rest waits.
                     Ok(Admission::Invalid { .. }) => {

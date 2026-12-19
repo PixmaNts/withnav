@@ -95,6 +95,7 @@ async fn admission_callback_preserves_validation_errors() {
             _: &Transaction<'_>,
             _: &str,
             _: &ParsedEvent,
+            _: i64,
         ) -> rusqlite::Result<Vec<String>> {
             Ok(vec!["kind not allowed".into(), "payload mismatch".into()])
         }
@@ -276,6 +277,7 @@ impl Policy for TestPolicy {
         tx: &Transaction<'_>,
         source: &str,
         _: &ParsedEvent,
+        _: i64,
     ) -> rusqlite::Result<Vec<String>> {
         let accepted: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM fixture_credentials WHERE source_id=?1 AND accepts_new=1)",
@@ -759,6 +761,7 @@ async fn failed_batch_rolls_back_events_and_skips_callback() {
             _: &Transaction<'_>,
             _: &str,
             event: &ParsedEvent,
+            _: i64,
         ) -> rusqlite::Result<Vec<String>> {
             if event.envelope().id == "new" {
                 Err(rusqlite::Error::InvalidQuery)

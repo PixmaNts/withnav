@@ -510,10 +510,23 @@ function ToolRequest({ card }: { card: EngineCard }) {
   )
 }
 
+/** The definition's `limits.runs_per_day` when it sets one in bounds, else null. */
+function runsPerDay(definition: string): number | null {
+  try {
+    const parsed: unknown = JSON.parse(definition)
+    if (!isObject(parsed) || !isObject(parsed.limits)) return null
+    const cap = parsed.limits.runs_per_day
+    return typeof cap === "number" && Number.isSafeInteger(cap) && cap >= 1 && cap <= 1000 ? cap : null
+  } catch {
+    return null
+  }
+}
+
 export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card: EngineCard, choice: CardChoice) => Promise<void> }) {
   const late = new Date(card.expires_at).getTime() < Date.now()
   const [sending, setSending] = useState(false)
   const change = card.change
+  const runCap = change ? runsPerDay(change.definition) : null
   const step = card.subject.kind === "step" ? card.subject : null
   const ask = step ? askDetails(card) : null
   const answer = async (choice: CardChoice) => {
@@ -548,6 +561,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
            <SeenRequest card={card} />
           <WaitsRequest card={card} />
           <AskStepsRequest card={card} />
+          {runCap !== null && <p data-run-cap className="m-0">au plus {runCap} exécutions par jour</p>}
           <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
           <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
         </>

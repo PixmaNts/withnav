@@ -2993,3 +2993,52 @@ fn a_seen_step_shape_is_closed_and_its_mode_is_check_or_add() {
         );
     }
 }
+
+// Given workflows whose limits set runs_per_day to absent, 1, 1000, 0, 1001 or a non-integer
+// When validated
+// Then absent, 1 and 1000 are accepted; 0 and 1001 get the stable out-of-range diagnostic at
+//   /limits/runs_per_day; a non-integer is refused by the schema
+#[test]
+fn runs_per_day_is_an_optional_bounded_integer() {
+    let base = r#"[{"id":"a","output":{"x":"True"}}]"#;
+    let outputs = r#"{"x":{"type":"boolean"}}"#;
+    let with = |limits: &str| {
+        String::from_utf8(document(base, outputs, "[]"))
+            .unwrap()
+            .replace(r#"{"allowance_s":1}"#, limits)
+            .into_bytes()
+    };
+    for limits in [
+        r#"{"allowance_s":1}"#,
+        r#"{"allowance_s":1,"runs_per_day":1}"#,
+        r#"{"allowance_s":1,"runs_per_day":1000}"#,
+    ] {
+        assert!(
+            validate(&with(limits), &context()).is_empty(),
+            "{limits}: {:?}",
+            validate(&with(limits), &context())
+        );
+    }
+    for limits in [
+        r#"{"allowance_s":1,"runs_per_day":0}"#,
+        r#"{"allowance_s":1,"runs_per_day":1001}"#,
+    ] {
+        let errors = validate(&with(limits), &context());
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.code == "runs_per_day_bounds" && d.path == "/limits/runs_per_day"),
+            "{limits}: {errors:?}"
+        );
+    }
+    let errors = validate(
+        &with(r#"{"allowance_s":1,"runs_per_day":"deux"}"#),
+        &context(),
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.code == "schema" && d.path == "/limits/runs_per_day"),
+        "{errors:?}"
+    );
+}

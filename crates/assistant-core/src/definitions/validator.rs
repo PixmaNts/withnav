@@ -67,6 +67,9 @@ pub const MAX_AGENT_TIMEOUT_S: i64 = 300;
 /// the owner reads at a glance, never a sentence.
 pub const MAX_ASK_OPTION: usize = 120;
 
+/// The most runs a workflow may admit in one Paris day.
+pub const MAX_RUNS_PER_DAY: i64 = 1000;
+
 /// The most fields a task step projects into its task's data.
 pub const MAX_TASK_DATA_FIELDS: usize = 8;
 /// The longest name of a projected field.
@@ -134,6 +137,18 @@ pub fn validate_deciding_on(
     let mut errors = schema_validation::validate(&document);
     if !errors.is_empty() {
         return errors;
+    }
+    if let Some(runs) = document["limits"].get("runs_per_day")
+        && !runs
+            .as_i64()
+            .is_some_and(|n| (1..=MAX_RUNS_PER_DAY).contains(&n))
+    {
+        errors.push(diag(
+            "runs_per_day_bounds",
+            "/limits/runs_per_day",
+            None,
+            &format!("runs per day is 1 to {MAX_RUNS_PER_DAY}"),
+        ));
     }
     if document["steps"].as_array().is_some_and(Vec::is_empty) {
         errors.push(diag(

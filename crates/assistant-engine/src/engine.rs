@@ -13,9 +13,9 @@ use std::time::{Duration, SystemTime};
 use time::OffsetDateTime;
 
 use assistant_api::web::{
-    CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, FinishedRun, KindRef,
-    MAX_LIMIT, OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, SeenSet, StalledRun,
-    TaskDetail, TaskItem, TaskQuery, WorkflowDefinition, WorkflowDetail, WorkflowItem,
+    CapHit, CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, FinishedRun,
+    KindRef, MAX_LIMIT, OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, SeenSet,
+    StalledRun, TaskDetail, TaskItem, TaskQuery, WorkflowDefinition, WorkflowDetail, WorkflowItem,
     WorkflowQuery,
 };
 use assistant_core::execution::RunState;
@@ -535,6 +535,11 @@ impl Engine {
     /// expiry then id. A waiting run is never returned.
     pub fn stalled_runs(&self) -> Result<Vec<StalledRun>, EngineError> {
         Ok(self.store.stalled_runs(self.now_ms() - STALLED_CLAIM_MS)?)
+    }
+
+    /// Workflows whose daily cap stopped something, by workflow then Paris day.
+    pub fn cap_hits(&self) -> Result<Vec<CapHit>, EngineError> {
+        Ok(self.store.cap_hits()?)
     }
 
     /// Terminal runs (`succeeded`, `failed`, `timed_out`, `stopped` or `cancelled`) whose

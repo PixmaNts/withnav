@@ -49,6 +49,7 @@ impl Policy for OwnerDonePolicy {
         _: &Transaction<'_>,
         _: &str,
         _: &ParsedEvent,
+        _: i64,
     ) -> rusqlite::Result<Vec<String>> {
         Ok(Vec::new())
     }
@@ -74,7 +75,12 @@ fn abort(reason: String) -> rusqlite::Error {
 /// transition it missed is not replayed later. A stored definition that is not JSON is never
 /// read past `json_valid` (SQLite's CASE is lazy), so a legacy row cannot fail the owner's task
 /// write.
-fn eligible(tx: &Transaction<'_>, task: &str, before: i64) -> rusqlite::Result<Vec<String>> {
+fn eligible(
+    tx: &Transaction<'_>,
+    task: &str,
+    before: i64,
+    now: i64,
+) -> rusqlite::Result<Vec<String>> {
     let mut statement = tx.prepare(
         "SELECT w.id FROM workflow w
            JOIN subscription s ON s.workflow_id=w.id AND s.kind=?1 AND s.kind_version=?2
@@ -96,9 +102,14 @@ fn eligible(tx: &Transaction<'_>, task: &str, before: i64) -> rusqlite::Result<V
     drop(statement);
     let mut eligible = Vec::with_capacity(candidates.len());
     for workflow in candidates {
-        if !super::webhook::pause::paused(tx, &workflow)? {
-            eligible.push(workflow);
+        if super::webhook::pause::paused(tx, &workflow)? {
+            continue;
         }
+        if super::webhook::pause::cap_reached(tx, &workflow, now)? {
+            super::webhook::pause::record_cap_hit(tx, &workflow, now)?;
+            continue;
+        }
+        eligible.push(workflow);
     }
     Ok(eligible)
 }
@@ -123,12 +134,12 @@ pub(super) fn wake_on_owner_done(
     }
     let before_stored =
         i64::try_from(before).map_err(|_| abort("a task revision is out of range".into()))?;
-    let workflows = eligible(tx, task, before_stored)?;
+    let now = crate::run::clock_ms(wake.clock.as_ref())
+        .map_err(|error| abort(format!("the clock is out of range: {error:?}")))?;
+    let workflows = eligible(tx, task, before_stored, now)?;
     if workflows.is_empty() {
         return Ok(false);
     }
-    let now = crate::run::clock_ms(wake.clock.as_ref())
-        .map_err(|error| abort(format!("the clock is out of range: {error:?}")))?;
     let occurred = OffsetDateTime::from_unix_timestamp_nanos(i128::from(now) * 1_000_000)
         .ok()
         .and_then(|at| at.format(&Rfc3339).ok())

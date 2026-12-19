@@ -538,7 +538,7 @@ export function agentAsk(step: unknown): AgentAsk | null {
 }
 
 /** Every step of a definition's blocks, at any depth, each before the steps its branches hold. */
-function allSteps(steps: unknown, found: unknown[] = []): unknown[] {
+export function allSteps(steps: unknown, found: unknown[] = []): unknown[] {
   for (const step of Array.isArray(steps) ? steps : []) {
     found.push(step)
     if (!isObject(step)) continue
@@ -550,6 +550,33 @@ function allSteps(steps: unknown, found: unknown[] = []): unknown[] {
       ...Object.values(isObject(ask?.on_answer) ? ask.on_answer : {}), ask?.on_refused, loop?.do, find?.none, find?.one, find?.several]) allSteps(arm, found)
   }
   return found
+}
+
+/** One workflow `ask` step: the context expression shown to the owner and the options the card offers. */
+export type AskStepSpec = { step: string; context: string; options: string[]; urgent: boolean }
+
+/**
+ * The workflow's `ask` steps at any depth; null when the text is not a definition or an ask step is not in the
+ * shape the engine runs, so the page cannot say what it would ask the owner.
+ */
+export function askSteps(definition: string): { asks: AskStepSpec[] } | null {
+  let parsed: unknown
+  try { parsed = JSON.parse(definition) } catch { return null }
+  if (!isObject(parsed) || !Array.isArray(parsed.steps)) return null
+  const asks: AskStepSpec[] = []
+  for (const step of allSteps(parsed.steps)) {
+    if (!isObject(step) || !("ask" in step)) continue
+    const ask = step.ask
+    if (!isObject(ask) || typeof step.id !== "string" || !step.id || typeof ask.context !== "string"
+      || !Array.isArray(ask.options) || ask.options.length < 1 || ask.options.length > 4
+      || !ask.options.every((option): option is string => typeof option === "string" && option.trim().length > 0)
+      || new Set(ask.options).size !== ask.options.length || ask.options.includes("refuse")
+      || !isObject(ask.on_answer) || !Array.isArray(ask.on_refused)) return null
+    const options = ask.options as string[]
+    if (options.some((option) => !(option in (ask.on_answer as Record<string, unknown>)))) return null
+    asks.push({ step: step.id, context: ask.context, options, urgent: ask.urgent === true })
+  }
+  return { asks }
 }
 
 /**
@@ -701,7 +728,7 @@ export function rightsCheck(c: EngineCard): RightsCheck {
 export const activatable = (c: EngineCard) =>
   c.state === "pending" && c.subject.kind === "change" && c.change !== undefined && c.change.target_kind === "workflow"
   && c.options.includes("approve") && /^[0-9a-f]{64}$/.test(c.binding)
-  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && taskWaits(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
+  && ["none", "tools"].includes(rightsCheck(c).kind) && agentsReadable(c) && decisions(c.change.definition) !== null && transformAsks(c.change.definition) !== null && askSteps(c.change.definition) !== null && taskWaits(c.change.definition) !== null && clockAt(c.change.definition) !== null && cronSchedule(c.change.definition) !== null && ownerDoneBinding(c.change.definition) !== null
 
 /** Whether the page can show every `agent` step `c` would activate: each readable, under a named persona. */
 export function agentsReadable(c: EngineCard) {

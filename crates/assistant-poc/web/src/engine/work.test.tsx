@@ -695,6 +695,18 @@ describe("Automatic task reporting", () => {
     expect(line.textContent).toBe(`Lancement automatique : ${words}`)
     if (code === "switched_off") expect(within(line).getByRole("link", { name: words }).getAttribute("href")).toBe("#personas/budget")
   })
+
+  it("shows the switched-off hold reason on a marked workflow task", async () => {
+    const tasks = host()
+    const task = t("hold-wf-off", { title: "Tâche workflow automatique", state: "todo", assignee: { kind: "persona", id: "budget" },
+      creator: { kind: "workflow", id: "budget" }, provenance: "workflow", auto_start: true, auto_hold: "switched_off" })
+    tasks.push(task)
+    await open(`taches/${task.id}`)
+    await screen.findByRole("heading", { level: 1, name: task.title })
+    const line = document.querySelector<HTMLElement>('[data-section="auto-hold"]')!
+    expect(line.textContent).toBe("Lancement automatique : désactivé pour ce persona")
+    expect(within(line).getByRole("link", { name: "désactivé pour ce persona" }).getAttribute("href")).toBe("#personas/budget")
+  })
 })
 
 describe("Explicit task launch", () => {

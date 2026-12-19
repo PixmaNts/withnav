@@ -403,11 +403,18 @@ function WaitsRequest({ card }: { card: EngineCard }) {
   if (!card.change) return null
   const read = taskWaits(card.change.definition)
   if (!read) return <p role="alert" data-waits-check="unreadable" className="m-0 text-meta text-destructive">Attentes et recherches de tâches illisibles : cette page ne peut pas dire ce que ce workflow attendrait. Cette carte ne peut pas être activée.</p>
-  if (!read.creations.length && !read.finds.length) return null
+  if (!read.creations.length && !read.finds.length && !read.autoStarts.length) return null
+  const hasWaitsOrFinds = read.creations.length > 0 || read.finds.length > 0
   return (
     <section data-section="card-waits" aria-label="Attentes et recherches de tâches" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Attentes et recherches de tâches</p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {read.autoStarts.map(({ step, persona }) => (
+          <li key={`auto-${step}`} data-auto-start-step={step} className="border-t pt-2 first:border-t-0 first:pt-0">
+            <p className="m-0 text-meta text-muted-foreground">Étape <code className="font-mono">{step}</code></p>
+            <p className="m-0">Démarrage automatique demandé : {persona} travaillera seul sur cette tâche si ses tâches automatiques sont activées. Le contenu lui arrive comme du texte cité.</p>
+          </li>
+        ))}
         {read.creations.map(({ step, creation }) => (
           <li key={`create-${step}`} data-wait-step={step} data-wait-kind="create" className="border-t pt-2 first:border-t-0 first:pt-0">
             <p className="m-0 text-meta text-muted-foreground">Étape <code className="font-mono">{step}</code></p>
@@ -422,7 +429,7 @@ function WaitsRequest({ card }: { card: EngineCard }) {
           </li>
         ))}
       </ul>
-      <p className="m-0 text-meta text-muted-foreground">Une tâche en attente reste dans « En attente » jusqu’à ce qu’un workflow la retrouve par ces clés, ou que vous la terminiez vous-même.</p>
+      {hasWaitsOrFinds && <p className="m-0 text-meta text-muted-foreground">Une tâche en attente reste dans « En attente » jusqu’à ce qu’un workflow la retrouve par ces clés, ou que vous la terminiez vous-même.</p>}
     </section>
   )
 }

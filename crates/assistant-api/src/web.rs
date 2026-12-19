@@ -76,6 +76,13 @@ pub struct TaskItem {
     /// and `coordinator` for a Coordinator delegation. Absent unless the task is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    /// The lock generation of the task's last attempt when the board started it (its evidence
+    /// holds `start:board:<that generation>`); absent unless the board started that attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_start: Option<u64>,
+    /// The task's workflow asked for an automatic start; absent unless set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_start: bool,
     /// Sent back as `If-Match` by an edit; also the task detail's `ETag`.
     pub revision: u64,
 }
@@ -585,6 +592,10 @@ pub struct CronWake {
     pub last_run_state: Option<String>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 fn is_zero(value: &u64) -> bool {
     *value == 0
 }
@@ -929,6 +940,8 @@ mod tests {
                 source_label: None,
                 provenance: Provenance::Persona,
                 started_by: None,
+                board_start: None,
+                auto_start: false,
                 revision: 3,
             },
             required_rights: vec![],
@@ -949,6 +962,26 @@ mod tests {
                 "required_rights": [], "evidence": []
             })
         );
+    }
+
+    #[test]
+    fn task_item_serializes_the_automatic_start_request_only_when_set() {
+        let base = json!({
+            "id": "t", "title": "Pay EDF", "description": "", "kind": "task", "category": "bills",
+            "state": "todo", "assignee": {"kind": "persona", "id": "shopper"},
+            "creator": {"kind": "workflow", "id": "budget"}, "provenance": "workflow",
+            "revision": 0
+        });
+        let item: TaskItem = serde_json::from_value(base.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&item).unwrap(), base);
+        let mut marked = base.clone();
+        marked["auto_start"] = json!(true);
+        let item: TaskItem = serde_json::from_value(marked.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&item).unwrap(), marked);
+        let mut cleared = marked.clone();
+        cleared["auto_start"] = json!(false);
+        let item: TaskItem = serde_json::from_value(cleared).unwrap();
+        assert_eq!(serde_json::to_value(&item).unwrap(), base);
     }
 
     #[test]

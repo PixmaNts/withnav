@@ -804,6 +804,7 @@ fn node_task(id: &str, title: &str) -> NodeTask {
             incident: None,
         },
         external_text: true,
+        auto_start: false,
     }
 }
 
@@ -838,19 +839,30 @@ fn task_count(store: &Store) -> Option<String> {
 }
 
 // Given a claimed run at a task step
-// When the checkpoint carries the step's task
-// Then the task, marked as outside text, commits with the node result and the next position
+// When the checkpoint carries the step's task, marked as outside text and asking for an
+//   automatic start
+// Then the task and its automatic-start mark commit with the node result and the next position
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_commits_with_its_checkpoint() {
     let dir = tempfile::tempdir().unwrap();
     let store = claimed_store(&dir.path().join("engine.db")).await;
     let mut checkpoint = request("worker", 1, "first", "$end", 40);
-    checkpoint.task = Some(node_task("run:run:first:0", "Facture F-1"));
+    let mut created = node_task("run:run:first:0", "Facture F-1");
+    created.auto_start = true;
+    checkpoint.task = Some(created);
     assert_eq!(
         store.checkpoint(checkpoint, clock_at(99)).await.unwrap(),
         CheckpointOutcome::Committed
     );
     assert_eq!(task_count(&store).as_deref(), Some("1:1"));
+    assert_eq!(
+        store
+            .text_for_test(
+                "SELECT count(*) || '' FROM task_auto_start WHERE task_id='run:run:first:0'"
+            )
+            .as_deref(),
+        Some("1")
+    );
     assert_eq!(
         store
             .text_for_test("SELECT next_node FROM run WHERE id='run'")
@@ -864,6 +876,7 @@ async fn a_task_commits_with_its_checkpoint() {
         .item;
     assert_eq!(item.provenance, assistant_api::web::Provenance::External);
     assert_eq!(item.creator.kind, "workflow");
+    assert!(item.auto_start);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1093,9 +1106,11 @@ async fn a_refused_or_unfenced_task_writes_nothing_and_does_not_advance() {
                 .into(),
         )
         .await;
+    let mut duplicate = node_task("taken", "x");
+    duplicate.auto_start = true;
     assert_eq!(
         store
-            .checkpoint(with(node_task("taken", "x")), clock_at(99))
+            .checkpoint(with(duplicate), clock_at(99))
             .await
             .unwrap(),
         CheckpointOutcome::TaskRefused(CreateResult::DuplicateId)
@@ -1107,6 +1122,13 @@ async fn a_refused_or_unfenced_task_writes_nothing_and_does_not_advance() {
         CheckpointOutcome::TaskRefused(CreateResult::Refused)
     );
     assert_eq!(task_count(&store).as_deref(), Some("1:0"));
+    assert_eq!(
+        store
+            .text_for_test("SELECT count(*) || '' FROM task_auto_start")
+            .as_deref(),
+        Some("0"),
+        "a refused task writes no automatic-start mark"
+    );
     assert_eq!(position().as_deref(), Some("first:0"));
 }
 

@@ -101,6 +101,40 @@ describe("workflow waits in the inspector", () => {
       expect(inspector.textContent).toContain(word)
     }
   })
+
+  it("shows a task.create step's requested automatic start", async () => {
+    const autoDefinition = {
+      ...definition,
+      id: "auto-flow",
+      steps: [{ id: "auto", task: { create: { assignee: "persona:shopper", start: "auto", title: "event.payload.text", category: "notes", data: {} } } }],
+    }
+    const autoDetail = {
+      ...detail,
+      id: "auto-flow",
+      graph: {
+        nodes: [{ id: "event", kind: "trigger", label: "owner.note@1" }, { id: "auto", kind: "task", label: "tâche" }],
+        edges: [{ from: "event", to: "auto" }],
+      },
+    }
+    window.location.hash = "#workflows/auto-flow"
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path.startsWith("/api/v1/workflows?")) return json({ items: [autoDetail], watermark: 0 })
+      if (path === "/api/v1/workflows/auto-flow") return json(autoDetail)
+      if (path === "/api/v1/workflows/auto-flow/definition") return json({ definition: autoDefinition, persona: "budget", version: 1 })
+      if (path.startsWith("/api/v1/runs?")) return json({ items: [], watermark: 0 })
+      if (path === "/api/v1/sources/webhook") return json({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
+      return new Response(null, { status: 404 })
+    }))
+    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    await settle()
+    await waitFor(() => expect(document.querySelector('[data-step-id="auto"]')).toBeTruthy())
+    fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))
+    const inspector = document.querySelector<HTMLElement>('[data-section="workflow-inspector"]')!
+    fireEvent.click(document.querySelector('[data-step-id="auto"]')!)
+    await settle()
+    expect(inspector.textContent).toContain("démarrage automatique demandé")
+  })
 })
 
 describe("task waiting pairs parsing", () => {

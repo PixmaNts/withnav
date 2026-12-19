@@ -994,6 +994,26 @@ fn task_create(
     if let Some(waiting_for) = create.get("waiting_for") {
         task_waiting_for(walker, waiting_for, &ptr(path, "waiting_for"), id, errors);
     }
+    // The automatic start is a literal request checked here, never computed from an event: a
+    // definition can only ask the board to start a task assigned to a persona, whose own switch
+    // still decides whether anything starts.
+    if create.get("start").and_then(Value::as_str) == Some("auto")
+        && !create
+            .get("assignee")
+            .and_then(Value::as_str)
+            .is_some_and(|assignee| {
+                assignee
+                    .strip_prefix("persona:")
+                    .is_some_and(|id| !id.is_empty())
+            })
+    {
+        errors.push(diag(
+            "task_start_needs_persona",
+            &ptr(path, "start"),
+            Some(id),
+            "an automatic start needs a persona assignee",
+        ));
+    }
 }
 
 /// Check a structured wait object shared by `task.create` and `task.find`: its keys follow the

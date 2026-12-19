@@ -243,10 +243,12 @@ impl Store {
         })
     }
 
-    /// Starts at most one ordinary task for the personas in `personas` in one transaction,
+    /// Starts at most one eligible task for the personas in `personas` in one transaction,
     /// within `per_persona` and `total` automatic starts running at once and `per_hour`
-    /// starts per persona in `clock`'s current UTC hour. Takes the oldest eligible task
-    /// across personas, under `owner-task:auto:<attempt>`, and counts the committed start in
+    /// starts per persona in `clock`'s current UTC hour. A workflow-created task is eligible
+    /// only when its workflow asked for an automatic start (`task_auto_start`); every other
+    /// task carries its creator as before. Takes the oldest eligible task across personas,
+    /// under `owner-task:auto:<attempt>`, and counts the committed start in
     /// `dispatcher_usage`. Nothing is written when no task starts.
     pub(crate) async fn claim_auto_task(
         &self,
@@ -297,7 +299,9 @@ impl Store {
                 "SELECT t.id, t.assignee_id FROM task t
                  WHERE t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
                    AND t.required_rights='[]' AND t.assignee_kind='persona'
-                   AND t.creator_kind IN ('owner','persona')
+                   AND (t.creator_kind IN ('owner','persona')
+                        OR (t.creator_kind='workflow'
+                            AND EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=t.id)))
                    AND t.assignee_id IN ({placeholders})
                    AND NOT EXISTS(SELECT 1 FROM persona p
                                   WHERE p.id=t.assignee_id AND p.state='paused')
@@ -327,6 +331,24 @@ impl Store {
             let Some(generation) = start_locked(tx, &task_id, &lock, now, lease_ms)? else {
                 return Ok(None);
             };
+            // The attempt records in its evidence that the board started it at this lock
+            // generation, so a turn's close, recovery or sweep keeps the mark and a later manual
+            // start of the reopened task (a new generation) is never read as a board start.
+            let evidence_text: String = tx.query_row(
+                "SELECT evidence FROM task WHERE id=?1",
+                [&task_id],
+                |row| row.get(0),
+            )?;
+            let mut evidence: Vec<String> = serde_json::from_str(&evidence_text)
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let mark = format!("start:board:{generation}");
+            if !evidence.contains(&mark) {
+                evidence.push(mark);
+                tx.execute(
+                    "UPDATE task SET evidence=?1 WHERE id=?2",
+                    params![serde_json::Value::from(evidence).to_string(), task_id],
+                )?;
+            }
             tx.execute(
                 "INSERT INTO dispatcher_usage(persona_id,bucket,deliveries) VALUES (?1,?2,1)
                  ON CONFLICT(persona_id,bucket) DO UPDATE SET deliveries=deliveries+1",
@@ -386,7 +408,7 @@ impl Store {
         lease_ms: i64,
         clock: Arc<dyn Clock>,
     ) -> Result<DelegationStart, StoreError> {
-        let checked = match check_task(input, false) {
+        let checked = match check_task(input, false, false) {
             Ok(checked) => checked,
             Err(result) => return Ok(DelegationStart::Refused(result)),
         };

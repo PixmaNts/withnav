@@ -35,6 +35,7 @@ export function CreationFacts({ creation }: { creation: ObjectValue }) {
       ["Destinataire", creation.assignee === "owner" ? "Vous" : String(creation.assignee ?? "—")],
       ["Catégorie", String(creation.category ?? "—")],
       ["Titre", <code className="font-mono">{String(creation.title ?? "—")}</code>],
+      ...(creation.start === "auto" ? [["Démarrage", "démarrage automatique demandé"] as [string, ReactNode]] : []),
       ...(waiting.length > 0
         ? [["Attente", "La tâche est créée en attente"] as [string, ReactNode],
           ...waiting.map(([key, expression]) => [key, <code key={key} className="font-mono">{expression}</code>] as [string, ReactNode])]

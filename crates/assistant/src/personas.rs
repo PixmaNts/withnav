@@ -450,8 +450,8 @@ pub struct Definition {
     /// facts.
     pub memory: bool,
     /// Whether the persona runs the ordinary tasks assigned to it that the owner or the
-    /// Coordinator created, one unattended turn each; off unless the header says
-    /// `auto_tasks: true`. A workflow-created task is still started by hand.
+    /// Coordinator created, and a workflow's task whose step asked for an automatic start, one
+    /// unattended turn each; off unless the header says `auto_tasks: true`.
     pub auto_tasks: bool,
 }
 

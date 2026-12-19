@@ -574,6 +574,7 @@ fn build_task(
             .get("waiting_for")
             .and_then(Value::as_object)
             .is_some_and(|waiting| waiting.values().any(reads_event));
+    let auto_start = create.get("start").and_then(Value::as_str) == Some("auto");
     let node = step.get("id")?.as_str()?;
     let task_id = format!("run:{}:{node}:{iteration}", origin.run_id);
     let creator = Creator::Workflow {
@@ -617,6 +618,7 @@ fn build_task(
             incident: None,
         },
         external_text,
+        auto_start,
     };
     Some(StepDone {
         result: json!({"task_id": task_id, "revision": 0}),

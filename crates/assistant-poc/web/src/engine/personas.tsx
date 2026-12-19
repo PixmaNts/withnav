@@ -207,7 +207,7 @@ function RosterItem({ id, current }: { id: string; current: boolean }) {
 }
 
 const ROLE_HINT = "Le contrat du persona : le premier message système de ses nouvelles conversations. Les règles propres de l’assistant (vous demander avant une action importante) s’ajoutent à part et ne se modifient pas ici."
-const AUTO_TASKS_TEXT = "Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par le Coordinateur. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow se lance toujours à la main."
+const AUTO_TASKS_TEXT = "Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par le Coordinateur. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow ne démarre seule que si son workflow approuvé l’a demandé ; sinon elle se lance à la main."
 
 /** Which section a refused field belongs to: `/tools/files` to the rights, `/role` to the identity… */
 const sectionOf = (field: string) => field.split("/").filter(Boolean)[0] ?? ""

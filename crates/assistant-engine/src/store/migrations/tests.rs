@@ -318,6 +318,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let latest = MIGRATIONS.last().map(|m| m.version).unwrap();
+    assert_eq!(latest, 20);
     assert_eq!(latest, MIGRATIONS.len() as i64);
     let store = Store::open(&path).unwrap();
     let tables = [
@@ -333,6 +334,7 @@ fn store_opens_a_fresh_file_at_the_latest_registered_schema() {
         "card",
         "dispatcher_reservation",
         "waiting_task_key",
+        "task_auto_start",
         "change_log",
     ];
     let (found, missing, violations) = store
@@ -525,7 +527,11 @@ fn version_19_adds_an_empty_pause_table_and_keeps_every_earlier_row() {
         .iter()
         .position(|m| m.version == 18)
         .expect("migration 18 is registered");
-    assert_eq!(MIGRATIONS.last().unwrap().version, 19);
+    let nineteen = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 19)
+        .expect("migration 19 is registered");
+    assert_eq!(MIGRATIONS[nineteen].version, 19);
     apply(&mut db, &path, &MIGRATIONS[..=eighteen]).unwrap();
     db.execute_batch(
         "INSERT INTO definition_version VALUES ('workflow', 'w', 1, 'hash', '{}');
@@ -541,7 +547,7 @@ fn version_19_adds_an_empty_pause_table_and_keeps_every_earlier_row() {
     .unwrap();
     let before = legacy_pause_rows(&db);
 
-    migrate(&mut db, &path).unwrap();
+    apply(&mut db, &path, &MIGRATIONS[..=nineteen]).unwrap();
     assert_eq!(version(&db), 19);
     assert_eq!(legacy_pause_rows(&db), before);
     assert_eq!(
@@ -565,7 +571,7 @@ fn version_19_adds_an_empty_pause_table_and_keeps_every_earlier_row() {
 
     drop(db);
     let mut reopened = open_writer(&path).unwrap();
-    migrate(&mut reopened, &path).unwrap();
+    apply(&mut reopened, &path, &MIGRATIONS[..=nineteen]).unwrap();
     assert_eq!(version(&reopened), 19);
     assert_eq!(legacy_pause_rows(&reopened), before);
     assert!(!sidecar(&path, ".migration-in-progress").exists());
@@ -584,5 +590,125 @@ fn version_19_adds_an_empty_pause_table_and_keeps_every_earlier_row() {
         "INSERT INTO workflow_pause_control(workflow_id,admission_watermark) VALUES ('w',-1)",
     ] {
         assert!(reopened.execute(refused, []).is_err(), "{refused}");
+    }
+}
+
+// Given a home at version 19 holding a workflow task marked as outside text and its rows
+// When the registered upgrade runs, then runs again after a reopen
+// Then version 20 adds only the empty automatic-start table, every earlier row is
+//   byte-identical, the pre-upgrade backup still reads as version 19 with the same rows, the
+//   second run changes nothing, no foreign key is broken, and the new table refuses an absent
+//   task, a non-text id and a duplicate
+#[test]
+fn version_20_adds_an_empty_auto_start_table_and_keeps_every_earlier_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut db = open_writer(&path).unwrap();
+    let nineteen = MIGRATIONS
+        .iter()
+        .position(|m| m.version == 19)
+        .expect("migration 19 is registered");
+    assert_eq!(MIGRATIONS.last().unwrap().version, 20);
+    apply(&mut db, &path, &MIGRATIONS[..=nineteen]).unwrap();
+    db.execute_batch(
+        "INSERT INTO definition_version VALUES ('workflow', 'w', 1, 'hash', '{}');
+         INSERT INTO workflow (id, mode, state, active_version) VALUES ('w', 'parallel', 'enabled', 1);
+         INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence)
+           VALUES ('legacy-task','Facture','','task','factures','todo','persona','shopper','workflow','budget','[]','[]');
+         INSERT INTO task_external_text(task_id) VALUES ('legacy-task');",
+    )
+    .unwrap();
+    let snapshot = |db: &Connection| {
+        [
+            rows(db, "SELECT * FROM workflow ORDER BY id"),
+            rows(db, "SELECT * FROM task ORDER BY id"),
+            rows(db, "SELECT * FROM task_external_text ORDER BY task_id"),
+        ]
+    };
+    let before = snapshot(&db);
+
+    migrate(&mut db, &path).unwrap();
+    assert_eq!(version(&db), 20);
+    assert_eq!(snapshot(&db), before);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM task_auto_start", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let backup_path = sidecar(&path, ".pre-migration-19-to-20.db");
+    let backup =
+        Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    assert_eq!(version(&backup), 19);
+    assert_eq!(snapshot(&backup), before);
+    assert!(backup.prepare("SELECT 1 FROM task_auto_start").is_err());
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+
+    drop(db);
+    let mut reopened = open_writer(&path).unwrap();
+    migrate(&mut reopened, &path).unwrap();
+    assert_eq!(version(&reopened), 20);
+    assert_eq!(snapshot(&reopened), before);
+    assert!(!sidecar(&path, ".migration-in-progress").exists());
+    let violations: Vec<String> = reopened
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(violations.is_empty(), "{violations:?}");
+    for refused in [
+        "INSERT INTO task_auto_start(task_id) VALUES ('absent')",
+        "INSERT INTO task_auto_start(task_id) VALUES (1)",
+    ] {
+        assert!(reopened.execute(refused, []).is_err(), "{refused}");
+    }
+    reopened
+        .execute(
+            "INSERT INTO task_auto_start(task_id) VALUES ('legacy-task')",
+            [],
+        )
+        .unwrap();
+    assert!(
+        reopened
+            .execute(
+                "INSERT INTO task_auto_start(task_id) VALUES ('legacy-task')",
+                [],
+            )
+            .is_err()
+    );
+}
+
+// Given a fresh home and a version 19 home holding one task
+// When each upgrades through the registered migrations
+// Then both reach version 20, and the existing task gained no automatic-start mark: the
+//   migration only adds the empty side table
+#[test]
+fn an_upgrade_to_auto_start_schema_adds_no_mark_to_existing_tasks() {
+    for old in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let mut db = open_writer(&path).unwrap();
+        if old {
+            apply(&mut db, &path, &MIGRATIONS[..19]).unwrap();
+            assert_eq!(version(&db), 19);
+            db.execute_batch(
+                "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence) VALUES('t','é','','task','test','todo','owner','owner','[]','[]')",
+            )
+            .unwrap();
+        }
+        apply(&mut db, &path, MIGRATIONS).unwrap();
+        assert_eq!(version(&db), 20);
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM task WHERE title='é' AND NOT EXISTS(SELECT 1 FROM task_auto_start)",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap(),
+            old
+        );
     }
 }

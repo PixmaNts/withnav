@@ -826,8 +826,21 @@ impl Inner {
             }
             // Marked before it is sent: an announcement is made at most once.
             seen.extend(fresh.iter().map(|alert| alert.key.clone()));
-            let excess = seen.len().saturating_sub(NOTIFIED_KEPT);
-            seen.drain(..excess);
+            // Trim the announced keys but keep every one the current scan still shows: dropping
+            // one would let a still-visible event be announced again on the next scan. The scan
+            // holds at most a few hundred keys, so the trimmed list stays bounded.
+            if seen.len() > NOTIFIED_KEPT {
+                let visible: HashSet<&str> = found.iter().map(|alert| alert.key.as_str()).collect();
+                let mut excess = seen.len() - NOTIFIED_KEPT;
+                seen.retain(|key| {
+                    if excess > 0 && !visible.contains(key.as_str()) {
+                        excess -= 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
             state.notices.push(now);
             let mut lines: Vec<String> = fresh
                 .iter()
@@ -1220,9 +1233,10 @@ impl Drop for Claim {
     }
 }
 
-/// The failures the owner is told about, oldest first: runs that failed or timed out, and the
-/// incidents of effects whose outcome is unknown. Each line holds an id and a cause, never data
-/// a run handled.
+/// The failures and endings the owner is told about, oldest first: runs that failed or timed
+/// out, the incidents of effects whose outcome is unknown, and the terminal tasks whose last
+/// attempt the board started. Each line holds ids, a cause or state and, for a task, its title,
+/// never a run's handled data, a result, a description or a block reason.
 fn alerts(engine: &Engine) -> Result<Vec<Alert>, ChannelError> {
     let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
     let mut found = Vec::new();
@@ -1266,6 +1280,24 @@ fn alerts(engine: &Engine) -> Result<Vec<Alert>, ChannelError> {
                 clip(&task.id, 60)
             ),
         });
+    }
+    let tasks = engine.terminal_board_tasks(ALERT_SCAN).map_err(failed)?;
+    for task in tasks.into_iter().rev() {
+        if let Some(generation) = task.board_start {
+            let persona = task
+                .assignee
+                .id
+                .as_deref()
+                .unwrap_or(task.assignee.kind.as_str());
+            found.push(Alert {
+                key: format!("task-end:{}:{}", task.id, generation),
+                line: format!(
+                    "{persona} finished: {} ({}); see the task in the web app.",
+                    clip(&task.title, 80),
+                    task.state
+                ),
+            });
+        }
     }
     Ok(found)
 }

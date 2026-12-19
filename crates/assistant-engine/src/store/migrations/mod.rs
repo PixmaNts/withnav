@@ -123,6 +123,10 @@ const MIGRATIONS: &[Migration] = &[
         version: 19,
         sql: include_str!("workflow_pause_control.sql"),
     },
+    Migration {
+        version: 20,
+        sql: include_str!("task_auto_start.sql"),
+    },
 ];
 
 pub(super) fn migrate(connection: &mut Connection, path: &Path) -> Result<(), MigrationError> {

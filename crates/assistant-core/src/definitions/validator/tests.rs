@@ -2193,9 +2193,9 @@ fn an_agent_step_in_a_loop_body_is_refused() {
 
 // Given an engine that runs every step kind
 // When an MCP `tool` step sits in a loop body, directly or inside an `if` branch of the body
-// Then it is refused at that step's path with a diagnostic naming the kind
+// Then it validates, and after the loop the direct body step's result is readable as a list
 #[test]
-fn a_tool_step_in_a_loop_body_is_refused() {
+fn a_tool_step_in_a_loop_body_validates_and_exposes_its_result_as_a_list() {
     let schema = loop_schema();
     let schemas = [("demo.list@1", &schema)];
     let ctx = loop_context(&schemas);
@@ -2203,10 +2203,30 @@ fn a_tool_step_in_a_loop_body_is_refused() {
         "server": "shop", "name": "stock", "arguments": {},
         "result": {"ok": {"type": "boolean"}}
     }});
-    for (body, path) in loop_body_placements(&step) {
-        let errors = validate(&loop_body_document(body.as_array().unwrap(), "{}"), &ctx);
-        assert_refused_in_loop_body(&errors, "tool", path, "tool_body");
-    }
+    let loop_step = serde_json::json!({
+        "id": "each",
+        "loop": {"over": "event.payload.items", "max": 3, "as": "item", "do": [step.clone()]}
+    });
+    let steps = serde_json::json!([loop_step, {
+        "id": "report", "output": {"flag": "tool_body[0].ok"}
+    }]);
+    assert_eq!(
+        validate(
+            &document(
+                &steps.to_string(),
+                r#"{"flag":{"type":"boolean"}}"#,
+                r#"[{"event":"demo.list@1"}]"#,
+            ),
+            &ctx
+        ),
+        vec![]
+    );
+    let placements = loop_body_placements(&step);
+    let errors = validate(
+        &loop_body_document(placements[1].0.as_array().unwrap(), "{}"),
+        &ctx,
+    );
+    assert_eq!(errors, vec![]);
 }
 
 // Given an engine that runs every step kind

@@ -74,6 +74,21 @@ describe("a change card asking for MCP calls", () => {
     expect(activatable(card)).toBe(false)
   })
 
+  it("counts a tool call inside a loop body among the rights the card asks for", () => {
+    const loopDefinition = { ...definition, steps: [
+      { id: "each", loop: { over: "event.payload.items", max: 3, as: "item", do: [
+        { id: "loop_lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "item" }, result: { matched: { type: "boolean" } } } },
+      ] } },
+      { id: "reference", output: { reference: "event.payload.reference" } },
+    ] }
+    const card = cardWith(["mcp:fixture/lookup"], { definition: loopDefinition })
+    const check = rightsCheck(card)
+    expect(check.kind).toBe("tools")
+    expect(check.kind === "tools" && check.calls.map((call) => `${call.step}:${call.server}/${call.name}`))
+      .toEqual(["loop_lookup:fixture/lookup"])
+    expect(activatable(card)).toBe(true)
+  })
+
   it("never activates a modification without its base or a card without a full binding", () => {
     const card = cardWith(RIGHTS)
     expect(activatable({ ...card, change: { ...card.change!, base_version: 1 } })).toBe(false)

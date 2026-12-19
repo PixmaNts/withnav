@@ -1003,9 +1003,21 @@ async fn drive(
             }
         }
         if let Some(tool) = located.step.get("tool") {
+            let Some((next, next_iteration)) = loop_back(
+                steps,
+                loop_step,
+                &at,
+                &reading,
+                located.then,
+                u64::try_from(at.iteration).unwrap_or_default(),
+            ) else {
+                return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+            };
             let call = ToolCall {
                 tool,
-                next_node: located.then.unwrap_or(END_NODE).to_owned(),
+                next_node: next.unwrap_or(END_NODE).to_owned(),
+                next_iteration: i64::try_from(next_iteration)
+                    .map_err(|_| run_error(RunError::IterationMismatch))?,
                 persona: origin.persona,
                 expires_at,
             };
@@ -1578,27 +1590,11 @@ async fn drive(
         else {
             return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
         };
-        if let Some(loop_step) = loop_step
-            && next == loop_step["id"].as_str()
-            && blocks::all(&loop_step["loop"]["do"])
-                .iter()
-                .any(|step| step["id"] == at.next_node)
-        {
-            let Some(items) = reading.loop_items.as_ref() else {
-                return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
-            };
-            next_iteration = next_iteration.saturating_add(1);
-            if usize::try_from(next_iteration)
-                .ok()
-                .is_some_and(|i| i < items.len())
-            {
-                next = blocks::first(&loop_step["loop"]["do"]);
-            } else {
-                next = blocks::locate(steps, loop_step["id"].as_str().unwrap_or_default())
-                    .and_then(|l| l.then);
-                next_iteration = 0;
-            }
-        }
+        let Some((next, next_iteration)) =
+            loop_back(steps, loop_step, &at, &reading, next, next_iteration)
+        else {
+            return finish(store, &token, FinishOutcome::Failed, &at, clock, None).await;
+        };
         let next_node = next.unwrap_or(END_NODE).to_owned();
         let writes_task = task.is_some() || task_update.is_some();
         let committed = checkpoint::checkpoint(
@@ -1688,6 +1684,43 @@ async fn drive(
     .await
 }
 
+/// Where a run goes after the step `at.next_node` committed with successor `next` and
+/// `iteration`: a step inside a loop body whose successor is the loop step itself advances to
+/// the next iteration (starting again at the body's first step), or leaves the loop after the
+/// loop step with iteration 0. Anything else keeps `next` and the iteration. `None` when the
+/// loop's checkpointed items are missing, which fails the run.
+fn loop_back<'a>(
+    steps: &'a Value,
+    loop_step: Option<&'a Value>,
+    at: &RunPosition,
+    reading: &Reading,
+    next: Option<&'a str>,
+    iteration: u64,
+) -> Option<(Option<&'a str>, u64)> {
+    let Some(loop_step) = loop_step else {
+        return Some((next, iteration));
+    };
+    if next != loop_step["id"].as_str()
+        || !blocks::all(&loop_step["loop"]["do"])
+            .iter()
+            .any(|step| step["id"] == at.next_node)
+    {
+        return Some((next, iteration));
+    }
+    let items = reading.loop_items.as_ref()?;
+    let next_iteration = iteration.saturating_add(1);
+    if usize::try_from(next_iteration)
+        .ok()
+        .is_some_and(|i| i < items.len())
+    {
+        Some((blocks::first(&loop_step["loop"]["do"]), next_iteration))
+    } else {
+        let after = blocks::locate(steps, loop_step["id"].as_str().unwrap_or_default())
+            .and_then(|located| located.then);
+        Some((after, 0))
+    }
+}
+
 /// End the run at the step it could not finish, recording why under a stable name in the run's
 /// last node result: an owner reads which rule stopped the step, not only that one did.
 async fn finish_with_code(
@@ -1760,10 +1793,11 @@ async fn finish(
 }
 
 /// What a tool step needs besides the run: the step's `tool` object, where the run goes after
-/// it, the workflow's persona and when the claim expires.
+/// it (node and iteration), the workflow's persona and when the claim expires.
 struct ToolCall<'a> {
     tool: &'a Value,
     next_node: String,
+    next_iteration: i64,
     persona: &'a str,
     expires_at: i64,
 }
@@ -1914,7 +1948,7 @@ async fn call_tool(
                 let settlement = ToolSettlement::Sent {
                     result: result.to_string(),
                     next_node: call.next_node,
-                    next_iteration: at.iteration,
+                    next_iteration: call.next_iteration,
                     elapsed,
                 };
                 committed = Some(result);

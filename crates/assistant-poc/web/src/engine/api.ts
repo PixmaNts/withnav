@@ -464,8 +464,9 @@ export function mcpCalls(definition: string): { persona?: string; calls: McpCall
       const decide = isObject(step.decide) ? step.decide : undefined
       const ask = isObject(step.ask) ? step.ask : undefined
       const find = isObject(step.find_tasks) ? step.find_tasks : undefined
+      const loop = isObject(step.loop) ? step.loop : undefined
       for (const arm of [step.then, step.else, ...Object.values(isObject(decide?.answers) ? decide.answers : {}),
-        ...Object.values(isObject(ask?.on_answer) ? ask.on_answer : {}), ask?.on_refused, find?.none, find?.one, find?.several]) block(arm)
+        ...Object.values(isObject(ask?.on_answer) ? ask.on_answer : {}), ask?.on_refused, loop?.do, find?.none, find?.one, find?.several]) block(arm)
     }
   }
   block(parsed.steps)

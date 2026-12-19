@@ -10,7 +10,9 @@
 use std::sync::{Arc, Mutex};
 
 use assistant_api::input::Admission;
+use assistant_core::time::cron::{Due, Schedule};
 use rusqlite::{Transaction, params};
+use serde_json::Value;
 use time::OffsetDateTime;
 
 use super::admission::{BatchError, Policy, SourceProof};
@@ -19,6 +21,43 @@ use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::cron::{KIND, KIND_VERSION, SOURCE, event};
 use crate::ports::clock::Clock;
+
+/// The pending recurring rows in `tx`, for all workflows or one named `workflow`.
+pub(crate) fn pending_cron_in(
+    tx: &Transaction<'_>,
+    workflow: Option<&str>,
+) -> rusqlite::Result<Vec<PendingCron>> {
+    tx.prepare(
+        "SELECT w.id, w.active_version, v.definition,
+            (SELECT MAX(c.applied_at) FROM card c
+               JOIN definition_change ch ON ch.id=c.change_id
+              WHERE ch.target_kind='workflow' AND ch.target_id=w.id
+                AND ch.proposed_hash=v.content_hash AND c.state='approved'),
+            (SELECT MAX(e.event_id) FROM event e WHERE e.source_id=?3
+               AND e.event_id > 'cron:' || w.id || ':' || w.active_version || ':'
+               AND e.event_id < 'cron:' || w.id || ':' || w.active_version || ';'
+               AND length(e.event_id) = length('cron:' || w.id || ':' || w.active_version || ':') + 20),
+            CAST(k.value AS INTEGER)
+         FROM workflow w
+         JOIN subscription s ON s.workflow_id=w.id AND s.kind=?1 AND s.kind_version=?2
+         JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
+         LEFT JOIN kv_entry k ON k.owner_kind='cron.skip' AND k.owner_id=w.id
+            AND k.key=CAST(w.active_version AS TEXT)
+         WHERE (?4 IS NULL OR w.id=?4)
+         ORDER BY w.id",
+    )?
+    .query_map(params![KIND, KIND_VERSION, SOURCE, workflow], |r| {
+        Ok(PendingCron {
+            workflow: r.get(0)?,
+            version: r.get(1)?,
+            definition: r.get(2)?,
+            activated_ms: r.get(3)?,
+            last_event: r.get(4)?,
+            skipped_through_ms: r.get(5)?,
+        })
+    })?
+    .collect()
+}
 
 /// One workflow version subscribed to the recurring clock, with where its schedule stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +72,62 @@ pub(crate) struct PendingCron {
     pub(crate) last_event: Option<String>,
     /// The cutoff of the last scan that skipped a window without admitting an occurrence.
     pub(crate) skipped_through_ms: Option<i64>,
+}
+
+/// The schedule a stored cron definition names, or why this build cannot read it.
+pub(crate) fn pending_schedule(pending: &PendingCron) -> Option<Schedule> {
+    let definition: Value = serde_json::from_str(&pending.definition).ok()?;
+    assistant_core::definitions::validator::cron_schedule(&definition)
+}
+
+fn at_ms(ms: i64) -> Option<OffsetDateTime> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
+}
+
+fn ms_of(at: OffsetDateTime) -> Option<i64> {
+    i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
+}
+
+/// What a scan at `cutoff` computes for one recurring workflow: its schedule and the
+/// occurrences the catch-up policy would admit now.
+#[derive(Clone, Debug)]
+pub(crate) struct DueCron {
+    pub(crate) schedule: Schedule,
+    pub(crate) due: Due,
+}
+
+/// The one calculation of what a recurring workflow would admit at `cutoff`: the occurrences
+/// after the greatest of its activation, last receipt, skipped-window cursor and in-process
+/// remembered scan, reduced by its `catch_up` policy. `None` when the schedule cannot be read
+/// or the clock is out of range.
+pub(crate) fn due_cron(
+    pending: &PendingCron,
+    remembered: Option<i64>,
+    cutoff: i64,
+) -> Option<DueCron> {
+    let schedule = pending_schedule(pending)?;
+    let receipt = pending
+        .last_event
+        .as_deref()
+        .and_then(|id| crate::cron::occurrence_of(id, &pending.workflow, pending.version))
+        .and_then(ms_of);
+    let since_ms = [
+        pending.activated_ms,
+        receipt,
+        pending.skipped_through_ms,
+        remembered,
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or(cutoff);
+    let since = at_ms(since_ms)?;
+    let cutoff_at = at_ms(cutoff)?;
+    let due = schedule
+        .cron
+        .due(schedule.zone, since, cutoff_at, schedule.catch_up)
+        .ok()?;
+    Some(DueCron { schedule, due })
 }
 
 fn takes_cron(tx: &Transaction<'_>, workflow: &str, version: i64) -> rusqlite::Result<bool> {
@@ -122,37 +217,7 @@ impl Store {
     /// `(prefix, prefix with ;)` holds that version's occurrences; a workflow id may itself
     /// contain `:`, so only an id of the prefix and one 20-character instant counts.
     pub(crate) fn pending_cron(&self) -> Result<Vec<PendingCron>, StoreError> {
-        self.read(|tx| {
-            tx.prepare(
-                "SELECT w.id, w.active_version, v.definition,
-                    (SELECT MAX(c.applied_at) FROM card c
-                       JOIN definition_change ch ON ch.id=c.change_id
-                      WHERE ch.target_kind='workflow' AND ch.target_id=w.id
-                        AND ch.proposed_hash=v.content_hash AND c.state='approved'),
-                    (SELECT MAX(e.event_id) FROM event e WHERE e.source_id=?3
-                       AND e.event_id > 'cron:' || w.id || ':' || w.active_version || ':'
-                       AND e.event_id < 'cron:' || w.id || ':' || w.active_version || ';'
-                       AND length(e.event_id) = length('cron:' || w.id || ':' || w.active_version || ':') + 20),
-                    CAST(k.value AS INTEGER)
-                 FROM workflow w
-                 JOIN subscription s ON s.workflow_id=w.id AND s.kind=?1 AND s.kind_version=?2
-                 JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
-                 LEFT JOIN kv_entry k ON k.owner_kind='cron.skip' AND k.owner_id=w.id
-                    AND k.key=CAST(w.active_version AS TEXT)
-                 ORDER BY w.id",
-            )?
-            .query_map(params![KIND, KIND_VERSION, SOURCE], |r| {
-                Ok(PendingCron {
-                    workflow: r.get(0)?,
-                    version: r.get(1)?,
-                    definition: r.get(2)?,
-                    activated_ms: r.get(3)?,
-                    last_event: r.get(4)?,
-                    skipped_through_ms: r.get(5)?,
-                })
-            })?
-            .collect()
-        })
+        self.read(|tx| pending_cron_in(tx, None))
     }
 
     /// Records a skipped window, only if the schedule still takes occurrences.

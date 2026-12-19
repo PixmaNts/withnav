@@ -637,14 +637,58 @@ async fn a_tool_call_is_refused_by_a_cancel_or_pause_committed_just_before_it() 
     }
 }
 
+// Given a clock-once workflow due at 11:00 Paris, paused after approval
+// When a resume preview is read before and after its instant passes, then confirmed with the old
+//   token, then the fresh token
+// Then the early preview names no overdue instant; passing it makes the old token stale with a
+//   fresh preview naming the instant as written; the fresh token resumes and the worker runs it
+//   once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_preview_shows_the_overdue_instant_and_stales_when_it_comes_due() {
+    let (_dir, clock, engine) = fresh();
+    let at = paris(11, 0);
+    approved(&engine, &clock_workflow("matin", &at)).await;
+    transition(&engine, "matin", PauseAction::Pause).await;
+    let early = engine
+        .workflow_pause_preview("matin", PauseAction::Resume)
+        .unwrap();
+    assert_eq!(early.snapshot.clock_once, None);
+    let early_token = token(&early);
+    clock.advance(Duration::from_secs(2 * 3600));
+    let confirmed = engine
+        .confirm_workflow_pause("matin", PauseAction::Resume, &early_token)
+        .await
+        .unwrap();
+    let PauseConfirmed::Stale(fresh) = confirmed else {
+        panic!("not stale: {confirmed:?}")
+    };
+    assert_eq!(fresh.snapshot.clock_once.as_deref(), Some(at.as_str()));
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT paused || ' ' || revision FROM workflow_pause_control"
+        ),
+        "1 1"
+    );
+    let fresh_token = token(&fresh);
+    assert!(matches!(
+        engine
+            .confirm_workflow_pause("matin", PauseAction::Resume, &fresh_token)
+            .await
+            .unwrap(),
+        PauseConfirmed::Applied { revision: 2 }
+    ));
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
+    assert_eq!(runs_of(&engine, "matin").len(), 1);
+    assert_eq!(runs_of(&engine, "matin")[0].1, "succeeded");
+}
+
 use crate::engine::webhook::pause::PauseConfirmed;
 use crate::store::webhook::pause::PauseAction;
 
 async fn transition(engine: &Engine, workflow: &str, action: PauseAction) {
     let preview = engine.workflow_pause_preview(workflow, action).unwrap();
-    let token = preview
-        .token
-        .unwrap_or_else(|| panic!("refused: {:?}", preview.snapshot.blockers));
+    let token = token(&preview);
     let confirmed = engine
         .confirm_workflow_pause(workflow, action, &token)
         .await
@@ -653,6 +697,13 @@ async fn transition(engine: &Engine, workflow: &str, action: PauseAction) {
         matches!(confirmed, PauseConfirmed::Applied { .. }),
         "{confirmed:?}"
     );
+}
+
+fn token(preview: &crate::store::webhook::pause::PausePreview) -> String {
+    preview
+        .token
+        .clone()
+        .unwrap_or_else(|| panic!("refused: {:?}", preview.snapshot.blockers))
 }
 
 // Given a clock-once workflow due at 11:00 Paris, paused after approval

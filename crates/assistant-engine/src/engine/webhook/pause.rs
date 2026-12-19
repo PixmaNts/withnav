@@ -96,7 +96,17 @@ impl Engine {
             }]));
         }
         let key = self.pause_key()?;
-        Ok(self.store.workflow_pause_preview(workflow, action, key)?)
+        let cutoff = match action {
+            PauseAction::Pause => None,
+            PauseAction::Resume => Some(self.clock_now_ms()?),
+        };
+        Ok(self.store.workflow_pause_preview(
+            workflow,
+            action,
+            key,
+            cutoff,
+            Arc::clone(&self.cron_handled),
+        )?)
     }
 
     /// Applies the transition `token` previewed, if the facts it signed are still those the
@@ -115,9 +125,20 @@ impl Engine {
             return Ok(PauseConfirmed::Rejected);
         }
         let key = Arc::clone(self.pause_key()?);
+        let cutoff = match action {
+            PauseAction::Pause => None,
+            PauseAction::Resume => Some(self.clock_now_ms()?),
+        };
         let confirmed = self
             .store
-            .confirm_workflow_pause(workflow.to_owned(), action, tag, key)
+            .confirm_workflow_pause(
+                workflow.to_owned(),
+                action,
+                tag,
+                key,
+                cutoff,
+                Arc::clone(&self.cron_handled),
+            )
             .await?;
         Ok(match confirmed {
             Confirmed::Applied { revision } => {
@@ -284,6 +305,9 @@ fn wire(preview: PausePreview) -> Option<WorkflowPausePreview> {
                 claim_generation: run.claim_generation.to_string(),
             })
             .collect(),
+        sentences: s.sentences,
+        clock_once: s.clock_once,
+        cron_occurrences: s.cron_occurrences,
         blockers: s.blockers.iter().filter_map(blocker).collect(),
         warnings: s.warnings.iter().map(warning).collect(),
         acknowledge: action.acknowledgement().into(),

@@ -16,9 +16,8 @@
 use std::time::Duration;
 
 use assistant_api::input::Admission;
-use assistant_core::time::cron::{Schedule, occurrence_text, policy_name};
+use assistant_core::time::cron::{occurrence_text, policy_name};
 use assistant_core::time::schedule::CatchUp;
-use serde_json::Value;
 use time::OffsetDateTime;
 
 use super::{Engine, EngineError};
@@ -46,12 +45,6 @@ fn ms_of(at: OffsetDateTime) -> Option<i64> {
     i64::try_from(at.unix_timestamp_nanos().div_euclid(1_000_000)).ok()
 }
 
-/// The schedule a stored cron definition names, or why this build cannot read it.
-fn schedule_of(pending: &PendingCron) -> Option<Schedule> {
-    let definition: Value = serde_json::from_str(&pending.definition).ok()?;
-    assistant_core::definitions::validator::cron_schedule(&definition)
-}
-
 impl Engine {
     /// Installs the recurring clock's source and the `clock.cron@1` kind if absent.
     pub(crate) async fn install_cron(&self) -> Result<(), EngineError> {
@@ -59,32 +52,13 @@ impl Engine {
         Ok(self.store.install_cron(kind).await?)
     }
 
-    /// The last instant of `pending`'s schedule already handled at `cutoff`: nothing at or
-    /// before it is waiting. A version with no receipt, no approval and no earlier scan (one no
-    /// card activated) starts counting at `cutoff`.
-    fn cron_since(&self, pending: &PendingCron, cutoff: i64) -> i64 {
-        let key = (pending.workflow.clone(), pending.version);
-        let receipt = pending
-            .last_event
-            .as_deref()
-            .and_then(|id| crate::cron::occurrence_of(id, &pending.workflow, pending.version))
-            .and_then(ms_of);
-        let remembered = self
-            .cron_handled
+    /// The last instant this process decided on for `pending`'s schedule.
+    fn cron_remembered(&self, pending: &PendingCron) -> Option<i64> {
+        self.cron_handled
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            .copied();
-        [
-            pending.activated_ms,
-            receipt,
-            pending.skipped_through_ms,
-            remembered,
-        ]
-        .into_iter()
-        .flatten()
-        .max()
-        .unwrap_or(cutoff)
+            .get(&(pending.workflow.clone(), pending.version))
+            .copied()
     }
 
     fn cron_handled_until(&self, pending: &PendingCron, cutoff: i64) {
@@ -98,32 +72,22 @@ impl Engine {
     /// whether a run was admitted.
     async fn admit_due_crons(&self, cutoff: i64) -> Result<bool, EngineError> {
         self.install_clock().await?;
-        let cutoff_at =
-            at_ms(cutoff).ok_or_else(|| EngineError::Store("the clock is out of range".into()))?;
+        if at_ms(cutoff).is_none() {
+            return Err(EngineError::Store("the clock is out of range".into()));
+        }
         let mut admitted = false;
         for pending in self.store.pending_cron()? {
-            let Some(schedule) = schedule_of(&pending) else {
+            let remembered = self.cron_remembered(&pending);
+            let Some(computed) = crate::store::cron::due_cron(&pending, remembered, cutoff) else {
                 tracing::error!(
                     workflow = %pending.workflow,
                     version = pending.version,
-                    "a recurring workflow's schedule is not one this build reads"
+                    "a recurring workflow's schedule could not be read"
                 );
                 continue;
             };
-            let since_ms = self.cron_since(&pending, cutoff);
-            let Some(since) = at_ms(since_ms) else {
-                continue;
-            };
-            let due = match schedule
-                .cron
-                .due(schedule.zone, since, cutoff_at, schedule.catch_up)
-            {
-                Ok(due) => due,
-                Err(error) => {
-                    tracing::error!(workflow = %pending.workflow, ?error, "reading a schedule failed");
-                    continue;
-                }
-            };
+            let schedule = computed.schedule;
+            let due = computed.due;
             if due.missed > 1 {
                 let policy = policy_name(schedule.catch_up);
                 if due.overflow && schedule.catch_up != CatchUp::Skip {
@@ -236,7 +200,7 @@ impl Engine {
             .store
             .pending_cron()?
             .iter()
-            .filter_map(schedule_of)
+            .filter_map(crate::store::cron::pending_schedule)
             .filter_map(|schedule| {
                 schedule
                     .cron

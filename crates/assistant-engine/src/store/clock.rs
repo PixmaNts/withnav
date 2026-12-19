@@ -25,6 +25,31 @@ pub(crate) struct Pending {
     pub(crate) at: String,
 }
 
+/// The pending clock instants in `tx`, for all workflows or one named `workflow`.
+pub(crate) fn pending_clock_in(
+    tx: &Transaction<'_>,
+    workflow: Option<&str>,
+) -> rusqlite::Result<Vec<Pending>> {
+    tx.prepare(
+        "SELECT w.id, w.active_version, json_extract(v.definition,'$.subscribe[0].at')
+         FROM workflow w
+         JOIN subscription s ON s.workflow_id=w.id AND s.kind=?1 AND s.kind_version=?2
+         JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
+         WHERE NOT EXISTS (SELECT 1 FROM event e WHERE e.source_id=?3
+           AND e.event_id='once:' || w.id || ':' || w.active_version)
+           AND (?4 IS NULL OR w.id=?4)
+         ORDER BY w.id",
+    )?
+    .query_map(params![KIND, KIND_VERSION, SOURCE, workflow], |r| {
+        Ok(Pending {
+            workflow: r.get(0)?,
+            version: r.get(1)?,
+            at: r.get(2)?,
+        })
+    })?
+    .collect()
+}
+
 /// Admits the instant of `workflow`'s version `version`, for that workflow alone, never before
 /// `due_ms`, and only while the workflow is enabled at that version with its persona not paused:
 /// otherwise nothing is stored and the instant keeps waiting.
@@ -108,25 +133,7 @@ impl Store {
     /// The workflows' active versions subscribed to the clock whose instant has not been
     /// admitted yet, whatever their state: one disabled or with a paused persona waits.
     pub(crate) fn pending_clock(&self) -> Result<Vec<Pending>, StoreError> {
-        self.read(|tx| {
-            tx.prepare(
-                "SELECT w.id, w.active_version, json_extract(v.definition,'$.subscribe[0].at')
-                 FROM workflow w
-                 JOIN subscription s ON s.workflow_id=w.id AND s.kind=?1 AND s.kind_version=?2
-                 JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=w.active_version
-                 WHERE NOT EXISTS (SELECT 1 FROM event e WHERE e.source_id=?3
-                   AND e.event_id='once:' || w.id || ':' || w.active_version)
-                 ORDER BY w.id",
-            )?
-            .query_map(params![KIND, KIND_VERSION, SOURCE], |r| {
-                Ok(Pending {
-                    workflow: r.get(0)?,
-                    version: r.get(1)?,
-                    at: r.get(2)?,
-                })
-            })?
-            .collect()
-        })
+        self.read(|tx| pending_clock_in(tx, None))
     }
 
     /// Admits `pending`'s instant, due at `due_ms`: one version-pinned run of that workflow, or

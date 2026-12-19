@@ -705,6 +705,125 @@ async fn a_note_workflow_pauses_and_resumes_its_queued_run() {
     assert_eq!(runs_of(&engine, "notes")[0].1, "succeeded");
 }
 
+fn clock_once_workflow(id: &str, at: &str) -> serde_json::Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "clock.once@1", "at": at}], "limits": {"allowance_s": 60},
+        "outputs": {"seen": {"type": "boolean"}},
+        "steps": [{"id": "seen", "output": {"seen": "True"}}]
+    })
+}
+
+fn cron_policy_workflow(id: &str, policy: &str) -> serde_json::Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "clock.cron@1", "expression": "*/5 * * * *", "timezone": "UTC", "catch_up": policy}],
+        "limits": {"allowance_s": 60},
+        "outputs": {"seen": {"type": "boolean"}},
+        "steps": [{"id": "seen", "output": {"seen": "True"}}]
+    })
+}
+
+fn done_workflow(id: &str, task: &str) -> serde_json::Value {
+    json!({
+        "lang": 1, "kind": "workflow", "id": id, "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "kanban.owner_done@1", "task_id": task, "revision": 0}],
+        "limits": {"allowance_s": 60},
+        "outputs": {"seen": {"type": "boolean"}},
+        "steps": [{"id": "seen", "output": {"seen": "True"}}]
+    })
+}
+
+// Given approved workflows for each trigger: webhook, owner note, one-shot clock, task closure
+//   and cron with policies once, all and skip
+// When each pause is previewed
+// Then each pause preview carries exactly its trigger's French sentence, and a resume preview
+//   carries none
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pause_preview_names_one_sentence_per_trigger() {
+    let (_dir, clock, engine) = approved_home(&wake_workflow(WORKFLOW, 1)).await;
+    let card = propose(&engine, &note_workflow("notes")).await;
+    approve(&engine, &card).await;
+    let card = propose(
+        &engine,
+        &clock_once_workflow("ponctuel", "2026-12-09T11:00:00+01:00"),
+    )
+    .await;
+    approve(&engine, &card).await;
+    let task = engine
+        .create_owner_task(
+            crate::engine::NewTask {
+                title: "Titre".into(),
+                description: "Description".into(),
+                category: "divers".into(),
+                due_at: None,
+                assignee: "owner".into(),
+            },
+            SystemTime::now(),
+        )
+        .await
+        .unwrap()
+        .item
+        .id;
+    let card = propose(&engine, &done_workflow("suite", &task)).await;
+    approve(&engine, &card).await;
+    for policy in ["once", "all", "skip"] {
+        let card = propose(&engine, &cron_policy_workflow(policy, policy)).await;
+        approve(&engine, &card).await;
+    }
+    let sentences = |workflow: &str| {
+        preview_for(&engine, workflow, PauseAction::Pause)
+            .snapshot
+            .sentences
+    };
+    assert_eq!(
+        sentences(WORKFLOW),
+        [
+            "Les nouveaux webhooks sont gardés en file, au plus 100 exécutions non terminées (en file, retenues, en cours et en attente). Au-delà, l’expéditeur reçoit un refus temporaire."
+        ]
+    );
+    assert_eq!(
+        sentences("notes"),
+        ["Une note envoyée pendant la pause sera refusée."]
+    );
+    assert_eq!(
+        sentences("ponctuel"),
+        ["L'échéance ponctuelle passée pendant la pause s'exécutera une fois à la reprise."]
+    );
+    assert_eq!(
+        sentences("suite"),
+        ["Une clôture de tâche pendant la pause sera manquée et ne sera pas rejouée."]
+    );
+    assert_eq!(
+        sentences("once"),
+        [
+            "Les échéances du cron manquées seront rattrapées à la reprise selon catch_up (once : une seule exécution)."
+        ]
+    );
+    assert_eq!(
+        sentences("all"),
+        [
+            "Les échéances du cron manquées seront rattrapées à la reprise selon catch_up (all : chaque échéance manquée, dans la limite habituelle)."
+        ]
+    );
+    assert_eq!(
+        sentences("skip"),
+        [
+            "Les échéances du cron manquées seront rattrapées à la reprise selon catch_up (skip : aucune)."
+        ]
+    );
+    assert!(
+        preview_for(&engine, "notes", PauseAction::Resume)
+            .snapshot
+            .sentences
+            .is_empty()
+    );
+    let _ = clock;
+}
+
 // Given an approved owner-note workflow paused before any note
 // When a note is sent through the engine and the shared admission predicate directly, then the
 //   workflow is resumed and the same note is sent

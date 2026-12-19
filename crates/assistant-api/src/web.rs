@@ -449,6 +449,15 @@ pub struct WorkflowPausePreview {
     pub complete: bool,
     /// By admission order.
     pub runs: Vec<PauseRun>,
+    /// One French sentence per trigger of this workflow, saying what pausing it does; empty
+    /// for a resume preview.
+    pub sentences: Vec<String>,
+    /// Resume only: the overdue one-shot clock instant that will run once, as the approved
+    /// version wrote it; `null` when none is waiting.
+    pub clock_once: Option<String>,
+    /// Resume only: the cron occurrence instants the next scan would admit, oldest first, in
+    /// UTC RFC 3339; empty when the next scan would admit none.
+    pub cron_occurrences: Vec<String>,
     /// Why the transition is refused now; empty when `preview_token` is set.
     pub blockers: Vec<PauseNotice>,
     /// What the owner is told, transition allowed or not.

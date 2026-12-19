@@ -34,16 +34,25 @@
 //! an event's sender id, payload or evidence, a run's inputs or an effect's content. A preview's
 //! token is masked from its `Debug` output.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
+use assistant_core::time::cron::policy_name;
+use assistant_core::time::schedule::CatchUp;
 use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 use sha2::Sha256;
 
 use super::{PAUSED_BACKLOG_LIMIT, approved, configuration};
+use crate::store::clock::pending_clock_in;
+use crate::store::cron::{due_cron, pending_cron_in};
 use crate::store::{Store, StoreError};
 use crate::webhook::{KIND, KIND_VERSION, SOURCE, SourceState};
+
+/// The sentence a pause preview shows for a workflow woken by the home's webhook source.
+const WEBHOOK_SENTENCE: &str = "Les nouveaux webhooks sont gardés en file, au plus 100 exécutions non terminées (en file, retenues, en cours et en attente). Au-delà, l’expéditeur reçoit un refus temporaire.";
 
 /// How many runs of the workflow not yet finished a transition accepts: the paused admission's
 /// own bound. Above it, both transitions are refused and every run is kept as it is.
@@ -230,6 +239,15 @@ pub(crate) struct PauseSnapshot {
     /// Every run not finished, by admission order, when at most [`TRANSITION_LIMIT`]; empty above
     /// it (the counts stay exact).
     pub(crate) runs: Vec<RunFact>,
+    /// One French sentence per trigger of this workflow, saying what pausing it does; empty
+    /// for a resume preview.
+    pub(crate) sentences: Vec<String>,
+    /// Resume only: the overdue one-shot clock instant that will run once, as the approved
+    /// version wrote it.
+    pub(crate) clock_once: Option<String>,
+    /// Resume only: the cron occurrence instants the next scan would admit, oldest first, in
+    /// UTC RFC 3339.
+    pub(crate) cron_occurrences: Vec<String>,
     pub(crate) limit: i64,
     pub(crate) blockers: Vec<Blocker>,
     pub(crate) warnings: Vec<Warning>,
@@ -438,6 +456,27 @@ fn canonical(s: &PauseSnapshot) -> Vec<u8> {
         int(&mut out, run.claim_generation);
         flag(&mut out, run.webhook);
     }
+    int(
+        &mut out,
+        i64::try_from(s.sentences.len()).unwrap_or(i64::MAX),
+    );
+    for sentence in &s.sentences {
+        text(&mut out, sentence);
+    }
+    match &s.clock_once {
+        None => out.push(0),
+        Some(at) => {
+            out.push(1);
+            text(&mut out, at);
+        }
+    }
+    int(
+        &mut out,
+        i64::try_from(s.cron_occurrences.len()).unwrap_or(i64::MAX),
+    );
+    for occurrence in &s.cron_occurrences {
+        text(&mut out, occurrence);
+    }
     out
 }
 
@@ -611,12 +650,108 @@ fn run_facts(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<RunFa
         .collect()
 }
 
+fn cron_catch_up(tx: &Transaction<'_>, workflow_id: &str) -> rusqlite::Result<Option<CatchUp>> {
+    let definition: Option<String> = tx
+        .query_row(
+            "SELECT v.definition FROM workflow w
+               JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id
+                 AND v.version=w.active_version
+             WHERE w.id=?1",
+            [workflow_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(definition
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|value| assistant_core::definitions::validator::cron_schedule(&value))
+        .map(|schedule| schedule.catch_up))
+}
+
+/// One French sentence describing what pausing does to `subscription`'s trigger.
+fn pause_sentence(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    subscription: &SubscriptionFact,
+) -> rusqlite::Result<Option<String>> {
+    let kind = subscription.kind.as_str();
+    let version = subscription.kind_version;
+    let sentence = if kind == crate::notes::KIND && version == crate::notes::KIND_VERSION {
+        "Une note envoyée pendant la pause sera refusée.".to_owned()
+    } else if kind == crate::owner_done::KIND && version == crate::owner_done::KIND_VERSION {
+        "Une clôture de tâche pendant la pause sera manquée et ne sera pas rejouée.".to_owned()
+    } else if kind == crate::clock::KIND && version == crate::clock::KIND_VERSION {
+        "L'échéance ponctuelle passée pendant la pause s'exécutera une fois à la reprise."
+            .to_owned()
+    } else if kind == crate::webhook::KIND && version == crate::webhook::KIND_VERSION {
+        WEBHOOK_SENTENCE.to_owned()
+    } else if kind == crate::cron::KIND && version == crate::cron::KIND_VERSION {
+        let catch_up = cron_catch_up(tx, workflow_id)?.unwrap_or(CatchUp::One);
+        let effect = match catch_up {
+            CatchUp::One => "une seule exécution",
+            CatchUp::Every => "chaque échéance manquée, dans la limite habituelle",
+            CatchUp::Skip => "aucune",
+        };
+        format!(
+            "Les échéances du cron manquées seront rattrapées à la reprise selon catch_up ({} : {effect}).",
+            policy_name(catch_up)
+        )
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(sentence))
+}
+
+/// The overdue one-shot clock instant this workflow would run once on resume, as the version
+/// wrote it.
+fn overdue_clock_once(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    cutoff: i64,
+) -> rusqlite::Result<Option<String>> {
+    Ok(pending_clock_in(tx, Some(workflow_id))?
+        .into_iter()
+        .find_map(|pending| {
+            assistant_core::input::instant_ms(&pending.at)
+                .filter(|due| *due <= cutoff)
+                .map(|_| pending.at)
+        }))
+}
+
+/// The cron occurrences the next scan at `cutoff` would admit for this workflow, through the
+/// same computation the cron worker uses.
+fn due_cron_occurrences(
+    tx: &Transaction<'_>,
+    workflow_id: &str,
+    cutoff: i64,
+    cron_handled: &Arc<Mutex<HashMap<(String, i64), i64>>>,
+) -> rusqlite::Result<Vec<String>> {
+    let Some(pending) = pending_cron_in(tx, Some(workflow_id))?.into_iter().next() else {
+        return Ok(Vec::new());
+    };
+    let remembered = cron_handled
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(pending.workflow.clone(), pending.version))
+        .copied();
+    let Some(computed) = due_cron(&pending, remembered, cutoff) else {
+        return Ok(Vec::new());
+    };
+    Ok(computed
+        .due
+        .runs
+        .into_iter()
+        .map(assistant_core::time::cron::occurrence_text)
+        .collect())
+}
+
 /// Reads every fact the transition depends on, in the caller's transaction, and derives what
 /// refuses it and what the owner must be told.
 fn snapshot(
     tx: &Transaction<'_>,
     workflow_id: &str,
     action: PauseAction,
+    cutoff: Option<i64>,
+    cron_handled: &Arc<Mutex<HashMap<(String, i64), i64>>>,
 ) -> rusqlite::Result<PauseSnapshot> {
     let workflow = workflow_facts(tx, workflow_id)?;
     let subscriptions = subscriptions(tx, workflow_id)?;
@@ -737,6 +872,24 @@ fn snapshot(
     }
     warnings.push(Warning::RuntimeChecksApply);
 
+    let mut sentences = Vec::new();
+    if action == PauseAction::Pause {
+        for subscription in &subscriptions {
+            if let Some(sentence) = pause_sentence(tx, workflow_id, subscription)? {
+                sentences.push(sentence);
+            }
+        }
+    }
+    let (clock_once, cron_occurrences) = if action == PauseAction::Resume {
+        let cutoff = cutoff.ok_or(rusqlite::Error::InvalidQuery)?;
+        (
+            overdue_clock_once(tx, workflow_id, cutoff)?,
+            due_cron_occurrences(tx, workflow_id, cutoff, cron_handled)?,
+        )
+    } else {
+        (None, Vec::new())
+    };
+
     Ok(PauseSnapshot {
         action,
         workflow_id: workflow_id.to_owned(),
@@ -749,6 +902,9 @@ fn snapshot(
         counts,
         last_admission,
         runs,
+        sentences,
+        clock_once,
+        cron_occurrences,
         limit: TRANSITION_LIMIT,
         blockers,
         warnings,
@@ -798,8 +954,15 @@ impl Store {
         workflow: &str,
         action: PauseAction,
         key: &PauseKey,
+        cutoff: Option<i64>,
+        cron_handled: Arc<Mutex<HashMap<(String, i64), i64>>>,
     ) -> Result<PausePreview, StoreError> {
-        self.read(|tx| Ok(preview_of(snapshot(tx, workflow, action)?, key)))
+        self.read(|tx| {
+            Ok(preview_of(
+                snapshot(tx, workflow, action, cutoff, &cron_handled)?,
+                key,
+            ))
+        })
     }
 
     /// Applies the transition when `tag` signs the facts the writer transaction reads now and
@@ -810,9 +973,11 @@ impl Store {
         action: PauseAction,
         tag: [u8; TOKEN_BYTES],
         key: std::sync::Arc<PauseKey>,
+        cutoff: Option<i64>,
+        cron_handled: Arc<Mutex<HashMap<(String, i64), i64>>>,
     ) -> Result<Confirmed, StoreError> {
         self.write(move |tx| {
-            let snapshot = snapshot(tx, &workflow, action)?;
+            let snapshot = snapshot(tx, &workflow, action, cutoff, &cron_handled)?;
             // Blockers derive from signed facts, so a verified token has none; checking both
             // keeps a future fact outside the signature from ever applying a refused transition.
             if !key.verifies(&snapshot, &tag) || !snapshot.blockers.is_empty() {

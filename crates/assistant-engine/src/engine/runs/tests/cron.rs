@@ -557,9 +557,7 @@ use crate::store::webhook::pause::PauseAction;
 
 async fn transition(engine: &Engine, workflow: &str, action: PauseAction) {
     let preview = engine.workflow_pause_preview(workflow, action).unwrap();
-    let token = preview
-        .token
-        .unwrap_or_else(|| panic!("refused: {:?}", preview.snapshot.blockers));
+    let token = token(&preview);
     let confirmed = engine
         .confirm_workflow_pause(workflow, action, &token)
         .await
@@ -568,6 +566,13 @@ async fn transition(engine: &Engine, workflow: &str, action: PauseAction) {
         matches!(confirmed, PauseConfirmed::Applied { .. }),
         "{confirmed:?}"
     );
+}
+
+fn token(preview: &crate::store::webhook::pause::PausePreview) -> String {
+    preview
+        .token
+        .clone()
+        .unwrap_or_else(|| panic!("refused: {:?}", preview.snapshot.blockers))
 }
 
 // Given three recurring workflows every five minutes with policies once, all and skip, all paused
@@ -658,6 +663,114 @@ async fn a_paused_scan_never_advances_a_skipped_window() {
     clock.advance(Duration::from_secs(2 * 60));
     assert_eq!(engine.wake_due_crons().await.unwrap(), 1);
     assert_eq!(occurrences(&engine, "skip"), ["2026-12-09T09:20:00Z"]);
+}
+
+// Given three recurring workflows every five minutes with policies once, all and skip, all paused
+//   at 09:00 for twenty minutes
+// When each resume preview is read and then confirmed and the worker wakes
+// Then once previews one occurrence and admits it, all previews four and admits them, skip
+//   previews only the on-time occurrence and admits it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_preview_shows_the_cron_runs_and_the_worker_admits_them() {
+    let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    for policy in ["once", "all", "skip"] {
+        approved(
+            &engine,
+            &cron_workflow(policy, "*/5 * * * *", "UTC", Some(policy)),
+        )
+        .await;
+        transition(&engine, policy, PauseAction::Pause).await;
+    }
+    clock.advance(Duration::from_secs(20 * 60));
+    let once = engine
+        .workflow_pause_preview("once", PauseAction::Resume)
+        .unwrap();
+    let all = engine
+        .workflow_pause_preview("all", PauseAction::Resume)
+        .unwrap();
+    let skip = engine
+        .workflow_pause_preview("skip", PauseAction::Resume)
+        .unwrap();
+    assert_eq!(once.snapshot.cron_occurrences, ["2026-12-09T09:20:00Z"]);
+    assert_eq!(
+        all.snapshot.cron_occurrences,
+        [
+            "2026-12-09T09:05:00Z",
+            "2026-12-09T09:10:00Z",
+            "2026-12-09T09:15:00Z",
+            "2026-12-09T09:20:00Z"
+        ]
+    );
+    assert_eq!(skip.snapshot.cron_occurrences, ["2026-12-09T09:20:00Z"]);
+    for (policy, preview) in [("once", once), ("all", all), ("skip", skip)] {
+        let confirmed = engine
+            .confirm_workflow_pause(policy, PauseAction::Resume, &token(&preview))
+            .await
+            .unwrap();
+        assert!(
+            matches!(confirmed, PauseConfirmed::Applied { .. }),
+            "{confirmed:?}"
+        );
+    }
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 6);
+    assert_eq!(occurrences(&engine, "once"), ["2026-12-09T09:20:00Z"]);
+    assert_eq!(
+        occurrences(&engine, "all"),
+        [
+            "2026-12-09T09:05:00Z",
+            "2026-12-09T09:10:00Z",
+            "2026-12-09T09:15:00Z",
+            "2026-12-09T09:20:00Z"
+        ]
+    );
+    assert_eq!(occurrences(&engine, "skip"), ["2026-12-09T09:20:00Z"]);
+}
+
+// Given a recurring workflow every five minutes paused at 09:00 and a resume preview read at 09:18
+// When a new occurrence becomes due at 09:20 before the confirmation
+// Then the old token is stale with a fresh preview naming 09:20 and nothing written; the fresh
+//   token resumes and the worker admits exactly that occurrence
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resume_preview_stales_when_a_new_occurrence_becomes_due() {
+    let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
+    approved(
+        &engine,
+        &cron_workflow("cinq", "*/5 * * * *", "UTC", Some("once")),
+    )
+    .await;
+    transition(&engine, "cinq", PauseAction::Pause).await;
+    clock.advance(Duration::from_secs(18 * 60));
+    let first = engine
+        .workflow_pause_preview("cinq", PauseAction::Resume)
+        .unwrap();
+    assert_eq!(first.snapshot.cron_occurrences, ["2026-12-09T09:15:00Z"]);
+    let first_token = token(&first);
+    clock.advance(Duration::from_secs(2 * 60));
+    let confirmed = engine
+        .confirm_workflow_pause("cinq", PauseAction::Resume, &first_token)
+        .await
+        .unwrap();
+    let PauseConfirmed::Stale(fresh) = confirmed else {
+        panic!("not stale: {confirmed:?}")
+    };
+    assert_eq!(fresh.snapshot.cron_occurrences, ["2026-12-09T09:20:00Z"]);
+    assert_eq!(
+        text(
+            &engine,
+            "SELECT paused || ' ' || revision || ' ' || admission_watermark FROM workflow_pause_control WHERE workflow_id='cinq'"
+        ),
+        "1 1 0"
+    );
+    let fresh_token = token(&fresh);
+    assert!(matches!(
+        engine
+            .confirm_workflow_pause("cinq", PauseAction::Resume, &fresh_token)
+            .await
+            .unwrap(),
+        PauseConfirmed::Applied { revision: 2 }
+    ));
+    assert_eq!(engine.wake_due_crons().await.unwrap(), 1);
+    assert_eq!(occurrences(&engine, "cinq"), ["2026-12-09T09:20:00Z"]);
 }
 
 // Given a recurring workflow every five minutes paused before the engine closes

@@ -186,8 +186,8 @@ A task step also creates a wait, looks a task up and moves one. `create` may nam
 expressions; the task is then created in state `waiting` with its evaluated pairs indexed in the
 same transaction, so another run can find it by what it waits for. A value empty after trimming or
 longer than 200 characters stops the run as `task_waiting_for_invalid` and creates nothing.
-`find` names `state`, `assignee`, `category` and optionally `waiting_for` as literal text and
-exposes the id of the one task it matches: `waiting_for` selects ordinary waiting tasks whose
+`find` names `state`, `assignee`, `category` and optionally `waiting_for` as N0 expressions giving
+text and exposes the id of the one task it matches: `waiting_for` selects ordinary waiting tasks whose
 indexed pairs hold every named pair exactly, combined with `category` and `assignee` (a task with
 more keys still matches; `state` may only be `'waiting'` with it). No match stops the run as
 `task_not_found`, and two or more stop it as `task_ambiguous` with the candidates listed, because
@@ -200,8 +200,10 @@ for "exactly one or fail". `update` names its task and target state, and exposes
 `state` to later steps; the board's own transition rules apply, so a workflow may close a
 `waiting` task or send it back to `todo`, close a `todo` task it created itself for its own
 persona, and any other move stops the run as `task_transition_refused` with the task unchanged.
-A task the owner or another workflow created stays out of reach. A refused lookup or transition
-writes nothing. A loop body accepts only `task` steps, so `find_tasks` cannot appear there.
+A `todo` task the owner or another workflow created stays out of reach; a `waiting` task may be
+closed by any workflow that finds it, and by the owner by hand (done, cancelled or back to do,
+nothing else while it waits). A refused lookup or transition writes nothing in its step; what
+earlier steps committed stays. A loop body accepts only `task` steps, so `find_tasks` cannot appear there.
 See the [task-step example](assets/skills/workflow-authoring/SKILL.md#close-the-task-a-receipt-answers)
 and the [wait example](assets/skills/workflow-authoring/SKILL.md#open-a-wait-in-one-run-close-it-in-another).
 

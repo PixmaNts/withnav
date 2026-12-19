@@ -140,8 +140,6 @@ rapprochement qui l'attendait »:
 ```
 
 `find` matches `state`, `assignee` and `category` as exactly written, on ordinary tasks only.
-`waiting_for` narrows it to waiting tasks whose indexed pairs hold every named pair exactly,
-combined with `category` and `assignee` (`state` may only be `'waiting'` with it).
 `waiting.task_id` is the one task it found and `waiting.revision` the revision it read: `waiting`
 names the `find` step, and its result holds `task_id` and `revision` (and, for an `update`, the
 `state` it asked for). Pass `revision` to `update`; `result` records a short line on the task.
@@ -150,9 +148,9 @@ Tell the owner what happens when the lookup is not one task. No match fails the 
 `task_not_found`; two or more fail it as `task_ambiguous` and list the candidates, so nothing is
 guessed and no second task is made. The transition rules are the board's: a workflow may close a
 `waiting` task or send it back to `todo`, close a `todo` task **it created itself for its own
-persona**, and any other move fails as `task_transition_refused` with the task unchanged. A task
-the owner or another workflow created stays out of reach. A run that fails this way writes no
-task, output or position.
+persona**, and any other move fails as `task_transition_refused` with the task unchanged: a
+`todo` task the owner or another workflow created stays out of reach. The failing step writes
+nothing; what earlier steps committed stays.
 
 ## Open a wait in one run, close it in another
 
@@ -205,6 +203,7 @@ empty, and each rejoins the next step. Inside `one` only, the step's id exposes 
 `revision`; reading them in `none`, `several` or after the step is refused. `find_tasks` never chooses between several
 tasks: put an `ask` in `several`; the answer routes the run and closes nothing by itself.
 `task.find` stays the short form for "exactly one or fail". A loop body cannot hold `find_tasks`.
+The owner can end any wait by hand on the board (done, cancelled, or back to do).
 
 ## Wait for the owner to finish a task
 
@@ -332,7 +331,7 @@ Declare `outcome` as a string output. `arguments` maps up to eight names to scal
 expressions; only their evaluated values are sent, separately from the question; keep unrelated
 fields out. `unsure` is required (the model's choice, not a threshold). A later step reads `triage.decision`.
 
-Each execution calls a model and may incur charges; the price and a cost budget are unknown,
+Tell the owner before proposing: each execution calls a model and may incur charges; the price and a cost budget are unknown,
 token counts may be unavailable, a committed decision is reused on restart, and an interrupted
 call before its checkpoint may repeat and bill again. Leave `model` out unless the owner asks
 (then a sibling of `decide`, not inside it; never invent an alias): the proposal fills the workflow decision model from **Administration** (« Modèle de décision des
@@ -342,7 +341,7 @@ Approved versions keep their named model until a new version is proposed and app
 
 ## Ask the owner to decide
 
-Use `ask` when the run must pause for the owner to choose, such as which of several matching invoices to close. The run waits behind a card on the owner's Today and in the workflow's conversation; answering one of the options resumes it into that option's branch, `refuse` (or no answer before the deadline) resumes it into `on_refused`. For example:
+Use `ask` when the run must pause for the owner to choose, such as whether to keep waiting when several tasks match (it cannot pick one of them). The run waits behind a card on the owner's Today and in the workflow's conversation; answering one of the options resumes it into that option's branch, `refuse` (or no answer before the deadline) resumes it into `on_refused`. For example:
 
 ```json
 {"id":"which","ask":{

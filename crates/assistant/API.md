@@ -20,7 +20,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `GET /api/v1/tasks?state=&assignee=&category=&cursor=&limit=` | Read | a page of tasks |
 | `POST /api/v1/tasks` | Owner | `{"title", "category", "description"?, "due_at"?, "assignee"?}`: an ordinary task to do, created by the owner (set by the server; a `creator`, `state` or other field is `400 malformed`). `assignee` is `owner` (default) or `persona:<id>` of coordinator, budget, ops or shopper; `due_at` a date `YYYY-MM-DD` (due by its end, Paris) or an RFC 3339 instant, not in the past. `201` with the task and its `ETag`; `422 invalid` with one diagnostic per refused field |
 | `GET /api/v1/tasks/{id}` | Read | one task with `ETag: "<revision>"`. A delegation's task (category `delegation`, creator `persona:coordinator`, assignee the target persona) is `running` during the target's turn, then `done` with `result: {"answer"}`, `blocked` with `block_reason`, or `failure`/`cancelled` with `result: {"error"}`; `evidence` holds `conversation:<persona>/<session_id>` (the target's conversation) and `tool:<name>` per tool it ran |
-| `PATCH /api/v1/tasks/{id}` | Owner | `If-Match: "<revision>"`; body: at least one of `title`, `description`, `category`, `due_at` (`null` removes it), `assignee`, `state` (`todo` to reopen or resume, `waiting`, `done`, `cancelled`). For `waiting`, supply `waiting_for` as a short reason (see below). Fields are checked as at creation. `200` with the task and its new `ETag` (one revision for the whole edit); `412 task_changed`, `409 transition_refused` for a running or automatically waiting task, a suggestion, an incident or an unsupported move, `422 invalid` (a field, `running`, an empty edit), `428 precondition_required`, `404 not_found`. Only the dispatcher can start a task |
+| `PATCH /api/v1/tasks/{id}` | Owner | `If-Match: "<revision>"`; body: at least one of `title`, `description`, `category`, `due_at` (`null` removes it), `assignee`, `state` (`todo` to reopen or resume, `waiting`, `done`, `cancelled`). For `waiting`, supply `waiting_for` as a short reason (see below). Fields are checked as at creation. `200` with the task and its new `ETag` (one revision for the whole edit); `412 task_changed`, `409 transition_refused` for a running task, a suggestion, an incident, an unsupported move, or any edit of a workflow's wait other than `state` alone to `done`, `cancelled` or `todo`, `422 invalid` (a field, `running`, an empty edit), `428 precondition_required`, `404 not_found`. Only the dispatcher can start a task |
 | `POST /api/v1/tasks/{id}/start` | Owner | Empty body and `If-Match: "<revision>"`. Claims one existing ordinary owner-authored `todo` task already assigned to a served, unpaused conversational persona, with no declared required rights. `202` with the same task's `running` snapshot and new `ETag`. Assignment alone never starts a task. |
 | `POST /api/v1/tasks/{id}/stop` | Owner | Empty body and `If-Match: "<running revision>"`. Requests a stop of this host's live `/start` attempt only. `202` with the task snapshot and its `ETag`; not confirmation of cancellation. `412 task_changed` for a stale revision, `409 transition_refused` when no matching live attempt is stoppable (including finished tasks and other kinds of work), `404 not_found`, `428 precondition_required`, `400 malformed`. |
 | `POST /api/v1/tasks/{id}/done` | Owner | empty body, `If-Match: "<revision>"` (the task's `ETag`); the task marked done with its new `ETag`. `428 precondition_required` without `If-Match`, `400 malformed` for another tag or a body, `412 task_changed` when the task moved since, `409 transition_refused` unless it is `todo`, `blocked` or manually waiting, `404 not_found` |
@@ -136,8 +136,9 @@ List items and details expose `wait_reason` (string) only for a manual wait; det
 `waiting_for: {"kind":"owner","reason":"Delivery confirmation"}`. Automated waits retain their
 existing detail and have no `wait_reason`; a workflow wait in state `waiting` also exposes its
 structured pairs as `waiting_pairs` (an object of text values), absent for a manual wait and once
-the task leaves `waiting`. PATCH `state: "todo"`, `"done"` or `"cancelled"` (or
-POST `/done`) clears the manual wait. This is a task edit, not a scheduled wake or dispatch.
+the task leaves `waiting`. The owner ends a workflow wait with PATCH `state` alone (`"done"`,
+`"cancelled"` or `"todo"`); its other fields are not editable while it waits. PATCH
+`state: "todo"`, `"done"` or `"cancelled"` (or POST `/done`) clears the manual wait. This is a task edit, not a scheduled wake or dispatch.
 
 **Lists.** Newest first on the creation order, `limit` 1 to 200 (default 50); pass the page's
 `next_cursor` as `cursor` for the next, older page (absent on the last page). Every page carries
@@ -211,7 +212,7 @@ evaluated pairs indexed in the same transaction, and a value empty after trimmin
 200 characters fails the run as `task_waiting_for_invalid` without creating anything. Without it
 the task is `todo`. Its creator is the workflow's own persona, and the step exposes `task_id` and
 `revision` (0) under the step's id. `find` names `state`, `assignee`, `category` and optionally
-`waiting_for` as literal N0 text and matches ordinary tasks exactly; `waiting_for` selects waiting
+`waiting_for` as N0 expressions giving text and matches ordinary tasks exactly; `waiting_for` selects waiting
 tasks whose indexed pairs hold every named pair exactly, combined with `category` and `assignee`
 (a task waiting on more keys still matches; `state` with `waiting_for` may only be `'waiting'`).
 One match exposes `task_id` and the current `revision`, no match fails the run as
@@ -225,8 +226,8 @@ only. A loop body accepts only `task` steps. `update` names its task, target sta
 `revision` it read (required), plus optionally a `result` to record; the stored revision is read
 and the transition written in the node's own checkpoint, so a task that moved is refused as
 `task_revision_changed` and a move the board forbids as `task_transition_refused`, either with the
-task and the run's position unchanged. A workflow may close a `todo` task it created itself for
-its own persona, but not one the owner or another workflow created. A definition that closes the
+task and the run's position unchanged. A workflow may close any `waiting` task it
+finds, and a `todo` task only when it created it itself for its own persona. A definition that closes the
 task a later event answers:
 
 ```json

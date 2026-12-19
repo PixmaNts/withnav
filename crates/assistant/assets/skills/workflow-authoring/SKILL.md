@@ -158,10 +158,8 @@ task, output or position.
 
 One workflow opens a task in state `waiting` with `waiting_for`; another run finds it by those
 exact pairs and closes it. Both match on `event.payload.reference`: it is the owner's short
-reference for what is awaited (for example `F-2026-118`), which the closing note repeats as its
-reference, while `text` only says what happened today.
-
-« Ouvrir une attente »:
+reference for what is awaited (for example `F-2026-118`), which the closing note repeats; `text`
+only says what happened.
 
 ```json
 {
@@ -175,8 +173,6 @@ reference, while `text` only says what happened today.
   }}}]
 }
 ```
-
-« Clôturer l’attente »:
 
 ```json
 {
@@ -203,14 +199,12 @@ reference, while `text` only says what happened today.
 }
 ```
 
-`find_tasks` takes the criteria of `task.find` (`state`, `assignee`, `category`, `waiting_for`)
-and never fails on the count: zero tasks runs `none`, exactly one runs `one`, several run
-`several`. The three blocks are required, may be empty, and each rejoins the next sibling step
-when it ends. Inside `one` only, the step's id exposes `task_id` and `revision`; reading them in
-`none`, `several` or after the step is refused. `find_tasks` never chooses between several
+`find_tasks` takes the criteria of `task.find` and never fails on the count: zero tasks runs
+`none`, exactly one runs `one`, several run `several`. The three blocks are required, may be
+empty, and each rejoins the next step. Inside `one` only, the step's id exposes `task_id` and
+`revision`; reading them in `none`, `several` or after the step is refused. `find_tasks` never chooses between several
 tasks: put an `ask` in `several`; the answer routes the run and closes nothing by itself.
-`task.find` stays the short form for "exactly one or fail". A loop body cannot hold `find_tasks`
-(it accepts `task` steps only).
+`task.find` stays the short form for "exactly one or fail". A loop body cannot hold `find_tasks`.
 
 ## Wait for the owner to finish a task
 
@@ -335,13 +329,13 @@ question, data expressions and branches with the owner. For example, on `owner.n
 ```
 
 Declare `outcome` as a string output. `arguments` maps up to eight names to scalar N0
-expressions; only their evaluated values are sent, separately from the question. `unsure` is
-required (the model's choice, not a threshold). A later step reads `triage.decision`.
+expressions; only their evaluated values are sent, separately from the question; keep unrelated
+fields out. `unsure` is required (the model's choice, not a threshold). A later step reads `triage.decision`.
 
 Each execution calls a model and may incur charges; the price and a cost budget are unknown,
 token counts may be unavailable, a committed decision is reused on restart, and an interrupted
-call before its checkpoint may repeat and bill again. Leave `model` out unless the owner asks: the
-proposal fills the workflow decision model from **Administration** (« Modèle de décision des
+call before its checkpoint may repeat and bill again. Leave `model` out unless the owner asks
+(then a sibling of `decide`, not inside it; never invent an alias): the proposal fills the workflow decision model from **Administration** (« Modèle de décision des
 workflows », a `systemone` model, not the permission `instinct` layer) or the built-in default;
 an explicit model must resolve to a configured System One model (`unavailable_model` otherwise).
 Approved versions keep their named model until a new version is proposed and approved.

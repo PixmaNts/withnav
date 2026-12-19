@@ -739,9 +739,19 @@ answers come in parts of at most 4000 characters. When the Bot API answers 429 t
 sent again after the wait the API names, three attempts at most; a wait over 30 seconds, or the
 third refusal, drops the answer (logged, without its text) and never runs the turn again.
 
-With `notify` on, the owner's private chat is told, in one line per event, when a workflow run
-failed or timed out (`Run failed: <workflow id> (cause: <cause>).`) when an effect's outcome is
-unknown, an incident to resolve in the web app, and when a task the board started ends
+With `notify` on, the owner's private chat is told about problems, one line per problem rather
+than per run. Failed and timed-out runs are grouped per workflow and cause into episodes, read in
+the order runs finished (a cursor kept in `data/telegram-state.json`): the first failure opens the
+episode (`<workflow> : <n> exécution(s) en échec depuis <HH:MM> (<cause>)`, causes « service
+extérieur indisponible », « délai dépassé », « échec »), a reminder with the new count comes at
+most every 6 hours while it lasts, and the workflow's next success closes it with `<workflow>
+fonctionne de nouveau`; a line the hourly budget holds back is sent later with the current count.
+It is also told when a workflow is disabled after three failures (`<workflow> désactivé après
+trois échecs`, with the incident's link when `web_url` is set), when the webhook source is stopped
+(once per stop), when a run stays `running` with its claim expired for more than 5 minutes
+(`<workflow> : une exécution n'avance plus depuis <HH:MM>`, also marked « n'avance plus » in the
+runs list), when an effect's outcome is unknown (an incident to resolve in the web app), and when
+a task the board started ends
 (`<persona> finished: <title> (<state>); see the task in the web app.`, its title clipped to 80
 characters, never its result or data; with `web_url`, the line ends with the task's link instead).
 With `results` on, a board-started task that ended `done` with a text answer sends instead a
@@ -751,14 +761,15 @@ or « voir la fiche dans l'application (<task id>) »; each such message counts 
 `max_per_hour`, and results wait their turn when the hour's budget is spent. An attempt started by the board is recorded in the task's
 evidence as `start:board:<lock generation>`, so a later manual start of the same task is never
 announced; these lines are found among the last 50 ended board-started tasks, by creation. A
-failure or incident line holds an id and a cause, never message text, note text or any data; a
+problem or incident line holds ids, causes, counts and times, never message text, note text or
+any data; a
 task line holds the task's title, which a workflow may have built from an event (a note's text),
 and nothing else from the task. The events found at a poll go in one message of at most 10 lines
 (more are counted in a last line); once `max_per_hour` messages went out within the hour, new
 events wait and go together in the next one allowed. Delivery is best effort and at most once: an
 event is marked announced before the message is sent, so a failed send loses it; what had already
-failed or ended when notifications were first switched on is never announced; an event beyond a
-scan window (the last 50 of its kind) may be missed.
+failed or ended when notifications were first switched on is never announced; an ended task
+beyond its scan window (the last 50 board-started tasks) may be missed.
 
 Each update is marked read in `data/telegram-state.json` before it is handled, so none is
 handled twice, a restart included; a message older than 10 minutes when read is not answered (and

@@ -35,6 +35,34 @@ fn count(engine: &Engine) -> usize {
     engine.tasks(&TaskQuery::default()).unwrap().items.len()
 }
 
+fn seed_workflow_wait(engine: &Engine, rt: &tokio::runtime::Runtime) -> String {
+    let id = rt
+        .block_on(engine.create_owner_task(edf(), morning()))
+        .unwrap()
+        .item
+        .id;
+    rt.block_on(engine.store.execute_batch_for_test(format!(
+        r#"UPDATE task SET state='waiting', waiting_for='{{"reference":"F-1"}}',
+               creator_kind='workflow', creator_id='budget', revision=1 WHERE id='{id}';
+           INSERT INTO waiting_task_key(task_id,key,value) VALUES ('{id}','reference','F-1');"#
+    )));
+    id
+}
+
+fn wait_rows(engine: &Engine, id: &str) -> i64 {
+    engine
+        .store
+        .text_for_test(Box::leak(
+            format!(
+                "SELECT CAST((SELECT count(*) FROM waiting_task_key WHERE task_id='{id}') AS TEXT)"
+            )
+            .into_boxed_str(),
+        ))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 // Given an empty engine
 // When the coordinator creates a task for the owner due on a local date
 // Then one todo task exists with an engine id, the coordinator as creator, the owner as
@@ -380,6 +408,133 @@ fn an_indexed_wait_with_an_owner_shaped_payload_still_belongs_to_automation() {
         Edit::Refused(_)
     ));
     assert_eq!(engine.task(&id).unwrap().unwrap(), before);
+}
+
+// Given a workflow's structured wait
+// When the owner moves it to done, cancelled or todo
+// Then the state and revision move once, its index rows are gone and the task list shows no
+//   waiting pairs
+#[test]
+fn the_owner_moves_a_workflow_wait_to_done_cancelled_or_todo() {
+    use std::collections::BTreeMap;
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    for target in ["done", "cancelled", "todo"] {
+        let id = seed_workflow_wait(&engine, &rt);
+        let waiting = engine
+            .tasks(&TaskQuery {
+                state: Some("waiting".into()),
+                ..TaskQuery::default()
+            })
+            .unwrap()
+            .items;
+        let item = waiting.iter().find(|task| task.id == id).unwrap();
+        assert_eq!(
+            item.waiting_pairs,
+            Some(BTreeMap::from([("reference".into(), "F-1".into())]))
+        );
+        let outcome = rt
+            .block_on(engine.edit_task_as_owner(
+                &id,
+                1,
+                TaskEdit {
+                    state: Some(target.into()),
+                    ..TaskEdit::default()
+                },
+                morning(),
+            ))
+            .unwrap();
+        let Edit::Edited(detail) = outcome else {
+            panic!("{target}: {outcome:?}");
+        };
+        assert_eq!(detail.item.state, target);
+        assert_eq!(detail.item.revision, 2);
+        assert_eq!(detail.item.waiting_pairs, None);
+        assert_eq!(detail.item.wait_reason, None);
+        assert_eq!(wait_rows(&engine, &id), 0);
+        let all = engine.tasks(&TaskQuery::default()).unwrap().items;
+        let item = all.iter().find(|task| task.id == id).unwrap();
+        assert_eq!(item.state, target);
+        assert_eq!(item.revision, 2);
+        assert_eq!(item.waiting_pairs, None);
+        assert_eq!(item.wait_reason, None);
+        let waiting = engine
+            .tasks(&TaskQuery {
+                state: Some("waiting".into()),
+                ..TaskQuery::default()
+            })
+            .unwrap()
+            .items;
+        assert!(!waiting.iter().any(|task| task.id == id));
+    }
+}
+
+// Given a workflow's structured wait
+// When the owner changes another field, turns it into a manual wait, moves it to running, or
+//   quotes a stale revision
+// Then it is refused and nothing is written
+#[test]
+fn a_workflow_wait_refuses_other_edits_and_a_stale_revision() {
+    let (_dir, engine) = engine();
+    let rt = runtime();
+    let id = seed_workflow_wait(&engine, &rt);
+    let before = engine.task(&id).unwrap().unwrap();
+    for edit in [
+        TaskEdit {
+            title: Some("Autre titre".into()),
+            ..TaskEdit::default()
+        },
+        TaskEdit {
+            description: Some("Autre description".into()),
+            ..TaskEdit::default()
+        },
+        TaskEdit {
+            category: Some("maison".into()),
+            ..TaskEdit::default()
+        },
+        TaskEdit {
+            due_at: Some(None),
+            ..TaskEdit::default()
+        },
+        TaskEdit {
+            assignee: Some("persona:budget".into()),
+            ..TaskEdit::default()
+        },
+        TaskEdit {
+            state: Some("waiting".into()),
+            waiting_for: Some("Raison manuelle".into()),
+            ..TaskEdit::default()
+        },
+        TaskEdit {
+            state: Some("waiting".into()),
+            ..TaskEdit::default()
+        },
+        TaskEdit {
+            state: Some("running".into()),
+            ..TaskEdit::default()
+        },
+    ] {
+        let outcome = rt
+            .block_on(engine.edit_task_as_owner(&id, 1, edit.clone(), morning()))
+            .unwrap();
+        assert!(matches!(outcome, Edit::Refused(_)), "{edit:?}: {outcome:?}");
+        assert_eq!(engine.task(&id).unwrap().unwrap(), before, "{edit:?}");
+        assert_eq!(wait_rows(&engine, &id), 1, "{edit:?}");
+    }
+    let outcome = rt
+        .block_on(engine.edit_task_as_owner(
+            &id,
+            0,
+            TaskEdit {
+                state: Some("done".into()),
+                ..TaskEdit::default()
+            },
+            morning(),
+        ))
+        .unwrap();
+    assert_eq!(outcome, Edit::Changed);
+    assert_eq!(engine.task(&id).unwrap().unwrap(), before);
+    assert_eq!(wait_rows(&engine, &id), 1);
 }
 
 // Given an engine whose host runs four personas

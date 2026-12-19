@@ -352,8 +352,9 @@ fn if_match(headers: &HeaderMap) -> Result<u64, Box<Response>> {
 
 /// `PATCH /api/v1/tasks/{id}`, Owner class: the owner edits an ordinary task's title,
 /// description, category, due date or assignee, and may wait, cancel, reopen or finish it, at the
-/// revision `If-Match` names. `200` with the task and its new `ETag`; `412 task_changed`,
-/// `409 transition_refused` (a running or automatically waiting task, a suggestion or an incident, or a
+/// revision `If-Match` names. A workflow's structured wait accepts only a move to done, cancelled
+/// or todo. `200` with the task and its new `ETag`; `412 task_changed`, `409 transition_refused`
+/// (a running task, a suggestion or an incident, a workflow wait edited in any other way, or a
 /// move the owner may not make), `422 invalid`, `428 precondition_required`.
 pub(super) async fn edit_task(
     State(state): State<HostState>,

@@ -29,7 +29,9 @@ pub enum CreateResult {
 
 /// The owner's edit of a task: its new fields, written together with one revision. The caller
 /// checked the owner's authority and the transition; the store checks the revision and that the
-/// task is still an ordinary one, neither running nor automatically waiting.
+/// task is still an ordinary one and not running. A workflow's structured wait accepts only a
+/// move to done, cancelled or todo with its other fields unchanged; a manual wait is edited as
+/// before.
 #[derive(Clone, Debug)]
 pub struct TaskFields {
     pub id: String,

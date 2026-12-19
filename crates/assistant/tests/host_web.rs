@@ -1481,6 +1481,85 @@ async fn the_task_list_shows_a_workflow_wait_as_structured_pairs() {
     assert!(waiting.get("waiting_for").is_none());
 }
 
+// Given two waiting tasks created by a workflow, with their structured pairs indexed
+// When the owner moves one to done and tries to edit the title of the other over HTTP
+// Then the move answers 200 with the next ETag, removes it from the waiting list and its index
+//   rows, and the title edit answers 409 transition_refused with nothing written
+#[tokio::test]
+async fn the_owner_moves_a_workflow_wait_to_done_but_cannot_edit_its_fields() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let owner = [
+        ("cookie", cookie.as_str()),
+        ("x-assistant-request", "1"),
+        ("origin", ORIGIN),
+    ];
+    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
+    db.execute_batch(
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,required_rights,evidence,waiting_for) VALUES
+               ('wf-close','Facture F-1','','task','factures','waiting','owner','workflow','budget','[]','[]','{"reference":"F-1","supplier":"EDF"}'),
+               ('wf-edit','Facture F-2','','task','factures','waiting','owner','workflow','budget','[]','[]','{"reference":"F-2"}');
+           INSERT INTO waiting_task_key(task_id,key,value) VALUES
+               ('wf-close','reference','F-1'),('wf-close','supplier','EDF'),('wf-edit','reference','F-2');"#,
+    )
+    .unwrap();
+    let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
+    let done = host
+        .send(
+            "PATCH",
+            "/api/v1/tasks/wf-close",
+            r#"{"state":"done"}"#,
+            &at("\"0\""),
+        )
+        .await;
+    assert_eq!(done.status(), StatusCode::OK);
+    assert_eq!(done.headers()[header::ETAG], "\"1\"");
+    let done = json_body(done).await;
+    assert_eq!(
+        (done["state"].as_str(), done["revision"].as_u64()),
+        (Some("done"), Some(1))
+    );
+    assert!(done.get("waiting_pairs").is_none() && done.get("wait_reason").is_none());
+    let waiting = json_body(host.get("/api/v1/tasks?state=waiting", &owner).await).await;
+    let items = waiting["items"].as_array().unwrap();
+    assert!(items.iter().all(|item| item["id"] != "wf-close"));
+    let kept = items.iter().find(|item| item["id"] == "wf-edit").unwrap();
+    assert_eq!(kept["waiting_pairs"], json!({"reference": "F-2"}));
+
+    let refused = assert_problem(
+        host.send(
+            "PATCH",
+            "/api/v1/tasks/wf-edit",
+            r#"{"title":"Autre titre"}"#,
+            &at("\"0\""),
+        )
+        .await,
+        StatusCode::CONFLICT,
+        "transition_refused",
+    )
+    .await;
+    assert_eq!(refused["code"], "transition_refused");
+    let kept = json_body(host.get("/api/v1/tasks/wf-edit", &owner).await).await;
+    assert_eq!(
+        (
+            kept["title"].as_str(),
+            kept["state"].as_str(),
+            kept["revision"].as_u64()
+        ),
+        (Some("Facture F-2"), Some("waiting"), Some(0))
+    );
+    assert_eq!(kept["waiting_pairs"], json!({"reference": "F-2"}));
+    let rows: (i64, i64) = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM waiting_task_key WHERE task_id='wf-close'),
+                    (SELECT count(*) FROM waiting_task_key WHERE task_id='wf-edit')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rows, (0, 1));
+}
+
 // Given a paired browser
 // When the owner creates a task (with a creator, a state or an unknown persona, by bearer and
 //   without CSRF), reads it, edits its fields, cancels it, reopens it, and edits it on an old

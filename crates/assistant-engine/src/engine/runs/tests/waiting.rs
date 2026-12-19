@@ -4,6 +4,7 @@ use super::*;
 
 use super::ask::{approved, pending_card, run_state, step_cards};
 use super::branch::{fresh, reopen, started};
+use crate::engine::{Edit, TaskEdit};
 use std::collections::BTreeMap;
 
 const WAIT_CATEGORY: &str = "attentes";
@@ -1135,6 +1136,55 @@ async fn a_waiting_task_lists_its_structured_pairs_and_loses_them_once_closed() 
     assert_eq!(done.state, "done");
     assert_eq!(done.waiting_pairs, None);
     assert_eq!(done.wait_reason, None);
+}
+
+// Given a wait opened by a workflow
+// When the owner moves it to done and a closing workflow later runs for the same pair
+// Then the closing run finds nothing and the task stays done
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_closed_by_the_owner_is_not_found_by_a_closing_run() {
+    let (_dir, _clock, engine, _path) = note_home().await;
+    let opened = open_wait(&engine, "open-owner-closed", "Facture O").await;
+    let [id] = <[_; 1]>::try_from(opened.task_ids).unwrap();
+    assert_eq!(task_key_rows(&engine, &id), "reference=Facture O");
+    let Edit::Edited(closed) = engine
+        .edit_task_as_owner(
+            &id,
+            0,
+            TaskEdit {
+                state: Some("done".into()),
+                ..TaskEdit::default()
+            },
+            morning(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("the owner could not close the wait");
+    };
+    assert_eq!(closed.item.state, "done");
+    assert_eq!(closed.item.revision, 1);
+    assert_eq!(closed.item.waiting_pairs, None);
+    assert_eq!(closed.item.wait_reason, None);
+    assert_eq!(task_key_rows(&engine, &id), "");
+
+    let run = started(close_wait(&engine, "close-owner-closed", "Facture O").await);
+    assert_eq!(run.state.as_deref(), Some("failed"));
+    let detail = engine.run(&run.run_id).unwrap().unwrap();
+    assert_eq!(
+        detail
+            .path
+            .iter()
+            .map(|step| (step.node_id.as_str(), step.failure.as_deref()))
+            .collect::<Vec<_>>(),
+        [("found", Some("task_not_found"))]
+    );
+    let task = engine.task(&id).unwrap().unwrap();
+    assert_eq!(task.item.state, "done");
+    assert_eq!(task.item.revision, 1);
+    assert_eq!(task.result, None);
+    assert_eq!(task.item.waiting_pairs, None);
+    assert_eq!(task_key_rows(&engine, &id), "");
 }
 
 // The authoring skill documents these two definitions under "Open a wait in one run, close it in

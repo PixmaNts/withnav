@@ -221,9 +221,11 @@ impl Store {
     }
 
     /// Writes the owner's edit of an ordinary task, if it is still at the expected revision and
-    /// neither running nor automatically waiting, and bumps the revision once. An edit from to
-    /// do to done wakes, in the same transaction, every workflow owed this transition
-    /// ([`wake_on_owner_done`]), or writes nothing.
+    /// not running, and bumps the revision once. A manual wait is edited as before; a workflow's
+    /// structured wait accepts only a move to done, cancelled or todo with its other fields
+    /// unchanged, applied through [`apply_state_update_inner`] in the same transaction so its
+    /// waiting index rows are removed. An edit from to do to done wakes, in the same transaction,
+    /// every workflow owed this transition ([`wake_on_owner_done`]), or writes nothing.
     pub(crate) async fn edit_task(
         &self,
         edit: TaskFields,
@@ -233,14 +235,17 @@ impl Store {
             let row = tx
                 .query_row(
                     "SELECT kind, state, revision, waiting_for, lock_owner IS NOT NULL,
-                            EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id)
+                            EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id),
+                            title, description, category, due_at, assignee_kind, assignee_id
                      FROM task WHERE id=?1",
                     [&edit.id],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?,
-                              row.get::<_, Option<String>>(3)?, row.get::<_, bool>(4)?, row.get::<_, bool>(5)?)),
+                              row.get::<_, Option<String>>(3)?, row.get::<_, bool>(4)?, row.get::<_, bool>(5)?,
+                              row.get::<_, String>(6)?, row.get::<_, String>(7)?, row.get::<_, String>(8)?,
+                              row.get::<_, Option<i64>>(9)?, row.get::<_, String>(10)?, row.get::<_, Option<String>>(11)?)),
                 )
                 .optional()?;
-            let Some((kind, state, current, waiting, locked, indexed)) = row else {
+            let Some((kind, state, current, waiting, locked, indexed, title, description, category, due_at, assignee_kind, assignee_id)) = row else {
                 return Ok(UpdateResult::Missing);
             };
             let current = u64::try_from(current)
@@ -252,15 +257,69 @@ impl Store {
                 return Ok(UpdateResult::RevisionExhausted);
             };
             let next_stored = i64::try_from(next).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let manual_wait = state == "waiting"
-                && !indexed
-                && waiting.as_deref().and_then(|text| serde_json::from_str(text).ok())
-                    .is_some_and(|marker| owner_wait_reason(&marker).is_some());
+            let waiting_value = waiting
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+            let manual_marker = waiting_value
+                .as_ref()
+                .is_some_and(|marker| owner_wait_reason(marker).is_some());
+            let manual_wait = state == "waiting" && !indexed && manual_marker;
+            let workflow_wait = state == "waiting" && indexed && !manual_marker;
+            if kind != "task" || locked || state == "running" || edit.state == TaskState::Running {
+                return Ok(UpdateResult::Refused);
+            }
+            if state == "waiting" && !manual_wait && !workflow_wait {
+                return Ok(UpdateResult::Refused);
+            }
+            if workflow_wait {
+                let stored_assignee = match assignee_kind.as_str() {
+                    "owner" => Some(Assignee::Owner),
+                    "unassigned" => Some(Assignee::Unassigned),
+                    "persona" => assignee_id.map(Assignee::Persona),
+                    _ => None,
+                };
+                let fields_unchanged = edit.title == title
+                    && edit.description == description
+                    && edit.category == category
+                    && edit.due_at_ms == due_at
+                    && stored_assignee.as_ref() == Some(&edit.assignee);
+                if !fields_unchanged
+                    || edit.owner_wait_reason.is_some()
+                    || !matches!(
+                        edit.state,
+                        TaskState::Done | TaskState::Cancelled | TaskState::Todo
+                    )
+                {
+                    return Ok(UpdateResult::Refused);
+                }
+                let applied = apply_state_update_inner(
+                    tx,
+                    StateUpdate {
+                        task_id: edit.id.clone(),
+                        expected_revision: current,
+                        target: edit.state,
+                        actor: Actor::Owner,
+                    },
+                    None,
+                    None,
+                )?;
+                if let UpdateResult::Applied { revision } = applied {
+                    wake_on_owner_done(
+                        tx,
+                        &wake,
+                        &edit.id,
+                        &kind,
+                        &state,
+                        edit.state,
+                        current,
+                        revision,
+                    )?;
+                    return Ok(UpdateResult::Applied { revision });
+                }
+                return Ok(applied);
+            }
             let entering_or_editing_wait = edit.state == TaskState::Waiting;
-            if kind != "task" || locked || state == "running"
-                || (state == "waiting" && !manual_wait)
-                || edit.state == TaskState::Running
-                || (entering_or_editing_wait && (indexed || !(state == "todo" || manual_wait)))
+            if (entering_or_editing_wait && (indexed || !(state == "todo" || manual_wait)))
                 || entering_or_editing_wait != edit.owner_wait_reason.as_deref().is_some_and(valid_owner_wait_reason)
             {
                 return Ok(UpdateResult::Refused);

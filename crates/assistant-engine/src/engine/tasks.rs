@@ -305,9 +305,10 @@ pub enum Edit {
 
 impl Engine {
     /// Apply `edit` to task `id` for the owner, if it is still at `expected_revision`. Only an
-    /// ordinary task (not a suggestion or an incident) that is not running or automatically
-    /// waiting is edited. Only a task to do can enter a manual wait. A task is never set running
-    /// here. Every field is checked as at creation.
+    /// ordinary task (not a suggestion or an incident) that is not running is edited. A workflow's
+    /// structured wait accepts only a move to `done`, `cancelled` or `todo`, with every other
+    /// field untouched; its index rows go with the state change. Only a task to do can enter a
+    /// manual wait. A task is never set running here. Every field is checked as at creation.
     ///
     /// # Errors
     /// [`EngineError::Invalid`] with one diagnostic per refused field, nothing written.
@@ -336,14 +337,39 @@ impl Engine {
             ));
         }
         let manual_reason = task.waiting_for.as_ref().and_then(owner_wait_reason);
+        let structured_wait = task
+            .waiting_for
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|pairs| {
+                !pairs.is_empty() && pairs.values().all(serde_json::Value::is_string)
+            });
+        let workflow_wait =
+            task.state == TaskState::Waiting && manual_reason.is_none() && structured_wait;
         if task.lock.is_some()
             || task.state == TaskState::Running
-            || (task.state == TaskState::Waiting && manual_reason.is_none())
+            || (task.state == TaskState::Waiting && manual_reason.is_none() && !workflow_wait)
         {
             return Ok(Edit::Refused(
                 "a running or waiting task belongs to its session or to the event it waits on"
                     .into(),
             ));
+        }
+        if workflow_wait {
+            let only_state = edit.title.is_none()
+                && edit.description.is_none()
+                && edit.category.is_none()
+                && edit.due_at.is_none()
+                && edit.assignee.is_none()
+                && edit.waiting_for.is_none();
+            let allowed_target =
+                matches!(edit.state.as_deref(), Some("done" | "cancelled" | "todo"));
+            if !only_state || !allowed_target {
+                return Ok(Edit::Refused(
+                    "a running or waiting task belongs to its session or to the event it waits on"
+                        .into(),
+                ));
+            }
         }
         let mut errors = Vec::new();
         if let Some(title) = &edit.title {
